@@ -1076,12 +1076,14 @@
     "context": {
       "empty": "Keine Nachrichten im Verlauf.",
       "hide": "Unterhaltung ausblenden",
+      "hideQuoted": "Zitierten Text ausblenden",
       "included": "Verlauf wird mitgesendet",
       "loadFailed": "Der Verlauf konnte nicht geladen werden: {error}",
       "loading": "Verlauf wird geladen…",
       "noTextContent": "(Kein Textinhalt)",
       "remove": "Zitierten Verlauf aus dieser Nachricht entfernen",
-      "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)"
+      "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)",
+      "showQuoted": "Zitierten Text anzeigen"
     },
     "crypto": {
       "addRecipientsFirst": "Zum Verschlüsseln zuerst Empfänger hinzufügen.",
@@ -1204,6 +1206,7 @@
       "ccBccFrom": "Cc/Bcc, Von:",
       "ccPlaceholder": "Name oder E-Mail",
       "collapseCcBcc": "Cc und Bcc einklappen",
+      "editAddressing": "Empfänger und Betreff bearbeiten",
       "invalid": "Das ist keine gültige E-Mail-Adresse.",
       "invalidMarker": "(keine gültige Adresse)",
       "remove": "{address} entfernen",

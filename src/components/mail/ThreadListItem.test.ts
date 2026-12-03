@@ -155,7 +155,7 @@ describe('thread row layout', () => {
     expect(wrapper.get('article').classes()).toContain('w-full');
   });
 
-  it('only renders the strong focus treatment for keyboard navigation', () => {
+  it('only renders the strong focus treatment for keyboard navigation', async () => {
     const thread = {
       id: 'thread',
       accountId: 'account',
@@ -184,11 +184,13 @@ describe('thread row layout', () => {
     expect(wrapper.get('[data-swipe-surface]').classes())
       .not.toContain('thread-row__surface--keyboard-focused');
 
-    void wrapper.setProps({ keyboardFocused: true });
-    return nextTick().then(() => {
-      expect(wrapper.get('[data-swipe-surface]').classes())
-        .toContain('thread-row__surface--keyboard-focused');
-    });
+    // The open row keeps one look however it was opened.
+    await wrapper.setProps({ keyboardFocused: true });
+    expect(wrapper.get('[data-swipe-surface]').classes()).toContain('thread-row__surface--open');
+
+    await wrapper.setProps({ active: false });
+    expect(wrapper.get('[data-swipe-surface]').classes())
+      .toContain('thread-row__surface--keyboard-focused');
   });
 
   it('switches from the short to the long action at the second swipe threshold', async () => {

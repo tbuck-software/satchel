@@ -25,14 +25,21 @@ test('opens a reply composer for the active conversation once its draft is disca
   await page.locator('.reply-bar').getByRole('button', { name: /^Reply to / }).click();
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   await expect(composer).toBeVisible();
-  await expect(composer.getByText('Reply', { exact: true })).toBeVisible();
+  // The window carries the subject; the addressing folds into one line that opens the fields.
+  await expect(composer.getByText('Re: Staging login 500 after deployment', { exact: true })).toBeVisible();
+  const addressing = composer.getByTestId('compose-addressing');
+  await expect(addressing).toContainText('Sarah Kim');
+  await addressing.click();
+  await expect(composer.getByRole('combobox', { name: 'To', exact: true })).toBeFocused();
+  await expect(composer.getByLabel('Subject', { exact: true })).toHaveValue('Re: Staging login 500 after deployment');
 });
 
 test('tabs from addressing through the subject to the message body', async ({ page }) => {
   await page.goto('/compose');
-  await page.getByLabel('Sender', { exact: true }).focus();
-  await page.keyboard.press('Tab');
+  // From sits beside Send; the column starts at To.
+  await expect(page.locator('.footer').getByLabel('Sender', { exact: true })).toBeVisible();
   const to = page.getByPlaceholder('Name or email').first();
+  await to.focus();
   await expect(to).toBeFocused();
   await to.fill('person@example.com');
   await page.keyboard.press('Enter');
@@ -388,7 +395,9 @@ test('normalizes localized reply chains for display while retaining reply spelli
   await expect(page.getByRole('heading', { name: 'Staging login 500 after deployment', exact: true })).toBeVisible();
   await discardActiveDraft(page);
   await page.locator('.reply-bar').getByRole('button', { name: /^Reply to / }).click();
-  await expect(page.getByRole('dialog', { name: 'Compose email' }).getByLabel('Subject', { exact: true }))
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await composer.getByTestId('compose-addressing').click();
+  await expect(composer.getByLabel('Subject', { exact: true }))
     .toHaveValue('SV: Staging login 500 after deployment');
 });
 

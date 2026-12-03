@@ -122,9 +122,15 @@ const messages = computed(() => (props.threadId ? messagesStore.getByThread(prop
 const messagesLoading = computed(() =>
   props.threadId ? messagesStore.isLoading?.(props.threadId) ?? false : false,
 );
+/*
+ * A few earlier messages arrive as folded rows in place: a button that hides
+ * one message costs the same click and shows less than the row would.
+ */
+const INLINE_FOLDED_LIMIT = 3;
 const messageVisibility = computed(() =>
   threadMessageVisibility(messages.value, {
     expanded: expandedThread.value,
+    inlineFoldedLimit: INLINE_FOLDED_LIMIT,
     collapseToLatest: Boolean(props.collapseToLatest),
     isOwnMessage: (message) => isOwnEmail(accountsStore.accounts, message.from.email),
   }),
@@ -280,8 +286,9 @@ const composingHere = computed(() => {
   return request.mode === 'reply' || request.mode === 'reply-all';
 });
 const showReplyFoot = computed(() => canReply.value && !ui.isMobile && !resumableDraft.value && !composingHere.value);
-/** The reader offers the reply itself — the foot, or a draft card. */
-const replyInReader = computed(() => showReplyFoot.value || (canReply.value && Boolean(resumableDraft.value)));
+/** The reader offers the reply itself — the foot, a draft card, or the open composer. */
+const replyInReader = computed(() =>
+  showReplyFoot.value || (canReply.value && (Boolean(resumableDraft.value) || composingHere.value)));
 const replyFoot = ref<HTMLElement | null>(null);
 const readingColumn = ref<HTMLElement | null>(null);
 const replyFootHeight = ref(0);
@@ -477,6 +484,8 @@ const latestSenderAddress = computed(() => [...messages.value]
   .reverse()
   .find((message) => !message.isDraft && !isOwnEmail(accountsStore.accounts, message.from.email))
   ?.from.email?.trim() ?? '');
+const hasOwnMessage = computed(() => messages.value
+  .some((message) => !message.isDraft && isOwnEmail(accountsStore.accounts, message.from.email)));
 const ownDomains = computed(() => new Set(accountsStore.accounts
   .map((account) => account.email.split('@').at(-1)?.trim().toLowerCase() ?? '')
   .filter(Boolean)));
@@ -1094,6 +1103,7 @@ function showEntireThread() {
         :sender-address="latestSenderAddress"
         :can-reply="canReply"
         :reply-in-reader="replyInReader"
+        :can-resend="hasOwnMessage"
         @back="emit('back')"
         @previous="emit('previous')"
         @next="emit('next')"

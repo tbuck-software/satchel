@@ -1181,6 +1181,11 @@ function openSenderDetails() {
   gap: var(--space-2-5);
 }
 
+/* One line: the date and a phone's ⋯ centre on the name, not on the row's top. */
+.message-surface--collapsed .message-header {
+  align-items: center;
+}
+
 .message-surface--collapsed .message-address-line {
   display: none;
 }

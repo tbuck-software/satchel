@@ -3,6 +3,8 @@ import type { Message } from '@/types/mail';
 export interface ThreadMessageVisibilityOptions {
   expanded: boolean;
   collapseToLatest: boolean;
+  /** Up to this many earlier messages render (folded) instead of being hidden. */
+  inlineFoldedLimit?: number;
   isOwnMessage: (message: Message) => boolean;
 }
 
@@ -37,6 +39,10 @@ export function threadMessageVisibility(
     : latest && options.isOwnMessage(latest) && conversationMessages.length > 1
       ? 2
       : 1;
+  const hiddenCount = Math.max(0, conversationMessages.length - visibleCount);
+  if (hiddenCount <= (options.inlineFoldedLimit ?? 0)) {
+    return { visibleMessages: conversationMessages, draftMessages, hiddenMessageCount: 0 };
+  }
   const visibleMessages = conversationMessages.slice(-visibleCount);
 
   return {

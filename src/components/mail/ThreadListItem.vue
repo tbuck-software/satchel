@@ -479,12 +479,14 @@ function onDragStart(event: DragEvent) {
       data-swipe-surface
       class="thread-row__surface relative grid h-full grid-cols-[auto_minmax(0,1fr)] items-center gap-3 rounded-xl px-3"
       :class="[
-        props.keyboardFocused
-          ? 'thread-row__surface--keyboard-focused'
-          : props.selected
-            ? 'thread-row__surface--selected'
-            : props.active
-              ? 'thread-row__surface--open'
+        // The open thread looks the same whether a click or `j` opened it; the
+        // cursor's tint is for rows the keys reach without opening them.
+        props.selected
+          ? 'thread-row__surface--selected'
+          : props.active
+            ? 'thread-row__surface--open'
+            : props.keyboardFocused
+              ? 'thread-row__surface--keyboard-focused'
               : 'thread-row__surface--idle',
       ]"
       :style="swipeSurfaceStyle"
@@ -800,6 +802,11 @@ function onDragStart(event: DragEvent) {
 .thread-row__surface--open {
   --row-bg: var(--bg-surface);
   box-shadow: var(--selection-edge), var(--shadow-sm);
+}
+
+/* Moving through checked rows: the check keeps its tint, the cursor adds the ring. */
+.thread-row--keyboard-focused .thread-row__surface--selected {
+  box-shadow: var(--selection-edge);
 }
 
 .thread-row__surface--keyboard-focused {

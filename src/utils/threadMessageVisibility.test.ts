@@ -74,4 +74,19 @@ describe('thread message visibility', () => {
     expect(result.draftMessages.map((item) => item.id)).toEqual(['draft']);
     expect(result.hiddenMessageCount).toBe(1);
   });
+  it('renders a few earlier messages instead of hiding them, and hides a longer run', () => {
+    const short = threadMessageVisibility(
+      [message('a'), message('b'), message('c'), message('latest')],
+      { expanded: false, collapseToLatest: false, inlineFoldedLimit: 3, isOwnMessage },
+    );
+    expect(short.visibleMessages.map((item) => item.id)).toEqual(['a', 'b', 'c', 'latest']);
+    expect(short.hiddenMessageCount).toBe(0);
+
+    const long = threadMessageVisibility(
+      [message('a'), message('b'), message('c'), message('d'), message('latest')],
+      { expanded: false, collapseToLatest: false, inlineFoldedLimit: 3, isOwnMessage },
+    );
+    expect(long.visibleMessages.map((item) => item.id)).toEqual(['latest']);
+    expect(long.hiddenMessageCount).toBe(4);
+  });
 });

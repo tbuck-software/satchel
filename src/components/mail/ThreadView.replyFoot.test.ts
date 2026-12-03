@@ -10,6 +10,7 @@ const harness = vi.hoisted(() => ({
   discard: vi.fn().mockResolvedValue(false),
   isMobile: false,
   refreshToastClearance: vi.fn(),
+  composerRequest: null as { threadId: string; mode: string } | null,
 }));
 
 vi.mock('@/stores/connection', () => ({
@@ -71,6 +72,7 @@ vi.mock('@/stores/ui', () => ({
 vi.mock('@/stores/composer', () => ({
   useComposerStore: () => ({
     openReply: harness.openReply, openForward: vi.fn(), openResend: vi.fn(), openDraft: harness.openDraft,
+    get request() { return harness.composerRequest; },
   }),
 }));
 vi.mock('@/composables/useDraftActions', () => ({
@@ -133,6 +135,7 @@ function render() {
 beforeEach(() => {
   vi.clearAllMocks();
   harness.isMobile = false;
+  harness.composerRequest = null;
   harness.messages = [message('first')];
 });
 
@@ -156,6 +159,30 @@ describe('thread reply foot', () => {
     expect(harness.openReply).toHaveBeenCalledWith('thread-1', false);
     expect(harness.openDraft).not.toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it('keeps Reply out of the toolbar while the composer answers this thread', async () => {
+    harness.composerRequest = { threadId: 'thread-1', mode: 'reply' };
+    const wrapper = render();
+    await flushPromises();
+
+    // The composer is the reply: no foot under it, and no button appearing up top.
+    expect(wrapper.find('.reply-bar').exists()).toBe(false);
+    expect(wrapper.findComponent({ name: 'ThreadToolbar' }).props('replyInReader')).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('offers Send again only once we have sent something in the thread', async () => {
+    const received = render();
+    await flushPromises();
+    expect(received.findComponent({ name: 'ThreadToolbar' }).props('canResend')).toBe(false);
+    received.unmount();
+
+    harness.messages = [message('first'), message('sent', { from: { name: 'Work', email: 'me@example.com' } })];
+    const sent = render();
+    await flushPromises();
+    expect(sent.findComponent({ name: 'ThreadToolbar' }).props('canResend')).toBe(true);
+    sent.unmount();
   });
 
   /*
