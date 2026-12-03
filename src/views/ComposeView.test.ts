@@ -194,6 +194,7 @@ function render(
   initialTo: string[] = ['boss@example.com'],
   embedded = true,
   props: Partial<InstanceType<typeof ComposeView>['$props']> = {},
+  stubs: Record<string, unknown> = {},
 ) {
   return mount(ComposeView, {
     props: {
@@ -213,6 +214,7 @@ function render(
         SegmentedControl: true,
         SendLaterMenu: true,
         TemplatePicker: true,
+        ...stubs,
       },
     },
   });
@@ -335,7 +337,17 @@ describe('composer fields and actions', () => {
   });
 
   it('folds a reply\'s addressing into one line that opens the fields', async () => {
-    const wrapper = render(['client@example.com'], true, { mode: 'reply', initialSubject: 'Re: Project update' });
+    const focus = vi.fn();
+    const FocusableChips = defineComponent({
+      setup(_, { expose }) {
+        expose({ focus });
+        return () => h('recipient-chips-stub');
+      },
+    });
+    const wrapper = render(
+      ['client@example.com'], true, { mode: 'reply', initialSubject: 'Re: Project update' },
+      { RecipientChips: FocusableChips },
+    );
     await flushPromises();
 
     const line = wrapper.get('[data-testid="compose-addressing"]');
@@ -344,6 +356,8 @@ describe('composer fields and actions', () => {
     expect(wrapper.find('.compose-subject').exists()).toBe(false);
 
     await line.trigger('click');
+    await flushPromises();
+    expect(focus).toHaveBeenCalledTimes(1);
     expect(wrapper.find('[data-testid="compose-addressing"]').exists()).toBe(false);
     expect(wrapper.find('recipient-chips-stub').exists()).toBe(true);
     expect((wrapper.get('.compose-subject').element as HTMLInputElement).value).toBe('Re: Project update');
