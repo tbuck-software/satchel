@@ -84,7 +84,11 @@ const trap = useFocusTrap(windowRef, {
   isOpen: () => composer.isOpen,
   moveFocusIn: () => false,
 });
-const composerHeading = computed(() => t(composerModeTitleKey(request.value?.mode ?? 'new')));
+// The desktop window carries the subject, as a window title would; the phone's
+// navigation bar keeps saying what the screen is.
+const composerHeading = computed(() => (ui.isMobile
+  ? t(composerModeTitleKey(request.value?.mode ?? 'new'))
+  : composer.title));
 const windowStyle = computed(() => {
   if (maximized.value || ui.isMobile) {
     return {
@@ -467,10 +471,10 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
   pointer-events: auto;
-  border: 1px solid color-mix(in srgb, var(--border-color) 78%, white 8%);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
   background: var(--bg-surface);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.32), 0 1px 0 rgba(255, 255, 255, 0.035) inset;
+  box-shadow: var(--shadow-lg);
   backdrop-filter: blur(28px) saturate(125%);
   -webkit-backdrop-filter: blur(28px) saturate(125%);
   transition: transform var(--duration-spatial) var(--ease-out), width var(--duration-slow) var(--ease-out), height var(--duration-slow) var(--ease-out), inset var(--duration-slow) var(--ease-out), border-radius var(--duration-slow) var(--ease-out);
@@ -517,12 +521,12 @@ onBeforeUnmount(() => {
 
 .composer-chrome {
   min-width: 0;
-  height: 58px;
+  height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 0 12px 0 22px;
+  padding: 0 8px 0 22px;
   border-bottom: 1px solid var(--border-color-muted);
   cursor: grab;
   touch-action: none;
@@ -547,10 +551,11 @@ onBeforeUnmount(() => {
 .composer-heading { min-width: 0; }
 
 .composer-heading strong {
+  display: block;
   min-width: 0;
   overflow: hidden;
   color: var(--text-primary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-md);
   font-weight: var(--weight-strong);
   letter-spacing: 0.01em;
   text-overflow: ellipsis;
@@ -562,27 +567,6 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--border-color-muted);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--bg-base) 44%, transparent);
-}
-
-.composer-window-actions button {
-  width: 34px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-
-.composer-window-actions button:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .composer-error {

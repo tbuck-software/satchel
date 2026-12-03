@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import CardButton from '@/components/ui/CardButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import IconButton from '@/components/ui/IconButton.vue';
+import { X } from 'lucide';
 import { computed, nextTick, ref, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useContactsStore } from '@/stores/contacts';
@@ -313,7 +315,7 @@ defineExpose({ focus: () => inputRef.value?.focus() });
     >
       {{ recipientChipLabel(value) }}
       <span v-if="!isValidRecipient(value)" class="sr-only">{{ t('compose.recipients.invalidMarker') }}</span>
-      <IconButton :title="t('compose.recipients.remove', { address: value })" class="chip-remove" @click.stop="remove(index)">×</IconButton>
+      <IconButton :title="t('compose.recipients.remove', { address: value })" size="sm" class="chip-remove" @click.stop="remove(index)"><AppIcon :icon="X" size="sm" /></IconButton>
     </span>
     <input
       ref="inputRef"
@@ -458,21 +460,20 @@ defineExpose({ focus: () => inputRef.value?.focus() });
   box-shadow: 0 0 0 2px var(--accent-primary) inset;
 }
 
-.chip-remove {
-  background: transparent;
-  border: 0;
-  color: var(--text-secondary);
-  cursor: pointer;
-  font-size: var(--font-size-md);
-  line-height: 1;
-  padding: 0 2px;
+/* The remove button sits inside the chip's line instead of setting its height. */
+.chip .chip-remove {
+  width: 18px;
+  height: 18px;
+  margin-inline-end: -4px;
+  border-radius: var(--radius-full);
+  color: var(--text-tertiary);
 }
 
 /* A touch target without a tall chip: the 44px hit area reaches past the
    chip's edges instead of stretching the To row to two lines. */
 @media (pointer: coarse) {
-  .chip-remove {
-    margin-block: -10px;
+  .chip .chip-remove {
+    margin-block: -13px;
     margin-inline-end: -8px;
   }
 }

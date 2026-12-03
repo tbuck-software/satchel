@@ -151,6 +151,8 @@ test('editable composer lines stay close to the text height', async ({ page }) =
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   const writer = composer.locator('.ProseMirror').first();
   await writer.fill('One line.');
+  // The reply's quote waits folded until it is opened.
+  await composer.getByTestId('compose-history-toggle').click();
   for (const editor of [writer, composer.locator('[data-composer-history] .ProseMirror')]) {
     const ratio = await editor.locator('p').first().evaluate((line) =>
       line.getBoundingClientRect().height / parseFloat(getComputedStyle(line).fontSize));

@@ -1076,12 +1076,14 @@
     "context": {
       "empty": "No messages in this conversation.",
       "hide": "Hide conversation",
+      "hideQuoted": "Hide quoted text",
       "included": "History is included",
       "loadFailed": "Could not load the conversation: {error}",
       "loading": "Loading history…",
       "noTextContent": "(No text content)",
       "remove": "Remove quoted history from this message",
-      "show": "Show conversation | Show conversation (1 message) | Show conversation ({count} messages)"
+      "show": "Show conversation | Show conversation (1 message) | Show conversation ({count} messages)",
+      "showQuoted": "Show quoted text"
     },
     "crypto": {
       "addRecipientsFirst": "Add recipients before encrypting.",
@@ -1204,6 +1206,7 @@
       "ccBccFrom": "Cc/Bcc, From:",
       "ccPlaceholder": "Name or email",
       "collapseCcBcc": "Collapse Cc and Bcc",
+      "editAddressing": "Edit recipients and subject",
       "invalid": "This is not a valid email address.",
       "invalidMarker": "(not a valid address)",
       "remove": "Remove {address}",

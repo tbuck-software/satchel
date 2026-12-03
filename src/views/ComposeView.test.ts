@@ -319,18 +319,45 @@ describe('composer fields and actions', () => {
     }
   });
 
-  it('keeps the sender and recipients before the subject and body in DOM order', async () => {
+  it('keeps recipients before the subject and body, and the sender beside Send', async () => {
     const wrapper = render(['boss@example.com'], true, {
       initialCc: ['copy@example.com'], initialBcc: ['private@example.com'],
     });
     await flushPromises();
 
+    // From waits beside Send, the last thing checked before sending.
     const fields = wrapper.findAll('select.sender-select, recipient-chips-stub, .compose-subject, .plain-editor');
     expect(fields.map((field) => field.element.tagName)).toEqual([
-      'SELECT', 'RECIPIENT-CHIPS-STUB', 'RECIPIENT-CHIPS-STUB', 'RECIPIENT-CHIPS-STUB', 'INPUT', 'TEXTAREA',
+      'RECIPIENT-CHIPS-STUB', 'RECIPIENT-CHIPS-STUB', 'RECIPIENT-CHIPS-STUB', 'INPUT', 'TEXTAREA', 'SELECT',
     ]);
     expect((wrapper.get('select.sender-select').element as HTMLSelectElement).value).toBe('account-1|me@example.com');
-    expect(wrapper.get('.footer').find('select').exists()).toBe(false);
+    expect(wrapper.get('.footer').find('select.sender-select').exists()).toBe(true);
+  });
+
+  it('folds a reply\'s addressing into one line that opens the fields', async () => {
+    const wrapper = render(['client@example.com'], true, { mode: 'reply', initialSubject: 'Re: Project update' });
+    await flushPromises();
+
+    const line = wrapper.get('[data-testid="compose-addressing"]');
+    expect(line.text()).toContain('client@example.com');
+    expect(wrapper.find('recipient-chips-stub').exists()).toBe(false);
+    expect(wrapper.find('.compose-subject').exists()).toBe(false);
+
+    await line.trigger('click');
+    expect(wrapper.find('[data-testid="compose-addressing"]').exists()).toBe(false);
+    expect(wrapper.find('recipient-chips-stub').exists()).toBe(true);
+    expect((wrapper.get('.compose-subject').element as HTMLInputElement).value).toBe('Re: Project update');
+  });
+
+  it('keeps the fields open for a new message and an invalid reply address', async () => {
+    const fresh = render(['client@example.com'], true, { mode: 'new' });
+    await flushPromises();
+    expect(fresh.find('[data-testid="compose-addressing"]').exists()).toBe(false);
+
+    const broken = render(['not an address'], true, { mode: 'reply' });
+    await flushPromises();
+    expect(broken.find('[data-testid="compose-addressing"]').exists()).toBe(false);
+    expect(broken.find('recipient-chips-stub').exists()).toBe(true);
   });
 
   it('names all utility actions and advertises the platform send shortcut', async () => {
@@ -455,6 +482,13 @@ describe.each([true, false])('outgoing conversation history, plain text: %s', (p
     const restoredDraftInput = harness.draftSetup.mock.calls[1]![0].buildInput()!;
     expect(restoredDraftInput.body).toBe(payload.body);
     expect(restoredDraftInput.bodyHtml).toBe(payload.bodyHtml);
+    // A reply's quote waits folded; the folded quote is still sent (above).
+    const toggle = restored.find('[data-testid="compose-history-toggle"]');
+    if (mode !== 'forward') {
+      expect(toggle.attributes('aria-expanded')).toBe('false');
+      expect(restored.find('button[title="Remove quoted history from this message"]').exists()).toBe(false);
+      await toggle.trigger('click');
+    }
     await restored.get('button[title="Remove quoted history from this message"]').trigger('click');
     await flushPromises();
     expect(restored.find('.history-control').exists()).toBe(false);

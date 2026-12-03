@@ -2,6 +2,7 @@
 import { useActionClock } from '@/composables/useActionClock';
 import { useTextareaAutosize } from '@vueuse/core';
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { attachmentBytes, encodeBase64 } from '@/utils/attachmentBytes';
 import { useI18n } from 'vue-i18n';
@@ -236,6 +237,13 @@ const quotedHistory = deferredChangeTracker(
   250,
 );
 const hasQuotedHistory = ref(quotedHistory.current());
+const historyFoldRequested = ref(true);
+/** Folded only while it is a reply's quote; a forward's message stays in view. */
+const historyFolded = computed({
+  get: () => historyFoldRequested.value && hasQuotedHistory.value
+    && (props.mode === 'reply' || props.mode === 'reply-all'),
+  set: (folded: boolean) => { historyFoldRequested.value = folded; },
+});
 /**
  * The quote below already holds every message of the thread (one intro line
  * per quoted message): "Show conversation" would open them a second time.
@@ -285,6 +293,46 @@ function openPhoneFold() {
 const startsInRecipients = computed(
   () => props.mode === 'new' && props.initialTo.length === 0 && !props.initialDraftId,
 );
+
+/*
+ * A reply already knows where it goes. On the desktop its From/To/Subject
+ * rows fold into one "To: names" line so the answer starts at the top; a
+ * click, a recipient drag or an invalid address opens them.
+ */
+const addressingOpen = ref(false);
+const addressingFolded = computed(() =>
+  !isPhone.value
+  && !addressingOpen.value
+  && !mergeSource.value
+  && (props.mode === 'reply' || props.mode === 'reply-all')
+  && to.value.length > 0
+  && [...to.value, ...cc.value, ...bcc.value].every(isValidRecipient));
+
+/** Names the thread already knows for an address, so the line reads as people. */
+const knownRecipientNames = computed(() => {
+  const names = new Map<string, string>();
+  const threadId = props.threadId;
+  if (!threadId) return names;
+  for (const message of messagesStore.getByThread(threadId)) {
+    for (const person of [message.from, ...message.to, ...(message.cc ?? [])]) {
+      const name = person?.name?.trim();
+      const email = person?.email?.trim().toLowerCase();
+      if (name && email && name.toLowerCase() !== email) names.set(email, name);
+    }
+  }
+  return names;
+});
+
+function recipientSummary(tokens: readonly string[]): string {
+  return tokens
+    .map((token) => knownRecipientNames.value.get(token.trim().toLowerCase()) ?? recipientChipLabel(token))
+    .join(', ');
+}
+
+function openAddressing() {
+  addressingOpen.value = true;
+  void nextTick(() => toFieldRef.value?.focus());
+}
 const attachmentZoneRef = ref<InstanceType<typeof AttachmentDropZone> | null>(null);
 const attachTitle = computed(() => (attachments.value.length > 0
   ? t('compose.toolbar.attachWithCount', { count: attachments.value.length })
@@ -355,6 +403,7 @@ const recipientDrop = useRecipientDrop({
   disabled: () => sending.value || mergeSource.value !== null,
   onActiveChange: (active) => {
     if (active) {
+      addressingOpen.value = true;
       if (!showCcBcc.value && !isPhone.value) {
         showCcBcc.value = true;
         ccBccOpenedForDrag = true;
@@ -1586,7 +1635,7 @@ defineExpose({
     <!-- The header carries the title alone. Template and Save live in the
          footer beside Send, Discard in the options panel. -->
     <header v-if="!props.embedded" class="compose-header">
-      <h2>{{ defaultComposerTitle() }}</h2>
+      <h2>{{ addressingFolded ? subject || defaultComposerTitle() : defaultComposerTitle() }}</h2>
     </header>
 
     <div v-if="popoutUndo || popoutNotice" class="compose-after-send">
@@ -1656,17 +1705,21 @@ defineExpose({
     <!-- On the phone the fields and the body scroll as one column; on the
          desktop this wrapper is display: contents and changes nothing. -->
     <div ref="scrollRef" class="compose-scroll" data-testid="compose-scroll">
-    <div v-if="!isPhone" class="row sender-row">
-      <label class="label" :for="senderFieldId">{{ $t('common.from') }}</label>
-      <ComposerSenderField
-        :id="senderFieldId"
-        :choices="identityChoices"
-        :value="currentIdentityKey"
-        :needs-selection="missingBackupSender !== null"
-        :disabled="sending"
-        @change="onIdentitySelected"
-      />
-    </div>
+    <AppButton
+      v-if="addressingFolded"
+      variant="ghost"
+      class="compose-addressing"
+      :title="$t('compose.recipients.editAddressing')"
+      data-testid="compose-addressing"
+      @click="openAddressing"
+    >
+      <span class="compose-addressing__label">{{ $t('common.to') }}:</span>
+      <span class="compose-addressing__names">{{ recipientSummary(to) }}</span>
+      <template v-if="cc.length > 0">
+        <span class="compose-addressing__label">{{ $t('common.cc') }}:</span>
+        <span class="compose-addressing__names">{{ recipientSummary(cc) }}</span>
+      </template>
+    </AppButton>
 
     <MailMergeBar
       v-if="mergeSource"
@@ -1676,7 +1729,7 @@ defineExpose({
       @change="showMergeSource = true"
       @stop="stopMailMerge"
     />
-    <div v-else class="row recipient-row">
+    <div v-else-if="!addressingFolded" class="row recipient-row">
       <label class="label" :for="toFieldId">{{ $t('common.to') }}</label>
       <RecipientChips
         ref="toFieldRef"
@@ -1717,7 +1770,7 @@ defineExpose({
     </AppButton>
 
     <div
-      v-if="isPhone || showCcBcc"
+      v-if="isPhone || (showCcBcc && !addressingFolded)"
       ref="phoneFoldRef"
       :class="['compose-fold', { 'compose-fold--closed': phoneFoldClosed }]"
       :inert="phoneFoldClosed || undefined"
@@ -1767,7 +1820,7 @@ defineExpose({
       </div>
     </div>
 
-    <div class="row subject-row">
+    <div v-if="!addressingFolded" class="row subject-row">
       <label class="label" :for="subjectFieldId">{{ $t('common.subject') }}</label>
       <input
         :id="subjectFieldId"
@@ -1848,14 +1901,30 @@ defineExpose({
         <!-- The note heads the quote it is about, under the signature, instead
              of sitting above the subject line, far from what it removes. -->
         <div v-if="hasQuotedHistory" class="history-control" @click.stop>
-          <span>{{ $t('compose.context.included') }}</span>
-          <!-- Named, not a bare ×: it drops the whole quote, and a lone glyph
-               beside a sentence read as closing the note. -->
-          <AppButton variant="ghost" size="sm" :title="$t('compose.context.remove')" :disabled="sending" @click="removeQuotedHistory">
-            <template #icon><AppIcon :icon="X" size="sm" /></template>
-            {{ $t('common.remove') }}
+          <!-- A reply's quote is reference, not text being written: it waits
+               behind one control, still sent, until it is wanted. -->
+          <AppButton
+            variant="soft"
+            size="sm"
+            class="history-toggle"
+            :title="historyFolded ? $t('compose.context.showQuoted') : $t('compose.context.hideQuoted')"
+            :aria-expanded="!historyFolded"
+            data-testid="compose-history-toggle"
+            @click="historyFolded = !historyFolded"
+          >
+            <AppIcon :icon="Ellipsis" />
           </AppButton>
+          <template v-if="!historyFolded">
+            <span>{{ $t('compose.context.included') }}</span>
+            <!-- Named, not a bare ×: it drops the whole quote, and a lone glyph
+                 beside a sentence read as closing the note. -->
+            <AppButton variant="ghost" size="sm" :title="$t('compose.context.remove')" :disabled="sending" @click="removeQuotedHistory">
+              <template #icon><AppIcon :icon="X" size="sm" /></template>
+              {{ $t('common.remove') }}
+            </AppButton>
+          </template>
         </div>
+        <div v-show="!historyFolded" class="history-body">
         <textarea
           v-if="plainTextCompose"
           ref="historyTextarea"
@@ -1882,6 +1951,7 @@ defineExpose({
           @paste-files="composerInlineAttachments.addPastedFiles"
           @submit="send"
         />
+        </div>
       </div>
       <ComposerThreadContext v-if="contextThreadId && !quoteHoldsWholeThread" :thread-id="contextThreadId" />
     </div>
@@ -2027,6 +2097,18 @@ defineExpose({
           </div>
         </details>
         <span class="footer-spacer" />
+        <!-- From sits with Send: it is the last thing checked before sending,
+             and a row of its own above To cost the answer a line. -->
+        <ComposerSenderField
+          v-if="!isPhone"
+          :id="senderFieldId"
+          class="footer-sender"
+          :choices="identityChoices"
+          :value="currentIdentityKey"
+          :needs-selection="missingBackupSender !== null"
+          :disabled="sending"
+          @change="onIdentitySelected"
+        />
         <AppButton
           v-if="!props.embedded && supportsBackend"
           variant="ghost"
@@ -2131,6 +2213,14 @@ defineExpose({
   margin-bottom: var(--space-xs);
   color: var(--text-tertiary);
   font-size: var(--font-size-xs);
+}
+
+.compose .history-toggle {
+  height: 20px;
+  min-height: 20px;
+  padding-inline: var(--space-sm);
+  border-radius: var(--radius-full);
+  color: var(--text-secondary);
 }
 
 .plain-editor {
@@ -2346,10 +2436,9 @@ textarea:focus {
 
 /* Composer window layout */
 .compose {
-  /* Labels sit in a column of their own; every value — field, body text,
-     attachments — starts at the same left edge after it. */
+  /* Field labels sit in a column of their own. The body does not: indenting
+     the answer to line up with field values left a blank strip beside it. */
   --compose-label-w: 64px;
-  --compose-value-x: calc(var(--compose-label-w) + var(--space-sm));
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -2432,6 +2521,53 @@ textarea:focus {
   border-bottom: 1px solid var(--border-color);
 }
 
+/* The folded addressing of a reply: one line, the names in the accent, the
+   whole line the way into the fields. */
+.compose .compose-addressing {
+  flex: none;
+  justify-content: flex-start;
+  gap: var(--space-xs);
+  min-width: 0;
+  max-width: 100%;
+  margin-inline: calc(-1 * var(--space-xs));
+  padding-inline: var(--space-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--weight-regular);
+}
+
+.compose-addressing__label {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.compose-addressing__names {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-accent);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compose-addressing__names + .compose-addressing__label {
+  margin-inline-start: var(--space-sm);
+}
+
+/* From beside Send: quiet, and giving way before the tools do. */
+.compose .footer-sender {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 15rem;
+  margin-inline-end: var(--space-xs);
+}
+
+.compose .footer-sender :deep(.sender-select) {
+  min-height: 32px;
+  padding-block: 0;
+  color: var(--text-secondary);
+  text-align: right;
+  text-align-last: right;
+}
+
 /* Where typing goes: the focused field's rule and label take the accent. */
 .compose .row:focus-within {
   border-bottom-color: var(--accent-primary);
@@ -2488,7 +2624,7 @@ textarea:focus {
   min-height: min(8.5rem, 30vh);
   display: flex;
   flex-direction: column;
-  padding: var(--space-md) 0 var(--space-xl) var(--compose-value-x);
+  padding: var(--space-md) 0 var(--space-xl);
   cursor: text;
 }
 
@@ -2555,7 +2691,7 @@ textarea:focus {
    scrolls, and the count on Attach says they are there. */
 .compose .compose-attachments {
   flex: none;
-  margin: 0 0 0 var(--compose-value-x);
+  margin: 0;
   padding: var(--space-xs) 0;
   border: 0;
   border-bottom: var(--border-muted);

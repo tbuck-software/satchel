@@ -189,8 +189,10 @@ useDismissable(
 
 <template>
   <div ref="rootRef" :class="['sig-block', { 'sig-block--inline': inline }]" data-composer-signature>
-    <div v-if="!inline" class="sig-head">
-      <span class="sig-title">{{ $t('compose.signature.title') }}</span>
+    <!-- The signature reads as the message's last lines; its controls show
+         where the pointer or focus is, or while it carries an edit. -->
+    <div v-if="!inline" :class="['sig-head', { 'sig-head--shown': menuOpen || overrideActive }]">
+      <span class="sig-title sr-only">{{ $t('compose.signature.title') }}</span>
       <template v-if="overrideActive">
         <span class="sig-edited" :title="$t('compose.signature.customizedTitle')">{{ $t('compose.signature.customized') }}</span>
         <AppButton
@@ -296,10 +298,9 @@ useDismissable(
 
 <style scoped>
 .sig-block {
+  position: relative;
   flex: none;
-  margin: 14px 2px 2px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border-color-muted);
+  margin: var(--space-md) 0 2px;
   cursor: default;
 }
 
@@ -321,11 +322,25 @@ useDismissable(
 }
 
 .sig-head {
-  position: relative;
+  position: absolute;
+  top: calc(-1 * var(--space-xs));
+  right: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.sig-block:hover .sig-head,
+.sig-block:focus-within .sig-head,
+.sig-head--shown {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .sig-head { opacity: 1; }
 }
 
 .sig-title {

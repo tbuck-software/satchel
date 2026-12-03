@@ -94,11 +94,6 @@ const RAW_COLOR_EXEMPT_FILES: Record<string, string> = {
  */
 const KNOWN_RAW_COLORS: KnownViolation[] = [
   {
-    file: 'src/components/mail/ComposerHost.vue',
-    count: 3,
-    reason: 'Floating-composer shadow stack, hand-mixed.',
-  },
-  {
     file: 'src/components/mail/ExternalLinkDialog.vue',
     count: 1,
     reason: 'Dialog shadow; --shadow-lg covers it.',
@@ -141,7 +136,7 @@ const KNOWN_RAW_COLORS: KnownViolation[] = [
 ];
 
 // Only ever lower this. See KNOWN_RAW_COLORS.
-const MAX_KNOWN_RAW_COLORS = 24;
+const MAX_KNOWN_RAW_COLORS = 21;
 
 // ---------------------------------------------------------------------------
 // Rule 2 — no Tailwind default palette, only the classes bridged in tailwind.css.
