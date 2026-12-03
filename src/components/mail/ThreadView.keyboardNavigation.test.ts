@@ -206,7 +206,9 @@ describe('thread message keyboard navigation', () => {
     const wrapper = render();
     await flushPromises();
 
-    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(2);
+    // Two earlier messages sit in the column folded, not behind a button.
+    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(4);
+    expect(wrapper.findAll('[data-collapsed="true"]')).toHaveLength(2);
     expect(moveThreadMessageFocus(-1)).toBe(true);
     await nextTick();
 

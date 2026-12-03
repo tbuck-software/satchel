@@ -43,6 +43,8 @@ const props = withDefaults(
      * up here would only compete with it.
      */
     replyInReader?: boolean;
+    /** We sent a message in this thread; Send again copies the newest one. */
+    canResend?: boolean;
     /** Number of downloadable attachments across the thread. */
     attachmentCount?: number;
     readerZoom?: number;
@@ -63,6 +65,7 @@ const props = withDefaults(
     senderAddress: '',
     canReply: true,
     replyInReader: false,
+    canResend: true,
     attachmentCount: 0,
     readerZoom: 100,
     position: 0,
@@ -320,7 +323,7 @@ function runExport(format: ExportFormat) {
         <template #icon><AppIcon :icon="Reply" /></template>
         <template v-if="hint('reply')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('reply')?.label }}</kbd></template>
       </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.resend')" @select="run('resend')">
+      <MenuItem v-if="canResend" :label="$t('thread.toolbar.resend')" @select="run('resend')">
         <template #icon><AppIcon :icon="Send" /></template>
       </MenuItem>
       <MenuItem :label="$t('common.forward')" :aria-keyshortcuts="hint('forward')?.aria" @select="run('forward')">

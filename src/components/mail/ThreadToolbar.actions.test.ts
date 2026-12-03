@@ -100,6 +100,13 @@ describe('thread toolbar filing actions', () => {
     expect(done.emitted('archive')).toBeUndefined();
   });
 
+  it('leaves Send again out of a thread we never wrote in', async () => {
+    const wrapper = render({ canReply: true, canResend: false });
+    await openMenu(wrapper);
+    expect(menuItem(wrapper, 'Send again')).toBeFalsy();
+    expect(menuItem(wrapper, 'Forward')).toBeTruthy();
+  });
+
   it('leaves Reply to the reader (foot or draft card) and the menu when it has one', async () => {
     const plain = render({ canReply: true });
     expect(plain.find('.thread-toolbar button[title^="Reply"]').exists()).toBe(true);

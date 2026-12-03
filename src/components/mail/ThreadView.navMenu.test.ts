@@ -271,8 +271,8 @@ describe('the phone thread\'s nav-bar ⋯', () => {
     harness.messages = [sent('message-1', 0), sent('message-2', 1), sent('message-3', 2)];
     const wrapper = render();
     await settle();
-    // The earlier messages wait behind "Show earlier".
-    await wrapper.get('.thread-earlier-row').trigger('click');
+    // Two earlier messages render folded in place.
+    expect(wrapper.find('.thread-earlier-row').exists()).toBe(false);
 
     expect(bubbles(wrapper)).toEqual([
       { id: 'message-1', host: false, inlineMenu: true },
