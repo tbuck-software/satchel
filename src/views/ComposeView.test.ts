@@ -168,6 +168,7 @@ vi.mock('@/composables/useComposerSignature', () => ({
 vi.mock('@/composables/useComposerTransport', () => ({
   useComposerTransport: () => ({
     commandsAvailable: () => true,
+    nativeWindowAvailable: () => false,
     sendMessage: harness.sendMessage,
     undoSend: harness.undoSend,
   }),

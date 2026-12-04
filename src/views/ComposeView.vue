@@ -43,7 +43,6 @@ import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, i
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
 import { useAttachmentActions } from '@/composables/useAttachmentActions';
-import { backendSupportsNativeCommands } from '@/services/backend';
 import { useComposerCloseGuard } from '@/composables/useComposerCloseGuard';
 import {
   useComposerDraftPersistence,
@@ -625,7 +624,7 @@ const {
 } = useComposerCloseGuard({
   embedded: () => props.embedded,
   standalone: () => route.query.standalone === '1',
-  supportsNativeWindow: backendSupportsNativeCommands(),
+  supportsNativeWindow: composerTransport.nativeWindowAvailable(),
   initialized,
   currentState: currentDraftState,
   hasSavedDraft: () => draftRevision.value !== null,

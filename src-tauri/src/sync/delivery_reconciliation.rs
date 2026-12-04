@@ -32,27 +32,32 @@ impl DeliveryRecord {
     }
 
     fn announce(&self, app: &tauri::AppHandle, id: &str) {
-        let (event, payload) = match self {
+        match self {
             Self::Completed {
                 thread_id,
                 message_id,
-            } => (
-                "outbox:sent",
-                serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
-                    "thread_id": thread_id, "message_id": message_id }),
-            ),
-            Self::Delivered { error } => (
-                "outbox:failed",
-                serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
-                    "status": "delivered", "error": error }),
-            ),
-            Self::Unknown { error } => (
-                "outbox:failed",
-                serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
-                    "status": "delivery_unknown", "error": error }),
-            ),
-        };
-        let _ = app.emit(event, payload);
+            } => {
+                let _ = app.emit(
+                    "outbox:sent",
+                    serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
+                        "thread_id": thread_id, "message_id": message_id }),
+                );
+            }
+            Self::Delivered { error } => {
+                let _ = app.emit(
+                    "outbox:failed",
+                    serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
+                        "status": "delivered", "error": error }),
+                );
+            }
+            Self::Unknown { error } => {
+                let _ = app.emit(
+                    "outbox:failed",
+                    serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
+                        "status": "delivery_unknown", "error": error }),
+                );
+            }
+        }
     }
 }
 

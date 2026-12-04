@@ -3,6 +3,7 @@ import {
   backendResolveSignature,
   backendSendMessage,
   backendCommandsAvailable,
+  backendSupportsNativeCommands,
   backendUndoOutboxSend,
 } from '@/services/backend';
 import type {
@@ -76,6 +77,7 @@ export function useComposerTransport() {
     resolvedSignature,
     signaturePreviewLoading,
     commandsAvailable,
+    nativeWindowAvailable: backendSupportsNativeCommands,
     refreshSignaturePreview,
     sendMessage,
     undoSend,
