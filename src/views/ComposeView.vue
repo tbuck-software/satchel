@@ -83,7 +83,7 @@ import {
   normalizeOwnedAddresses,
   replyThreadPrefill,
 } from '@/utils/composerThreadPrefill';
-import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, type ComposerDraftState } from '@/utils/composerDraftState';
+import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState } from '@/utils/composerDraftState';
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 
 const SendLaterMenu = defineAsyncComponent(() => import('@/components/mail/SendLaterMenu.vue'));
@@ -582,6 +582,32 @@ const {
   fromAddress,
   t,
 });
+/**
+ * A fresh reply opens with someone else's mail plus reply defaults. An editor
+ * normalization (e.g. another empty paragraph) is not a draft. Keep real
+ * changes to recipients, subject, delivery options, quote or signature edits.
+ */
+let freshReplyPrefill: string | null = null;
+
+function replyPrefillSnapshot(state: ComposerDraftState) {
+  return composerDraftSnapshot({
+    ...state,
+    body: historyText.value,
+    bodyHtml: state.plainText ? null : historyHtml.value,
+    signatureId: null,
+    signatureVariant: 'auto',
+  });
+}
+function hasDraftContent() {
+  const state = currentDraftState();
+  if (freshReplyPrefill === null) return hasMeaningfulComposerContent(state);
+  return hasMeaningfulComposerContent({
+    body: writingText.value,
+    bodyHtml: state.plainText ? null : writingHtml.value,
+    attachments: state.attachments,
+  }) || replyPrefillSnapshot(state) !== freshReplyPrefill;
+}
+
 const {
   draftId,
   serverRevision: draftRevision,
@@ -606,6 +632,7 @@ const {
     : null,
   initialContentUnsaved: () => props.initialBodyUnsaved && Boolean(props.initialBody.trim()),
   canSave: () => missingBackupSender.value === null,
+  hasMeaningfulContent: hasDraftContent,
   drafts: draftsStore,
   t,
   onCaughtUp: () => localBackup.clear(),
@@ -627,6 +654,7 @@ const {
   supportsNativeWindow: composerTransport.nativeWindowAvailable(),
   initialized,
   currentState: currentDraftState,
+  hasMeaningfulContent: hasDraftContent,
   hasSavedDraft: () => draftRevision.value !== null,
   persistDraft: persistLatestDraft,
   finishDraftPersistence,
@@ -638,6 +666,7 @@ const localBackup = useComposerLocalBackup({
   enabled: initialized,
   draftId,
   content: backupContent,
+  hasMeaningfulContent: () => draftRevision.value !== null || hasDraftContent(),
 });
 const editorClaim = useDraftEditorClaim(draftId, {
   // Another window has this draft and was brought forward; this one steps aside.
@@ -1008,6 +1037,9 @@ onMounted(async () => {
   } finally {
     // Whatever failed above, typing from here on is tracked, autosaved and
     // guarded on close.
+    if (!fromDraft && (props.mode === 'reply' || props.mode === 'reply-all')) {
+      freshReplyPrefill = replyPrefillSnapshot(currentDraftState());
+    }
     captureCloseBaseline();
     initialized.value = true;
     if (props.initialBodyUnsaved && props.initialBody.trim()) localBackup.keep();

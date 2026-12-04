@@ -146,24 +146,28 @@ vi.mock('@/composables/useComposerInlineAttachments', () => ({
   }),
 }));
 vi.mock('@/composables/useComposerSignature', () => ({
-  useComposerSignature: () => ({
-    load: vi.fn().mockResolvedValue(undefined),
-    availableSignatures: ref(harness.signatures),
-    selectedSignatureId: ref<string | null>(harness.signatures[0]?.id ?? null),
-    signatureVariant: ref('full'),
-    signaturePreviewLoading: ref(false),
-    signatureOverrideText: ref<string | null>(null),
-    signatureOverrideHtml: ref<string | null>(null),
-    signatureDisplayHtml: ref<string | null>(null),
-    signatureDisplayText: ref<string | null>(null),
-    signatureOverrideActive: ref(false),
-    clearOverride: vi.fn(),
-    syncSelection: vi.fn(),
-    refreshPreview: vi.fn().mockResolvedValue(undefined),
-    select: vi.fn(),
-    selectVariant: vi.fn(),
-    edit: vi.fn(),
-  }),
+  useComposerSignature: () => {
+    const selectedSignatureId = ref<string | null>(harness.signatures[0]?.id ?? null);
+    const signatureVariant = ref('auto');
+    return {
+      load: vi.fn().mockResolvedValue(undefined),
+      availableSignatures: ref(harness.signatures),
+      selectedSignatureId,
+      signatureVariant,
+      signaturePreviewLoading: ref(false),
+      signatureOverrideText: ref<string | null>(null),
+      signatureOverrideHtml: ref<string | null>(null),
+      signatureDisplayHtml: ref<string | null>(null),
+      signatureDisplayText: ref<string | null>(null),
+      signatureOverrideActive: ref(false),
+      clearOverride: vi.fn(),
+      syncSelection: vi.fn(),
+      refreshPreview: vi.fn().mockResolvedValue(undefined),
+      select: (id: string | null) => { selectedSignatureId.value = id; },
+      selectVariant: (variant: string) => { signatureVariant.value = variant; },
+      edit: vi.fn(),
+    };
+  },
 }));
 vi.mock('@/composables/useComposerTransport', () => ({
   useComposerTransport: () => ({
@@ -452,6 +456,64 @@ it.each(['reply', 'forward'] as const)('opens scheduling from the split control 
   await wrapper.get('.schedule-info button').trigger('click');
   expect(sendButton(wrapper).find('svg path').exists()).toBe(true);
   wrapper.unmount();
+});
+
+it('ignores a reply-all prefill and blank editor updates without ignoring the sender’s edits', async () => {
+  harness.composePlainText = false;
+  harness.realEditor = true;
+  harness.signatures = [{ id: 'sig-default', name: 'Default' }];
+  let finishQuoteLoad!: () => void;
+  harness.loadAttachmentsForMessages.mockImplementationOnce(() => new Promise<void>((resolve) => {
+    finishQuoteLoad = resolve;
+  }));
+  harness.getByThread.mockReturnValue([{
+    id: 'original', threadId: 'thread-1',
+    from: { name: 'Client', email: 'client@example.com' },
+    to: [{ name: 'Me', email: 'me@example.com' }],
+    cc: [{ name: 'Ada', email: 'ada@example.com' }],
+    subject: 'Project update', bodyText: 'Quoted message', bodyLoaded: false,
+    timestamp: '2026-10-13T10:00:54Z', isRead: true, attachments: [],
+  } satisfies Message]);
+  const wrapper = render([], true, { mode: 'reply-all', threadId: 'thread-1', initialBody: '' }, {
+    RecipientChips: defineComponent({
+      setup(_props, { expose }) {
+        expose({ focus: vi.fn() });
+        return () => h('div');
+      },
+    }),
+  });
+  try {
+    await flushPromises();
+    const persistence = harness.draftSetup.mock.calls[0]![0];
+    expect(persistence.initialized.value).toBe(false);
+    finishQuoteLoad();
+    await flushPromises();
+    expect(persistence.initialized.value).toBe(true);
+    const writer = wrapper.getComponent(EditorContent).props('editor') as Editor;
+    expect(persistence.buildInput()).toMatchObject({
+      cc: ['ada@example.com'], subject: 'Re: Project update', body: expect.stringContaining('Quoted message'),
+    });
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    wrapper.getComponent({ name: 'ComposerSignature' }).vm.$emit('variant-change', 'short');
+    await flushPromises();
+    expect(persistence.buildInput()?.signatureVariant).toBe('short');
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    writer.commands.insertContent('<p>&nbsp;</p>');
+    await flushPromises();
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    await wrapper.get('[data-testid=compose-addressing]').trigger('click');
+    await wrapper.get<HTMLInputElement>('.compose-subject').setValue('Re: Updated reference');
+    expect(persistence.hasMeaningfulContent?.()).toBe(true);
+    await wrapper.get<HTMLInputElement>('.compose-subject').setValue('Re: Project update');
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    writer.commands.insertContent('Actual reply');
+    await flushPromises();
+    expect(persistence.hasMeaningfulContent?.()).toBe(true);
+  } finally { wrapper.unmount(); }
 });
 
 describe.each([true, false])('outgoing conversation history, plain text: %s', (plainText) => {

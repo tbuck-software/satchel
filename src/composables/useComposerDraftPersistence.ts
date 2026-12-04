@@ -44,6 +44,7 @@ export interface ComposerDraftPersistenceOptions {
   drafts: ComposerDraftPersistenceAdapter;
   /** Text entered in a notification is already a user edit at mount time. */
   initialContentUnsaved?: () => boolean;
+  hasMeaningfulContent?: () => boolean;
   /** A restored draft stays in local recovery storage until a sender is chosen. */
   canSave?: () => boolean;
   t: ComposerDraftTranslator;
@@ -74,6 +75,12 @@ const CONFLICT_KEYS = new Set([
   'backend.errors.draftChangedElsewhere',
   'backend.errors.draftGoneElsewhere',
 ]);
+
+export interface DraftSaveOptions {
+  silent?: boolean;
+  /** Explicit window handoff uses a saved draft ID to transport reply context. */
+  forWindowHandoff?: boolean;
+}
 
 interface DraftSaveOutcome {
   id: string | null;
@@ -111,6 +118,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
   let revision = 0;
   let paused = false;
   let savedWithAttachments = false;
+  let handoffsInProgress = 0;
   let autosaveTimer: ReturnType<typeof setInterval> | null = null;
 
   const runner = createCoalescingRunner(saveOnce, () => dirty.value && saveError.value?.kind !== 'conflict');
@@ -144,11 +152,12 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     return dirty.value;
   }
 
-  function isEmptyNewDraft(input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>) {
-    return (
-      !draftId.value
-      && !hasMeaningfulComposerContent(input)
-    );
+  function isEmptyNewDraft(input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>, forWindowHandoff = false) {
+    if (draftId.value) return false;
+    const meaningful = forWindowHandoff
+      ? hasMeaningfulComposerContent(input)
+      : options.hasMeaningfulContent?.() ?? hasMeaningfulComposerContent(input);
+    return !meaningful;
   }
 
   /** Sending and saving both resolve a revision conflict through the same recovery UI. */
@@ -162,7 +171,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
   async function saveOnce(): Promise<DraftSaveOutcome> {
     changes.settle();
     const input = options.buildInput();
-    if (!input || isEmptyNewDraft(input) || options.canSave?.() === false) {
+    if (!input || isEmptyNewDraft(input, handoffsInProgress > 0) || options.canSave?.() === false) {
       return { id: null, remoteError: null, error: null };
     }
 
@@ -209,8 +218,17 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     }
   }
 
-  async function persist(saveOptions: { silent?: boolean } = {}): Promise<string | null> {
+  async function persist(saveOptions: DraftSaveOptions = {}): Promise<string | null> {
     if (paused) return null;
+    if (saveOptions.forWindowHandoff) handoffsInProgress += 1;
+    try {
+      return await reportSave(saveOptions);
+    } finally {
+      if (saveOptions.forWindowHandoff) handoffsInProgress -= 1;
+    }
+  }
+
+  async function reportSave(saveOptions: DraftSaveOptions): Promise<string | null> {
     const outcome = await runner.run();
     if (outcome.remoteError) {
       options.status.value = {
@@ -232,7 +250,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
    * Closing or handing off must not treat a successful write of an older
    * revision as proof that the current editor is on disk.
    */
-  async function persistLatest(saveOptions: { silent?: boolean } = {}): Promise<string | null> {
+  async function persistLatest(saveOptions: DraftSaveOptions = {}): Promise<string | null> {
     let savedId: string | null;
     do {
       savedId = await persist(saveOptions);

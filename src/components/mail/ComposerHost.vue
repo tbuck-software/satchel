@@ -18,10 +18,11 @@ import { useConfirm } from '@/composables/useConfirm';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import { COMPOSER_DEFAULT_SIZE, COMPOSER_MINIMUM_SIZE, COMPOSER_DOCK_GAP, fitComposerRect, dockComposerRect, resizeComposerRect, type ResizeDirection } from '@/utils/composerGeometry';
 import { useComposeWindow } from '@/composables/useComposeWindow';
+import type { DraftSaveOptions } from '@/composables/useComposerDraftPersistence';
 import { useToastClearance, refreshToastClearance } from '@/composables/useToastClearance';
 
 interface ComposeViewHandle {
-  persistDraft: (options?: { silent?: boolean }) => Promise<string | null>;
+  persistDraft: (options?: DraftSaveOptions) => Promise<string | null>;
   shouldConfirmClose: () => boolean;
   closeWithoutSaving: () => Promise<void>;
   currentDraftId: () => string | null;
@@ -322,8 +323,10 @@ async function openInOwnWindow() {
   closeBusy.value = true;
   popoutError.value = '';
   try {
-    const draftId = await formRef.value?.persistDraft({ silent: true });
-    if (!draftId && (hasUnsavedNotificationReply(formRef.value) || formRef.value?.shouldConfirmClose())) {
+    // The standalone route only receives a draft ID, not reply context.
+    const needsReplyContext = composer.request?.mode === 'reply' || composer.request?.mode === 'reply-all';
+    const draftId = await formRef.value?.persistDraft({ silent: true, forWindowHandoff: needsReplyContext });
+    if (!draftId && (needsReplyContext || hasUnsavedNotificationReply(formRef.value) || formRef.value?.shouldConfirmClose())) {
       popoutError.value = t('compose.draft.saveFailedStaysOpen');
       return;
     }
