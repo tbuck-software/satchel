@@ -5,6 +5,7 @@ import type { BackendDraft } from '@/services/backend';
 const harness = vi.hoisted(() => ({
   messages: [] as Message[],
   drafts: [] as Array<Partial<BackendDraft>>,
+  discarding: new Set<string>(),
   openDraft: vi.fn(),
   openReply: vi.fn(),
 }));
@@ -19,6 +20,7 @@ vi.mock('@/stores/drafts', () => ({
   useDraftsStore: () => ({
     get items() { return harness.drafts; },
     get sorted() { return harness.drafts; },
+    isDiscarding: (id: string) => harness.discarding.has(id),
   }),
 }));
 
@@ -43,6 +45,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   harness.messages = [message('first')];
   harness.drafts = [];
+  harness.discarding.clear();
 });
 
 describe('useThreadReply', () => {
@@ -57,6 +60,13 @@ describe('useThreadReply', () => {
     useThreadReply().reply('thread-1');
     expect(harness.openDraft).toHaveBeenCalledWith('draft-new');
     expect(harness.openReply).not.toHaveBeenCalled();
+  });
+
+  it('does not reopen the discarded draft while its preview is still cached', () => {
+    harness.messages.push(message('surviving', true), message('discarding', true));
+    harness.discarding.add('discarding');
+    useThreadReply().reply('thread-1');
+    expect(harness.openDraft).toHaveBeenCalledWith('surviving');
   });
 
   it('finds the draft in the drafts list when the thread is not loaded', () => {

@@ -14,8 +14,14 @@ import { COMPOSER_BACKUP_STORAGE_KEY, composerBackupPersistence } from '@/persis
 const harness = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   fetchDraft: vi.fn(),
+  discardDraft: vi.fn(),
   draftsLoad: vi.fn(),
   refreshThreads: vi.fn(),
+  refreshHead: vi.fn(),
+  loadThreads: vi.fn(),
+  loadAccounts: vi.fn(),
+  refreshMessages: vi.fn(),
+  loadMessages: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
   resume: vi.fn(),
@@ -44,7 +50,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('@/stores/accounts', () => ({
   useAccountsStore: () => ({
-    load: vi.fn().mockResolvedValue(undefined),
+    load: harness.loadAccounts,
     activeAccountId: 'account-1',
     accounts: [{ id: 'account-1', email: 'me@example.com', displayName: 'Me' }],
     emailAccounts: [{ id: 'account-1', email: 'me@example.com', displayName: 'Me' }],
@@ -63,7 +69,8 @@ vi.mock('@/stores/drafts', () => ({
 vi.mock('@/stores/messages', () => ({
   bodyHtmlWithInlineImages: (message: { bodyHtml?: string }) => message.bodyHtml,
   useMessagesStore: () => ({
-    loadByThread: vi.fn().mockResolvedValue(undefined),
+    loadByThread: harness.loadMessages,
+    refreshThread: harness.refreshMessages,
     getByThread: harness.getByThread,
     loadAttachmentsForMessages: harness.loadAttachmentsForMessages,
   }),
@@ -77,7 +84,8 @@ vi.mock('@/stores/templates', () => ({
 vi.mock('@/stores/threads', () => ({
   useThreadsStore: () => ({
     threads: [],
-    load: vi.fn().mockResolvedValue(undefined),
+    load: harness.loadThreads,
+    refreshHead: harness.refreshHead,
     refreshThreads: harness.refreshThreads,
   }),
 }));
@@ -113,7 +121,7 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
       pause: vi.fn().mockResolvedValue(undefined),
       resume: harness.resume,
       finish: harness.finish,
-      discard: vi.fn().mockResolvedValue(undefined),
+      discard: harness.discardDraft,
       closeWithoutSaving: vi.fn(),
     };
   },
@@ -146,24 +154,28 @@ vi.mock('@/composables/useComposerInlineAttachments', () => ({
   }),
 }));
 vi.mock('@/composables/useComposerSignature', () => ({
-  useComposerSignature: () => ({
-    load: vi.fn().mockResolvedValue(undefined),
-    availableSignatures: ref(harness.signatures),
-    selectedSignatureId: ref<string | null>(harness.signatures[0]?.id ?? null),
-    signatureVariant: ref('full'),
-    signaturePreviewLoading: ref(false),
-    signatureOverrideText: ref<string | null>(null),
-    signatureOverrideHtml: ref<string | null>(null),
-    signatureDisplayHtml: ref<string | null>(null),
-    signatureDisplayText: ref<string | null>(null),
-    signatureOverrideActive: ref(false),
-    clearOverride: vi.fn(),
-    syncSelection: vi.fn(),
-    refreshPreview: vi.fn().mockResolvedValue(undefined),
-    select: vi.fn(),
-    selectVariant: vi.fn(),
-    edit: vi.fn(),
-  }),
+  useComposerSignature: () => {
+    const selectedSignatureId = ref<string | null>(harness.signatures[0]?.id ?? null);
+    const signatureVariant = ref('auto');
+    return {
+      load: vi.fn().mockResolvedValue(undefined),
+      availableSignatures: ref(harness.signatures),
+      selectedSignatureId,
+      signatureVariant,
+      signaturePreviewLoading: ref(false),
+      signatureOverrideText: ref<string | null>(null),
+      signatureOverrideHtml: ref<string | null>(null),
+      signatureDisplayHtml: ref<string | null>(null),
+      signatureDisplayText: ref<string | null>(null),
+      signatureOverrideActive: ref(false),
+      clearOverride: vi.fn(),
+      syncSelection: vi.fn(),
+      refreshPreview: vi.fn().mockResolvedValue(undefined),
+      select: (id: string | null) => { selectedSignatureId.value = id; },
+      selectVariant: (variant: string) => { signatureVariant.value = variant; },
+      edit: vi.fn(),
+    };
+  },
 }));
 vi.mock('@/composables/useComposerTransport', () => ({
   useComposerTransport: () => ({
@@ -238,9 +250,15 @@ beforeEach(() => {
   harness.templatesLoad.mockResolvedValue(undefined);
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
+  harness.discardDraft.mockResolvedValue(undefined);
   harness.initialDraftIdentity = 'draft-1';
   harness.draftsLoad.mockResolvedValue(undefined);
   harness.refreshThreads.mockResolvedValue(undefined);
+  harness.refreshHead.mockResolvedValue(undefined);
+  harness.loadThreads.mockResolvedValue(undefined);
+  harness.loadAccounts.mockResolvedValue(undefined);
+  harness.refreshMessages.mockResolvedValue(undefined);
+  harness.loadMessages.mockResolvedValue(undefined);
   harness.isPopout.mockReturnValue(false);
   harness.getByThread.mockReturnValue([]);
   harness.loadAttachmentsForMessages.mockResolvedValue(undefined);
@@ -250,6 +268,22 @@ beforeEach(() => {
 });
 
 describe('composer fields and actions', () => {
+  it('keeps unsaved composer text and stays open when discard is rejected', async () => {
+    harness.discardDraft.mockRejectedValueOnce(new Error('Definite refusal'));
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('.compose-subject').setValue('Unsaved subject');
+    const discard = wrapper.findAll('button').find(button => button.text() === 'Discard draft')!;
+    await discard.trigger('click');
+    await flushPromises();
+    expect(harness.discardDraft).toHaveBeenCalledOnce();
+    expect(harness.toastError).toHaveBeenCalledOnce();
+    expect(wrapper.emitted('close')).toBeUndefined();
+    expect((wrapper.get('.compose-subject').element as HTMLInputElement).value).toBe('Unsaved subject');
+    expect(discard.attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it('describes an empty subject and keeps Send primary while blocked', async () => {
     const wrapper = render([], false);
     await flushPromises();
@@ -452,6 +486,64 @@ it.each(['reply', 'forward'] as const)('opens scheduling from the split control 
   await wrapper.get('.schedule-info button').trigger('click');
   expect(sendButton(wrapper).find('svg path').exists()).toBe(true);
   wrapper.unmount();
+});
+
+it('ignores a reply-all prefill and blank editor updates without ignoring the sender’s edits', async () => {
+  harness.composePlainText = false;
+  harness.realEditor = true;
+  harness.signatures = [{ id: 'sig-default', name: 'Default' }];
+  let finishQuoteLoad!: () => void;
+  harness.loadAttachmentsForMessages.mockImplementationOnce(() => new Promise<void>((resolve) => {
+    finishQuoteLoad = resolve;
+  }));
+  harness.getByThread.mockReturnValue([{
+    id: 'original', threadId: 'thread-1',
+    from: { name: 'Client', email: 'client@example.com' },
+    to: [{ name: 'Me', email: 'me@example.com' }],
+    cc: [{ name: 'Ada', email: 'ada@example.com' }],
+    subject: 'Project update', bodyText: 'Quoted message', bodyLoaded: false,
+    timestamp: '2026-10-13T10:00:54Z', isRead: true, attachments: [],
+  } satisfies Message]);
+  const wrapper = render([], true, { mode: 'reply-all', threadId: 'thread-1', initialBody: '' }, {
+    RecipientChips: defineComponent({
+      setup(_props, { expose }) {
+        expose({ focus: vi.fn() });
+        return () => h('div');
+      },
+    }),
+  });
+  try {
+    await flushPromises();
+    const persistence = harness.draftSetup.mock.calls[0]![0];
+    expect(persistence.initialized.value).toBe(false);
+    finishQuoteLoad();
+    await flushPromises();
+    expect(persistence.initialized.value).toBe(true);
+    const writer = wrapper.getComponent(EditorContent).props('editor') as Editor;
+    expect(persistence.buildInput()).toMatchObject({
+      cc: ['ada@example.com'], subject: 'Re: Project update', body: expect.stringContaining('Quoted message'),
+    });
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    wrapper.getComponent({ name: 'ComposerSignature' }).vm.$emit('variant-change', 'short');
+    await flushPromises();
+    expect(persistence.buildInput()?.signatureVariant).toBe('short');
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    writer.commands.insertContent('<p>&nbsp;</p>');
+    await flushPromises();
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    await wrapper.get('[data-testid=compose-addressing]').trigger('click');
+    await wrapper.get<HTMLInputElement>('.compose-subject').setValue('Re: Updated reference');
+    expect(persistence.hasMeaningfulContent?.()).toBe(true);
+    await wrapper.get<HTMLInputElement>('.compose-subject').setValue('Re: Project update');
+    expect(persistence.hasMeaningfulContent?.()).toBe(false);
+
+    writer.commands.insertContent('Actual reply');
+    await flushPromises();
+    expect(persistence.hasMeaningfulContent?.()).toBe(true);
+  } finally { wrapper.unmount(); }
 });
 
 describe.each([true, false])('outgoing conversation history, plain text: %s', (plainText) => {
@@ -796,18 +888,66 @@ describe('composer send failure', () => {
     expect(harness.draftsLoad).toHaveBeenCalledTimes(1);
   });
 
-  it('reads back the answered thread, which the list page may no longer carry', async () => {
-    harness.sendMessage.mockResolvedValue({
-      status: 'sent',
+  it.each(['embedded', 'page', 'popout'] as const)(
+    'finishes a confirmed %s send before mailbox reads settle',
+    async (surface) => {
+      harness.isPopout.mockReturnValue(surface === 'popout');
+      // The standalone route must be able to open a brand-new uncached thread.
+      const id = surface === 'page' ? 'new-thread' : 'thread-1';
+      harness.sendMessage.mockResolvedValue({ status: 'sent', thread_id: id, message_id: 'message-1' });
+      const wrapper = render(['boss@example.com'], surface === 'embedded');
+      await flushPromises();
+
+      const pendingRead = new Promise<void>(() => {});
+      harness.loadAccounts.mockReturnValue(pendingRead);
+      harness.loadThreads.mockReturnValue(pendingRead);
+      harness.refreshHead.mockReturnValue(pendingRead);
+      harness.refreshThreads.mockReturnValue(pendingRead);
+      harness.loadMessages.mockReturnValue(pendingRead);
+      harness.refreshMessages.mockReturnValue(pendingRead);
+
+      await send(wrapper);
+
+      expect(wrapper.emitted('sent')).toHaveLength(1);
+      expect(harness.loadThreads).not.toHaveBeenCalled();
+      if (surface === 'popout') {
+        expect(harness.closePopout).toHaveBeenCalledTimes(1);
+        expect(harness.refreshHead).not.toHaveBeenCalled();
+      } else {
+        expect(harness.refreshHead).toHaveBeenCalledTimes(1);
+        expect(harness.refreshThreads).toHaveBeenCalledWith([id]);
+        expect(harness.refreshMessages).toHaveBeenCalledWith(id);
+      }
+      if (surface === 'page') {
+        expect(harness.push).toHaveBeenCalledWith({ name: 'thread', params: { id } });
+      }
+      expect(harness.toastError).not.toHaveBeenCalled();
+      wrapper.unmount();
+    },
+  );
+
+  it('keeps an explicit follow-up when closing and revalidates the affected row', async () => {
+    const followUpAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    harness.fetchDraft.mockResolvedValue({
+      id: 'draft-1',
+      account_id: 'account-1',
       thread_id: 'thread-1',
-      message_id: 'message-1',
-    } as BackendSendMessageResult);
-    const wrapper = render();
+      body: DRAFT_BODY,
+      to: ['boss@example.com'],
+      send_options: { follow_up_at: followUpAt },
+    });
+    harness.sendMessage.mockResolvedValue({ status: 'sent', thread_id: 'thread-1', message_id: 'message-1' });
+    const wrapper = render([], true, { initialDraftId: 'draft-1', threadId: 'thread-1' });
     await flushPromises();
 
+    harness.refreshThreads.mockReturnValue(new Promise<void>(() => {}));
     await send(wrapper);
 
+    expect(harness.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ followUpAt, threadId: 'thread-1' }));
+    expect(wrapper.emitted('sent')).toHaveLength(1);
     expect(harness.refreshThreads).toHaveBeenCalledWith(['thread-1']);
+    expect(harness.loadThreads).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it('leaves the drafts list alone when the send fails', async () => {

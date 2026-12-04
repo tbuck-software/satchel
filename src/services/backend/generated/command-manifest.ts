@@ -1632,6 +1632,15 @@ export default {
         "load_draft": {
             "kind": "object",
             "fields": {
+                "forDiscardUndo": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "id": {
                     "required": true,
                     "shape": {

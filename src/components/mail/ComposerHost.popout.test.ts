@@ -107,6 +107,21 @@ describe('composer popout', () => {
     expect(wrapper.get('.composer-error').text()).toBe('The draft could not be saved. The composer stays open.');
   });
 
+  it('keeps an untouched reply in place if its context cannot be moved', async () => {
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    await useComposerStore().openReply('thread-1');
+    await flushPromises();
+    composeView.persistDraft.mockResolvedValue(null);
+
+    await wrapper.get('button[title="Open in its own window"]').trigger('click');
+    await flushPromises();
+
+    expect(composeView.persistDraft).toHaveBeenCalledWith({ silent: true, forWindowHandoff: true });
+    expect(composeWindow.open).not.toHaveBeenCalled();
+    expect(useComposerStore().request).toMatchObject({ mode: 'reply', threadId: 'thread-1' });
+    expect(wrapper.get('.composer-error').text()).toBe('The draft could not be saved. The composer stays open.');
+  });
+
   it('keeps the composer open and reports the failure when the popout fails', async () => {
     composeWindow.open.mockRejectedValue(new Error('no window'));
     const wrapper = await mountOpenComposer();

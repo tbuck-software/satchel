@@ -334,6 +334,19 @@ async fn save_draft_in_transaction(
         .id
         .clone()
         .unwrap_or_else(|| format!("draft-{}", uuid::Uuid::new_v4()));
+    // A concurrent composer or send must not replace the identity that an
+    // in-flight IMAP discard is about to remove. A terminal failure releases
+    // ownership and permits the restored draft to be edited normally.
+    let pending_discard: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pending_draft_discards WHERE draft_id = ?)",
+    )
+    .bind(&id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(DraftError::unexpected)?;
+    if pending_discard {
+        return Err(DraftError::GoneElsewhere);
+    }
     let folder_id = ensure_drafts_folder(tx, &input.account_id, &now).await?;
 
     let to_json = serde_json::to_string(&input.to).unwrap_or_else(|_| "[]".into());
@@ -575,7 +588,8 @@ async fn ensure_draft_revision(
     let current: Option<i64> = sqlx::query_scalar(
         "SELECT m.draft_revision + m.provider_draft_revision
          FROM messages m JOIN folders f ON f.id = m.folder_id
-         WHERE m.id = ? AND m.is_draft = 1 AND LOWER(TRIM(f.folder_type)) <> 'trash'",
+         WHERE m.id = ? AND m.is_draft = 1 AND LOWER(TRIM(f.folder_type)) <> 'trash'
+           AND NOT EXISTS (SELECT 1 FROM pending_draft_discards p WHERE p.draft_id = m.id)",
     )
     .bind(id)
     .fetch_optional(&mut **tx)
@@ -760,6 +774,23 @@ pub async fn load(
         .map_err(DraftError::from)
 }
 
+/// A best-effort Undo snapshot is a read, not opening the editor. Do not
+/// cancel a queued send even if its snapshot outlives the discard deadline.
+pub async fn snapshot_for_discard(read: &SqlitePool, id: &str) -> DraftResult<Option<DraftDto>> {
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE action_type = 'send_message'
+          AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?)",
+    )
+    .bind(id)
+    .fetch_one(read)
+    .await
+    .map_err(DraftError::unexpected)?;
+    if queued {
+        return Ok(None);
+    }
+    read_draft(read, id, None).await.map_err(DraftError::from)
+}
+
 async fn cancel_obsolete_draft_deletions(
     tx: &mut Transaction<'_, Sqlite>,
     draft_id: &str,
@@ -841,10 +872,8 @@ async fn sync_draft_remotely(
         return Ok(());
     }
     let pending_discard: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE id = 'imap-draft-discard:' || ? || ':' ||
-            (SELECT draft_revision + provider_draft_revision FROM messages WHERE id = ?))",
+        "SELECT EXISTS(SELECT 1 FROM pending_draft_discards WHERE draft_id = ?)",
     )
-    .bind(&id)
     .bind(&id)
     .fetch_one(pool)
     .await
@@ -968,6 +997,7 @@ async fn draft_list_snapshot(pool: &SqlitePool) -> Result<Vec<ReferencedDraftRow
          FROM messages m JOIN accounts a ON a.id = m.account_id
          JOIN folders f ON f.id = m.folder_id
          WHERE m.is_draft = 1 AND LOWER(TRIM(f.folder_type)) <> 'trash'
+           AND NOT EXISTS (SELECT 1 FROM pending_draft_discards p WHERE p.draft_id = m.id)
          ORDER BY m.updated_at DESC",
     )
     .fetch_all(pool)
@@ -1059,6 +1089,14 @@ async fn load_draft_inner(
     write: &SqlitePool,
     id: &str,
 ) -> Result<Option<DraftDto>, String> {
+    read_draft(read, id, Some(write)).await
+}
+
+async fn read_draft(
+    read: &SqlitePool,
+    id: &str,
+    attachment_hydration: Option<&SqlitePool>,
+) -> Result<Option<DraftDto>, String> {
     let row = sqlx::query_as::<_, ReferencedDraftRow>(
         "SELECT m.id, m.account_id, m.thread_id, m.to_addresses, m.cc_addresses, m.bcc_addresses, m.subject, m.body_text, m.body_html, m.from_address, m.from_name, m.reply_to, m.scheduled_for, m.draft_attachments_json, m.signature_id, m.signature_variant, m.signature_override_text, m.signature_override_html, m.updated_at, m.draft_send_options_json, m.draft_revision, m.provider_draft_revision,
                 m.id AS message_id, m.folder_id, m.remote_id, m.remote_uidvalidity,
@@ -1066,7 +1104,8 @@ async fn load_draft_inner(
                 f.uidvalidity AS folder_uidvalidity
          FROM messages m JOIN accounts a ON a.id = m.account_id
          JOIN folders f ON f.id = m.folder_id
-         WHERE m.id = ? AND m.is_draft = 1 AND LOWER(TRIM(f.folder_type)) <> 'trash'",
+         WHERE m.id = ? AND m.is_draft = 1 AND LOWER(TRIM(f.folder_type)) <> 'trash'
+           AND NOT EXISTS (SELECT 1 FROM pending_draft_discards p WHERE p.draft_id = m.id)",
     )
     .bind(id)
     .fetch_optional(read)
@@ -1084,10 +1123,34 @@ async fn load_draft_inner(
         .is_some_and(|raw| !raw.trim().is_empty());
     let mut draft: DraftDto = row.into();
     if !had_local_attachment_payload {
-        hydrate_imported_draft_attachments(read, write, &reference, &mut draft).await?;
+        if let Some(write) = attachment_hydration {
+            hydrate_imported_draft_attachments(read, write, &reference, &mut draft).await?;
+        } else {
+            // Undo is optional; do not make a remote read or offer to
+            // restore a draft without its imported attachments.
+            let has_attachments: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachments WHERE message_id = ?)")
+                    .bind(id)
+                    .fetch_one(read)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            if has_attachments {
+                return Ok(None);
+            }
+        }
     }
     let draft = sanitize_draft_html(draft).await?;
     let mut tx = read.begin().await.map_err(|error| error.to_string())?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pending_draft_discards WHERE draft_id = ?)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if pending {
+        return Ok(None);
+    }
     reference.ensure_current(&mut tx).await?;
     Ok(Some(draft))
 }
@@ -1219,7 +1282,7 @@ pub async fn delete_after_send(
         .map_err(|error| error.encoded())
 }
 
-/// True when the draft remains visible pending confirmation from IMAP.
+/// True when a background provider deletion must confirm before pruning the hidden local draft.
 pub async fn discard(pool: &SqlitePool, queue: &SyncQueue, id: &str) -> DraftResult<bool> {
     delete_draft_with_queue(pool, queue, id, true).await
 }
@@ -1240,19 +1303,22 @@ async fn delete_draft_with_queue(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(DraftError::unexpected)?;
+    let mut cancelled_schedule = false;
     if cancel_send {
         // The draft goes, so its queued snapshot is not restored first: a
         // snapshot whose draft changed since queueing must not block Discard.
         // A send the worker owns, or that may have reached the provider, stays.
-        sqlx::query(
+        let cancelled = sqlx::query_scalar::<_, Option<String>>(
             "DELETE FROM sync_queue WHERE action_type = 'send_message'
              AND status IN ('pending', 'scheduled', 'failed')
-             AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?",
+             AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?
+             RETURNING scheduled_for",
         )
         .bind(id)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(DraftError::unexpected)?;
+        cancelled_schedule = cancelled.into_iter().any(|schedule| schedule.is_some());
         let protected: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE action_type = 'send_message'
              AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?)",
@@ -1314,6 +1380,15 @@ async fn delete_draft_with_queue(
             if queued_discard {
                 action.id = format!("imap-draft-discard:{id}:{}", draft.revision);
             }
+            // Explicitly discarding a draft that was restored by terminal
+            // failure is a fresh attempt, not a no-op on its failed queue row.
+            if queued_discard {
+                sqlx::query("DELETE FROM sync_queue WHERE id = ? AND status = 'failed'")
+                    .bind(&action.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(DraftError::unexpected)?;
+            }
             let already_queued: bool =
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE id = ?)")
                     .bind(&action.id)
@@ -1329,6 +1404,14 @@ async fn delete_draft_with_queue(
         .bind(id).execute(&mut *tx).await.map_err(DraftError::unexpected)?;
     if !queued_discard {
         remove_local_draft(&mut tx, id).await?;
+    } else if cancelled_schedule {
+        // If the server refuses deletion, restore an ordinary editable draft.
+        // Its explicitly cancelled send must not reappear or look scheduled.
+        sqlx::query("UPDATE messages SET scheduled_for = NULL WHERE id = ? AND is_draft = 1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(DraftError::unexpected)?;
     }
     tx.commit().await.map_err(DraftError::unexpected)?;
     queue.wake_worker();
@@ -1922,9 +2005,10 @@ mod tests {
 
     #[tokio::test]
     async fn imap_failed_draft_upload_and_discard_keep_an_editable_local_revision() {
+        use super::DraftError;
         use crate::sync::{
             errors::{SyncError, IMAP_UID_EXPUNGE_UNSUPPORTED},
-            worker::settle_action,
+            worker::{settle_action, Outcome},
         };
 
         let pool = draft_test_pool().await;
@@ -1933,9 +2017,14 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        save(&pool, &queue, &draft_input("A", "latest local edits"))
+        sqlx::query("INSERT INTO threads (id, account_id, subject, participants, message_count, unread_count, has_attachments, workflow_state, board_column, priority, last_message_date, created_at, updated_at) VALUES ('thread', 'A', 'Subject', '[]', 1, 0, 0, 'inbox', 'inbox', 0, '2026-01-01', '2026-01-01', '2026-01-01')")
+            .execute(&pool)
             .await
             .unwrap();
+        let mut input = draft_input("A", "latest local edits");
+        input.thread_id = Some("thread".into());
+        let (stored, _) = save(&pool, &queue, &input).await.unwrap();
+        let messages = crate::db::messages::MessageReadRepository::new(&pool);
         sqlx::query(
             "UPDATE messages SET remote_draft_id = '<old@example.test>' WHERE id = 'draft'",
         )
@@ -1955,9 +2044,47 @@ mod tests {
         .unwrap();
         assert!(discard(&pool, &queue, "draft").await.unwrap());
         assert!(discard(&pool, &queue, "draft").await.unwrap());
+        assert!(
+            super::list(&pool).await.unwrap().is_empty(),
+            "a queued discard must be hidden across app restarts"
+        );
+        assert!(load_draft_inner(&pool, &pool, "draft")
+            .await
+            .unwrap()
+            .is_none());
         let deletion = queue.claim_next(&pool).await.unwrap().unwrap();
         assert_eq!(deletion.payload["kind"], "delete_draft");
         let discard_revision = deletion.payload["discard_revision"].as_i64().unwrap();
+        assert!(messages
+            .list_messages_preview("thread")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            save(&pool, &queue, &input).await,
+            Err(DraftError::GoneElsewhere)
+        ));
+        let wait = settle_action(
+            &pool,
+            &queue,
+            &deletion,
+            Err(SyncError::Transient("offline".into())),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(wait, Outcome::Retry { .. }));
+        assert!(super::list(&pool).await.unwrap().is_empty());
+        assert!(messages.list_messages("thread").await.unwrap().is_empty());
+
+        // A fresh worker sees the same durable intent after a restart.
+        let queue = crate::sync::queue::SyncQueue::new();
+        assert!(queue.claim_next(&pool).await.unwrap().is_none());
+        queue.requeue(&pool, &deletion.id).await.unwrap();
+        let deletion = queue.claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(
+            deletion.payload["discard_revision"].as_i64(),
+            Some(stored.revision)
+        );
         settle_action(
             &pool,
             &queue,
@@ -1967,12 +2094,42 @@ mod tests {
         .await
         .unwrap();
         assert!(queue.claim_next(&pool).await.unwrap().is_none());
+        assert_eq!(
+            super::list(&pool).await.unwrap()[0].body,
+            "latest local edits"
+        );
+        assert_eq!(
+            messages
+                .list_messages_preview("thread")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         let failed = queue.list_failed_sync_actions(&pool).await.unwrap();
         assert_eq!(failed.len(), 1);
         assert_eq!(
             failed[0].last_error.as_deref(),
             Some(IMAP_UID_EXPUNGE_UNSUPPORTED)
         );
+        assert_eq!(
+            queue
+                .requeue_failed_remote_mutations_with_drafts(&pool)
+                .await
+                .unwrap(),
+            (1, true)
+        );
+        assert!(super::list(&pool).await.unwrap().is_empty());
+        let again = queue.claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(again.id, deletion.id);
+        settle_action(
+            &pool,
+            &queue,
+            &again,
+            Err(SyncError::Permanent(IMAP_UID_EXPUNGE_UNSUPPORTED.into())),
+        )
+        .await
+        .unwrap();
         let (saved, _) = save(&pool, &queue, &draft_input("A", "edited after refusal"))
             .await
             .unwrap();
@@ -2541,6 +2698,10 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        assert!(super::snapshot_for_discard(&pool, "draft")
+            .await
+            .unwrap()
+            .is_none());
         let draft = load_draft_inner(&pool, &pool, "draft")
             .await
             .expect("load")
@@ -3493,6 +3654,14 @@ mod queued_send_tests {
         assert!(enqueue_send_with_draft(&pool, &queue, &action)
             .await
             .is_err());
+        assert!(super::snapshot_for_discard(&pool, "scheduled-draft")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            queue.list_mail_outbox(&pool).await.unwrap()[0].id,
+            action.id
+        );
         let projected = load_draft_inner(&pool, &pool, "scheduled-draft")
             .await
             .unwrap()
@@ -3622,6 +3791,63 @@ mod queued_send_tests {
         assert_eq!(
             queue.list_mail_outbox(&pool).await.unwrap()[0].status,
             "delivery_unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_imap_discard_restores_an_ordinary_draft_without_rearming_its_send() {
+        use crate::sync::{errors::SyncError, worker::settle_action};
+
+        let (pool, queue) = fixture().await;
+        let targeted = action(Some("scheduled-draft"));
+        let sibling = action(Some("other-send"));
+        for send in [&targeted, &sibling] {
+            enqueue_send_with_draft(&pool, &queue, send).await.unwrap();
+        }
+        sqlx::query("UPDATE messages SET remote_draft_id = '<remote@example.test>' WHERE id = 'scheduled-draft'")
+            .execute(&pool).await.unwrap();
+        assert!(super::list(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|draft| draft.scheduled_for.is_some()));
+
+        assert!(discard(&pool, &queue, "scheduled-draft").await.unwrap());
+        let shown = super::list(&pool).await.unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "other-send");
+        let outbox = queue.list_mail_outbox(&pool).await.unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].id, sibling.id);
+
+        let deletion = queue.claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(deletion.payload["local_draft_id"], "scheduled-draft");
+        settle_action(
+            &pool,
+            &queue,
+            &deletion,
+            Err(SyncError::Permanent(
+                "backend.errors.imapUidExpungeUnsupported".into(),
+            )),
+        )
+        .await
+        .unwrap();
+        let shown = super::list(&pool).await.unwrap();
+        let restored = shown
+            .iter()
+            .find(|draft| draft.id == "scheduled-draft")
+            .unwrap();
+        assert_eq!(restored.body, "Latest edits before autosave");
+        assert!(restored.scheduled_for.is_none());
+        assert!(shown
+            .iter()
+            .find(|draft| draft.id == "other-send")
+            .unwrap()
+            .scheduled_for
+            .is_some());
+        assert_eq!(
+            queue.list_mail_outbox(&pool).await.unwrap()[0].id,
+            sibling.id
         );
     }
 

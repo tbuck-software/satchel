@@ -6,6 +6,7 @@ import { useToast } from '@/composables/useToast';
 
 /** Matches the undo window the thread actions use. */
 const UNDO_TIMEOUT_MS = 9000;
+const UNDO_SNAPSHOT_BUDGET_MS = 400;
 
 function reason(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -26,7 +27,7 @@ export function useDraftActions() {
   const busy = ref(new Set<string>());
 
   function isBusy(draftId: string): boolean {
-    return busy.value.has(draftId);
+    return busy.value.has(draftId) || drafts.isDiscarding(draftId);
   }
 
   function markBusy(draftId: string, value: boolean) {
@@ -38,11 +39,17 @@ export function useDraftActions() {
 
   /** Only a successful fresh read can establish a safe Undo snapshot. */
   async function snapshot(draftId: string): Promise<BackendDraft | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const draft = await drafts.fetchOne(draftId);
+      const draft = await Promise.race([
+        drafts.snapshotForDiscard(draftId),
+        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), UNDO_SNAPSHOT_BUDGET_MS); }),
+      ]);
       return draft?.content_error ? null : draft;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -57,15 +64,12 @@ export function useDraftActions() {
 
   /** Resolves to `false` when the draft was left in place. */
   async function discard(draftId: string): Promise<boolean> {
-    if (!draftId || busy.value.has(draftId)) return false;
+    if (!draftId || isBusy(draftId)) return false;
     markBusy(draftId, true);
 
-    const previous = await snapshot(draftId);
+    const undo: { previous?: BackendDraft | null } = {};
     try {
-      if (await drafts.remove(draftId)) {
-        toast.info(t('drafts.deletionQueued'));
-        return true;
-      }
+      if (await drafts.remove(draftId, async () => { undo.previous = await snapshot(draftId); })) return true;
     } catch (err) {
       toast.error(t('drafts.deleteFailed', { error: reason(err) }));
       return false;
@@ -73,6 +77,7 @@ export function useDraftActions() {
       markBusy(draftId, false);
     }
 
+    const previous = undo.previous;
     // Without a snapshot there is nothing to restore, so no dead undo button.
     toast.info(t('drafts.deleted'), {
       timeout: UNDO_TIMEOUT_MS,

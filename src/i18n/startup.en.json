@@ -16,13 +16,6 @@
     "statePeek": "Shown until midnight"
   },
   "app": {
-    "crash": {
-      "copied": "Crash report copied",
-      "copyFailed": "Crash report could not be copied",
-      "copyReport": "Copy report",
-      "crashed": "Satchel crashed during the last start.",
-      "notResponding": "Satchel stopped responding during the last run."
-    },
     "dataRepair": {
       "running": "Satchel is tidying up stored mail in the background. Everything keeps working meanwhile."
     },
@@ -627,6 +620,9 @@
       "new": "New message",
       "resend": "Send again"
     }
+  },
+  "drafts": {
+    "deleteFailed": "Could not delete the draft: {error}"
   },
   "errors": {
     "attachmentEmpty": "The attachment came back without any data.",

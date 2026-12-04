@@ -26,7 +26,7 @@ This file translates `docs/PLAN.md` into execution-ready work packages.
 - WIP limits are visible per column.
 
 4. Resolve:
-- A reply files the thread as `done`; with a follow-up it moves to `waiting` (ADR 0022).
+- A reply preserves the thread state; an explicit follow-up moves it to `waiting`, and Done is a separate action (ADR 0023).
 - Done items remain visible for audit and can be moved back to `todo`.
 
 5. Search and command ops:

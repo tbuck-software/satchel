@@ -15,6 +15,7 @@ interface ComposerCloseGuardOptions {
   supportsNativeWindow: boolean;
   initialized: Ref<boolean>;
   currentState: () => ComposerDraftState;
+  hasMeaningfulContent?: () => boolean;
   hasSavedDraft: () => boolean;
   persistDraft: (options: { silent?: boolean }) => Promise<string | null>;
   finishDraftPersistence: () => void;
@@ -53,7 +54,7 @@ export function useComposerCloseGuard(options: ComposerCloseGuardOptions) {
   }
 
   function hasMeaningfulContent() {
-    return hasMeaningfulComposerContent(options.currentState());
+    return options.hasMeaningfulContent?.() ?? hasMeaningfulComposerContent(options.currentState());
   }
 
   function shouldConfirmClose() {

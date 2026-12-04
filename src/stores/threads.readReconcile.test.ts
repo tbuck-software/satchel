@@ -90,6 +90,35 @@ describe('marking threads read', () => {
     expect(backendListSmartInboxSummary).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps only threads still read in the pending notification dismissal', async () => {
+    const threads = useThreadsStore();
+    threads.threads = [thread('t1'), thread('t2')];
+    await threads.setThreadsRead(['t1', 't2'], true);
+    await vi.advanceTimersByTimeAsync(500);
+
+    let commitUnread!: () => void;
+    vi.mocked(backendSetThreadsRead).mockReturnValueOnce(new Promise<void>((resolve) => { commitUnread = resolve; }));
+    const unread = threads.setThreadsRead(['t1'], false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(backendDismissMobileNotifications).not.toHaveBeenCalled();
+    commitUnread();
+    await unread;
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(backendDismissMobileNotifications).toHaveBeenCalledExactlyOnceWith(['t2']);
+  });
+
+  it('does not drop a pending notification dismissal when unread fails', async () => {
+    const threads = useThreadsStore();
+    threads.threads = [thread('t1'), thread('t2')];
+    await threads.setThreadsRead(['t1', 't2'], true);
+    vi.mocked(backendSetThreadsRead).mockRejectedValueOnce(new Error('offline'));
+    await expect(threads.setThreadsRead(['t1'], false)).rejects.toThrow('offline');
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(backendDismissMobileNotifications).toHaveBeenCalledExactlyOnceWith(['t1', 't2']);
+  });
+
   it('puts rows and badges back when the write fails', async () => {
     const threads = useThreadsStore();
     const mailboxes = useMailboxesStore();

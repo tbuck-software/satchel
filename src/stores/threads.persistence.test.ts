@@ -4,6 +4,7 @@ import {
   backendGetSenderPreference,
   backendListThreads,
   backendMarkThreadsSpam,
+  backendMarkThreadsNotSpam,
   backendTrashThreads,
   backendDismissMobileNotifications,
   backendUpdateThreadOrganization,
@@ -19,6 +20,7 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetSenderPreference: vi.fn(),
     backendListThreads: vi.fn(),
     backendMarkThreadsSpam: vi.fn(),
+    backendMarkThreadsNotSpam: vi.fn(),
     backendTrashThreads: vi.fn(),
     backendDismissMobileNotifications: vi.fn(),
     backendUpdateThreadOrganization: vi.fn(),
@@ -75,6 +77,41 @@ describe('thread organization persistence', () => {
     await expect(store.trashThreads(['thread-persisted'])).resolves.toEqual(receipt);
     expect(store.find('thread-persisted')).toBeUndefined();
   });
+
+  it.each(['trashThreads', 'markThreadsSpam', 'markThreadsNotSpam'] as const)(
+    'returns the %s receipt before list, mailbox and notification reads settle',
+    async (action) => {
+      const receipt = { undo_token: 'receipt', undo_thread_ids: ['thread-persisted'], permanently_deleted: [] };
+      const notSpamReceipt = {
+        undo_token: 'receipt', thread_ids: ['thread-persisted'], moved_thread_ids: ['thread-persisted'],
+        move_receipts: [], restored_thread_ids: [],
+      };
+      if (action === 'trashThreads') vi.mocked(backendTrashThreads).mockResolvedValueOnce(receipt);
+      else if (action === 'markThreadsSpam') vi.mocked(backendMarkThreadsSpam).mockResolvedValueOnce(receipt);
+      else vi.mocked(backendMarkThreadsNotSpam).mockResolvedValueOnce(notSpamReceipt);
+
+      const store = useThreadsStore();
+      await store.load();
+      let finishList!: (value: Awaited<ReturnType<typeof backendListThreads>>) => void;
+      const list = new Promise<Awaited<ReturnType<typeof backendListThreads>>>((resolve) => { finishList = resolve; });
+      listThreadsMock.mockReturnValueOnce(list);
+      let finishOther!: () => void;
+      const other = new Promise<void>((resolve) => { finishOther = resolve; });
+      vi.spyOn(useMailboxesStore(), 'load').mockReturnValueOnce(other);
+      if (action === 'trashThreads') vi.mocked(backendDismissMobileNotifications).mockReturnValueOnce(other);
+
+      try {
+        let settled = false;
+        const result = store[action](['thread-persisted']).then((value) => { settled = true; return value; });
+        await vi.waitFor(() => expect(settled).toBe(true));
+        expect(await result).toEqual(action === 'markThreadsNotSpam' ? notSpamReceipt : receipt);
+        expect(listThreadsMock).toHaveBeenCalledTimes(2);
+      } finally {
+        finishList({ threads: [], next_cursor: null, has_more: false });
+        finishOther();
+      }
+    },
+  );
 
   it('hydrates persisted metadata from the backend DTO', async () => {
     const store = useThreadsStore();

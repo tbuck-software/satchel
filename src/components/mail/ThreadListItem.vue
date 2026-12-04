@@ -780,7 +780,6 @@ function onDragStart(event: DragEvent) {
   background: var(--row-bg);
   transition: transform var(--duration-slow) var(--ease-out),
     background-color var(--duration-normal) var(--ease-out);
-  will-change: transform;
 }
 
 /* The open thread is a sheet lifted off the list, the same treatment the

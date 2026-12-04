@@ -462,8 +462,9 @@ export function createThreadPersistence({
         throw error;
       }
     });
-    // A refresh failure cannot roll back a committed action or lose its Undo receipt.
-    await Promise.allSettled([refreshHead(), reloadMailboxes()]);
+    // A refresh is not part of the receipt. Undo remains available even
+    // if refreshing a projection never settles.
+    void Promise.allSettled([refreshHead(), reloadMailboxes()]);
     return receipt;
   }
 
@@ -481,7 +482,7 @@ export function createThreadPersistence({
       normalized.map((id) => ({ id, values: { likelySpam: false, spamMoved: false } })),
       async () => { receipt = await backendMarkThreadsNotSpam(normalized); },
     );
-    await Promise.allSettled([refreshHead(), reloadMailboxes()]);
+    void Promise.allSettled([refreshHead(), reloadMailboxes()]);
     return receipt;
   }
 
@@ -557,6 +558,12 @@ export function createThreadPersistence({
       adjustSummaryUnread(changes);
       try {
         await backendSetThreadsRead(normalized, isRead);
+        // Only a committed unread reverses a pending notification dismissal.
+        // Leave other threads and failed writes alone.
+        for (const id of normalized) {
+          if (isRead) readDismissals.add(id);
+          else readDismissals.delete(id);
+        }
       } catch (error) {
         if (!backendCommandsAvailable()) return;
         collection.patchRows(changes.map(({ thread, before }) => ({ id: thread.id, values: { unreadCount: before } })));
@@ -565,7 +572,6 @@ export function createThreadPersistence({
         throw error;
       }
     });
-    if (isRead) normalized.forEach((id) => readDismissals.add(id));
     scheduleReadReconcile();
   }
 
@@ -604,8 +610,8 @@ export function createThreadPersistence({
         .filter((sender) => !sender.threadIds.some((threadId) => applied.has(threadId)))
         .forEach((sender) => settings.setDismissedNewSender(sender.email, sender.previous ?? null));
     }
-    // A refresh failure cannot roll back a committed action or lose its Undo receipt.
-    await Promise.allSettled([backendDismissMobileNotifications(normalized), refreshHead(), reloadMailboxes()]);
+    // Notification dismissal and projection reads must not delay Undo.
+    void Promise.allSettled([backendDismissMobileNotifications(normalized), refreshHead(), reloadMailboxes()]);
     return receipt;
   }
 

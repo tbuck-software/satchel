@@ -1110,6 +1110,26 @@ export const useMessagesStore = defineStore('messages', () => {
     };
   }
 
+  /** Evict the committed draft and fence previews read before that commit. */
+  function applyDiscardedDraft(id: string, knownThreadId?: string) {
+    const affected = new Set(knownThreadId ? [knownThreadId] : []);
+    for (const [threadId, messages] of Object.entries(messagesByThread.value)) {
+      if (messages.some(message => message.id === id && message.isDraft)) affected.add(threadId);
+    }
+    for (const threadId of affected) {
+      nextVersion(threadId);
+      const messages = messagesByThread.value[threadId];
+      if (messages) messagesByThread.value[threadId] = messages.filter(message => message.id !== id || !message.isDraft);
+      const entry = retained.get(threadId);
+      if (entry) {
+        entry.stale = true;
+        // A fast terminal result can overtake the original IPC response.
+        // Reread after eviction too, so that rollback cannot be swallowed.
+        void refreshThread(threadId);
+      }
+    }
+  }
+
   /**
    * A draft is a message row under the draft's id. Saving it does not raise a
    * thread event, so the card at the end of the thread kept the words and the
@@ -1297,6 +1317,7 @@ export const useMessagesStore = defineStore('messages', () => {
     prefetchThread,
     refreshThread,
     applySavedDraft,
+    applyDiscardedDraft,
     retainThread,
     markThreadsStale,
     reloadPgpMessages,

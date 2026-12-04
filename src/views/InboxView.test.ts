@@ -15,7 +15,7 @@ type ThreadSummary = {
 
 const harness = vi.hoisted(() => ({
   push: vi.fn(),
-  route: { name: 'inbox' },
+  route: { name: 'inbox', fullPath: '/' },
   blockSender: vi.fn(),
   toastError: vi.fn(),
   selectFromInteraction: vi.fn(),
@@ -236,6 +236,7 @@ function setup(options: {
     setSenderCategory: vi.fn(),
     clearSelection: vi.fn(),
     load: vi.fn(),
+    refreshHead: vi.fn().mockResolvedValue(undefined),
   });
   harness.accounts = reactive({
     activeAccountId: options.activeAccountId ?? 'account-1',
@@ -442,6 +443,7 @@ describe('InboxView', () => {
     });
     expect(harness.settings!.setDismissedNewSender).not.toHaveBeenCalled();
     expect(harness.threads!.load).not.toHaveBeenCalled();
+    expect(harness.threads!.refreshHead).not.toHaveBeenCalled();
     expect(harness.selectThread).not.toHaveBeenCalled();
     expect(harness.toastError).toHaveBeenCalledWith(
       'Could not block ada@example.org. The sender is still in the review list.',
@@ -525,7 +527,8 @@ describe('InboxView', () => {
     expect(harness.blockSender.mock.invocationCallOrder[0]).toBeLessThan(
       dismiss.mock.invocationCallOrder[0]!,
     );
-    expect(harness.threads!.load).toHaveBeenCalled();
+    expect(harness.threads!.load).not.toHaveBeenCalled();
+    expect(harness.threads!.refreshHead).toHaveBeenCalledWith({ revalidateCachedRows: true });
     expect(harness.toastError).not.toHaveBeenCalled();
   });
   /*

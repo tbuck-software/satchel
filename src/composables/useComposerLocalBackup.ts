@@ -13,6 +13,7 @@ export interface ComposerLocalBackupOptions {
   enabled: Ref<boolean>;
   draftId: Ref<string | null>;
   content: () => ComposerBackupContent;
+  hasMeaningfulContent?: () => boolean;
   debounceMs?: number;
 }
 
@@ -32,7 +33,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   }
 
   function writeNow(content = options.content()) {
-    if (!hasMeaningfulComposerContent(content)) {
+    if (!(options.hasMeaningfulContent?.() ?? hasMeaningfulComposerContent(content))) {
       clear();
       return;
     }

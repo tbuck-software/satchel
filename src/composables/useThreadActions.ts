@@ -156,11 +156,11 @@ export function useThreadActions() {
         console.warn('restoring unread after undo failed', error);
       }
     }
-    await refreshLists();
+    refreshListsInBackground();
     // A sweep restores threads far below the loaded page; loading each one to
     // put the cursor on it would be one request per thread.
     if (reveal) {
-      await restorePlace(snapshot.filter(entry => restoredIds.has(entry.threadId)).map(entry => entry.threadId));
+      revealInBackground(snapshot.filter(entry => restoredIds.has(entry.threadId)).map(entry => entry.threadId));
     }
     return true;
   }
@@ -207,6 +207,14 @@ export function useThreadActions() {
    */
   async function refreshLists() {
     await Promise.all([threads.refreshHead(), mailboxes.load()]);
+  }
+
+  function refreshListsInBackground() {
+    void refreshLists().catch(error => console.warn('refreshing mail after a thread action failed', error));
+  }
+
+  function revealInBackground(threadIds: string[]) {
+    void restorePlace(threadIds).catch(error => console.warn('revealing restored mail failed', error));
   }
 
   /** The counts and reason a stopped move's message names. */
@@ -292,9 +300,9 @@ export function useThreadActions() {
       threads.deselectThreads(normalizedThreadIds);
       continueTriageAfterFiling(threadIds);
 
-      // Each successful transition already started its own visible Undo period.
-      // A slow list refresh must not consume the user's chance to cancel it.
-      await refreshLists();
+      // Neither Undo nor the next action on this thread should have to wait
+      // for a read-only refresh once the workflow receipt is committed.
+      refreshListsInBackground();
       return complete;
     });
   }
@@ -385,23 +393,29 @@ export function useThreadActions() {
 
     return queue.run(normalizedThreadIds, async () => {
       try {
-        // The command resolves and queues provider references before changing
-        // its local rows. Keep the frontend projection untouched until that
-        // remote-first operation succeeds as well.
+        // The command durably queues the provider intent and changes the
+        // local projection before returning. Do not treat it as provider delivery.
         const stopped = await backendMoveThreadsToFolder({
           threadIds: normalizedThreadIds,
           targetFolderId,
         });
-        await Promise.all([threads.load(), mailboxes.load()]);
         const folder = targetLabel || t('thread.move.fallbackFolder');
         if (stopped) {
           toast.warning(t('thread.move.partlyMoved', { ...stoppedCounts(stopped), folder }));
         } else {
           toast.success(t('thread.move.moved', { folder }));
         }
+        // Some messages in a conversation can stay in their original folder.
+        // Re-read exactly the committed rows and let the current list filter
+        // decide what stays visible. Never discard an unaffected, loaded tail.
+        const applied = stopped ? stopped.applied : normalizedThreadIds;
+        threads.deselectThreads(applied);
+        void Promise.allSettled([
+          threads.refreshThreads(applied).then(() => threads.refreshHead()),
+          mailboxes.load(),
+        ]);
       } catch (error) {
-        // Nothing moved; the lists show that again, whatever they showed meanwhile.
-        await Promise.allSettled([threads.load(), mailboxes.load()]);
+        // No optimistic row change to roll back on command failure.
         toast.error(t('thread.move.failed', {
           error: error instanceof Error ? error.message : String(error),
         }));
@@ -438,9 +452,9 @@ export function useThreadActions() {
         // instead of after a full reload of a large mailbox.
         receipt = await file(threadIds);
       } catch (err) {
-        // Nothing was filed; the store put the rows back, a refresh confirms them.
-        await Promise.allSettled([refreshLists()]);
+        // Nothing was filed; the store already put the rows back.
         toast.error(err instanceof Error ? err.message : messages.failed);
+        refreshListsInBackground();
         return;
       }
 
@@ -477,8 +491,8 @@ export function useThreadActions() {
           handler: () => queue.run(receipt.undo_thread_ids, async () => {
             try {
               await backendUndoTrash(undoToken);
-              await refreshLists();
-              await restorePlace(receipt.undo_thread_ids);
+              refreshListsInBackground();
+              revealInBackground(receipt.undo_thread_ids);
               return true;
             } catch (err) {
               toast.error(err instanceof Error ? err.message : t('thread.result.restoreFailed'));
@@ -554,7 +568,7 @@ export function useThreadActions() {
           handler: () => queue.run(ids, async () => {
             try {
               await backendUndoNotSpam(receipt);
-              await refreshLists();
+              refreshListsInBackground();
               return true;
             } catch (err) {
               toast.error(err instanceof Error ? err.message : t('thread.result.notSpamUndoFailed'));
@@ -582,7 +596,8 @@ export function useThreadActions() {
       showWorkflowUndo,
       workflowResultMessage,
       continueTriageAfterFiling,
-      refreshLists,
+      // Sweeps share the same receipt boundary, including their Undo.
+      refreshLists: async () => refreshListsInBackground(),
     }, input);
   }
 

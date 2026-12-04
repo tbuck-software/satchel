@@ -257,7 +257,7 @@ describe('thread row layout', () => {
     expect(wrapper.get('[data-swipe-action="done"]').classes()).toContain('is-armed');
 
     await pointer(row, 'pointercancel', { pointerId: 1, pointerType: 'touch' });
-    expect(surface.attributes('style')).toContain('translate3d(0px');
+    expect(surface.attributes('style')).toContain('transform: none');
 
     await pointer(row, 'pointerdown', {
       pointerId: 2,
@@ -313,7 +313,7 @@ describe('thread row layout', () => {
       pointerId: 3, pointerType: 'touch', clientX: 24, clientY: 80,
     });
     expect(toggleDoneMock).not.toHaveBeenCalled();
-    expect(wrapper.get('[data-swipe-surface]').attributes('style')).toContain('translate3d(0px');
+    expect(wrapper.get('[data-swipe-surface]').attributes('style')).toContain('transform: none');
 
     await pointer(row, 'pointerdown', {
       pointerId: 4, pointerType: 'touch', clientX: 20, clientY: 40,

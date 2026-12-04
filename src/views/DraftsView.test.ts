@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { defineComponent, reactive } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendDraft } from '@/types/composer';
@@ -36,6 +37,12 @@ interface UiHarness {
 
 const harness = vi.hoisted(() => ({
   ui: null as UiHarness | null,
+  actualDrafts: null as (() => unknown) | null,
+  actualDraftActions: null as (() => unknown) | null,
+  listDrafts: vi.fn(),
+  loadDraft: vi.fn(),
+  deleteDraft: vi.fn(),
+  errorToast: vi.fn(),
   drafts: null as DraftsHarness | null,
   composer: null as ComposerHarness | null,
   accounts: null as { accounts: unknown[] } | null,
@@ -43,7 +50,12 @@ const harness = vi.hoisted(() => ({
   draftActions: null as DraftActionsHarness | null,
   items: null as BackendDraft[] | null,
   busyIds: null as Set<string> | null,
-  connection: null as { errors: Record<string, string>; backendErrorFor: (source: string) => string | null } | null,
+  connection: null as {
+    errors: Record<string, string>;
+    backendErrorFor: (source: string) => string | null;
+    clearBackendError: ReturnType<typeof vi.fn>;
+    reportBackendError: ReturnType<typeof vi.fn>;
+  } | null,
 }));
 
 vi.mock('vue-i18n', () => ({
@@ -56,7 +68,7 @@ vi.mock('vue-i18n', () => ({
 vi.mock('@/stores/ui', () => ({ useUiStore: () => harness.ui }));
 
 vi.mock('@/stores/drafts', () => ({
-  useDraftsStore: () => harness.drafts,
+  useDraftsStore: () => harness.actualDrafts?.() ?? harness.drafts,
 }));
 
 vi.mock('@/stores/composer', () => ({
@@ -76,7 +88,21 @@ vi.mock('@/stores/connection', () => ({
 }));
 
 vi.mock('@/composables/useDraftActions', () => ({
-  useDraftActions: () => harness.draftActions,
+  useDraftActions: () => harness.actualDraftActions?.() ?? harness.draftActions,
+}));
+
+vi.mock('@/services/backend', () => ({
+  backendCommandsAvailable: () => true,
+  backendListDrafts: harness.listDrafts,
+  backendLoadDraft: harness.loadDraft,
+  backendDeleteDraft: harness.deleteDraft,
+  backendSaveDraft: vi.fn(),
+}));
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => ({ info: vi.fn(), success: vi.fn(), error: harness.errorToast }),
+}));
+vi.mock('@/stores/messages', () => ({
+  useMessagesStore: () => ({ applyDiscardedDraft: vi.fn() }),
 }));
 
 import DraftsView from './DraftsView.vue';
@@ -262,6 +288,8 @@ function setup(items: BackendDraft[] = []) {
   harness.connection = {
     errors,
     backendErrorFor: (source: string) => errors[source] ?? null,
+    clearBackendError: vi.fn(),
+    reportBackendError: vi.fn(),
   };
 }
 
@@ -415,6 +443,46 @@ describe('DraftsView', () => {
 
     expect(harness.composer!.openDraft).toHaveBeenNthCalledWith(1, 'edit-me');
     expect(harness.composer!.openDraft).toHaveBeenNthCalledWith(2, 'edit-me');
+  });
+
+  it('hides the clicked row before the backend responds and restores it on failure', async () => {
+    setActivePinia(createPinia());
+    const [{ useDraftsStore }, { useDraftActions }] = await Promise.all([
+      vi.importActual<typeof import('@/stores/drafts')>('@/stores/drafts'),
+      vi.importActual<typeof import('@/composables/useDraftActions')>('@/composables/useDraftActions'),
+    ]);
+    harness.actualDrafts = useDraftsStore;
+    harness.actualDraftActions = useDraftActions;
+    const draft = makeDraft('draft-to-remove', { subject: 'Remove this' });
+    const sibling = makeDraft('draft-to-keep', { subject: 'Keep this' });
+    harness.listDrafts.mockResolvedValue([draft, sibling]);
+    let releaseSnapshot!: (value: BackendDraft) => void;
+    harness.loadDraft.mockImplementationOnce(() => new Promise(resolve => { releaseSnapshot = resolve; }));
+    let failDeletion!: (error: Error) => void;
+    harness.deleteDraft.mockImplementationOnce(() => new Promise((_resolve, reject) => { failDeletion = reject; }));
+    harness.errorToast.mockClear();
+    const wrapper = render();
+    try {
+      await flushPromises();
+      const target = wrapper.findAll('.row').find(row => row.text().includes('Remove this'))!;
+      await target.findAll('[data-test="icon-button"]')[1]!.trigger('click');
+      expect(wrapper.findAll('.row').map(row => row.text()).join()).not.toContain('Remove this');
+      expect(wrapper.findAll('.row').map(row => row.text()).join()).toContain('Keep this');
+      expect(harness.deleteDraft).not.toHaveBeenCalled();
+      expect(harness.errorToast).not.toHaveBeenCalled();
+      releaseSnapshot(draft);
+      await flushPromises();
+      expect(harness.deleteDraft).toHaveBeenCalledWith(draft.id);
+      expect(wrapper.findAll('.row')).toHaveLength(1);
+      failDeletion(new Error('Definite refusal'));
+      await flushPromises();
+      expect(wrapper.findAll('.row')).toHaveLength(2);
+      expect(harness.errorToast).toHaveBeenCalledOnce();
+    } finally {
+      wrapper.unmount();
+      harness.actualDrafts = null;
+      harness.actualDraftActions = null;
+    }
   });
 
   it('discards a draft and disables all actions while that draft is busy', async () => {

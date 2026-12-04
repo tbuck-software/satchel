@@ -35,3 +35,36 @@ test('the thread toolbar menu fits its German labels without scrolling sideways'
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
   expect(geometry.truncated).toEqual([]);
 });
+
+for (const width of [1440, 320]) {
+  test(`returns a done conversation to the inbox from its compact header at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/thread/th-done-1');
+    const heading = page.getByRole('heading', { name: 'Signed contract is in the shared drive', exact: true });
+    await expect(heading).toBeVisible();
+
+    const header = page.locator('.thread-done');
+    await expect(header.getByText('Done', { exact: true })).toHaveCount(1);
+    await expect(page.locator('.thread-left-list-banner')).toHaveCount(0);
+    const returnAction = header.getByRole('button', { name: 'Back to the inbox', exact: true });
+    await expect(returnAction).toBeVisible();
+    const box = await returnAction.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    if (width === 320) expect(box!.height).toBeGreaterThanOrEqual(44);
+
+    await returnAction.focus();
+    await expect(returnAction).toBeFocused();
+    await returnAction.press('Enter');
+    // Wait for the acknowledged action, not just the optimistic status change.
+    await expect(page.getByRole('status').filter({ hasText: 'Email in the inbox' })).toBeVisible();
+    await expect(header).toHaveCount(0);
+    const workflowState = await page.evaluate(async () => {
+      const modulePath = '/src/services/backend/threads.ts';
+      const { backendGetThread } = await import(modulePath);
+      return (await backendGetThread('th-done-1')).workflow_state;
+    });
+    expect(workflowState).toBe('inbox');
+  });
+}

@@ -1250,8 +1250,8 @@ async fn persist_provider_message(
         .await
         .map_err(|error| error.to_string())?;
 
-    // An answer of the user's own changes no state here: Waiting is asked for
-    // at send time, and Satchel's own replies are filed by the send (ADR 0022).
+    // Syncing the user's own reply does not change the workflow state.
+    // A follow-up is an explicit choice made at send time.
     if newly_seen && !message_is_draft && !sender_is_account {
         sqlx::query("UPDATE follow_up_reminders SET status = 'resolved', resolved_at = ?, updated_at = ? WHERE thread_id = ? AND status = 'pending'")
                 .bind(&now).bind(&now).bind(&thread_id).execute(&mut **tx).await.map_err(|error| error.to_string())?;

@@ -8,7 +8,7 @@ import { useComposerLocalBackup } from './useComposerLocalBackup';
 beforeEach(() => { vi.useFakeTimers(); localStorage.clear(); });
 afterEach(() => { vi.useRealTimers(); localStorage.clear(); });
 
-function editor() {
+function editor(hasMeaningfulContent?: () => boolean) {
   const content = ref<ComposerBackupContent>({
     accountId: 'account', fromAddress: 'me@example.com', fromName: null,
     threadId: null, replyTo: null, sendOptions: {},
@@ -19,7 +19,7 @@ function editor() {
   const read = vi.fn(() => content.value);
   let backup!: ReturnType<typeof useComposerLocalBackup>;
   const wrapper = mount(defineComponent({ setup() {
-    backup = useComposerLocalBackup({ enabled: ref(true), draftId: ref(null), content: read });
+    backup = useComposerLocalBackup({ enabled: ref(true), draftId: ref(null), content: read, hasMeaningfulContent });
     return () => h('div');
   } }));
   return { wrapper, content, read, backup };
@@ -37,6 +37,19 @@ it('reads the composer once typing pauses, not on every keystroke', async () => 
     expect(read).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(300);
     expect(composerBackupPersistence.findOrphan({}, Date.now() + 20_000)?.content.body).toBe('Hello');
+  } finally { wrapper.unmount(); }
+});
+
+it('does not turn reply prefills into an orphaned device backup', async () => {
+  const { wrapper, content } = editor(() => false);
+  try {
+    content.value.to = ['recipient@example.com'];
+    content.value.cc = ['copy@example.com'];
+    content.value.subject = 'Re: Subject';
+    content.value.body = 'On Monday, Ada wrote:\n> Quoted text';
+    await nextTick();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(composerBackupPersistence.findOrphan({}, Date.now() + 20_000)).toBeNull();
   } finally { wrapper.unmount(); }
 });
 
