@@ -628,6 +628,10 @@
       "resend": "Send again"
     }
   },
+  "drafts": {
+    "deleteFailed": "Could not delete the draft: {error}",
+    "deletionQueued": "This draft stays here until the server confirms deletion."
+  },
   "errors": {
     "attachmentEmpty": "The attachment came back without any data.",
     "backendUnknown": "Unknown backend error",

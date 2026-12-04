@@ -628,6 +628,10 @@
       "resend": "Erneut senden"
     }
   },
+  "drafts": {
+    "deleteFailed": "Entwurf konnte nicht gelöscht werden: {error}",
+    "deletionQueued": "Dieser Entwurf bleibt hier, bis der Server das Löschen bestätigt."
+  },
   "errors": {
     "attachmentEmpty": "Der Anhang kam ohne Daten zurück.",
     "backendUnknown": "Unbekannter Backend-Fehler",
