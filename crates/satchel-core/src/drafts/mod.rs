@@ -1303,19 +1303,22 @@ async fn delete_draft_with_queue(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(DraftError::unexpected)?;
+    let mut cancelled_schedule = false;
     if cancel_send {
         // The draft goes, so its queued snapshot is not restored first: a
         // snapshot whose draft changed since queueing must not block Discard.
         // A send the worker owns, or that may have reached the provider, stays.
-        sqlx::query(
+        let cancelled = sqlx::query_scalar::<_, Option<String>>(
             "DELETE FROM sync_queue WHERE action_type = 'send_message'
              AND status IN ('pending', 'scheduled', 'failed')
-             AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?",
+             AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?
+             RETURNING scheduled_for",
         )
         .bind(id)
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await
         .map_err(DraftError::unexpected)?;
+        cancelled_schedule = cancelled.into_iter().any(|schedule| schedule.is_some());
         let protected: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sync_queue WHERE action_type = 'send_message'
              AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?)",
@@ -1401,6 +1404,14 @@ async fn delete_draft_with_queue(
         .bind(id).execute(&mut *tx).await.map_err(DraftError::unexpected)?;
     if !queued_discard {
         remove_local_draft(&mut tx, id).await?;
+    } else if cancelled_schedule {
+        // If the server refuses deletion, restore an ordinary editable draft.
+        // Its explicitly cancelled send must not reappear or look scheduled.
+        sqlx::query("UPDATE messages SET scheduled_for = NULL WHERE id = ? AND is_draft = 1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(DraftError::unexpected)?;
     }
     tx.commit().await.map_err(DraftError::unexpected)?;
     queue.wake_worker();
@@ -3780,6 +3791,63 @@ mod queued_send_tests {
         assert_eq!(
             queue.list_mail_outbox(&pool).await.unwrap()[0].status,
             "delivery_unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_imap_discard_restores_an_ordinary_draft_without_rearming_its_send() {
+        use crate::sync::{errors::SyncError, worker::settle_action};
+
+        let (pool, queue) = fixture().await;
+        let targeted = action(Some("scheduled-draft"));
+        let sibling = action(Some("other-send"));
+        for send in [&targeted, &sibling] {
+            enqueue_send_with_draft(&pool, &queue, send).await.unwrap();
+        }
+        sqlx::query("UPDATE messages SET remote_draft_id = '<remote@example.test>' WHERE id = 'scheduled-draft'")
+            .execute(&pool).await.unwrap();
+        assert!(super::list(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .all(|draft| draft.scheduled_for.is_some()));
+
+        assert!(discard(&pool, &queue, "scheduled-draft").await.unwrap());
+        let shown = super::list(&pool).await.unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "other-send");
+        let outbox = queue.list_mail_outbox(&pool).await.unwrap();
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(outbox[0].id, sibling.id);
+
+        let deletion = queue.claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(deletion.payload["local_draft_id"], "scheduled-draft");
+        settle_action(
+            &pool,
+            &queue,
+            &deletion,
+            Err(SyncError::Permanent(
+                "backend.errors.imapUidExpungeUnsupported".into(),
+            )),
+        )
+        .await
+        .unwrap();
+        let shown = super::list(&pool).await.unwrap();
+        let restored = shown
+            .iter()
+            .find(|draft| draft.id == "scheduled-draft")
+            .unwrap();
+        assert_eq!(restored.body, "Latest edits before autosave");
+        assert!(restored.scheduled_for.is_none());
+        assert!(shown
+            .iter()
+            .find(|draft| draft.id == "other-send")
+            .unwrap()
+            .scheduled_for
+            .is_some());
+        assert_eq!(
+            queue.list_mail_outbox(&pool).await.unwrap()[0].id,
+            sibling.id
         );
     }
 
