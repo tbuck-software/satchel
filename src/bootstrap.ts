@@ -651,9 +651,15 @@ export function useAppBootstrap(): void {
     const registrations: { name: string; register: () => Promise<Disposer> }[] = [
       {
         name: 'drafts:changed',
-        register: () => listen('drafts:changed', bufferStartupEvent(() => {
+        register: () => listen<{ discard_error?: string; thread_id?: string | null } | null>('drafts:changed', bufferStartupEvent(({ payload }) => {
           void draftsStore.load();
           requestMailRefresh();
+          if (payload?.thread_id && payload.thread_id !== threadsStore.activeThreadId && messagesStore.hasThread(payload.thread_id)) {
+            void messagesStore.refreshThread(payload.thread_id);
+          }
+          if (payload?.discard_error) {
+            toast.error(t('drafts.deleteFailed', { error: backendErrorLabel(payload.discard_error) }));
+          }
         })),
       },
       {

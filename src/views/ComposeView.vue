@@ -67,6 +67,7 @@ import { useConfirm } from '@/composables/useConfirm';
 import { useToast, type ToastAction } from '@/composables/useToast';
 import { useToastClearance } from '@/composables/useToastClearance';
 import { outboxErrorLabel, queuedDraftNeedsOutbox } from '@/utils/outboxLabels';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorStringParam, translateBackendError } from '@/utils/backendErrors';
 import {
   formatTimestamp,
@@ -1506,13 +1507,12 @@ async function discardDraft(options: { close?: boolean } = {}) {
   if (discarding.value) return;
   discarding.value = true;
   try {
-    if (await discardPersistedDraft({ resumeAutosave: options.close === false })) {
-      toast.info(t('drafts.deletionQueued'));
-    }
+    await discardPersistedDraft({ resumeAutosave: options.close === false });
     localBackup.clear();
   } catch (err) {
     discarding.value = false;
-    throw err;
+    toast.error(t('drafts.deleteFailed', { error: backendErrorLabel(err) }));
+    return;
   }
   if (options.close === false) {
     discarding.value = false;

@@ -2480,7 +2480,7 @@ const handlers: Record<string, Handler> = {
   list_drafts: () => drafts.map((draft) => ({ ...draft })),
   load_draft: (payload) => {
     const queued = [...queuedDrafts].find(([, draft]) => draft.id === payload.id);
-    if (queued) return { ...takeQueuedDraft(queued[0]), send_cancelled: true };
+    if (queued) return payload.forDiscardUndo ? null : { ...takeQueuedDraft(queued[0]), send_cancelled: true };
     return drafts.find((draft) => draft.id === payload.id) ?? null;
   },
   save_draft: (payload) => {

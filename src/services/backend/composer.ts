@@ -126,8 +126,8 @@ export async function backendListDrafts(): Promise<BackendDraft[]> {
 }
 
 
-export async function backendLoadDraft(id: string): Promise<BackendDraft | null> {
-  return invoke<BackendDraft | null>('load_draft', { id });
+export async function backendLoadDraft(id: string, forDiscardUndo?: true): Promise<BackendDraft | null> {
+  return invoke<BackendDraft | null>('load_draft', forDiscardUndo ? { id, forDiscardUndo } : { id });
 }
 
 

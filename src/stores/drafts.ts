@@ -16,6 +16,9 @@ import { useMessagesStore } from '@/stores/messages';
 
 export const useDraftsStore = defineStore('drafts', () => {
   const items = ref<BackendDraft[]>([]);
+  const discarding = ref(new Set<string>());
+  function isDiscarding(id: string) { return discarding.value.has(id); }
+  const visible = computed(() => items.value.filter(draft => !isDiscarding(draft.id)));
   const loader = orderedLoad();
   const { loading } = loader;
   const lastError = ref<string | null>(null);
@@ -23,11 +26,11 @@ export const useDraftsStore = defineStore('drafts', () => {
   const connectionStore = useConnectionStore();
 
   const sorted = computed(() =>
-    [...items.value].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+    [...visible.value].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
   );
 
   const scheduled = computed(() =>
-    items.value.filter((draft) => !draft.content_error && draft.scheduled_for && new Date(draft.scheduled_for) > new Date()),
+    visible.value.filter((draft) => !draft.content_error && draft.scheduled_for && new Date(draft.scheduled_for) > new Date()),
   );
 
   async function load() {
@@ -79,13 +82,27 @@ export const useDraftsStore = defineStore('drafts', () => {
     });
   }
 
-  async function remove(id: string) {
-    if (!backendCommandsAvailable()) return;
-    return loader.mutate(async () => {
-      const queued = await backendDeleteDraft(id);
-      if (!queued) items.value = items.value.filter((item) => item.id !== id);
-      return queued;
-    });
+  // Independent of the store loader: a timed-out Undo snapshot must not hold
+  // other loads or republish a stale draft when it finally finishes.
+  async function snapshotForDiscard(id: string): Promise<BackendDraft | null> {
+    return backendCommandsAvailable() ? backendLoadDraft(id, true) : null;
+  }
+
+  async function remove(id: string, beforeDelete?: () => Promise<void>) {
+    if (!backendCommandsAvailable() || isDiscarding(id)) return;
+    discarding.value.add(id);
+    try {
+      return await loader.mutate(async () => {
+        if (beforeDelete) await beforeDelete();
+        const draft = items.value.find(item => item.id === id);
+        const queued = await backendDeleteDraft(id);
+        items.value = items.value.filter(item => item.id !== id);
+        useMessagesStore().applyDiscardedDraft(id, draft?.thread_id ?? undefined);
+        return queued;
+      });
+    } finally {
+      discarding.value.delete(id);
+    }
   }
 
   /**
@@ -118,5 +135,5 @@ export const useDraftsStore = defineStore('drafts', () => {
     });
   }
 
-  return { items, sorted, scheduled, loading, lastError, load, save, fetchOne, remove, restore };
+  return { items, sorted, scheduled, loading, lastError, isDiscarding, load, save, fetchOne, snapshotForDiscard, remove, restore };
 });

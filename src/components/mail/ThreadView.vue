@@ -118,7 +118,8 @@ const threadTopics = computed(() => {
     .map((id) => topicsStore.byId(id))
     .filter((topic): topic is NonNullable<typeof topic> => topic !== undefined);
 });
-const messages = computed(() => (props.threadId ? messagesStore.getByThread(props.threadId) : []));
+const messages = computed(() => (props.threadId ? messagesStore.getByThread(props.threadId) : [])
+  .filter(message => !message.isDraft || !draftActions.isBusy(message.id)));
 const messagesLoading = computed(() =>
   props.threadId ? messagesStore.isLoading?.(props.threadId) ?? false : false,
 );

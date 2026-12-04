@@ -206,6 +206,7 @@ fn thread_messages_query(projection: &str, columns: &str) -> String {
            FROM messages
            JOIN folders ON folders.id = messages.folder_id
            WHERE messages.thread_id = ?
+             AND (messages.is_draft = 0 OR NOT EXISTS (SELECT 1 FROM pending_draft_discards p WHERE p.draft_id = messages.id))
          )
          SELECT {columns}
          FROM ranked_messages

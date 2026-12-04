@@ -14,6 +14,7 @@ import { COMPOSER_BACKUP_STORAGE_KEY, composerBackupPersistence } from '@/persis
 const harness = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   fetchDraft: vi.fn(),
+  discardDraft: vi.fn(),
   draftsLoad: vi.fn(),
   refreshThreads: vi.fn(),
   toastError: vi.fn(),
@@ -113,7 +114,7 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
       pause: vi.fn().mockResolvedValue(undefined),
       resume: harness.resume,
       finish: harness.finish,
-      discard: vi.fn().mockResolvedValue(undefined),
+      discard: harness.discardDraft,
       closeWithoutSaving: vi.fn(),
     };
   },
@@ -238,6 +239,7 @@ beforeEach(() => {
   harness.templatesLoad.mockResolvedValue(undefined);
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
+  harness.discardDraft.mockResolvedValue(undefined);
   harness.initialDraftIdentity = 'draft-1';
   harness.draftsLoad.mockResolvedValue(undefined);
   harness.refreshThreads.mockResolvedValue(undefined);
@@ -250,6 +252,22 @@ beforeEach(() => {
 });
 
 describe('composer fields and actions', () => {
+  it('keeps unsaved composer text and stays open when discard is rejected', async () => {
+    harness.discardDraft.mockRejectedValueOnce(new Error('Definite refusal'));
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('.compose-subject').setValue('Unsaved subject');
+    const discard = wrapper.findAll('button').find(button => button.text() === 'Discard draft')!;
+    await discard.trigger('click');
+    await flushPromises();
+    expect(harness.discardDraft).toHaveBeenCalledOnce();
+    expect(harness.toastError).toHaveBeenCalledOnce();
+    expect(wrapper.emitted('close')).toBeUndefined();
+    expect((wrapper.get('.compose-subject').element as HTMLInputElement).value).toBe('Unsaved subject');
+    expect(discard.attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it('describes an empty subject and keeps Send primary while blocked', async () => {
     const wrapper = render([], false);
     await flushPromises();

@@ -222,7 +222,42 @@ impl ActionExecutor for TauriExecutor {
                             .publish(AppEvent::ThreadsUpdated(vec![id.into()]));
                     }
                 }
-                if should_notify_failure(&action.action_type, &error) {
+                let discard = action.payload["local_draft_id"]
+                    .as_str()
+                    .zip(action.payload["discard_revision"].as_i64())
+                    .filter(|_| {
+                        action.action_type == ACTION_REMOTE_MUTATION
+                            && action.payload["kind"] == "delete_draft"
+                    });
+                if let Some((draft_id, revision)) = discard {
+                    let restored = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT m.thread_id FROM messages m
+                         JOIN sync_queue q ON q.id = ? AND q.status = 'failed'
+                         WHERE m.id = ? AND m.account_id = ? AND m.is_draft = 1
+                           AND m.draft_revision + m.provider_draft_revision = ?",
+                    )
+                    .bind(&action.id)
+                    .bind(draft_id)
+                    .bind(&action.account_id)
+                    .bind(revision)
+                    .fetch_optional(&self.pool)
+                    .await;
+                    // If the user already replaced, manually retried, or
+                    // removed that revision, don't announce its rollback.
+                    match restored {
+                        Ok(None) => {}
+                        result => {
+                            let thread_id = result.unwrap_or_else(|lookup_error| {
+                                tracing::warn!(%lookup_error, %draft_id, "could not find restored draft thread");
+                                Some(None)
+                            }).flatten();
+                            let _ = self.app.emit(
+                                "drafts:changed",
+                                serde_json::json!({"discard_error": error, "thread_id": thread_id}),
+                            );
+                        }
+                    }
+                } else if should_notify_failure(&action.action_type, &error) {
                     let send = action.action_type == ACTION_SEND_MESSAGE;
                     let strings = crate::commands::ui_strings::current();
                     self.state.events.publish(AppEvent::Notification {
