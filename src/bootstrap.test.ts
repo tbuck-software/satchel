@@ -55,6 +55,7 @@ const composeForm = vi.hoisted(() => ({
   shouldConfirmClose: vi.fn(() => false),
   closeWithoutSaving: vi.fn(async () => {}),
   currentDraftId: vi.fn((): string | null => null),
+  hasSavedDraft: vi.fn(() => false),
   draftConflict: vi.fn(() => false),
   confirmLeaveAfterConflict: vi.fn(async () => false),
 }));

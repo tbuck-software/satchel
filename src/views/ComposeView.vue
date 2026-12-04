@@ -101,6 +101,7 @@ const props = withDefaults(defineProps<{
   initialBcc?: string[];
   initialSubject?: string;
   initialBody?: string;
+  initialBodyUnsaved?: boolean;
   initialBodyHtml?: string | null;
   /** Start in mail merge mode, with these contacts as the list when given. */
   initialMailMerge?: ComposerMailMergeSeed | null;
@@ -116,6 +117,7 @@ const props = withDefaults(defineProps<{
   initialBcc: () => [],
   initialSubject: '',
   initialBody: '',
+  initialBodyUnsaved: false,
   initialBodyHtml: null,
   initialMailMerge: null,
   mailMergeRequests: 0,
@@ -557,6 +559,7 @@ const {
   noteLoadedDraft,
   saveAsNewDraft,
   persist: persistDraft,
+  persistLatest: persistLatestDraft,
   startAutosave,
   pause: pauseDraftPersistence,
   resume: resumeDraftPersistence,
@@ -570,6 +573,7 @@ const {
   buildInput: () => (activeAccount.value || missingBackupSender.value !== null) && !draftLoadFailed.value
     ? composerDraftInput(currentDraftState())
     : null,
+  initialContentUnsaved: () => props.initialBodyUnsaved && Boolean(props.initialBody.trim()),
   canSave: () => missingBackupSender.value === null,
   drafts: draftsStore,
   t,
@@ -593,7 +597,7 @@ const {
   initialized,
   currentState: currentDraftState,
   hasSavedDraft: () => draftRevision.value !== null,
-  persistDraft,
+  persistDraft: persistLatestDraft,
   finishDraftPersistence,
   closeDraftWithoutSaving,
   draftConflict,
@@ -975,6 +979,7 @@ onMounted(async () => {
     // guarded on close.
     captureCloseBaseline();
     initialized.value = true;
+    if (props.initialBodyUnsaved && props.initialBody.trim()) localBackup.keep();
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }
@@ -1051,7 +1056,9 @@ async function restoreBackup() {
   signatureVariant.value = content.signatureVariant;
   signatureOverrideText.value = content.signatureOverrideText;
   signatureOverrideHtml.value = content.signatureOverrideHtml;
-  if (originalAccount || localBackup.keep()) localBackup.discardOrphan(offer);
+  // The account existing does not make the recovered text durable. Retain the
+  // old record unless a complete replacement was actually stored.
+  if (localBackup.keep()) localBackup.discardOrphan(offer);
 }
 
 function dismissBackup() {
@@ -1605,7 +1612,7 @@ const priorityOptions = computed(() => [
 ]);
 
 defineExpose({
-  persistDraft,
+  persistDraft: persistLatestDraft,
   discardDraft,
   hasMeaningfulContent,
   shouldConfirmClose,
@@ -1613,6 +1620,7 @@ defineExpose({
   draftConflict,
   confirmLeaveAfterConflict,
   currentDraftId: () => draftId.value,
+  hasSavedDraft: () => draftRevision.value !== null,
   canSend,
   sending,
 });
@@ -1974,6 +1982,8 @@ defineExpose({
       <p v-if="scheduledFor" class="schedule-info">
         {{ $t('compose.schedule.scheduled', { time: formatScheduled(scheduledFor) }) }}
         <AppButton size="sm" variant="ghost" @click="scheduledFor = null"><template #icon><AppIcon :icon="X" /></template>{{ $t('compose.schedule.remove') }}</AppButton>
+        <br>
+        {{ $t('compose.schedule.keepRunning') }}
       </p>
       <p v-if="followUpAt" class="schedule-info">
         {{ $t('compose.schedule.followUp', { time: formatScheduled(followUpAt) }) }}

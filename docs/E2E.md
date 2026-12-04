@@ -95,3 +95,37 @@ Für die verbleibende Laufzeitprüfung ist der nächste Schritt nicht
 
 Provider-End-to-End-Tests werden bewusst nicht automatisiert gegen echte Konten
 ausgeführt. Die Live-Checkliste steht unter `.private/todo/P0-001-gmail-oauth-e2e.md`.
+
+## Release acceptance: can Satchel be the only mail client?
+
+Treat a build, a browser smoke run and a device acceptance run as separate
+results. A green mock-backed browser run does not certify Tauri window
+handoffs, platform notifications, an OS keychain or a provider's behavior.
+
+Use disposable accounts and a separate application profile, never a personal
+mailbox. For each tested row, record the version, OS, provider, feature,
+expected result and observed result. Mark untested combinations as unverified.
+
+| Area | Exercise | Pass condition |
+| --- | --- | --- |
+| First run | Add an account, interrupt authorisation, reconnect and start the first import. Check both populated and empty mailboxes. | The UI distinguishes loading, offline, failed and genuinely empty states. Cached mail is still readable. Retrying does not create a duplicate account or skip messages. |
+| Background | During initial and incremental sync, cut the network, suspend/resume and end the app process. Repeat with the screen locked on mobile. Compare against the server after reconnect. | Import progresses again without a reset or stuck spinner; stable message identities, read state and local search agree with the confirmed server state. Mobile behavior is recorded separately for backgrounded, force-stopped and post-reboot states. |
+| Outbox | Queue mail offline, reconnect, then exercise a server rejection and a disconnect after transmission starts. Check both the recipient and Sent independently. | A known rejection can be corrected; an ambiguous result is clearly marked and never silently sent again. A retry or restart must not duplicate delivery. |
+| Drafts | Close while a save is in flight, restart after receiving a notification reply, and restore an editor after a failed or interrupted local write. Include body text and attachments. | The most recent saved content reopens; the app retains a recovery copy or makes unsaved state explicit. Restoring one draft must not overwrite edits from another window. |
+| Backup/restore | Export a protected portable copy, restore it into a disposable profile, compare messages, drafts, attachments and search, then try a corrupt copy or a wrong passphrase. | A valid restore preserves the data and recoverable credentials. Failed restore leaves the original profile readable. Restoring must not release queued mail or re-trigger external actions. |
+| Everyday use | Connect two accounts, toggle account scope, search offline, use keyboard-only triage on desktop, and repeat close/back flows on a phone. | No action quietly targets a different account. Focus stays usable, success and failure are distinct, and the next step is visible. |
+
+Begin with one provisioned Gmail account, one Microsoft 365 account for Graph
+MIME submission (including replies, Bcc, an attachment and Sent verification),
+and one IMAP/SMTP account. Exercise POP3 with a TLS-enabled test mailbox before
+treating it as a supported primary workflow; POP3 does not have IMAP's
+two-way folder or flag semantics. Repeat platform-specific background and
+notification checks on a real Android and iOS device. The mock-backed browser
+suite is not a substitute for any of these live checks.
+
+Scheduled send currently depends on the running app's outbox worker. Quitting
+the process is not the same as closing a window while Satchel stays running.
+The Android notification worker does not submit general outbox mail. Verify
+that a scheduled message remains queued while the app is fully stopped and
+moves through the ordinary send path after reopening; on-time delivery from
+a stopped app is not a supported behavior.

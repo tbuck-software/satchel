@@ -95,6 +95,76 @@ async fn busy_account_does_not_block_another_accounts_send() {
     assert_eq!(status(&pool, &busy).await, None);
 }
 #[tokio::test]
+async fn production_worker_adopts_only_expired_notification_actions_from_another_process() {
+    let (pool, queue, executor) = fixture().await;
+    let mut notification = QueuedAction::new(
+        "notification-account".into(),
+        "remote_mutation",
+        serde_json::json!({"kind": "blocked_move", "refs": [{}]}),
+    );
+    notification.id = "notification:interrupted:1".into();
+    let id = notification.id.clone();
+    queue.enqueue(&pool, notification).await.unwrap();
+    queue
+        .claim_ready(&pool, &id)
+        .await
+        .unwrap()
+        .expect("claimed");
+    sqlx::query("UPDATE sync_queue SET sending_session = 'other-process' WHERE id = ?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut worker = QueueWorker::new(pool.clone(), queue.clone(), executor.clone(), 2);
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 0, "fresh lease");
+    assert_eq!(status(&pool, &id).await.as_deref(), Some("sending"));
+
+    let current = QueuedAction {
+        id: "notification:current:1".into(),
+        ..QueuedAction::new(
+            "other-account".into(),
+            "remote_mutation",
+            serde_json::json!({}),
+        )
+    };
+    let current_id = current.id.clone();
+    queue.enqueue(&pool, current).await.unwrap();
+    queue
+        .claim_ready(&pool, &current_id)
+        .await
+        .unwrap()
+        .expect("claimed in this process");
+    sqlx::query("UPDATE sync_queue SET updated_at_ms = 0 WHERE id IN (?, ?)")
+        .bind(&id)
+        .bind(&current_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Do not call startup recovery again. The exact dispatch path must claim
+    // the abandoned work immediately, not restart its 15-minute lease.
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+    let recovered_move_started: bool = sqlx::query_scalar(
+        "SELECT json_extract(payload, '$.provider_move_started') FROM sync_queue WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(recovered_move_started);
+    executor.gate.add_permits(1);
+    worker.wait_for_completion().await;
+
+    assert_eq!(status(&pool, &id).await, None);
+    assert_eq!(status(&pool, &current_id).await.as_deref(), Some("sending"));
+    assert_eq!(
+        executor.started.lock().unwrap().as_slice(),
+        ["notification-account"]
+    );
+}
+
+#[tokio::test]
 async fn concurrency_is_bounded_and_each_account_is_serial() {
     let (pool, queue, executor) = fixture().await;
     for account in ["a", "a", "b", "c"] {

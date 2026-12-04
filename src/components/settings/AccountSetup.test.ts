@@ -49,9 +49,8 @@ const accounts = vi.hoisted(() => {
   };
 });
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => accounts }));
-vi.mock('@/stores/connection', () => ({
-  useConnectionStore: () => ({ applySyncSummary: vi.fn() }),
-}));
+const connection = vi.hoisted(() => ({ applySyncSummary: vi.fn(), backendErrorFor: vi.fn(() => null as string | null) }));
+vi.mock('@/stores/connection', () => ({ useConnectionStore: () => connection }));
 vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => ({ load: vi.fn() }) }));
 vi.mock('@/stores/threads', () => ({
   useThreadsStore: () => ({ load: vi.fn(), threads: [] }),
@@ -89,6 +88,27 @@ describe('account list', () => {
     expect(rows[1]!.find('.accounts__status--error').exists()).toBe(true);
     expect(wrapper.find('.password-form').exists()).toBe(false);
     expect(wrapper.text()).not.toContain('Renew sign-in');
+  });
+
+  it('shows a retry instead of inviting account setup when the account read failed', async () => {
+    const original = accounts.emailAccounts;
+    accounts.emailAccounts = [];
+    connection.backendErrorFor.mockReturnValue('Account list unavailable');
+    accounts.load.mockResolvedValue(undefined);
+    try {
+      const wrapper = mount(AccountSetup);
+      const error = wrapper.get('[role="alert"]');
+      expect(error.text()).toContain('Your accounts could not be loaded');
+      expect(error.text()).toContain('Account list unavailable');
+      expect(wrapper.text()).not.toContain('Add account');
+      await error.get('button').trigger('click');
+      await flushPromises();
+      expect(accounts.load).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    } finally {
+      accounts.emailAccounts = original;
+      connection.backendErrorFor.mockReturnValue(null);
+    }
   });
 
   it('opens an account on its own page, with Back to the list', async () => {

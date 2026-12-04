@@ -231,6 +231,33 @@ test('sending a stale draft asks the editor to resolve the conflict', async ({ p
   await expect(send).toBeDisabled();
 });
 
+test('closing an untouched notification reply preserves the typed response', async ({ page }) => {
+  await page.goto('/');
+  const draftCard = page.getByRole('region', { name: 'Unsent drafts' });
+  await draftCard.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(draftCard).toHaveCount(0);
+  const response = 'A reply already typed in a notification.';
+  await page.evaluate(async (body) => {
+    const storePath = '/src/stores/composer.ts';
+    const composer = await import(storePath) as {
+      useComposerStore(): {
+        open(input: { mode: 'new'; body: string; unsavedBody: boolean }): Promise<boolean>;
+      };
+    };
+    await composer.useComposerStore().open({
+      mode: 'new', body, unsavedBody: true,
+    });
+  }, response);
+
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer.locator('.ProseMirror').first()).toHaveText(response);
+  await composer.getByRole('button', { name: 'Close composer' }).click();
+  await expect(composer).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Continue editing', exact: true }).click();
+  await expect(composer.locator('.ProseMirror').first()).toHaveText(response);
+});
+
 test('closing immediately after clearing a saved draft keeps it empty', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'New message', exact: true }).click();

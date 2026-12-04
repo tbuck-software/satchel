@@ -39,6 +39,7 @@ interface HarnessOptions {
   save?: (input: BackendDraftInput) => Promise<BackendDraft | null>;
   remove?: (id: string) => Promise<void>;
   initialized?: boolean;
+  initialContentUnsaved?: () => boolean;
   intervalMs?: number;
   onCaughtUp?: () => void;
   onSaved?: (input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>) => void;
@@ -87,6 +88,7 @@ function createHarness(options: HarnessOptions = {}) {
     setup() {
       persistence = useComposerDraftPersistence({
         initialized,
+        initialContentUnsaved: options.initialContentUnsaved,
         sending,
         status,
         buildInput,
@@ -140,6 +142,41 @@ describe('useComposerDraftPersistence', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('flushes text already typed in a notification when quitting without touching the editor', async () => {
+    const { body, initialized, save } = harness({
+      initialized: false,
+      initialContentUnsaved: () => true,
+    });
+    body.value = 'Already typed in the notification';
+    initialized.value = true;
+
+    await expect(flushOpenComposerDrafts()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ body: 'Already typed in the notification' }));
+  });
+
+  it.each([true, false])('waits for edits made during a handoff save (second write succeeds: %s)', async (secondWriteSucceeds) => {
+    const first = deferred<BackendDraft | null>();
+    const second = deferred<BackendDraft | null>();
+    const { body, save, persistence } = harness({
+      save: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),
+    });
+    body.value = 'first version';
+    const closing = persistence.persistLatest({ silent: true });
+    body.value = 'unsaved edit while the first write is pending';
+    first.resolve(savedDraft(save.mock.calls[0]![0], { revision: 1 }));
+
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    const input = save.mock.calls[1]![0];
+    expect(input).toMatchObject({
+      body: 'unsaved edit while the first write is pending',
+      expectedRevision: 1,
+    });
+    second.resolve(secondWriteSucceeds ? savedDraft(input, { revision: 2 }) : null);
+
+    await expect(closing).resolves.toBe(secondWriteSucceeds ? 'draft-stable-id' : null);
+    expect(persistence.hasUnsavedChanges()).toBe(!secondWriteSucceeds);
   });
 
   it('skips an empty new draft but persists an existing draft that was emptied', async () => {

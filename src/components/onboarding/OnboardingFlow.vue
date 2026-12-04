@@ -20,6 +20,7 @@ import {
   backendSupportsNativeCommands,
   backendSyncGroupware,
   backendTestImapConnection,
+  backendTestPop3Connection,
   backendUpsertSignature,
   translateBackendError,
   type BackendAccountDiscovery,
@@ -70,8 +71,8 @@ const errorMessage = ref('');
 const errorDetail = ref('');
 const services = ref<LocalService[]>([]);
 const showAdvanced = ref(false);
-const imapHost = ref('');
-const imapPort = ref('993');
+const incomingHost = ref('');
+const incomingPort = ref('');
 const smtpHost = ref('');
 const smtpPort = ref('587');
 const connectedEmail = ref('');
@@ -79,6 +80,8 @@ const connectedProvider = ref<Provider | null>(null);
 const contactImportStatus = ref('');
 const testStatus = ref('');
 const testBusy = ref(false);
+const pendingReceiveOnly = ref<BackendAccountDiscovery | null>(null);
+const receiveOnly = ref(false);
 /**
  * A started authorization whose loopback callback never came back. The browser
  * still shows `?state=…&code=…` in its address bar even when it cannot reach
@@ -139,6 +142,8 @@ const providerDetection = computed(() => {
 });
 /** IMAP and POP3 both need a password up front; OAuth providers do not. */
 const usesPassword = computed(() => provider.value === 'imap' || provider.value === 'pop3');
+const defaultIncomingPort = computed(() => provider.value === 'pop3' ? 995 : 993);
+const defaultIncomingHost = computed(() => `${provider.value === 'pop3' ? 'pop' : 'imap'}.${emailDomain.value}`);
 const canStart = computed(() => validEmail.value && (!usesPassword.value || password.value.length > 0));
 const failedRequiredServices = computed(() =>
   services.value.filter((service) =>
@@ -150,7 +155,10 @@ const connectedServices = computed(() =>
 );
 /** OAuth reports no per-service list, and neither does the browser fallback. */
 const completionSummary = computed(() => {
-  if (connectedProvider.value !== 'imap') return t('onboarding.summary.secureSignedIn');
+  if (receiveOnly.value) return t('onboarding.summary.receiveOnly');
+  if (connectedProvider.value !== 'imap' && connectedProvider.value !== 'pop3') {
+    return t('onboarding.summary.secureSignedIn');
+  }
   const count = connectedServices.value.length;
   if (count === 0) return t('onboarding.summary.connected');
   return t('onboarding.summary.services', count);
@@ -196,6 +204,8 @@ watch(emailDomain, (domain) => {
 });
 
 function chooseProvider(value: Provider) {
+  incomingHost.value = '';
+  incomingPort.value = '';
   providerOverride.value = value;
   clearError();
 }
@@ -219,29 +229,60 @@ function showError(error: unknown) {
 /**
  * Try the typed-in server without creating anything.
  *
- * Discovery commits the account the moment it succeeds, so before this there
- * was no way to find out whether a hand-entered host and port work — the only
- * feedback was an account that did or did not appear.
+ * The discovery IPC only probes; the separate onboarding flow decides
+ * whether to create the account.
  */
+let testInputRevision = 0;
+watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, smtpHost, smtpPort, step], () => {
+  testInputRevision += 1;
+  testStatus.value = '';
+}, { flush: 'sync' });
+watch([provider, normalizedEmail, password, username, incomingHost, incomingPort], () => {
+  pendingReceiveOnly.value = null;
+}, { flush: 'sync' });
+
 async function testConnection() {
-  if (testBusy.value) return;
+  const host = incomingHost.value.trim();
+  if (testBusy.value || busy.value || !host) return;
+  const revision = testInputRevision;
   testBusy.value = true;
   testStatus.value = '';
   clearError();
   try {
+    const port = parsePort(incomingPort.value, defaultIncomingPort.value);
+    if (provider.value === 'pop3') {
+      const result = await backendTestPop3Connection({
+        email: normalizedEmail.value,
+        config: {
+          host,
+          port,
+          username: username.value.trim() || normalizedEmail.value,
+          password: password.value,
+        },
+      });
+      if (revision !== testInputRevision) return;
+      if (result.ok) {
+        testStatus.value = t('onboarding.connection.testPop3Succeeded');
+      } else {
+        errorMessage.value = t('onboarding.connection.testPop3NotVerified');
+      }
+      return;
+    }
     const result = await backendTestImapConnection({
       email: normalizedEmail.value,
       config: {
-        host: imapHost.value.trim(),
-        port: parsePort(imapPort.value, provider.value === 'pop3' ? 995 : 993),
+        host,
+        port,
         tls: true,
         username: username.value.trim() || normalizedEmail.value,
         password: password.value,
       },
     });
-    testStatus.value = t('onboarding.connection.testSucceeded', { count: result.folders });
+    if (revision === testInputRevision) {
+      testStatus.value = t('onboarding.connection.testSucceeded', { count: result.folders });
+    }
   } catch (error) {
-    showError(error);
+    if (revision === testInputRevision) showError(error);
   } finally {
     testBusy.value = false;
   }
@@ -259,6 +300,8 @@ function next() {
 
 function resetWizard(startStep: number) {
   receiving.value = false;
+  pendingReceiveOnly.value = null;
+  receiveOnly.value = false;
   step.value = startStep;
   email.value = '';
   password.value = '';
@@ -274,8 +317,8 @@ function resetWizard(startStep: number) {
   clearError();
   services.value = [];
   showAdvanced.value = false;
-  imapHost.value = '';
-  imapPort.value = '993';
+  incomingHost.value = '';
+  incomingPort.value = '';
   smtpHost.value = '';
   smtpPort.value = '587';
   connectedEmail.value = '';
@@ -327,11 +370,11 @@ function discoveredServiceLabel(service: BackendDiscoveredService): string {
 }
 
 function applyDiscoveredServers(result: BackendAccountDiscovery) {
-  const imap = result.services.find((service) => service.kind === 'mail');
+  const incoming = result.services.find((service) => service.kind === 'mail');
   const smtp = result.services.find((service) => service.kind === 'smtp');
   username.value ||= result.username;
-  imapHost.value ||= imap?.host ?? `imap.${emailDomain.value}`;
-  imapPort.value = String(imap?.port ?? parsePort(imapPort.value, 993));
+  incomingHost.value ||= incoming?.host ?? defaultIncomingHost.value;
+  incomingPort.value = String(incoming?.port ?? parsePort(incomingPort.value, defaultIncomingPort.value));
   smtpHost.value ||= smtp?.host ?? `smtp.${emailDomain.value}`;
   smtpPort.value = String(smtp?.port ?? parsePort(smtpPort.value, 587));
 }
@@ -558,7 +601,31 @@ onMounted(async () => {
   }
 });
 
+async function finishPasswordConnection(result: BackendAccountDiscovery, inboundOnly = false) {
+  await addConnectedAccount(result);
+  pendingReceiveOnly.value = null;
+  receiveOnly.value = inboundOnly;
+  password.value = '';
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 750));
+  completeConnectionStep();
+}
+
+async function continueReceiveOnly() {
+  const result = pendingReceiveOnly.value;
+  if (!result || busy.value || testBusy.value) return;
+  busy.value = true;
+  clearError();
+  try {
+    await finishPasswordConnection(result, true);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function runDiscovery(useManualValues = false) {
+  pendingReceiveOnly.value = null;
   clearError();
   services.value = defaultServices();
   step.value = 2;
@@ -569,11 +636,11 @@ async function runDiscovery(useManualValues = false) {
       password: password.value,
       username: username.value.trim() || null,
       protocol: provider.value === 'pop3' ? 'pop3' : 'imap',
-      imap: provider.value !== 'pop3' && useManualValues && imapHost.value.trim()
-        ? { host: imapHost.value.trim(), port: parsePort(imapPort.value, 993) }
+      imap: provider.value !== 'pop3' && useManualValues && incomingHost.value.trim()
+        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 993) }
         : null,
-      pop3: provider.value === 'pop3' && useManualValues && imapHost.value.trim()
-        ? { host: imapHost.value.trim(), port: parsePort(imapPort.value, 995) }
+      pop3: provider.value === 'pop3' && useManualValues && incomingHost.value.trim()
+        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 995) }
         : null,
       smtp: useManualValues && smtpHost.value.trim()
         ? { host: smtpHost.value.trim(), port: parsePort(smtpPort.value, 587) }
@@ -590,17 +657,22 @@ async function runDiscovery(useManualValues = false) {
       errorDetail.value = '';
       return;
     }
-    await addConnectedAccount(result);
-    password.value = '';
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 750));
-    completeConnectionStep();
+    if (provider.value === 'pop3' && !result.services.some((service) =>
+      service.kind === 'smtp' && service.status === 'connected'
+    )) {
+      pendingReceiveOnly.value = result;
+      showAdvanced.value = true;
+      return;
+    }
+    await finishPasswordConnection(result);
   } catch (error) {
     services.value = services.value.map((service) => ({
       ...service,
       status: service.status === 'checking' ? 'needs_input' : service.status,
     }));
     showAdvanced.value = true;
-    imapHost.value ||= `imap.${emailDomain.value}`;
+    incomingHost.value ||= defaultIncomingHost.value;
+    incomingPort.value ||= String(defaultIncomingPort.value);
     smtpHost.value ||= `smtp.${emailDomain.value}`;
     showError(error);
   } finally {
@@ -843,8 +915,8 @@ function finish() {
                 <div class="manual-grid">
                   <label><span>{{ $t('onboarding.connection.username') }}</span><input v-model="username" autocomplete="username"></label>
                   <span />
-                  <label><span>{{ $t('onboarding.connection.imapHost') }}</span><input v-model="imapHost" autocomplete="off"></label>
-                  <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="imapPort" inputmode="numeric"></label>
+                  <label><span>{{ provider === 'pop3' ? $t('onboarding.connection.pop3Host') : $t('onboarding.connection.imapHost') }}</span><input v-model="incomingHost" autocomplete="off"></label>
+                  <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="incomingPort" inputmode="numeric"></label>
                   <label><span>{{ $t('onboarding.connection.smtpHost') }}</span><input v-model="smtpHost" autocomplete="off"></label>
                   <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="smtpPort" inputmode="numeric"></label>
                 </div>
@@ -854,20 +926,24 @@ function finish() {
                   <pre>{{ errorDetail }}</pre>
                 </details>
                 <p v-if="testStatus" class="inline-success">{{ testStatus }}</p>
+                <p v-if="pendingReceiveOnly" class="panel-copy" role="status">{{ $t('onboarding.connection.pop3SmtpUnverified') }}</p>
                 <div class="manual-actions">
-                  <AppButton class="text-action" @click="step = 1" variant="ghost" size="sm">{{ $t('onboarding.connection.changeCredentials') }}</AppButton>
+                  <AppButton class="text-action" @click="pendingReceiveOnly = null; step = 1" variant="ghost" size="sm">{{ $t('onboarding.connection.changeCredentials') }}</AppButton>
                   <span class="manual-buttons">
                     <AppButton
                       variant="ghost"
                       size="sm"
-                      :disabled="testBusy || !imapHost.trim()"
+                      :disabled="testBusy || !incomingHost.trim()"
                       @click="testConnection()"
                     >
                       {{ testBusy ? $t('onboarding.connection.testing') : $t('onboarding.connection.test') }}
                     </AppButton>
-                    <AppButton class="primary-action compact" @click="runDiscovery(true)" variant="primary" size="sm">{{ $t('onboarding.connection.recheck') }} <span>↻</span></AppButton>
+                    <AppButton class="primary-action compact" :disabled="testBusy" @click="runDiscovery(true)" variant="primary" size="sm">{{ $t('onboarding.connection.recheck') }} <span>↻</span></AppButton>
                   </span>
                 </div>
+                <AppButton v-if="pendingReceiveOnly" :disabled="testBusy" variant="secondary" size="sm" @click="continueReceiveOnly()">
+                  {{ $t('onboarding.connection.pop3ContinueReceiveOnly') }}
+                </AppButton>
               </div>
               <AppButton v-else-if="!busy && failedRequiredServices.length" class="secondary-action" @click="showAdvanced = true" variant="secondary" size="sm">{{ $t('onboarding.connection.enterServerData') }}</AppButton>
             </div>

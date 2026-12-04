@@ -69,6 +69,7 @@
       },
       "schedule": {
         "scheduled": "Scheduled: {time}",
+        "keepRunning": "Keep Satchel running and online at the scheduled time. If you quit the app, the message waits in the Outbox.",
         "followUp": "Follow-up: {time}",
         "remove": "remove",
         "submit": "Schedule",
@@ -465,6 +466,7 @@
       },
       "schedule": {
         "scheduled": "Geplant: {time}",
+        "keepRunning": "Satchel muss zum geplanten Zeitpunkt laufen und online sein. Wenn du die App beendest, bleibt die Nachricht im Postausgang.",
         "followUp": "Nachfassen: {time}",
         "remove": "entfernen",
         "submit": "Einplanen",

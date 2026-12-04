@@ -678,6 +678,7 @@
     "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
     "importIcs": "Kalender importieren…",
     "importIcsHint": "Eine .ics-Kalenderdatei importieren",
+    "loadFailed": "Der Kalender konnte nicht geladen werden.",
     "more": "+{count} weitere",
     "nav": {
       "next": "Weiter (→)",
@@ -700,6 +701,7 @@
       "span": "{start} – {end}",
       "weekSameMonth": "{first}.–{last}. {monthYear}"
     },
+    "refreshFailed": "Der Kalender konnte nicht aktualisiert werden. Die zuletzt geladenen Termine werden angezeigt.",
     "reminder": {
       "nextMonth": "Nächsten Monat",
       "nextWeek": "Nächste Woche",
@@ -1224,6 +1226,7 @@
     "schedule": {
       "editCancelled": "Der Versand wurde abgebrochen, damit du diesen Entwurf bearbeiten kannst. Wähle erneut Später senden, um die überarbeitete Nachricht zu planen.",
       "followUp": "Nachfassen: {time}",
+      "keepRunning": "Satchel muss zum geplanten Zeitpunkt laufen und online sein. Wenn du die App beendest, bleibt die Nachricht im Postausgang.",
       "remove": "entfernen",
       "scheduled": "Geplant: {time}",
       "submit": "Einplanen"
@@ -2303,6 +2306,9 @@
       "manualHint": "Bereits erkannte Werte sind vorausgefüllt.",
       "missing": "Eine Angabe fehlt",
       "missingCopy": "Die erkannten Werte bleiben erhalten. Ergänze nur den fehlenden Teil.",
+      "pop3ContinueReceiveOnly": "Ohne bestätigten Versand fortfahren",
+      "pop3Host": "POP3-Server",
+      "pop3SmtpUnverified": "Der E-Mail-Empfang funktioniert. Gib für den Versand deine SMTP-Serverdaten ein und prüfe erneut, oder fahre nur mit dem Empfang fort.",
       "port": "Port",
       "ready": "Verbindung steht",
       "recheck": "Erneut prüfen",
@@ -2313,6 +2319,8 @@
       "stateNeedsInput": "Angabe erforderlich",
       "stateNotOffered": "nicht angeboten",
       "test": "Verbindung testen",
+      "testPop3NotVerified": "Die Verbindung zum POP3-Posteingang konnte nicht bestätigt werden.",
+      "testPop3Succeeded": "Der E-Mail-Empfang per POP3 funktioniert. Der Versand ist durch diesen Test nicht bestätigt.",
       "testSucceeded": "Verbindung steht — {count} Ordner gefunden.",
       "testing": "Wird getestet …",
       "username": "Benutzername"
@@ -2372,6 +2380,7 @@
     "stepsLabel": "Einrichtungsschritte",
     "summary": {
       "connected": "Verbunden",
+      "receiveOnly": "Der Empfang ist eingerichtet. Der Versand wurde nicht bestätigt.",
       "secureSignedIn": "Sicher angemeldet",
       "services": "{count} Dienst verbunden | {count} Dienste verbunden"
     }

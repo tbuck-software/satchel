@@ -24,19 +24,29 @@ export const useInvitesStore = defineStore('invites', () => {
   const sources = ref<BackendCalendarSource[]>([]);
   const loader = orderedLoad();
   const { loading } = loader;
+  const loaded = ref(false);
+  const loadError = ref<{ cause: unknown } | null>(null);
 
   async function load() {
     // "Can I send commands?", not "am I in a Tauri webview?" — the second is
     // false under the mock transport, which left the calendar empty there and
     // every surface reading from it untestable (AGENTS.md, Frontend).
-    if (!backendCommandsAvailable()) return;
+    if (!backendCommandsAvailable()) {
+      loaded.value = true;
+      return;
+    }
     await loader.load(() => Promise.all([
       backendListInvites(), backendListCalendarEvents(), backendListCalendarSources(),
     ]), ([inviteRows, eventRows, sourceRows]) => {
       items.value = inviteRows;
       events.value = eventRows;
       sources.value = sourceRows;
-    }, (error) => { throw error; });
+      loaded.value = true;
+      loadError.value = null;
+    }, (error) => {
+      // A missed local read does not invalidate the last complete snapshot.
+      loadError.value = { cause: error };
+    });
   }
 
   /**
@@ -118,6 +128,8 @@ export const useInvitesStore = defineStore('invites', () => {
     events,
     sources,
     loading,
+    loaded,
+    loadError,
     load,
     findByMessageId,
     respond,

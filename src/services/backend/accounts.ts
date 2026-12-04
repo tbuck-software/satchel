@@ -212,6 +212,15 @@ export async function backendTestImapConnection(payload: {
 }
 
 
+/** Probe exactly the manually entered incoming server, without SMTP or saving an account. */
+export function backendTestPop3Connection(payload: {
+  email: string;
+  config: { host: string; port: number; username: string; password: string };
+}): Promise<{ ok: boolean }> {
+  // The wire command name predates protocol selection via nested config.
+  return backendTestImapConnection({ email: payload.email, config: { pop3: payload.config } });
+}
+
 export async function backendStartOauthFlow(payload: {
   accountId: string;
   provider: 'gmail' | 'outlook';

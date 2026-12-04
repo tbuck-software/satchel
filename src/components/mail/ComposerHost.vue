@@ -25,6 +25,7 @@ interface ComposeViewHandle {
   shouldConfirmClose: () => boolean;
   closeWithoutSaving: () => Promise<void>;
   currentDraftId: () => string | null;
+  hasSavedDraft: () => boolean;
   draftConflict: () => boolean;
   confirmLeaveAfterConflict: () => Promise<boolean>;
 }
@@ -206,16 +207,22 @@ onBeforeUnmount(
  * Resolves `true` once the composer is gone, `false` when it had to stay.
  * `save` keeps content the form calls untouched but that is on no disk yet.
  */
-async function requestCloseComposer({ save = false }: { save?: boolean } = {}): Promise<boolean> {
-  if (!save && !formRef.value?.shouldConfirmClose()) {
-    await formRef.value?.closeWithoutSaving();
-    composer.close();
-    return true;
-  }
+function hasUnsavedNotificationReply(form: ComposeViewHandle | null): boolean {
+  const open = composer.request;
+  // A local ID is allocated before the first write confirms, even on failure.
+  return Boolean(open?.unsavedBody && open.body?.trim()) && !form?.hasSavedDraft();
+}
 
+async function requestCloseComposer({ save = false }: { save?: boolean } = {}): Promise<boolean> {
+  if (closeBusy.value) return false;
   closeBusy.value = true;
   popoutError.value = '';
   try {
+    if (!save && !hasUnsavedNotificationReply(formRef.value) && !formRef.value?.shouldConfirmClose()) {
+      await formRef.value?.closeWithoutSaving();
+      composer.close();
+      return true;
+    }
     const savedDraftId = await formRef.value?.persistDraft({ silent: true });
     if (!savedDraftId && formRef.value?.draftConflict()) {
       // Sent or discarded elsewhere: saving again cannot succeed, and the X
@@ -267,8 +274,8 @@ async function confirmReplace(next: ComposerRequest): Promise<ComposerReplaceOut
   if (next.draftId && next.draftId === form.currentDraftId()) return 'kept';
   // The form measures edits from what it opened with, so a notification reply
   // looks untouched, yet until its first save it exists nowhere else.
-  const open = composer.request;
-  const unsavedReply = Boolean(open?.unsavedBody && open.body?.trim()) && !form.currentDraftId();
+  if (closeBusy.value) return 'interrupted';
+  const unsavedReply = hasUnsavedNotificationReply(form);
   if (!unsavedReply && !form.shouldConfirmClose()) {
     await form.closeWithoutSaving();
     return 'replaced';
@@ -296,10 +303,12 @@ function toggleMaximize() {
 }
 
 async function openInOwnWindow() {
+  if (closeBusy.value) return;
+  closeBusy.value = true;
   popoutError.value = '';
   try {
     const draftId = await formRef.value?.persistDraft({ silent: true });
-    if (!draftId && formRef.value?.shouldConfirmClose()) {
+    if (!draftId && (hasUnsavedNotificationReply(formRef.value) || formRef.value?.shouldConfirmClose())) {
       popoutError.value = t('compose.draft.saveFailedStaysOpen');
       return;
     }
@@ -311,6 +320,8 @@ async function openInOwnWindow() {
     popoutError.value = t('compose.window.popOutFailed', {
       error: error instanceof Error ? error.message : String(error),
     });
+  } finally {
+    closeBusy.value = false;
   }
 }
 
@@ -421,6 +432,7 @@ onBeforeUnmount(() => {
         <ComposeView
           ref="formRef"
           embedded
+          :inert="closeBusy"
           :mode="request.mode"
           :thread-id="request.threadId ?? null"
           :initial-draft-id="request.draftId ?? null"
@@ -430,6 +442,7 @@ onBeforeUnmount(() => {
           :initial-body-html="request.bodyHtml ?? null"
           :initial-subject="request.subject ?? ''"
           :initial-body="request.body ?? ''"
+          :initial-body-unsaved="request.unsavedBody ?? false"
           :initial-mail-merge="request.mailMerge ?? null"
           :mail-merge-requests="composer.mailMergeRequests"
           @update:title="composer.setTitle"

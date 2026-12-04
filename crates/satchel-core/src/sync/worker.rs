@@ -305,6 +305,13 @@ impl<E: ActionExecutor> QueueWorker<E> {
         while let Some(done) = self.tasks.try_join_next() {
             self.retire(done);
         }
+        let adopted = self
+            .queue
+            .adopt_expired_notification_actions(&self.pool)
+            .await?;
+        if adopted > 0 {
+            tracing::info!(adopted, "adopted abandoned notification actions");
+        }
         let mut started = 0;
         for ready in self.queue.ready_account_heads(&self.pool).await? {
             if self.tasks.len() >= self.concurrency {

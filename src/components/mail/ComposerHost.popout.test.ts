@@ -14,6 +14,7 @@ const composeView = vi.hoisted(() => ({
   shouldConfirmClose: vi.fn(() => false),
   closeWithoutSaving: vi.fn(async () => undefined),
   currentDraftId: vi.fn(() => null as string | null),
+  hasSavedDraft: vi.fn(() => false),
   draftConflict: vi.fn(() => false),
   confirmLeaveAfterConflict: vi.fn(async () => true),
 }));
@@ -49,6 +50,7 @@ vi.mock('@/views/ComposeView.vue', () => ({
         shouldConfirmClose: composeView.shouldConfirmClose,
         closeWithoutSaving: composeView.closeWithoutSaving,
         currentDraftId: composeView.currentDraftId,
+        hasSavedDraft: composeView.hasSavedDraft,
         draftConflict: composeView.draftConflict,
         confirmLeaveAfterConflict: composeView.confirmLeaveAfterConflict,
       });
@@ -74,6 +76,7 @@ beforeEach(() => {
   composeView.persistDraft.mockResolvedValue('draft-1');
   composeView.shouldConfirmClose.mockReturnValue(false);
   composeView.currentDraftId.mockReturnValue(null);
+  composeView.hasSavedDraft.mockReturnValue(false);
   composeView.draftConflict.mockReturnValue(false);
   composeView.confirmLeaveAfterConflict.mockResolvedValue(true);
   confirm.decide.mockResolvedValue('confirmed');
@@ -217,6 +220,7 @@ describe('a second composer request while one is open', () => {
 
   it('replaces a notification reply without asking once its draft is on disk', async () => {
     composeView.currentDraftId.mockReturnValue('draft-3');
+    composeView.hasSavedDraft.mockReturnValue(true);
     const wrapper = mount(ComposerHost, { attachTo: document.body });
     await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
     await flushPromises();
@@ -245,6 +249,29 @@ describe('a second composer request while one is open', () => {
  * the title bar, which reads as a broken close button.
  */
 describe('a close that cannot save the draft', () => {
+  it('saves an untouched notification reply before closing, even after an ID was allocated', async () => {
+    composeView.currentDraftId.mockReturnValue('allocated-before-save');
+    composeView.persistDraft.mockResolvedValueOnce(null).mockResolvedValueOnce('allocated-before-save');
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
+    await flushPromises();
+
+    try {
+      const close = wrapper.get('button[title="Close composer"]');
+      await close.trigger('click');
+      await flushPromises();
+      expect(useComposerStore().isOpen).toBe(true);
+      expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
+
+      await close.trigger('click');
+      await flushPromises();
+      expect(composeView.persistDraft).toHaveBeenCalledTimes(2);
+      expect(useComposerStore().isOpen).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('keeps the window, announces the failure and offers the retry', async () => {
     composeView.shouldConfirmClose.mockReturnValue(true);
     composeView.persistDraft.mockResolvedValue(null);

@@ -13,6 +13,7 @@ const backend = vi.hoisted(() => ({
   backendStartOauthFlow: vi.fn(),
   backendSyncGroupware: vi.fn(),
   backendTestImapConnection: vi.fn(),
+  backendTestPop3Connection: vi.fn(),
   backendUpsertSignature: vi.fn(),
 }));
 vi.mock('@/services/backend', async (importOriginal) => ({
@@ -158,12 +159,15 @@ describe('finishing an OAuth sign-in by hand', () => {
   });
 });
 
-describe('testing a hand-entered IMAP server', () => {
-  async function openTheManualCard() {
+describe('testing a hand-entered mail server', () => {
+  async function openTheManualCard(protocol: 'imap' | 'pop3' = 'imap') {
     backend.backendDiscoverAccount.mockRejectedValue(new Error('connection refused'));
     const wrapper = mount(OnboardingFlow);
     await settle();
     await wrapper.find('input[type="email"]').setValue('person@example.test');
+    if (protocol === 'pop3') {
+      await wrapper.findAll('button').find((button) => button.text() === 'POP3')!.trigger('click');
+    }
     await wrapper.find('input[type="password"]').setValue('hunter2');
     await wrapper.find('form').trigger('submit');
     await settle();
@@ -201,6 +205,109 @@ describe('testing a hand-entered IMAP server', () => {
       },
     });
     expect(wrapper.find('.inline-success').text()).toContain('7 folders found');
+  });
+
+  it('probes the typed POP3 server without saving the account or claiming SMTP works', async () => {
+    const wrapper = await openTheManualCard('pop3');
+    try {
+      expect(wrapper.text()).toContain('POP3 server');
+      expect(wrapper.text()).not.toContain('IMAP server');
+      const inputs = wrapper.findAll<HTMLInputElement>('.manual-card input');
+      expect(inputs[1]!.element.value).toBe('pop.example.test');
+      expect(inputs[2]!.element.value).toBe('995');
+      await inputs[1]!.setValue('incoming.example.test');
+      await inputs[2]!.setValue('1995');
+      backend.backendTestPop3Connection.mockResolvedValueOnce({ ok: true });
+      await testButton(wrapper)!.trigger('click');
+      await settle();
+
+      expect(backend.backendTestImapConnection).not.toHaveBeenCalled();
+      expect(backend.backendDiscoverAccount).toHaveBeenCalledTimes(1); // initial auto-discovery only
+      expect(backend.backendTestPop3Connection).toHaveBeenCalledExactlyOnceWith({
+        email: 'person@example.test',
+        config: {
+          host: 'incoming.example.test',
+          port: 1995,
+          username: 'person@example.test',
+          password: 'hunter2',
+        },
+      });
+      expect(backend.backendAddAccount).not.toHaveBeenCalled();
+      expect(wrapper.get('.inline-success').text()).toContain('Receiving mail via POP3 works');
+      expect(wrapper.get('.inline-success').text()).toContain('Sending has not been confirmed');
+      await inputs[1]!.setValue('other.example.test');
+      expect(wrapper.find('.inline-success').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('does not label POP3 reachable without a successful incoming result', async () => {
+    const wrapper = await openTheManualCard('pop3');
+    try {
+      backend.backendTestPop3Connection.mockResolvedValueOnce({ ok: false });
+      await testButton(wrapper)!.trigger('click');
+      await settle();
+
+      expect(wrapper.find('.inline-success').exists()).toBe(false);
+      expect(wrapper.get('[role="alert"]').text()).toContain('incoming POP3 connection could not be verified');
+      expect(backend.backendAddAccount).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('ignores a successful POP3 probe if the server changes while it runs', async () => {
+    const wrapper = await openTheManualCard('pop3');
+    try {
+      let resolveProbe!: (result: unknown) => void;
+      backend.backendTestPop3Connection.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveProbe = resolve;
+      }));
+      await testButton(wrapper)!.trigger('click');
+      await wrapper.findAll('.manual-card input')[1]!.setValue('other.example.test');
+      resolveProbe({ ok: true });
+      await settle();
+
+      expect(wrapper.find('.inline-success').exists()).toBe(false);
+      expect(backend.backendAddAccount).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('asks before adding a POP3 account without verified sending, and keeps receiving available', async () => {
+    const wrapper = await openTheManualCard('pop3');
+    const config = { pop3: { host: 'pop.example.test', port: 995 } };
+    backend.backendDiscoverAccount.mockResolvedValueOnce({
+      ready: true,
+      username: 'person@example.test',
+      config,
+      services: [
+        { kind: 'mail', status: 'connected', label: 'onboarding.services.mail', host: 'pop.example.test', port: 995 },
+        { kind: 'smtp', status: 'needs_input', label: 'onboarding.services.smtp' },
+      ],
+    });
+    backend.backendAddAccount.mockResolvedValueOnce({ id: 'pop3-account' });
+
+    try {
+      await wrapper.findAll('button').find((button) => button.text().includes('Check again'))!.trigger('click');
+      await settle();
+      expect(wrapper.text()).toContain('enter your SMTP server details and check again');
+      expect(backend.backendAddAccount).not.toHaveBeenCalled();
+
+      await wrapper.findAll('button').find((button) => button.text() === 'Continue without verified sending')!.trigger('click');
+      await vi.advanceTimersByTimeAsync(800);
+      await settle();
+      expect(backend.backendAddAccount).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        provider: 'pop3', config,
+      }));
+      await wrapper.findAll('button').find((button) => button.text().includes('Next'))!.trigger('click');
+      await settle();
+      expect(wrapper.text()).toContain('Receiving is set up. Sending was not verified.');
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it('names the class of failure rather than the Rust chain', async () => {

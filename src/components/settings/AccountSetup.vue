@@ -3,12 +3,14 @@ import { computed, defineAsyncComponent, ref, onMounted } from 'vue';
 import { ChevronRight, Plus } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
+import { useConnectionStore } from '@/stores/connection';
 import { useUiStore } from '@/stores/ui';
 import { useSettingsLocation } from '@/composables/useSettingsLocation';
 import { useCertificateTrustStore } from '@/stores/certificateTrust';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
 import { useWorkflowSyncStore } from '@/stores/workflowSync';
 import { certificateShort } from '@/utils/certificateLabels';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import type { Account } from '@/types/mail';
 import { providerLabel, syncErrorText, syncProgressLabel, syncStatusLabel } from './accountStatus';
 import AccountDetail from './AccountDetail.vue';
@@ -19,6 +21,7 @@ import { useDismissableOnTop } from '@/composables/useDismissable';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
+import ErrorState from '@/components/ui/ErrorState.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
 
 /**
@@ -32,6 +35,7 @@ function closeTransfer() { sending.value = false; }
 useDismissableOnTop(() => sending.value, closeTransfer);
 const { locale, t } = useI18n();
 const accounts = useAccountsStore();
+const connection = useConnectionStore();
 const ui = useUiStore();
 const certificates = useCertificateTrustStore();
 const quotas = useAccountQuotaStore();
@@ -44,6 +48,19 @@ onMounted(() => {
 });
 
 const emailAccounts = computed(() => accounts.emailAccounts);
+const firstLoadError = computed(() => emailAccounts.value.length === 0 ? connection.backendErrorFor('accounts') : null);
+const retrying = ref(false);
+
+async function retryAccounts() {
+  if (retrying.value) return;
+  retrying.value = true;
+  try {
+    await accounts.load();
+  } finally {
+    retrying.value = false;
+  }
+}
+
 const openAccount = computed(() =>
   emailAccounts.value.find((account) => account.id === location.account.value) ?? null);
 
@@ -90,8 +107,15 @@ function statusOf(account: Account): { tone: Tone; text: string } {
       </AppButton>
     </header>
 
+    <ErrorState
+      v-if="firstLoadError"
+      :title="$t('errors.source.accounts')"
+      :detail="backendErrorLabel(firstLoadError)"
+      :busy="retrying"
+      @retry="retryAccounts"
+    />
     <EmptyState
-      v-if="emailAccounts.length === 0"
+      v-else-if="emailAccounts.length === 0"
       :title="$t('settings.accounts.empty.title')"
       :description="$t('settings.accounts.empty.description')"
       :action-label="$t('settings.accounts.addAccount')"
