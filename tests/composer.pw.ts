@@ -344,6 +344,35 @@ test('phone composer scrolls fields and body as one column and keeps the typed l
   await expect(composer.getByRole('combobox', { name: 'Sender' })).toBeInViewport();
 });
 
+test('phone composer options stay reachable above the keyboard on a short screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/?mockSignatures=1&mockOutbox=0');
+  await page.locator('.fab').click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer.locator('.compose--phone')).toBeVisible();
+
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--satchel-safe-area-bottom', '270px');
+    document.documentElement.style.setProperty('--satchel-keyboard-inset', '270px');
+  });
+  const footer = composer.locator('.footer');
+  await footer.locator('summary.more-summary').click();
+  const panel = footer.locator('.advanced-panel');
+  const date = panel.locator('.follow-input');
+  await expect.poll(async () => {
+    const bounds = (await panel.boundingBox())!;
+    const content = (await composer.locator('.compose--phone').boundingBox())!;
+    const dock = (await footer.boundingBox())!;
+    const dateBounds = (await date.boundingBox())!;
+    return bounds.y >= content.y && bounds.y + bounds.height <= dock.y
+      && dateBounds.x + dateBounds.width < bounds.x + bounds.width;
+  }).toBe(true);
+  await expect(panel).toHaveCSS('overflow-y', 'auto');
+  await expect(panel.locator('.panel-row').first()).toBeInViewport();
+  await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(panel.getByTestId('compose-mail-merge')).toBeInViewport();
+});
+
 test('drag, resize, maximize and reopen keep the composer inside the window', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/?mockSignatures=1');

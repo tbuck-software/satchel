@@ -1232,6 +1232,46 @@ describe('phone composer', () => {
     wrapper.unmount();
   });
 
+  it('focuses the plain-text editor when tapping the remaining message area', async () => {
+    const wrapper = renderPhone();
+    try {
+      await flushPromises();
+
+      const subject = wrapper.get<HTMLInputElement>('.compose-subject').element;
+      const body = wrapper.get('.body');
+      const editor = body.get<HTMLTextAreaElement>('.plain-editor').element;
+      subject.focus();
+      expect(document.activeElement).toBe(subject);
+
+      await body.trigger('click');
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('shows a restored follow-up time in local time and clears the editable value when removed', async () => {
+    const followUp = new Date(2027, 0, 8, 14, 30);
+    harness.fetchDraft.mockResolvedValue({
+      id: 'draft-1',
+      account_id: 'account-1',
+      body: DRAFT_BODY,
+      to: ['boss@example.com'],
+      send_options: { follow_up_at: followUp.toISOString() },
+    });
+    const wrapper = renderPhone({ initialDraftId: 'draft-1' });
+    try {
+      await flushPromises();
+      const input = wrapper.get<HTMLInputElement>('.follow-input');
+      expect(input.element.value).toBe('2027-01-08T14:30');
+
+      await wrapper.get('.schedule-info button').trigger('click');
+      expect(input.element.value).toBe('');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('folds Cc, Bcc and From into one row under To that opens onto Cc', async () => {
     const wrapper = renderPhone();
     await flushPromises();

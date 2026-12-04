@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useActionClock } from '@/composables/useActionClock';
-import { useTextareaAutosize } from '@vueuse/core';
+import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
@@ -74,6 +74,7 @@ import {
 } from '@/utils/composerText';
 import { ariaKeyshortcuts, bindingKeycaps, formatBinding } from '@/config/keybindings';
 import { composerSendBlocker } from '@/utils/composerSendBlocker';
+import { toLocalMinute } from '@/utils/sendLater';
 import { deferredChangeTracker } from '@/utils/deferredChangeTracker';
 import {
   findResendSource,
@@ -182,6 +183,17 @@ const offline = computed(() => !connection.online);
 const scheduledFor = ref<string | null>(null);
 const scheduleClock = useActionClock(() => scheduledFor.value !== null);
 const followUpAt = ref<string | null>(null);
+const followUpLocal = computed({
+  get() {
+    if (!followUpAt.value) return '';
+    const date = new Date(followUpAt.value);
+    return Number.isFinite(date.getTime()) ? toLocalMinute(date) : '';
+  },
+  set(value: string) {
+    const date = new Date(value);
+    followUpAt.value = Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  },
+});
 const showTemplatePicker = ref(false);
 const showAvailability = ref(false);
 const showSendLater = ref(false);
@@ -340,8 +352,20 @@ const attachTitle = computed(() => (attachments.value.length > 0
   ? t('compose.toolbar.attachWithCount', { count: attachments.value.length })
   : t('compose.toolbar.attach')));
 // Send and the composer's own status line: no toast may sit on them.
+const composeRef = ref<HTMLElement | null>(null);
 const footerRef = ref<HTMLElement | null>(null);
+const phoneSpaceAboveFooter = ref<number>();
 useToastClearance(footerRef);
+
+function measurePhoneSpaceAboveFooter() {
+  const section = composeRef.value;
+  const footer = footerRef.value;
+  if (!isPhone.value || !section || !footer) return;
+  phoneSpaceAboveFooter.value = Math.max(0, footer.getBoundingClientRect().top - section.getBoundingClientRect().top);
+}
+
+// The keyboard changes the composer height, and notices change the footer's.
+useResizeObserver([composeRef, footerRef], measurePhoneSpaceAboveFooter);
 const composerInlineAttachments = useComposerInlineAttachments(
   attachments,
   (): ComposerInlineAttachmentEditor => ({
@@ -1172,7 +1196,8 @@ function focusComposeBody(event: MouseEvent) {
   if (target.closest('.ProseMirror, [data-composer-signature], [data-composer-context], button, input, select, textarea, a, [contenteditable="true"]')) {
     return;
   }
-  richEditorRef.value?.focusEditor();
+  if (plainTextCompose.value) writingTextarea.value?.focus();
+  else richEditorRef.value?.focusEditor();
 }
 
 watch(
@@ -1628,6 +1653,7 @@ defineExpose({
 
 <template>
   <section
+    ref="composeRef"
     :class="['compose', { 'compose--embedded': props.embedded, 'compose--phone': isPhone }]"
     @dragenter.capture="onComposerDragEnter"
     @dragover.capture="onComposerDragOver"
@@ -1966,7 +1992,11 @@ defineExpose({
 
     </div>
 
-    <footer ref="footerRef" class="footer">
+    <footer
+      ref="footerRef"
+      class="footer"
+      :style="isPhone && phoneSpaceAboveFooter !== undefined ? { '--compose-space-above-footer': phoneSpaceAboveFooter + 'px' } : undefined"
+    >
       <p v-if="offline && !status" class="status status--warning" role="status">{{ $t('compose.status.offline') }}</p>
       <div v-if="status" class="status-block">
         <p
@@ -2002,7 +2032,7 @@ defineExpose({
         <IconButton size="lg" v-if="supportsBackend && !isPhone" :title="$t('availability.insert.button')" :aria-label="$t('availability.insert.button')" :disabled="sending" data-testid="compose-insert-availability" @click="showAvailability = true">
           <AppIcon :icon="CalendarCheck" size="lg" />
         </IconButton>
-        <details ref="moreSettingsRef" class="more-settings">
+        <details ref="moreSettingsRef" class="more-settings" @toggle="measurePhoneSpaceAboveFooter">
           <summary class="more-summary" :title="$t('compose.toolbar.more')" :aria-label="$t('compose.toolbar.more')">
             <AppIcon :icon="Ellipsis" size="lg" /><span v-if="advancedActive" class="tool-dot" aria-hidden="true" />
           </summary>
@@ -2055,10 +2085,10 @@ defineExpose({
               <span class="panel-label">{{ $t('compose.options.followUp') }}</span>
               <div class="panel-field">
                 <input
+                  v-model.lazy="followUpLocal"
                   class="follow-input"
                   type="datetime-local" step="60"
                   :aria-label="$t('compose.options.followUpAriaLabel')"
-                  @change="followUpAt = ($event.target as HTMLInputElement).value ? new Date(($event.target as HTMLInputElement).value).toISOString() : null"
                 />
                 <small class="panel-note">{{ $t('compose.options.followUpNote') }}</small>
               </div>
@@ -2998,6 +3028,25 @@ textarea:focus {
 
 .compose--phone .more-settings {
   position: static;
+}
+
+/* Keep every control reachable when the keyboard or status rows leave only a
+   short space above the dock. The desktop menu's sizing is unchanged. */
+.compose--phone .advanced-panel {
+  bottom: calc(100% + var(--space-sm));
+  width: min(380px, 100%);
+  max-block-size: max(0px, calc(var(--compose-space-above-footer, 50dvh) - 2 * var(--space-sm)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.compose--phone .panel-field {
+  min-width: 0;
+}
+
+.compose--phone .follow-input {
+  width: min(200px, 100%);
+  min-width: 0;
 }
 
 .compose--phone .recipient-row {
