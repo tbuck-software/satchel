@@ -16,13 +16,6 @@
     "statePeek": "Bis Mitternacht eingeblendet"
   },
   "app": {
-    "crash": {
-      "copied": "Absturzbericht kopiert",
-      "copyFailed": "Absturzbericht konnte nicht kopiert werden",
-      "copyReport": "Bericht kopieren",
-      "crashed": "Satchel ist beim letzten Start abgestürzt.",
-      "notResponding": "Satchel hat beim letzten Lauf nicht reagiert."
-    },
     "dataRepair": {
       "running": "Satchel räumt gespeicherte Mails im Hintergrund auf. Alles bleibt dabei benutzbar."
     },
