@@ -629,8 +629,7 @@
     }
   },
   "drafts": {
-    "deleteFailed": "Could not delete the draft: {error}",
-    "deletionQueued": "This draft stays here until the server confirms deletion."
+    "deleteFailed": "Could not delete the draft: {error}"
   },
   "errors": {
     "attachmentEmpty": "The attachment came back without any data.",

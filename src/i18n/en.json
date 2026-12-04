@@ -1406,7 +1406,6 @@
     "deleteDraft": "Delete draft",
     "deleteFailed": "Could not delete the draft: {error}",
     "deleted": "Draft deleted.",
-    "deletionQueued": "This draft stays here until the server confirms deletion.",
     "detail": {
       "emptyDescription": "Pick a draft on the left to read it here — a double-click opens it for editing.",
       "emptyTitle": "No draft selected"

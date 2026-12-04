@@ -1406,7 +1406,6 @@
     "deleteDraft": "Entwurf löschen",
     "deleteFailed": "Entwurf konnte nicht gelöscht werden: {error}",
     "deleted": "Entwurf gelöscht.",
-    "deletionQueued": "Dieser Entwurf bleibt hier, bis der Server das Löschen bestätigt.",
     "detail": {
       "emptyDescription": "Wähle links einen Entwurf, um ihn hier zu lesen — Doppelklick öffnet ihn direkt zum Bearbeiten.",
       "emptyTitle": "Kein Entwurf ausgewählt"

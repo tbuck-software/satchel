@@ -629,8 +629,7 @@
     }
   },
   "drafts": {
-    "deleteFailed": "Entwurf konnte nicht gelöscht werden: {error}",
-    "deletionQueued": "Dieser Entwurf bleibt hier, bis der Server das Löschen bestätigt."
+    "deleteFailed": "Entwurf konnte nicht gelöscht werden: {error}"
   },
   "errors": {
     "attachmentEmpty": "Der Anhang kam ohne Daten zurück.",
