@@ -1304,13 +1304,19 @@ async function send() {
       };
       // The words the queue's `outbox:sent` toast uses for a delivered mail.
       announceAfterClose('success', t('app.mail.sent'));
-      await Promise.all([
-        accountsStore.load(),
-        // A follow-up can move the thread to Later. Refresh its own row even
-        // if it no longer belongs to the loaded list.
-        threadsStore.load().then(() => threadsStore.refreshThreads([result.thread_id])),
-        messagesStore.loadByThread(result.thread_id),
-      ]);
+      if (!isPopout()) {
+        // The send receipt is final; reads must not keep the editor open.
+        // Revalidate the exact cached row (it can move to Later) and merge
+        // page one without replacing the pages the reader already loaded.
+        // A standalone route resolves an uncached thread in its reader.
+        void Promise.allSettled([
+          accountsStore.load(),
+          threadsStore.refreshThreads([result.thread_id]),
+          threadsStore.refreshHead(),
+          messagesStore.refreshThread(result.thread_id),
+        ]);
+      }
+      // A popout closes its webview; the main window gets the backend event.
       emit('sent');
       await leaveAfterSend(result, { name: 'thread', params: { id: result.thread_id } });
     } else if (result.status === 'delivery_unknown') {

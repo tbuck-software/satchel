@@ -2511,6 +2511,15 @@ pub(crate) async fn send_message_inner(
                     }),
                 );
             }
+            // Like the background worker, notify the surviving mailbox
+            // window even if the composer closes its own webview right away.
+            crate::sync::queue_worker::announce_sent_thread(
+                &state.events,
+                result.thread_id.clone(),
+            );
+            if input.draft_id.is_some() {
+                let _ = tauri::Emitter::emit(&app, "drafts:changed", ());
+            }
             state.events.publish(AppEvent::SyncCompleted);
             result.queued_id = Some(queued_id);
             Ok(result)

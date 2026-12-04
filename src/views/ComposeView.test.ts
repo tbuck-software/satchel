@@ -16,6 +16,11 @@ const harness = vi.hoisted(() => ({
   fetchDraft: vi.fn(),
   draftsLoad: vi.fn(),
   refreshThreads: vi.fn(),
+  refreshHead: vi.fn(),
+  loadThreads: vi.fn(),
+  loadAccounts: vi.fn(),
+  refreshMessages: vi.fn(),
+  loadMessages: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
   resume: vi.fn(),
@@ -44,7 +49,7 @@ vi.mock('vue-router', () => ({
 
 vi.mock('@/stores/accounts', () => ({
   useAccountsStore: () => ({
-    load: vi.fn().mockResolvedValue(undefined),
+    load: harness.loadAccounts,
     activeAccountId: 'account-1',
     accounts: [{ id: 'account-1', email: 'me@example.com', displayName: 'Me' }],
     emailAccounts: [{ id: 'account-1', email: 'me@example.com', displayName: 'Me' }],
@@ -63,7 +68,8 @@ vi.mock('@/stores/drafts', () => ({
 vi.mock('@/stores/messages', () => ({
   bodyHtmlWithInlineImages: (message: { bodyHtml?: string }) => message.bodyHtml,
   useMessagesStore: () => ({
-    loadByThread: vi.fn().mockResolvedValue(undefined),
+    loadByThread: harness.loadMessages,
+    refreshThread: harness.refreshMessages,
     getByThread: harness.getByThread,
     loadAttachmentsForMessages: harness.loadAttachmentsForMessages,
   }),
@@ -77,7 +83,8 @@ vi.mock('@/stores/templates', () => ({
 vi.mock('@/stores/threads', () => ({
   useThreadsStore: () => ({
     threads: [],
-    load: vi.fn().mockResolvedValue(undefined),
+    load: harness.loadThreads,
+    refreshHead: harness.refreshHead,
     refreshThreads: harness.refreshThreads,
   }),
 }));
@@ -241,6 +248,11 @@ beforeEach(() => {
   harness.initialDraftIdentity = 'draft-1';
   harness.draftsLoad.mockResolvedValue(undefined);
   harness.refreshThreads.mockResolvedValue(undefined);
+  harness.refreshHead.mockResolvedValue(undefined);
+  harness.loadThreads.mockResolvedValue(undefined);
+  harness.loadAccounts.mockResolvedValue(undefined);
+  harness.refreshMessages.mockResolvedValue(undefined);
+  harness.loadMessages.mockResolvedValue(undefined);
   harness.isPopout.mockReturnValue(false);
   harness.getByThread.mockReturnValue([]);
   harness.loadAttachmentsForMessages.mockResolvedValue(undefined);
@@ -796,18 +808,66 @@ describe('composer send failure', () => {
     expect(harness.draftsLoad).toHaveBeenCalledTimes(1);
   });
 
-  it('reads back the answered thread, which the list page may no longer carry', async () => {
-    harness.sendMessage.mockResolvedValue({
-      status: 'sent',
+  it.each(['embedded', 'page', 'popout'] as const)(
+    'finishes a confirmed %s send before mailbox reads settle',
+    async (surface) => {
+      harness.isPopout.mockReturnValue(surface === 'popout');
+      // The standalone route must be able to open a brand-new uncached thread.
+      const id = surface === 'page' ? 'new-thread' : 'thread-1';
+      harness.sendMessage.mockResolvedValue({ status: 'sent', thread_id: id, message_id: 'message-1' });
+      const wrapper = render(['boss@example.com'], surface === 'embedded');
+      await flushPromises();
+
+      const pendingRead = new Promise<void>(() => {});
+      harness.loadAccounts.mockReturnValue(pendingRead);
+      harness.loadThreads.mockReturnValue(pendingRead);
+      harness.refreshHead.mockReturnValue(pendingRead);
+      harness.refreshThreads.mockReturnValue(pendingRead);
+      harness.loadMessages.mockReturnValue(pendingRead);
+      harness.refreshMessages.mockReturnValue(pendingRead);
+
+      await send(wrapper);
+
+      expect(wrapper.emitted('sent')).toHaveLength(1);
+      expect(harness.loadThreads).not.toHaveBeenCalled();
+      if (surface === 'popout') {
+        expect(harness.closePopout).toHaveBeenCalledTimes(1);
+        expect(harness.refreshHead).not.toHaveBeenCalled();
+      } else {
+        expect(harness.refreshHead).toHaveBeenCalledTimes(1);
+        expect(harness.refreshThreads).toHaveBeenCalledWith([id]);
+        expect(harness.refreshMessages).toHaveBeenCalledWith(id);
+      }
+      if (surface === 'page') {
+        expect(harness.push).toHaveBeenCalledWith({ name: 'thread', params: { id } });
+      }
+      expect(harness.toastError).not.toHaveBeenCalled();
+      wrapper.unmount();
+    },
+  );
+
+  it('keeps an explicit follow-up when closing and revalidates the affected row', async () => {
+    const followUpAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    harness.fetchDraft.mockResolvedValue({
+      id: 'draft-1',
+      account_id: 'account-1',
       thread_id: 'thread-1',
-      message_id: 'message-1',
-    } as BackendSendMessageResult);
-    const wrapper = render();
+      body: DRAFT_BODY,
+      to: ['boss@example.com'],
+      send_options: { follow_up_at: followUpAt },
+    });
+    harness.sendMessage.mockResolvedValue({ status: 'sent', thread_id: 'thread-1', message_id: 'message-1' });
+    const wrapper = render([], true, { initialDraftId: 'draft-1', threadId: 'thread-1' });
     await flushPromises();
 
+    harness.refreshThreads.mockReturnValue(new Promise<void>(() => {}));
     await send(wrapper);
 
+    expect(harness.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ followUpAt, threadId: 'thread-1' }));
+    expect(wrapper.emitted('sent')).toHaveLength(1);
     expect(harness.refreshThreads).toHaveBeenCalledWith(['thread-1']);
+    expect(harness.loadThreads).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it('leaves the drafts list alone when the send fails', async () => {

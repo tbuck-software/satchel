@@ -266,11 +266,9 @@ impl ActionExecutor for TauriExecutor {
     }
 }
 
-/// A send through the worker (every send with an Undo window) took the sent
-/// copy into its thread and moved the thread to Waiting. Nothing else tells
-/// the open window: without this it keeps the draft card and the Inbox row
-/// until the next mail sync happens to bring the Sent copy.
-fn announce_sent_thread(events: &crate::events::bus::EventBus, thread_id: String) {
+/// Tell the mailbox window that a confirmed send changed its conversation,
+/// even if the composer lives in a separate webview that is about to close.
+pub(crate) fn announce_sent_thread(events: &crate::events::bus::EventBus, thread_id: String) {
     events.publish(AppEvent::ThreadsUpdated(vec![thread_id]));
 }
 

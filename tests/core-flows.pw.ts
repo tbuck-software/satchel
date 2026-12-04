@@ -62,6 +62,48 @@ test('sending a reply keeps the conversation open until Done is pressed', async 
   await expect(page.locator('.list-pane').getByText(subject, { exact: true })).toHaveCount(0);
 });
 
+test('dismisses the sent composer while mailbox refreshes are still on hold', async ({ page }) => {
+  await discardActiveDraft(page);
+  await page.locator('.reply-bar').getByRole('button', { name: /^Reply to / }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  const reply = 'The editor can leave while the mailbox catches up.';
+  await composer.locator('.ProseMirror').first().fill(reply);
+  await expect(composer.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+
+  // Gate the actual reads after the composer has opened. Opening the gate
+  // runs the original store methods instead of forging ready results.
+  await page.evaluate(async () => {
+    const accountsPath = '/src/stores/accounts.ts';
+    const threadsPath = '/src/stores/threads.ts';
+    const messagesPath = '/src/stores/messages.ts';
+    const [{ useAccountsStore }, { useThreadsStore }, { useMessagesStore }] = await Promise.all([
+      import(accountsPath), import(threadsPath), import(messagesPath),
+    ]);
+    const accounts = useAccountsStore();
+    const threads = useThreadsStore();
+    const messages = useMessagesStore();
+    const release = new EventTarget();
+    const gate = new Promise<void>(resolve => release.addEventListener('release', () => resolve(), { once: true }));
+    const waitFor = <Args extends unknown[]>(read: (...args: Args) => Promise<unknown>) =>
+      async (...args: Args) => { await gate; return read(...args); };
+    accounts.load = waitFor(accounts.load);
+    threads.load = waitFor(threads.load);
+    threads.refreshHead = waitFor(threads.refreshHead);
+    threads.refreshThreads = waitFor(threads.refreshThreads);
+    messages.loadByThread = waitFor(messages.loadByThread);
+    messages.refreshThread = waitFor(messages.refreshThread);
+    window.addEventListener('satchel-test-release-send-reads', () => release.dispatchEvent(new Event('release')), { once: true });
+  });
+
+  await composer.getByRole('button', { name: 'Send', exact: true }).click();
+  try {
+    await expect(composer).toHaveCount(0, { timeout: 5000 });
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event('satchel-test-release-send-reads')));
+  }
+  await expect(page.getByText(reply, { exact: true }).first()).toBeVisible();
+});
+
 test('tabs from addressing through the subject to the message body', async ({ page }) => {
   await page.goto('/compose');
   // From sits beside Send; the column starts at To.
