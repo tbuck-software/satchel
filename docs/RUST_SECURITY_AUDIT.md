@@ -99,9 +99,30 @@ ships compatible fixes. Remove the ignore and its deadline entry as soon as
 both lockfiles can resolve only patched versions, then rerun both audits and
 the OpenPGP interoperability tests.
 
+## Temporary exception: RUSTSEC-2026-0620
+
+[`RUSTSEC-2026-0620`](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+reports wrong scalar multiplication results in the AVX-512 backend of
+`curve25519-dalek`, fixed in 5.1.0. Both lockfiles resolve 4.1.3 through
+`pgp` 0.20.0 (directly and via `ed25519-dalek` 2 and `x25519-dalek` 2) and
+through `spake2` 0.4. As of 2026-12-04, even `pgp` 0.21.1 requires
+`curve25519-dalek` ^4.1.3, and `spake2` has only a 0.5 pre-release on 5.x, so
+no compatible patched graph exists.
+
+In 4.1.3 the AVX-512 backend is compiled only when the build script detects a
+nightly `rustc` (`cfg(nightly)`). Every shipped binary builds with the stable
+toolchain pinned in `rust-toolchain.toml`, which selects the unaffected AVX2 or
+serial backend. The fuzz workspace builds on nightly and does contain the
+affected backend; it is not shipped.
+
+`.cargo/audit.toml` ignores the advisory for both lockfile scans.
+`scripts/check-rust-audit-exceptions.py` allows it through 2027-03-31 UTC and
+fails earlier if `rust-toolchain.toml` moves to a nightly channel. Remove the
+ignore once `pgp` and `spake2` accept `curve25519-dalek` 5.1.
+
 ## Remaining audit warnings
 
-The 2026-11-19 scans pass with the two temporary exceptions above. The root
+The 2026-11-19 scans pass with the temporary exceptions above. The root
 lockfile reports twelve warnings and the fuzz lockfile six.
 
 - Both lockfiles contain maintenance advisories for `chrono`, `chrono-tz`,
