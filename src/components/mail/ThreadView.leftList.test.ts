@@ -165,19 +165,32 @@ beforeEach(() => {
 });
 
 describe('a thread that left the list while open', () => {
-  it('tells the reader it is filed and when it comes back, with the way back', async () => {
+  it('shows Done just once, with a quiet explanation and the way back in the header', async () => {
     const wrapper = render();
     await flushPromises();
 
-    const banner = wrapper.find('.thread-left-list-banner');
-    expect(banner.exists()).toBe(true);
-    expect(banner.text()).toContain('Done');
-    expect(banner.text()).toContain('It comes back to the inbox when someone replies.');
-    const button = banner.findAll('button').find((candidate) => candidate.text() === 'Back to the inbox');
-    expect(button).toBeDefined();
+    expect(wrapper.find('.thread-left-list-banner').exists()).toBe(false);
+    const status = wrapper.get('.thread-done');
+    expect(status.get('.thread-state').text()).toBe('Done');
+    expect(wrapper.get('.thread-done__hint').text()).toBe('It comes back to the inbox when someone replies.');
+    const button = status.get('button');
+    expect(button.text()).toBe('Back to the inbox');
 
-    await button!.trigger('click');
-    expect(harness.moveToInbox).toHaveBeenCalledWith(['thread-1']);
+    await button.trigger('click');
+    expect(harness.moveToInbox).toHaveBeenCalledExactlyOnceWith(['thread-1']);
+  });
+
+  it('keeps the distinct waiting notice and action when a waiting thread leaves the list', async () => {
+    harness.thread.workflowState = 'waiting';
+    const wrapper = render();
+    await flushPromises();
+
+    expect(wrapper.find('.thread-done').exists()).toBe(false);
+    const banner = wrapper.get('.thread-left-list-banner');
+    expect(banner.text()).toContain('It comes back to the inbox when someone replies.');
+    expect(banner.get('button').text()).toBe('Back to the inbox');
+    await banner.get('button').trigger('click');
+    expect(harness.moveToInbox).toHaveBeenCalledExactlyOnceWith(['thread-1']);
   });
 
   it('offers no way back for a thread that came back on its own', async () => {
@@ -191,11 +204,13 @@ describe('a thread that left the list while open', () => {
     expect(banner.find('button').exists()).toBe(false);
   });
 
-  it('stays away while the thread still belongs to the list', async () => {
+  it('keeps the return action discoverable when reading in Done without a transition notice', async () => {
     harness.store.activeThreadLeftList = false;
     const wrapper = render();
     await flushPromises();
     expect(wrapper.find('.thread-left-list-banner').exists()).toBe(false);
+    expect(wrapper.find('.thread-done__hint').exists()).toBe(false);
+    expect(wrapper.get('.thread-done button').text()).toBe('Back to the inbox');
   });
 
   it('tells the store which thread it shows, and lets go on unmount', async () => {
