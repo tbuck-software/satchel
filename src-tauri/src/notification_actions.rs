@@ -312,8 +312,6 @@ async fn execute_background_mail_sync_inner(
     if let Err(error) = crate::db::storage::maintain_mobile_budget(&pool).await {
         tracing::warn!(%error, "background storage budget pass failed");
     }
-    let rows = crate::commands::notifications::pending_headless_mail_notifications(&pool).await?;
-
     let sound = read_background_notification_setting(&pool, "notifications.sound")
         .await?
         .map(|value| {
@@ -323,6 +321,8 @@ async fn execute_background_mail_sync_inner(
             )
         })
         .unwrap_or(true);
+    // A settings read failure must not hold notification claims until expiry.
+    let rows = crate::commands::notifications::pending_headless_mail_notifications(&pool).await?;
     let notifications = rows
         .into_iter()
         .map(|notification| BackgroundMailNotification {

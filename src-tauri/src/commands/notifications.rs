@@ -36,7 +36,8 @@
 //! Decided by the dispatcher, on a row that already exists:
 //!
 //! - `filter_before_session` — mail predates this app session, including retries
-//!   left by the previous process. This filter applies only to foreground delivery.
+//!   left by the previous process. Android foreground delivery skips these rows
+//!   instead of discarding them, so WorkManager can still deliver them.
 //! - `setting_disabled` — the preference changed between ingestion and delivery.
 //! - `filter_message_gone` — the message was deleted before delivery.
 //! - `filter_account_inactive`, `filter_not_inbox` — moved or disabled since.
@@ -719,21 +720,34 @@ pub async fn pending_mail_notifications(
     pool: &SqlitePool,
     message_id: Option<&str>,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    pending_mail_notifications_since(pool, message_id, Some(notification_session_started_at()))
-        .await
+    let start = notification_session_started_at();
+    let cutoff = if cfg!(target_os = "android") {
+        SessionCutoff::Skip(start)
+    } else {
+        SessionCutoff::Dismiss(start)
+    };
+    claim_mail_notifications(pool, message_id, cutoff).await
 }
 
 /// Headless workers use the persisted Inbox cutoff without a foreground session.
 pub async fn pending_headless_mail_notifications(
     pool: &SqlitePool,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    pending_mail_notifications_since(pool, None, None).await
+    claim_mail_notifications(pool, None, SessionCutoff::None).await
 }
 
-async fn pending_mail_notifications_since(
+enum SessionCutoff<'a> {
+    None,
+    /// Android's separate worker owns catch-up delivery. Do not clear its
+    /// eligible rows or revoke an in-flight claim just because the UI opens.
+    Skip(&'a str),
+    Dismiss(&'a str),
+}
+
+async fn claim_mail_notifications(
     pool: &SqlitePool,
     message_id: Option<&str>,
-    session_started_at: Option<&str>,
+    cutoff: SessionCutoff<'_>,
 ) -> Result<Vec<PendingMailNotification>, String> {
     let now = chrono::Utc::now().to_rfc3339();
     if message_id.is_none() {
@@ -770,7 +784,7 @@ async fn pending_mail_notifications_since(
         );
         return Ok(Vec::new());
     }
-    if let Some(session_started_at) = session_started_at {
+    if let SessionCutoff::Dismiss(session_started_at) = cutoff {
         sqlx::query(
         "UPDATE notification_outbox
          SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
@@ -833,6 +847,10 @@ async fn pending_mail_notifications_since(
         dismiss_with_reason(pool, &now, message_id, rule).await?;
     }
 
+    let skip_before = match cutoff {
+        SessionCutoff::Skip(start) => Some(start),
+        SessionCutoff::None | SessionCutoff::Dismiss(_) => None,
+    };
     let dispatch_token = uuid::Uuid::new_v4().to_string();
     let claimed_ids = sqlx::query_scalar::<_, String>(
         "UPDATE notification_outbox
@@ -842,6 +860,11 @@ async fn pending_mail_notifications_since(
            FROM notification_outbox
            WHERE state = 'pending'
              AND (? IS NULL OR message_id = ?)
+             AND (? IS NULL OR EXISTS (
+                 SELECT 1 FROM messages m
+                 WHERE m.id = notification_outbox.message_id
+                   AND julianday(COALESCE(m.received_at, m.date)) >= julianday(?)
+             ))
            ORDER BY created_at, message_id
            LIMIT 500
          )
@@ -851,6 +874,8 @@ async fn pending_mail_notifications_since(
     .bind(&now)
     .bind(message_id)
     .bind(message_id)
+    .bind(skip_before)
+    .bind(skip_before)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("claim pending mail notifications: {error}"))?;
@@ -1265,7 +1290,12 @@ mod tests {
         pool: &SqlitePool,
         message_id: Option<&str>,
     ) -> Result<Vec<PendingMailNotification>, String> {
-        pending_mail_notifications_since(pool, message_id, Some("2000-01-01T00:00:00Z")).await
+        claim_mail_notifications(
+            pool,
+            message_id,
+            SessionCutoff::Dismiss("2000-01-01T00:00:00Z"),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -1372,6 +1402,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn android_reopening_defers_unread_catchup_without_replaying_it_in_the_ui() {
+        let start = "2026-10-12T10:00:00Z";
+        let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
+        insert_message(&pool, "catchup", "2026-10-12T09:59:59Z").await;
+        insert_message(&pool, "read-elsewhere", "2026-10-12T09:59:59Z").await;
+        sqlx::query("UPDATE messages SET is_read = 1 WHERE id = 'read-elsewhere'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert_message(&pool, "live", start).await;
+
+        let foreground = claim_mail_notifications(&pool, None, SessionCutoff::Skip(start))
+            .await
+            .unwrap();
+        assert_eq!(foreground.len(), 1);
+        assert_eq!(foreground[0].event_id, "live");
+        assert_eq!(outbox(&pool, "catchup").await.unwrap().0, "pending");
+        assert_eq!(
+            reason_of(&pool, "read-elsewhere").await,
+            reason::FILTER_ALREADY_READ
+        );
+
+        let background = super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap();
+        assert_eq!(background.len(), 1);
+        assert_eq!(background[0].event_id, "catchup");
+        mark_mail_notification_delivered(&pool, &["catchup".into()])
+            .await
+            .unwrap();
+        assert!(super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn android_reopening_does_not_cancel_a_background_delivery_in_progress() {
+        let start = "2026-10-12T10:00:00Z";
+        let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
+        insert_message(&pool, "claimed", "2026-10-12T09:59:59Z").await;
+        assert_eq!(
+            super::pending_headless_mail_notifications(&pool)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        assert!(
+            claim_mail_notifications(&pool, Some("claimed"), SessionCutoff::Skip(start))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(outbox(&pool, "claimed").await.unwrap().0, "dispatching");
+        mark_mail_notification_delivered(&pool, &["claimed".into()])
+            .await
+            .unwrap();
+        assert_eq!(outbox(&pool, "claimed").await.unwrap().0, "delivered");
+    }
+
+    #[tokio::test]
     async fn an_arrival_in_the_session_start_second_is_deliverable() {
         let pool = notification_pool(Some("2026-10-12T09:59:59Z")).await;
         insert_message(&pool, "same-second", "2026-10-12T10:00:00Z").await;
@@ -1379,7 +1472,7 @@ mod tests {
             .unwrap()
             .with_timezone(&chrono::Utc);
         let cutoff = super::notification_cutoff_at(start);
-        let pending = pending_mail_notifications_since(&pool, None, Some(&cutoff))
+        let pending = claim_mail_notifications(&pool, None, SessionCutoff::Dismiss(&cutoff))
             .await
             .unwrap();
         assert_eq!(pending.len(), 1);
@@ -2046,9 +2139,10 @@ mod tests {
         )
         .await;
 
-        let claimed = pending_mail_notifications_since(&pool, None, Some(&now.to_rfc3339()))
-            .await
-            .unwrap();
+        let claimed =
+            claim_mail_notifications(&pool, None, SessionCutoff::Dismiss(&now.to_rfc3339()))
+                .await
+                .unwrap();
         assert_eq!(
             claimed
                 .iter()
@@ -2082,12 +2176,14 @@ mod tests {
         );
         assert_eq!(outbox(&pool, "retry").await.unwrap().0, "dispatching");
 
-        assert!(
-            pending_mail_notifications_since(&pool, Some("retry"), Some(&now.to_rfc3339()))
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(claim_mail_notifications(
+            &pool,
+            Some("retry"),
+            SessionCutoff::Dismiss(&now.to_rfc3339())
+        )
+        .await
+        .unwrap()
+        .is_empty());
         assert_eq!(
             reason_of(&pool, "retry").await,
             reason::FILTER_BEFORE_SESSION

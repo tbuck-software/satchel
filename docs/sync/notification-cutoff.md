@@ -23,14 +23,18 @@ flowchart TD
     F -->|No| H[Persist cursor, then set cutoff to fetch start]
     E --> I[Compare receive time with previous cutoff]
     I --> J{Delivery process}
-    J -->|Foreground| K[Also filter mail received before app session start]
+    J -->|Non-Android foreground| K[Dismiss mail received before app session start]
+    J -->|Android foreground| M[Leave older eligible mail to the worker]
     J -->|Android headless worker| L[Deliver without a session-start filter]
 ```
 
 A new account with no previous cutoff keeps the existing fifteen-minute
 bootstrap window. Foreground startup also suppresses arrivals from before the
-current app session. Android WorkManager has no foreground session; it claims
-the durable intents that passed the persisted INBOX cutoff.
+current app session. On Android, the foreground dispatcher skips earlier
+eligible mail rather than dismissing it. Reopening the app neither consumes
+pending alerts nor cancels a claim already held by WorkManager. The worker
+uses the persisted INBOX cutoff and the current mailbox state, without a
+foreground session-start filter.
 
 Quarantine holds the folder's previous cursor whenever an ingest fails, even
 if every other message in the batch succeeds. A later run retries the batch.
