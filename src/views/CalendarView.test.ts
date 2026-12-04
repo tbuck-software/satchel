@@ -17,6 +17,9 @@ type InvitesHarness = {
   events: BackendCalendarEvent[];
   sources: BackendCalendarSource[];
   load: ReturnType<typeof vi.fn>;
+  loaded: boolean;
+  loading: boolean;
+  loadError: { cause: unknown } | null;
   syncRemote: ReturnType<typeof vi.fn>;
   createEvent: ReturnType<typeof vi.fn>;
   deleteEvent: ReturnType<typeof vi.fn>;
@@ -35,7 +38,7 @@ type CalendarUiHarness = {
   viewMode: 'month' | 'week' | 'day';
   hiddenSources: string[];
   setAnchor: ReturnType<typeof vi.fn>;
-  setViewMode: ReturnType<typeof vi.fn>;
+  setViewMode: ReturnType<typeof vi.fn<(mode: CalendarUiHarness['viewMode']) => void>>;
   isSourceHidden: ReturnType<typeof vi.fn>;
 };
 
@@ -263,6 +266,9 @@ function setupHarness() {
     events: [] as BackendCalendarEvent[],
     sources: [] as BackendCalendarSource[],
     load: vi.fn().mockResolvedValue(undefined),
+    loaded: true,
+    loading: false,
+    loadError: null,
     syncRemote: vi.fn().mockResolvedValue([]),
     createEvent: vi.fn().mockResolvedValue(makeEvent()),
     deleteEvent: vi.fn().mockResolvedValue(undefined),
@@ -346,6 +352,53 @@ describe('CalendarView', () => {
     expect(wrapper.find('.calendar__hint').exists()).toBe(false);
     expect(wrapper.get('button[title="Click an empty day or time slot to create an event."]').text())
       .toBe('New event');
+  });
+
+  it('does not present a failed initial read as an empty calendar and retries from the error state', async () => {
+    const invites = harness.invites!;
+    invites.loaded = false;
+    invites.loading = true;
+    const wrapper = render();
+    expect(wrapper.get('[role="status"]').text()).toContain('Loading');
+    expect(wrapper.find('[data-test="month-grid"]').exists()).toBe(false);
+
+    invites.loading = false;
+    invites.loadError = { cause: new Error('Local calendar read failed') };
+    await nextTick();
+    const alert = wrapper.get('[role="alert"]');
+    expect(alert.text()).toContain('Could not load the calendar.');
+    expect(alert.text()).toContain('Local calendar read failed');
+    expect(wrapper.find('[data-test="month-grid"]').exists()).toBe(false);
+
+    invites.load.mockImplementationOnce(async () => {
+      invites.loadError = null;
+      invites.loaded = true;
+    });
+    await alert.get('button').trigger('click');
+    await flushPromises();
+
+    expect(invites.load).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="month-grid"]').exists()).toBe(true);
+  });
+
+  it('renders only the chosen desktop calendar grid', async () => {
+    const wrapper = render();
+    expect(wrapper.find('[data-test="month-grid"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="week-grid"]').exists()).toBe(false);
+
+    harness.calendarUi!.setViewMode('week');
+    await nextTick();
+    expect(wrapper.find('[data-test="month-grid"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="week-grid"]').attributes('data-day-count')).toBe('7');
+  });
+
+  it('keeps already-loaded events on screen after a refresh fails', async () => {
+    harness.invites!.events = [makeEvent()];
+    harness.invites!.loadError = { cause: new Error('Local calendar refresh failed') };
+    const wrapper = render();
+    expect(wrapper.text()).toContain('Showing the last loaded events.');
+    expect(wrapper.get('[data-test="month-grid"]').attributes('data-item-keys')).toContain('event-1');
   });
 
   it('loads local mirrors and starts remote sync, surfacing the first sync error', async () => {

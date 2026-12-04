@@ -2874,7 +2874,12 @@ const handlers: Record<string, Handler> = {
   list_follow_ups: () => [],
   // The backend leaves answers to invitations (METHOD:REPLY, …) out of the list.
   list_invites: () => calendarInvites.filter(isInvitation),
-  list_calendar_events: () => calendarEvents,
+  list_calendar_events: () => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockCalendarReadFailure')) {
+      throw new Error('Calendar read unavailable');
+    }
+    return calendarEvents;
+  },
   list_calendar_sources: () => calendarSources,
   query_free_busy: ({ input: raw }) => {
     const input = raw as BackendFreeBusyInput;

@@ -678,6 +678,7 @@
     "hint": "Clicking an empty day or time slot creates an event. Events from mails with an {ics} attachment are detected automatically.",
     "importIcs": "Import calendar…",
     "importIcsHint": "Import an .ics calendar file",
+    "loadFailed": "Could not load the calendar.",
     "more": "+{count} more",
     "nav": {
       "next": "Forward (→)",
@@ -700,6 +701,7 @@
       "span": "{start} – {end}",
       "weekSameMonth": "{first}–{last} {monthYear}"
     },
+    "refreshFailed": "Could not refresh the calendar. Showing the last loaded events.",
     "reminder": {
       "nextMonth": "Next month",
       "nextWeek": "Next week",
@@ -1224,6 +1226,7 @@
     "schedule": {
       "editCancelled": "Sending was cancelled so you can edit this draft. Choose Send later again to schedule the revised message.",
       "followUp": "Follow-up: {time}",
+      "keepRunning": "Keep Satchel running and online at the scheduled time. If you quit the app, the message waits in the Outbox.",
       "remove": "remove",
       "scheduled": "Scheduled: {time}",
       "submit": "Schedule"
@@ -2303,6 +2306,9 @@
       "manualHint": "Values already detected are prefilled.",
       "missing": "One detail is missing",
       "missingCopy": "The detected values are kept. Just fill in the missing part.",
+      "pop3ContinueReceiveOnly": "Continue without verified sending",
+      "pop3Host": "POP3 server",
+      "pop3SmtpUnverified": "Receiving mail works. To set up sending, enter your SMTP server details and check again, or continue with receiving only.",
       "port": "Port",
       "ready": "Connection established",
       "recheck": "Check again",
@@ -2313,6 +2319,8 @@
       "stateNeedsInput": "Input required",
       "stateNotOffered": "not offered",
       "test": "Test connection",
+      "testPop3NotVerified": "The incoming POP3 connection could not be verified.",
+      "testPop3Succeeded": "Receiving mail via POP3 works. Sending has not been confirmed by this test.",
       "testSucceeded": "Connection works — {count} folders found.",
       "testing": "Testing…",
       "username": "Username"
@@ -2372,6 +2380,7 @@
     "stepsLabel": "Setup steps",
     "summary": {
       "connected": "Connected",
+      "receiveOnly": "Receiving is set up. Sending was not verified.",
       "secureSignedIn": "Signed in securely",
       "services": "{count} service connected | {count} services connected"
     }

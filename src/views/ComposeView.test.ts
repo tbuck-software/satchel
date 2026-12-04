@@ -108,6 +108,7 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
       noteLoadedDraft: vi.fn(),
       saveAsNewDraft: vi.fn().mockResolvedValue(null),
       persist: vi.fn().mockResolvedValue(null),
+      persistLatest: vi.fn().mockResolvedValue(null),
       startAutosave: harness.startAutosave,
       pause: vi.fn().mockResolvedValue(undefined),
       resume: harness.resume,
@@ -167,6 +168,7 @@ vi.mock('@/composables/useComposerSignature', () => ({
 vi.mock('@/composables/useComposerTransport', () => ({
   useComposerTransport: () => ({
     commandsAvailable: () => true,
+    nativeWindowAvailable: () => false,
     sendMessage: harness.sendMessage,
     undoSend: harness.undoSend,
   }),
@@ -257,6 +259,39 @@ describe('composer fields and actions', () => {
     expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
     expect(wrapper.get('[data-testid="compose-send-wrap"]').attributes('title')).toBeTruthy();
     wrapper.unmount();
+  });
+
+  it('keeps the original recovery copy when the replacement write fails, even with a valid sender', async () => {
+    const backup = {
+      key: 'restore-existing-sender',
+      draftId: null,
+      savedAt: new Date().toISOString(),
+      aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: [], cc: [], bcc: [],
+        subject: 'Restored subject', body: 'The only surviving copy', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+    };
+    expect(composerBackupPersistence.write(backup)).toBe(true);
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    const write = vi.spyOn(composerBackupPersistence, 'write').mockReturnValue(false);
+    try {
+      await flushPromises();
+      const restore = wrapper.findAll('button').find((button) => button.text() === 'Restore')!;
+      await restore.trigger('click');
+      await flushPromises();
+      expect(wrapper.get<HTMLTextAreaElement>('.plain-editor').element.value).toBe(backup.content.body);
+      expect(composerBackupPersistence.findOrphan()?.key).toBe(backup.key);
+      expect(write).toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      wrapper.unmount();
+      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+    }
   });
 
   it.each(['removed@example.com', ''])('requires explicit sender selection for a restored backup from %j', async (fromAddress) => {
@@ -412,6 +447,7 @@ it.each(['reply', 'forward'] as const)('opens scheduling from the split control 
   await flushPromises();
   expect(secondary.attributes('aria-expanded')).toBe('false');
   expect(wrapper.get('.split-button__primary').text()).toBe('Schedule');
+  expect(wrapper.get('.schedule-info').text()).toContain('Keep Satchel running and online');
   expect(wrapper.find('.split-button__primary circle').exists()).toBe(true);
   await wrapper.get('.schedule-info button').trigger('click');
   expect(sendButton(wrapper).find('svg path').exists()).toBe(true);
@@ -1195,6 +1231,46 @@ describe('phone composer', () => {
     // Send stays docked below the column, above the keyboard.
     expect(column.find('.footer').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it('focuses the plain-text editor when tapping the remaining message area', async () => {
+    const wrapper = renderPhone();
+    try {
+      await flushPromises();
+
+      const subject = wrapper.get<HTMLInputElement>('.compose-subject').element;
+      const body = wrapper.get('.body');
+      const editor = body.get<HTMLTextAreaElement>('.plain-editor').element;
+      subject.focus();
+      expect(document.activeElement).toBe(subject);
+
+      await body.trigger('click');
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('shows a restored follow-up time in local time and clears the editable value when removed', async () => {
+    const followUp = new Date(2027, 0, 8, 14, 30);
+    harness.fetchDraft.mockResolvedValue({
+      id: 'draft-1',
+      account_id: 'account-1',
+      body: DRAFT_BODY,
+      to: ['boss@example.com'],
+      send_options: { follow_up_at: followUp.toISOString() },
+    });
+    const wrapper = renderPhone({ initialDraftId: 'draft-1' });
+    try {
+      await flushPromises();
+      const input = wrapper.get<HTMLInputElement>('.follow-input');
+      expect(input.element.value).toBe('2027-01-08T14:30');
+
+      await wrapper.get('.schedule-info button').trigger('click');
+      expect(input.element.value).toBe('');
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it('folds Cc, Bcc and From into one row under To that opens onto Cc', async () => {

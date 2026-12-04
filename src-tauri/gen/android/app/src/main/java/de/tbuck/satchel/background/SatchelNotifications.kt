@@ -1,6 +1,7 @@
 package de.tbuck.satchel.background
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,6 +12,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -204,17 +206,66 @@ object SatchelNotifications {
     }
   }
 
-  private fun updateGroupSummary(context: Context, accountId: String, accountLabel: String) {
+  /** Only child mail alerts have a nonempty event tag and use notification ID 0. */
+  private fun StatusBarNotification.mailEventId(): String? {
+    val accountId = notification.extras.getString(EXTRA_ACCOUNT_ID) ?: return null
+    return tag?.takeIf {
+      it.isNotBlank() && id == 0 &&
+        notification.channelId == CHANNEL_ID &&
+        notification.category == NotificationCompat.CATEGORY_EMAIL &&
+        notification.group == groupKey(accountId) &&
+        (notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+    }
+  }
+
+  fun activeMailEventIds(context: Context): List<String> =
+    context.getSystemService(NotificationManager::class.java).activeNotifications
+      .mapNotNull { it.mailEventId() }
+      .distinct()
+
+  fun dismissMailEvents(context: Context, eventIds: Collection<String>) {
+    val wanted = eventIds.filter(String::isNotBlank).toSet()
+    if (wanted.isEmpty()) return
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val affectedAccounts = linkedMapOf<String, String>()
+    for (entry in manager.activeNotifications) {
+      val eventId = entry.mailEventId() ?: continue
+      if (eventId !in wanted) continue
+      val extras = entry.notification.extras
+      val accountId = extras.getString(EXTRA_ACCOUNT_ID) ?: continue
+      affectedAccounts[accountId] = extras.getString(EXTRA_ACCOUNT_LABEL) ?: "Satchel"
+      manager.cancel(eventId, 0)
+    }
+    for ((accountId, accountLabel) in affectedAccounts) {
+      updateGroupSummary(context, accountId, accountLabel, wanted)
+    }
+  }
+
+  private fun updateGroupSummary(
+    context: Context,
+    accountId: String,
+    accountLabel: String,
+    dismissedEventIds: Set<String> = emptySet(),
+  ) {
     val notificationManager = context.getSystemService(NotificationManager::class.java)
     val groupKey = groupKey(accountId)
     val summaryId = summaryId(groupKey)
-    val children = notificationManager.activeNotifications
-      .filter { it.notification.group == groupKey && it.id != summaryId }
-      .sortedByDescending { it.postTime }
-    if (children.size < 2) {
-      notificationManager.cancel(summaryId)
+    val active = notificationManager.activeNotifications
+    val children = active.filter { entry ->
+      val eventId = entry.mailEventId()
+      entry.notification.group == groupKey && eventId != null && eventId !in dismissedEventIds
+    }.sortedByDescending { it.postTime }
+    val hasSummary = active.any {
+      it.tag == null && it.id == summaryId && it.notification.group == groupKey &&
+        (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+    }
+    if (children.isEmpty()) {
+      if (hasSummary) notificationManager.cancel(summaryId)
       return
     }
+    // Canceling a group summary on real Android also cancels its children.
+    // Keep an existing summary up to date at one child rather than losing it.
+    if (children.size == 1 && !hasSummary) return
 
     val summaryTitle = NativeUiStrings.format(
       context,
@@ -250,6 +301,7 @@ object SatchelNotifications {
       .setPriority(NotificationCompat.PRIORITY_DEFAULT)
       .setGroup(groupKey)
       .setGroupSummary(true)
+      .setOnlyAlertOnce(true)
       .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
       .setSilent(true)
       .build()

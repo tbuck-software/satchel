@@ -5,13 +5,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const backend = vi.hoisted(() => ({
   resolveSignature: vi.fn(),
   sendMessage: vi.fn(),
+  commandsAvailable: vi.fn(),
   supportsNativeCommands: vi.fn(),
 }));
 
 vi.mock('@/services/backend', () => ({
   backendResolveSignature: backend.resolveSignature,
   backendSendMessage: backend.sendMessage,
-  backendCommandsAvailable: backend.supportsNativeCommands,
+  backendCommandsAvailable: backend.commandsAvailable,
+  backendSupportsNativeCommands: backend.supportsNativeCommands,
 }));
 
 import { useComposerTransport } from './useComposerTransport';
@@ -45,6 +47,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  backend.commandsAvailable.mockReturnValue(true);
   backend.supportsNativeCommands.mockReturnValue(true);
   backend.resolveSignature.mockResolvedValue(resolved);
   backend.sendMessage.mockResolvedValue({
@@ -72,6 +75,13 @@ describe('useComposerTransport', () => {
       message_id: 'message-1',
     });
     expect(backend.sendMessage).toHaveBeenCalledWith(payload);
+  });
+
+  it('does not equate browser command support with a native window', () => {
+    backend.supportsNativeCommands.mockReturnValue(false);
+    const transport = useComposerTransport();
+    expect(transport.commandsAvailable()).toBe(true);
+    expect(transport.nativeWindowAvailable()).toBe(false);
   });
 
   it('keeps the newest signature response when requests finish out of order', async () => {

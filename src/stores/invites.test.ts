@@ -63,6 +63,39 @@ describe('invites store', () => {
     expect(invites.items).toEqual([invite]);
   });
 
+  it('exposes read errors without rejecting and keeps the previous complete snapshot', async () => {
+    const invites = useInvitesStore();
+    const error = new Error('Local calendar unavailable');
+    listEventsMock.mockRejectedValueOnce(error);
+
+    await expect(invites.load()).resolves.toBeUndefined();
+    expect(invites.loadError?.cause).toBe(error);
+    expect(invites.loaded).toBe(false);
+
+    const cachedEvent = { id: 'existing-event' } as never;
+    listEventsMock.mockResolvedValueOnce([cachedEvent]);
+    await invites.load();
+    expect(invites.loadError).toBeNull();
+    expect(invites.loaded).toBe(true);
+
+    listSourcesMock.mockRejectedValueOnce(error);
+    await invites.load();
+    expect(invites.loadError?.cause).toBe(error);
+    expect(invites.loaded).toBe(true);
+    expect(invites.events).toEqual([cachedEvent]);
+  });
+
+  it('does not turn a successful calendar import into a failed import when reloading fails', async () => {
+    const invites = useInvitesStore();
+    const imported = { id: 'imported-invite' } as never;
+    const error = new Error('Local calendar unavailable');
+    importMock.mockResolvedValueOnce(imported);
+    listEventsMock.mockRejectedValueOnce(error);
+
+    await expect(invites.importIcs({ raw: 'BEGIN:VCALENDAR', sourceFilename: 'event.ics' })).resolves.toBe(imported);
+    expect(invites.loadError?.cause).toBe(error);
+  });
+
   it('syncs Outlook calendars beside Google and CalDAV and reports each failure once', async () => {
     vi.mocked(backendSyncGoogleCalendar).mockResolvedValue({ accounts_checked: 0, events_synced: 0, errors: [] });
     vi.mocked(backendSyncOutlookCalendar).mockResolvedValue({

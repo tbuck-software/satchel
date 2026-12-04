@@ -2,13 +2,18 @@ package de.tbuck.satchel.background
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Process
+import androidx.core.app.NotificationCompat
 import androidx.work.ListenableWorker.Result
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -32,7 +37,7 @@ class BackgroundMailSyncTest {
     shadowOf(context.getSystemService(ActivityManager::class.java)).setProcesses(listOf(service))
 
     var receipt = JSONArray()
-    val result = runBackgroundMailSync(context, 0, { _, _ ->
+    val result = runBackgroundMailSync(context, 0, { _, _, _ ->
       """{"notifications":[{"eventId":"arrival","threadId":"thread","accountId":"account",
          "accountLabel":"Inbox","sender":"Sender","subject":"Login code","preview":"Test"}]}"""
     }, { _, _, entries ->
@@ -43,6 +48,74 @@ class BackgroundMailSyncTest {
     assertTrue(context.getSystemService(NotificationManager::class.java).activeNotifications.any { it.tag == "arrival" })
     assertEquals("arrival", receipt.getJSONObject(0).getString("eventId"))
     assertTrue(receipt.getJSONObject(0).getBoolean("shown"))
+  }
+
+  @Test fun eventDismissalUpdatesOnlyItsGroupAndKeepsSiblingAlerts() {
+    val context: Context = RuntimeEnvironment.getApplication()
+    val manager = context.getSystemService(NotificationManager::class.java)
+    postMail(context, "old-a", "one")
+    postMail(context, "remaining-a", "one")
+    postMail(context, "b", "two")
+    postMail(context, "c", "two")
+    manager.notify("service-event", 0, NotificationCompat.Builder(context, SatchelNotifications.CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.ic_dialog_info)
+      .setContentTitle("Not mail")
+      .setGroup("${SatchelNotifications.GROUP_KEY}.one")
+      .build())
+    assertEquals(setOf("old-a", "remaining-a", "b", "c"), SatchelNotifications.activeMailEventIds(context).toSet())
+
+    assertNotNull(summary(manager, "one"))
+    assertNotNull(summary(manager, "two"))
+    SatchelNotifications.dismissMailEvents(context, listOf("old-a", "service-event", "unknown"))
+    assertEquals(setOf("remaining-a", "b", "c"), SatchelNotifications.activeMailEventIds(context).toSet())
+    assertTrue(manager.activeNotifications.any { it.tag == "service-event" })
+    val updated = summary(manager, "one")!!
+    val lines = updated.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)!!.map { it.toString() }
+    assertEquals(listOf("Sender · remaining-a"), lines)
+    assertNotNull(summary(manager, "two"))
+
+    SatchelNotifications.dismissMailEvents(context, listOf("remaining-a"))
+    assertNull(summary(manager, "one"))
+    assertNotNull(summary(manager, "two"))
+    assertEquals(setOf("b", "c"), SatchelNotifications.activeMailEventIds(context).toSet())
+  }
+
+  @Test fun headlessSyncSendsActiveIdsAndDismissesBeforePosting() {
+    val context: Context = RuntimeEnvironment.getApplication()
+    val manager = context.getSystemService(NotificationManager::class.java)
+    postMail(context, "stale", "a")
+    postMail(context, "replaced", "a")
+    postMail(context, "sibling", "a")
+    var receipt = JSONArray()
+
+    val result = runBackgroundMailSync(context, 0, { _, _, activeJson ->
+      val active = JSONArray(activeJson)
+      assertEquals(setOf("stale", "replaced", "sibling"), (0 until active.length()).map(active::getString).toSet())
+      """{"dismissEventIds":["stale","replaced"],"notifications":[{"eventId":"replaced","threadId":"thread",
+        "accountId":"a","accountLabel":"Inbox","sender":"Sender","subject":"Changed subject","preview":"Test"}]}"""
+    }, { _, _, entries ->
+      receipt = JSONArray(entries)
+      null
+    })
+
+    assertEquals(Result.success(), result)
+    assertEquals(setOf("replaced", "sibling"), SatchelNotifications.activeMailEventIds(context).toSet())
+    assertFalse(manager.activeNotifications.any { it.tag == "stale" })
+    val replaced = manager.activeNotifications.single { it.tag == "replaced" }
+    assertEquals("Changed subject", replaced.notification.extras.getString(SatchelNotifications.EXTRA_SUBJECT))
+    assertEquals("replaced", receipt.getJSONObject(0).getString("eventId"))
+  }
+
+  private fun summary(manager: NotificationManager, accountId: String): Notification? =
+    manager.activeNotifications.singleOrNull {
+      it.notification.group == "${SatchelNotifications.GROUP_KEY}.$accountId" &&
+        (it.notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+    }?.notification
+
+  private fun postMail(context: Context, eventId: String, accountId: String) {
+    assertNull(SatchelNotifications.showMail(
+      context, eventId, "shared-thread", accountId, "Inbox", "Sender", eventId, "Test", false,
+    ))
   }
 
   @Test fun disabledMailChannelIsReportedAsSuppressed() {

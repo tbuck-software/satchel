@@ -25,6 +25,7 @@ interface ComposeViewHandle {
   shouldConfirmClose: () => boolean;
   closeWithoutSaving: () => Promise<void>;
   currentDraftId: () => string | null;
+  hasSavedDraft: () => boolean;
   draftConflict: () => boolean;
   confirmLeaveAfterConflict: () => Promise<boolean>;
 }
@@ -67,6 +68,7 @@ function clearCloseFailure() {
   closeFailureToast = null;
 }
 
+let pointerId: number | null = null;
 let startPointerX = 0;
 let startPointerY = 0;
 let startX = 0;
@@ -125,7 +127,7 @@ function placeInitially() {
 }
 
 function beginDrag(event: PointerEvent) {
-  if (maximized.value || ui.isMobile || (event.target as HTMLElement).closest('button')) return;
+  if (maximized.value || ui.isMobile || event.button !== 0 || pointerId !== null || (event.target as HTMLElement).closest('button')) return;
   event.preventDefault();
   dragging.value = true;
   startPointerX = event.clientX;
@@ -133,23 +135,18 @@ function beginDrag(event: PointerEvent) {
   startX = x.value;
   startY = y.value;
   window.addEventListener('pointermove', moveDrag);
-  window.addEventListener('pointerup', endDrag, { once: true });
+  trackPointer(event.pointerId);
 }
 
 function moveDrag(event: PointerEvent) {
+  if (event.pointerId !== pointerId) return;
   const bounds = layerBounds();
   x.value = Math.max(0, Math.min(startX + event.clientX - startPointerX, bounds.width - width.value));
   y.value = Math.max(0, Math.min(startY + event.clientY - startPointerY, bounds.height - height.value));
 }
 
-function endDrag() {
-  dragging.value = false;
-  window.removeEventListener('pointermove', moveDrag);
-  manuallyPlaced.value = true;
-}
-
 function beginResize(event: PointerEvent, direction: ResizeDirection) {
-  if (maximized.value || ui.isMobile) return;
+  if (maximized.value || ui.isMobile || event.button !== 0 || pointerId !== null) return;
   event.preventDefault();
   resizing.value = true;
   resizeDirection.value = direction;
@@ -160,10 +157,11 @@ function beginResize(event: PointerEvent, direction: ResizeDirection) {
   startWidth = width.value;
   startHeight = height.value;
   window.addEventListener('pointermove', moveResize);
-  window.addEventListener('pointerup', endResize, { once: true });
+  trackPointer(event.pointerId);
 }
 
 function moveResize(event: PointerEvent) {
+  if (event.pointerId !== pointerId) return;
   const next = resizeComposerRect(
     { x: startX, y: startY, width: startWidth, height: startHeight },
     resizeDirection.value,
@@ -178,11 +176,29 @@ function moveResize(event: PointerEvent) {
   height.value = next.height;
 }
 
-function endResize() {
+function trackPointer(id: number) {
+  pointerId = id;
+  window.addEventListener('pointerup', endPointer);
+  window.addEventListener('pointercancel', endPointer);
+  window.addEventListener('blur', endWindowInteraction);
+}
+
+function endPointer(event: PointerEvent) {
+  if (event.pointerId === pointerId) endWindowInteraction();
+}
+
+function endWindowInteraction() {
+  if (pointerId === null) return;
+  pointerId = null;
+  if (resizing.value) fitIntoLayer();
   resizing.value = false;
-  window.removeEventListener('pointermove', moveResize);
-  fitIntoLayer();
+  dragging.value = false;
   manuallyPlaced.value = true;
+  window.removeEventListener('pointermove', moveDrag);
+  window.removeEventListener('pointermove', moveResize);
+  window.removeEventListener('pointerup', endPointer);
+  window.removeEventListener('pointercancel', endPointer);
+  window.removeEventListener('blur', endWindowInteraction);
 }
 
 /**
@@ -206,16 +222,22 @@ onBeforeUnmount(
  * Resolves `true` once the composer is gone, `false` when it had to stay.
  * `save` keeps content the form calls untouched but that is on no disk yet.
  */
-async function requestCloseComposer({ save = false }: { save?: boolean } = {}): Promise<boolean> {
-  if (!save && !formRef.value?.shouldConfirmClose()) {
-    await formRef.value?.closeWithoutSaving();
-    composer.close();
-    return true;
-  }
+function hasUnsavedNotificationReply(form: ComposeViewHandle | null): boolean {
+  const open = composer.request;
+  // A local ID is allocated before the first write confirms, even on failure.
+  return Boolean(open?.unsavedBody && open.body?.trim()) && !form?.hasSavedDraft();
+}
 
+async function requestCloseComposer({ save = false }: { save?: boolean } = {}): Promise<boolean> {
+  if (closeBusy.value) return false;
   closeBusy.value = true;
   popoutError.value = '';
   try {
+    if (!save && !hasUnsavedNotificationReply(formRef.value) && !formRef.value?.shouldConfirmClose()) {
+      await formRef.value?.closeWithoutSaving();
+      composer.close();
+      return true;
+    }
     const savedDraftId = await formRef.value?.persistDraft({ silent: true });
     if (!savedDraftId && formRef.value?.draftConflict()) {
       // Sent or discarded elsewhere: saving again cannot succeed, and the X
@@ -267,8 +289,8 @@ async function confirmReplace(next: ComposerRequest): Promise<ComposerReplaceOut
   if (next.draftId && next.draftId === form.currentDraftId()) return 'kept';
   // The form measures edits from what it opened with, so a notification reply
   // looks untouched, yet until its first save it exists nowhere else.
-  const open = composer.request;
-  const unsavedReply = Boolean(open?.unsavedBody && open.body?.trim()) && !form.currentDraftId();
+  if (closeBusy.value) return 'interrupted';
+  const unsavedReply = hasUnsavedNotificationReply(form);
   if (!unsavedReply && !form.shouldConfirmClose()) {
     await form.closeWithoutSaving();
     return 'replaced';
@@ -296,10 +318,12 @@ function toggleMaximize() {
 }
 
 async function openInOwnWindow() {
+  if (closeBusy.value) return;
+  closeBusy.value = true;
   popoutError.value = '';
   try {
     const draftId = await formRef.value?.persistDraft({ silent: true });
-    if (!draftId && formRef.value?.shouldConfirmClose()) {
+    if (!draftId && (hasUnsavedNotificationReply(formRef.value) || formRef.value?.shouldConfirmClose())) {
       popoutError.value = t('compose.draft.saveFailedStaysOpen');
       return;
     }
@@ -311,6 +335,8 @@ async function openInOwnWindow() {
     popoutError.value = t('compose.window.popOutFailed', {
       error: error instanceof Error ? error.message : String(error),
     });
+  } finally {
+    closeBusy.value = false;
   }
 }
 
@@ -331,6 +357,7 @@ watch(
     if (!composer.isOpen) return;
     popoutError.value = '';
     closeBusy.value = false;
+    endWindowInteraction();
     maximized.value = false;
     await nextTick();
     manuallyPlaced.value = false;
@@ -357,8 +384,7 @@ if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 onBeforeUnmount(() => {
   layerObserver?.disconnect();
   window.removeEventListener('resize', onResize);
-  window.removeEventListener('pointermove', moveDrag);
-  window.removeEventListener('pointermove', moveResize);
+  endWindowInteraction();
 });
 </script>
 
@@ -421,6 +447,7 @@ onBeforeUnmount(() => {
         <ComposeView
           ref="formRef"
           embedded
+          :inert="closeBusy"
           :mode="request.mode"
           :thread-id="request.threadId ?? null"
           :initial-draft-id="request.draftId ?? null"
@@ -430,6 +457,7 @@ onBeforeUnmount(() => {
           :initial-body-html="request.bodyHtml ?? null"
           :initial-subject="request.subject ?? ''"
           :initial-body="request.body ?? ''"
+          :initial-body-unsaved="request.unsavedBody ?? false"
           :initial-mail-merge="request.mailMerge ?? null"
           :mail-merge-requests="composer.mailMergeRequests"
           @update:title="composer.setTitle"

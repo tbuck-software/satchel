@@ -53,11 +53,14 @@ export function useComposeWindow(router: ComposeWindowRouter) {
     }
 
     const href = router.resolve(composeLocation(draftId)).href;
-    const opened = window.open(href, '_blank', 'noopener,noreferrer');
+    // With the noopener feature the browser returns null even on success.
+    // Open a blank same-origin tab, detach it, then navigate to the composer.
+    const opened = window.open('about:blank', '_blank');
     if (!opened) {
       throw new BackendError('backend.errors.browserWindowBlocked');
     }
     opened.opener = null;
+    opened.location.replace(href);
   }
 
   return { open, openNative, supportsNative };

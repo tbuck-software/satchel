@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useActionClock } from '@/composables/useActionClock';
-import { useTextareaAutosize } from '@vueuse/core';
+import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
@@ -74,6 +74,7 @@ import {
 } from '@/utils/composerText';
 import { ariaKeyshortcuts, bindingKeycaps, formatBinding } from '@/config/keybindings';
 import { composerSendBlocker } from '@/utils/composerSendBlocker';
+import { toLocalMinute } from '@/utils/sendLater';
 import { deferredChangeTracker } from '@/utils/deferredChangeTracker';
 import {
   findResendSource,
@@ -101,6 +102,7 @@ const props = withDefaults(defineProps<{
   initialBcc?: string[];
   initialSubject?: string;
   initialBody?: string;
+  initialBodyUnsaved?: boolean;
   initialBodyHtml?: string | null;
   /** Start in mail merge mode, with these contacts as the list when given. */
   initialMailMerge?: ComposerMailMergeSeed | null;
@@ -116,6 +118,7 @@ const props = withDefaults(defineProps<{
   initialBcc: () => [],
   initialSubject: '',
   initialBody: '',
+  initialBodyUnsaved: false,
   initialBodyHtml: null,
   initialMailMerge: null,
   mailMergeRequests: 0,
@@ -180,6 +183,17 @@ const offline = computed(() => !connection.online);
 const scheduledFor = ref<string | null>(null);
 const scheduleClock = useActionClock(() => scheduledFor.value !== null);
 const followUpAt = ref<string | null>(null);
+const followUpLocal = computed({
+  get() {
+    if (!followUpAt.value) return '';
+    const date = new Date(followUpAt.value);
+    return Number.isFinite(date.getTime()) ? toLocalMinute(date) : '';
+  },
+  set(value: string) {
+    const date = new Date(value);
+    followUpAt.value = Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  },
+});
 const showTemplatePicker = ref(false);
 const showAvailability = ref(false);
 const showSendLater = ref(false);
@@ -338,8 +352,27 @@ const attachTitle = computed(() => (attachments.value.length > 0
   ? t('compose.toolbar.attachWithCount', { count: attachments.value.length })
   : t('compose.toolbar.attach')));
 // Send and the composer's own status line: no toast may sit on them.
+const composeRef = ref<HTMLElement | null>(null);
 const footerRef = ref<HTMLElement | null>(null);
+const optionsSpace = ref<{ height: number; width: number }>();
 useToastClearance(footerRef);
+
+function measureOptionsSpace() {
+  const section = composeRef.value;
+  const footer = footerRef.value;
+  const more = moreSettingsRef.value;
+  if (!section || !footer || !more) return;
+  const footerRect = footer.getBoundingClientRect();
+  const anchorLeft = isPhone.value ? footerRect.left : more.getBoundingClientRect().left;
+  optionsSpace.value = {
+    height: Math.max(0, footerRect.top - section.getBoundingClientRect().top),
+    width: Math.max(0, footerRect.right - anchorLeft),
+  };
+}
+
+// Notices move the footer. The outer window and phone keyboard also change
+// how much vertical space is available to the menu.
+useResizeObserver([composeRef, footerRef], measureOptionsSpace);
 const composerInlineAttachments = useComposerInlineAttachments(
   attachments,
   (): ComposerInlineAttachmentEditor => ({
@@ -557,6 +590,7 @@ const {
   noteLoadedDraft,
   saveAsNewDraft,
   persist: persistDraft,
+  persistLatest: persistLatestDraft,
   startAutosave,
   pause: pauseDraftPersistence,
   resume: resumeDraftPersistence,
@@ -570,6 +604,7 @@ const {
   buildInput: () => (activeAccount.value || missingBackupSender.value !== null) && !draftLoadFailed.value
     ? composerDraftInput(currentDraftState())
     : null,
+  initialContentUnsaved: () => props.initialBodyUnsaved && Boolean(props.initialBody.trim()),
   canSave: () => missingBackupSender.value === null,
   drafts: draftsStore,
   t,
@@ -589,11 +624,11 @@ const {
 } = useComposerCloseGuard({
   embedded: () => props.embedded,
   standalone: () => route.query.standalone === '1',
-  supportsBackend,
+  supportsNativeWindow: composerTransport.nativeWindowAvailable(),
   initialized,
   currentState: currentDraftState,
   hasSavedDraft: () => draftRevision.value !== null,
-  persistDraft,
+  persistDraft: persistLatestDraft,
   finishDraftPersistence,
   closeDraftWithoutSaving,
   draftConflict,
@@ -975,6 +1010,7 @@ onMounted(async () => {
     // guarded on close.
     captureCloseBaseline();
     initialized.value = true;
+    if (props.initialBodyUnsaved && props.initialBody.trim()) localBackup.keep();
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }
@@ -1051,7 +1087,9 @@ async function restoreBackup() {
   signatureVariant.value = content.signatureVariant;
   signatureOverrideText.value = content.signatureOverrideText;
   signatureOverrideHtml.value = content.signatureOverrideHtml;
-  if (originalAccount || localBackup.keep()) localBackup.discardOrphan(offer);
+  // The account existing does not make the recovered text durable. Retain the
+  // old record unless a complete replacement was actually stored.
+  if (localBackup.keep()) localBackup.discardOrphan(offer);
 }
 
 function dismissBackup() {
@@ -1165,7 +1203,8 @@ function focusComposeBody(event: MouseEvent) {
   if (target.closest('.ProseMirror, [data-composer-signature], [data-composer-context], button, input, select, textarea, a, [contenteditable="true"]')) {
     return;
   }
-  richEditorRef.value?.focusEditor();
+  if (plainTextCompose.value) writingTextarea.value?.focus();
+  else richEditorRef.value?.focusEditor();
 }
 
 watch(
@@ -1605,7 +1644,7 @@ const priorityOptions = computed(() => [
 ]);
 
 defineExpose({
-  persistDraft,
+  persistDraft: persistLatestDraft,
   discardDraft,
   hasMeaningfulContent,
   shouldConfirmClose,
@@ -1613,6 +1652,7 @@ defineExpose({
   draftConflict,
   confirmLeaveAfterConflict,
   currentDraftId: () => draftId.value,
+  hasSavedDraft: () => draftRevision.value !== null,
   canSend,
   sending,
 });
@@ -1620,6 +1660,7 @@ defineExpose({
 
 <template>
   <section
+    ref="composeRef"
     :class="['compose', { 'compose--embedded': props.embedded, 'compose--phone': isPhone }]"
     @dragenter.capture="onComposerDragEnter"
     @dragover.capture="onComposerDragOver"
@@ -1958,7 +1999,14 @@ defineExpose({
 
     </div>
 
-    <footer ref="footerRef" class="footer">
+    <footer
+      ref="footerRef"
+      class="footer"
+      :style="optionsSpace ? {
+        '--compose-options-height': optionsSpace.height + 'px',
+        '--compose-options-width': optionsSpace.width + 'px',
+      } : undefined"
+    >
       <p v-if="offline && !status" class="status status--warning" role="status">{{ $t('compose.status.offline') }}</p>
       <div v-if="status" class="status-block">
         <p
@@ -1974,6 +2022,8 @@ defineExpose({
       <p v-if="scheduledFor" class="schedule-info">
         {{ $t('compose.schedule.scheduled', { time: formatScheduled(scheduledFor) }) }}
         <AppButton size="sm" variant="ghost" @click="scheduledFor = null"><template #icon><AppIcon :icon="X" /></template>{{ $t('compose.schedule.remove') }}</AppButton>
+        <br>
+        {{ $t('compose.schedule.keepRunning') }}
       </p>
       <p v-if="followUpAt" class="schedule-info">
         {{ $t('compose.schedule.followUp', { time: formatScheduled(followUpAt) }) }}
@@ -1992,7 +2042,7 @@ defineExpose({
         <IconButton size="lg" v-if="supportsBackend && !isPhone" :title="$t('availability.insert.button')" :aria-label="$t('availability.insert.button')" :disabled="sending" data-testid="compose-insert-availability" @click="showAvailability = true">
           <AppIcon :icon="CalendarCheck" size="lg" />
         </IconButton>
-        <details ref="moreSettingsRef" class="more-settings">
+        <details ref="moreSettingsRef" class="more-settings" @toggle="measureOptionsSpace">
           <summary class="more-summary" :title="$t('compose.toolbar.more')" :aria-label="$t('compose.toolbar.more')">
             <AppIcon :icon="Ellipsis" size="lg" /><span v-if="advancedActive" class="tool-dot" aria-hidden="true" />
           </summary>
@@ -2045,10 +2095,10 @@ defineExpose({
               <span class="panel-label">{{ $t('compose.options.followUp') }}</span>
               <div class="panel-field">
                 <input
+                  v-model.lazy="followUpLocal"
                   class="follow-input"
                   type="datetime-local" step="60"
                   :aria-label="$t('compose.options.followUpAriaLabel')"
-                  @change="followUpAt = ($event.target as HTMLInputElement).value ? new Date(($event.target as HTMLInputElement).value).toISOString() : null"
                 />
                 <small class="panel-note">{{ $t('compose.options.followUpNote') }}</small>
               </div>
@@ -2811,7 +2861,10 @@ textarea:focus {
   left: 0;
   bottom: calc(100% + 10px);
   z-index: 40;
-  width: min(380px, calc(100vw - 60px));
+  width: min(380px, var(--compose-options-width, calc(100vw - 60px)));
+  max-block-size: max(0px, calc(var(--compose-options-height, 50dvh) - 2 * var(--space-sm)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: grid;
   gap: 10px;
   padding: 14px;
@@ -2988,6 +3041,20 @@ textarea:focus {
 
 .compose--phone .more-settings {
   position: static;
+}
+
+.compose--phone .advanced-panel {
+  bottom: calc(100% + var(--space-sm));
+  width: min(380px, 100%);
+}
+
+.compose--phone .panel-field {
+  min-width: 0;
+}
+
+.compose--phone .follow-input {
+  width: min(200px, 100%);
+  min-width: 0;
 }
 
 .compose--phone .recipient-row {

@@ -806,6 +806,39 @@ impl SyncQueue {
     /// provider may have accepted it just before the crash, so automatically
     /// retrying could deliver a duplicate. Keep those rows terminal and visible.
     pub async fn reset_sending(&self, pool: &SqlitePool) -> Result<u64, String> {
+        self.reset_abandoned_sending(pool, false).await
+    }
+
+    /// The Android sibling process can disappear after startup, or its lease
+    /// can still be live when startup runs recovery. Revisit those rows while
+    /// the app is running without touching any active send from this process.
+    pub(crate) async fn adopt_expired_notification_actions(
+        &self,
+        pool: &SqlitePool,
+    ) -> Result<u64, String> {
+        // Avoid taking a SQLite write lock at every dispatch when the common
+        // case has no expired rows. The update rechecks all these conditions.
+        let has_expired: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sync_queue
+             WHERE status = 'sending' AND id LIKE 'notification:%'
+               AND COALESCE(updated_at_ms, 0) <= ? AND sending_session IS NOT ?)",
+        )
+        .bind(notification_lease_cutoff_ms())
+        .bind(sending_session())
+        .fetch_one(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        if !has_expired {
+            return Ok(0);
+        }
+        self.reset_abandoned_sending(pool, true).await
+    }
+
+    async fn reset_abandoned_sending(
+        &self,
+        pool: &SqlitePool,
+        notifications_only: bool,
+    ) -> Result<u64, String> {
         let now = Utc::now().to_rfc3339();
         let now_ms = Utc::now().timestamp_millis();
         let result = sqlx::query(
@@ -829,8 +862,10 @@ impl SyncQueue {
                      ELSE last_error
                  END,
                  next_retry_at = CASE WHEN action_type = ? THEN NULL ELSE next_retry_at END,
-                 sending_session = NULL, updated_at = ?, updated_at_ms = ?
+                 sending_session = NULL, updated_at = ?,
+                 updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE status = 'sending'
+               AND (NOT ? OR id LIKE 'notification:%')
                AND (id NOT LIKE 'notification:%' OR COALESCE(updated_at_ms, 0) <= ?)
                AND sending_session IS NOT ?",
         )
@@ -840,6 +875,7 @@ impl SyncQueue {
         .bind(ACTION_SEND_MESSAGE)
         .bind(&now)
         .bind(now_ms)
+        .bind(notifications_only)
         .bind(notification_lease_cutoff_ms())
         .bind(sending_session())
         .execute(pool)
@@ -2396,5 +2432,6 @@ mod tests {
             .unwrap();
         age_row(&pool, &id, NOTIFICATION_ROW_LEASE_MS + 1_000).await;
         assert_eq!(queue.reset_sending(&pool).await.unwrap(), 1);
+        assert_eq!(head_ids(&queue, &pool).await, vec![id]);
     }
 }

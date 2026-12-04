@@ -2,6 +2,8 @@
   "en": {
     "calendar": {
       "title": "Calendar",
+      "loadFailed": "Could not load the calendar.",
+      "refreshFailed": "Could not refresh the calendar. Showing the last loaded events.",
       "importIcs": "Import calendar…",
       "newEvent": "New event",
       "hint": "Clicking an empty day or time slot creates an event. Events from mails with an {ics} attachment are detected automatically.",
@@ -366,6 +368,7 @@
         "manualHint": "Values already detected are prefilled.",
         "username": "Username",
         "imapHost": "IMAP server",
+        "pop3Host": "POP3 server",
         "smtpHost": "SMTP server",
         "port": "Port",
         "changeCredentials": "Change credentials",
@@ -374,7 +377,11 @@
         "resuming": "Continuing the sign-in you started earlier.",
         "test": "Test connection",
         "testing": "Testing…",
-        "testSucceeded": "Connection works — {count} folders found."
+        "testSucceeded": "Connection works — {count} folders found.",
+        "testPop3Succeeded": "Receiving mail via POP3 works. Sending has not been confirmed by this test.",
+        "testPop3NotVerified": "The incoming POP3 connection could not be verified.",
+        "pop3SmtpUnverified": "Receiving mail works. To set up sending, enter your SMTP server details and check again, or continue with receiving only.",
+        "pop3ContinueReceiveOnly": "Continue without verified sending"
       },
       "services": {
         "mail": "Receive email",
@@ -410,6 +417,7 @@
       "summary": {
         "secureSignedIn": "Signed in securely",
         "connected": "Connected",
+        "receiveOnly": "Receiving is set up. Sending was not verified.",
         "services": "{count} service connected | {count} services connected"
       },
       "errors": {
@@ -430,6 +438,8 @@
   "de": {
     "calendar": {
       "title": "Kalender",
+      "loadFailed": "Der Kalender konnte nicht geladen werden.",
+      "refreshFailed": "Der Kalender konnte nicht aktualisiert werden. Die zuletzt geladenen Termine werden angezeigt.",
       "importIcs": "Kalender importieren…",
       "newEvent": "Neuer Termin",
       "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
@@ -794,6 +804,7 @@
         "manualHint": "Bereits erkannte Werte sind vorausgefüllt.",
         "username": "Benutzername",
         "imapHost": "IMAP-Server",
+        "pop3Host": "POP3-Server",
         "smtpHost": "SMTP-Server",
         "port": "Port",
         "changeCredentials": "Zugangsdaten ändern",
@@ -802,7 +813,11 @@
         "resuming": "Die zuvor begonnene Anmeldung wird fortgesetzt.",
         "test": "Verbindung testen",
         "testing": "Wird getestet …",
-        "testSucceeded": "Verbindung steht — {count} Ordner gefunden."
+        "testSucceeded": "Verbindung steht — {count} Ordner gefunden.",
+        "testPop3Succeeded": "Der E-Mail-Empfang per POP3 funktioniert. Der Versand ist durch diesen Test nicht bestätigt.",
+        "testPop3NotVerified": "Die Verbindung zum POP3-Posteingang konnte nicht bestätigt werden.",
+        "pop3SmtpUnverified": "Der E-Mail-Empfang funktioniert. Gib für den Versand deine SMTP-Serverdaten ein und prüfe erneut, oder fahre nur mit dem Empfang fort.",
+        "pop3ContinueReceiveOnly": "Ohne bestätigten Versand fortfahren"
       },
       "services": {
         "mail": "E-Mail empfangen",
@@ -838,6 +853,7 @@
       "summary": {
         "secureSignedIn": "Sicher angemeldet",
         "connected": "Verbunden",
+        "receiveOnly": "Der Empfang ist eingerichtet. Der Versand wurde nicht bestätigt.",
         "services": "{count} Dienst verbunden | {count} Dienste verbunden"
       },
       "errors": {

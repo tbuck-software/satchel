@@ -1365,6 +1365,14 @@ pub(crate) async fn sync_mailboxes(
         tracing::warn!(error = %error, "certificate exceptions could not be settled");
     }
 
+    if let Some(app) = app {
+        if let Err(error) =
+            crate::commands::mobile_notifications::reconcile_mail_notifications(app, pool).await
+        {
+            tracing::warn!(%error, "active mail notifications could not be reconciled after sync");
+        }
+    }
+
     // Re-publish any durable intents left behind by a process exit between
     // message ingestion and native delivery. The renderer uses the message id,
     // so a concurrent retry updates the same system notification.

@@ -18,6 +18,7 @@ struct Executor {
     failure: Mutex<Option<SyncError>>,
     started: Mutex<Vec<String>>,
     outcomes: Mutex<Vec<Outcome>>,
+    disk_errors: Mutex<Vec<String>>,
     gate: Semaphore,
 }
 impl Executor {
@@ -27,6 +28,7 @@ impl Executor {
             failure: Mutex::default(),
             started: Mutex::default(),
             outcomes: Mutex::default(),
+            disk_errors: Mutex::default(),
             gate: Semaphore::new(0),
         }
     }
@@ -46,7 +48,10 @@ impl ActionExecutor for Executor {
         }
     }
     async fn observe(&self, _: &QueuedAction, outcome: Result<Outcome, String>) {
-        self.outcomes.lock().unwrap().push(outcome.unwrap());
+        match outcome {
+            Ok(outcome) => self.outcomes.lock().unwrap().push(outcome),
+            Err(error) => self.disk_errors.lock().unwrap().push(error),
+        }
     }
 }
 async fn fixture() -> (SqlitePool, Arc<SyncQueue>, Arc<Executor>) {
@@ -94,6 +99,76 @@ async fn busy_account_does_not_block_another_accounts_send() {
     worker.wait_for_completion().await;
     assert_eq!(status(&pool, &busy).await, None);
 }
+#[tokio::test]
+async fn production_worker_adopts_only_expired_notification_actions_from_another_process() {
+    let (pool, queue, executor) = fixture().await;
+    let mut notification = QueuedAction::new(
+        "notification-account".into(),
+        "remote_mutation",
+        serde_json::json!({"kind": "blocked_move", "refs": [{}]}),
+    );
+    notification.id = "notification:interrupted:1".into();
+    let id = notification.id.clone();
+    queue.enqueue(&pool, notification).await.unwrap();
+    queue
+        .claim_ready(&pool, &id)
+        .await
+        .unwrap()
+        .expect("claimed");
+    sqlx::query("UPDATE sync_queue SET sending_session = 'other-process' WHERE id = ?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut worker = QueueWorker::new(pool.clone(), queue.clone(), executor.clone(), 2);
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 0, "fresh lease");
+    assert_eq!(status(&pool, &id).await.as_deref(), Some("sending"));
+
+    let current = QueuedAction {
+        id: "notification:current:1".into(),
+        ..QueuedAction::new(
+            "other-account".into(),
+            "remote_mutation",
+            serde_json::json!({}),
+        )
+    };
+    let current_id = current.id.clone();
+    queue.enqueue(&pool, current).await.unwrap();
+    queue
+        .claim_ready(&pool, &current_id)
+        .await
+        .unwrap()
+        .expect("claimed in this process");
+    sqlx::query("UPDATE sync_queue SET updated_at_ms = 0 WHERE id IN (?, ?)")
+        .bind(&id)
+        .bind(&current_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Do not call startup recovery again. The exact dispatch path must claim
+    // the abandoned work immediately, not restart its 15-minute lease.
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+    let recovered_move_started: bool = sqlx::query_scalar(
+        "SELECT json_extract(payload, '$.provider_move_started') FROM sync_queue WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(recovered_move_started);
+    executor.gate.add_permits(1);
+    worker.wait_for_completion().await;
+
+    assert_eq!(status(&pool, &id).await, None);
+    assert_eq!(status(&pool, &current_id).await.as_deref(), Some("sending"));
+    assert_eq!(
+        executor.started.lock().unwrap().as_slice(),
+        ["notification-account"]
+    );
+}
+
 #[tokio::test]
 async fn concurrency_is_bounded_and_each_account_is_serial() {
     let (pool, queue, executor) = fixture().await;
@@ -222,6 +297,72 @@ async fn failed_delivery_marker_never_requeues_a_delivered_send() {
     ));
     assert_eq!(worker.dispatch_ready().await.unwrap(), 0);
     assert_eq!(executor.started.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn ambiguous_send_recovers_its_database_record_without_sending_again() {
+    let (pool, queue, executor) = fixture().await;
+    let id = enqueue(&pool, &queue, "a", "send_message").await;
+    let next = enqueue(&pool, &queue, "a", "remote_mutation").await;
+    sqlx::query("CREATE TRIGGER reject_unknown BEFORE UPDATE OF status ON sync_queue WHEN NEW.status = 'delivery_unknown' BEGIN SELECT RAISE(ABORT, 'temporarily unavailable'); END")
+        .execute(&pool).await.unwrap();
+    *executor.failure.lock().unwrap() = Some(SyncError::DeliveryUnknown(
+        "lost the final SMTP reply".into(),
+    ));
+    let mut worker = QueueWorker::new(pool.clone(), queue.clone(), executor.clone(), 1);
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+    executor.gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(15), worker.wait_for_completion())
+        .await
+        .expect("initial database retries");
+    assert_eq!(status(&pool, &id).await.as_deref(), Some("sending"));
+    assert_eq!(executor.disk_errors.lock().unwrap().len(), 1);
+
+    // Bookkeeping must neither release this account yet nor consume the only
+    // execution slot available for another account.
+    let other = enqueue(&pool, &queue, "b", "remote_mutation").await;
+    *executor.failure.lock().unwrap() = None;
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+    executor.gate.add_permits(1);
+    worker.wait_for_completion().await;
+    assert_eq!(status(&pool, &other).await, None);
+    assert_eq!(status(&pool, &next).await.as_deref(), Some("pending"));
+
+    sqlx::query("DROP TRIGGER reject_unknown")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), worker.wait_for_completion())
+        .await
+        .expect("deferred database write");
+    assert_eq!(
+        status(&pool, &id).await.as_deref(),
+        Some("delivery_unknown")
+    );
+    assert_eq!(executor.started.lock().unwrap().as_slice(), ["a", "b"]);
+    let error = sqlx::query_scalar::<_, String>("SELECT last_error FROM sync_queue WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        error,
+        satchel_core::sync::queue::DELIVERY_STATUS_UNKNOWN_ERROR_KEY
+    );
+    assert!(matches!(
+        executor.outcomes.lock().unwrap().last(),
+        Some(Outcome::DeliveryUnknown { error })
+            if error == satchel_core::sync::queue::DELIVERY_STATUS_UNKNOWN_ERROR_KEY
+    ));
+
+    assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+    executor.gate.add_permits(1);
+    worker.wait_for_completion().await;
+    assert_eq!(status(&pool, &next).await, None);
+    assert_eq!(
+        status(&pool, &id).await.as_deref(),
+        Some("delivery_unknown")
+    );
 }
 
 #[tokio::test]

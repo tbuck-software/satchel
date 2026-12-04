@@ -8,6 +8,37 @@ func decoded(_ info: [AnyHashable: Any], action: String = "tap", input: String? 
     return route
 }
 
+// The stable native request ID must agree with the mail category and event
+// metadata. In particular, do not claim legacy numbered or unrelated alerts.
+let managedInfo = SatchelManagedMailNotification.userInfo(
+    eventId: "event-42", threadId: " thread-42 ", accountId: "account-7", sound: false
+)
+let managedId = SatchelManagedMailNotification.identifier(for: "event-42")!
+assert(managedId == "satchel-mail:event-42")
+assert(SatchelManagedMailNotification.eventId(
+    identifier: managedId, category: "satchel.mail", userInfo: managedInfo
+) == "event-42")
+assert(SatchelManagedMailNotification.threadId(userInfo: managedInfo) == "thread-42")
+assert(!SatchelManagedMailNotification.wantsSound(userInfo: managedInfo))
+assert(decoded(managedInfo, action: "satchel.read")["accountId"] as? String == "account-7")
+assert(decoded(managedInfo, action: "satchel.reply", input: "reply")["inputValue"] as? String == "reply")
+for invalid in ["", " ", " event-42 ", "event\n42", String(repeating: "e", count: 513)] {
+    assert(SatchelManagedMailNotification.identifier(for: invalid) == nil)
+}
+for (identifier, category) in [("42", "satchel.mail"), ("satchel-mail:event-43", "satchel.mail"), (managedId, "another.category")] {
+    assert(SatchelManagedMailNotification.eventId(
+        identifier: identifier, category: category, userInfo: managedInfo
+    ) == nil)
+}
+assert(SatchelManagedMailNotification.eventId(
+    identifier: managedId, category: "satchel.mail", userInfo: ["__EXTRA__": ["threadId": "thread-42"]]
+) == nil)
+let managedNoThread = SatchelManagedMailNotification.userInfo(
+    eventId: "event-no-thread", threadId: "", accountId: "account-7", sound: true
+)
+assert(SatchelManagedMailNotification.threadId(userInfo: managedNoThread) == nil)
+assert(SatchelManagedMailNotification.wantsSound(userInfo: managedNoThread))
+
 // The exact persisted format written by notification 2.3.3 makeNotificationContent.
 let pluginInfo: [AnyHashable: Any] = ["__EXTRA__": ["threadId": "thread-42"]]
 assert(decoded(pluginInfo)["threadId"] as? String == "thread-42")

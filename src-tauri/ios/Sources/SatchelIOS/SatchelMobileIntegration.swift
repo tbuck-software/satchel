@@ -24,7 +24,23 @@ private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenter
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        // Preserve the plugin's foreground event, silent flag and presentation options.
+        let request = notification.request
+        if Self.managedEventId(request) != nil {
+            // The old plugin force-unwraps an in-memory map entry when
+            // presenting; these requests never belonged to that plugin.
+            var options: UNNotificationPresentationOptions
+            if #available(iOS 14.0, *) {
+                options = [.banner, .list]
+            } else {
+                options = [.alert]
+            }
+            if SatchelManagedMailNotification.wantsSound(userInfo: request.content.userInfo) {
+                options.insert(.sound)
+            }
+            completionHandler(options)
+            return
+        }
+        // Keep the original delegate's behavior for all other requests.
         if let previous, previous.responds(to: #selector(userNotificationCenter(_:willPresent:withCompletionHandler:))) {
             previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
         } else {
@@ -70,12 +86,51 @@ private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenter
         previous?.userNotificationCenter?(center, openSettingsFor: notification)
     }
 
+    static func managedEventId(_ request: UNNotificationRequest) -> String? {
+        guard !(request.trigger is UNPushNotificationTrigger) else { return nil }
+        return SatchelManagedMailNotification.eventId(
+            identifier: request.identifier,
+            category: request.content.categoryIdentifier,
+            userInfo: request.content.userInfo
+        )
+    }
+
     static func emit(_ value: [String: Any]) {
         guard JSONSerialization.isValidJSONObject(value),
               let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8) else { return }
         json.withCString { satchel_mobile_event($0) }
     }
+}
+
+private struct ShowMailNotificationArgs: Decodable {
+    let eventId: String
+    let threadId: String?
+    let accountId: String
+    let accountLabel: String
+    let sender: String
+    let subject: String
+    let preview: String?
+    let sound: Bool?
+}
+
+private struct MailNotificationOutcome: Encodable {
+    let shown: Bool
+    var reason: String? = nil
+
+    static let permissionDenied = Self(shown: false, reason: "permission_denied")
+}
+
+private struct ActiveMailNotifications: Encodable {
+    let eventIds: [String]
+}
+
+private struct MailEventIds: Decodable {
+    let eventIds: [String]
+}
+
+private struct MailThreadIds: Decodable {
+    let threadIds: [String]
 }
 
 /// Registered synchronously after tauri-plugin-notification, before the event
@@ -85,6 +140,122 @@ private final class SatchelMailNotificationsPlugin: Plugin {
     override init() {
         super.init()
         SatchelMobileIntegration.shared.install()
+    }
+
+    @objc func showMailNotification(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(ShowMailNotificationArgs.self)
+            guard let identifier = SatchelManagedMailNotification.identifier(for: args.eventId),
+                  SatchelManagedMailNotification.bounded(args.accountId) == args.accountId else {
+                invoke.reject("Invalid mail notification identity")
+                return
+            }
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { settings in
+                // The settings UI owns the permission prompt. Delivery only
+                // observes the current system settings and never requests it.
+                guard Self.allowsMailNotification(settings) else {
+                    invoke.resolve(MailNotificationOutcome.permissionDenied)
+                    return
+                }
+
+                let sound = args.sound ?? true
+                let content = UNMutableNotificationContent()
+                content.title = args.sender
+                content.body = [args.subject, args.preview ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+                content.categoryIdentifier = SatchelManagedMailNotification.category
+                content.threadIdentifier = "satchel-mail-account:" + args.accountId
+                content.summaryArgument = args.accountLabel
+                content.sound = sound ? .default : nil
+                content.userInfo = SatchelManagedMailNotification.userInfo(
+                    eventId: args.eventId,
+                    threadId: args.threadId,
+                    accountId: args.accountId,
+                    sound: sound
+                )
+                let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+                center.add(request) { error in
+                    if let error {
+                        let nativeError = error as NSError
+                        if nativeError.domain == UNErrorDomain && nativeError.code == UNError.Code.notificationsNotAllowed.rawValue {
+                            invoke.resolve(MailNotificationOutcome.permissionDenied)
+                        } else {
+                            invoke.reject("Unable to post mail notification: \(error.localizedDescription)")
+                        }
+                    } else {
+                        invoke.resolve(MailNotificationOutcome(shown: true))
+                    }
+                }
+            }
+        } catch {
+            invoke.reject("Invalid mail notification arguments")
+        }
+    }
+
+    @objc func activeMailNotifications(_ invoke: Invoke) {
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+            let eventIds = notifications.compactMap { SatchelMobileIntegration.managedEventId($0.request) }
+            invoke.resolve(ActiveMailNotifications(eventIds: Set(eventIds).sorted()))
+        }
+    }
+
+    @objc func dismissMailEvents(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(MailEventIds.self)
+            let identifiers = Set(args.eventIds.compactMap { SatchelManagedMailNotification.identifier(for: $0) })
+            Self.dismiss(Array(identifiers), from: UNUserNotificationCenter.current())
+            invoke.resolve()
+        } catch {
+            invoke.reject("Invalid mail notification event IDs")
+        }
+    }
+
+    @objc func dismissNotifications(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(MailThreadIds.self)
+            let threadIds = Set(args.threadIds.compactMap { SatchelManagedMailNotification.bounded($0) })
+            guard !threadIds.isEmpty else {
+                invoke.resolve()
+                return
+            }
+
+            func matchingIds(_ requests: [UNNotificationRequest]) -> [String] {
+                requests.compactMap { request in
+                    guard SatchelMobileIntegration.managedEventId(request) != nil,
+                          let threadId = SatchelManagedMailNotification.threadId(userInfo: request.content.userInfo),
+                          threadIds.contains(threadId) else { return nil }
+                    return request.identifier
+                }
+            }
+
+            let center = UNUserNotificationCenter.current()
+            center.getPendingNotificationRequests { pending in
+                center.getDeliveredNotifications { delivered in
+                    let identifiers = Set(matchingIds(pending) + matchingIds(delivered.map { $0.request }))
+                    Self.dismiss(Array(identifiers), from: center)
+                    invoke.resolve()
+                }
+            }
+        } catch {
+            invoke.reject("Invalid mail notification thread IDs")
+        }
+    }
+
+    private static func dismiss(_ identifiers: [String], from center: UNUserNotificationCenter) {
+        guard !identifiers.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
+    private static func allowsMailNotification(_ settings: UNNotificationSettings) -> Bool {
+        let status = settings.authorizationStatus
+        if #available(iOS 14.0, *), status == .ephemeral { return true }
+        if status == .provisional { return true }
+        return status == .authorized && (
+            settings.alertSetting == .enabled
+                || settings.notificationCenterSetting == .enabled
+                || settings.lockScreenSetting == .enabled
+        )
     }
 }
 

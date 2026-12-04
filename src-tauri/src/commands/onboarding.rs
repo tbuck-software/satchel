@@ -1138,7 +1138,15 @@ async fn discover_pop3_account(
     let (pop3, username) =
         accepted.ok_or_else(|| CommandError::new("backend.errors.pop3CredentialsRejected"))?;
 
-    let smtp_candidates = smtp_candidates(domain, &pop3.host, configured_smtp);
+    // A manually supplied SMTP endpoint is a limit, not a hint. In
+    // particular, do not log in to inferred hosts if that endpoint fails.
+    let smtp_candidates = match input.smtp.as_ref() {
+        Some(server) => vec![MailCandidate {
+            host: server.host.clone(),
+            port: server.port,
+        }],
+        None => smtp_candidates(domain, &pop3.host, configured_smtp),
+    };
     let smtp = discover_smtp(
         &smtp_candidates,
         usernames,
@@ -1181,14 +1189,29 @@ async fn discover_pop3_account(
         ready: true,
         username,
         config,
-        services: vec![DiscoveredService {
-            kind: "mail".to_string(),
-            status: "connected".to_string(),
-            label: format!("POP3 {}:{}", pop3.host, pop3.port),
-            host: Some(pop3.host),
-            port: Some(pop3.port),
-            collections: None,
-        }],
+        services: vec![
+            DiscoveredService {
+                kind: "mail".to_string(),
+                status: "connected".to_string(),
+                label: "onboarding.services.mail".to_string(),
+                host: Some(pop3.host),
+                port: Some(pop3.port),
+                collections: None,
+            },
+            DiscoveredService {
+                kind: "smtp".to_string(),
+                status: if smtp.is_some() {
+                    "connected"
+                } else {
+                    "needs_input"
+                }
+                .to_string(),
+                label: "onboarding.services.smtp".to_string(),
+                host: smtp.as_ref().map(|(server, _)| server.host.clone()),
+                port: smtp.as_ref().map(|(server, _)| server.port),
+                collections: None,
+            },
+        ],
         warnings,
     })
 }

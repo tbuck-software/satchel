@@ -401,6 +401,99 @@ async fn a_connection_lost_after_the_message_went_over_is_not_retried() {
     assert!(!error.was_delivered(), "delivery is unknown, not confirmed");
 }
 
+/// A real SMTP peer plus the production queue worker: recovery must only
+/// retry the failed database operation, regardless of the SMTP outcome.
+#[tokio::test]
+async fn smtp_body_is_not_resent_when_recording_its_outcome_fails() {
+    use satchel_core::sync::{
+        errors::SyncResult,
+        queue::{QueuedAction, SyncQueue, ACTION_SEND_MESSAGE},
+        worker::{ActionExecutor, Outcome, QueueWorker},
+    };
+    use std::time::Duration;
+
+    struct SmtpExecutor {
+        pool: SqlitePool,
+        queue: Arc<SyncQueue>,
+    }
+
+    #[async_trait::async_trait]
+    impl ActionExecutor for SmtpExecutor {
+        type Permit = ();
+
+        async fn try_acquire(&self, _: &QueuedAction) -> Result<Option<()>, String> {
+            Ok(Some(()))
+        }
+
+        async fn execute(&self, action: &QueuedAction) -> SyncResult<()> {
+            self.queue
+                .mark_submission_started(&self.pool, &action.id)
+                .await?;
+            submit(&self.pool, message("Alex Morgan")).await
+        }
+
+        async fn observe(&self, _: &QueuedAction, _: Result<Outcome, String>) {}
+    }
+
+    for lost_reply in [false, true] {
+        let (port, deliveries, _) = spawn_smtp_sink_with(SinkPolicy {
+            hang_up_after_data: lost_reply,
+            ..SinkPolicy::default()
+        })
+        .await;
+        let pool = migrated_pool().await;
+        seed_account(&pool, "Alex Morgan", port).await;
+        let queue = Arc::new(SyncQueue::new());
+        let action = QueuedAction::new("acc-1".into(), ACTION_SEND_MESSAGE, serde_json::json!({}));
+        let id = action.id.clone();
+        queue.enqueue(&pool, action).await.unwrap();
+        let trigger = if lost_reply {
+            "CREATE TRIGGER broken_record BEFORE UPDATE OF status ON sync_queue
+             WHEN NEW.status = 'delivery_unknown'
+             BEGIN SELECT RAISE(ABORT, 'outbox temporarily unavailable'); END"
+        } else {
+            "CREATE TRIGGER broken_record BEFORE DELETE ON sync_queue
+             BEGIN SELECT RAISE(ABORT, 'outbox temporarily unavailable'); END"
+        };
+        sqlx::query(trigger).execute(&pool).await.unwrap();
+
+        let read_status = || {
+            sqlx::query_scalar::<_, String>("SELECT status FROM sync_queue WHERE id = ?")
+                .bind(&id)
+                .fetch_optional(&pool)
+        };
+        let mut worker = QueueWorker::new(
+            pool.clone(),
+            queue.clone(),
+            Arc::new(SmtpExecutor {
+                pool: pool.clone(),
+                queue,
+            }),
+            1,
+        );
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+        tokio::time::timeout(Duration::from_secs(30), worker.wait_for_completion())
+            .await
+            .expect("submission and initial bookkeeping");
+        assert_eq!(deliveries.lock().unwrap().len(), 1);
+        assert_eq!(read_status().await.unwrap().as_deref(), Some("sending"));
+
+        sqlx::query("DROP TRIGGER broken_record")
+            .execute(&pool)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(15), worker.wait_for_completion())
+            .await
+            .expect("database-only reconciliation");
+        assert_eq!(
+            read_status().await.unwrap().as_deref(),
+            lost_reply.then_some("delivery_unknown")
+        );
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 0);
+        assert_eq!(deliveries.lock().unwrap().len(), 1);
+    }
+}
+
 /// A server that cannot be reached took nothing. Ordinary retry.
 #[tokio::test]
 async fn a_server_that_cannot_be_reached_stays_retryable() {

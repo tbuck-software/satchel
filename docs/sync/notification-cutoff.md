@@ -23,14 +23,18 @@ flowchart TD
     F -->|No| H[Persist cursor, then set cutoff to fetch start]
     E --> I[Compare receive time with previous cutoff]
     I --> J{Delivery process}
-    J -->|Foreground| K[Also filter mail received before app session start]
+    J -->|Non-Android foreground| K[Dismiss mail received before app session start]
+    J -->|Android foreground| M[Leave older eligible mail to the worker]
     J -->|Android headless worker| L[Deliver without a session-start filter]
 ```
 
 A new account with no previous cutoff keeps the existing fifteen-minute
 bootstrap window. Foreground startup also suppresses arrivals from before the
-current app session. Android WorkManager has no foreground session; it claims
-the durable intents that passed the persisted INBOX cutoff.
+current app session. On Android, the foreground dispatcher skips earlier
+eligible mail rather than dismissing it. Reopening the app neither consumes
+pending alerts nor cancels a claim already held by WorkManager. The worker
+uses the persisted INBOX cutoff and the current mailbox state, without a
+foreground session-start filter.
 
 Quarantine holds the folder's previous cursor whenever an ingest fails, even
 if every other message in the batch succeeds. A later run retries the batch.
@@ -42,3 +46,26 @@ previous quarantine failure, even while the cursor is held for another mail.
 An IMAP UIDVALIDITY reset clears the old generation's cursor and quarantine
 before storing new messages. Retrying an ingest then keeps the new generation
 instead of resetting and removing the same messages on every attempt.
+
+## Removing already shown alerts
+
+Android, iOS and bundled macOS reconcile individually tracked OS alerts
+against the local mailbox after sync. Local changes use the same path. A
+message that is now read, deleted, moved from Inbox, or in a Done thread
+cannot keep its alert. An unread sibling is retained. Android's headless
+worker also runs this reconciliation, and adjusts account group summaries
+without canceling the remaining children.
+
+Another client only affects alerts after this device learns the provider's
+change. This is not a new cross-device push protocol: an offline device,
+OS-deferred background work, or a protocol without shared read state (POP3)
+cannot guarantee immediate removal. Old iOS alerts without stable IDs, the
+generic macOS burst summary, and Windows/Linux fallback alerts are not covered.
+
+On Android and Apple devices, put two unread messages in the same thread, plus
+a separate thread. From another client, read just one of the first thread's
+messages, then archive or delete the separate thread. Verify after sync that
+only the affected notifications vanish and the Android group retains the
+unread child. Repeat in both directions. Include Android background refresh
+with the activity stopped, a cold app launch, and an offline-to-online
+transition with the notifications already shown.

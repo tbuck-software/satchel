@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 
 use super::{
     errors::SyncResult,
-    queue::{backoff_seconds, QueuedAction, SyncQueue},
+    queue::{backoff_seconds, QueuedAction, SyncQueue, DELIVERY_STATUS_UNKNOWN_ERROR_KEY},
 };
 
 /// How often one action may be deferred for a provider rate limit before it is
@@ -114,7 +114,9 @@ pub async fn settle_action(
     // is the advice to check the Sent folder, not the socket error.
     if failure.is_delivery_unknown() {
         queue.mark_delivery_unknown(pool, &action.id).await?;
-        return Ok(Outcome::DeliveryUnknown { error });
+        return Ok(Outcome::DeliveryUnknown {
+            error: DELIVERY_STATUS_UNKNOWN_ERROR_KEY.into(),
+        });
     }
     // A rate limit is the provider asking us to wait, not this action failing,
     // so it does not consume a retry. It needs a bound of its own all the same:
@@ -260,12 +262,21 @@ pub trait ActionExecutor: Send + Sync + 'static {
     async fn observe(&self, action: &QueuedAction, outcome: Result<Outcome, String>);
 }
 
+enum DispatchCompletion {
+    Settled(String),
+    NeedsSettlement {
+        action: Box<QueuedAction>,
+        result: SyncResult<()>,
+    },
+}
+
 pub struct QueueWorker<E: ActionExecutor> {
     pool: SqlitePool,
     queue: Arc<SyncQueue>,
     executor: Arc<E>,
     active: HashSet<String>,
-    tasks: JoinSet<String>,
+    tasks: JoinSet<DispatchCompletion>,
+    settlements: JoinSet<String>,
     concurrency: usize,
 }
 
@@ -282,11 +293,38 @@ impl<E: ActionExecutor> QueueWorker<E> {
             executor,
             active: HashSet::new(),
             tasks: JoinSet::new(),
+            settlements: JoinSet::new(),
             concurrency: concurrency.max(1),
         }
     }
 
-    fn retire(&mut self, result: Result<String, tokio::task::JoinError>) {
+    fn retire(&mut self, result: Result<DispatchCompletion, tokio::task::JoinError>) {
+        match result {
+            Ok(DispatchCompletion::Settled(account)) => self.release_account(Ok(account)),
+            Ok(DispatchCompletion::NeedsSettlement { action, result }) => {
+                let (pool, queue, executor) =
+                    (self.pool.clone(), self.queue.clone(), self.executor.clone());
+                // Keep this account ordered, but free the provider worker slot.
+                // Only repeat the database write. The network operation may
+                // already have succeeded even if its acknowledgement was lost.
+                self.settlements.spawn(async move {
+                    let outcome = retry_with_backoff(
+                        "record queue result",
+                        Duration::from_secs(1),
+                        Duration::from_secs(60),
+                        || settle_action(&pool, &queue, &action, result.clone()),
+                    )
+                    .await;
+                    let account = action.account_id.clone();
+                    executor.observe(&action, Ok(outcome)).await;
+                    account
+                });
+            }
+            Err(error) => self.release_account(Err(error)),
+        }
+    }
+
+    fn release_account(&mut self, result: Result<String, tokio::task::JoinError>) {
         match result {
             Ok(account) => {
                 self.active.remove(&account);
@@ -304,6 +342,16 @@ impl<E: ActionExecutor> QueueWorker<E> {
     pub async fn dispatch_ready(&mut self) -> Result<usize, String> {
         while let Some(done) = self.tasks.try_join_next() {
             self.retire(done);
+        }
+        while let Some(done) = self.settlements.try_join_next() {
+            self.release_account(done);
+        }
+        let adopted = self
+            .queue
+            .adopt_expired_notification_actions(&self.pool)
+            .await?;
+        if adopted > 0 {
+            tracing::info!(adopted, "adopted abandoned notification actions");
         }
         let mut started = 0;
         for ready in self.queue.ready_account_heads(&self.pool).await? {
@@ -329,10 +377,19 @@ impl<E: ActionExecutor> QueueWorker<E> {
                 (self.pool.clone(), self.queue.clone(), self.executor.clone());
             self.tasks.spawn(async move {
                 let result = executor.execute(&action).await;
-                let outcome = settle_action_with_retry(&pool, &queue, &action, result).await;
+                let outcome =
+                    settle_action_with_retry(&pool, &queue, &action, result.clone()).await;
                 drop(permit);
+                let deferred = outcome.is_err();
                 executor.observe(&action, outcome).await;
-                action.account_id
+                if deferred {
+                    DispatchCompletion::NeedsSettlement {
+                        action: Box::new(action),
+                        result,
+                    }
+                } else {
+                    DispatchCompletion::Settled(action.account_id)
+                }
             });
             started += 1;
         }
@@ -340,8 +397,14 @@ impl<E: ActionExecutor> QueueWorker<E> {
     }
 
     pub async fn wait_for_completion(&mut self) {
-        if let Some(done) = self.tasks.join_next().await {
-            self.retire(done);
+        tokio::select! {
+            done = self.tasks.join_next(), if !self.tasks.is_empty() => {
+                if let Some(done) = done { self.retire(done); }
+            }
+            done = self.settlements.join_next(), if !self.settlements.is_empty() => {
+                if let Some(done) = done { self.release_account(done); }
+            }
+            else => {}
         }
     }
 
@@ -360,6 +423,9 @@ impl<E: ActionExecutor> QueueWorker<E> {
             tokio::select! {
                 done = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Some(done) = done { self.retire(done); }
+                }
+                done = self.settlements.join_next(), if !self.settlements.is_empty() => {
+                    if let Some(done) = done { self.release_account(done); }
                 }
                 _ = self.queue.wait_for_enqueue() => {},
                 // Revisit skipped account locks without tying up a worker slot.

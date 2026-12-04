@@ -42,6 +42,8 @@ export interface ComposerDraftPersistenceOptions {
   status: Ref<ComposerStatus | null>;
   buildInput: () => Omit<BackendDraftInput, 'id' | 'expectedRevision'> | null;
   drafts: ComposerDraftPersistenceAdapter;
+  /** Text entered in a notification is already a user edit at mount time. */
+  initialContentUnsaved?: () => boolean;
   /** A restored draft stays in local recovery storage until a sender is chosen. */
   canSave?: () => boolean;
   t: ComposerDraftTranslator;
@@ -124,9 +126,12 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     },
     options.changeCheckDelayMs ?? 300,
   );
-  // What loading put into the editor is not an edit.
+  // Ordinary prefills are not edits, but text the user already typed in a
+  // notification needs a first write even if the editor is never touched.
   watch(options.initialized, (initialized) => {
-    if (initialized) changes.rebaseline();
+    if (!initialized) return;
+    changes.rebaseline();
+    if (options.initialContentUnsaved?.()) dirty.value = true;
   }, { flush: 'sync' });
 
   function noteLoadedDraft(attachments: BackendDraftInput['attachments']) {
@@ -221,6 +226,19 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
       options.status.value = { tone: 'info', text: options.t('compose.status.draftSaved') };
     }
     return outcome.id;
+  }
+
+  /**
+   * Closing or handing off must not treat a successful write of an older
+   * revision as proof that the current editor is on disk.
+   */
+  async function persistLatest(saveOptions: { silent?: boolean } = {}): Promise<string | null> {
+    let savedId: string | null;
+    do {
+      savedId = await persist(saveOptions);
+      if (!savedId) return null;
+    } while (hasUnsavedChanges());
+    return savedId;
   }
 
   function stopAutosave() {
@@ -345,6 +363,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     noteLoadedDraft,
     saveAsNewDraft,
     persist,
+    persistLatest,
     startAutosave,
     pause,
     resume,

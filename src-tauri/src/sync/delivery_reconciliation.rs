@@ -1,5 +1,5 @@
-//! App-owned reconciliation for provider-accepted messages whose terminal
-//! queue marker could not be written immediately.
+//! App-owned reconciliation for sends whose terminal local queue state could
+//! not be written. These jobs never run a provider operation.
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
@@ -8,15 +8,68 @@ use tauri::Emitter;
 
 use crate::sync::{outbox::ACTION_SEND_MESSAGE, queue::SyncQueue};
 
+#[derive(Debug, PartialEq, Eq)]
+enum DeliveryRecord {
+    Completed {
+        thread_id: String,
+        message_id: String,
+    },
+    Delivered {
+        error: String,
+    },
+    Unknown {
+        error: String,
+    },
+}
+
+impl DeliveryRecord {
+    async fn persist(&self, queue: &SyncQueue, pool: &SqlitePool, id: &str) -> Result<(), String> {
+        match self {
+            Self::Completed { .. } => queue.mark_completed(pool, id).await,
+            Self::Delivered { error } => queue.mark_delivered_with_error(pool, id, error).await,
+            Self::Unknown { .. } => queue.mark_delivery_unknown(pool, id).await,
+        }
+    }
+
+    fn announce(&self, app: &tauri::AppHandle, id: &str) {
+        match self {
+            Self::Completed {
+                thread_id,
+                message_id,
+            } => {
+                let _ = app.emit(
+                    "outbox:sent",
+                    serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
+                        "thread_id": thread_id, "message_id": message_id }),
+                );
+            }
+            Self::Delivered { error } => {
+                let _ = app.emit(
+                    "outbox:failed",
+                    serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
+                        "status": "delivered", "error": error }),
+                );
+            }
+            Self::Unknown { error } => {
+                let _ = app.emit(
+                    "outbox:failed",
+                    serde_json::json!({ "queued_id": id, "action_type": ACTION_SEND_MESSAGE,
+                        "status": "delivery_unknown", "error": error }),
+                );
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 struct DeliveryReconciliationRequest {
     action_id: String,
-    error: String,
+    record: DeliveryRecord,
 }
 
 #[derive(Debug)]
 struct PendingDeliveryReconciliation {
-    error: String,
+    record: DeliveryRecord,
     next_attempt: tokio::time::Instant,
     delay_seconds: u64,
 }
@@ -69,14 +122,52 @@ impl DeliveryReconciler {
     }
 
     pub fn enqueue(&self, action_id: String, error: String, initial_marker_error: String) {
+        self.enqueue_record(
+            action_id,
+            DeliveryRecord::Delivered { error },
+            initial_marker_error,
+        );
+    }
+
+    pub fn enqueue_completion(
+        &self,
+        action_id: String,
+        thread_id: String,
+        message_id: String,
+        initial_marker_error: String,
+    ) {
+        self.enqueue_record(
+            action_id,
+            DeliveryRecord::Completed {
+                thread_id,
+                message_id,
+            },
+            initial_marker_error,
+        );
+    }
+
+    pub fn enqueue_unknown(&self, action_id: String, error: String, initial_marker_error: String) {
+        self.enqueue_record(
+            action_id,
+            DeliveryRecord::Unknown { error },
+            initial_marker_error,
+        );
+    }
+
+    fn enqueue_record(
+        &self,
+        action_id: String,
+        record: DeliveryRecord,
+        initial_marker_error: String,
+    ) {
         tracing::warn!(
             marker_error = initial_marker_error,
             action = action_id,
-            "delivery marker unavailable; queued for reconciliation"
+            "delivery record unavailable; queued for reconciliation"
         );
         if self
             .sender
-            .send(DeliveryReconciliationRequest { action_id, error })
+            .send(DeliveryReconciliationRequest { action_id, record })
             .is_err()
         {
             tracing::error!("delivery reconciler is not running");
@@ -106,7 +197,7 @@ fn insert_pending(
     pending.insert(
         request.action_id,
         PendingDeliveryReconciliation {
-            error: request.error,
+            record: request.record,
             next_attempt: now + Duration::from_secs(1),
             delay_seconds: 1,
         },
@@ -129,24 +220,10 @@ async fn reconcile_due(
         let Some(mut item) = pending.remove(&action_id) else {
             continue;
         };
-        match queue
-            .mark_delivered_with_error(pool, &action_id, &item.error)
-            .await
-        {
+        match item.record.persist(queue, pool, &action_id).await {
             Ok(()) => {
-                let _ = app.emit(
-                    "outbox:failed",
-                    serde_json::json!({
-                        "queued_id": action_id,
-                        "action_type": ACTION_SEND_MESSAGE,
-                        "status": "delivered",
-                        "error": item.error,
-                    }),
-                );
-                tracing::info!(
-                    action = action_id,
-                    "reconciled delivered-mail terminal state"
-                );
+                item.record.announce(app, &action_id);
+                tracing::info!(action = action_id, "reconciled terminal mail state");
             }
             Err(marker_error) => {
                 tracing::debug!(
@@ -185,7 +262,9 @@ mod tests {
             &mut pending,
             DeliveryReconciliationRequest {
                 action_id: "send-1".into(),
-                error: "first".into(),
+                record: DeliveryRecord::Delivered {
+                    error: "first".into(),
+                },
             },
             now,
         );
@@ -193,14 +272,80 @@ mod tests {
             &mut pending,
             DeliveryReconciliationRequest {
                 action_id: "send-1".into(),
-                error: "latest".into(),
+                record: DeliveryRecord::Unknown {
+                    error: "latest".into(),
+                },
             },
             now,
         );
 
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending["send-1"].error, "latest");
+        assert_eq!(
+            pending["send-1"].record,
+            DeliveryRecord::Unknown {
+                error: "latest".into()
+            }
+        );
         assert_eq!(pending["send-1"].delay_seconds, 1);
+    }
+
+    #[tokio::test]
+    async fn immediate_send_reconciliation_never_makes_terminal_mail_claimable() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let queue = SyncQueue::new();
+        let mut action = crate::sync::queue::QueuedAction::new(
+            "account".into(),
+            ACTION_SEND_MESSAGE,
+            serde_json::json!({}),
+        );
+        action.status = "sending".into();
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        DeliveryRecord::Unknown {
+            error: "lost reply".into(),
+        }
+        .persist(&queue, &pool, &action.id)
+        .await
+        .unwrap();
+        assert!(queue
+            .claim_ready(&pool, &action.id)
+            .await
+            .unwrap()
+            .is_none());
+        let status: String = sqlx::query_scalar("SELECT status FROM sync_queue WHERE id = ?")
+            .bind(&action.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "delivery_unknown");
+
+        let previous = action.id.clone();
+        action.id = "confirmed-send".into();
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        DeliveryRecord::Completed {
+            thread_id: "thread".into(),
+            message_id: "message".into(),
+        }
+        .persist(&queue, &pool, &action.id)
+        .await
+        .unwrap();
+        assert!(queue
+            .claim_ready(&pool, &action.id)
+            .await
+            .unwrap()
+            .is_none());
+        let remaining: Vec<String> = sqlx::query_scalar("SELECT id FROM sync_queue")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, [previous]);
     }
 
     #[tokio::test]

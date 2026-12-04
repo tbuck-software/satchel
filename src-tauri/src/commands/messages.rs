@@ -2491,33 +2491,60 @@ pub(crate) async fn send_message_inner(
     // Try immediately. Worker will retry if this raises a retryable error.
     match execute_send_action(pool, &app, state, &action).await {
         Ok(mut result) => {
-            state.queue.mark_completed(pool, &queued_id).await?;
+            if let Err(marker_error) = state.queue.mark_completed(pool, &queued_id).await {
+                // The provider accepted the send and its local Sent record
+                // exists. Don't turn failed queue cleanup into a failed send.
+                state.delivery_reconciler.enqueue_completion(
+                    queued_id.clone(),
+                    result.thread_id.clone(),
+                    result.message_id.clone(),
+                    marker_error,
+                );
+            } else {
+                let _ = tauri::Emitter::emit(
+                    &app,
+                    "outbox:sent",
+                    serde_json::json!({
+                        "queued_id": queued_id,
+                        "thread_id": result.thread_id,
+                        "message_id": result.message_id,
+                    }),
+                );
+            }
             state.events.publish(AppEvent::SyncCompleted);
-            let _ = tauri::Emitter::emit(
-                &app,
-                "outbox:sent",
-                serde_json::json!({
-                    "queued_id": queued_id,
-                    "thread_id": result.thread_id,
-                    "message_id": result.message_id,
-                }),
-            );
             result.queued_id = Some(queued_id);
             Ok(result)
         }
         Err(err) => {
             use satchel_core::sync::worker::{settle_action, Outcome};
             let failure = err.clone();
-            let outcome = settle_action(pool, &state.queue, &action, Err(err)).await?;
+            let (outcome, recorded) =
+                match settle_action(pool, &state.queue, &action, Err(err)).await {
+                    Ok(outcome) => (outcome, true),
+                    Err(marker_error) if failure.is_delivery_unknown() => {
+                        // Preserve the uncertainty even if SQLite is temporarily
+                        // unavailable. Nothing may resubmit this message on its own.
+                        let error = failure.encoded();
+                        state.delivery_reconciler.enqueue_unknown(
+                            queued_id.clone(),
+                            error.clone(),
+                            marker_error,
+                        );
+                        (Outcome::DeliveryUnknown { error }, false)
+                    }
+                    Err(error) => return Err(error.into()),
+                };
             let status = match outcome {
                 Outcome::DeliveryUnknown { error } => {
-                    let _ = tauri::Emitter::emit(
-                        &app,
-                        "outbox:failed",
-                        serde_json::json!({
-                            "queued_id": queued_id, "status": "delivery_unknown", "error": error,
-                        }),
-                    );
+                    if recorded {
+                        let _ = tauri::Emitter::emit(
+                            &app,
+                            "outbox:failed",
+                            serde_json::json!({
+                                "queued_id": queued_id, "status": "delivery_unknown", "error": error,
+                            }),
+                        );
+                    }
                     "delivery_unknown"
                 }
                 Outcome::Delivered { error } => {

@@ -231,6 +231,33 @@ test('sending a stale draft asks the editor to resolve the conflict', async ({ p
   await expect(send).toBeDisabled();
 });
 
+test('closing an untouched notification reply preserves the typed response', async ({ page }) => {
+  await page.goto('/');
+  const draftCard = page.getByRole('region', { name: 'Unsent drafts' });
+  await draftCard.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(draftCard).toHaveCount(0);
+  const response = 'A reply already typed in a notification.';
+  await page.evaluate(async (body) => {
+    const storePath = '/src/stores/composer.ts';
+    const composer = await import(storePath) as {
+      useComposerStore(): {
+        open(input: { mode: 'new'; body: string; unsavedBody: boolean }): Promise<boolean>;
+      };
+    };
+    await composer.useComposerStore().open({
+      mode: 'new', body, unsavedBody: true,
+    });
+  }, response);
+
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer.locator('.ProseMirror').first()).toHaveText(response);
+  await composer.getByRole('button', { name: 'Close composer' }).click();
+  await expect(composer).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Continue editing', exact: true }).click();
+  await expect(composer.locator('.ProseMirror').first()).toHaveText(response);
+});
+
 test('closing immediately after clearing a saved draft keeps it empty', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'New message', exact: true }).click();
@@ -317,6 +344,35 @@ test('phone composer scrolls fields and body as one column and keeps the typed l
   await expect(composer.getByRole('combobox', { name: 'Sender' })).toBeInViewport();
 });
 
+test('phone composer options stay reachable above the keyboard on a short screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/?mockSignatures=1&mockOutbox=0');
+  await page.locator('.fab').click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer.locator('.compose--phone')).toBeVisible();
+
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--satchel-safe-area-bottom', '270px');
+    document.documentElement.style.setProperty('--satchel-keyboard-inset', '270px');
+  });
+  const footer = composer.locator('.footer');
+  await footer.locator('summary.more-summary').click();
+  const panel = footer.locator('.advanced-panel');
+  const date = panel.locator('.follow-input');
+  await expect.poll(async () => {
+    const bounds = (await panel.boundingBox())!;
+    const content = (await composer.locator('.compose--phone').boundingBox())!;
+    const dock = (await footer.boundingBox())!;
+    const dateBounds = (await date.boundingBox())!;
+    return bounds.y >= content.y && bounds.y + bounds.height <= dock.y
+      && dateBounds.x + dateBounds.width < bounds.x + bounds.width;
+  }).toBe(true);
+  await expect(panel).toHaveCSS('overflow-y', 'auto');
+  await expect(panel.locator('.panel-row').first()).toBeInViewport();
+  await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(panel.getByTestId('compose-mail-merge')).toBeInViewport();
+});
+
 test('drag, resize, maximize and reopen keep the composer inside the window', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/?mockSignatures=1');
@@ -382,6 +438,61 @@ test('drag, resize, maximize and reopen keep the composer inside the window', as
   await page.keyboard.press('n');
   await expect(composer).toBeVisible();
   await expect.poll(async () => Math.round((await composer.boundingBox())!.x)).toBe(802);
+});
+
+test('desktop composer options scroll within a short tiled window', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 420 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible();
+  await composer.locator('.more-summary').click();
+  const panel = composer.locator('.advanced-panel');
+  await expect(panel).toBeVisible();
+  const header = (await composer.locator('.composer-chrome').boundingBox())!;
+  const bounds = (await panel.boundingBox())!;
+  expect(bounds.y).toBeGreaterThanOrEqual(header.y + header.height);
+  const windowBounds = (await composer.boundingBox())!;
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(windowBounds.x + windowBounds.width);
+  await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(panel.getByTestId('compose-mail-merge')).toBeInViewport();
+});
+
+test('desktop popout opens one standalone editor without claiming the browser blocked it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible();
+  const opened = page.waitForEvent('popup');
+  await composer.getByRole('button', { name: 'Open in its own window', exact: true }).click();
+  const popup = await opened;
+  await expect(popup).toHaveURL(/[?&]standalone=1/);
+  await expect(popup.locator('.compose')).toBeVisible();
+  expect(await popup.evaluate(() => window.opener)).toBeNull();
+  await expect(composer).toHaveCount(0, { timeout: 3_000 });
+  await popup.close();
+});
+
+test('a canceled desktop window interaction stops dragging or resizing', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible();
+  await expect.poll(async () => Math.round((await composer.boundingBox())!.x)).toBe(802);
+  for (const selector of ['.composer-chrome', '.composer-resize-zone--nw']) {
+    await composer.locator(selector).dispatchEvent('pointerdown', {
+      pointerId: 1, button: 0, clientX: 810, clientY: 350,
+    });
+    await expect(composer).toHaveClass(/composer-window--moving/);
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+    await expect(composer).not.toHaveClass(/composer-window--moving/, { timeout: 1_000 });
+    const still = await composer.boundingBox();
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointermove', {
+      pointerId: 1, clientX: 400, clientY: 200,
+    })));
+    expect(await composer.boundingBox()).toEqual(still);
+  }
 });
 
 test('a thread dragged from the list onto the composer arrives as an .eml attachment', async ({ page }) => {

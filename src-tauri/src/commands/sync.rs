@@ -3,7 +3,7 @@ use sqlx::SqlitePool;
 
 use crate::{
     commands::error::CommandResult,
-    providers::{imap::ImapProvider, traits::MailProvider},
+    providers::{imap::ImapProvider, pop3::Pop3Provider, traits::MailProvider},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +69,23 @@ pub async fn run_imap_sync(
 pub async fn test_imap_connection(
     input: TestImapConnectionInput,
 ) -> CommandResult<TestImapConnectionDto> {
+    let mut input = input;
+    // Keep the existing wire command stable; a nested POP3 config explicitly
+    // selects a direct POP3 probe rather than an IMAP probe or discovery.
+    if let Some(config) = input.config.get_mut("pop3") {
+        let config = config
+            .as_object_mut()
+            .ok_or("backend.errors.pop3CredentialsRejected")?;
+        config.insert("tls".into(), serde_json::Value::Bool(true));
+        let provider = Pop3Provider::from_account_config(&input.config.to_string(), &input.email)?;
+        provider.verify_credentials().await?;
+        return Ok(TestImapConnectionDto {
+            ok: true,
+            folders: 0,
+            folder_sample: Vec::new(),
+        });
+    }
+
     let provider = ImapProvider::from_account_config(&input.config.to_string(), &input.email)?;
     let folders = provider.sync_folders().await?;
     let folder_sample = folders
@@ -82,4 +99,27 @@ pub async fn test_imap_connection(
         folders: folders.len(),
         folder_sample,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{test_imap_connection, TestImapConnectionInput};
+
+    #[tokio::test]
+    async fn a_manual_pop3_probe_refuses_plaintext_even_when_requested_in_the_config() {
+        let input = TestImapConnectionInput {
+            email: "fixture@example.test".into(),
+            config: serde_json::json!({
+                "pop3": {
+                    "host": "127.0.0.1",
+                    "port": 110,
+                    "tls": false,
+                    "username": "fixture",
+                    "password": "unused-fixture-secret",
+                }
+            }),
+        };
+        let error = test_imap_connection(input).await.unwrap_err();
+        assert_eq!(error.key, "backend.errors.pop3PlaintextRejected");
+    }
 }

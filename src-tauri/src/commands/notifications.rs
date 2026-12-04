@@ -36,7 +36,8 @@
 //! Decided by the dispatcher, on a row that already exists:
 //!
 //! - `filter_before_session` — mail predates this app session, including retries
-//!   left by the previous process. This filter applies only to foreground delivery.
+//!   left by the previous process. Android foreground delivery skips these rows
+//!   instead of discarding them, so WorkManager can still deliver them.
 //! - `setting_disabled` — the preference changed between ingestion and delivery.
 //! - `filter_message_gone` — the message was deleted before delivery.
 //! - `filter_account_inactive`, `filter_not_inbox` — moved or disabled since.
@@ -294,7 +295,7 @@ pub enum MailDeliveryOutcome {
     Suppressed(String),
 }
 
-/// What the Android plugin's answer for one mail means for the outbox row.
+/// What the mobile plugin's answer for one mail means for the outbox row.
 ///
 /// The plugin resolves for a notification it dropped as well and says so:
 /// `{"shown": false, "reason": "permission_denied"}` when the user refused
@@ -302,7 +303,7 @@ pub enum MailDeliveryOutcome {
 /// page needs no second case. An answer without `shown` predates this contract
 /// and means the mail was posted — an old plugin must not turn every delivery
 /// into a suppression.
-pub fn android_delivery_outcome(response: &serde_json::Value) -> MailDeliveryOutcome {
+pub fn mobile_delivery_outcome(response: &serde_json::Value) -> MailDeliveryOutcome {
     if response
         .get("shown")
         .and_then(serde_json::Value::as_bool)
@@ -313,15 +314,15 @@ pub fn android_delivery_outcome(response: &serde_json::Value) -> MailDeliveryOut
     match response.get("reason").and_then(serde_json::Value::as_str) {
         Some(reason::PERMISSION_DENIED) => MailDeliveryOutcome::Suppressed(reason_note(
             reason::PERMISSION_DENIED,
-            "Android mail notifications blocked by permission or notification settings",
+            "Mobile mail notifications blocked by permission or notification settings",
         )),
         Some(other) => MailDeliveryOutcome::Suppressed(reason_note(
             reason::DISPATCH_ERROR,
-            format!("Android did not show the notification: {other}"),
+            format!("The mobile OS did not show the notification: {other}"),
         )),
         None => MailDeliveryOutcome::Suppressed(reason_note(
             reason::DISPATCH_ERROR,
-            "Android did not show the notification and gave no reason",
+            "The mobile OS did not show the notification and gave no reason",
         )),
     }
 }
@@ -358,7 +359,7 @@ pub async fn record_mail_delivery_outcome(
 /// Reconcile the acknowledgements the headless Android worker sends back.
 ///
 /// Each entry is one `showMail` answer — `{"eventId": …, "shown": …,
-/// "reason": …}` — read by the same [`android_delivery_outcome`] the
+/// "reason": …}` — read by the same [`mobile_delivery_outcome`] the
 /// foreground plugin path uses. The worker used to send bare event ids and
 /// acknowledge every one of them, which marked a notification Android never
 /// posted as delivered.
@@ -370,7 +371,7 @@ pub async fn record_android_worker_outcomes(
         let Some(event_id) = entry.get("eventId").and_then(serde_json::Value::as_str) else {
             return Err("Android acknowledgement without an eventId".to_string());
         };
-        record_mail_delivery_outcome(pool, event_id, &android_delivery_outcome(entry)).await?;
+        record_mail_delivery_outcome(pool, event_id, &mobile_delivery_outcome(entry)).await?;
     }
     Ok(())
 }
@@ -455,11 +456,11 @@ pub async fn show_mail_notification(
     let subject = decode_html_entities(subject);
     let preview = decode_html_entities(preview);
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        // Handing the mail over can succeed while Android still shows nothing.
+        // Handing the mail over can succeed while the mobile OS still shows nothing.
         // The answer says which of the two happened.
-        let response = crate::commands::mobile_notifications::show_android_mail_notification(
+        let response = crate::commands::mobile_notifications::show_mobile_mail_notification(
             app,
             event_id,
             account_id,
@@ -471,10 +472,10 @@ pub async fn show_mail_notification(
             sound,
         )
         .await?;
-        return Ok(android_delivery_outcome(&response));
+        return Ok(mobile_delivery_outcome(&response));
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let body = format!("{subject}\n{preview}");
 
@@ -719,21 +720,34 @@ pub async fn pending_mail_notifications(
     pool: &SqlitePool,
     message_id: Option<&str>,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    pending_mail_notifications_since(pool, message_id, Some(notification_session_started_at()))
-        .await
+    let start = notification_session_started_at();
+    let cutoff = if cfg!(target_os = "android") {
+        SessionCutoff::Skip(start)
+    } else {
+        SessionCutoff::Dismiss(start)
+    };
+    claim_mail_notifications(pool, message_id, cutoff).await
 }
 
 /// Headless workers use the persisted Inbox cutoff without a foreground session.
 pub async fn pending_headless_mail_notifications(
     pool: &SqlitePool,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    pending_mail_notifications_since(pool, None, None).await
+    claim_mail_notifications(pool, None, SessionCutoff::None).await
 }
 
-async fn pending_mail_notifications_since(
+enum SessionCutoff<'a> {
+    None,
+    /// Android's separate worker owns catch-up delivery. Do not clear its
+    /// eligible rows or revoke an in-flight claim just because the UI opens.
+    Skip(&'a str),
+    Dismiss(&'a str),
+}
+
+async fn claim_mail_notifications(
     pool: &SqlitePool,
     message_id: Option<&str>,
-    session_started_at: Option<&str>,
+    cutoff: SessionCutoff<'_>,
 ) -> Result<Vec<PendingMailNotification>, String> {
     let now = chrono::Utc::now().to_rfc3339();
     if message_id.is_none() {
@@ -770,7 +784,7 @@ async fn pending_mail_notifications_since(
         );
         return Ok(Vec::new());
     }
-    if let Some(session_started_at) = session_started_at {
+    if let SessionCutoff::Dismiss(session_started_at) = cutoff {
         sqlx::query(
         "UPDATE notification_outbox
          SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
@@ -833,6 +847,10 @@ async fn pending_mail_notifications_since(
         dismiss_with_reason(pool, &now, message_id, rule).await?;
     }
 
+    let skip_before = match cutoff {
+        SessionCutoff::Skip(start) => Some(start),
+        SessionCutoff::None | SessionCutoff::Dismiss(_) => None,
+    };
     let dispatch_token = uuid::Uuid::new_v4().to_string();
     let claimed_ids = sqlx::query_scalar::<_, String>(
         "UPDATE notification_outbox
@@ -842,6 +860,11 @@ async fn pending_mail_notifications_since(
            FROM notification_outbox
            WHERE state = 'pending'
              AND (? IS NULL OR message_id = ?)
+             AND (? IS NULL OR EXISTS (
+                 SELECT 1 FROM messages m
+                 WHERE m.id = notification_outbox.message_id
+                   AND julianday(COALESCE(m.received_at, m.date)) >= julianday(?)
+             ))
            ORDER BY created_at, message_id
            LIMIT 500
          )
@@ -851,6 +874,8 @@ async fn pending_mail_notifications_since(
     .bind(&now)
     .bind(message_id)
     .bind(message_id)
+    .bind(skip_before)
+    .bind(skip_before)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("claim pending mail notifications: {error}"))?;
@@ -909,6 +934,40 @@ async fn pending_mail_notifications_since(
             },
         )
         .collect())
+}
+
+/// Reconcile the OS's active message alerts against the latest local mailbox
+/// projection. Only IDs supplied by our native mail renderer are candidates.
+/// An unread sibling is not a reason to keep the now-read message's alert.
+#[cfg(any(test, target_os = "android", target_os = "ios", target_os = "macos"))]
+pub(crate) async fn stale_mail_notification_ids(
+    pool: &SqlitePool,
+    active_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let mut stale = Vec::new();
+    for batch in active_ids.chunks(500) {
+        let ids = serde_json::to_string(batch).map_err(|error| error.to_string())?;
+        let mut batch = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT ids.value
+             FROM json_each(?) ids
+             LEFT JOIN messages m ON m.id = ids.value
+             LEFT JOIN accounts a ON a.id = m.account_id
+             LEFT JOIN folders f ON f.id = m.folder_id
+             LEFT JOIN threads t ON t.id = m.thread_id
+             WHERE m.id IS NULL
+                OR a.id IS NULL
+                OR a.is_active = 0
+                OR m.is_read <> 0
+                OR t.workflow_state = 'done'
+                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox')",
+        )
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("reconcile active mail notifications: {error}"))?;
+        stale.append(&mut batch);
+    }
+    Ok(stale)
 }
 
 pub async fn publish_pending_mail_notifications(
@@ -1048,8 +1107,7 @@ pub(crate) fn build_compose_window(
             focus_window(app, &owner);
             return Ok(());
         }
-        caller_held = editors.holds(caller, id);
-        editors.hand_over(caller, &label, id);
+        caller_held = editors.reserve_handoff(caller, &label, id);
     }
     let path = match draft_id.as_deref() {
         Some(id) => format!("/compose?standalone=1&draftId={id}"),
@@ -1062,19 +1120,13 @@ pub(crate) fn build_compose_window(
         .inner_size(900.0, 700.0)
         .resizable(true)
         .build();
-    if let Err(err) = built {
-        if let Some(id) = draft_id.as_deref() {
-            let mut editors = editors()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            editors.release(&label, id);
-            if caller_held {
-                editors.hand_over(&label, caller, id);
-            }
-        }
-        return Err(err.to_string().into());
+    if let Some(id) = draft_id.as_deref() {
+        editors()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finish_handoff(&label, id, built.is_err(), caller_held.then_some(caller));
     }
-    Ok(())
+    built.map(|_| ()).map_err(|error| error.to_string().into())
 }
 
 /// Opens a composer in a window of its own, or focuses the window that already
@@ -1265,7 +1317,12 @@ mod tests {
         pool: &SqlitePool,
         message_id: Option<&str>,
     ) -> Result<Vec<PendingMailNotification>, String> {
-        pending_mail_notifications_since(pool, message_id, Some("2000-01-01T00:00:00Z")).await
+        claim_mail_notifications(
+            pool,
+            message_id,
+            SessionCutoff::Dismiss("2000-01-01T00:00:00Z"),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -1372,6 +1429,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn android_reopening_defers_unread_catchup_without_replaying_it_in_the_ui() {
+        let start = "2026-10-12T10:00:00Z";
+        let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
+        insert_message(&pool, "catchup", "2026-10-12T09:59:59Z").await;
+        insert_message(&pool, "read-elsewhere", "2026-10-12T09:59:59Z").await;
+        sqlx::query("UPDATE messages SET is_read = 1 WHERE id = 'read-elsewhere'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        insert_message(&pool, "live", start).await;
+
+        let foreground = claim_mail_notifications(&pool, None, SessionCutoff::Skip(start))
+            .await
+            .unwrap();
+        assert_eq!(foreground.len(), 1);
+        assert_eq!(foreground[0].event_id, "live");
+        assert_eq!(outbox(&pool, "catchup").await.unwrap().0, "pending");
+        assert_eq!(
+            reason_of(&pool, "read-elsewhere").await,
+            reason::FILTER_ALREADY_READ
+        );
+
+        let background = super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap();
+        assert_eq!(background.len(), 1);
+        assert_eq!(background[0].event_id, "catchup");
+        mark_mail_notification_delivered(&pool, &["catchup".into()])
+            .await
+            .unwrap();
+        assert!(super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn android_reopening_does_not_cancel_a_background_delivery_in_progress() {
+        let start = "2026-10-12T10:00:00Z";
+        let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
+        insert_message(&pool, "claimed", "2026-10-12T09:59:59Z").await;
+        assert_eq!(
+            super::pending_headless_mail_notifications(&pool)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        assert!(
+            claim_mail_notifications(&pool, Some("claimed"), SessionCutoff::Skip(start))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(outbox(&pool, "claimed").await.unwrap().0, "dispatching");
+        mark_mail_notification_delivered(&pool, &["claimed".into()])
+            .await
+            .unwrap();
+        assert_eq!(outbox(&pool, "claimed").await.unwrap().0, "delivered");
+    }
+
+    #[tokio::test]
+    async fn active_notifications_follow_individual_mail_state_after_sync() {
+        let pool = notification_pool(None).await;
+        for id in ["unread-sibling", "read-elsewhere", "moved", "deleted"] {
+            insert_message(&pool, id, &fresh()).await;
+        }
+
+        // Simulate provider changes learned by the receiving device. Moving an
+        // unread message or deleting it must not dismiss its unread sibling.
+        sqlx::query("UPDATE messages SET is_read = 1 WHERE id = 'read-elsewhere'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at)
+             VALUES ('archive', 'account', 'Archive', 'Archive', 'archive', datetime('now'), datetime('now'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE messages SET folder_id = 'archive' WHERE id = 'moved'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM messages WHERE id = 'deleted'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ids = ["unread-sibling", "read-elsewhere", "moved", "deleted"].map(str::to_string);
+        let mut stale = stale_mail_notification_ids(&pool, &ids).await.unwrap();
+        stale.sort();
+        assert_eq!(stale, ["deleted", "moved", "read-elsewhere"]);
+
+        sqlx::query("UPDATE threads SET workflow_state = 'done' WHERE id = 'thread'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stale = stale_mail_notification_ids(&pool, &["unread-sibling".into()])
+            .await
+            .unwrap();
+        assert_eq!(stale, ["unread-sibling"]);
+    }
+
+    #[tokio::test]
     async fn an_arrival_in_the_session_start_second_is_deliverable() {
         let pool = notification_pool(Some("2026-10-12T09:59:59Z")).await;
         insert_message(&pool, "same-second", "2026-10-12T10:00:00Z").await;
@@ -1379,7 +1542,7 @@ mod tests {
             .unwrap()
             .with_timezone(&chrono::Utc);
         let cutoff = super::notification_cutoff_at(start);
-        let pending = pending_mail_notifications_since(&pool, None, Some(&cutoff))
+        let pending = claim_mail_notifications(&pool, None, SessionCutoff::Dismiss(&cutoff))
             .await
             .unwrap();
         assert_eq!(pending.len(), 1);
@@ -1459,11 +1622,11 @@ mod tests {
     #[test]
     fn android_answer_separates_a_posted_mail_from_a_dropped_one() {
         assert_eq!(
-            android_delivery_outcome(&serde_json::json!({ "shown": true })),
+            mobile_delivery_outcome(&serde_json::json!({ "shown": true })),
             MailDeliveryOutcome::Native
         );
 
-        let refused = android_delivery_outcome(
+        let refused = mobile_delivery_outcome(
             &serde_json::json!({ "shown": false, "reason": "permission_denied" }),
         );
         let MailDeliveryOutcome::Suppressed(note) = refused else {
@@ -1475,7 +1638,7 @@ mod tests {
 
         // An unexplained drop is still not a delivery, but it is not a refused
         // permission either.
-        let unexplained = android_delivery_outcome(&serde_json::json!({ "shown": false }));
+        let unexplained = mobile_delivery_outcome(&serde_json::json!({ "shown": false }));
         let MailDeliveryOutcome::Suppressed(note) = unexplained else {
             panic!("a dropped notification is not a delivery: {unexplained:?}");
         };
@@ -1487,7 +1650,7 @@ mod tests {
     #[test]
     fn android_answer_without_the_field_still_counts_as_delivered() {
         assert_eq!(
-            android_delivery_outcome(&serde_json::json!({})),
+            mobile_delivery_outcome(&serde_json::json!({})),
             MailDeliveryOutcome::Native
         );
     }
@@ -2046,9 +2209,10 @@ mod tests {
         )
         .await;
 
-        let claimed = pending_mail_notifications_since(&pool, None, Some(&now.to_rfc3339()))
-            .await
-            .unwrap();
+        let claimed =
+            claim_mail_notifications(&pool, None, SessionCutoff::Dismiss(&now.to_rfc3339()))
+                .await
+                .unwrap();
         assert_eq!(
             claimed
                 .iter()
@@ -2082,12 +2246,14 @@ mod tests {
         );
         assert_eq!(outbox(&pool, "retry").await.unwrap().0, "dispatching");
 
-        assert!(
-            pending_mail_notifications_since(&pool, Some("retry"), Some(&now.to_rfc3339()))
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(claim_mail_notifications(
+            &pool,
+            Some("retry"),
+            SessionCutoff::Dismiss(&now.to_rfc3339())
+        )
+        .await
+        .unwrap()
+        .is_empty());
         assert_eq!(
             reason_of(&pool, "retry").await,
             reason::FILTER_BEFORE_SESSION

@@ -10,6 +10,23 @@ async function openNewEvent(page: import('@playwright/test').Page) {
   return editor;
 }
 
+test('a calendar read failure offers a retry instead of an apparently empty calendar', async ({ page }) => {
+  await page.goto('/calendar?mockCalendarReadFailure');
+  const error = page.getByRole('alert').filter({ hasText: 'Could not load the calendar.' });
+  await expect(error).toContainText('Calendar read unavailable');
+  await expect(page.locator('.calendar__grid')).toHaveCount(0);
+
+  await error.getByRole('button', { name: 'Try again' }).evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Retry is not a button");
+    // Restore the mock transport and retry in the same event turn, before a
+    // window-focus refresh can independently recover the local calendar.
+    history.replaceState(history.state, '', location.pathname);
+    button.click();
+  });
+  await expect(error).toHaveCount(0);
+  await expect(page.locator('.calendar__grid')).toBeVisible();
+});
+
 test('the event editor shows who is busy and moves the slot to the next common free time', async ({ page }) => {
   const editor = await openNewEvent(page);
   const strip = editor.getByTestId('availability-strip');

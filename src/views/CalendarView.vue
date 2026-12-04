@@ -38,7 +38,9 @@ import QuickCreatePopover from '@/components/calendar/QuickCreatePopover.vue';
 import EventEditorDialog, {
   type EventEditorPayload,
 } from '@/components/calendar/EventEditorDialog.vue';
+import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import ErrorState from '@/components/ui/ErrorState.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import { useI18n } from 'vue-i18n';
@@ -73,10 +75,11 @@ const quick = ref<{ draft: CalendarEventDraft; anchor: AnchorBox } | null>(null)
 const editorDraft = ref<CalendarEventDraft | null>(null);
 const saving = ref(false);
 const filePicker = ref<HTMLInputElement | null>(null);
+const loadErrorText = computed(() => invites.loadError == null ? undefined : backendErrorLabel(invites.loadError.cause));
 
 onMounted(() => {
-  invites.load();
-  accounts.load();
+  void invites.load();
+  void accounts.load();
   window.addEventListener('keydown', onKeydown);
   // Refresh the remote mirrors in the background; surface only real errors.
   void invites
@@ -86,9 +89,7 @@ onMounted(() => {
       // parameter), never sentences — the toast showed the raw key.
       if (errors.length > 0) toast.error(backendErrorLabel(errors[0]));
     })
-    .catch(() => {
-      /* offline or backend busy — the cached mirror stays visible */
-    });
+    .catch((error: unknown) => toast.error(backendErrorLabel(error)));
 });
 
 onUnmounted(() => {
@@ -442,7 +443,20 @@ function onKeydown(event: KeyboardEvent) {
       </div>
     </header>
 
-    <div v-if="undatedInvites.length > 0" class="calendar__undated">
+    <AppBanner
+      v-if="invites.loaded && invites.loadError != null"
+      tone="warning"
+      :title="$t('calendar.refreshFailed')"
+      :detail="loadErrorText"
+    >
+      <template #actions>
+        <AppButton size="sm" variant="soft" :disabled="invites.loading" @click="invites.load()">
+          {{ $t('common.retry') }}
+        </AppButton>
+      </template>
+    </AppBanner>
+
+    <div v-if="invites.loaded && undatedInvites.length > 0" class="calendar__undated">
       <p>{{ $t('calendar.undated.heading') }}</p>
       <div v-for="invite in undatedInvites" :key="invite.id" class="calendar__undated-row">
         <span class="calendar__undated-title">{{ invite.summary || $t('calendar.event.untitled') }}</span>
@@ -460,7 +474,15 @@ function onKeydown(event: KeyboardEvent) {
       </div>
     </div>
 
-    <div class="calendar__grid">
+    <ErrorState
+      v-if="!invites.loaded && invites.loadError != null"
+      :title="$t('calendar.loadFailed')"
+      :detail="loadErrorText"
+      :busy="invites.loading"
+      @retry="invites.load()"
+    />
+    <p v-else-if="!invites.loaded" role="status">{{ $t('common.loading') }}</p>
+    <div v-else class="calendar__grid">
       <CalendarMonthGrid
         v-if="viewMode === 'month'"
         :anchor="anchor"
@@ -479,7 +501,7 @@ function onKeydown(event: KeyboardEvent) {
         @select="selectItem"
       />
       <CalendarWeekGrid
-        v-else
+        v-if="viewMode !== 'month'"
         :days="gridDays"
         :items="items"
         @select="selectItem"

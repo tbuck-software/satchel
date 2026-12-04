@@ -12,7 +12,7 @@ import {
 interface ComposerCloseGuardOptions {
   embedded: () => boolean;
   standalone: () => boolean;
-  supportsBackend: boolean;
+  supportsNativeWindow: boolean;
   initialized: Ref<boolean>;
   currentState: () => ComposerDraftState;
   hasSavedDraft: () => boolean;
@@ -71,24 +71,28 @@ export function useComposerCloseGuard(options: ComposerCloseGuardOptions) {
    * when that save fails because there is no other copy of the edit.
    */
   async function saveAndCloseStandalone() {
-    if (!shouldConfirmClose()) {
-      await closeWithoutSaving();
-      await standaloneWindow?.destroy();
-      return;
-    }
-
     standaloneCloseBusy.value = true;
-    const savedDraftId = await options.persistDraft({ silent: false });
-    if (!savedDraftId) {
-      // A conflict never heals by saving again, so the window would never
-      // close. Anything else keeps it open so the sender can retry.
-      const leave = options.draftConflict() && await options.confirmLeaveAfterConflict();
+    try {
+      if (!shouldConfirmClose()) {
+        await closeWithoutSaving();
+        await standaloneWindow?.destroy();
+        return;
+      }
+
+      const savedDraftId = await options.persistDraft({ silent: false });
+      if (!savedDraftId) {
+        // A conflict never heals by saving again, so the window would never
+        // close. Anything else keeps it open so the sender can retry.
+        if (options.draftConflict() && await options.confirmLeaveAfterConflict()) {
+          await standaloneWindow?.destroy();
+        }
+        return;
+      }
+      options.finishDraftPersistence();
+      await standaloneWindow?.destroy();
+    } finally {
       standaloneCloseBusy.value = false;
-      if (leave) await standaloneWindow?.destroy();
-      return;
     }
-    options.finishDraftPersistence();
-    await standaloneWindow?.destroy();
   }
 
   /** A composer in a window of its own, as opposed to the phone's in-place route. */
@@ -99,7 +103,7 @@ export function useComposerCloseGuard(options: ComposerCloseGuardOptions) {
   /** Closes the popout after a send; nothing is left to save there. */
   async function closePopout() {
     await options.closeDraftWithoutSaving();
-    if (options.supportsBackend) {
+    if (options.supportsNativeWindow) {
       await (standaloneWindow ?? getCurrentWebviewWindow()).destroy();
     } else {
       window.close();
@@ -107,7 +111,7 @@ export function useComposerCloseGuard(options: ComposerCloseGuardOptions) {
   }
 
   async function installStandaloneCloseGuard() {
-    if (options.embedded() || !options.standalone() || !options.supportsBackend) return;
+    if (!isPopout() || !options.supportsNativeWindow) return;
     standaloneWindow = getCurrentWebviewWindow();
     const unlisten = await standaloneWindow.onCloseRequested((event) => {
       if (disposed) return;
