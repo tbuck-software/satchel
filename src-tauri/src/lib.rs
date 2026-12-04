@@ -413,6 +413,14 @@ pub fn run() {
                             let _ = event_app.emit("connection:state", serde_json::json!({
                                 "syncing": event_sync_activity.is_syncing(),
                             }));
+                            if let Err(error) = commands::mobile_notifications::reconcile_mail_notifications(
+                                &event_app,
+                                &event_pool,
+                            )
+                            .await
+                            {
+                                tracing::warn!(%error, "could not reconcile active mail notifications after event lag");
+                            }
                             continue;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -428,28 +436,15 @@ pub fn run() {
                             }));
                         }
                         AppEvent::ThreadsUpdated(ids) => {
-                            let mut dismissed = Vec::new();
-                            for batch in ids.chunks(500) {
-                                let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                                    "SELECT DISTINCT m.thread_id FROM messages m \
-                                     JOIN folders f ON f.id = m.folder_id \
-                                     WHERE m.is_read = 0 AND f.folder_type = 'inbox' \
-                                     AND m.thread_id IN (",
-                                );
-                                let mut separated = query.separated(", ");
-                                for id in batch {
-                                    separated.push_bind(id);
-                                }
-                                separated.push_unseparated(")");
-                                if let Ok(notifiable) = query.build_query_scalar::<String>().fetch_all(&event_pool).await {
-                                    let notifiable: std::collections::HashSet<_> = notifiable.into_iter().collect();
-                                    dismissed.extend(batch.iter().filter(|id| !notifiable.contains(*id)).cloned());
-                                }
-                            }
-                            if !dismissed.is_empty() {
-                                let _ = commands::mobile_notifications::dismiss_mail_notifications(&event_app, dismissed).await;
-                            }
                             let _ = event_app.emit("thread:updated", serde_json::json!({ "thread_ids": ids }));
+                            if let Err(error) = commands::mobile_notifications::reconcile_mail_notifications(
+                                &event_app,
+                                &event_pool,
+                            )
+                            .await
+                            {
+                                tracing::warn!(%error, "could not reconcile active mail notifications");
+                            }
                         }
                         AppEvent::Notification { title, body } => {
                             let prefs =
@@ -491,8 +486,8 @@ pub fn run() {
                             // Outcome of the delivery attempt, as a note for the
                             // outbox row: Ok(None) plain delivery, Ok(Some(note))
                             // delivered on a degraded path, Err(note) not shown.
-                            // Android stacks its own group summary.
-                            #[cfg(not(target_os = "android"))]
+                            // Native mobile renderers group individually tracked mail themselves.
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             let coalesced = match allowed
                                 .then(commands::notifications::decide_mail_burst)
                             {
@@ -501,7 +496,7 @@ pub fn run() {
                                 }) => Some(count),
                                 _ => None,
                             };
-                            #[cfg(target_os = "android")]
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
                             let coalesced: Option<u32> = None;
                             let outcome: Result<Option<String>, String> = if let Some(count) =
                                 coalesced

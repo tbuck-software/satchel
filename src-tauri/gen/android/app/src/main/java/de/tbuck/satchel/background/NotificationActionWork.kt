@@ -254,7 +254,7 @@ object BackgroundMailSyncNative {
     System.loadLibrary("satchel_lib")
   }
 
-  external fun syncMail(context: Context, databasePath: String): String
+  external fun syncMail(context: Context, databasePath: String, activeEventIdsJson: String): String
 
   external fun acknowledgeNotifications(
     context: Context,
@@ -283,7 +283,9 @@ internal fun finishPushRetry(schedule: () -> Unit): Result = try {
 internal fun runBackgroundMailSync(
   applicationContext: Context,
   runAttemptCount: Int,
-  syncMail: (Context, String) -> String = { context, path -> BackgroundMailSyncNative.syncMail(context, path) },
+  syncMail: (Context, String, String) -> String = { context, path, activeEventIds ->
+    BackgroundMailSyncNative.syncMail(context, path, activeEventIds)
+  },
   acknowledge: (Context, String, String) -> String? = { context, path, entries ->
     BackgroundMailSyncNative.acknowledgeNotifications(context, path, entries)
   },
@@ -291,9 +293,16 @@ internal fun runBackgroundMailSync(
   if (!BackgroundSyncPlugin.isEnabled(applicationContext)) return Result.success()
   val database = applicationContext.dataDir.resolve("satchel/satchel.db")
   return runCatching {
+    val activeEventIds = runCatching { SatchelNotifications.activeMailEventIds(applicationContext) }
+      .onFailure { Log.w(TAG, "Could not read active mail notifications", it) }
+      .getOrDefault(emptyList())
     val response = JSONObject(
-      syncMail(applicationContext, database.absolutePath),
+      syncMail(applicationContext, database.absolutePath, JSONArray(activeEventIds).toString()),
     )
+    val dismiss = response.optJSONArray("dismissEventIds")
+    if (dismiss != null) {
+      SatchelNotifications.dismissMailEvents(applicationContext, (0 until dismiss.length()).map(dismiss::getString))
+    }
     val notifications = response.optJSONArray("notifications")
     // What Android did with each mail, not what we asked it to do. Posting
     // every event id unseen recorded a notification refused for a missing

@@ -1,5 +1,51 @@
 import Foundation
 
+/// Identifies notifications owned by the native mail reconciler. The original
+/// notification plugin used numeric identifiers and never wrote this metadata.
+enum SatchelManagedMailNotification {
+    static let category = "satchel.mail"
+    private static let identifierPrefix = "satchel-mail:"
+
+    static func identifier(for eventId: String) -> String? {
+        guard bounded(eventId) == eventId else { return nil }
+        return identifierPrefix + eventId
+    }
+
+    static func bounded(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 512,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return trimmed
+    }
+
+    static func userInfo(eventId: String, threadId: String?, accountId: String, sound: Bool) -> [String: Any] {
+        var info: [String: Any] = [
+            "satchel": ["eventId": eventId, "accountId": accountId, "sound": sound],
+        ]
+        if let threadId = bounded(threadId) { info["__EXTRA__"] = ["threadId": threadId] }
+        return info
+    }
+
+    static func eventId(identifier: String, category actualCategory: String, userInfo: [AnyHashable: Any]) -> String? {
+        guard actualCategory == category,
+              let managed = userInfo["satchel"] as? [String: Any],
+              let eventId = managed["eventId"] as? String,
+              self.identifier(for: eventId) == identifier else { return nil }
+        return eventId
+    }
+
+    static func threadId(userInfo: [AnyHashable: Any]) -> String? {
+        let extra = userInfo["__EXTRA__"] as? [String: Any]
+        return bounded(extra?["threadId"] as? String)
+    }
+
+    static func wantsSound(userInfo: [AnyHashable: Any]) -> Bool {
+        let managed = userInfo["satchel"] as? [String: Any]
+        return managed?["sound"] as? Bool ?? false
+    }
+}
+
 /// The notification plugin's iOS content stores `extra` under `__EXTRA__`,
 /// but its actionPerformed event omits it. Decode the persisted content instead.
 enum SatchelNotificationResponse {
@@ -13,7 +59,7 @@ enum SatchelNotificationResponse {
         actionId: String,
         inputValue: String? = nil
     ) -> SatchelNotificationResponse {
-        guard category == "satchel.mail" else { return .unrelated }
+        guard category == SatchelManagedMailNotification.category else { return .unrelated }
         let supported = ["tap", "satchel.read", "satchel.archive", "satchel.reply"]
         guard supported.contains(actionId) else { return .ignored }
 

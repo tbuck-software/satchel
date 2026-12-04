@@ -9,6 +9,7 @@ import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONArray
 
 @InvokeArg
 class NavigationEventHandlerArgs {
@@ -18,6 +19,11 @@ class NavigationEventHandlerArgs {
 @InvokeArg
 class DismissNotificationsArgs {
   var threadIds: Array<String> = emptyArray()
+}
+
+@InvokeArg
+class DismissMailEventsArgs {
+  var eventIds: Array<String> = emptyArray()
 }
 
 @InvokeArg
@@ -82,6 +88,27 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
     try {
       val args = invoke.parseArgs(DismissNotificationsArgs::class.java)
       SatchelNotifications.dismissThreads(activity, args.threadIds.asList())
+      invoke.resolve()
+    } catch (error: Exception) {
+      invoke.reject("Unable to dismiss mail notifications")
+    }
+  }
+
+  @Command
+  fun activeMailNotifications(invoke: Invoke) {
+    try {
+      val ids = SatchelNotifications.activeMailEventIds(activity)
+      invoke.resolve(JSObject().apply { put("eventIds", JSONArray(ids)) })
+    } catch (error: Exception) {
+      invoke.reject("Unable to list active mail notifications")
+    }
+  }
+
+  @Command
+  fun dismissMailEvents(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(DismissMailEventsArgs::class.java)
+      SatchelNotifications.dismissMailEvents(activity, args.eventIds.asList())
       invoke.resolve()
     } catch (error: Exception) {
       invoke.reject("Unable to dismiss mail notifications")

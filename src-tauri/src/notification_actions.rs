@@ -120,6 +120,7 @@ struct BackgroundMailNotification {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackgroundMailSyncResult {
+    dismiss_event_ids: Vec<String>,
     notifications: Vec<BackgroundMailNotification>,
     retry: bool,
     error: Option<String>,
@@ -135,23 +136,29 @@ pub extern "system" fn Java_de_tbuck_satchel_background_BackgroundMailSyncNative
     _native: JObject<'_>,
     context: JObject<'_>,
     database_path: JString<'_>,
+    active_event_ids_json: JString<'_>,
 ) -> jstring {
     let result = (|| -> Result<BackgroundMailSyncResult, String> {
         initialize_android_process(&mut env, &context)?;
         let database_path = java_string(&mut env, &database_path)?;
+        let active_event_ids: Vec<String> =
+            serde_json::from_str(&java_string(&mut env, &active_event_ids_json)?)
+                .map_err(|error| error.to_string())?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .map_err(|error| error.to_string())?;
-        runtime.block_on(execute_background_mail_sync_inner(Path::new(
-            &database_path,
-        )))
+        runtime.block_on(execute_background_mail_sync_inner(
+            Path::new(&database_path),
+            &active_event_ids,
+        ))
     })();
 
     let response = match result {
         Ok(result) => result,
         Err(error) => BackgroundMailSyncResult {
+            dismiss_event_ids: Vec::new(),
             notifications: Vec::new(),
             retry: true,
             error: Some(error),
@@ -269,6 +276,7 @@ async fn open_background_database(database_path: &Path) -> Result<BackgroundData
 
 async fn execute_background_mail_sync_inner(
     database_path: &Path,
+    active_event_ids: &[String],
 ) -> Result<BackgroundMailSyncResult, String> {
     let database = open_background_database(database_path).await?;
     let pool = database.pool.clone();
@@ -290,6 +298,11 @@ async fn execute_background_mail_sync_inner(
         .unwrap_or_else(|| "inbox".to_string());
     if !enabled || scope.eq_ignore_ascii_case("off") {
         return Ok(BackgroundMailSyncResult {
+            dismiss_event_ids: crate::commands::notifications::stale_mail_notification_ids(
+                &pool,
+                active_event_ids,
+            )
+            .await?,
             notifications: Vec::new(),
             retry: false,
             error: None,
@@ -312,6 +325,9 @@ async fn execute_background_mail_sync_inner(
     if let Err(error) = crate::db::storage::maintain_mobile_budget(&pool).await {
         tracing::warn!(%error, "background storage budget pass failed");
     }
+    let dismiss_event_ids =
+        crate::commands::notifications::stale_mail_notification_ids(&pool, active_event_ids)
+            .await?;
     let sound = read_background_notification_setting(&pool, "notifications.sound")
         .await?
         .map(|value| {
@@ -345,6 +361,7 @@ async fn execute_background_mail_sync_inner(
         Err(error) => (true, Some(error)),
     };
     Ok(BackgroundMailSyncResult {
+        dismiss_event_ids,
         notifications,
         retry,
         error,

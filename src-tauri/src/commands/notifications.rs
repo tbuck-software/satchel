@@ -295,7 +295,7 @@ pub enum MailDeliveryOutcome {
     Suppressed(String),
 }
 
-/// What the Android plugin's answer for one mail means for the outbox row.
+/// What the mobile plugin's answer for one mail means for the outbox row.
 ///
 /// The plugin resolves for a notification it dropped as well and says so:
 /// `{"shown": false, "reason": "permission_denied"}` when the user refused
@@ -303,7 +303,7 @@ pub enum MailDeliveryOutcome {
 /// page needs no second case. An answer without `shown` predates this contract
 /// and means the mail was posted — an old plugin must not turn every delivery
 /// into a suppression.
-pub fn android_delivery_outcome(response: &serde_json::Value) -> MailDeliveryOutcome {
+pub fn mobile_delivery_outcome(response: &serde_json::Value) -> MailDeliveryOutcome {
     if response
         .get("shown")
         .and_then(serde_json::Value::as_bool)
@@ -314,15 +314,15 @@ pub fn android_delivery_outcome(response: &serde_json::Value) -> MailDeliveryOut
     match response.get("reason").and_then(serde_json::Value::as_str) {
         Some(reason::PERMISSION_DENIED) => MailDeliveryOutcome::Suppressed(reason_note(
             reason::PERMISSION_DENIED,
-            "Android mail notifications blocked by permission or notification settings",
+            "Mobile mail notifications blocked by permission or notification settings",
         )),
         Some(other) => MailDeliveryOutcome::Suppressed(reason_note(
             reason::DISPATCH_ERROR,
-            format!("Android did not show the notification: {other}"),
+            format!("The mobile OS did not show the notification: {other}"),
         )),
         None => MailDeliveryOutcome::Suppressed(reason_note(
             reason::DISPATCH_ERROR,
-            "Android did not show the notification and gave no reason",
+            "The mobile OS did not show the notification and gave no reason",
         )),
     }
 }
@@ -359,7 +359,7 @@ pub async fn record_mail_delivery_outcome(
 /// Reconcile the acknowledgements the headless Android worker sends back.
 ///
 /// Each entry is one `showMail` answer — `{"eventId": …, "shown": …,
-/// "reason": …}` — read by the same [`android_delivery_outcome`] the
+/// "reason": …}` — read by the same [`mobile_delivery_outcome`] the
 /// foreground plugin path uses. The worker used to send bare event ids and
 /// acknowledge every one of them, which marked a notification Android never
 /// posted as delivered.
@@ -371,7 +371,7 @@ pub async fn record_android_worker_outcomes(
         let Some(event_id) = entry.get("eventId").and_then(serde_json::Value::as_str) else {
             return Err("Android acknowledgement without an eventId".to_string());
         };
-        record_mail_delivery_outcome(pool, event_id, &android_delivery_outcome(entry)).await?;
+        record_mail_delivery_outcome(pool, event_id, &mobile_delivery_outcome(entry)).await?;
     }
     Ok(())
 }
@@ -456,11 +456,11 @@ pub async fn show_mail_notification(
     let subject = decode_html_entities(subject);
     let preview = decode_html_entities(preview);
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        // Handing the mail over can succeed while Android still shows nothing.
+        // Handing the mail over can succeed while the mobile OS still shows nothing.
         // The answer says which of the two happened.
-        let response = crate::commands::mobile_notifications::show_android_mail_notification(
+        let response = crate::commands::mobile_notifications::show_mobile_mail_notification(
             app,
             event_id,
             account_id,
@@ -472,10 +472,10 @@ pub async fn show_mail_notification(
             sound,
         )
         .await?;
-        return Ok(android_delivery_outcome(&response));
+        return Ok(mobile_delivery_outcome(&response));
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let body = format!("{subject}\n{preview}");
 
@@ -934,6 +934,40 @@ async fn claim_mail_notifications(
             },
         )
         .collect())
+}
+
+/// Reconcile the OS's active message alerts against the latest local mailbox
+/// projection. Only IDs supplied by our native mail renderer are candidates.
+/// An unread sibling is not a reason to keep the now-read message's alert.
+#[cfg(any(test, target_os = "android", target_os = "ios", target_os = "macos"))]
+pub(crate) async fn stale_mail_notification_ids(
+    pool: &SqlitePool,
+    active_ids: &[String],
+) -> Result<Vec<String>, String> {
+    let mut stale = Vec::new();
+    for batch in active_ids.chunks(500) {
+        let ids = serde_json::to_string(batch).map_err(|error| error.to_string())?;
+        let mut batch = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT ids.value
+             FROM json_each(?) ids
+             LEFT JOIN messages m ON m.id = ids.value
+             LEFT JOIN accounts a ON a.id = m.account_id
+             LEFT JOIN folders f ON f.id = m.folder_id
+             LEFT JOIN threads t ON t.id = m.thread_id
+             WHERE m.id IS NULL
+                OR a.id IS NULL
+                OR a.is_active = 0
+                OR m.is_read <> 0
+                OR t.workflow_state = 'done'
+                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox')",
+        )
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("reconcile active mail notifications: {error}"))?;
+        stale.append(&mut batch);
+    }
+    Ok(stale)
 }
 
 pub async fn publish_pending_mail_notifications(
@@ -1465,6 +1499,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn active_notifications_follow_individual_mail_state_after_sync() {
+        let pool = notification_pool(None).await;
+        for id in ["unread-sibling", "read-elsewhere", "moved", "deleted"] {
+            insert_message(&pool, id, &fresh()).await;
+        }
+
+        // Simulate provider changes learned by the receiving device. Moving an
+        // unread message or deleting it must not dismiss its unread sibling.
+        sqlx::query("UPDATE messages SET is_read = 1 WHERE id = 'read-elsewhere'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at)
+             VALUES ('archive', 'account', 'Archive', 'Archive', 'archive', datetime('now'), datetime('now'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE messages SET folder_id = 'archive' WHERE id = 'moved'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM messages WHERE id = 'deleted'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ids = ["unread-sibling", "read-elsewhere", "moved", "deleted"].map(str::to_string);
+        let mut stale = stale_mail_notification_ids(&pool, &ids).await.unwrap();
+        stale.sort();
+        assert_eq!(stale, ["deleted", "moved", "read-elsewhere"]);
+
+        sqlx::query("UPDATE threads SET workflow_state = 'done' WHERE id = 'thread'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stale = stale_mail_notification_ids(&pool, &["unread-sibling".into()])
+            .await
+            .unwrap();
+        assert_eq!(stale, ["unread-sibling"]);
+    }
+
+    #[tokio::test]
     async fn an_arrival_in_the_session_start_second_is_deliverable() {
         let pool = notification_pool(Some("2026-10-12T09:59:59Z")).await;
         insert_message(&pool, "same-second", "2026-10-12T10:00:00Z").await;
@@ -1552,11 +1629,11 @@ mod tests {
     #[test]
     fn android_answer_separates_a_posted_mail_from_a_dropped_one() {
         assert_eq!(
-            android_delivery_outcome(&serde_json::json!({ "shown": true })),
+            mobile_delivery_outcome(&serde_json::json!({ "shown": true })),
             MailDeliveryOutcome::Native
         );
 
-        let refused = android_delivery_outcome(
+        let refused = mobile_delivery_outcome(
             &serde_json::json!({ "shown": false, "reason": "permission_denied" }),
         );
         let MailDeliveryOutcome::Suppressed(note) = refused else {
@@ -1568,7 +1645,7 @@ mod tests {
 
         // An unexplained drop is still not a delivery, but it is not a refused
         // permission either.
-        let unexplained = android_delivery_outcome(&serde_json::json!({ "shown": false }));
+        let unexplained = mobile_delivery_outcome(&serde_json::json!({ "shown": false }));
         let MailDeliveryOutcome::Suppressed(note) = unexplained else {
             panic!("a dropped notification is not a delivery: {unexplained:?}");
         };
@@ -1580,7 +1657,7 @@ mod tests {
     #[test]
     fn android_answer_without_the_field_still_counts_as_delivered() {
         assert_eq!(
-            android_delivery_outcome(&serde_json::json!({})),
+            mobile_delivery_outcome(&serde_json::json!({})),
             MailDeliveryOutcome::Native
         );
     }

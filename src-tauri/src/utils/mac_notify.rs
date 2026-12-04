@@ -407,6 +407,58 @@ pub async fn deliver(
     completion.await
 }
 
+/// List the platform requests we can reconcile by message ID. Generic app
+/// alerts and the non-message burst summary deliberately do not share this prefix.
+pub async fn active_mail_event_ids() -> Vec<String> {
+    if !is_bundled() {
+        return Vec::new();
+    }
+    let receiver = {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let sender = std::sync::Mutex::new(Some(sender));
+        let completion = RcBlock::new(
+            move |notifications: std::ptr::NonNull<NSArray<UNNotification>>| {
+                // SAFETY: UserNotifications owns the array until the callback returns.
+                let notifications = unsafe { notifications.as_ref() };
+                let ids = (0..notifications.count())
+                    .filter_map(|index| {
+                        let identifier = notifications.objectAtIndex(index).request().identifier();
+                        identifier
+                            .to_string()
+                            .strip_prefix("satchel-mail:")
+                            .map(str::to_string)
+                    })
+                    .collect();
+                if let Some(sender) = sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    let _ = sender.send(ids);
+                }
+            },
+        );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getDeliveredNotificationsWithCompletionHandler(&completion);
+        receiver
+    };
+    receiver.await.unwrap_or_default()
+}
+
+pub fn dismiss_mail_events(event_ids: &[String]) {
+    if !is_bundled() || event_ids.is_empty() {
+        return;
+    }
+    let identifiers: Vec<_> = event_ids
+        .iter()
+        .map(|id| NSString::from_str(&format!("satchel-mail:{id}")))
+        .collect();
+    let identifiers = NSArray::from_retained_slice(&identifiers);
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
+    center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
+}
+
 /// Remove every delivered mail notification belonging to one of the threads.
 pub fn dismiss_threads(thread_ids: Vec<String>) {
     if !is_bundled() || thread_ids.is_empty() {

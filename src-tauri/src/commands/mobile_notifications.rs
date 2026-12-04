@@ -12,12 +12,14 @@ use crate::commands::error::CommandResult;
 #[cfg(target_os = "android")]
 use tauri::{
     ipc::{Channel, InvokeResponseBody},
-    plugin::PluginHandle,
-    Emitter, Manager, Runtime,
+    Emitter,
 };
 
-#[cfg(target_os = "android")]
-struct AndroidMailNotifications<R: Runtime>(PluginHandle<R>);
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use tauri::{plugin::PluginHandle, Manager, Runtime};
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct NativeMailNotifications<R: Runtime>(PluginHandle<R>);
 
 #[cfg(target_os = "android")]
 #[derive(Serialize)]
@@ -25,10 +27,10 @@ struct AndroidNavigationEventHandler {
     handler: Channel,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AndroidMailNotification<'a> {
+struct NativeMailNotification<'a> {
     event_id: &'a str,
     thread_id: &'a str,
     account_id: &'a str,
@@ -72,11 +74,11 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 }),
             },
         )?;
-        app.manage(AndroidMailNotifications(handle));
+        app.manage(NativeMailNotifications(handle));
         Ok(())
     });
     #[cfg(target_os = "ios")]
-    let builder = builder.setup(|_app, api| {
+    let builder = builder.setup(|app, api| {
         // lib.rs registers this plugin after tauri-plugin-notification. Native
         // registration is synchronous, so its delegate is installed before ours.
         // build.rs links this Swift initializer into libapp.a, and main.mm's
@@ -87,20 +89,21 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         }
         .map_err(std::io::Error::other)?;
         let _ = IOS_PLUGIN_INITIALIZER.set(initialize);
-        api.register_ios_plugin(initialize_ios_mail_plugin)?;
+        let handle = api.register_ios_plugin(initialize_ios_mail_plugin)?;
+        app.manage(NativeMailNotifications(handle));
         Ok(())
     });
     builder.build()
 }
 
-/// Hand one mail to the Android plugin and return its answer verbatim.
+/// Hand one mail to the native mobile plugin and return its answer verbatim.
 ///
 /// The plugin resolves for a notification it dropped too — `{"shown": false,
 /// "reason": …}` — so the answer has to reach the caller. Only a failed
-/// handover rejects. [`crate::commands::notifications::android_delivery_outcome`]
+/// handover rejects. [`crate::commands::notifications::mobile_delivery_outcome`]
 /// turns the answer into the outcome the notification outbox records.
-#[cfg(target_os = "android")]
-pub async fn show_android_mail_notification(
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub async fn show_mobile_mail_notification(
     app: &tauri::AppHandle,
     event_id: &str,
     account_id: &str,
@@ -111,7 +114,7 @@ pub async fn show_android_mail_notification(
     thread_id: &str,
     sound: bool,
 ) -> Result<serde_json::Value, String> {
-    let input = AndroidMailNotification {
+    let input = NativeMailNotification {
         event_id,
         thread_id,
         account_id,
@@ -121,11 +124,11 @@ pub async fn show_android_mail_notification(
         preview,
         sound,
     };
-    app.state::<AndroidMailNotifications<tauri::Wry>>()
+    app.state::<NativeMailNotifications<tauri::Wry>>()
         .0
         .run_mobile_plugin_async::<serde_json::Value>("showMailNotification", &input)
         .await
-        .map_err(|error| format!("Android could not show mail notification: {error}"))
+        .map_err(|error| format!("Unable to show mail notification: {error}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -154,7 +157,7 @@ pub async fn consume_pending_mobile_notification(
             action_id: Option<String>,
         }
         let response: PendingNotification = app
-            .state::<AndroidMailNotifications<tauri::Wry>>()
+            .state::<NativeMailNotifications<tauri::Wry>>()
             .0
             .run_mobile_plugin_async("consumePendingNotification", serde_json::json!({}))
             .await
@@ -187,27 +190,84 @@ pub async fn dismiss_mail_notifications(
     app: &tauri::AppHandle,
     thread_ids: Vec<String>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        app.state::<AndroidMailNotifications<tauri::Wry>>()
+        app.state::<NativeMailNotifications<tauri::Wry>>()
             .0
             .run_mobile_plugin_async::<serde_json::Value>(
                 "dismissNotifications",
                 serde_json::json!({ "threadIds": thread_ids }),
             )
             .await
-            .map_err(|error| format!("Android notification dismissal failed: {error}"))?;
+            .map_err(|error| format!("Native notification dismissal failed: {error}"))?;
     }
     #[cfg(target_os = "macos")]
     {
         let _ = app;
         crate::utils::mac_notify::dismiss_threads(thread_ids);
     }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     {
         let _ = (app, thread_ids);
     }
     Ok(())
+}
+
+/// Reconcile the messages actually shown by the OS. SQLite is the local
+/// projection of the provider state, so changes from any client use this path.
+pub(crate) async fn reconcile_mail_notifications(
+    app: &tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+    return tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let active_ids = {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ActiveMailNotifications {
+                event_ids: Vec<String>,
+            }
+            app.state::<NativeMailNotifications<tauri::Wry>>()
+                .0
+                .run_mobile_plugin_async::<ActiveMailNotifications>(
+                    "activeMailNotifications",
+                    serde_json::json!({}),
+                )
+                .await
+                .map_err(|error| error.to_string())?
+                .event_ids
+        };
+        #[cfg(target_os = "macos")]
+        let active_ids = {
+            let _ = app;
+            crate::utils::mac_notify::active_mail_event_ids().await
+        };
+        let stale = super::notifications::stale_mail_notification_ids(pool, &active_ids).await?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        app.state::<NativeMailNotifications<tauri::Wry>>()
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "dismissMailEvents",
+                serde_json::json!({ "eventIds": stale }),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        #[cfg(target_os = "macos")]
+        crate::utils::mac_notify::dismiss_mail_events(&stale);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Native mail notification reconciliation timed out".to_string())?;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+    {
+        let _ = (app, pool);
+        Ok(())
+    }
 }
 
 /// Reserve a listener lease with no ID, activate it after registration, and
