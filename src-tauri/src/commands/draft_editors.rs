@@ -4,7 +4,7 @@
 //! open gets the first one focused instead, so two composers never race each
 //! other's saves. `save_draft`'s revision check catches whatever slips past.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -15,18 +15,22 @@ use crate::commands::error::CommandResult;
 pub(crate) struct DraftEditors {
     /// Window label to the draft its composer holds. A window holds at most one.
     by_window: HashMap<String, String>,
+    /// A native window being built has a reservation even before the runtime
+    /// registers its label. Other invocations may reach us during that gap.
+    opening: HashSet<String>,
 }
 
 impl DraftEditors {
-    /// The other live window that edits `draft_id`. Entries of closed windows
-    /// are dropped on the way.
+    /// The other window that edits `draft_id` or is being opened for it.
+    /// Entries of closed windows are dropped on the way.
     pub(crate) fn owner_besides(
         &mut self,
         draft_id: &str,
         window: &str,
         is_live: impl Fn(&str) -> bool,
     ) -> Option<String> {
-        self.by_window.retain(|label, _| is_live(label));
+        self.by_window
+            .retain(|label, _| self.opening.contains(label) || is_live(label));
         self.by_window
             .iter()
             .find(|(label, draft)| draft.as_str() == draft_id && label.as_str() != window)
@@ -61,13 +65,38 @@ impl DraftEditors {
         }
     }
 
-    /// Hands `draft_id` to a newly built window, taking it from `from` if that
-    /// window held it (a composer popping itself out).
-    pub(crate) fn hand_over(&mut self, from: &str, to: &str, draft_id: &str) {
-        if self.holds(from, draft_id) {
+    /// Reserves ownership for a popout before asking the OS to build it.
+    /// Returns whether the previous window owned this draft.
+    #[cfg(any(desktop, test))]
+    pub(crate) fn reserve_handoff(&mut self, from: &str, to: &str, draft_id: &str) -> bool {
+        let previous_owned = self.holds(from, draft_id);
+        if previous_owned {
             self.by_window.remove(from);
         }
+        self.opening.insert(to.to_string());
         self.by_window.insert(to.to_string(), draft_id.to_string());
+        previous_owned
+    }
+
+    /// Finalizes a successful build or rolls back a failed reservation.
+    /// A delayed failure must not overwrite the previous window's new draft.
+    #[cfg(any(desktop, test))]
+    pub(crate) fn finish_handoff(
+        &mut self,
+        label: &str,
+        draft_id: &str,
+        failed: bool,
+        previous: Option<&str>,
+    ) {
+        self.opening.remove(label);
+        if failed && self.holds(label, draft_id) {
+            self.release(label, draft_id);
+            if let Some(previous) = previous {
+                self.by_window
+                    .entry(previous.to_string())
+                    .or_insert_with(|| draft_id.to_string());
+            }
+        }
     }
 }
 
@@ -191,7 +220,7 @@ mod tests {
     fn popping_out_hands_the_draft_to_the_new_window() {
         let mut editors = DraftEditors::default();
         editors.claim("main", "d1", all_live);
-        editors.hand_over("main", "compose-1", "d1");
+        assert!(editors.reserve_handoff("main", "compose-1", "d1"));
         assert_eq!(
             editors.owner_besides("d1", "main", all_live),
             Some("compose-1".to_string())
@@ -200,5 +229,44 @@ mod tests {
             editors.claim("main", "d1", all_live),
             Some("compose-1".to_string())
         );
+    }
+
+    #[test]
+    fn opening_popout_is_protected_before_the_native_label_is_live() {
+        let mut editors = DraftEditors::default();
+        editors.claim("main", "d1", all_live);
+        let previous_owned = editors.reserve_handoff("main", "compose-1", "d1");
+        assert!(previous_owned);
+        let registering = |label: &str| label != "compose-1";
+        assert_eq!(
+            editors.claim("other", "d1", registering),
+            Some("compose-1".to_string())
+        );
+        assert_eq!(editors.claim("compose-1", "d1", all_live), None);
+        editors.finish_handoff("compose-1", "d1", false, Some("main"));
+        assert_eq!(editors.claim("other", "d1", registering), None);
+    }
+
+    #[test]
+    fn failed_popout_restores_its_original_owner() {
+        let mut editors = DraftEditors::default();
+        editors.claim("main", "d1", all_live);
+        assert!(editors.reserve_handoff("main", "compose-1", "d1"));
+        editors.finish_handoff("compose-1", "d1", true, Some("main"));
+        assert_eq!(
+            editors.claim("other", "d1", all_live),
+            Some("main".to_string())
+        );
+    }
+
+    #[test]
+    fn failed_popout_does_not_replace_a_newer_editor_in_the_origin_window() {
+        let mut editors = DraftEditors::default();
+        editors.claim("main", "d1", all_live);
+        assert!(editors.reserve_handoff("main", "compose-1", "d1"));
+        assert_eq!(editors.claim("main", "d2", all_live), None);
+        editors.finish_handoff("compose-1", "d1", true, Some("main"));
+        assert!(editors.holds("main", "d2"));
+        assert_eq!(editors.claim("other", "d1", all_live), None);
     }
 }

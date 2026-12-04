@@ -43,6 +43,7 @@ import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, i
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
 import { useAttachmentActions } from '@/composables/useAttachmentActions';
+import { backendSupportsNativeCommands } from '@/services/backend';
 import { useComposerCloseGuard } from '@/composables/useComposerCloseGuard';
 import {
   useComposerDraftPersistence,
@@ -354,18 +355,25 @@ const attachTitle = computed(() => (attachments.value.length > 0
 // Send and the composer's own status line: no toast may sit on them.
 const composeRef = ref<HTMLElement | null>(null);
 const footerRef = ref<HTMLElement | null>(null);
-const phoneSpaceAboveFooter = ref<number>();
+const optionsSpace = ref<{ height: number; width: number }>();
 useToastClearance(footerRef);
 
-function measurePhoneSpaceAboveFooter() {
+function measureOptionsSpace() {
   const section = composeRef.value;
   const footer = footerRef.value;
-  if (!isPhone.value || !section || !footer) return;
-  phoneSpaceAboveFooter.value = Math.max(0, footer.getBoundingClientRect().top - section.getBoundingClientRect().top);
+  const more = moreSettingsRef.value;
+  if (!section || !footer || !more) return;
+  const footerRect = footer.getBoundingClientRect();
+  const anchorLeft = isPhone.value ? footerRect.left : more.getBoundingClientRect().left;
+  optionsSpace.value = {
+    height: Math.max(0, footerRect.top - section.getBoundingClientRect().top),
+    width: Math.max(0, footerRect.right - anchorLeft),
+  };
 }
 
-// The keyboard changes the composer height, and notices change the footer's.
-useResizeObserver([composeRef, footerRef], measurePhoneSpaceAboveFooter);
+// Notices move the footer. The outer window and phone keyboard also change
+// how much vertical space is available to the menu.
+useResizeObserver([composeRef, footerRef], measureOptionsSpace);
 const composerInlineAttachments = useComposerInlineAttachments(
   attachments,
   (): ComposerInlineAttachmentEditor => ({
@@ -617,7 +625,7 @@ const {
 } = useComposerCloseGuard({
   embedded: () => props.embedded,
   standalone: () => route.query.standalone === '1',
-  supportsBackend,
+  supportsNativeWindow: backendSupportsNativeCommands(),
   initialized,
   currentState: currentDraftState,
   hasSavedDraft: () => draftRevision.value !== null,
@@ -1995,7 +2003,10 @@ defineExpose({
     <footer
       ref="footerRef"
       class="footer"
-      :style="isPhone && phoneSpaceAboveFooter !== undefined ? { '--compose-space-above-footer': phoneSpaceAboveFooter + 'px' } : undefined"
+      :style="optionsSpace ? {
+        '--compose-options-height': optionsSpace.height + 'px',
+        '--compose-options-width': optionsSpace.width + 'px',
+      } : undefined"
     >
       <p v-if="offline && !status" class="status status--warning" role="status">{{ $t('compose.status.offline') }}</p>
       <div v-if="status" class="status-block">
@@ -2032,7 +2043,7 @@ defineExpose({
         <IconButton size="lg" v-if="supportsBackend && !isPhone" :title="$t('availability.insert.button')" :aria-label="$t('availability.insert.button')" :disabled="sending" data-testid="compose-insert-availability" @click="showAvailability = true">
           <AppIcon :icon="CalendarCheck" size="lg" />
         </IconButton>
-        <details ref="moreSettingsRef" class="more-settings" @toggle="measurePhoneSpaceAboveFooter">
+        <details ref="moreSettingsRef" class="more-settings" @toggle="measureOptionsSpace">
           <summary class="more-summary" :title="$t('compose.toolbar.more')" :aria-label="$t('compose.toolbar.more')">
             <AppIcon :icon="Ellipsis" size="lg" /><span v-if="advancedActive" class="tool-dot" aria-hidden="true" />
           </summary>
@@ -2851,7 +2862,10 @@ textarea:focus {
   left: 0;
   bottom: calc(100% + 10px);
   z-index: 40;
-  width: min(380px, calc(100vw - 60px));
+  width: min(380px, var(--compose-options-width, calc(100vw - 60px)));
+  max-block-size: max(0px, calc(var(--compose-options-height, 50dvh) - 2 * var(--space-sm)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: grid;
   gap: 10px;
   padding: 14px;
@@ -3030,14 +3044,9 @@ textarea:focus {
   position: static;
 }
 
-/* Keep every control reachable when the keyboard or status rows leave only a
-   short space above the dock. The desktop menu's sizing is unchanged. */
 .compose--phone .advanced-panel {
   bottom: calc(100% + var(--space-sm));
   width: min(380px, 100%);
-  max-block-size: max(0px, calc(var(--compose-space-above-footer, 50dvh) - 2 * var(--space-sm)));
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .compose--phone .panel-field {

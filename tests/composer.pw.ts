@@ -440,6 +440,61 @@ test('drag, resize, maximize and reopen keep the composer inside the window', as
   await expect.poll(async () => Math.round((await composer.boundingBox())!.x)).toBe(802);
 });
 
+test('desktop composer options scroll within a short tiled window', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 420 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible();
+  await composer.locator('.more-summary').click();
+  const panel = composer.locator('.advanced-panel');
+  await expect(panel).toBeVisible();
+  const header = (await composer.locator('.composer-chrome').boundingBox())!;
+  const bounds = (await panel.boundingBox())!;
+  expect(bounds.y).toBeGreaterThanOrEqual(header.y + header.height);
+  const windowBounds = (await composer.boundingBox())!;
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(windowBounds.x + windowBounds.width);
+  await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(panel.getByTestId('compose-mail-merge')).toBeInViewport();
+});
+
+test('desktop popout opens one standalone editor without claiming the browser blocked it', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible();
+  const opened = page.waitForEvent('popup');
+  await composer.getByRole('button', { name: 'Open in its own window', exact: true }).click();
+  const popup = await opened;
+  await expect(popup).toHaveURL(/[?&]standalone=1/);
+  await expect(popup.locator('.compose')).toBeVisible();
+  expect(await popup.evaluate(() => window.opener)).toBeNull();
+  await expect(composer).toHaveCount(0, { timeout: 3_000 });
+  await popup.close();
+});
+
+test('a canceled desktop window interaction stops dragging or resizing', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible();
+  await expect.poll(async () => Math.round((await composer.boundingBox())!.x)).toBe(802);
+  for (const selector of ['.composer-chrome', '.composer-resize-zone--nw']) {
+    await composer.locator(selector).dispatchEvent('pointerdown', {
+      pointerId: 1, button: 0, clientX: 810, clientY: 350,
+    });
+    await expect(composer).toHaveClass(/composer-window--moving/);
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+    await expect(composer).not.toHaveClass(/composer-window--moving/, { timeout: 1_000 });
+    const still = await composer.boundingBox();
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointermove', {
+      pointerId: 1, clientX: 400, clientY: 200,
+    })));
+    expect(await composer.boundingBox()).toEqual(still);
+  }
+});
+
 test('a thread dragged from the list onto the composer arrives as an .eml attachment', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/?mockSignatures=1');

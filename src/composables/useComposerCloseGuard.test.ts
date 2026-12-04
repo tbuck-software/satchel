@@ -51,7 +51,7 @@ interface HarnessOptions {
   hasSavedDraft?: boolean;
   embedded?: boolean;
   standalone?: boolean;
-  supportsBackend?: boolean;
+  supportsNativeWindow?: boolean;
   initialized?: boolean;
   state?: ComposerDraftState;
   persistDraft?: (options: { silent?: boolean }) => Promise<string | null>;
@@ -86,7 +86,7 @@ function createHarness(options: HarnessOptions = {}) {
       closeGuard = useComposerCloseGuard({
         embedded: () => embedded,
         standalone: () => standalone,
-        supportsBackend: options.supportsBackend ?? true,
+        supportsNativeWindow: options.supportsNativeWindow ?? true,
         initialized,
         currentState: () => state,
         hasSavedDraft: () => options.hasSavedDraft ?? false,
@@ -206,9 +206,9 @@ describe('useComposerCloseGuard', () => {
   });
 
   it.each([
-    { embedded: true, standalone: true, supportsBackend: true },
-    { embedded: false, standalone: false, supportsBackend: true },
-    { embedded: false, standalone: true, supportsBackend: false },
+    { embedded: true, standalone: true, supportsNativeWindow: true },
+    { embedded: false, standalone: false, supportsNativeWindow: true },
+    { embedded: false, standalone: true, supportsNativeWindow: false },
   ])('does not install outside a native standalone composer', async (guardOptions) => {
     const { closeGuard, onCloseRequested } = harness(guardOptions);
 
@@ -250,6 +250,23 @@ describe('useComposerCloseGuard', () => {
     pendingClose.resolve();
     await flushPromises();
     expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs cleanup and destroy only once while an unchanged native window closes', async () => {
+    const pendingClose = deferred<void>();
+    const { closeGuard, requestClose, closeDraftWithoutSaving, destroy } = harness({
+      closeDraftWithoutSaving: async () => pendingClose.promise,
+    });
+    closeGuard.captureBaseline();
+    await closeGuard.installStandaloneCloseGuard();
+
+    requestClose();
+    const duplicate = requestClose();
+    expect(duplicate.preventDefault).toHaveBeenCalledOnce();
+    expect(closeDraftWithoutSaving).toHaveBeenCalledOnce();
+    pendingClose.resolve();
+    await flushPromises();
+    expect(destroy).toHaveBeenCalledOnce();
   });
 
   it('ignores duplicate close work while a changed draft save is pending', async () => {

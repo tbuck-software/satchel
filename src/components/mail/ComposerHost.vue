@@ -68,6 +68,7 @@ function clearCloseFailure() {
   closeFailureToast = null;
 }
 
+let pointerId: number | null = null;
 let startPointerX = 0;
 let startPointerY = 0;
 let startX = 0;
@@ -126,7 +127,7 @@ function placeInitially() {
 }
 
 function beginDrag(event: PointerEvent) {
-  if (maximized.value || ui.isMobile || (event.target as HTMLElement).closest('button')) return;
+  if (maximized.value || ui.isMobile || event.button !== 0 || pointerId !== null || (event.target as HTMLElement).closest('button')) return;
   event.preventDefault();
   dragging.value = true;
   startPointerX = event.clientX;
@@ -134,23 +135,18 @@ function beginDrag(event: PointerEvent) {
   startX = x.value;
   startY = y.value;
   window.addEventListener('pointermove', moveDrag);
-  window.addEventListener('pointerup', endDrag, { once: true });
+  trackPointer(event.pointerId);
 }
 
 function moveDrag(event: PointerEvent) {
+  if (event.pointerId !== pointerId) return;
   const bounds = layerBounds();
   x.value = Math.max(0, Math.min(startX + event.clientX - startPointerX, bounds.width - width.value));
   y.value = Math.max(0, Math.min(startY + event.clientY - startPointerY, bounds.height - height.value));
 }
 
-function endDrag() {
-  dragging.value = false;
-  window.removeEventListener('pointermove', moveDrag);
-  manuallyPlaced.value = true;
-}
-
 function beginResize(event: PointerEvent, direction: ResizeDirection) {
-  if (maximized.value || ui.isMobile) return;
+  if (maximized.value || ui.isMobile || event.button !== 0 || pointerId !== null) return;
   event.preventDefault();
   resizing.value = true;
   resizeDirection.value = direction;
@@ -161,10 +157,11 @@ function beginResize(event: PointerEvent, direction: ResizeDirection) {
   startWidth = width.value;
   startHeight = height.value;
   window.addEventListener('pointermove', moveResize);
-  window.addEventListener('pointerup', endResize, { once: true });
+  trackPointer(event.pointerId);
 }
 
 function moveResize(event: PointerEvent) {
+  if (event.pointerId !== pointerId) return;
   const next = resizeComposerRect(
     { x: startX, y: startY, width: startWidth, height: startHeight },
     resizeDirection.value,
@@ -179,11 +176,29 @@ function moveResize(event: PointerEvent) {
   height.value = next.height;
 }
 
-function endResize() {
+function trackPointer(id: number) {
+  pointerId = id;
+  window.addEventListener('pointerup', endPointer);
+  window.addEventListener('pointercancel', endPointer);
+  window.addEventListener('blur', endWindowInteraction);
+}
+
+function endPointer(event: PointerEvent) {
+  if (event.pointerId === pointerId) endWindowInteraction();
+}
+
+function endWindowInteraction() {
+  if (pointerId === null) return;
+  pointerId = null;
+  if (resizing.value) fitIntoLayer();
   resizing.value = false;
-  window.removeEventListener('pointermove', moveResize);
-  fitIntoLayer();
+  dragging.value = false;
   manuallyPlaced.value = true;
+  window.removeEventListener('pointermove', moveDrag);
+  window.removeEventListener('pointermove', moveResize);
+  window.removeEventListener('pointerup', endPointer);
+  window.removeEventListener('pointercancel', endPointer);
+  window.removeEventListener('blur', endWindowInteraction);
 }
 
 /**
@@ -342,6 +357,7 @@ watch(
     if (!composer.isOpen) return;
     popoutError.value = '';
     closeBusy.value = false;
+    endWindowInteraction();
     maximized.value = false;
     await nextTick();
     manuallyPlaced.value = false;
@@ -368,8 +384,7 @@ if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 onBeforeUnmount(() => {
   layerObserver?.disconnect();
   window.removeEventListener('resize', onResize);
-  window.removeEventListener('pointermove', moveDrag);
-  window.removeEventListener('pointermove', moveResize);
+  endWindowInteraction();
 });
 </script>
 

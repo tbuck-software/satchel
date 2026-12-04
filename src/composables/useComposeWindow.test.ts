@@ -22,13 +22,16 @@ const router = {
 };
 
 const browserOpen = vi.spyOn(window, 'open');
+const replaceLocation = vi.fn();
+const popup = { opener: window as Window | null, location: { replace: replaceLocation } };
 
 beforeEach(() => {
   vi.clearAllMocks();
   delete document.documentElement.dataset.runtimeMobile;
   backend.openComposeWindow.mockResolvedValue(undefined);
   backend.supportsNativeCommands.mockReturnValue(true);
-  browserOpen.mockReset().mockReturnValue({ opener: window } as Window);
+  popup.opener = window;
+  browserOpen.mockReset().mockReturnValue(popup as unknown as Window);
 });
 
 describe('useComposeWindow', () => {
@@ -61,10 +64,10 @@ describe('useComposeWindow', () => {
       name: 'compose',
       query: { standalone: '1', draftId: 'draft-8' },
     });
-    expect(browserOpen).toHaveBeenCalledWith(
+    expect(browserOpen).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(popup.opener).toBeNull();
+    expect(replaceLocation).toHaveBeenCalledWith(
       '/resolved/{"name":"compose","query":{"standalone":"1","draftId":"draft-8"}}',
-      '_blank',
-      'noopener,noreferrer',
     );
   });
 

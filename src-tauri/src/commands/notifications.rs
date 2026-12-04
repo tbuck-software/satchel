@@ -1107,8 +1107,7 @@ pub(crate) fn build_compose_window(
             focus_window(app, &owner);
             return Ok(());
         }
-        caller_held = editors.holds(caller, id);
-        editors.hand_over(caller, &label, id);
+        caller_held = editors.reserve_handoff(caller, &label, id);
     }
     let path = match draft_id.as_deref() {
         Some(id) => format!("/compose?standalone=1&draftId={id}"),
@@ -1121,19 +1120,13 @@ pub(crate) fn build_compose_window(
         .inner_size(900.0, 700.0)
         .resizable(true)
         .build();
-    if let Err(err) = built {
-        if let Some(id) = draft_id.as_deref() {
-            let mut editors = editors()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            editors.release(&label, id);
-            if caller_held {
-                editors.hand_over(&label, caller, id);
-            }
-        }
-        return Err(err.to_string().into());
+    if let Some(id) = draft_id.as_deref() {
+        editors()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finish_handoff(&label, id, built.is_err(), caller_held.then_some(caller));
     }
-    Ok(())
+    built.map(|_| ()).map_err(|error| error.to_string().into())
 }
 
 /// Opens a composer in a window of its own, or focuses the window that already
