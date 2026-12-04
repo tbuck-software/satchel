@@ -2652,8 +2652,8 @@ const handlers: Record<string, Handler> = {
     };
     messages[threadId] = [...(messages[threadId] ?? []), sent];
 
-    // Like the backend (ADR 0022): a follow-up waits in Later, an answer
-    // without one files an Inbox thread as Done, a new mail starts as Done.
+    // Like the backend: sending leaves an existing thread alone unless the
+    // sender explicitly requested a follow-up in Later.
     const awaitsReply = Boolean(scope.follow_up_at);
     const thread = findThread(threadId);
     if (thread) {
@@ -2661,7 +2661,6 @@ const handlers: Record<string, Handler> = {
       thread.messageCount += 1;
       thread.snippet = sent.bodyText.slice(0, 180);
       if (awaitsReply) thread.workflowState = 'waiting';
-      else if (thread.workflowState === 'inbox' || thread.workflowState === 'todo') thread.workflowState = 'done';
     } else {
       threads.unshift({
         id: threadId,

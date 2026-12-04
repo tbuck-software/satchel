@@ -1306,8 +1306,8 @@ async function send() {
       announceAfterClose('success', t('app.mail.sent'));
       await Promise.all([
         accountsStore.load(),
-        // The send may have filed the thread as Done (ADR 0022). The list
-        // page no longer carries it, so its own row is read back as well.
+        // A follow-up can move the thread to Later. Refresh its own row even
+        // if it no longer belongs to the loaded list.
         threadsStore.load().then(() => threadsStore.refreshThreads([result.thread_id])),
         messagesStore.loadByThread(result.thread_id),
       ]);

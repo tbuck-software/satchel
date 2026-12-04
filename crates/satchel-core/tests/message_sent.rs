@@ -236,7 +236,7 @@ async fn a_new_mail_with_a_follow_up_waits_in_later() {
 }
 
 #[tokio::test]
-async fn a_reply_without_a_follow_up_leaves_the_state_to_the_caller() {
+async fn a_reply_without_a_follow_up_keeps_the_existing_state() {
     let pool = pool().await;
     seed_account(&pool, "acc-1", "me@example.com").await;
     seed_thread(&pool, "thread-1", "inbox").await;
@@ -248,8 +248,6 @@ async fn a_reply_without_a_follow_up_leaves_the_state_to_the_caller() {
         .await
         .expect("reply");
 
-    // Filing it as Done queues server moves; that is the app's step after
-    // the send (`workflow::transitions::file_answered_thread`), not this write.
     let state: (String, i64, i64) = sqlx::query_as(
         "SELECT workflow_state, message_count, unread_count FROM threads WHERE id = 'thread-1'",
     )

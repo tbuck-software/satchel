@@ -2722,20 +2722,6 @@ pub async fn persist_sent_message_record(
             tracing::error!(error = ?error, "sent-message follow-up creation failed");
             CommandError::new("backend.errors.sentMessagePostProcessingFailed")
         })?;
-    // A reply with no follow-up is done with (ADR 0022). Mail Satchel sends
-    // on its own, such as a rule's forward, is nobody's answer. The mail is
-    // out either way, so a refused filing only leaves the thread where it was.
-    if input.follow_up_at.is_none() && input.auto_submitted.is_none() {
-        if let Err(error) = satchel_core::workflow::transitions::file_answered_thread(
-            pool,
-            &crate::sync::queue_worker::app_queue(),
-            &persisted.thread_id,
-        )
-        .await
-        {
-            tracing::warn!(%error, "could not file an answered thread as done");
-        }
-    }
     if let Err(error) =
         crate::commands::contacts::touch_contact(pool, from_address, Some(from_name)).await
     {
@@ -2911,6 +2897,93 @@ fn log_perf(operation: &str, started_at: Instant, detail: String) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn sending_is_not_a_done_action_and_follow_up_remains_explicit() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        satchel_core::db::init(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('account', 'Me', 'me@example.test', 'imap', '{}', '', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let follow_up = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+        for (id, before, follow_up_at, after) in [
+            ("open", "inbox", None, "inbox"),
+            ("task", "todo", None, "todo"),
+            ("later", "snoozed", None, "snoozed"),
+            ("filed", "done", None, "done"),
+            ("follow-up", "inbox", Some(follow_up.clone()), "waiting"),
+        ] {
+            sqlx::query(
+                "INSERT INTO threads (id, account_id, subject, participants, message_count, unread_count,
+                                      has_attachments, workflow_state, board_column, priority, last_message_date, created_at, updated_at)
+                 VALUES (?, 'account', 'Subject', '[]', 0, 0, 0, ?, ?, 0, '', '', '')",
+            )
+            .bind(id)
+            .bind(before)
+            .bind(before)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let input = super::OutgoingMessageInput {
+                thread_id: Some(id.into()),
+                to: vec!["recipient@example.test".into()],
+                subject: "Re: Subject".into(),
+                body: "A sent reply".into(),
+                follow_up_at,
+                ..Default::default()
+            };
+            let sent = super::persist_sent_message_record(
+                &pool,
+                "account",
+                "me@example.test",
+                "Me",
+                &input,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(sent.status, "sent");
+            assert_eq!(sent.thread_id, id);
+            let state: (String, String, i64) = sqlx::query_as(
+                "SELECT workflow_state, board_column, message_count FROM threads WHERE id = ?",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(state, (after.into(), after.into(), 1), "{id}");
+        }
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            queued, 0,
+            "sending must not queue a Done marker or archive move"
+        );
+        let done_events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workflow_events WHERE to_state = 'done'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(done_events, 0);
+        let reminders: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM follow_up_reminders WHERE thread_id = 'follow-up' AND status = 'pending'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reminders, 1);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn smime_decode_yields_and_maps_failures_at_the_app_boundary() {
         use std::sync::atomic::{AtomicBool, Ordering};

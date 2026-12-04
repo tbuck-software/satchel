@@ -34,6 +34,34 @@ test('opens a reply composer for the active conversation once its draft is disca
   await expect(composer.getByLabel('Subject', { exact: true })).toHaveValue('Re: Staging login 500 after deployment');
 });
 
+test('sending a reply keeps the conversation open until Done is pressed', async ({ page }) => {
+  const subject = 'Staging login 500 after deployment';
+  const threadId = await page.evaluate(async () => {
+    const modulePath = '/src/stores/threads.ts';
+    const { useThreadsStore } = await import(modulePath);
+    return useThreadsStore().activeThreadId;
+  });
+  expect(threadId).toBeTruthy();
+
+  await discardActiveDraft(page);
+  await page.locator('.reply-bar').getByRole('button', { name: /^Reply to / }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await composer.locator('.ProseMirror').first().fill('Reply sent, but investigation remains open.');
+  await composer.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(composer).toHaveCount(0);
+  await expect(page.getByText('Reply sent, but investigation remains open.', { exact: true }).first()).toBeVisible();
+
+  const state = () => page.evaluate(async (id) => {
+    const modulePath = '/src/services/backend/threads.ts';
+    const { backendGetThread } = await import(modulePath);
+    return (await backendGetThread(id)).workflow_state;
+  }, threadId);
+  expect(await state()).toBe('inbox');
+  await page.locator('.thread-toolbar').getByRole('button', { name: 'Done', exact: true }).click();
+  await expect.poll(state).toBe('done');
+  await expect(page.locator('.list-pane').getByText(subject, { exact: true })).toHaveCount(0);
+});
+
 test('tabs from addressing through the subject to the message body', async ({ page }) => {
   await page.goto('/compose');
   // From sits beside Send; the column starts at To.

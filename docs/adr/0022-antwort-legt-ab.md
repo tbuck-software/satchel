@@ -1,6 +1,6 @@
 # 0022 Eine Antwort legt den Thread ab, Warten ist eine Bitte
 
-Status: angenommen 2026-11-23
+Status: teilweise ersetzt durch ADR 0023 (Senden legt nicht mehr automatisch ab).
 
 ## Kontext
 
