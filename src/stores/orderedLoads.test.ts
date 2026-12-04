@@ -13,7 +13,7 @@ const backend = vi.hoisted(() => Object.fromEntries([
   'GetTopicTimeline', 'UpsertTopicNote', 'DeleteTopicNote', 'DownloadTopicFile',
 ].map((name) => [`backend${name}`, vi.fn()])));
 vi.mock('@/services/backend', () => ({ ...backend, backendCommandsAvailable: () => true }));
-vi.mock('@/stores/messages', () => ({ useMessagesStore: () => ({ applySavedDraft: vi.fn() }) }));
+vi.mock('@/stores/messages', () => ({ useMessagesStore: () => ({ applySavedDraft: vi.fn(), applyDiscardedDraft: vi.fn() }) }));
 let scope = reactive({ visibilityKey: 'a' });
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => scope }));
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { flushPromises, mount } from '@vue/test-utils';
+import { reactive } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NewSenderGroup, NewSenderStack } from '@/stores/threads';
 import type { ConfirmRequest } from '@/composables/useConfirm';
@@ -16,6 +17,7 @@ const harness = vi.hoisted(() => ({
   blockSender: vi.fn(),
   toastError: vi.fn(),
   load: vi.fn(),
+  refreshHead: vi.fn(),
   selectThread: vi.fn(),
   settings: {
     senderReviewStartedAt: null as string | null,
@@ -28,8 +30,10 @@ const harness = vi.hoisted(() => ({
   },
 }));
 
+const route = reactive({ fullPath: '/new-senders' });
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: harness.push }),
+  useRoute: () => route,
 }));
 
 vi.mock('@/stores/settings', () => ({
@@ -62,6 +66,7 @@ vi.mock('@/stores/threads', () => ({
     activeContactEmail: '',
     setMailboxFilter: harness.setMailboxFilter,
     load: harness.load,
+    refreshHead: harness.refreshHead,
     selectThread: harness.selectThread,
   }),
 }));
@@ -135,6 +140,8 @@ describe('NewSendersView', () => {
     harness.blockSender.mockReset().mockResolvedValue(undefined);
     harness.toastError.mockReset();
     harness.load.mockReset().mockResolvedValue(undefined);
+    harness.refreshHead.mockReset().mockResolvedValue(undefined);
+    route.fullPath = '/new-senders';
     harness.selectThread.mockReset();
     harness.settings.senderReviewStartedAt = null;
     harness.threads.newSenderStack = null;
@@ -229,7 +236,7 @@ describe('NewSendersView', () => {
     expect(harness.acceptSenders).not.toHaveBeenCalled();
   });
 
-  it('blocks only after confirmation, then blocks remotely, dismisses, and reloads', async () => {
+  it('blocks only after confirmation, then dismisses from the receipt and refreshes the head', async () => {
     const sender = makeSender({
       senderEmail: 'blocked@example.org',
       accountId: 'account-9',
@@ -268,7 +275,8 @@ describe('NewSendersView', () => {
     expect(harness.blockSender.mock.invocationCallOrder[0]).toBeLessThan(
       harness.setDismissedNewSender.mock.invocationCallOrder[0]!,
     );
-    expect(harness.load).toHaveBeenCalledTimes(1);
+    expect(harness.load).not.toHaveBeenCalled();
+    expect(harness.refreshHead).toHaveBeenCalledWith({ revalidateCachedRows: true });
     expect(harness.toastError).not.toHaveBeenCalled();
   });
 
@@ -284,9 +292,60 @@ describe('NewSendersView', () => {
 
     expect(harness.setDismissedNewSender).not.toHaveBeenCalled();
     expect(harness.load).not.toHaveBeenCalled();
+    expect(harness.refreshHead).not.toHaveBeenCalled();
+    expect(harness.selectThread).not.toHaveBeenCalled();
     expect(harness.toastError).toHaveBeenCalledWith(
       'Could not block blocked@example.org. The sender is still in the review list.',
     );
+  });
+
+  it('selects the next sender while projection refresh is still pending', async () => {
+    const next = makeSender({ id: 'next', senderEmail: 'next@example.org', topThreadId: 'thread-2' });
+    harness.threads.newSenderStack = makeStack([makeSender(), next]);
+    confirms.reply(true);
+    let finishRefresh!: () => void;
+    harness.refreshHead.mockReturnValueOnce(new Promise<void>((resolve) => { finishRefresh = resolve; }));
+
+    const wrapper = render();
+    try {
+      await wrapper.get('article .actions button:last-child').trigger('click');
+      await flushPromises();
+
+      expect(harness.selectThread).toHaveBeenCalledExactlyOnceWith('thread-2');
+      expect(harness.refreshHead).toHaveBeenCalledExactlyOnceWith({ revalidateCachedRows: true });
+      expect(harness.load).not.toHaveBeenCalled();
+    } finally {
+      finishRefresh();
+      wrapper.unmount();
+    }
+  });
+
+  it.each([false, true])('does not steal focus after route navigation during the block, returned=%s', async (returned) => {
+    const sender = makeSender();
+    const next = makeSender({ id: 'next', senderEmail: 'next@example.org', topThreadId: 'thread-2' });
+    harness.threads.newSenderStack = makeStack([sender, next]);
+    confirms.reply(true);
+    let commitBlock!: () => void;
+    harness.blockSender.mockReturnValueOnce(new Promise<void>((resolve) => { commitBlock = resolve; }));
+
+    const wrapper = render();
+    try {
+      await wrapper.get('article .actions button:last-child').trigger('click');
+      await flushPromises();
+      expect(harness.blockSender).toHaveBeenCalledOnce();
+      expect(harness.setDismissedNewSender).not.toHaveBeenCalled();
+
+      route.fullPath = '/thread/other';
+      if (returned) route.fullPath = '/new-senders';
+      commitBlock();
+      await flushPromises();
+
+      expect(harness.setDismissedNewSender).toHaveBeenCalledWith(sender.senderEmail, sender.lastMessageAt);
+      expect(harness.selectThread).not.toHaveBeenCalled();
+      expect(harness.refreshHead).toHaveBeenCalledOnce();
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it('selects the sender thread and returns to the inbox when its copy is clicked', async () => {

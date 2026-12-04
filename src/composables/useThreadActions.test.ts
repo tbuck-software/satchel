@@ -20,6 +20,7 @@ const priorityMock = vi.fn();
 const transitionManyMock = vi.fn();
 const loadThreadsMock = vi.fn();
 const refreshHeadMock = vi.fn();
+const refreshThreadsMock = vi.fn();
 const loadMailboxesMock = vi.fn();
 const setWorkflowStateMock = vi.fn((threadId: string, state: string, snoozeUntil?: string) => {
   const thread = threadState.threads.find((entry) => entry.id === threadId);
@@ -57,6 +58,7 @@ const threadState = {
   load: loadThreadsMock,
   // Post-action refreshes merge (refreshHead) instead of reloading page one.
   refreshHead: refreshHeadMock,
+  refreshThreads: refreshThreadsMock,
   // Owns the optimistic removal and its rollback.
   trashThreads: (...args: unknown[]) => trashMock(...args),
   markThreadsSpam: (...args: unknown[]) => spamMock(...args),
@@ -176,7 +178,7 @@ describe('useThreadActions', () => {
     undoTrashMock.mockReset();
     setActivePinia(createPinia());
     toasts.length = 0;
-    for (const mock of [trashMock, spamMock, moveMock, blockMock, transitionMock, transitionManyMock, loadThreadsMock, refreshHeadMock, loadMailboxesMock]) {
+    for (const mock of [trashMock, spamMock, moveMock, blockMock, transitionMock, transitionManyMock, loadThreadsMock, refreshHeadMock, refreshThreadsMock, loadMailboxesMock]) {
       mock.mockReset();
       mock.mockResolvedValue(undefined);
     }
@@ -210,8 +212,10 @@ describe('useThreadActions', () => {
 
     await toasts[0]?.action?.handler();
 
-    expect(threadState.activeThreadId).toBe(ids[0]);
-    expect(threadState.selectedThreadIds).toEqual(ids.length > 1 ? ids : []);
+    await vi.waitFor(() => {
+      expect(threadState.activeThreadId).toBe(ids[0]);
+      expect(threadState.selectedThreadIds).toEqual(ids.length > 1 ? ids : []);
+    });
   });
 
   it('hands focus to the list after refresh and reselects after revealing a folder', async () => {
@@ -226,9 +230,11 @@ describe('useThreadActions', () => {
       threadState.threads = [seedThread(), seedThread({ id: 'thread-2' })];
       await useThreadActions().archive(['thread-1', 'thread-2']);
       await toasts[0]?.action?.handler();
-      expect(focusThread).toHaveBeenCalledWith('thread-1');
-      expect(focusThread.mock.invocationCallOrder[0]).toBeGreaterThan(refreshHeadMock.mock.invocationCallOrder.at(-1)!);
-      expect(threadState.selectedThreadIds).toEqual(['thread-1', 'thread-2']);
+      await vi.waitFor(() => {
+        expect(focusThread).toHaveBeenCalledWith('thread-1');
+        expect(focusThread.mock.invocationCallOrder[0]).toBeGreaterThan(refreshHeadMock.mock.invocationCallOrder.at(-1)!);
+        expect(threadState.selectedThreadIds).toEqual(['thread-1', 'thread-2']);
+      });
     } finally { unregister(); }
   });
 
@@ -238,8 +244,10 @@ describe('useThreadActions', () => {
     await useThreadActions().trash(['thread-1', 'thread-2']);
     threadState.activeThreadId = 'next-thread';
     await toasts[0]?.action?.handler();
-    expect(threadState.activeThreadId).toBe('thread-1');
-    expect(threadState.selectedThreadIds).toEqual(['thread-1', 'thread-2']);
+    await vi.waitFor(() => {
+      expect(threadState.activeThreadId).toBe('thread-1');
+      expect(threadState.selectedThreadIds).toEqual(['thread-1', 'thread-2']);
+    });
   });
 
   it('selects only threads whose workflow restore succeeded', async () => {
@@ -247,8 +255,10 @@ describe('useThreadActions', () => {
     await useThreadActions().archive(['thread-1', 'thread-2']);
     transitionManyMock.mockResolvedValueOnce(['thread-2']);
     await toasts[0]?.action?.handler();
-    expect(threadState.activeThreadId).toBe('thread-2');
-    expect(threadState.selectedThreadIds).toEqual([]);
+    await vi.waitFor(() => {
+      expect(threadState.activeThreadId).toBe('thread-2');
+      expect(threadState.selectedThreadIds).toEqual([]);
+    });
   });
 
   it('offers undo for an explicit read action without changing already read threads', async () => {
@@ -357,19 +367,26 @@ describe('useThreadActions', () => {
     expect(threadState.selectThread).not.toHaveBeenCalled();
   });
 
-  it('starts the visible undo window before a slow list refresh finishes', async () => {
+  it.each(['archive', 'snooze'] as const)('commits %s and executes visible Undo while list refresh is pending', async (action) => {
     let finishRefresh!: () => void;
-    refreshHeadMock.mockImplementationOnce(
-      () => new Promise<void>((resolve) => { finishRefresh = resolve; }),
-    );
+    const refresh = new Promise<void>((resolve) => { finishRefresh = resolve; });
+    refreshHeadMock.mockReturnValue(refresh);
     const actions = useThreadActions();
 
-    const pending = actions.archive(['thread-1']);
-    await vi.waitFor(() => expect(toasts.at(-1)?.action?.label).toBe('Undo'));
-    expect(refreshHeadMock).toHaveBeenCalledTimes(1);
+    try {
+      const filing = actions[action](['thread-1']);
+      await vi.waitFor(() => expect(toasts.at(-1)?.action?.label).toBe('Undo'));
+      expect(refreshHeadMock).toHaveBeenCalledTimes(1);
 
-    finishRefresh();
-    await pending;
+      const undo = runGroupedUndo();
+      await vi.waitFor(() => expect(transitionManyMock).toHaveBeenCalledTimes(2));
+      expect(transitionManyMock).toHaveBeenLastCalledWith(
+        ['thread-1'], 'inbox', 'manual', undefined, expect.anything(),
+      );
+      await Promise.all([filing, undo]);
+    } finally {
+      finishRefresh();
+    }
   });
 
   it('does not let a stale Inbox projection resurface completed smart-folder mail', async () => {
@@ -558,19 +575,27 @@ describe('useThreadActions', () => {
     expect(undoTrashMock).toHaveBeenCalledWith('receipt-1');
   });
 
-  it('moves folders through the remote-first action and refreshes both projections', async () => {
+  it('reports the committed folder move before targeted refresh, without resetting the list', async () => {
+    let finishRefresh!: () => void;
+    refreshThreadsMock.mockReturnValueOnce(new Promise<void>((resolve) => { finishRefresh = resolve; }));
     const actions = useThreadActions();
 
-    await actions.moveToFolder(['thread-1', 'thread-1'], 'folder-work', 'Work');
+    try {
+      await actions.moveToFolder(['thread-1', 'thread-1'], 'folder-work', 'Work');
 
-    expect(moveMock).toHaveBeenCalledWith({
-      threadIds: ['thread-1'],
-      targetFolderId: 'folder-work',
-    });
-    expect(moveMock.mock.invocationCallOrder[0]).toBeLessThan(loadThreadsMock.mock.invocationCallOrder[0]!);
-    expect(loadThreadsMock).toHaveBeenCalledOnce();
-    expect(loadMailboxesMock).toHaveBeenCalledOnce();
-    expect(toasts.at(-1)).toMatchObject({ tone: 'success', message: 'Moved to “Work”.' });
+      expect(moveMock).toHaveBeenCalledWith({
+        threadIds: ['thread-1'],
+        targetFolderId: 'folder-work',
+      });
+      expect(moveMock.mock.invocationCallOrder[0]).toBeLessThan(refreshThreadsMock.mock.invocationCallOrder[0]!);
+      expect(refreshThreadsMock).toHaveBeenCalledWith(['thread-1']);
+      expect(loadThreadsMock).not.toHaveBeenCalled();
+      expect(loadMailboxesMock).toHaveBeenCalledOnce();
+      expect(toasts.at(-1)).toMatchObject({ tone: 'success', message: 'Moved to “Work”.' });
+    } finally {
+      finishRefresh();
+    }
+    await vi.waitFor(() => expect(refreshHeadMock).toHaveBeenCalledOnce());
   });
 
   it('reports a move a later batch stopped with its counts and reason', async () => {
@@ -583,20 +608,24 @@ describe('useThreadActions', () => {
 
     await useThreadActions().moveToFolder(['thread-1', 'thread-2', 'thread-3'], 'folder-work', 'Work');
 
-    expect(loadThreadsMock).toHaveBeenCalledOnce();
+    expect(loadThreadsMock).not.toHaveBeenCalled();
+    expect(refreshThreadsMock).toHaveBeenCalledWith(['thread-1']);
+    expect(threadState.deselectThreads).toHaveBeenCalledWith(['thread-1']);
     expect(toasts.at(-1)).toMatchObject({
       tone: 'warning',
       message: 'Moved 1 of 3 to “Work”; the rest could not be moved. The move was interrupted before it finished. Try again.',
     });
   });
 
-  it('reloads both projections after a refused folder move', async () => {
+  it('reports a refused folder move without modifying the list', async () => {
     moveMock.mockRejectedValueOnce(new Error('offline'));
 
     await useThreadActions().moveToFolder(['thread-1'], 'folder-work', 'Work');
 
-    expect(loadThreadsMock).toHaveBeenCalledOnce();
-    expect(loadMailboxesMock).toHaveBeenCalledOnce();
+    expect(loadThreadsMock).not.toHaveBeenCalled();
+    expect(refreshThreadsMock).not.toHaveBeenCalled();
+    expect(loadMailboxesMock).not.toHaveBeenCalled();
+    expect(threadState.deselectThreads).not.toHaveBeenCalled();
     expect(toasts.at(-1)?.tone).toBe('error');
   });
 

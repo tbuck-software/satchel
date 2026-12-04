@@ -15,7 +15,8 @@ vi.mock('@/i18n/runtime', () => ({ t: (key: string) => key }));
 vi.mock('@/stores/drafts', () => ({
   useDraftsStore: () => ({
     get items() { return harness.items; },
-    fetchOne: harness.fetchOne,
+    isDiscarding: () => false,
+    snapshotForDiscard: harness.fetchOne,
     remove: harness.remove,
     restore: harness.restore,
   }),
@@ -49,7 +50,7 @@ async function discardAndUndo() {
 describe('useDraftActions undo snapshot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    harness.remove.mockResolvedValue(undefined);
+    harness.remove.mockImplementation(async (_id: string, beforeDelete: () => Promise<void>) => { await beforeDelete(); });
     harness.restore.mockResolvedValue(null);
   });
 
@@ -73,7 +74,7 @@ describe('useDraftActions undo snapshot', () => {
       harness.items = [draft('cached secret')];
       harness.fetchOne.mockResolvedValue(fresh);
       expect(await discardAndUndo()).toBeUndefined();
-      expect(harness.remove).toHaveBeenCalledWith('draft-1');
+      expect(harness.remove).toHaveBeenCalledWith('draft-1', expect.any(Function));
       expect(harness.info.mock.calls.at(-1)?.[1].action).toBeUndefined();
     },
   );

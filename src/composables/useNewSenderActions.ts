@@ -1,3 +1,5 @@
+import { onScopeDispose, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore, type NewSenderGroup } from '@/stores/threads';
 import { useThreadActions } from '@/composables/useThreadActions';
@@ -15,14 +17,29 @@ import { t } from '@/i18n/runtime';
  * cannot drift apart a second time.
  */
 export function useNewSenderActions() {
+  const route = useRoute();
   const settings = useSettingsStore();
   const threads = useThreadsStore();
   const threadActions = useThreadActions();
   const toast = useToast();
   const { ask } = useConfirm();
 
-  function selectNextSender() {
-    const next = threads.newSenderStack?.senders[0];
+  // A committed block always removes its suggestion. Advancing the reader
+  // is optional: don't overwrite newer navigation, even after returning to
+  // the original route before the block finishes.
+  let reviewRevision = 0;
+  watch(() => [
+    route.fullPath,
+    threads.activeThreadId,
+    threads.workflowFilter,
+    threads.mailboxFilter.kind,
+    threads.mailboxFilter.value,
+    threads.activeContactEmail,
+  ], () => { reviewRevision += 1; }, { flush: 'sync' });
+  onScopeDispose(() => { reviewRevision += 1; });
+
+  function selectNextSender(skipEmail?: string) {
+    const next = threads.newSenderStack?.senders.find(sender => sender.senderEmail !== skipEmail);
     if (next) threads.selectThread(next.topThreadId);
   }
 
@@ -37,6 +54,7 @@ export function useNewSenderActions() {
    * @returns whether the sender was blocked.
    */
   async function blockSender(sender: NewSenderGroup, confirmMessage: string): Promise<boolean> {
+    const startedIn = reviewRevision;
     const confirmed = await ask({
       title: t('newSenders.blockTitle'),
       body: confirmMessage,
@@ -55,9 +73,14 @@ export function useNewSenderActions() {
       return false;
     }
 
+    const advanceReader = startedIn === reviewRevision;
     settings.setDismissedNewSender(sender.senderEmail, sender.lastMessageAt);
-    await threads.load();
-    selectNextSender();
+    if (advanceReader) selectNextSender(sender.senderEmail);
+
+    // Reconcile cached copies the block may have moved, including pages
+    // below the head. This isn't part of the durable block receipt.
+    void threads.refreshHead({ revalidateCachedRows: true })
+      .catch(error => console.warn('refreshing mail after blocking a new sender failed', error));
     return true;
   }
 

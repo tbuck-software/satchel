@@ -1,6 +1,6 @@
 use serde::Serialize;
 use sqlx::SqlitePool;
-use tauri::State;
+use tauri::{Emitter, State};
 
 use crate::{
     commands::error::{CommandError, CommandResult},
@@ -238,6 +238,7 @@ pub async fn discard_failed_sync_action(
 
 #[tauri::command]
 pub async fn retry_outbox_action(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pool: State<'_, SqlitePool>,
     id: String,
@@ -247,6 +248,9 @@ pub async fn retry_outbox_action(
         .requeue_failed_sync_action(pool.inner(), &id)
         .await?
     {
+        if id.starts_with("imap-draft-discard:") {
+            let _ = app.emit("drafts:changed", ());
+        }
         return Ok(());
     }
     Ok(state.queue.requeue_mail(pool.inner(), &id).await?)
@@ -254,13 +258,18 @@ pub async fn retry_outbox_action(
 
 #[tauri::command]
 pub async fn retry_failed_sync_actions(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     pool: State<'_, SqlitePool>,
 ) -> CommandResult<u64> {
-    Ok(state
+    let (count, drafts_changed) = state
         .queue
-        .requeue_failed_remote_mutations(pool.inner())
-        .await?)
+        .requeue_failed_remote_mutations_with_drafts(pool.inner())
+        .await?;
+    if drafts_changed {
+        let _ = app.emit("drafts:changed", ());
+    }
+    Ok(count)
 }
 
 #[tauri::command]

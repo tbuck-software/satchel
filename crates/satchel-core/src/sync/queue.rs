@@ -1177,14 +1177,27 @@ impl SyncQueue {
     }
 
     pub async fn requeue_failed_remote_mutations(&self, pool: &SqlitePool) -> Result<u64, String> {
+        let (count, _) = self
+            .requeue_failed_remote_mutations_with_drafts(pool)
+            .await?;
+        Ok(count)
+    }
+
+    /// Return the number requeued and whether any retried action changes the
+    /// optimistic draft projection, without querying again after worker wake.
+    pub async fn requeue_failed_remote_mutations_with_drafts(
+        &self,
+        pool: &SqlitePool,
+    ) -> Result<(u64, bool), String> {
         let now = Utc::now().to_rfc3339();
         let now_ms = Utc::now().timestamp_millis();
-        let changed = sqlx::query(
+        let changed = sqlx::query_scalar::<_, String>(
             "UPDATE sync_queue
              SET status = 'pending', retry_count = 0, next_retry_at = NULL,
                  last_error = NULL, updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE action_type IN (?, ?) AND status = 'failed'
-               AND COALESCE(last_error, '') NOT IN (?, ?)",
+               AND COALESCE(last_error, '') NOT IN (?, ?)
+             RETURNING id",
         )
         .bind(&now)
         .bind(now_ms)
@@ -1192,14 +1205,16 @@ impl SyncQueue {
         .bind(ACTION_SYNC_DRAFT)
         .bind(crate::sync::errors::IMAP_MOVE_COPY_NEEDS_REVIEW)
         .bind(SENT_COPY_HELD_ERROR_KEY)
-        .execute(pool)
+        .fetch_all(pool)
         .await
-        .map_err(|err| err.to_string())?
-        .rows_affected();
-        if changed > 0 {
+        .map_err(|err| err.to_string())?;
+        if !changed.is_empty() {
             self.notify.notify_one();
         }
-        Ok(changed)
+        let drafts_changed = changed
+            .iter()
+            .any(|id| id.starts_with("imap-draft-discard:"));
+        Ok((changed.len() as u64, drafts_changed))
     }
 }
 

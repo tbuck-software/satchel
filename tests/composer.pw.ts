@@ -118,6 +118,68 @@ for (const theme of ['dark', 'light'] as const) {
   }
 }
 
+for (const variant of ['untouched', 'blank editor change', 'changed subject', 'written reply', 'attachment only'] as const) {
+  test(`fresh reply: ${variant} closes with the right draft state`, async ({ page }) => {
+    if (variant === 'untouched' || variant === 'blank editor change') await page.clock.install();
+    await page.goto('/?mockSignatures=1');
+    const drafts = page.getByRole('region', { name: 'Unsent drafts' });
+    await drafts.getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(drafts).toHaveCount(0);
+    await page.getByRole('button', { name: 'Reply', exact: true }).first().click();
+    const composer = page.getByRole('dialog', { name: 'Compose email' });
+    const writer = composer.locator('.ProseMirror').first();
+    await expect(composer.locator('[data-composer-signature]')).toContainText('Kind regards');
+    await expect(composer.locator('[data-composer-history]')).toContainText(/On .+ wrote:/);
+    await expect(writer).toHaveText('');
+    await expect(composer.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+    const listDrafts = () => page.evaluate(async (mockModule) => {
+      const backend = await import(mockModule) as { sendCommand: (command: string) => Promise<Array<{ id: string }>> };
+      return (await backend.sendCommand('list_drafts')).map((draft) => draft.id);
+    }, '/src/services/backend/mock.ts');
+    const before = await listDrafts();
+    if (variant === 'blank editor change') {
+      await writer.press('Enter');
+      await writer.press('Space');
+      await expect(writer.locator('p')).toHaveCount(2);
+    }
+    if (variant === 'changed subject') {
+      await composer.getByTestId('compose-addressing').click();
+      await composer.getByRole('textbox', { name: 'Subject', exact: true }).fill('Re: Corrected subject');
+    }
+    if (variant === 'written reply') await writer.fill('An actual reply.');
+    if (variant === 'attachment only') {
+      await composer.locator('input[type="file"]').setInputFiles({
+        name: 'details.txt', mimeType: 'text/plain', buffer: Buffer.from('Reply attachment'),
+      });
+      await expect(composer.getByText('details.txt', { exact: true })).toBeVisible();
+    }
+    if (variant === 'untouched' || variant === 'blank editor change') {
+      await page.clock.fastForward(10_200);
+      expect(await listDrafts()).toEqual(before);
+    }
+    await composer.getByRole('button', { name: 'Close composer' }).click();
+    await expect(composer).toHaveCount(0);
+    if (variant === 'untouched' || variant === 'blank editor change') {
+      await expect(drafts).toHaveCount(0);
+      await expect(page.getByText('Saved as draft.', { exact: true })).toHaveCount(0);
+      expect(await listDrafts()).toEqual(before);
+    } else {
+      const reopen = page.locator('.toast__action').filter({ hasText: 'Continue editing' }).last();
+      const saved = await listDrafts();
+      expect(saved).toHaveLength(before.length + 1);
+      await reopen.click();
+      if (variant === 'changed subject') {
+        await composer.getByTestId('compose-addressing').click();
+        await expect(composer.getByRole('textbox', { name: 'Subject', exact: true })).toHaveValue('Re: Corrected subject');
+      }
+      if (variant === 'written reply') await expect(writer).toHaveText('An actual reply.');
+      if (variant === 'attachment only') await expect(composer.getByText('details.txt', { exact: true })).toBeVisible();
+      await composer.getByRole('button', { name: 'Close composer' }).click();
+      expect(await listDrafts()).toEqual(saved);
+    }
+  });
+}
+
 test('signature switches in place and survives saving and reopening a reply draft', async ({ page }) => {
   await page.goto('/?mockSignatures=1');
   // Reply resumes the fixture thread's unsent draft; start from a fresh reply.

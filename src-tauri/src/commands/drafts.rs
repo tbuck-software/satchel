@@ -39,8 +39,14 @@ pub async fn load_draft(
     pool: tauri::State<'_, crate::db::ReadPool>,
     write_pool: tauri::State<'_, SqlitePool>,
     id: String,
+    for_discard_undo: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> CommandResult<Option<DraftDto>> {
+    if for_discard_undo == Some(true) {
+        return satchel_core::drafts::snapshot_for_discard(pool.inner().as_ref(), &id)
+            .await
+            .map_err(CommandError::from);
+    }
     satchel_core::drafts::load(write_pool.inner(), pool.inner().as_ref(), &state.queue, &id)
         .await
         .map_err(CommandError::from)
@@ -48,11 +54,17 @@ pub async fn load_draft(
 
 #[tauri::command]
 pub async fn delete_draft(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> CommandResult<bool> {
-    satchel_core::drafts::discard(pool.inner(), &state.queue, &id)
+    use tauri::Emitter;
+    let pending = satchel_core::drafts::discard(pool.inner(), &state.queue, &id)
         .await
-        .map_err(CommandError::from)
+        .map_err(CommandError::from)?;
+    // Other open windows also need to observe the committed local projection,
+    // not wait for the provider worker to finish.
+    let _ = app.emit("drafts:changed", ());
+    Ok(pending)
 }

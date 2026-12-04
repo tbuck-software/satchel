@@ -42,8 +42,10 @@ export function useRowSwipe(options: {
   let swipeCommitTimer: number | null = null;
 
   const isTouchSwiping = computed(() => swipeTracking.value || swipeSettling.value);
+  // A zero-distance 3D transform still promotes an idle list row. WebKit
+  // can keep its old paint after a responsive resize until the row is hovered.
   const swipeSurfaceStyle = computed(() => ({
-    transform: `translate3d(${swipeOffset.value}px, 0, 0)`,
+    transform: swipeOffset.value === 0 ? 'none' : `translate3d(${swipeOffset.value}px, 0, 0)`,
   }));
   const swipeDirection = computed<'right' | 'left' | null>(() => {
     if (swipeOffset.value > 0) return 'right';

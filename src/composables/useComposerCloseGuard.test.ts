@@ -49,6 +49,7 @@ type CloseHandler = (event: { preventDefault: () => void }) => void | Promise<vo
 
 interface HarnessOptions {
   hasSavedDraft?: boolean;
+  hasMeaningfulContent?: () => boolean;
   embedded?: boolean;
   standalone?: boolean;
   supportsNativeWindow?: boolean;
@@ -89,6 +90,7 @@ function createHarness(options: HarnessOptions = {}) {
         supportsNativeWindow: options.supportsNativeWindow ?? true,
         initialized,
         currentState: () => state,
+        hasMeaningfulContent: options.hasMeaningfulContent,
         hasSavedDraft: () => options.hasSavedDraft ?? false,
         persistDraft,
         finishDraftPersistence,
@@ -181,6 +183,25 @@ describe('useComposerCloseGuard', () => {
 
     // Matches the opening state, but the disk holds "Hello world".
     expect(closeGuard.shouldConfirmClose()).toBe(true);
+  });
+
+  it('closes a standalone fresh reply without saving changes to blank markup', async () => {
+    const state = draftState({
+      to: ['sender@example.com'], cc: ['default@example.com'], subject: 'Re: Subject',
+      body: 'On Monday, Ada wrote:\n> Quoted text',
+      bodyHtml: '<p></p><blockquote>Quoted text</blockquote>',
+    });
+    const { closeGuard, setState, requestClose, persistDraft, destroy } = harness({
+      state, hasMeaningfulContent: () => false,
+    });
+    closeGuard.captureBaseline();
+    await closeGuard.installStandaloneCloseGuard();
+    setState({ ...state, bodyHtml: '<p></p><p></p><blockquote>Quoted text</blockquote>' });
+    requestClose();
+    await flushPromises();
+
+    expect(persistDraft).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledOnce();
   });
 
   it('treats clearing a saved draft as a change', async () => {

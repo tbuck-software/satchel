@@ -118,7 +118,8 @@ const threadTopics = computed(() => {
     .map((id) => topicsStore.byId(id))
     .filter((topic): topic is NonNullable<typeof topic> => topic !== undefined);
 });
-const messages = computed(() => (props.threadId ? messagesStore.getByThread(props.threadId) : []));
+const messages = computed(() => (props.threadId ? messagesStore.getByThread(props.threadId) : [])
+  .filter(message => !message.isDraft || !draftActions.isBusy(message.id)));
 const messagesLoading = computed(() =>
   props.threadId ? messagesStore.isLoading?.(props.threadId) ?? false : false,
 );
@@ -403,7 +404,7 @@ onMounted(() => {
 });
 
 // While this reader shows a thread, a change made elsewhere does not pull its
-// row out of the list (ADR 0022); the banner below says where it went.
+// row out of the list (ADR 0022); the header below says where it went.
 watch(() => props.threadId, (next, previous) => {
   if (previous) threadsStore.closeReader(previous);
   if (next) threadsStore.showInReader(next);
@@ -425,9 +426,7 @@ const leftListTitle = computed(() => {
   }
   return t(`thread.state.${current.workflowState}`);
 });
-const leftListComesBack = computed(() =>
-  thread.value?.workflowState === 'done' || thread.value?.workflowState === 'waiting',
-);
+const leftListComesBack = computed(() => thread.value?.workflowState === 'waiting');
 const leftListCanReturn = computed(() =>
   Boolean(thread.value) && thread.value?.workflowState !== 'inbox' && thread.value?.workflowState !== 'todo',
 );
@@ -1190,15 +1189,23 @@ function showEntireThread() {
               <AppIcon :icon="Clock" size="sm" />
               {{ $t('thread.row.back', { time: formatMessageTimestamp(thread.snoozeUntil) }) }}
             </span>
-            <span v-if="thread.workflowState === 'done'" class="thread-state">
-              <AppIcon :icon="Check" size="sm" />
-              {{ $t('common.done') }}
-            </span>
+            <div v-if="thread.workflowState === 'done'" class="thread-done">
+              <span class="thread-state">
+                <AppIcon :icon="Check" size="sm" />
+                {{ $t('common.done') }}
+              </span>
+              <AppButton class="thread-done__return" size="sm" variant="link" @click="keepInInbox">
+                {{ $t('thread.actions.moveToInbox') }}
+              </AppButton>
+            </div>
           </div>
+          <p v-if="leftList && thread.workflowState === 'done'" class="thread-done__hint">
+            {{ $t('thread.leftList.comesBack') }}
+          </p>
           <!-- The thread left this list while it was open — a send filed it,
                another device moved it. It stays until the reader moves on. -->
           <AppBanner
-            v-if="leftList && !showSelectionSummary"
+            v-if="leftList && thread.workflowState !== 'done' && !showSelectionSummary"
             class="thread-left-list-banner"
             tone="info"
             :title="leftListTitle"
@@ -1446,6 +1453,32 @@ function showEntireThread() {
 
 .thread-state--later svg {
   color: var(--text-accent);
+}
+
+.thread-done {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: var(--space-sm);
+  max-width: 100%;
+}
+
+.thread-done .thread-done__return {
+  min-height: 24px;
+  padding-inline: var(--space-xs);
+  color: var(--text-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.thread-reading-content--phone .thread-done .thread-done__return {
+  min-height: var(--touch-target);
+}
+
+.thread-done__hint {
+  margin: var(--space-2xs) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
 }
 
 /* The hairline under it parts the folded history from the open messages the

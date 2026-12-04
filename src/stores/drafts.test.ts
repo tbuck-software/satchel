@@ -131,22 +131,51 @@ describe('drafts store', () => {
     expect(drafts.scheduled.map((draft) => draft.id)).toEqual(['d-scheduled']);
   });
 
-  it('removes locally only after the backend confirmed deletion', async () => {
+  it('hides a draft while IPC is pending and only restores it on failure', async () => {
     listMock.mockResolvedValue([storedDraft()]);
     const drafts = useDraftsStore();
     await drafts.load();
 
-    deleteMock.mockRejectedValueOnce(new Error('foreign key constraint'));
-    await expect(drafts.remove('draft-1')).rejects.toThrow();
-    expect(drafts.items).toHaveLength(1);
+    let reject!: (error: Error) => void;
+    deleteMock.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    const failed = drafts.remove('draft-1');
+    expect(drafts.sorted).toHaveLength(0);
+    reject(new Error('foreign key constraint'));
+    await expect(failed).rejects.toThrow();
+    expect(drafts.sorted).toHaveLength(1);
 
     deleteMock.mockResolvedValueOnce(true);
     await expect(drafts.remove('draft-1')).resolves.toBe(true);
-    expect(drafts.items).toHaveLength(1);
-
-    deleteMock.mockResolvedValueOnce(false);
-    await drafts.remove('draft-1');
     expect(drafts.items).toHaveLength(0);
+  });
+
+  it('queues a discard despite a stalled Undo read, without a queued toast or a late resurrection', async () => {
+    vi.useFakeTimers();
+    try {
+      const row = storedDraft();
+      const drafts = useDraftsStore();
+      listMock.mockResolvedValueOnce([row]);
+      await drafts.load();
+      let finishSnapshot!: (draft: BackendDraft) => void;
+      vi.mocked(backendLoadDraft).mockImplementationOnce(() => new Promise(resolve => { finishSnapshot = resolve; }));
+      deleteMock.mockResolvedValueOnce(true);
+      const pending = useDraftActions().discard(row.id);
+      expect(drafts.sorted).toHaveLength(0);
+      expect(backendLoadDraft).toHaveBeenCalledWith(row.id, true);
+      expect(deleteMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(400);
+      await expect(pending).resolves.toBe(true);
+      expect(deleteMock).toHaveBeenCalledOnce();
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      listMock.mockResolvedValueOnce([]);
+      await drafts.load();
+      finishSnapshot(row);
+      await Promise.resolve();
+      expect(drafts.items).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('restores a deleted draft under its original id', async () => {

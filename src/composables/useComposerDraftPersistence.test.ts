@@ -40,6 +40,7 @@ interface HarnessOptions {
   remove?: (id: string) => Promise<void>;
   initialized?: boolean;
   initialContentUnsaved?: () => boolean;
+  hasMeaningfulContent?: () => boolean;
   intervalMs?: number;
   onCaughtUp?: () => void;
   onSaved?: (input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>) => void;
@@ -89,6 +90,7 @@ function createHarness(options: HarnessOptions = {}) {
       persistence = useComposerDraftPersistence({
         initialized,
         initialContentUnsaved: options.initialContentUnsaved,
+        hasMeaningfulContent: options.hasMeaningfulContent,
         sending,
         status,
         buildInput,
@@ -142,6 +144,47 @@ describe('useComposerDraftPersistence', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('does not save a changed-but-empty reply on autosave or quit', async () => {
+    vi.useFakeTimers();
+    const { body, bodyHtml, cc, initialized, persistence, save } = harness({
+      initialized: false,
+      hasMeaningfulContent: () => false,
+    });
+    cc.value = ['default@example.org'];
+    body.value = 'On Monday, Ada wrote:\n> Quoted text';
+    bodyHtml.value = '<p></p><blockquote>Quoted text</blockquote>';
+    initialized.value = true;
+    persistence.startAutosave();
+
+    bodyHtml.value = '<p></p><p></p><blockquote>Quoted text</blockquote>';
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(save).not.toHaveBeenCalled();
+    await expect(flushOpenComposerDrafts()).resolves.toBe(true);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('carries untouched reply context when the user explicitly moves it to another window', async () => {
+    const { save, cc, body, subject, persistence } = harness({ hasMeaningfulContent: () => false });
+    cc.value = ['default@example.org'];
+    body.value = 'On Monday, Ada wrote:\n> Quoted text';
+    subject.value = 'Re: Subject';
+
+    await expect(persistence.persistLatest()).resolves.toBeNull();
+    await expect(persistence.persistLatest({ silent: true, forWindowHandoff: true })).resolves.toBe('draft-stable-id');
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      threadId: 'thread-1', cc: cc.value, body: body.value, subject: subject.value,
+    }));
+  });
+
+  it('does not suppress updates to an already persisted draft', async () => {
+    const { body, persistence, save } = harness({ hasMeaningfulContent: () => false });
+    persistence.draftId.value = 'existing-reply';
+    persistence.serverRevision.value = 3;
+    body.value = '';
+    await expect(persistence.persistLatest()).resolves.toBe('existing-reply');
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ id: 'existing-reply', expectedRevision: 3, body: '' }));
   });
 
   it('flushes text already typed in a notification when quitting without touching the editor', async () => {

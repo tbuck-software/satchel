@@ -298,7 +298,7 @@ describe('threads.refreshHead', () => {
     threads.selectThread('t2');
     threads.showInReader('t2');
 
-    // Sending a reply files t2 as Done; the composer then reloads the list.
+    // Another client marks t2 as Done while this reader still shows it.
     listThreads.mockResolvedValueOnce(page([row('t1', '2026-08-08T06:00:00Z')], null, false) as never);
     await threads.load();
     vi.mocked(backendGetThreads).mockResolvedValueOnce([{

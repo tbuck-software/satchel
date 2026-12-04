@@ -33,7 +33,8 @@ export function useThreadReply() {
     ]);
     const scheduled = new Set(drafts.items.filter((draft) => draft.scheduled_for).map((draft) => draft.id));
     const shown = threadMessages
-      .filter((message) => message.isDraft && !unavailable.has(message.id) && !scheduled.has(message.id))
+      .filter((message) => message.isDraft && !unavailable.has(message.id) && !scheduled.has(message.id)
+        && !drafts.isDiscarding(message.id))
       .at(-1);
     if (shown) return shown.id;
     return drafts.sorted.find((draft) => draft.thread_id === threadId && !draft.scheduled_for && !unavailable.has(draft.id))?.id ?? null;

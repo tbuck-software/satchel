@@ -43,8 +43,8 @@ pub struct SentMessageWriteRequest {
     pub signature_variant: Option<String>,
     pub attachments: Vec<SentAttachmentMetadata>,
     /// The sender asked to follow up: the thread waits in Later for an
-    /// answer. Without it a reply leaves the thread's state to the caller
-    /// and a new thread starts as Done (ADR 0022).
+    /// answer. Without it a reply keeps the existing workflow state;
+    /// a new sent-only thread starts as Done (ADR 0023).
     pub awaits_reply: bool,
 }
 

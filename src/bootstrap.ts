@@ -72,7 +72,6 @@ import { useMessageLinks } from '@/composables/useMessageLinks';
 import { createCoalescingRunner } from '@/utils/coalescingRunner';
 import { createStartupEventBuffer } from '@/utils/startupEventBuffer';
 import { scheduleIdleWork } from '@/utils/idleWork';
-import { crashReportForClipboard } from '@/utils/crashReport';
 import { loadOmniSearch } from '@/components/navigation/loadOmniSearch';
 import { loadPublicSuffixTable } from '@/utils/externalLinks';
 
@@ -651,9 +650,15 @@ export function useAppBootstrap(): void {
     const registrations: { name: string; register: () => Promise<Disposer> }[] = [
       {
         name: 'drafts:changed',
-        register: () => listen('drafts:changed', bufferStartupEvent(() => {
+        register: () => listen<{ discard_error?: string; thread_id?: string | null } | null>('drafts:changed', bufferStartupEvent(({ payload }) => {
           void draftsStore.load();
           requestMailRefresh();
+          if (payload?.thread_id && payload.thread_id !== threadsStore.activeThreadId && messagesStore.hasThread(payload.thread_id)) {
+            void messagesStore.refreshThread(payload.thread_id);
+          }
+          if (payload?.discard_error) {
+            toast.error(t('drafts.deleteFailed', { error: backendErrorLabel(payload.discard_error) }));
+          }
         })),
       },
       {
@@ -879,33 +884,8 @@ export function useAppBootstrap(): void {
       try {
         const crashes = await backendPendingCrashReports();
         if (crashes.length > 0 && !bootstrapDisposed) {
-          const toast = useToast();
-          const latestCrash = crashes.at(-1)!;
-          const wasAnr = latestCrash.raw.startsWith('==== android anr at ');
-          // The raw payload stays out of the message — it is a multi-line
-          // technical dump that wraps over half the phone screen. The report
-          // remains reachable through the copy action; the toast must stay
-          // sticky because this read drains the backend's pending crashes.
-          toast.error(
-            wasAnr
-              ? t('app.crash.notResponding')
-              : t('app.crash.crashed'),
-            {
-              timeout: 0,
-              action: {
-                label: t('app.crash.copyReport'),
-                handler: async () => {
-                  try {
-                    if (!navigator.clipboard) throw new Error('Clipboard unavailable');
-                    await navigator.clipboard.writeText(crashReportForClipboard(latestCrash.raw));
-                    toast.success(t('app.crash.copied'));
-                  } catch {
-                    toast.error(t('app.crash.copyFailed'));
-                  }
-                },
-              },
-            },
-          );
+          const { showCrashReport } = await import('@/composables/showCrashReport');
+          if (!bootstrapDisposed) showCrashReport(crashes.at(-1)!.raw);
         }
       } catch (err) {
         console.warn('crash report check failed', err);
