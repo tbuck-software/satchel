@@ -101,6 +101,29 @@ for (const undo of ['keyboard', 'toast'] as const) {
   });
 }
 
+test('Done can be undone through the visible button even if list refresh never returns', async ({ page }) => {
+  // Use the real store, workflow IPC mock and user-facing controls. Block
+  // only projection reads after startup, not the action or its Undo write.
+  await page.evaluate(async () => {
+    const storePath = '/src/stores/threads.ts';
+    const { useThreadsStore } = await import(storePath) as {
+      useThreadsStore: () => { refreshHead: () => Promise<void> };
+    };
+    useThreadsStore().refreshHead = () => {
+      document.body.dataset.testRefreshBlocked = 'true';
+      return new Promise(() => {});
+    };
+  });
+
+  const row = page.locator('[data-list-target-key="thread:th-7"]');
+  await page.locator('.thread-toolbar__done').click();
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('body')).toHaveAttribute('data-test-refresh-blocked', 'true');
+  await page.locator('.undo-fab__main').first().click();
+  await expect(row).toHaveAttribute('aria-selected', 'true', { timeout: 8_000 });
+  await expect(page.locator('h1', { hasText: 'Google AI Studio quota warning' })).toBeVisible();
+});
+
 for (const trigger of ['keyboard', 'reader'] as const) {
   test(`bulk Done through ${trigger} and undo keep the same selection`, async ({ page }) => {
     await page.keyboard.press('k');
