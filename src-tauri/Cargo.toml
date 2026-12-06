@@ -40,6 +40,8 @@ sha2 = "0.11"
 sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio-rustls"] }
 tar = { version = "0.4", default-features = false }
 tauri = { version = "2", features = [] }
+# Copies after an async gap: WebKit refuses `navigator.clipboard` once the gesture is spent.
+tauri-plugin-clipboard-manager = "2.5"
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
@@ -75,8 +77,6 @@ tauri-plugin-autostart = "2"
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls"] }
 semver = "1"
 tauri-plugin-single-instance = "2"
-# Paste without formatting (Cmd/Ctrl+Shift+V) is a hardware-keyboard shortcut.
-tauri-plugin-clipboard-manager = "2.5"
 
 # The Android side of `rustls-platform-verifier` needs a JNI init call from the
 # notification worker; the trust store itself is configured in `satchel-core`.

@@ -1359,6 +1359,7 @@
     "profile": {
       "allMail": "Alle E-Mails",
       "blockConfirm": "{email} wirklich blockieren?",
+      "copyAddress": "Adresse kopieren",
       "delete": "Kontakt löschen",
       "deleteConfirm": "Gespeicherten Kontakt für {email} löschen? Notizen und das festgelegte Bild verschwinden mit. Die Mail bleibt.",
       "deleteFailed": "Der Kontakt konnte nicht gelöscht werden: {error}",
@@ -1646,12 +1647,10 @@
       "copied": "In die Zwischenablage kopiert",
       "copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen",
       "copyLink": "Link kopieren",
-      "copyLinkText": "Linktext kopieren",
-      "copyMarkdown": "Nachricht als Markdown kopieren",
+      "copyLinkText": "Text kopieren",
       "copyMessage": "Nachricht kopieren",
-      "copySelection": "Ausgewählten Text kopieren",
       "label": "Nachrichtenaktionen",
-      "openLink": "Im Browser öffnen"
+      "openLink": "Öffnen"
     },
     "document": {
       "frameTitle": "E-Mail-Inhalt"

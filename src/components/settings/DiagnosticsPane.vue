@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { writeClipboardText } from '@/services/clipboard';
 import { Bell, CircleCheck, LockOpen } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import {
@@ -184,7 +185,7 @@ async function loadBuild() {
 async function copyReport() {
   copying.value = true;
   try {
-    await navigator.clipboard.writeText(await backendDiagnosticsReport());
+    await writeClipboardText(await backendDiagnosticsReport());
     toast.success(t('settings.diagnostics.report.copied'));
   } catch (err) {
     toast.error(translateBackendError(err) ?? t('settings.diagnostics.report.copyFailed'));

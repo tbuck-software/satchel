@@ -26,6 +26,8 @@
     "fs:allow-remove",
     "deep-link:default",
     "opener:allow-open-url",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text",
     "allow-app-commands",
     "fs:deny-default",
     {

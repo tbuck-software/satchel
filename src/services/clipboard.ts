@@ -1,14 +1,21 @@
 import { backendSupportsNativeCommands } from '@/services/backend/native';
-import { isMobileRuntime } from '@/utils/runtimeShell';
 
-/** Native writes also work after fetching a body has consumed the browser's user gesture. */
+/**
+ * Natively wherever the app runs in a shell: WebKit refuses
+ * `navigator.clipboard.writeText` once fetching a body has used up the
+ * click's user gesture, on the phone as on the desktop.
+ */
 export async function writeClipboardText(text: string): Promise<void> {
-  if (backendSupportsNativeCommands() && !isMobileRuntime()) {
-    const { writeText } = await import('@tauri-apps/plugin-clipboard-manager');
-    await writeText(text);
-  } else {
-    await navigator.clipboard.writeText(text);
+  if (backendSupportsNativeCommands()) {
+    try {
+      const { writeText } = await import('@tauri-apps/plugin-clipboard-manager');
+      await writeText(text);
+      return;
+    } catch (error) {
+      if (!navigator.clipboard) throw error;
+    }
   }
+  await navigator.clipboard.writeText(text);
 }
 
 /**

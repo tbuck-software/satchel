@@ -11,6 +11,7 @@
  * the fingerprint and the end date.
  */
 import { computed, ref, watch } from 'vue';
+import { writeClipboardText } from '@/services/clipboard';
 import { useI18n } from 'vue-i18n';
 import ModalShell from '@/components/ui/ModalShell.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -77,12 +78,8 @@ useDismissableOnTop(() => accountId.value !== null, () => {
 
 async function copyNote() {
   copyFailed.value = false;
-  if (!navigator.clipboard) {
-    copyFailed.value = true;
-    return;
-  }
   try {
-    await navigator.clipboard.writeText(note.value);
+    await writeClipboardText(note.value);
     toast.success(t('common.copied'));
   } catch {
     copyFailed.value = true;

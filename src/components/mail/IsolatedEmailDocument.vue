@@ -1,13 +1,13 @@
-<script lang="ts">
-/** The frame a click last went into; quoted parts render frames of their own. */
-let lastClickedFrame: HTMLIFrameElement | null = null;
-</script>
-
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { LinkInteraction, MailContextInteraction } from '@/utils/externalLinks';
 import { visibleLinkText } from '@/utils/linkLabel';
 import { buildEmailCsp } from '@/utils/emailCsp';
+import { hasHoverCapablePointer } from '@/utils/pointerCapabilities';
+import {
+  activeMailFrame, activeMailFrameSelection, selectMailFrame, setActiveMailFrame,
+} from '@/utils/mailFrameSelection';
+import { selectionClipboard, writeClipboardPayload } from '@/utils/selectionClipboard';
 import AppButton from '@/components/ui/AppButton.vue';
 
 const props = withDefaults(defineProps<{
@@ -77,8 +77,6 @@ type LinkHotspot = {
 const frameRef = ref<HTMLIFrameElement | null>(null);
 const hostRef = ref<HTMLElement | null>(null);
 const linkHotspots = ref<LinkHotspot[]>([]);
-const selectionHotspots = ref<DOMRect[]>([]);
-let selectionFrameId: number | null = null;
 let hotspotFrameId: number | null = null;
 let frameDocument: Document | null = null;
 let contentResizeObserver: ResizeObserver | null = null;
@@ -357,15 +355,16 @@ function onFrameClick(event: Event) {
   emit('open-link', linkInteraction(anchor));
 }
 
+/** Only links get the app's menu (see EmailRenderer `onContextMenu`); text keeps the system's. */
 function onFrameContextMenu(event: MouseEvent) {
+  const anchor = linkFromEvent(event);
+  if (!anchor) return;
   event.preventDefault();
   const rect = frameRef.value?.getBoundingClientRect();
-  const anchor = linkFromEvent(event);
   emit('context-menu', {
     x: (rect?.left ?? 0) + event.clientX,
     y: (rect?.top ?? 0) + event.clientY,
-    link: anchor ? linkInteraction(anchor) : null,
-    selection: frameRef.value?.contentWindow?.getSelection()?.toString() ?? '',
+    link: linkInteraction(anchor),
   });
 }
 
@@ -380,7 +379,9 @@ function onFrameContextMenu(event: MouseEvent) {
  *
  * One rect per line box, because a link that wraps needs a target per line. The
  * container itself stays `pointer-events: none` so selecting mail text keeps
- * working everywhere except on the links themselves.
+ * working everywhere except on the links themselves. Nothing else may cover
+ * the text: a target over a selection took the mouse away from the frame, and
+ * dragging, triple-clicking or shift-clicking there stopped selecting.
  *
  * Anchors whose href `buildIsolatedDocument` removed are skipped: a link the
  * assessment rejected has to stay inert.
@@ -441,61 +442,27 @@ function hotspotInteraction(hotspot: LinkHotspot): LinkInteraction {
 }
 
 function hotspotContextMenu(event: MouseEvent, hotspot: LinkHotspot) {
-  emit('context-menu', {
-    x: event.clientX, y: event.clientY, link: hotspotInteraction(hotspot),
-    selection: frameRef.value?.contentWindow?.getSelection()?.toString() ?? '',
-  });
+  emit('context-menu', { x: event.clientX, y: event.clientY, link: hotspotInteraction(hotspot) });
 }
 
-function onContextMenuKey(event: KeyboardEvent, hotspot?: LinkHotspot) {
+/** Cmd/Ctrl+A after a click into the mail selects the mail, not the app around it. */
+function onHostKeyDown(event: KeyboardEvent) {
+  const frame = frameRef.value;
+  if (
+    frame && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+    && event.key.toLowerCase() === 'a' && selectMailFrame(frame)
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
+function onContextMenuKey(event: KeyboardEvent, hotspot: LinkHotspot) {
   if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   event.preventDefault();
   event.stopPropagation();
-  emit('context-menu', {
-    x: rect.left, y: rect.top,
-    link: hotspot ? hotspotInteraction(hotspot) : null,
-    selection: frameRef.value?.contentDocument?.getSelection()?.toString() ?? '',
-  });
-}
-
-/** WebKit's selection still changes in the frame even when its listener cannot run. */
-function trackSelection() {
-  const selection = frameRef.value?.contentDocument?.getSelection();
-  const rects = selection && !selection.isCollapsed && selection.rangeCount
-    ? Array.from(selection.getRangeAt(0).getClientRects()).filter(rect => rect.width > 0 && rect.height > 0)
-    : [];
-  if (rects.length !== selectionHotspots.value.length || rects.some((rect, index) => {
-    const previous = selectionHotspots.value[index];
-    return !previous || rect.x !== previous.x || rect.y !== previous.y
-      || rect.width !== previous.width || rect.height !== previous.height;
-  })) {
-    selectionHotspots.value = rects;
-  }
-  selectionFrameId = requestAnimationFrame(trackSelection);
-}
-
-function startSelectionTracking() {
-  if (selectionFrameId === null) trackSelection();
-}
-
-function stopSelectionTracking() {
-  if (selectionFrameId === null) return;
-  cancelAnimationFrame(selectionFrameId);
-  selectionFrameId = null;
-  selectionHotspots.value = [];
-}
-
-function selectionContextMenu(event: MouseEvent) {
-  emit('context-menu', {
-    x: event.clientX, y: event.clientY, link: null,
-    selection: frameRef.value?.contentDocument?.getSelection()?.toString() ?? '',
-  });
-}
-
-function clearSelection() {
-  frameRef.value?.contentDocument?.getSelection()?.removeAllRanges();
-  selectionHotspots.value = [];
+  emit('context-menu', { x: rect.left, y: rect.top, link: hotspotInteraction(hotspot) });
 }
 
 function onFrameMouseOver(event: Event) {
@@ -539,56 +506,57 @@ function onFrameKeyDown(event: KeyboardEvent) {
  * listener, so in WKWebView a click into the text left every shortcut dead
  * until the next click outside. The selection stays in the frame; `onCopy`
  * keeps Cmd+C working on it. Tab reaches the parent document's link targets.
+ *
+ * Only with a mouse or trackpad: on a phone there are no shortcuts to save,
+ * and moving focus out of the frame would end the long-press selection.
  */
 function onWindowBlur() {
   // The parent's activeElement moves to the frame once the blur is through.
   window.setTimeout(() => {
     const frame = frameRef.value;
     if (!frame || document.activeElement !== frame) return;
-    lastClickedFrame = frame;
-    hostRef.value?.focus({ preventScroll: true });
-    startSelectionTracking();
+    setActiveMailFrame(frame);
+    if (hasHoverCapablePointer()) hostRef.value?.focus({ preventScroll: true });
   }, 0);
 }
 
-function frameSelectionText(): string {
+/** A click elsewhere in the app ends the mail's selection, as it would a page's own. */
+function onDocumentPointerDown(event: PointerEvent) {
   const frame = frameRef.value;
-  if (!frame || frame !== lastClickedFrame) return '';
-  const parentSelection = document.getSelection();
-  if (parentSelection && !parentSelection.isCollapsed && parentSelection.toString()) return '';
-  return frame.contentDocument?.getSelection()?.toString() ?? '';
+  if (!frame || activeMailFrame() !== frame || event.button !== 0) return;
+  const target = event.target as Element | null;
+  if (hostRef.value?.contains(target)) return;
+  // Buttons and menus leave a page's selection alone too.
+  if (target?.closest?.('button, a, input, textarea, select, label, [role="button"], [role="menu"], [role="menuitem"]')) return;
+  setActiveMailFrame(null);
+  frame.contentDocument?.getSelection()?.removeAllRanges();
 }
 
 /** WebKit only enables Copy for a document without a selection when this is cancelled. */
 function onBeforeCopy(event: Event) {
-  if (frameSelectionText()) event.preventDefault();
+  if (activeMailFrameSelection(frameRef.value)) event.preventDefault();
 }
 
 function onCopy(event: ClipboardEvent) {
-  const text = frameSelectionText();
-  if (!text || !event.clipboardData) return;
-  const range = frameRef.value?.contentDocument?.getSelection()?.getRangeAt(0);
-  // Serialize in an inert document: nodes adopted into this one would start
-  // loads under the app's CSP instead of the mail's.
-  const holder = document.implementation.createHTMLDocument('').createElement('div');
-  if (range) holder.appendChild(range.cloneContents());
-  event.clipboardData.setData('text/plain', text);
-  if (holder.innerHTML) event.clipboardData.setData('text/html', holder.innerHTML);
-  event.preventDefault();
+  const selection = activeMailFrameSelection(frameRef.value);
+  // The dark reader rewrote the mail's inline colours; those must not paste.
+  const payload = selection ? selectionClipboard(selection) : null;
+  if (payload) writeClipboardPayload(event, payload);
 }
 
 onMounted(() => {
   window.addEventListener('blur', onWindowBlur);
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
   document.addEventListener('beforecopy', onBeforeCopy);
   document.addEventListener('copy', onCopy);
 });
 
 onBeforeUnmount(() => {
-  stopSelectionTracking();
   window.removeEventListener('blur', onWindowBlur);
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
   document.removeEventListener('beforecopy', onBeforeCopy);
   document.removeEventListener('copy', onCopy);
-  if (lastClickedFrame === frameRef.value) lastClickedFrame = null;
+  if (activeMailFrame() === frameRef.value) setActiveMailFrame(null);
 });
 
 function resizeFrame() {
@@ -757,10 +725,7 @@ onBeforeUnmount(() => {
     class="satchel-email-host"
     :class="{ 'satchel-email-host--pass-through-touch-scroll': props.passThroughTouchScroll }"
     tabindex="-1"
-    @keydown="onContextMenuKey($event)"
-    @focusout="stopSelectionTracking"
-    @pointerenter="startSelectionTracking"
-    @pointerleave="stopSelectionTracking"
+    @keydown="onHostKeyDown"
   >
     <iframe
       ref="frameRef"
@@ -773,15 +738,6 @@ onBeforeUnmount(() => {
       @load="startSettleLoop"
     />
     <div class="satchel-email-hotspots">
-      <div
-        v-for="(rect, index) in selectionHotspots"
-        :key="index"
-        class="satchel-email-selection"
-        aria-hidden="true"
-        :style="{ left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` }"
-        @pointerdown.left="clearSelection"
-        @contextmenu.prevent.stop="selectionContextMenu"
-      />
       <AppButton
         v-for="hotspot in linkHotspots"
         :key="`${hotspot.key}-${hotspot.href}`"
@@ -831,17 +787,9 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.satchel-email-selection,
 .satchel-email-hotspot {
   position: absolute;
   pointer-events: auto;
-}
-
-.satchel-email-selection {
-  cursor: text;
-}
-
-.satchel-email-hotspot {
   cursor: pointer;
 }
 

@@ -143,7 +143,7 @@ async function importIntoAccount() {
 </script>
 
 <template>
-  <main class="viewer">
+  <main class="viewer" data-reader-copy>
     <EmptyState v-if="loading" :title="t('viewer.loading')">
       <template #icon><AppIcon :icon="Mail" size="lg" /></template>
     </EmptyState>

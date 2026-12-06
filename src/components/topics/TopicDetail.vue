@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
+import { writeClipboardText } from '@/services/clipboard';
 import { useConnectionStore } from '@/stores/connection';
 import { useAccountsStore } from '@/stores/accounts';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -568,7 +569,7 @@ async function copyAsMarkdown() {
     lines.push('');
   }
   try {
-    await navigator.clipboard.writeText(lines.join('\n').trimEnd() + '\n');
+    await writeClipboardText(lines.join('\n').trimEnd() + '\n');
     toast.success(t('topics.toast.markdownCopied'));
   } catch {
     toast.error(t('topics.toast.copyFailed'));

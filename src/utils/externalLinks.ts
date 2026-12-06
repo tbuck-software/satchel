@@ -94,11 +94,11 @@ export interface LinkInteraction {
   anchor: LinkAnchorRect;
 }
 
+/** A context menu on a mail link; text keeps the platform's own menu. */
 export interface MailContextInteraction {
   x: number;
   y: number;
-  link: LinkInteraction | null;
-  selection?: string;
+  link: LinkInteraction;
 }
 
 const EMAIL_ADDRESS_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { writeClipboardText } from '@/services/clipboard';
 import { Puzzle } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
@@ -481,7 +482,7 @@ async function generateKey() {
 async function copyPublicKey() {
   if (!generatedPublicKey.value) return;
   try {
-    await navigator.clipboard.writeText(generatedPublicKey.value);
+    await writeClipboardText(generatedPublicKey.value);
     statusText.value = t('settings.pgp.publicKeyCopied');
   } catch {
     statusText.value = t('settings.pgp.publicKeyCopyFailed');

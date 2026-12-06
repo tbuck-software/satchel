@@ -61,7 +61,7 @@ async function renderMail(page: Page, bodyHtml: string) {
   return frame.contentFrame();
 }
 
-test('copies the exact button URL and complete message through the mail context menu', async ({ page }) => {
+test('copies a mail link and its label through the link menu', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -72,43 +72,24 @@ test('copies the exact button URL and complete message through the mail context 
   await renderMail(page, `<p>Complete introduction.</p><a href="${url}">Sign in</a><p>Complete footer.</p>`);
   const point = await mailLinkPoint(page, 'Sign in');
   await page.mouse.click(point.x, point.y, { button: 'right' });
-  await page.getByRole('menuitem', { name: 'Copy link', exact: true }).click();
+  const menu = page.getByRole('menu', { name: 'Message actions' });
+  // A link menu: whole-message copies live in the message's own menus.
+  await expect(menu.getByRole('menuitem')).toHaveText(['Open', 'Copy link', 'Copy text']);
+  await menu.getByRole('menuitem', { name: 'Copy link', exact: true }).click();
   await expect.poll(() => page.locator('html').getAttribute('data-copied-text')).toBe(url);
   await page.mouse.click(point.x, point.y, { button: 'right' });
-  await page.getByRole('menuitem', { name: 'Copy message as Markdown', exact: true }).click();
-  const copied = await page.locator('html').getAttribute('data-copied-text');
-  expect(copied).toContain(`[Sign in](${url})`);
-  expect(copied).toContain('Complete introduction.');
-  expect(copied).toContain('Complete footer.');
-  await page.mouse.click(point.x, point.y, { button: 'right' });
-  await page.getByRole('menuitem', { name: 'Copy link text', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Copy text', exact: true }).click();
   await expect.poll(() => page.locator('html').getAttribute('data-copied-text')).toBe('Sign in');
   await page.mouse.click(point.x, point.y, { button: 'right' });
-  await page.getByRole('menuitem', { name: 'Copy message', exact: true }).click();
-  const plain = await page.locator('html').getAttribute('data-copied-text');
-  expect(plain).toContain(`Sign in (${url})`);
-  expect(plain).toContain('Complete footer.');
-  await page.mouse.click(point.x, point.y, { button: 'right' });
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('menu', { name: 'Message actions' })).toHaveCount(0);
-  await page.locator('iframe.satchel-email-document').evaluate(element => {
-    const doc = (element as HTMLIFrameElement).contentDocument!;
-    const range = doc.createRange();
-    range.selectNodeContents(doc.querySelector('p')!);
-    const selection = doc.defaultView!.getSelection()!;
-    selection.removeAllRanges();
-    selection.addRange(range);
-  });
-  await page.mouse.click(point.x, point.y, { button: 'right' });
-  await page.getByRole('menuitem', { name: 'Copy selected text', exact: true }).click();
-  await expect.poll(() => page.locator('html').getAttribute('data-copied-text')).toBe('Complete introduction.');
+  await expect(menu).toHaveCount(0);
 });
 
 test('opening a link from the context menu keeps the destination protection', async ({ page }) => {
   await renderMail(page, '<a href="https://localhost/login">Sign in</a>');
   const point = await mailLinkPoint(page, 'Sign in');
   await page.mouse.click(point.x, point.y, { button: 'right' });
-  await page.getByRole('menuitem', { name: 'Open in browser', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Open', exact: true }).click();
   await expect(page.getByRole('alertdialog', { name: 'Check the link before opening' })).toBeVisible();
 });
 
@@ -122,7 +103,7 @@ test('opens a mail link with Tab and Enter', async ({ page }) => {
   await expect(page.getByRole('alertdialog', { name: 'Check the link before opening' })).toBeVisible({ timeout: 5000 });
 });
 
-test('opens the message actions on selected HTML text', async ({ page }) => {
+test('leaves selected mail text to the platform: nothing covers it, no app menu opens', async ({ page }) => {
   const mail = await renderMail(page, '<p><strong>Selectable introduction.</strong></p><a href="https://localhost/login">Sign in</a>');
   const text = mail.getByText('Selectable introduction.');
   await expect(text).toBeVisible();
@@ -138,10 +119,33 @@ test('opens the message actions on selected HTML text', async ({ page }) => {
   });
   const frame = await page.locator('iframe.satchel-email-document').boundingBox();
   if (!frame) throw new Error('mail frame not found');
-  await page.mouse.move(frame.x + point.x, frame.y + point.y);
-  await expect(page.locator('.satchel-email-selection').first()).toBeVisible();
-  await page.mouse.click(frame.x + point.x, frame.y + point.y, { button: 'right' });
-  await expect(page.getByRole('menuitem', { name: 'Copy selected text' })).toBeVisible();
+  // A target over the selection took the pointer from the frame: dragging,
+  // triple-clicking and shift-clicking there stopped selecting.
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, { x: frame.x + point.x, y: frame.y + point.y });
+  expect(hit).toBe('IFRAME');
+  const prevented = await text.evaluate((element) => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(false);
+  await expect(page.getByRole('menu', { name: 'Message actions' })).toHaveCount(0);
+});
+
+test('Select All after a click into the mail selects the mail, not the app', async ({ page, browserName }) => {
+  // Chromium's input acks stall on a scriptless frame; WebKit is the engine the app ships on.
+  test.skip(browserName !== 'webkit', 'WebKit only');
+  // Markup the reader cannot show as plain text, so it renders in the frame.
+  const mail = await renderMail(page, '<p><strong>First paragraph.</strong></p><p>Second paragraph.</p>');
+  const frame = page.locator('iframe.satchel-email-document');
+  const text = await mail.getByText('First paragraph.').boundingBox();
+  if (!text) throw new Error('mail text not found');
+  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.className)).toContain('satchel-email-host');
+  await page.keyboard.press('ControlOrMeta+A');
+  expect(await page.evaluate(() => document.getSelection()?.toString() ?? '')).toBe('');
+  const selected = await frame.evaluate((element) => (element as HTMLIFrameElement).contentDocument?.getSelection()?.toString() ?? '');
+  expect(selected.replace(/\s+/g, ' ').trim()).toBe('First paragraph. Second paragraph.');
 });
 
 test('blends sender canvas backgrounds into the dark reader while retaining coloured panels', async ({ page }) => {
@@ -609,6 +613,29 @@ test('copies mail text without loading its images in the app document', async ({
   expect(html).toContain('tracker.example.test/copied');
   await page.waitForTimeout(500);
   expect(requests).toEqual([]);
+});
+
+test('a copy out of the dark reader leaves the colours it rewrote behind', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('satchel.theme', 'dark'));
+  const mail = await renderMail(page, '<p id="copied" style="color:#222222">Dark <strong>ink</strong> on <a href="https://example.test/">paper</a></p>');
+  // The dark reader rewrites inline colours to light ones in the frame.
+  await expect.poll(() => mail.locator('#copied').getAttribute('style')).not.toBe('color:#222222');
+  await mail.getByText('Dark').click();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).not.toBe('IFRAME');
+  const copied = await page.evaluate(() => {
+    const doc = document.querySelector<HTMLIFrameElement>('iframe.satchel-email-document')?.contentDocument;
+    const paragraph = doc?.getElementById('copied');
+    if (!doc || !paragraph) return null;
+    const range = doc.createRange();
+    range.selectNodeContents(paragraph);
+    doc.getSelection()?.removeAllRanges();
+    doc.getSelection()?.addRange(range);
+    const clipboardData = new DataTransfer();
+    document.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+    return { text: clipboardData.getData('text/plain'), html: clipboardData.getData('text/html') };
+  });
+  expect(copied?.text.trim()).toBe('Dark ink on paper');
+  expect(copied?.html).toBe('Dark <strong>ink</strong> on <a href="https://example.test/">paper</a>');
 });
 
 test('resend prefill mounts the real editor without fetching foreign tracking pixels', async ({ page }) => {
