@@ -477,7 +477,7 @@ function onDragStart(event: DragEvent) {
 
     <div
       data-swipe-surface
-      class="thread-row__surface relative grid h-full grid-cols-[auto_minmax(0,1fr)] items-center gap-3 rounded-xl px-3"
+      class="thread-row__surface relative grid h-full grid-cols-[auto_minmax(0,1fr)] items-center rounded-xl"
       :class="[
         // The open thread looks the same whether a click or `j` opened it; the
         // cursor's tint is for rows the keys reach without opening them.
@@ -521,7 +521,7 @@ function onDragStart(event: DragEvent) {
     </span>
 
     <div class="relative flex min-h-0 min-w-0 flex-col justify-center">
-      <div class="thread-row-header grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+      <div class="thread-row-header grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start">
         <span class="flex min-w-0 items-center gap-1.5">
           <span
             v-if="props.thread.hasDraft"
@@ -774,6 +774,9 @@ function onDragStart(event: DragEvent) {
 
 .thread-row__surface {
   z-index: 2;
+  /* Set by ThreadGroupList from its width, never by a container query here. */
+  gap: var(--thread-row-inset, 12px);
+  padding-inline: var(--thread-row-inset, 12px);
   /* One variable per state, so the quick actions can fade the text out
      into the very fill the row has. */
   --row-bg: var(--bg-list);
@@ -1034,6 +1037,7 @@ function onDragStart(event: DragEvent) {
 }
 
 .thread-row-header {
+  gap: var(--thread-row-header-gap, 8px);
   padding-right: calc(2 * var(--space-2xl) + var(--space-xs));
 }
 
@@ -1051,13 +1055,6 @@ function onDragStart(event: DragEvent) {
     --row-actions-events: auto;
   }
 }
-/* Inside the row only: the wrapper height comes from the virtualizer's
-   constants, and a container query that moved it drifted the scrolling. */
-@container (max-width: 360px) {
-  .thread-row__surface { gap: 9px; padding-inline: 9px; }
-  .thread-row-header { gap: 4px; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .thread-row--leaving,
   .thread-row__done-cue,

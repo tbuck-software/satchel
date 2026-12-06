@@ -141,3 +141,51 @@ describe('thread list row heights', () => {
     }
   });
 });
+
+/*
+ * WebKit kept a stale container-query result per row: idle rows sat 6px off
+ * the hovered one until each was hovered once. The list now decides the inset
+ * for all rows and hands it down like the heights.
+ */
+describe('thread row inset', () => {
+  const ROW_SOURCE = readFileSync(
+    join(process.cwd(), 'src/components/mail/ThreadListItem.vue'),
+    'utf8',
+  );
+
+  it('keeps width queries out of the row', () => {
+    expect(ROW_SOURCE).not.toMatch(/@container/);
+    expect(ROW_SOURCE).toContain('var(--thread-row-inset');
+  });
+
+  it('derives the inset from the list width, scrollbar included', async () => {
+    let observed: ResizeObserverCallback | null = null;
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) { observed = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const wrapper = shallowMount(ThreadGroupList, {
+        props: { items: [], selectedThreadIds: [], senderReviewSetupComplete: true, bulkBusy: false },
+      });
+      const resize = async (width: number) => {
+        const entry = { borderBoxSize: [{ inlineSize: width, blockSize: 600 }] };
+        observed!([entry as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        await wrapper.vm.$nextTick();
+        return wrapper.get('.thread-list-scroller').attributes('style') ?? '';
+      };
+
+      expect(await resize(367)).toContain('--thread-row-inset: 12px');
+      expect(await resize(366)).toContain('--thread-row-inset: 9px');
+      expect(await resize(366)).toContain('--thread-row-header-gap: 4px');
+      // A detached list reports no width; the rows keep their inset.
+      expect(await resize(0)).toContain('--thread-row-inset: 9px');
+      expect(await resize(407)).toContain('--thread-row-header-gap: 8px');
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+});

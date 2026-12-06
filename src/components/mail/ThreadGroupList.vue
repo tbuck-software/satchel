@@ -156,6 +156,13 @@ const PHONE_PRIORITY_ROW_HEIGHT = 44;
 const SLIM_REVIEW_ROW_HEIGHT = 48;
 const FOLDER_CARD_GAP = 2;
 const FOLDER_SECTION_FOOTER_HEIGHT = 12;
+/*
+ * At or below this list width, scrollbar included, thread rows tighten their
+ * inset. The list decides once for all rows: a container query per row left
+ * WebKit rows on a stale result until hovered. The scrollbar is counted
+ * because macOS swaps overlay and classic scrollbars with the input device.
+ */
+const COMPACT_ROW_MAX_WIDTH = 366;
 
 const phoneTypeScale = ref(
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -187,9 +194,13 @@ const reviewSectionPadding = computed(() => {
 /** The review row sits inside a thread-height wrapper, inset two pixels a side. */
 const reviewRowHeight = computed(() => rows.value.thread - 4);
 
+const compactRows = ref(false);
+
 /** The heights the markup needs, as custom properties on the scroller root. */
 const rowHeights = computed(() => ({
   '--thread-row-h': `${rows.value.thread}px`,
+  '--thread-row-inset': compactRows.value ? '9px' : '12px',
+  '--thread-row-header-gap': compactRows.value ? '4px' : '8px',
   '--date-header-h': `${rows.value.dateHeader}px`,
   '--bucket-h': `${BUCKET_HEIGHT - 4}px`,
   '--folder-card-h': `${rows.value.folderCard}px`,
@@ -505,6 +516,11 @@ function refreshViewportHeight() {
   viewportHeight.value = scrollerRef.value?.clientHeight ?? 0;
 }
 
+function refreshRowInset(width = scrollerRef.value?.offsetWidth ?? 0) {
+  // jsdom and a detached list report 0; keep the last real answer.
+  if (width > 0) compactRows.value = width <= COMPACT_ROW_MAX_WIDTH;
+}
+
 // Start fetching roughly two viewports before the end so the next page is
 // usually there by the time the user reaches it.
 const LOAD_MORE_THRESHOLD_PX = 1200;
@@ -720,11 +736,13 @@ onMounted(() => {
     phoneTypeQuery.addEventListener('change', onPhoneTypeChange);
   }
   refreshViewportHeight();
+  refreshRowInset();
   maybeLoadMore();
 
   if (typeof ResizeObserver !== 'undefined' && scrollerRef.value) {
-    resizeObserver = new ResizeObserver(() => {
+    resizeObserver = new ResizeObserver((entries) => {
       refreshViewportHeight();
+      refreshRowInset(entries[0]?.borderBoxSize?.[0]?.inlineSize);
       maybeLoadMore();
     });
     resizeObserver.observe(scrollerRef.value);

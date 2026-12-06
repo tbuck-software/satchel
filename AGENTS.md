@@ -112,6 +112,11 @@ liegen als Custom Properties (`rowHeights`) am Scroller, die Wrapper benutzen
 geändert. Eine Pixelhöhe im Template bringt die zweite Kopie zurück und lässt
 das Scrolling driften; `ThreadGroupList.heights.test.ts` lehnt sie ab.
 Container-Queries dürfen nur das Innere der Zeile ändern, nie die Wrapper-Höhe.
+Den Einzug der Thread-Zeile entscheidet die Liste per ResizeObserver
+(`--thread-row-inset`, Listenbreite inklusive Scrollbar), nicht eine
+Container-Query in der Zeile: WKWebView ließ Zeilen auf einem veralteten
+Ergebnis stehen, bis sie gehovert wurden, und der Wechsel zwischen Overlay- und
+klassischer Scrollbar hat den Kompakt-Breakpoint gekippt.
 
 Kein `deep: true` auf `props.items` — der Store erzeugt bei jeder Änderung ein
 neues Array.

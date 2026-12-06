@@ -47,7 +47,7 @@ const knownCorrespondents = [
   },
   {
     id: 'th-31',
-    subject: 'Floor plan for the new office',
+    subject: 'Floor plan for the new office: quiet room by the window, second desk row and revised cable routing',
     sender: { name: 'Marco Rossi', email: 'marco@studio-rossi.example' },
     snippet: 'Here is the revised plan with the quiet room by the window, as discussed.',
     at: Date.now() - 95 * 60_000,
