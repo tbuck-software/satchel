@@ -126,7 +126,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_fs::init());
+        .plugin(tauri_plugin_fs::init())
+        // Native reads skip WKWebView's "Paste" popup; native writes still work
+        // once loading a body has spent the click's user gesture.
+        .plugin(tauri_plugin_clipboard_manager::init());
 
     // Keep this after tauri-plugin-notification: iOS installs its forwarding
     // delegate after the plugin's delegate. Android uses its own mail plugin;
@@ -142,9 +145,6 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // Paste without formatting reads the clipboard natively: WKWebView's
-        // `navigator.clipboard.readText()` asks with a "Paste" popup each time.
-        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(commands::account_transfer::Transfers::default())
         .manage(commands::app_update::UpdateState::default())
         .plugin(tauri_plugin_autostart::init(
