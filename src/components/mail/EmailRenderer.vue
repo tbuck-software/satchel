@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Shield } from 'lucide';
 import type { Attachment, PgpMessageState } from '@/types/mail';
@@ -23,6 +23,7 @@ import { prepareEmailBody } from '@/utils/preparedEmailBody';
 import { isPersonalMailboxDomain, senderDomain } from '@/utils/senderDomains';
 import { matchingBodyProvenance, splitRenderSegments, type RenderSegment } from '@/utils/emailSegments';
 import { hasHoverCapablePointer } from '@/utils/pointerCapabilities';
+import { installReaderCopy } from '@/utils/selectionClipboard';
 import ExternalLinkDialog from './ExternalLinkDialog.vue';
 import LinkDestinationPreview, { type LinkPreviewStatus } from './LinkDestinationPreview.vue';
 import PlainTextLinks from './PlainTextLinks.vue';
@@ -412,24 +413,30 @@ function showContextMenu(payload: MailContextInteraction) {
   contextMenu.value = payload;
 }
 
+/**
+ * Links get the app's menu: opening one has to pass the destination check.
+ * Text keeps the system's (Copy, Look Up, Share, and on a phone the long
+ * press that starts a selection), which an own menu could only imitate.
+ */
 function onContextMenu(event: MouseEvent) {
-  const target = event.target as Element;
-  if (target.closest('button, input, textarea, [role="menu"]')) return;
+  const anchor = (event.target as Element).closest('a');
+  if (!anchor) return;
   event.preventDefault();
   event.stopPropagation();
-  const anchor = target.closest('a');
-  const rect = anchor?.getBoundingClientRect();
+  const rect = anchor.getBoundingClientRect();
   showContextMenu({
     x: event.clientX, y: event.clientY,
-    selection: window.getSelection()?.toString() ?? '',
-    link: anchor && rect ? {
+    link: {
       href: anchor.getAttribute('href') ?? '', label: visibleLinkText(anchor),
       anchor: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
-    } : null,
+    },
   });
 }
 
+let releaseReaderCopy: (() => void) | null = null;
+onMounted(() => { releaseReaderCopy = installReaderCopy(); });
 onBeforeUnmount(() => {
+  releaseReaderCopy?.();
   if (linkErrorTimer) clearTimeout(linkErrorTimer);
 });
 
@@ -445,7 +452,7 @@ const hasPgpSegments = computed(() =>
 </script>
 
 <template>
-  <div class="renderer" @contextmenu="onContextMenu">
+  <div class="renderer" data-reader-copy @contextmenu="onContextMenu">
     <div
       v-if="blockedImagesCount > 0 && !imagesEffectivelyAllowed"
       class="image-guard"
@@ -525,7 +532,7 @@ const hasPgpSegments = computed(() =>
       :default-value="viewSwitch && defaultViewMode"
       @update:model-value="(value: ViewMode) => (viewMode = value)"
     />
-    <div v-if="isolatedDocument" class="html-document-group">
+    <div v-if="isolatedDocument" class="html-document-group" data-reader-body>
       <header v-if="fullBodyDecryption === 'pgp_decrypted'" class="pgp-segment-header">{{ $t('mail.pgpBlock.decryptedPgp') }}</header>
       <header v-else-if="fullBodyDecryption === 'smime_decrypted'" class="pgp-segment-header">{{ $t('mail.pgpBlock.decryptedSmime') }}</header>
       <div :class="['html-document-shell', { 'html-document-shell--auto-dark': viewMode === 'auto-dark' }]">
@@ -543,7 +550,7 @@ const hasPgpSegments = computed(() =>
         />
       </div>
     </div>
-    <div v-else-if="!hasPgpSegments" class="plain-document-group">
+    <div v-else-if="!hasPgpSegments" class="plain-document-group" data-reader-body>
       <SafeMarkdownBody
         v-if="markdownAvailable && viewMode === 'markdown'"
         class="text"
@@ -560,7 +567,7 @@ const hasPgpSegments = computed(() =>
         @link-hover="handleLinkHover"
       />
     </div>
-    <div v-else class="text-layout">
+    <div v-else class="text-layout" data-reader-body>
       <template v-for="(segment, index) in segments" :key="index">
         <PlainTextLinks
           v-if="segment.kind === 'text' && segment.content.trim()"
@@ -654,8 +661,6 @@ const hasPgpSegments = computed(() =>
     <MailContextMenu
       v-if="contextMenu"
       :interaction="contextMenu"
-      :html="props.html"
-      :text="props.text"
       @close="contextMenu = null"
       @open-link="requestExternalLink"
     />

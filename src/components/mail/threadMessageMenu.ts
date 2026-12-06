@@ -20,7 +20,7 @@ export interface ImageGuardChoices {
  */
 export const IMAGE_GUARD_CHOICES: InjectionKey<ShallowRef<ImageGuardChoices | null>> = Symbol('imageGuardChoices');
 
-export type MessageMenuCommand = 'reply' | 'replyAll' | 'forward' | 'topic' | 'source' | 'toggleCollapsed' | 'translate';
+export type MessageMenuCommand = 'reply' | 'replyAll' | 'forward' | 'topic' | 'source' | 'toggleCollapsed' | 'translate' | 'copyText';
 
 /**
  * What one message offers on the phone: its own ⋯ sheet and, for the newest

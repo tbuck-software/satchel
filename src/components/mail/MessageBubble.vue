@@ -55,6 +55,9 @@ import { openDraftTarget } from '@/composables/openDraftTarget';
 import { startMessageDrag } from '@/utils/appDragTarget';
 import { startContactDrag } from '@/utils/contactDrag';
 import MessageBodyViewSwitch from './MessageBodyViewSwitch.vue';
+import { useToast } from '@/composables/useToast';
+import { writeClipboardText } from '@/services/clipboard';
+import { emailBodyForExport } from '@/utils/emailExport';
 import { BODY_VIEW_SWITCH } from './bodyViewSwitch';
 import { BODY_VIEW_STATE, type BodyViewState } from './bodyViewState';
 import {
@@ -93,6 +96,7 @@ const topicsStore = useTopicsStore();
 const messagesStore = useMessagesStore();
 const invitesStore = useInvitesStore();
 const accountsStore = useAccountsStore();
+const toast = useToast();
 const bodyCacheKey = computed(() =>
   `${props.message.id}:uidvalidity:${props.message.remoteUidValidity ?? 'local'}`);
 const { t, locale } = useI18n();
@@ -429,7 +433,25 @@ function runCommand(command: MessageMenuCommand) {
     case 'source': sourceDialogOpen.value = true; break;
     case 'toggleCollapsed': emit('toggleCollapsed'); break;
     case 'translate': messageTranslation.toggle(); break;
+    case 'copyText': void copyMessageText(); break;
   }
+}
+
+/** The whole body as text: on the phone the sheet is the way to it, not a right-click. */
+async function copyMessageText() {
+  try {
+    const message = props.message.bodyLoaded === false || props.message.bodyLoadError
+      ? (await messagesStore.messagesForExport(props.message.threadId, [props.message.id]))[0]
+      : props.message;
+    if (message) {
+      await writeClipboardText(emailBodyForExport(message.bodyHtml, message.bodyText, 'text'));
+      toast.success(t('mail.contextMenu.copied'));
+      return;
+    }
+  } catch {
+    // Reported below, like a message that could not be loaded.
+  }
+  toast.error(t('mail.contextMenu.copyFailed'));
 }
 
 const messageMenu = computed<MessageMenu>(() => ({

@@ -8,21 +8,30 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: clipboard.wr
 
 afterEach(() => {
   clipboard.native = false;
-  delete document.documentElement.dataset.runtimeMobile;
-  vi.clearAllMocks();
+  clipboard.writeText.mockReset();
   vi.unstubAllGlobals();
 });
 
 describe('clipboard writes', () => {
-  it('uses the desktop plugin after asynchronous body loading', async () => {
+  it('uses the native plugin in the desktop and mobile shell, after asynchronous body loading', async () => {
     clipboard.native = true;
+    const browserWrite = vi.fn();
+    vi.stubGlobal('navigator', { clipboard: { writeText: browserWrite } });
     await writeClipboardText('Complete message');
     expect(clipboard.writeText).toHaveBeenCalledWith('Complete message');
+    expect(browserWrite).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('uses the browser clipboard on the web and mobile shell, native=%s', async native => {
-    clipboard.native = native;
-    document.documentElement.dataset.runtimeMobile = String(native);
+  it('falls back to the browser clipboard when the plugin refuses', async () => {
+    clipboard.native = true;
+    clipboard.writeText.mockRejectedValue(new Error('not allowed'));
+    const browserWrite = vi.fn();
+    vi.stubGlobal('navigator', { clipboard: { writeText: browserWrite } });
+    await writeClipboardText('Complete message');
+    expect(browserWrite).toHaveBeenCalledWith('Complete message');
+  });
+
+  it('uses the browser clipboard on the web', async () => {
     const writeText = vi.fn();
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     await writeClipboardText('Complete message');

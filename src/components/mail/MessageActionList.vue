@@ -8,7 +8,7 @@
  * Its own chunk: it loads with the first sheet that opens.
  */
 import {
-  ChevronsDownUp, ChevronsUpDown, Code, Forward, Languages, Layers, Moon, PanelsTopLeft, Reply,
+  ChevronsDownUp, ChevronsUpDown, Code, Copy, Forward, Languages, Layers, Moon, PanelsTopLeft, Reply,
   ReplyAll, TextAlignStart, type IconNode,
 } from 'lucide';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -53,6 +53,10 @@ function bodyViewIcon(mode: string): IconNode {
   <MenuItem label="" v-if="props.menu.canReply" @select="run('forward')">
     <template #icon><AppIcon :icon="Forward" /></template>
     {{ $t('common.forward') }}
+  </MenuItem>
+  <MenuItem label="" @select="run('copyText')">
+    <template #icon><AppIcon :icon="Copy" /></template>
+    {{ $t('mail.contextMenu.copyMessage') }}
   </MenuItem>
   <MenuItem label="" @select="run('topic')">
     <template #icon><AppIcon :icon="Layers" /></template>

@@ -1,4 +1,5 @@
 import { t } from '@/i18n/runtime';
+import { writeClipboardText } from '@/services/clipboard';
 import { useToast } from '@/composables/useToast';
 import { crashReportForClipboard } from '@/utils/crashReport';
 
@@ -19,8 +20,7 @@ export function showCrashReport(raw: string): void {
         label: t('app.crash.copyReport'),
         handler: async () => {
           try {
-            if (!navigator.clipboard) throw new Error('Clipboard unavailable');
-            await navigator.clipboard.writeText(crashReportForClipboard(raw));
+            await writeClipboardText(crashReportForClipboard(raw));
             toast.success(t('app.crash.copied'));
           } catch {
             toast.error(t('app.crash.copyFailed'));

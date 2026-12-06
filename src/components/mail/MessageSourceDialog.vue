@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import IconButton from '@/components/ui/IconButton.vue';
+import { writeClipboardText } from '@/services/clipboard';
 import { useDismissable } from '@/composables/useDismissable';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -135,7 +136,7 @@ async function exportMessage() {
 
 async function copyToClipboard() {
   try {
-    await navigator.clipboard.writeText(activeContent.value);
+    await writeClipboardText(activeContent.value);
     toast.success(t('mail.source.copied'));
   } catch {
     toast.error(t('mail.source.copyFailed'));

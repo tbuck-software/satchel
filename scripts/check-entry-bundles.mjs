@@ -122,11 +122,15 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * Main initial 220 KiB since 2026-11-23: the threads store keeps the open
  * thread's row while a change made elsewhere files it (ADR 0022). That lives
  * in the list projection, which startup needs; 219.4 → 219.6 KiB. The
- * reader's banner and its two strings stay in the lazy reader. */
+ * reader's banner and its two strings stay in the lazy reader.
+ * Viewer 132 KiB since 2026-12-06: a copy out of the reader writes its own
+ * clean text and HTML (`selectionClipboard`). `clipboardData` lives only for
+ * the synchronous copy handler, so that code cannot load on demand;
+ * 128.2 → 130.3 KiB. */
 const budgets = {
   'index.html': { entryGzip: 108 * 1024, initialGzip: 220 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
-  'viewer.html': { entryGzip: 5 * 1024, initialGzip: 130 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
+  'viewer.html': { entryGzip: 5 * 1024, initialGzip: 132 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
 
 /* The startup catalogue plus the reader's and palette's chunks, which load

@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { Copy, ExternalLink } from 'lucide';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import ContextMenu from '@/components/ui/ContextMenu.vue';
 import MenuItem from '@/components/ui/MenuItem.vue';
 import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
 import { writeClipboardText } from '@/services/clipboard';
-import { emailBodyForExport } from '@/utils/emailExport';
 import { assessExternalLink, parseMailtoLink, type LinkInteraction, type MailContextInteraction } from '@/utils/externalLinks';
 
-const props = defineProps<{
-  interaction: MailContextInteraction | null;
-  html?: string;
-  text?: string;
-}>();
+/**
+ * The menu on a mail link. Mail links are targets over the sandboxed frame,
+ * not anchors the platform could offer its own link menu for, and opening one
+ * has to pass the destination check. Text keeps the platform's menu.
+ */
+const props = defineProps<{ interaction: MailContextInteraction | null }>();
 const emit = defineEmits<{ close: []; 'open-link': [link: LinkInteraction] }>();
 const toast = useToast();
 const anchor = computed(() => props.interaction ? {
@@ -22,11 +24,8 @@ const anchor = computed(() => props.interaction ? {
 const link = computed(() => props.interaction?.link ?? null);
 const canOpen = computed(() => link.value && (parseMailtoLink(link.value.href) || assessExternalLink(link.value.href, link.value.label).allowed));
 
-async function copy(kind: 'link' | 'label' | 'selection' | 'text' | 'markdown') {
-  const content = kind === 'link' ? link.value?.href
-    : kind === 'label' ? link.value?.label
-    : kind === 'selection' ? props.interaction?.selection
-    : emailBodyForExport(props.html, props.text ?? '', kind);
+async function copy(kind: 'link' | 'label') {
+  const content = kind === 'link' ? link.value?.href : link.value?.label;
   emit('close');
   if (!content) return;
   try {
@@ -46,23 +45,21 @@ function openLink() {
 
 <template>
   <ContextMenu
-    :open="Boolean(interaction)"
+    :open="Boolean(link)"
     :anchor="anchor"
     :label="$t('mail.contextMenu.label')"
-    :width="280"
+    :width="200"
     @close="emit('close')"
   >
-    <div v-if="interaction?.selection" class="menu-group">
-      <MenuItem :label="$t('mail.contextMenu.copySelection')" @select="copy('selection')" />
-    </div>
     <div v-if="link" class="menu-group">
+      <MenuItem v-if="canOpen && parseMailtoLink(link.href)" :label="$t('mail.link.newEmail')" icon="envelope" @select="openLink" />
+      <MenuItem v-else-if="canOpen" :label="$t('mail.contextMenu.openLink')" @select="openLink">
+        <template #icon><AppIcon :icon="ExternalLink" /></template>
+      </MenuItem>
       <MenuItem :label="$t('mail.contextMenu.copyLink')" icon="link" @select="copy('link')" />
-      <MenuItem v-if="canOpen" :label="parseMailtoLink(link.href) ? $t('mail.link.newEmail') : $t('mail.contextMenu.openLink')" @select="openLink" />
-      <MenuItem v-if="link.label" :label="$t('mail.contextMenu.copyLinkText')" @select="copy('label')" />
-    </div>
-    <div class="menu-group">
-      <MenuItem :label="$t('mail.contextMenu.copyMessage')" @select="copy('text')" />
-      <MenuItem :label="$t('mail.contextMenu.copyMarkdown')" @select="copy('markdown')" />
+      <MenuItem v-if="link.label" :label="$t('mail.contextMenu.copyLinkText')" @select="copy('label')">
+        <template #icon><AppIcon :icon="Copy" /></template>
+      </MenuItem>
     </div>
   </ContextMenu>
 </template>

@@ -66,7 +66,7 @@ describe('ThreadMenuSheet', () => {
       .toEqual(['This conversation', 'Latest message']);
     expect(rows(wrapper, 'This conversation')).toEqual(['Pin', 'Set aside', 'Delete']);
     expect(rows(wrapper, 'Latest message'))
-      .toEqual(['Reply all', 'Forward', 'Add to topic', 'Show source', 'Collapse message']);
+      .toEqual(['Reply all', 'Forward', 'Copy message', 'Add to topic', 'Show source', 'Collapse message']);
     // Forward once: the thread group no longer has its own.
     expect(wrapper.findAll('.menu-item').filter((item) => item.text() === 'Forward')).toHaveLength(1);
   });
@@ -77,9 +77,9 @@ describe('ThreadMenuSheet', () => {
 
   it('leaves out reply all for a two-person conversation and the reply commands where replying is off', () => {
     expect(rows(render(messageMenu()), 'Latest message'))
-      .toEqual(['Forward', 'Add to topic', 'Show source', 'Collapse message']);
+      .toEqual(['Forward', 'Copy message', 'Add to topic', 'Show source', 'Collapse message']);
     expect(rows(render(messageMenu({ canReply: false, canReplyAll: true })), 'Latest message'))
-      .toEqual(['Add to topic', 'Show source', 'Collapse message']);
+      .toEqual(['Copy message', 'Add to topic', 'Show source', 'Collapse message']);
   });
 
   it('offers Show as and the always-allow choices of the newest message', () => {

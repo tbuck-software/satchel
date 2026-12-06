@@ -14,6 +14,7 @@ import { useListSearchStore } from '@/stores/listSearch';
 import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import { useToast } from '@/composables/useToast';
+import { writeClipboardText } from '@/services/clipboard';
 import { transportErrorLabel } from '@/utils/transportLabels';
 import { formatListTime } from '@/utils/listTime';
 import Avatar from '@/components/common/Avatar.vue';
@@ -139,6 +140,15 @@ async function deletePerson() {
   }
 }
 
+async function copyAddress() {
+  try {
+    await writeClipboardText(props.person.email);
+    toast.success(t('common.copied'));
+  } catch {
+    toast.error(t('mail.contextMenu.copyFailed'));
+  }
+}
+
 async function blockPerson() {
   const confirmed = await ask({
     title: t('contacts.profile.blockConfirm', { email: props.person.email }),
@@ -175,6 +185,7 @@ async function blockPerson() {
         <div class="person-profile__actions">
           <AppButton v-if="openDraftTarget?.canAddRecipients()" variant="primary" @click="addToDraft">{{ $t('composeDrop.add') }}</AppButton>
           <AppButton variant="soft" @click="showAllMail">{{ $t('contacts.profile.allMail') }}</AppButton>
+          <AppButton variant="ghost" @click="void copyAddress()">{{ $t('contacts.profile.copyAddress') }}</AppButton>
           <AppButton variant="ghost" @click="settings.togglePinnedContact(props.person.email)">
             {{ pinned ? $t('contacts.profile.unpin') : $t('contacts.profile.pin') }}
           </AppButton>

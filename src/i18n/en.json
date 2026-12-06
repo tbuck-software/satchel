@@ -1359,6 +1359,7 @@
     "profile": {
       "allMail": "All emails",
       "blockConfirm": "Really block {email}?",
+      "copyAddress": "Copy address",
       "delete": "Delete contact",
       "deleteConfirm": "Delete the stored contact for {email}? Notes and the pinned avatar go with it. The mail stays.",
       "deleteFailed": "The contact could not be deleted: {error}",
@@ -1646,12 +1647,10 @@
       "copied": "Copied to clipboard",
       "copyFailed": "Could not copy to clipboard",
       "copyLink": "Copy link",
-      "copyLinkText": "Copy link text",
-      "copyMarkdown": "Copy message as Markdown",
+      "copyLinkText": "Copy text",
       "copyMessage": "Copy message",
-      "copySelection": "Copy selected text",
       "label": "Message actions",
-      "openLink": "Open in browser"
+      "openLink": "Open"
     },
     "document": {
       "frameTitle": "Message content"

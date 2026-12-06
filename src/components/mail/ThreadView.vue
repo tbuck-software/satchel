@@ -57,6 +57,7 @@ import {
 import { registerThreadMessageKeyboardNavigation } from '@/composables/useThreadMessageKeyboardNavigation';
 import { registerThreadReaderCommands } from '@/composables/useThreadReaderCommands';
 import { useToast } from '@/composables/useToast';
+import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
@@ -292,6 +293,7 @@ const replyInReader = computed(() =>
   showReplyFoot.value || (canReply.value && (Boolean(resumableDraft.value) || composingHere.value)));
 const replyFoot = ref<HTMLElement | null>(null);
 const readingColumn = ref<HTMLElement | null>(null);
+useReaderSelectAll({ root: readingColumn, focusedMessageId, enabled: () => !ui.modalOpen });
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
 
@@ -1080,7 +1082,7 @@ function showEntireThread() {
 </script>
 
 <template>
-  <section v-if="thread" class="flex flex-col h-full overflow-hidden bg-surface">
+  <section v-if="thread" class="thread-reader flex flex-col h-full overflow-hidden bg-surface" data-reader-copy>
     <!-- ═══ DESKTOP TOOLBAR ═══ -->
     <!-- The frame narrows the toolbar to the reading column, so its first and
          last controls stand on the column's edges rather than the pane's. -->
@@ -1369,6 +1371,27 @@ function showEntireThread() {
 </template>
 
 <style scoped>
+/*
+  A finger selects mail text, not the controls around it, as in a native mail
+  app: the long press on a button no longer starts a selection, and the
+  system's Select All marks the messages rather than the whole screen.
+*/
+@media (hover: none) {
+  .thread-reader {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .thread-reader :deep([data-reader-body]),
+  .thread-reader :deep(.quote-body),
+  .thread-reader :deep(input),
+  .thread-reader :deep(textarea),
+  .thread-reader :deep([contenteditable="true"]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
 .thread-spam-banner {
   margin-top: var(--space-sm);
   border: var(--border-muted);

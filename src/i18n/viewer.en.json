@@ -72,12 +72,9 @@
       "copied": "Copied to clipboard",
       "copyFailed": "Could not copy to clipboard",
       "copyLink": "Copy link",
-      "copyLinkText": "Copy link text",
-      "copyMarkdown": "Copy message as Markdown",
-      "copyMessage": "Copy message",
-      "copySelection": "Copy selected text",
+      "copyLinkText": "Copy text",
       "label": "Message actions",
-      "openLink": "Open in browser"
+      "openLink": "Open"
     },
     "document": {
       "frameTitle": "Message content"

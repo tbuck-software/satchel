@@ -352,13 +352,11 @@
       "contextMenu": {
         "label": "Message actions",
         "copyLink": "Copy link",
-        "openLink": "Open in browser",
-        "copyLinkText": "Copy link text",
+        "openLink": "Open",
+        "copyLinkText": "Copy text",
         "copyMessage": "Copy message",
-        "copyMarkdown": "Copy message as Markdown",
         "copied": "Copied to clipboard",
-        "copyFailed": "Could not copy to clipboard",
-        "copySelection": "Copy selected text"
+        "copyFailed": "Could not copy to clipboard"
       }
     },
     "viewer": {
@@ -730,13 +728,11 @@
       "contextMenu": {
         "label": "Nachrichtenaktionen",
         "copyLink": "Link kopieren",
-        "openLink": "Im Browser öffnen",
-        "copyLinkText": "Linktext kopieren",
+        "openLink": "Öffnen",
+        "copyLinkText": "Text kopieren",
         "copyMessage": "Nachricht kopieren",
-        "copyMarkdown": "Nachricht als Markdown kopieren",
         "copied": "In die Zwischenablage kopiert",
-        "copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen",
-        "copySelection": "Ausgewählten Text kopieren"
+        "copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen"
       }
     },
     "viewer": {
