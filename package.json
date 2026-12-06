@@ -81,11 +81,11 @@
     "punycode": "^2.3.1",
     "tldts": "^7.5.1",
     "vue": "^3.5.45",
-    "vue-i18n": "^11.4.19",
+    "vue-i18n": "^11.4.25",
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
-    "@intlify/unplugin-vue-i18n": "^11.2.8",
+    "@intlify/unplugin-vue-i18n": "^11.2.9",
     "@playwright/test": "^1.65.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.12.4",
