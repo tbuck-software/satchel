@@ -58,7 +58,7 @@ import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
 import { useQueueFailureToasts } from '@/composables/useQueueFailureToasts';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
-import { queuedDraftNeedsOutbox } from '@/utils/outboxLabels';
+import { queuedDraftNeedsOutbox } from '@/utils/outboxState';
 import { useKeyboard } from '@/composables/useKeyboard';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { createMobileResume } from '@/mobile/resume';

@@ -929,58 +929,6 @@
       "smtp": "Send email"
     }
   },
-  "outbox": {
-    "action": {
-      "appendSent": "File sent copy",
-      "createFolder": "Create folder",
-      "delete": "Delete",
-      "deleteDraft": "Delete draft on server",
-      "deleteFolder": "Delete folder",
-      "flags": "Read or star status",
-      "move": "Move",
-      "remoteMutation": "Server sync",
-      "renameFolder": "Rename folder",
-      "ruleForward": "Forward by mail rule",
-      "sendMessage": "Send",
-      "syncDraft": "Save draft on server",
-      "undoTrash": "Restore from trash"
-    },
-    "attempts": "{count} attempt | {count} attempts",
-    "changeDiscardHint": "Discard stops retrying this change. The server keeps its current state.",
-    "deleteDiscardHint": "Discard stops retrying this deletion. Messages already removed from this device are not restored. Any remaining server copies are kept.",
-    "draftDiscardHint": "Discard stops uploading this draft. The draft stays on this device.",
-    "error": {
-      "auth": "This account's sign-in has expired. Please reconnect the account in the settings.",
-      "network": "No connection to the mail server. Satchel will retry as soon as the network is back.",
-      "quota": "This account's send quota is used up. It resumes as soon as the provider allows it again.",
-      "rateLimit": "{provider} is not accepting more mail right now (send limit). Satchel will retry automatically.",
-      "recipientRejected": "The server rejected a recipient. Please check the addresses."
-    },
-    "heldSentCopyDiscardBody": "This outbox entry may contain the only copy of the sent email. Discarding it permanently deletes that copy from the Outbox.",
-    "moveDiscardHint": "Discard stops retrying this move and returns the conversation to its last confirmed folder. It does not delete any email.",
-    "retry": {
-      "again": "Send again",
-      "now": "Send now"
-    },
-    "sentCopyHint": "This sent email may exist only in this entry, so it can be retried but not discarded.",
-    "status": {
-      "delivered": "Sent · local save failed",
-      "deliveryUnknown": "Delivery status uncertain",
-      "failed": "Failed",
-      "pending": "Queued",
-      "scheduled": "Scheduled",
-      "sending": "Sending"
-    },
-    "time": {
-      "delivered": "Sent",
-      "lastAttempt": "Last send attempt",
-      "nextRetry": "Next attempt",
-      "overdueSince": "Overdue since",
-      "queued": "Queued",
-      "scheduledFor": "Scheduled for",
-      "started": "Started"
-    }
-  },
   "settings": {
     "accounts": {
       "detail": {
