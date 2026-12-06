@@ -1,11 +1,11 @@
 # Satchel Wasmtime cache patch
 
-Satchel vendors the crates.io release of `wasmtime-internal-cache` 48.0.10 to
+Satchel vendors the crates.io release of `wasmtime-internal-cache` 48.0.11 to
 retain its plugin compilation disk cache while using patched zstd crates.
 Wasmtime releases through 50.0.0 still require zstd 0.13 in their cache crate.
 The upstream archive's SHA-256 is
-`96550a2a56a2ab9f4c023b7e272e0b43fe68c51a77c22cf9295c4a90aa82608b`,
-matching the `cksum` of 48.0.10 in the crates.io registry index.
+`7e9f21d120dff5e8ad4adbdeebc6c71a9a51aa3db3d0ea30a95d4e101fe1c484`,
+matching the `cksum` of 48.0.11 in the crates.io registry index.
 
 ## Diff from the registry release
 
@@ -36,11 +36,11 @@ test exercises a disk-cache miss, a hit from a new engine and a changed componen
 To compare against the upstream archive:
 
 ```sh
-curl -fsSL -o /tmp/wasmtime-internal-cache-48.0.10.crate \
-  https://static.crates.io/crates/wasmtime-internal-cache/wasmtime-internal-cache-48.0.10.crate
+curl -fsSL -o /tmp/wasmtime-internal-cache-48.0.11.crate \
+  https://static.crates.io/crates/wasmtime-internal-cache/wasmtime-internal-cache-48.0.11.crate
 mkdir -p /tmp/satchel-wasmtime-cache-upstream
-tar xzf /tmp/wasmtime-internal-cache-48.0.10.crate -C /tmp/satchel-wasmtime-cache-upstream
-diff -ru /tmp/satchel-wasmtime-cache-upstream/wasmtime-internal-cache-48.0.10 \
+tar xzf /tmp/wasmtime-internal-cache-48.0.11.crate -C /tmp/satchel-wasmtime-cache-upstream
+diff -ru /tmp/satchel-wasmtime-cache-upstream/wasmtime-internal-cache-48.0.11 \
   vendor/wasmtime-internal-cache
 ```
 

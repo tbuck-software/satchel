@@ -929,58 +929,6 @@
       "smtp": "E-Mail senden"
     }
   },
-  "outbox": {
-    "action": {
-      "appendSent": "Gesendete Kopie ablegen",
-      "createFolder": "Ordner anlegen",
-      "delete": "Löschen",
-      "deleteDraft": "Entwurf auf dem Server löschen",
-      "deleteFolder": "Ordner löschen",
-      "flags": "Gelesen- oder Stern-Status",
-      "move": "Verschieben",
-      "remoteMutation": "Serverabgleich",
-      "renameFolder": "Ordner umbenennen",
-      "ruleForward": "Per Mail-Regel weiterleiten",
-      "sendMessage": "Senden",
-      "syncDraft": "Entwurf auf dem Server speichern",
-      "undoTrash": "Aus dem Papierkorb wiederherstellen"
-    },
-    "attempts": "{count} Versuch | {count} Versuche",
-    "changeDiscardHint": "Verwerfen beendet die Wiederholungen dieser Änderung. Der Server behält seinen Stand.",
-    "deleteDiscardHint": "Verwerfen beendet die Löschversuche. Bereits von diesem Gerät entfernte Mails werden dabei nicht wiederhergestellt. Noch vorhandene Serverkopien bleiben erhalten.",
-    "draftDiscardHint": "Verwerfen beendet das Hochladen dieses Entwurfs. Der Entwurf bleibt auf diesem Gerät.",
-    "error": {
-      "auth": "Die Anmeldung dieses Kontos ist abgelaufen. Bitte das Konto in den Einstellungen neu verbinden.",
-      "network": "Keine Verbindung zum Mailserver. Satchel versucht es erneut, sobald das Netz wieder da ist.",
-      "quota": "Das Sendekontingent dieses Kontos ist aufgebraucht. Es geht weiter, sobald der Anbieter wieder freigibt.",
-      "rateLimit": "{provider} nimmt gerade keine weiteren Mails an (Sendelimit). Satchel versucht es automatisch erneut.",
-      "recipientRejected": "Der Server hat einen Empfänger abgelehnt. Bitte die Adressen prüfen."
-    },
-    "heldSentCopyDiscardBody": "Dieser Eintrag enthält möglicherweise die einzige Kopie der gesendeten E-Mail. Beim Verwerfen wird sie unwiderruflich aus dem Postausgang gelöscht.",
-    "moveDiscardHint": "Verwerfen beendet die Wiederholungen dieses Verschiebens und zeigt die Unterhaltung im zuletzt bestätigten Ordner. Es löscht keine E-Mails.",
-    "retry": {
-      "again": "Erneut senden",
-      "now": "Jetzt senden"
-    },
-    "sentCopyHint": "Diese gesendete E-Mail liegt womöglich nur in diesem Eintrag vor. Deshalb lässt sich der Eintrag erneut versuchen, aber nicht verwerfen.",
-    "status": {
-      "delivered": "Gesendet · lokal nicht gespeichert",
-      "deliveryUnknown": "Zustellung unklar",
-      "failed": "Fehlgeschlagen",
-      "pending": "In der Warteschlange",
-      "scheduled": "Geplant",
-      "sending": "Wird gesendet"
-    },
-    "time": {
-      "delivered": "Gesendet",
-      "lastAttempt": "Letzter Sendeversuch",
-      "nextRetry": "Nächster Versuch",
-      "overdueSince": "Überfällig seit",
-      "queued": "Eingereiht",
-      "scheduledFor": "Geplant für",
-      "started": "Gestartet"
-    }
-  },
   "settings": {
     "accounts": {
       "detail": {

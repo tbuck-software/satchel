@@ -13,7 +13,7 @@ import {
   type BackendOutboxItem,
 } from '@/services/backend';
 import { useConnectionStore } from '@/stores/connection';
-import { isSyncAction } from '@/utils/outboxLabels';
+import { isSyncAction } from '@/utils/outboxState';
 
 /**
  * The queue events that make the outbox reload.

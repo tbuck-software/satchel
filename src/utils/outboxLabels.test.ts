@@ -1,3 +1,4 @@
+import { outboxVisibleCount } from './outboxState';
 import { describe, expect, it } from 'vitest';
 import {
   outboxActionCanBeCancelled,
@@ -10,7 +11,6 @@ import {
   outboxStatusLabel,
   outboxStatusTone,
   outboxTimeLabel,
-  outboxVisibleCount,
   syncActionDiscardHintKey,
 } from './outboxLabels';
 

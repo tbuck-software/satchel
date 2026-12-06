@@ -18,7 +18,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import { Ban, Bell, Bookmark, Check, ChevronRight, Clock, FilePen, Folder, Inbox, Send, SendHorizontal, ShieldAlert, Trash2 } from 'lucide';
 import type { IconNode } from 'lucide';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import { outboxVisibleCount } from '@/utils/outboxLabels';
+import { outboxVisibleCount } from '@/utils/outboxState';
 import { activeMailboxNavNode } from '@/utils/mailboxNav';
 import { draggedThreadIds, isThreadDrag } from '@/utils/appDrag';
 

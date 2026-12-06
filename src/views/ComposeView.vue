@@ -66,7 +66,8 @@ import { useUiStore } from '@/stores/ui';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast, type ToastAction } from '@/composables/useToast';
 import { useToastClearance } from '@/composables/useToastClearance';
-import { outboxErrorLabel, queuedDraftNeedsOutbox } from '@/utils/outboxLabels';
+import { outboxErrorLabel } from '@/utils/outboxLabels';
+import { queuedDraftNeedsOutbox } from '@/utils/outboxState';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorStringParam, translateBackendError } from '@/utils/backendErrors';
 import {

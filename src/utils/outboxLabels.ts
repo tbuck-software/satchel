@@ -1,5 +1,5 @@
 import { t, tc } from '@/i18n/runtime';
-import { backendErrorKey } from '@/utils/backendErrors';
+import { isSyncAction } from '@/utils/outboxState';
 import {
   transportErrorLabel,
   type TransportErrorClass,
@@ -70,11 +70,6 @@ const MUTATION_KEYS: Record<string, string> = {
   delete_folder: 'outbox.action.deleteFolder',
   append_sent: 'outbox.action.appendSent',
 };
-
-/** Failed background work, as opposed to a mail send. */
-export function isSyncAction(actionType: string): boolean {
-  return actionType === 'remote_mutation' || actionType === 'sync_draft' || actionType === 'rule_forward';
-}
 
 const HELD_SENT_COPY_ERROR = 'backend.errors.sentCopyHeldAfterRestore';
 
@@ -150,18 +145,6 @@ export function outboxActionCanBeRetried(
 export function outboxActionCanBeReopenedAsDraft(actionType: string, status: string): boolean {
   return actionType === 'send_message'
     && (status === 'failed' || status === 'delivery_unknown');
-}
-
-/**
- * A queued send whose draft changed after it was queued cannot become a draft
- * again. It is still queued, and the Outbox is where it can be read or stopped.
- */
-export function queuedDraftNeedsOutbox(error: unknown): boolean {
-  return backendErrorKey(error) === 'backend.errors.queuedDraftNotRestorable';
-}
-
-export function outboxVisibleCount(pendingSends: number, failedSends: number): number {
-  return Math.max(0, pendingSends) + Math.max(0, failedSends);
 }
 
 export function outboxRetryLabel(actionType: string, status: string): string {
