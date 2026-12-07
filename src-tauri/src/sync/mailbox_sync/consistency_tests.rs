@@ -708,22 +708,24 @@ fn config() -> crate::commands::accounts::AccountConfig {
 #[tokio::test]
 async fn provider_history_progress_and_snapshot_obligations_survive_restart() {
     let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
-    let fail_page = Arc::new(AtomicBool::new(true));
-    let page_failure = fail_page.clone();
     let (base, requests, server_task) = server(move |line, _| {
-        if line.contains("pageToken=second") && page_failure.load(Ordering::SeqCst) {
+        // The continuation page fails for good: the run keeps what it listed.
+        if line.contains("pageToken=second") {
             return ("400 Bad Request", "{}".into());
         }
         let body = if line.contains("/messages/") {
-            let id = if line.contains("/messages/A") { "A" } else { "B" };
+            let id = ["A", "B", "C"]
+                .into_iter()
+                .find(|id| line.contains(&format!("/messages/{id}")))
+                .unwrap();
             json!({"id":id,"threadId":id,"historyId":"130","labelIds":["INBOX"],
                 "internalDate":"1700000000000","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"sender@example.test"}],"body":{"data":"aGk="}}})
         } else if line.contains("startHistoryId=100") {
             json!({"historyId":"110","history":[{"id":"110","messagesAdded":[{"message":{"id":"A"}}]}]})
-        } else if line.contains("startHistoryId=110") && !line.contains("pageToken") {
+        } else if line.contains("startHistoryId=110") {
             json!({"historyId":"130","nextPageToken":"second","history":[{"id":"120","messagesAdded":[{"message":{"id":"B"}}]}]})
-        } else if line.contains("startHistoryId=110") && line.contains("pageToken=second") {
-            json!({"historyId":"130","history":[]})
+        } else if line.contains("startHistoryId=120") {
+            json!({"historyId":"130","history":[{"id":"130","messagesAdded":[{"message":{"id":"C"}}]}]})
         } else {
             panic!("unexpected history request {line}");
         };
@@ -745,15 +747,14 @@ async fn provider_history_progress_and_snapshot_obligations_survive_restart() {
     let next: serde_json::Value =
         serde_json::from_str(first.next.cursor.as_deref().unwrap()).unwrap();
     assert_eq!(next["history_id"], "110");
-    assert!(
-        gmail
-            .sync_messages("INBOX", first.next.clone())
-            .await
-            .is_err(),
-        "a failed continuation must not authorize partial progress"
-    );
-    fail_page.store(false, Ordering::SeqCst);
-    let second = gmail.sync_messages("INBOX", first.next).await.unwrap();
+
+    // The failing continuation page ends the run, but record 120 is complete:
+    // its message and the cursor behind it are returned, with the failure.
+    let second = gmail
+        .sync_messages("INBOX", first.next.clone())
+        .await
+        .unwrap();
+    assert!(second.interruption.is_some());
     assert_eq!(
         second
             .messages
@@ -762,11 +763,26 @@ async fn provider_history_progress_and_snapshot_obligations_survive_restart() {
             .collect::<Vec<_>>(),
         ["B"]
     );
+    let next: serde_json::Value =
+        serde_json::from_str(second.next.cursor.as_deref().unwrap()).unwrap();
+    assert_eq!(next["history_id"], "120");
+
+    // Restarting from the advanced cursor delivers the first unprocessed record.
+    let third = gmail.sync_messages("INBOX", second.next).await.unwrap();
+    assert!(third.interruption.is_none());
+    assert_eq!(
+        third
+            .messages
+            .iter()
+            .map(|m| m.remote_id.as_str())
+            .collect::<Vec<_>>(),
+        ["C"]
+    );
     assert!(requests
         .lock()
         .unwrap()
         .iter()
-        .any(|r| r.contains("startHistoryId=110") && r.contains("pageToken=second")));
+        .any(|r| r.contains("startHistoryId=120")));
     server_task.abort();
 
     for outlook in [false, true] {

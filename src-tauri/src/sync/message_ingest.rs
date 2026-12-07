@@ -47,6 +47,23 @@ impl PendingFlagLocks {
         .map(Self)
     }
 
+    /// The locks on one message: a snapshot resolution handles a single ID, so
+    /// it must not decode every queued flags payload.
+    async fn load_for_message(
+        connection: &mut sqlx::SqliteConnection,
+        account_id: &str,
+        remote_id: &str,
+    ) -> Result<Self, String> {
+        crate::sync::folder_reconcile::pending_refs_for_message(
+            connection,
+            account_id,
+            crate::sync::folder_reconcile::PendingMutations::FlagsOnly,
+            remote_id,
+        )
+        .await
+        .map(Self)
+    }
+
     fn holds(&self, folder_remote_id: &str, remote_id: &str) -> bool {
         // Same normalisation the queue side applies when the set is built.
         self.0
@@ -470,7 +487,8 @@ pub(crate) async fn upsert_gmail_snapshot_message(
             SnapshotDeferral::PendingMutation,
         ));
     }
-    let flag_locks = PendingFlagLocks::load(&mut tx, account_id).await?;
+    let flag_locks =
+        PendingFlagLocks::load_for_message(&mut tx, account_id, &message.remote_id).await?;
     let mut stored = Vec::new();
     for (folder_id, label, folder_type) in &targets {
         match persist_provider_message(
@@ -2790,6 +2808,9 @@ mod tests {
 
     #[tokio::test]
     async fn inline_images_wait_for_the_attachment_backfill() {
+        let _http_fixture = crate::sync::mailbox_sync::PROVIDER_HTTP_FIXTURES
+            .lock()
+            .await;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

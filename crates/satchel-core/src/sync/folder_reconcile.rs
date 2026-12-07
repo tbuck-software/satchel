@@ -57,9 +57,27 @@ where
     pending_refs(executor, account_id, scope, None).await
 }
 
-/// Whether a queued mutation still owns this one remote message. Unlike the
-/// set above it parses only the payloads that mention the ID, so a snapshot
-/// resolution does not decode every open row.
+/// `pending_remote_message_refs` for one remote message: only payloads that
+/// name the ID are parsed, so a single-message lookup does not decode every
+/// open row.
+pub async fn pending_refs_for_message<'e, E>(
+    executor: E,
+    account_id: &str,
+    scope: PendingMutations,
+    remote_id: &str,
+) -> Result<HashSet<(String, String)>, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    // Payloads are serde_json output, so the ID appears JSON-escaped.
+    let needle = serde_json::to_string(remote_id).map_err(|err| err.to_string())?;
+    let needle = needle.trim_matches('"');
+    let mut refs = pending_refs(executor, account_id, scope, Some(needle)).await?;
+    refs.retain(|(_, id)| id == remote_id);
+    Ok(refs)
+}
+
+/// Whether a queued mutation still owns this one remote message.
 pub async fn remote_message_has_pending_mutation<'e, E>(
     executor: E,
     account_id: &str,
@@ -68,14 +86,10 @@ pub async fn remote_message_has_pending_mutation<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    // Payloads are serde_json output, so the ID appears JSON-escaped.
-    let needle = serde_json::to_string(remote_id).map_err(|err| err.to_string())?;
-    let needle = needle.trim_matches('"');
     Ok(
-        pending_refs(executor, account_id, PendingMutations::All, Some(needle))
+        !pending_refs_for_message(executor, account_id, PendingMutations::All, remote_id)
             .await?
-            .iter()
-            .any(|(_, id)| id == remote_id),
+            .is_empty(),
     )
 }
 
@@ -176,6 +190,79 @@ where
         }
     }
     Ok(refs)
+}
+
+/// What applying a provider's flag-only updates changed.
+#[derive(Debug, Default)]
+pub struct AppliedFlagUpdates {
+    /// Threads whose read or star state changed.
+    pub changed_threads: HashSet<String>,
+    /// Updates for messages not stored here; the caller fetches them in full.
+    pub unknown: Vec<String>,
+}
+
+/// Apply read/star values to the stored copies of each message, never to one
+/// a queued local flag change still owns.
+pub async fn apply_remote_flag_updates(
+    pool: &SqlitePool,
+    account_id: &str,
+    updates: &[crate::providers::traits::RemoteFlagUpdate],
+) -> Result<AppliedFlagUpdates, String> {
+    let mut applied = AppliedFlagUpdates::default();
+    if updates.is_empty() {
+        return Ok(applied);
+    }
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
+    let owned = pending_remote_message_refs(&mut *tx, account_id, PendingMutations::FlagsOnly)
+        .await?
+        .into_iter()
+        .map(|(_, remote_id)| remote_id)
+        .collect::<HashSet<_>>();
+    let now = chrono::Utc::now().to_rfc3339();
+    for update in updates {
+        let rows = sqlx::query_as::<_, (String, String, i64, i64)>(
+            "SELECT id, thread_id, is_read, is_starred FROM messages
+             WHERE account_id = ? AND remote_id = ? AND COALESCE(is_draft, 0) = 0",
+        )
+        .bind(account_id)
+        .bind(&update.remote_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| err.to_string())?;
+        if rows.is_empty() {
+            applied.unknown.push(update.remote_id.clone());
+            continue;
+        }
+        if owned.contains(&update.remote_id) {
+            continue;
+        }
+        let (read, starred) = (i64::from(update.is_read), i64::from(update.is_starred));
+        for (id, thread_id, was_read, was_starred) in rows {
+            if (was_read, was_starred) == (read, starred) {
+                continue;
+            }
+            sqlx::query(
+                "UPDATE messages SET is_read = ?, is_starred = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(read)
+            .bind(starred)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| err.to_string())?;
+            applied.changed_threads.insert(thread_id);
+        }
+    }
+    let threads = applied.changed_threads.iter().cloned().collect::<Vec<_>>();
+    refresh_thread_projections_batch_tx(&mut tx, &threads, &now)
+        .await
+        .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|err| err.to_string())?;
+    Ok(applied)
 }
 
 fn normalized_remote_folder(value: &str) -> String {
@@ -1605,6 +1692,7 @@ mod tests {
             "body_text":null, "body_html":null, "is_read":false, "is_starred":false, "attachments":[]
         })).unwrap();
         let batch = crate::providers::traits::SyncBatch {
+            flag_updates: Vec::new(),
             messages: vec![message],
             removals: vec![],
             remote_uidvalidity: Some(111),

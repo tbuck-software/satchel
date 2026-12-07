@@ -1972,6 +1972,36 @@ async fn sync_one_account(
                     owed_folders.push((folder_id.clone(), folder.id.clone(), folder.name.clone()));
                 }
 
+                // Flag-only changes touch stored copies in place; a message not
+                // stored here is fetched in full like any other new mail.
+                if !batch.flag_updates.is_empty() {
+                    let applied = satchel_core::sync::folder_reconcile::apply_remote_flag_updates(
+                        pool,
+                        &account.id,
+                        &batch.flag_updates,
+                    )
+                    .await?;
+                    externally_changed_threads.extend(applied.changed_threads);
+                    let mut lookup_failure = None;
+                    for remote_id in applied.unknown {
+                        match provider.resolve_snapshot_message(&remote_id).await {
+                            Ok(Some(message)) => batch.messages.push(message),
+                            Ok(None) => {}
+                            Err(err) => {
+                                lookup_failure = Some(err);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(err) = lookup_failure {
+                        // The cursor stays: the next run covers these again.
+                        let failure = encoded_folder_sync_failure(&account.email, &folder.name, err);
+                        folder_fetch_failures.push(failure.clone());
+                        summary.failures.push(failure);
+                        continue;
+                    }
+                }
+
                 let next_cursor = batch.next.cursor.take();
 
                 externally_changed_threads.extend(

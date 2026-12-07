@@ -451,9 +451,22 @@ pub struct MessageTrust {
     pub auth_verified: bool,
 }
 
+/// The read and star state a provider reports for a message it did not hand
+/// over in full, because only flags changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFlagUpdate {
+    pub remote_id: String,
+    pub is_read: bool,
+    pub is_starred: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncBatch {
     pub messages: Vec<MessageEnvelope>,
+    /// Flag-only changes for messages that may already be stored. The caller
+    /// applies them to stored copies and fetches whatever it does not have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flag_updates: Vec<RemoteFlagUpdate>,
     pub removals: Vec<RemoteMessageRemoval>,
     /// The identity generation of the selected remote folder. IMAP supplies
     /// UIDVALIDITY so folder-scoped UIDs can be persisted safely even when a
