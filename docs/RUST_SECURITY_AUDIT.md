@@ -71,7 +71,7 @@ explicitly selected RSA keys. The risk is accepted and judged low.
 `.cargo/audit.toml` ignores `RUSTSEC-2023-0071`. The audit workflow fails
 after 2027-03-31 UTC while the exception remains (extended from 2026-12-31;
 the deadline is enforced in `scripts/check-rust-audit-exceptions.py`). Review
-earlier when `pgp` publishes a release on `rsa` 0.10 or issue 573 closes, then
+earlier when `pgp` publishes a release on `rsa` 0.10 or rpgp pull request 573 merges, then
 bump `pgp`, remove the exception only when both lockfile scans (root and `fuzz/`)
 pass without it, and rerun the OpenPGP interoperability tests.
 `rsa` 0.9 also appears in both lockfiles through `sqlx-mysql` 0.8.6, a

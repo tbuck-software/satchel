@@ -356,8 +356,12 @@ fn reminder_from_alarms(
             .param("RELATED")
             .is_some_and(|value| value.eq_ignore_ascii_case("END"));
         let anchor = if related_end { due } else { start.or(due) };
-        if let Some(base) = anchor.and_then(due_instant) {
-            return base.checked_add_signed(offset).map(format_utc);
+        // An offset that overflows is this alarm's problem; the next may be fine.
+        if let Some(at) = anchor
+            .and_then(due_instant)
+            .and_then(|base| base.checked_add_signed(offset))
+        {
+            return Some(format_utc(at));
         }
     }
     None
@@ -725,6 +729,15 @@ mod tests {
     fn a_relative_alarm_that_overflows_the_due_date_is_ignored() {
         let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:o\r\nSUMMARY:x\r\nDUE:99991231T230000Z\r\nBEGIN:VALARM\r\nTRIGGER:PT9223372036854775S\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
         assert_eq!(parse(raw).unwrap().reminder_at, None);
+        // A second, valid alarm still sets the reminder.
+        let two = raw.replace(
+            "END:VALARM\r\nEND:VTODO",
+            "END:VALARM\r\nBEGIN:VALARM\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VTODO",
+        );
+        assert_eq!(
+            parse(&two).unwrap().reminder_at.as_deref(),
+            Some("9999-12-31T22:30:00Z")
+        );
     }
 
     #[test]

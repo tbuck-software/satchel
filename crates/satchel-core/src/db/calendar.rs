@@ -1133,22 +1133,16 @@ fn stable_id(prefix: &str, value: &str) -> String {
 }
 
 fn parse_ics_attendees(raw_ics: &str) -> Vec<String> {
-    let mut unfolded: Vec<String> = Vec::new();
-    for line in raw_ics.replace("\r\n", "\n").lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !unfolded.is_empty() {
-            unfolded.last_mut().unwrap().push_str(&line[1..]);
-        } else {
-            unfolded.push(line.trim_end_matches('\r').to_string());
-        }
-    }
     let mut attendees = Vec::new();
-    for line in unfolded {
-        if !line.to_ascii_uppercase().starts_with("ATTENDEE") {
-            continue;
-        }
-        let Some((_, value)) = line.split_once(':') else {
+    for line in crate::calendar::content_lines::unfold_lines(raw_ics) {
+        let Some((header, value)) = crate::calendar::content_lines::split_header_value(&line)
+        else {
             continue;
         };
+        let name = crate::calendar::content_lines::split_header_parts(header)[0];
+        if !name.trim().eq_ignore_ascii_case("ATTENDEE") {
+            continue;
+        }
         let email = value
             .trim()
             .trim_start_matches("mailto:")
@@ -1166,6 +1160,15 @@ fn parse_ics_attendees(raw_ics: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attendees_with_a_quoted_colon_in_their_name_keep_their_address() {
+        let ics = "BEGIN:VEVENT\r\nATTENDEE;CN=\"Support: Europe\":mailto:Help@Example.com\r\nATTENDEE;CN=\"Long\r\n  Name\";PARTSTAT=ACCEPTED:MAILTO:b@example.com\r\nATTENDEES-X:mailto:not@attendee.example\r\nEND:VEVENT\r\n";
+        assert_eq!(
+            parse_ics_attendees(ics),
+            ["b@example.com", "help@example.com"]
+        );
+    }
     use sqlx::sqlite::SqlitePoolOptions;
 
     const REQUEST: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:event@example.test\r\nORGANIZER;CN=Alice:mailto:alice@example.test\r\nSUMMARY:Planning\r\nDTSTART:20260910T100000Z\r\nDTEND:20260910T110000Z\r\nSEQUENCE:1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";

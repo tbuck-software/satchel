@@ -37,20 +37,43 @@ pub(crate) const MAX_COMPONENT_DEPTH: usize = 8;
 /// Most unfolded content lines accepted in one calendar.
 pub(crate) const MAX_CONTENT_LINES: usize = 50_000;
 
-/// Whether untrusted calendar text is small and shallow enough to hand to a
-/// recursive parser: the `icalendar` crate recurses once per nested
-/// component without a limit, and a stack overflow aborts the whole process.
-pub(crate) fn within_parse_limits(raw: &str) -> bool {
+/// The calendar text to parse: line endings made CRLF throughout (a bare CR or
+/// LF is a line end too), or `None` when it is too deep or too long for a
+/// recursive parser. The `icalendar` crate recurses once per nested component
+/// without a limit and a stack overflow aborts the process, so callers must
+/// parse exactly the text returned here: the check and the parser then agree
+/// on where lines begin and end.
+pub(crate) fn parse_ready(raw: &str) -> Option<String> {
+    let mut text = String::with_capacity(raw.len() + raw.len() / 16);
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                text.push_str("\r\n");
+            }
+            '\n' => text.push_str("\r\n"),
+            other => text.push(other),
+        }
+    }
+    within_limits(&text).then_some(text)
+}
+
+/// Depth and line budget over unfolded lines, counted as they are read.
+fn within_limits(text: &str) -> bool {
     let mut depth = 0_usize;
     let mut lines = 0_usize;
-    for line in unfold_lines(raw) {
+    let mut current: Option<String> = None;
+    let mut check = |line: &str| -> bool {
         lines += 1;
         if lines > MAX_CONTENT_LINES {
             return false;
         }
         let line = line.trim_start();
-        let Some(head) = line.get(..6) else { continue };
-        if head.eq_ignore_ascii_case("BEGIN:") {
+        if line
+            .get(..6)
+            .is_some_and(|h| h.eq_ignore_ascii_case("BEGIN:"))
+        {
             depth += 1;
             if depth > MAX_COMPONENT_DEPTH {
                 return false;
@@ -61,8 +84,21 @@ pub(crate) fn within_parse_limits(raw: &str) -> bool {
         {
             depth = depth.saturating_sub(1);
         }
+        true
+    };
+    for physical in text.strip_suffix("\r\n").unwrap_or(text).split("\r\n") {
+        match (physical.strip_prefix([' ', '\t']), current.as_mut()) {
+            (Some(rest), Some(line)) => line.push_str(rest),
+            _ => {
+                if let Some(done) = current.replace(physical.to_string()) {
+                    if !check(&done) {
+                        return false;
+                    }
+                }
+            }
+        }
     }
-    true
+    current.is_none_or(|last| check(&last))
 }
 
 /// Byte offset of the `:` that ends the name and parameters; quoted
@@ -159,6 +195,10 @@ mod tests {
         assert_eq!(split_header_value("NOCOLON"), None);
     }
 
+    fn accepts(raw: &str) -> bool {
+        parse_ready(raw).is_some()
+    }
+
     fn nested(depth: usize) -> String {
         let mut text = String::new();
         for _ in 0..depth {
@@ -172,24 +212,38 @@ mod tests {
 
     #[test]
     fn nesting_is_accepted_up_to_the_limit_and_rejected_one_deeper() {
-        assert!(within_parse_limits(&nested(MAX_COMPONENT_DEPTH)));
-        assert!(!within_parse_limits(&nested(MAX_COMPONENT_DEPTH + 1)));
-        assert!(!within_parse_limits(&nested(100_000)));
+        assert!(accepts(&nested(MAX_COMPONENT_DEPTH)));
+        assert!(!accepts(&nested(MAX_COMPONENT_DEPTH + 1)));
+        assert!(!accepts(&nested(100_000)));
     }
 
     #[test]
     fn begin_lines_hidden_in_folds_and_lower_case_still_count() {
         let deep = "begin:a\r\n".repeat(MAX_COMPONENT_DEPTH + 1);
-        assert!(!within_parse_limits(&deep));
+        assert!(!accepts(&deep));
         let folded = "BEGIN:A\r\nBEGIN\r\n :B\r\n".repeat(MAX_COMPONENT_DEPTH);
-        assert!(!within_parse_limits(&folded));
+        assert!(!accepts(&folded));
+    }
+
+    #[test]
+    fn mixed_line_endings_are_normalised_before_the_check() {
+        // The folding space after a bare CR is a continuation, and the same
+        // text goes to the parser: nine BEGINs on bare-LF/CR lines are refused.
+        let mixed =
+            "BEGIN:A\nBEGIN:B\rBEGIN:C\r\nBEGIN:D\nBEGIN:E\rBEGIN:F\nBEGIN:G\rBEGIN:H\nBEGIN:I\r\n";
+        assert!(!accepts(mixed));
+        let ok = "BEGIN:A\nBEGIN:B\rEND:B\nEND:A\n";
+        assert_eq!(
+            parse_ready(ok).as_deref(),
+            Some("BEGIN:A\r\nBEGIN:B\r\nEND:B\r\nEND:A\r\n")
+        );
     }
 
     #[test]
     fn line_count_is_capped_and_multibyte_lines_do_not_panic() {
         let lines = "X-A:1\r\n".repeat(MAX_CONTENT_LINES);
-        assert!(within_parse_limits(&lines));
-        assert!(!within_parse_limits(&format!("{lines}X-A:1\r\n")));
-        assert!(within_parse_limits("\u{e9}\u{e9}\u{e9}\r\nBEGI\u{e9}:x"));
+        assert!(accepts(&lines));
+        assert!(!accepts(&format!("{lines}X-A:1\r\n")));
+        assert!(accepts("\u{e9}\u{e9}\u{e9}\r\nBEGI\u{e9}:x"));
     }
 }

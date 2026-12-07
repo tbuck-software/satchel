@@ -6,7 +6,7 @@ use reqwest::{header, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use crate::calendar::content_lines::unfold_lines;
+use crate::calendar::content_lines::{split_header_parts, split_header_value, unfold_lines};
 use crate::db::contacts::ContactRepository;
 use crate::email::calendar::parse_ics_duration;
 
@@ -1068,10 +1068,10 @@ fn parse_free_busy_periods(ics: &str) -> Vec<crate::calendar::availability::Busy
     };
     let mut busy = Vec::new();
     for line in unfold_lines(ics) {
-        let Some((name, value)) = line.split_once(':') else {
+        let Some((name, value)) = split_header_value(&line) else {
             continue;
         };
-        let mut parts = name.split(';');
+        let mut parts = split_header_parts(name).into_iter();
         if !parts
             .next()
             .is_some_and(|property| property.trim().eq_ignore_ascii_case("FREEBUSY"))
@@ -1465,6 +1465,15 @@ END:VCALENDAR&#13;
                 ("15:00".into(), "16:00".into(), false),
             ]
         );
+    }
+
+    #[test]
+    fn a_quoted_free_busy_parameter_with_a_colon_does_not_drop_the_period() {
+        let reply = "BEGIN:VFREEBUSY\r\nFREEBUSY;X-NOTE=\"a: b\";FBTYPE=BUSY-TENTATIVE:20261201T100000Z/PT1H\r\nEND:VFREEBUSY\r\n";
+        let busy = parse_free_busy_periods(reply);
+        assert_eq!(busy.len(), 1);
+        assert!(busy[0].tentative);
+        assert_eq!(busy[0].end - busy[0].start, chrono::Duration::hours(1));
     }
 
     #[test]

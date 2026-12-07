@@ -4,7 +4,7 @@
 
 use super::text::strip_html_tags;
 use crate::calendar::content_lines::{
-    split_header_parts, split_header_value, unfold_lines, within_parse_limits,
+    parse_ready, split_header_parts, split_header_value, unfold_lines,
 };
 use icalendar::{Calendar, CalendarComponent, Component, EventLike};
 
@@ -99,10 +99,8 @@ impl ParsedInvite {
 }
 
 pub fn parse_invite(raw_ics: &str) -> Option<ParsedInvite> {
-    if !within_parse_limits(raw_ics) {
-        return None;
-    }
-    let calendar = raw_ics.parse::<Calendar>().ok()?;
+    let text = parse_ready(raw_ics)?;
+    let calendar = text.parse::<Calendar>().ok()?;
 
     let method = extract_method_from_raw(raw_ics);
 
@@ -182,11 +180,9 @@ pub fn build_invite_reply_ics(
     account_name: Option<&str>,
     partstat: &str,
 ) -> Result<String, String> {
-    if !within_parse_limits(&invite.raw_ics) {
-        return Err("stored ICS is too deeply nested".to_string());
-    }
-    let calendar = invite
-        .raw_ics
+    let text = parse_ready(&invite.raw_ics)
+        .ok_or_else(|| "stored ICS is too deeply nested or too long".to_string())?;
+    let calendar = text
         .parse::<Calendar>()
         .map_err(|err| format!("failed to parse stored ICS: {err}"))?;
     let unfolded = unfold_ics(&invite.raw_ics);
@@ -865,9 +861,13 @@ pub fn recurrence_occurrences(
                 // Weeks are counted from the WKST-aligned week of DTSTART:
                 // "every other week on Mon, Wed, Fri" from a Wednesday keeps
                 // that week's Friday and skips the whole next week.
-                let weeks = (week_begin(date, week_start) - week_begin(anchor_date, week_start))
-                    .num_days()
-                    / 7;
+                let (Some(this_week), Some(first_week)) = (
+                    week_begin(date, week_start),
+                    week_begin(anchor_date, week_start),
+                ) else {
+                    return None;
+                };
+                let weeks = this_week.signed_duration_since(first_week).num_days() / 7;
                 days >= 0
                     && weeks % interval == 0
                     && if by_days.is_empty() {
@@ -965,10 +965,10 @@ enum Until {
 }
 
 /// The first day of the week holding `date`, weeks beginning on `week_start`.
-fn week_begin(date: chrono::NaiveDate, week_start: chrono::Weekday) -> chrono::NaiveDate {
+fn week_begin(date: chrono::NaiveDate, week_start: chrono::Weekday) -> Option<chrono::NaiveDate> {
     use chrono::Datelike;
     let back = (7 + date.weekday().num_days_from_monday() - week_start.num_days_from_monday()) % 7;
-    date - chrono::Duration::days(i64::from(back))
+    date.checked_sub_signed(chrono::Duration::days(i64::from(back)))
 }
 
 /// BYMONTHDAY: `n` counts from the start of the month, `-n` from its end.
@@ -1076,6 +1076,23 @@ mod tests {
         assert_eq!(parse_by_day("1\u{e9}"), None);
         assert_eq!(parse_by_day("\u{e9}MO"), None);
         assert_eq!(parse_by_day("-1fr"), Some((Some(-1), chrono::Weekday::Fri)));
+    }
+
+    #[test]
+    fn week_begin_stops_at_the_lower_end_of_chrono_s_dates() {
+        use chrono::Weekday::*;
+        let none = [Mon, Tue, Wed, Thu, Fri, Sat, Sun]
+            .into_iter()
+            .filter(|day| week_begin(chrono::NaiveDate::MIN, *day).is_none())
+            .count();
+        assert_eq!(none, 6);
+        assert!(week_begin(chrono::NaiveDate::MAX, chrono::Weekday::Mon).is_some());
+    }
+
+    #[test]
+    fn mixed_line_endings_cannot_hide_nesting_from_the_guard() {
+        let deep = "BEGIN:VCALENDAR\nBEGIN:X-A\rBEGIN:X-B\r\nBEGIN:X-C\nBEGIN:X-D\rBEGIN:X-E\nBEGIN:X-F\rBEGIN:X-G\nBEGIN:X-H\rEND:X-H\nEND:X-G\r\nEND:VCALENDAR\n";
+        assert!(parse_invite(deep).is_none());
     }
 
     #[test]
