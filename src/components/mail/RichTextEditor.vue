@@ -903,7 +903,7 @@ defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, remov
   color: var(--text-primary);
 }
 .selection-toolbar .icon-button--active {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 .selection-toolbar .sep {
   width: 1px;
@@ -1007,7 +1007,7 @@ defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, remov
   color: var(--text-primary);
 }
 .image-toolbar .image-as-attachment {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 .image-toolbar-separator {
   width: 1px;
@@ -1072,7 +1072,7 @@ defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, remov
   overflow-x: auto;
 }
 .content :deep(a) {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: underline;
 }
 .content :deep(img) {

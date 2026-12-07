@@ -259,7 +259,7 @@ function statusOf(account: Account): { tone: Tone; text: string } {
 }
 
 .accounts__status--idle .accounts__dot { background: var(--text-tertiary); }
-.accounts__status--busy { color: var(--accent-primary); }
+.accounts__status--busy { color: var(--text-accent); }
 .accounts__status--busy .accounts__dot { background: var(--accent-primary); }
 .accounts__status--warning { color: var(--accent-amber-soft); }
 .accounts__status--warning .accounts__dot { background: var(--accent-amber); }

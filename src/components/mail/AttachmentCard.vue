@@ -220,7 +220,7 @@ watch(
 
 .attachment-card__tile[data-kind='document'] {
   background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .attachment-card__tile[data-kind='sheet'] {

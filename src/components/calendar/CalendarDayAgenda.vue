@@ -86,7 +86,7 @@ function onSelect(item: CalendarItem, event: MouseEvent) {
 }
 
 .agenda__heading--today {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .agenda__empty {

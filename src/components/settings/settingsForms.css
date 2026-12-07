@@ -102,7 +102,7 @@ code {
   padding: 1px 8px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-xs);
 }
 

@@ -268,7 +268,7 @@ h2 {
   flex: none;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--accent-primary) 13%, var(--bg-raised));
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: 18px;
 }
 
