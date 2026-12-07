@@ -48,12 +48,13 @@ pub fn decode_mime_encoded_words(input: &str) -> String {
         let rest = &input[offset..];
         if let Some(word) = try_decode_encoded_word(rest) {
             let charset = word.charset;
+            let identity = word.identity;
             let mut bytes = word.bytes;
             offset += word.consumed;
 
-            // RFC 2047: whitespace between adjacent encoded words is ignored,
-            // and a character may be split across them, so equal charsets
-            // are joined before decoding.
+            // RFC 2047: whitespace between adjacent encoded words is ignored.
+            // The RFC forbids splitting a character across words, but some
+            // senders do; tolerate it by joining words of one charset first.
             loop {
                 let gap = offset
                     + input[offset..]
@@ -63,7 +64,7 @@ pub fn decode_mime_encoded_words(input: &str) -> String {
                     break;
                 };
                 offset = gap;
-                if next.charset != charset {
+                if next.identity != identity {
                     break;
                 }
                 bytes.extend(next.bytes);
@@ -630,6 +631,9 @@ fn is_likely_email(value: &str) -> bool {
 
 struct EncodedWord {
     charset: &'static Encoding,
+    /// Two labels are one charset only if the decoder knows them as such; two
+    /// unknown labels both fall back to UTF-8 yet stay distinct charsets.
+    identity: (&'static str, Option<String>),
     bytes: Vec<u8>,
     consumed: usize,
 }
@@ -663,9 +667,15 @@ fn try_decode_encoded_word(rest: &str) -> Option<EncodedWord> {
     };
 
     let charset_label = charset.split('*').next().unwrap_or(charset);
-    let charset = Encoding::for_label(charset_label.as_bytes()).unwrap_or(UTF_8);
+    let known = Encoding::for_label(charset_label.as_bytes());
+    let charset = known.unwrap_or(UTF_8);
+    let identity = (
+        charset.name(),
+        known.is_none().then(|| charset_label.to_ascii_lowercase()),
+    );
     Some(EncodedWord {
         charset,
+        identity,
         bytes,
         consumed,
     })
@@ -1141,6 +1151,24 @@ mod tests {
         assert_eq!(
             repair_likely_utf8_mojibake(input),
             "Dear customer,\nWe’re writing to inform you.\nMattermost Server — patch release updates ✅"
+        );
+    }
+
+    #[test]
+    fn does_not_join_words_of_different_unknown_charsets() {
+        // Both labels fall back to UTF-8, but they are not the same charset.
+        assert_eq!(
+            decode_mime_encoded_words("=?X-A?Q?=C3?= =?X-B?Q?=A4?="),
+            "\u{FFFD}\u{FFFD}"
+        );
+        assert_eq!(
+            decode_mime_encoded_words("=?X-A?Q?=C3?= =?x-a?Q?=A4?="),
+            "ä"
+        );
+        // Known aliases of one charset do join.
+        assert_eq!(
+            decode_mime_encoded_words("=?utf8?Q?=C3?= =?UTF-8?Q?=A4?="),
+            "ä"
         );
     }
 }
