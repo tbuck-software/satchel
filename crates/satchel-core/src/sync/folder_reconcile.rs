@@ -54,13 +54,54 @@ pub async fn pending_remote_message_refs<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
+    pending_refs(executor, account_id, scope, None).await
+}
+
+/// Whether a queued mutation still owns this one remote message. Unlike the
+/// set above it parses only the payloads that mention the ID, so a snapshot
+/// resolution does not decode every open row.
+pub async fn remote_message_has_pending_mutation<'e, E>(
+    executor: E,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<bool, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    // Payloads are serde_json output, so the ID appears JSON-escaped.
+    let needle = serde_json::to_string(remote_id).map_err(|err| err.to_string())?;
+    let needle = needle.trim_matches('"');
+    Ok(
+        pending_refs(executor, account_id, PendingMutations::All, Some(needle))
+            .await?
+            .iter()
+            .any(|(_, id)| id == remote_id),
+    )
+}
+
+async fn pending_refs<'e, E>(
+    executor: E,
+    account_id: &str,
+    scope: PendingMutations,
+    payload_contains: Option<&str>,
+) -> Result<HashSet<(String, String)>, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    // The kind filter keeps rows that can never own a message out of the load:
+    // append_sent payloads carry the whole mail as base64.
     let payloads = sqlx::query_scalar::<_, String>(
         "SELECT payload
          FROM sync_queue
          WHERE account_id = ?
            AND action_type = 'remote_mutation'
            AND status IN ('pending', 'sending', 'scheduled', 'failed')
-           AND NOT (status = 'failed' AND COALESCE(last_error, '') IN (?, ?, ?, ?, ?, ?))",
+           AND NOT (status = 'failed' AND COALESCE(last_error, '') IN (?, ?, ?, ?, ?, ?))
+           AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END
+               IS NOT 'append_sent'
+           AND (? = 0 OR CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END
+               IS 'flags')
+           AND (? IS NULL OR instr(payload, ?) > 0)",
     )
     .bind(account_id)
     // These operations have stopped owning the optimistic projection. Partial
@@ -73,6 +114,9 @@ where
     // stays for retry or discard, but the server's flags are the truth now.
     .bind("backend.errors.imapFlagStoreRefused")
     .bind("backend.errors.imapFolderAccessRefused")
+    .bind(i64::from(scope == PendingMutations::FlagsOnly))
+    .bind(payload_contains)
+    .bind(payload_contains)
     .fetch_all(executor)
     .await
     .map_err(|err| err.to_string())?;
@@ -2486,5 +2530,51 @@ mod tests {
                 .await
                 .expect("returned state");
         assert_eq!(returned, "inbox");
+    }
+
+    #[tokio::test]
+    async fn one_message_lookup_reads_only_payloads_that_name_it() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        sqlx::query("CREATE TABLE sync_queue (account_id TEXT, payload TEXT, action_type TEXT, status TEXT, last_error TEXT)")
+            .execute(&pool)
+            .await
+            .expect("schema");
+        let mv = |id: &str| {
+            serde_json::to_string(&RemoteMutationPayload::Delete {
+                refs: vec![crate::providers::traits::MessageRef {
+                    remote_id: id.into(),
+                    source_folder: Some("INBOX".into()),
+                    source_uidvalidity: None,
+                }],
+            })
+            .expect("payload")
+        };
+        let append = serde_json::json!({
+            "kind": "append_sent", "raw_base64": "bWFpbA==", "folder_hint": "msg-1"
+        })
+        .to_string();
+        for payload in [mv("msg-2"), append, "not json msg-1".into()] {
+            sqlx::query(
+                "INSERT INTO sync_queue VALUES ('a', ?, 'remote_mutation', 'pending', NULL)",
+            )
+            .bind(payload)
+            .execute(&pool)
+            .await
+            .expect("row");
+        }
+        let has = |id: &'static str| {
+            let pool = pool.clone();
+            async move { super::remote_message_has_pending_mutation(&pool, "a", id).await }
+        };
+        assert!(!has("msg-1").await.expect("lookup"));
+        assert!(has("msg-2").await.expect("lookup"));
+        let refs = super::pending_remote_message_refs(&pool, "a", super::PendingMutations::All)
+            .await
+            .expect("refs");
+        assert_eq!(refs.len(), 1);
     }
 }

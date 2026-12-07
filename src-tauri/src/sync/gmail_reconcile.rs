@@ -203,13 +203,11 @@ pub(crate) async fn gmail_snapshot_message_pinned_tx(
     account_id: &str,
     remote_id: &str,
 ) -> Result<bool, String> {
-    let pending = crate::sync::folder_reconcile::pending_remote_message_refs(
-        &mut **tx,
-        account_id,
-        crate::sync::folder_reconcile::PendingMutations::All,
+    if crate::sync::folder_reconcile::remote_message_has_pending_mutation(
+        &mut **tx, account_id, remote_id,
     )
-    .await?;
-    if pending.iter().any(|(_, id)| id == remote_id) {
+    .await?
+    {
         return Ok(true);
     }
     let drafts: Vec<String> = sqlx::query_scalar(
