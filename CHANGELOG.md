@@ -89,6 +89,42 @@ Notes per published stable release. Changes that have not shipped yet are listed
 - Rework the interface across inbox, reader, composer, search, contacts, settings, calendar and command palette: quieter collections, one reading column with drafts in place, recipients before subject, grouped settings, shared search fields and keycaps.
 - Fix English labels showing German text, German weekdays in the week view, the sidebar highlighting the wrong page, and the calendar filter for local and CalDAV calendars.
 
+## 0.1.10 - 2026-10-22
+
+- Switch between the stable and nightly update channels inside the installed app.
+- Mail sync is more robust: IMAP fetches are bounded, IDLE reconnects back off and survive a failed run, and send and Sent-folder deadlines scale with the size of the message.
+- Faster mail: search ranks on indexes and caps broad matches, thread lists and the smart inbox summary load with less work, and settings sections load on demand.
+- PGP decryption works again and cached mail is refreshed; S/MIME mail that cannot be fixed is no longer refetched on every open.
+- Composer and drafts: drafts stay consistent, attachment-only messages can be sent, mail addressed through Cc or Bcc alone is accepted, and undoing a discard restores the saved draft.
+- Spam gets a receipt and undo, Satchel never blocks your own address or domain, and List-Unsubscribe headers are delivered with the message body.
+- The sidebar sync status keeps a stable header button.
+
+## 0.1.8 - 2026-10-19
+
+- Identities, undo and composer state are preserved across more actions.
+
+## 0.1.7 - 2026-10-19
+
+- Plugin contributions that are unfinished or unavailable are skipped instead of shown.
+
+## 0.1.6 - 2026-10-18
+
+- Google consent is simpler, and macOS updates are repaired (quarantine handling).
+- Release builds retry transient macOS packaging failures.
+
+## 0.1.4 - 2026-10-18
+
+- A reconnected account is bound to the client it was authorized with, and the Google desktop OAuth client configuration works again.
+
+## 0.1.3 - 2026-10-18
+
+- Bundled plugins are signed before packaging.
+
+## 0.1.2 - 2026-10-18
+
+- Settings has a dedicated About Satchel page.
+- Release builds reserve immutable source tags, reuse binaries for notarization retries and require valid notarization tickets in packaged Mac apps.
+
 ## 0.1.1 - 2026-10-18
 
 - Update the plugin runtime to Wasmtime 36.0.17 and patch ammonia and quinn-proto security advisories.

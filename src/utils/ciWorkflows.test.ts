@@ -7,6 +7,18 @@ import { describe, expect, it } from "vitest";
  * still say the right thing. Split out of mobileBuild.test.ts (ARCH-13), which
  * mixed these with regular expressions over application source.
  */
+/** The `pull_request.paths` globs of a workflow, in file order. */
+function triggerPaths(workflow: string): string[] {
+  const block = /pull_request:\n\s+paths:\n((?:\s+(?:#.*|- '.*')\n)+)/.exec(workflow)?.[1] ?? "";
+  return [...block.matchAll(/- '(.*)'/g)].map((match) => match[1]);
+}
+
+/** Enough of GitHub's glob for these filters: `**` crosses folders, `*` does not. */
+function matchesPath(pattern: string, path: string): boolean {
+  const source = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "<any>").replace(/\*/g, "[^/]*").replace(/<any>/g, ".*");
+  return new RegExp(`^${source}$`).test(path);
+}
+
 describe("CI workflows", () => {
   it("runs public contributions only on GitHub-hosted runners", () => {
     for (const name of ["ci", "security-audit", "fuzz"]) {
@@ -18,10 +30,15 @@ describe("CI workflows", () => {
 
   it("pins every external action to a commit SHA", () => {
     const dir = new URL("../../.github/workflows/", import.meta.url);
-    const files = readdirSync(dir).filter((name) => name.endsWith(".yml"));
+    const actions = new URL("../../.github/actions/", import.meta.url);
+    const files = [
+      ...readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).map((name) => new URL(name, dir)),
+      ...readdirSync(actions).map((name) => new URL(`${name}/action.yml`, actions)),
+    ];
     expect(files.length).toBeGreaterThan(5);
-    for (const name of files) {
-      const lines = readFileSync(new URL(name, dir), "utf8").split("\n");
+    for (const file of files) {
+      const name = file.pathname.split(".github/")[1];
+      const lines = readFileSync(file, "utf8").split("\n");
       for (const line of lines.filter((entry) => /^\s*(-\s+)?uses:/.test(entry))) {
         const reference = line.replace(/^\s*(-\s+)?uses:\s*/, "").trim();
         if (reference.startsWith("./")) continue;
@@ -94,6 +111,14 @@ describe("CI workflows", () => {
       expect(workflow).not.toContain("- 'src/**'");
       expect(workflow).not.toContain("- 'scripts/**'");
       expect(workflow).toContain("- 'src/mobile/**'");
+      for (const path of ["src/main.ts", "src/services/backend/system.ts", "src/utils/mobileOAuth.ts"]) {
+        expect(triggerPaths(workflow).some((pattern) => matchesPath(pattern, path)), `${path} must trigger the build`).toBe(true);
+      }
+    }
+    expect(triggerPaths(ios).some((pattern) => matchesPath(pattern, "src/services/backend.ts"))).toBe(true);
+    // Web-only code stays out.
+    for (const workflow of [android, ios]) {
+      expect(triggerPaths(workflow).some((pattern) => matchesPath(pattern, "src/components/mail/ThreadRow.vue"))).toBe(false);
     }
     expect(android).toContain("Install and launch APK on Android 8\n        if: github.event_name != 'pull_request'");
     expect(android).not.toContain("Build x86_64 debug APK\n        if:");

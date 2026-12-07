@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: nightly stable help check ci-local test-push-device icons dev dev-android dev-ios daily install install-android install-all all _install-android-after-mac release import-daily-data render-fidelity
+.PHONY: nightly stable help check ci-local _wasm-entitlements test-push-device icons dev dev-android dev-ios daily install install-android install-all all _install-android-after-mac release import-daily-data render-fidelity
 
 help:
 	@printf '%s\n' \
@@ -18,24 +18,38 @@ help:
 		'  make dev-android  Run the Android app with hot reload' \
 		'  make dev-ios      Run the iOS app with hot reload' \
 		'  make check    Run frontend, Rust, and push-device tests' \
-		'  make ci-local Run everything .github/workflows/ci.yml enforces (check plus fmt, clippy, budgets)' \
+		'  make ci-local Mirror ci.yml: check plus fmt, clippy, migrations, bundle budgets, audit (not Windows or gitleaks)' \
 		'  make test-push-device    Run push-device tests in a temporary Python environment' \
 		'  make icons    Render every app, tray, notification and web icon from public/branding'
 
 check: test-push-device
 	pnpm run check
 
-# Mirrors ci.yml. Plugin components are built and required, so the WASM tests
-# cannot skip silently. The GnuPG interop test needs a gpg without libgcrypt 1.12.0.
+# Mirrors the Linux-runnable parts of ci.yml: fmt, clippy (host and plugin crates),
+# release features, migrations, check (tests, smoke, CSP, i18n), bundle budgets,
+# audit. Not covered: the Windows jobs, secret scanning (gitleaks) and
+# cargo-audit/deny (security-audit.yml). Plugin components are built and required,
+# and GnuPG interop is required (needs a gpg without libgcrypt 1.12.0).
 ci-local:
 	cargo fmt --all --check
 	cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 	cargo clippy -p satchel-plugin-sdk -p satchel-plugin-pgp -p satchel-plugin-auto-unsubscribe -p satchel-plugin-calendar-sync -p satchel-plugin-github-integration --target wasm32-wasip2 -- -D warnings
 	node scripts/check-release-features.mjs
 	node scripts/check-migrations.mjs origin/main
-	$(MAKE) check
+	SATCHEL_REQUIRE_GPG=1 $(MAKE) check
 	pnpm run bundle:check
 	pnpm audit --audit-level=moderate
+	@if [ "$$(uname -s)" = Darwin ]; then $(MAKE) _wasm-entitlements; fi
+
+# ci.yml runs a plugin under the release entitlements on macOS; so does this.
+_wasm-entitlements:
+	@set -eu; \
+	out=$$(mktemp); \
+	SATCHEL_REQUIRE_PLUGIN_ARTIFACTS=1 cargo test -p satchel --lib --no-run --message-format=json > "$$out"; \
+	bin=$$(node scripts/test-binary.mjs "$$out"); \
+	codesign --force --sign - --options runtime --timestamp=none --entitlements src-tauri/Entitlements.plist "$$bin"; \
+	SATCHEL_REQUIRE_PLUGIN_ARTIFACTS=1 "$$bin" --exact plugins::runtime::tests::loads_and_runs_a_real_component_through_wasmtime --nocapture; \
+	rm -f "$$out"
 
 test-push-device:
 	@set -eu; \

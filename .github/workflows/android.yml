@@ -12,6 +12,12 @@ on:
       # The web build is covered by CI; only mobile-specific frontend code
       # and scripts need a device build.
       - 'src/mobile/**'
+      - 'src/main.ts'
+      - 'src/bootstrap.ts'
+      - 'src/utils/mobileOAuth*'
+      - 'src/utils/mobileConfig*'
+      - 'src/services/backend.ts'
+      - 'src/services/backend/system.ts'
       - 'scripts/android-*.mjs'
       - 'scripts/dev-android.mjs'
       - 'scripts/install-android.mjs'

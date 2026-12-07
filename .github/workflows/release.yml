@@ -104,67 +104,73 @@ jobs:
           done
       - run: cargo deny --locked check licenses sources
 
-  # The full suite already ran in CI on this commit (every push to main). Reuse
-  # that result; run the suite here only when CI has no successful push run on
-  # the exact source commit (still running, failed, or skipped).
+  # CI runs on every push to main. Its result on the exact source commit decides:
+  # success reuses it, failure or cancellation fails the release, a run still in
+  # progress is waited for, and only a commit CI never saw gets the full suite
+  # here (decision table in scripts/ci-status.mjs). CI compiles but does not
+  # test on Linux, so the Linux Rust tests always run here.
   verify:
     needs: [prepare, secrets, audit]
     if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       actions: read
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
       - name: Look up the CI result for this commit
         id: ci
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ github.sha }}
-        run: |
-          passed=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&event=push&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
-          if [ "${passed:-0}" -gt 0 ]; then
-            echo "CI already passed on $SOURCE_SHA; skipping the repeated suite."
-            echo 'passed=true' >> "$GITHUB_OUTPUT"
-          else
-            echo "No successful CI push run on $SOURCE_SHA; running the full suite."
-            echo 'passed=false' >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.ci.outputs.passed != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - if: steps.ci.outputs.passed != 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - if: steps.ci.outputs.passed != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
+        run: node scripts/ci-status.mjs
       - name: Install Linux prerequisites
-        if: steps.ci.outputs.passed != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev gnupg
-      - if: steps.ci.outputs.passed != 'true'
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
-      - if: steps.ci.outputs.passed != 'true'
+      # With CI reused, only the Rust tests CI does not run on Linux remain.
+      - name: Build plugin components
+        if: steps.ci.outputs.reuse == 'true'
+        run: node scripts/build-plugins.mjs --release
+      - name: Linux Rust tests
+        if: steps.ci.outputs.reuse == 'true'
+        env:
+          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
+        run: cargo test -p satchel -p satchel-core -p satchel-ipc-manifest
+      # CI never saw this commit: everything it enforces, minus the macOS/Windows jobs
+      # the release build covers.
+      - name: Install dependencies
+        if: steps.ci.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
-      - if: steps.ci.outputs.passed != 'true'
+      - name: Install Playwright browsers
+        if: steps.ci.outputs.reuse != 'true'
         run: pnpm exec playwright install --with-deps chromium webkit
-      - if: steps.ci.outputs.passed != 'true'
-        run: pnpm run plugins:build
+      - name: Check migration history since the last stable release
+        if: steps.ci.outputs.reuse != 'true'
+        run: |
+          base=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -v -- '-' | head -n 1)
+          node scripts/check-migrations.mjs "${base:-origin/main}"
       - name: Check the complete source before packaging
-        if: steps.ci.outputs.passed != 'true'
+        if: steps.ci.outputs.reuse != 'true'
         env:
           SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
         run: |
           make check
+          pnpm run bundle:check
           cargo fmt --all --check
           cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 
