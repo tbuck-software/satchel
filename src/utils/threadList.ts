@@ -1343,6 +1343,12 @@ export function matchesMailboxFilter(thread: Thread, filter: MailboxFilter): boo
     return thread.mailboxNames.includes(filter.value);
   }
 
+  // The list is scoped by the backend; the feed check needs the account and lives in the store.
+  if (filter.value === 'feeds') {
+    return thread.workflowState !== 'done' && thread.workflowState !== 'snoozed'
+      && thread.workflowState !== 'aside';
+  }
+
   if (filter.value === 'archive') {
     return thread.workflowState === 'done';
   }

@@ -308,6 +308,16 @@ fn feed_settings(config: &str) -> FeedSettings {
     }
 }
 
+/// Not the feed's name: a folder named "Archive" or "Sent" would be read as that
+/// mailbox. A feed that delivers to the Inbox sits in a folder the list reads as Inbox.
+fn feed_folder_name(deliver_to_inbox: bool) -> &'static str {
+    if deliver_to_inbox {
+        "Inbox"
+    } else {
+        "Feed"
+    }
+}
+
 /// Folder type of a feed's one synthetic folder. Only `inbox` shows up in the
 /// Inbox list, so this is what "also deliver to the Inbox" switches.
 fn feed_folder_type(deliver_to_inbox: bool) -> &'static str {
@@ -367,8 +377,11 @@ pub async fn create_source_inner(
     } else {
         "inbox"
     };
-    // Not the feed's name: a folder named "Archive" or "Sent" would be read as that mailbox.
-    let folder_name = "Feed".to_string();
+    let folder_name = if input.kind == "rss" {
+        feed_folder_name(feed_settings(&config.to_string()).deliver_to_inbox).to_string()
+    } else {
+        "Feed".to_string()
+    };
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?)")
         .bind(&id).bind(&name).bind(&identity).bind(&input.kind).bind(&input.kind).bind(crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?)
@@ -525,8 +538,10 @@ pub async fn update_source_inner(
         .map_err(|e| e.to_string())?;
     if kind == "rss" {
         if let Some(deliver) = input.deliver_to_inbox {
-            sqlx::query("UPDATE folders SET folder_type = ?, updated_at = ? WHERE account_id = ?")
+            sqlx::query("UPDATE folders SET folder_type = ?, name = ?, full_path = ?, updated_at = ? WHERE account_id = ?")
                 .bind(feed_folder_type(deliver))
+                .bind(feed_folder_name(deliver))
+                .bind(feed_folder_name(deliver))
                 .bind(&now)
                 .bind(&input.id)
                 .execute(&mut *tx)

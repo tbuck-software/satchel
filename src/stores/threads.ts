@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useAccountsStore } from '@/stores/accounts';
 import { useSettingsStore } from '@/stores/settings';
+import { useFeedsStore } from '@/stores/feeds';
 import { recordFrontendDiagnostic } from '@/utils/diagnostics';
 import { useConnectionStore } from '@/stores/connection';
 import {
@@ -36,6 +37,7 @@ export const useThreadsStore = defineStore('threads', () => {
   const accountsStore = useAccountsStore();
   const mailboxesStore = useMailboxesStore();
   const settingsStore = useSettingsStore();
+  const feedsStore = useFeedsStore();
   const connectionStore = useConnectionStore();
 
   const collection = createThreadCollection();
@@ -63,6 +65,7 @@ export const useThreadsStore = defineStore('threads', () => {
     accounts: () => accountsStore.accounts,
     activeAccountId: () => accountsStore.activeAccountId,
     isAccountVisible: (id) => accountsStore.isVisible(id),
+    isFeedAccount: (id) => feedsStore.items.some((feed) => feed.id === id),
     inboxSenderBuckets: () => settingsStore.inboxSenderBuckets,
     acceptedSenders: () => settingsStore.acceptedSenders,
     acceptedDomains: () => settingsStore.acceptedDomains,

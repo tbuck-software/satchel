@@ -428,6 +428,13 @@ async fn a_new_feed_stays_out_of_the_inbox_until_asked() {
         paused: None,
     };
     update_source_inner(&pool, update(true)).await.unwrap();
+    // The client reads the folder name to place a thread in its Inbox list.
+    let folder_name: String = sqlx::query_scalar("SELECT name FROM folders WHERE account_id = ?")
+        .bind(&source.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(folder_name, "Inbox");
     assert_eq!(
         listed_ids(&pool, "inbox").await,
         std::slice::from_ref(&thread)

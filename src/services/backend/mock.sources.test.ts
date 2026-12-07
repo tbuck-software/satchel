@@ -23,6 +23,19 @@ describe('mock feeds and webhooks', () => {
     expect(await sendCommand<BackendSource[]>('list_sources')).toEqual([]);
   });
 
+  it('lists a new feed\'s articles in the Feeds view and keeps them out of the Inbox', async () => {
+    const { sendCommand } = await import('./mock');
+    const feed = await sendCommand<BackendSource>('create_source', {
+      input: { name: 'Blog', kind: 'rss', identity: 'https://blog.example.test/feed', config: {} },
+    });
+    const ids = async (value: string) => (await sendCommand<{ threads: { id: string; account_id: string }[] }>('list_threads', {
+      input: { mailbox_kind: 'section', mailbox_value: value, limit: 500 },
+    })).threads.filter((thread) => thread.account_id === feed.id);
+
+    expect(await ids('feeds')).not.toEqual([]);
+    expect(await ids('inbox')).toEqual([]);
+  });
+
   it('accepts only HTTPS or local webhook URLs, and updates in place', async () => {
     const { sendCommand } = await import('./mock');
     expect(await sendCommand<BackendWebhook[]>('list_webhooks')).toEqual([]);

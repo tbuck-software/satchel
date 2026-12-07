@@ -53,6 +53,8 @@ interface ThreadFilterDependencies {
   accounts: () => readonly Account[];
   activeAccountId: () => string;
   isAccountVisible?: (accountId: string) => boolean;
+  /** Whether an account is a feed; the Feeds list holds feed threads only. */
+  isFeedAccount?: (accountId: string) => boolean;
   inboxSenderBuckets: () => Record<string, InboxSenderBucket>;
   acceptedSenders: () => Record<string, true>;
   acceptedDomains: () => Record<string, true>;
@@ -141,6 +143,7 @@ export function createThreadFilterBuckets({
   accounts,
   activeAccountId,
   isAccountVisible = () => true,
+  isFeedAccount = () => false,
   inboxSenderBuckets,
   acceptedSenders,
   acceptedDomains,
@@ -220,6 +223,7 @@ export function createThreadFilterBuckets({
 
     if (!matchesWorkflowFilter(thread.workflowState, workflowFilter.value)) return false;
     if (!matchesMailboxFilter(thread, mailboxFilter.value)) return false;
+    if (mailboxFilter.value.kind === 'section' && mailboxFilter.value.value === 'feeds' && !isFeedAccount(thread.accountId)) return false;
     if (!isVisibleInCurrentScope(thread, workflowFilter.value, mailboxFilter.value)) return false;
     // Treat threads without a category as 'personal' so the personal tab feels right out of the box.
     if (categoryFilter.value !== 'all' && (thread.category ?? 'personal') !== categoryFilter.value) return false;
