@@ -112,7 +112,7 @@ Command `get_source_capabilities` liefert die Map einmalig ans Frontend
 | hasRecipients (to/cc anzeigen)     | ✓ | – | – | – |
 | canUnsubscribe                     | ✓ | – | – | – |
 | defaultNotify                      | ✓ | ✓ | **–** (opt-in) | level≥warn |
-| Workflow/Board/Snooze/Tags/Regeln/Suche | ✓ | ✓ | ✓ | ✓ |
+| Workflow/Board/Snooze/Regeln/Suche | ✓ | ✓ | ✓ | ✓ |
 
 Lesart der letzten Zeile: Alles Lokale gilt **immer** und taucht in der Matrix
 gar nicht erst auf — nur Remote-/Compose-Fähigkeiten sind capability-gesteuert.

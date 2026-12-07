@@ -62,6 +62,7 @@ impl<'a> SecretContext<'a> {
         }
     }
     /// A translation engine's API key, bound to the engine it was saved for.
+    /// Translation is gone (ADR 0024); backups of older profiles still re-wrap it.
     pub fn translation_api_key(engine: &'a str) -> Self {
         Self {
             column: "translation_engine_keys.encrypted_api_key",

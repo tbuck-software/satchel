@@ -2558,8 +2558,8 @@ mod tests {
             .unwrap();
         sqlx::query(r#"INSERT INTO rules
             (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at)
-            VALUES ('rule', 'Forward and tag', 'on_receive', '{"from_contains":"external"}',
-                    '["forward:books@example.test","add_tag:books"]', 1, 1, '', '')"#)
+            VALUES ('rule', 'Forward and prioritise', 'on_receive', '{"from_contains":"external"}',
+                    '["forward:books@example.test","set_priority:2"]', 1, 1, '', '')"#)
             .execute(&pool).await.unwrap();
         pool.close().await;
 
@@ -2599,7 +2599,7 @@ mod tests {
 
         let effects: Vec<(String, String, i64, i64)> = sqlx::query_as(
             "SELECT m.remote_id, n.state,
-                    (SELECT COUNT(*) FROM thread_tags WHERE thread_id = m.thread_id),
+                    (SELECT COUNT(*) FROM threads WHERE id = m.thread_id AND priority = 2),
                     (SELECT COUNT(*) FROM sync_queue WHERE action_type = 'rule_forward'
                      AND json_extract(payload, '$.message_id') = m.id)
              FROM messages m JOIN notification_outbox n ON n.message_id = m.id
@@ -3026,7 +3026,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('rule', 'Tag', 'on_receive', '{\"from_contains\":\"external\"}', '[\"add_tag:lists\"]', 1, 1, '', '')")
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('rule', 'Prioritise', 'on_receive', '{\"from_contains\":\"external\"}', '[\"set_priority:2\"]', 1, 1, '', '')")
             .execute(&pool).await.unwrap();
         let mut filed = envelope("filed");
         filed.from_address = "external@example.test".into();
@@ -3063,7 +3063,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM thread_tags")
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads WHERE priority = 2")
                 .fetch_one(&pool)
                 .await
                 .unwrap(),

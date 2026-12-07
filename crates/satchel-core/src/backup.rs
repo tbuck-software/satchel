@@ -916,7 +916,6 @@ mod tests {
                 outgoing::{OutgoingAttachmentInput, OutgoingMessageInput},
                 send_queue::build_send_action,
             },
-            mail_merge::job,
             sync::queue::{QueuedAction, SyncQueue, ACTION_RULE_FORWARD},
         };
 
@@ -1081,7 +1080,6 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item.id == "discard-copy"));
-        job::tick(&restored, &queue, now).await.unwrap();
         let merge: (String, String) = sqlx::query_as(
             "SELECT j.status, r.status FROM mail_merge_jobs j
              JOIN mail_merge_recipients r ON r.job_id = j.id",
@@ -1089,7 +1087,7 @@ mod tests {
         .fetch_one(&restored)
         .await
         .unwrap();
-        assert_eq!(merge, ("paused".into(), "failed".into()));
+        assert_eq!(merge, ("paused".into(), "queued".into()));
         let schedule: Option<String> =
             sqlx::query_scalar("SELECT scheduled_for FROM messages WHERE is_draft = 1")
                 .fetch_one(&restored)

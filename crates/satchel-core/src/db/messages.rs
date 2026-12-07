@@ -88,7 +88,6 @@ struct ParsedSearchQuery {
     cc: Option<String>,
     subject: Option<String>,
     in_state: Option<String>,
-    tag: Option<String>,
     has_attachment: bool,
     is_unread: bool,
     is_starred: bool,
@@ -108,7 +107,6 @@ impl ParsedSearchQuery {
             || self.cc.is_some()
             || self.subject.is_some()
             || self.in_state.is_some()
-            || self.tag.is_some()
             || self.before.is_some()
             || self.after.is_some()
             || self.has_attachment
@@ -132,7 +130,6 @@ impl ParsedSearchQuery {
             && self.cc.is_none()
             && self.subject.is_none()
             && self.in_state.is_none()
-            && self.tag.is_none()
             && self.before.is_none()
             && self.after.is_none()
             && self.excluded_terms.is_empty()
@@ -858,7 +855,7 @@ async fn search_thread_flag_hits(
 }
 
 /// Applies every operator constraint from `parse_search_query` plus the
-/// account scope. Shared by both search branches so `from:`/`in:`/`tag:`/…
+/// account scope. Shared by both search branches so `from:`/`in:`/…
 /// behave identically with and without free text.
 fn push_search_filters(
     query: &mut QueryBuilder<'_, Sqlite>,
@@ -941,19 +938,6 @@ fn push_search_filters(
             }
             _ => {}
         }
-    }
-
-    if let Some(tag) = &parsed.tag {
-        query.push(
-            " AND EXISTS (
-                SELECT 1
-                FROM thread_tags tt
-                JOIN tags tg ON tg.id = tt.tag_id
-                WHERE tt.thread_id = m.thread_id
-                  AND tg.name LIKE ",
-        );
-        query.push_bind(format!("%{tag}%"));
-        query.push(")");
     }
 
     if parsed.has_attachment {
@@ -1072,12 +1056,6 @@ fn parse_search_query(raw: &str) -> ParsedSearchQuery {
                     value,
                 }),
             }
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("tag:") {
-            let value = unquote(value);
-            parsed.tag = (!value.is_empty()).then_some(value.to_lowercase());
             continue;
         }
 
@@ -1544,7 +1522,6 @@ mod tests {
             "has:attachment",
             "is:unread",
             "is:starred",
-            "tag:wichtig",
             "in:sent",
             "in:later",
             "after:2026-01-01",
@@ -1554,6 +1531,13 @@ mod tests {
                 "expected {raw:?} to parse as a constraining query"
             );
         }
+    }
+
+    #[test]
+    fn the_removed_tag_operator_is_plain_text() {
+        let parsed = parse_search_query("tag:wichtig");
+        assert_eq!(parsed.text_terms, vec!["tag:wichtig"]);
+        assert!(!parsed.has_filters());
     }
 
     #[test]

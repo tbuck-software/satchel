@@ -223,17 +223,6 @@ export default {
             "kind": "object",
             "fields": {}
         },
-        "check_translation_engine": {
-            "kind": "object",
-            "fields": {
-                "engine": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
         "choose_directory": {
             "kind": "object",
             "fields": {
@@ -316,10 +305,6 @@ export default {
                 }
             }
         },
-        "clear_outbound_requests": {
-            "kind": "object",
-            "fields": {}
-        },
         "complete_oauth_flow": {
             "kind": "object",
             "fields": {
@@ -347,23 +332,6 @@ export default {
         "consume_pending_mobile_notification": {
             "kind": "object",
             "fields": {}
-        },
-        "control_mail_merge_job": {
-            "kind": "object",
-            "fields": {
-                "action": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
         },
         "create_backup": {
             "kind": "object",
@@ -423,18 +391,6 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::folders::CreateFolderInput"
-                    }
-                }
-            }
-        },
-        "create_mail_merge_job": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::mail_merge::CreateMailMergeJobInput"
                     }
                 }
             }
@@ -1016,17 +972,6 @@ export default {
                 }
             }
         },
-        "get_mail_merge_job": {
-            "kind": "object",
-            "fields": {
-                "id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
         "get_message_source": {
             "kind": "object",
             "fields": {
@@ -1100,10 +1045,6 @@ export default {
                     }
                 }
             }
-        },
-        "get_translation_settings": {
-            "kind": "object",
-            "fields": {}
         },
         "get_vacation": {
             "kind": "object",
@@ -1369,10 +1310,6 @@ export default {
             "kind": "object",
             "fields": {}
         },
-        "list_mail_merge_jobs": {
-            "kind": "object",
-            "fields": {}
-        },
         "list_mailboxes": {
             "kind": "object",
             "fields": {}
@@ -1401,10 +1338,6 @@ export default {
             }
         },
         "list_open_oauth_flows": {
-            "kind": "object",
-            "fields": {}
-        },
-        "list_outbound_requests": {
             "kind": "object",
             "fields": {}
         },
@@ -1608,23 +1541,6 @@ export default {
             "kind": "object",
             "fields": {}
         },
-        "list_translation_languages": {
-            "kind": "object",
-            "fields": {
-                "engine": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "refresh": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
         "list_webhooks": {
             "kind": "object",
             "fields": {}
@@ -1718,18 +1634,6 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
-                    }
-                }
-            }
-        },
-        "message_translation_offer": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::translation::MessageTranslationInput"
                     }
                 }
             }
@@ -1881,29 +1785,6 @@ export default {
                 }
             }
         },
-        "outbound_request_text": {
-            "kind": "object",
-            "fields": {
-                "id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "parse_mail_merge_csv": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::mail_merge::ParseMailMergeCsvInput"
-                    }
-                }
-            }
-        },
         "pending_crash_reports": {
             "kind": "object",
             "fields": {}
@@ -1931,18 +1812,6 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
-                    }
-                }
-            }
-        },
-        "preview_mail_merge": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::mail_merge::PreviewMailMergeInput"
                     }
                 }
             }
@@ -2287,18 +2156,6 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "core::drafts::DraftInput"
-                    }
-                }
-            }
-        },
-        "save_translation_settings": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::translation::SaveTranslationSettingsInput"
                     }
                 }
             }
@@ -2708,18 +2565,6 @@ export default {
                 }
             }
         },
-        "set_thread_tags": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::threads::SetThreadTagsInput"
-                    }
-                }
-            }
-        },
         "set_threads_read": {
             "kind": "object",
             "fields": {
@@ -2740,30 +2585,6 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::star::StarThreadsInput"
-                    }
-                }
-            }
-        },
-        "set_translation_api_key": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::translation::SetTranslationApiKeyInput"
-                    }
-                }
-            }
-        },
-        "set_translation_consent": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::translation::SetTranslationConsentInput"
                     }
                 }
             }
@@ -2982,18 +2803,6 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "core::workflow::transitions::BatchTransitionInput"
-                    }
-                }
-            }
-        },
-        "translate_message": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::translation::MessageTranslationInput"
                     }
                 }
             }
@@ -4199,196 +4008,6 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::mail_merge::CreateMailMergeJobInput": {
-            "kind": "object",
-            "fields": {
-                "account_id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "delay_seconds": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "email_field": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "fields": {
-                    "required": true,
-                    "shape": {
-                        "kind": "array",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "message": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "core::drafts::outgoing::OutgoingMessageInput"
-                    }
-                },
-                "request_id": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "rows": {
-                    "required": true,
-                    "shape": {
-                        "kind": "array",
-                        "item": {
-                            "kind": "ref",
-                            "name": "core::mail_merge::plan::MergeRecipientInput"
-                        }
-                    }
-                },
-                "source_label": {
-                    "required": false,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::mail_merge::MergeSignatureInput": {
-            "kind": "object",
-            "fields": {
-                "from_address": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "signature_id": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "signature_override_html": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "signature_override_text": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "signature_variant": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                }
-            }
-        },
-        "app::commands::mail_merge::ParseMailMergeCsvInput": {
-            "kind": "object",
-            "fields": {
-                "content_base64": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::mail_merge::PreviewMailMergeInput": {
-            "kind": "object",
-            "fields": {
-                "account_id": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "email_field": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "fields": {
-                    "required": true,
-                    "shape": {
-                        "kind": "array",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "index": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "rows": {
-                    "required": true,
-                    "shape": {
-                        "kind": "array",
-                        "item": {
-                            "kind": "ref",
-                            "name": "core::mail_merge::plan::MergeRecipientInput"
-                        }
-                    }
-                },
-                "signature": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "ref",
-                            "name": "app::commands::mail_merge::MergeSignatureInput"
-                        }
-                    }
-                },
-                "template": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "core::mail_merge::plan::MergeTemplate"
                     }
                 }
             }
@@ -5938,29 +5557,6 @@ export default {
                 }
             }
         },
-        "app::commands::threads::SetThreadTagsInput": {
-            "kind": "object",
-            "fields": {
-                "tags": {
-                    "required": true,
-                    "shape": {
-                        "kind": "array",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "thread_ids": {
-                    "required": true,
-                    "shape": {
-                        "kind": "array",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                }
-            }
-        },
         "app::commands::threads::ThreadCursor": {
             "kind": "object",
             "fields": {
@@ -6317,95 +5913,6 @@ export default {
                     }
                 },
                 "topic_id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::translation::MessageTranslationInput": {
-            "kind": "object",
-            "fields": {
-                "message_id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "target_language": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::translation::SaveTranslationSettingsInput": {
-            "kind": "object",
-            "fields": {
-                "engine": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "log_sent_text": {
-                    "required": false,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "target_language": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                }
-            }
-        },
-        "app::commands::translation::SetTranslationApiKeyInput": {
-            "kind": "object",
-            "fields": {
-                "api_key": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "engine": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::translation::SetTranslationConsentInput": {
-            "kind": "object",
-            "fields": {
-                "account_id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "engine": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "granted": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -7561,52 +7068,6 @@ export default {
                         "item": {
                             "kind": "value"
                         }
-                    }
-                }
-            }
-        },
-        "core::mail_merge::plan::MergeRecipientInput": {
-            "kind": "object",
-            "fields": {
-                "line": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "values": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "core::mail_merge::plan::MergeTemplate": {
-            "kind": "object",
-            "fields": {
-                "body": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "body_html": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
-                },
-                "subject": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
                     }
                 }
             }

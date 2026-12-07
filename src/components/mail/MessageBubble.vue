@@ -3,7 +3,7 @@ import CardButton from '@/components/ui/CardButton.vue';
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, provide, ref, shallowRef, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
-  ChevronsDownUp, ChevronsUpDown, Code, Ellipsis, Forward, Languages, Layers, Moon, Paperclip,
+  ChevronsDownUp, ChevronsUpDown, Code, Ellipsis, Forward, Layers, Moon, Paperclip,
   PanelsTopLeft, Reply, TextAlignStart, TriangleAlert, type IconNode,
 } from 'lucide';
 import type {
@@ -49,8 +49,6 @@ import { isSmimeSignatureAttachment, listedAttachments } from '@/utils/messageAt
 import { summarizeAuthentication } from '@/utils/messageAuthentication';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { useMessageSecurityActions } from '@/composables/useMessageSecurityActions';
-import { useMessageTranslation } from '@/composables/useMessageTranslation';
-import { languageName } from '@/utils/languageName';
 import { openDraftTarget } from '@/composables/openDraftTarget';
 import { startMessageDrag } from '@/utils/appDragTarget';
 import { startContactDrag } from '@/utils/contactDrag';
@@ -99,7 +97,7 @@ const accountsStore = useAccountsStore();
 const toast = useToast();
 const bodyCacheKey = computed(() =>
   `${props.message.id}:uidvalidity:${props.message.remoteUidValidity ?? 'local'}`);
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const sourceDialogOpen = ref(false);
 const messageActionsOpen = ref(false);
 const pgpDismissed = ref(false);
@@ -379,41 +377,6 @@ function bodyViewIcon(mode: string): IconNode {
 const imageGuard = shallowRef<ImageGuardChoices | null>(null);
 provide(IMAGE_GUARD_CHOICES, imageGuard);
 
-/*
- * Translate, and the way back to the original. The translated body renders
- * in the same isolated frame as the original, through the same CSP; only
- * the HTML handed to the renderer changes.
- */
-
-/** The consent question loads with its copy only when it is asked. */
-async function requestTranslationConsent(accountId: string): Promise<boolean> {
-  const { askTranslationConsent } = await import('./translationConsent');
-  return askTranslationConsent(accountId);
-}
-
-const messageTranslation = useMessageTranslation(
-  () => ({
-    id: props.message.id,
-    accountId: senderAccountId.value,
-    bodyLoaded: bodyLoaded.value && !props.message.bodyLoadError && !props.message.sourcePayload,
-    encrypted: props.message.pgp?.state === 'decrypted' || props.message.smime?.state === 'decrypted',
-    collapsed: props.collapsed,
-  }),
-  requestTranslationConsent,
-);
-const shownTranslation = messageTranslation.shown;
-const translatedFrom = computed(() => {
-  const source = shownTranslation.value?.source_language;
-  return source ? languageName(source, locale.value) : '';
-});
-const rendererHtml = computed(() => (
-  shownTranslation.value ? shownTranslation.value.body_html ?? undefined : props.message.bodyHtml
-));
-const rendererText = computed(() => shownTranslation.value?.body_text ?? visibleBodyText.value);
-const rendererCacheKey = computed(() => (
-  shownTranslation.value ? `${bodyCacheKey.value}:translated:${shownTranslation.value.target_language}` : bodyCacheKey.value
-));
-
 /** Someone besides the sender and us would get a reply all. */
 const canReplyAll = computed(() => {
   const others = new Set(
@@ -432,7 +395,6 @@ function runCommand(command: MessageMenuCommand) {
     case 'topic': topicsStore.openPicker({ itemType: 'message', itemIds: [props.message.id] }); break;
     case 'source': sourceDialogOpen.value = true; break;
     case 'toggleCollapsed': emit('toggleCollapsed'); break;
-    case 'translate': messageTranslation.toggle(); break;
     case 'copyText': void copyMessageText(); break;
   }
 }
@@ -460,11 +422,6 @@ const messageMenu = computed<MessageMenu>(() => ({
   collapsed: props.collapsed,
   bodyView: bodyViewChoices.value,
   images: ui.isMobile && !props.collapsed ? imageGuard.value : null,
-  // The sheet offers it whenever it can work; the language guess only
-  // decides the desktop header button.
-  translation: messageTranslation.available.value || messageTranslation.shown.value !== null
-    ? { shown: messageTranslation.shown.value !== null }
-    : null,
   run: runCommand,
 }));
 
@@ -735,18 +692,6 @@ function openSenderDetails() {
               </IconButton>
             </template>
             <IconButton
-              v-if="messageTranslation.offered.value"
-              class="message-translate-trigger"
-              size="sm"
-              :title="shownTranslation ? $t('translation.reader.showOriginal') : $t('translation.reader.translate')"
-              :aria-pressed="shownTranslation !== null"
-              :active="shownTranslation !== null"
-              :disabled="messageTranslation.busy.value"
-              @click.stop="messageTranslation.toggle()"
-            >
-              <AppIcon :icon="Languages" size="sm" />
-            </IconButton>
-            <IconButton
               v-if="headerBodyView"
               class="message-view-mode-trigger"
               size="sm"
@@ -890,22 +835,12 @@ function openSenderDetails() {
         />
       </template>
       <template v-else>
-      <p v-if="shownTranslation || messageTranslation.busy.value" class="translation-note mt-3" role="status">
-        <template v-if="shownTranslation">
-          <span>{{ translatedFrom ? $t('translation.reader.translatedFrom', { language: translatedFrom }) : $t('translation.reader.translated') }}</span>
-          <span aria-hidden="true">·</span>
-          <AppButton class="translation-note__back" variant="link" size="sm" @click="messageTranslation.showOriginal()">
-            {{ $t('translation.reader.showOriginal') }}
-          </AppButton>
-        </template>
-        <span v-else>{{ $t('translation.reader.translating') }}</span>
-      </p>
       <EmailRenderer
         class="mt-3 text-secondary leading-relaxed"
-        :html="rendererHtml"
-        :text="rendererText"
-        :body-segments="shownTranslation ? undefined : props.message.bodySegments"
-        :body-provenance="shownTranslation ? undefined : props.message.bodyProvenance"
+        :html="props.message.bodyHtml"
+        :text="visibleBodyText"
+        :body-segments="props.message.bodySegments"
+        :body-provenance="props.message.bodyProvenance"
         :pgp-state="pgpState"
         :can-decrypt="true"
         :decrypting="pgpBusy"
@@ -913,7 +848,7 @@ function openSenderDetails() {
         :trusted-dmarc-pass="props.message.authDmarc === 'pass'"
         :attachments="props.message.attachments"
         :normalize-quotes="settings.collapseQuotedHistory"
-        :cache-key="rendererCacheKey"
+        :cache-key="bodyCacheKey"
         @request-unlock="handleUnlock"
       />
       </template>
@@ -1015,21 +950,6 @@ function openSenderDetails() {
 </template>
 
 <style scoped>
-/* A fact and a way back, in the body-view note's quiet register. */
-.translation-note {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-xs);
-  margin-bottom: 0;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-sm);
-}
-
-.translation-note__back {
-  color: var(--text-accent);
-  font-weight: var(--weight-medium);
-}
-
 /* Without the sender menu the avatar is still the message's drag handle. */
 .sender-avatar-handle {
   display: inline-flex;

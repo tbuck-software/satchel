@@ -27,7 +27,7 @@ import IconButton from '@/components/ui/IconButton.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 
 type ConditionField = 'from_contains' | 'to_contains' | 'subject_contains' | 'body_contains';
-type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'add_tag' | 'mark_read'
+type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'mark_read'
   | 'star' | 'move_to_folder' | 'forward';
 
 interface ConditionDraft { field: ConditionField; value: string }
@@ -63,7 +63,6 @@ const actionKinds: ActionKind[] = [
   'set_state',
   'set_priority',
   'set_category',
-  'add_tag',
   'mark_read',
   'star',
   'move_to_folder',
@@ -81,7 +80,6 @@ const actionLabels = computed<Record<ActionKind, string>>(() => ({
   set_state: t('settings.rules.actions.setState'),
   set_priority: t('settings.rules.actions.setPriority'),
   set_category: t('settings.rules.actions.setCategory'),
-  add_tag: t('settings.rules.actions.addTag'),
   mark_read: t('settings.rules.actions.markRead'),
   star: t('settings.ruleActions.kinds.star'),
   move_to_folder: t('settings.ruleActions.kinds.moveToFolder'),
@@ -160,8 +158,10 @@ const unusedCondition = computed(() => conditionFields.find((field) =>
   !conditions.value.some((condition) => condition.field === field)));
 const uniqueConditions = computed(() =>
   new Set(conditions.value.map((condition) => condition.field)).size === conditions.value.length);
+const keepsNoAction = ref(false);
 const canSave = computed(() =>
   uniqueConditions.value
+  && (actions.value.length > 0 || keepsNoAction.value)
   && name.value.trim().length > 0
   && conditions.value.some((condition) => condition.value.trim().length > 0)
   && actions.value.every(actionReady)
@@ -258,7 +258,9 @@ function actionBadge(index: number): RuleBadge | null {
   if (!serverRulesOn.value || !editingId.value) return null;
   const saved = rules.value.find((rule) => rule.id === editingId.value);
   const action = actions.value[index];
-  if (!saved || !action || saved.actions[index] !== serializeAction(action)) return null;
+  // Same sequence the backend places: retired kinds are skipped there.
+  const savedActions = saved?.actions.filter((entry) => !RETIRED_ACTION.test(entry));
+  if (!saved || !action || savedActions?.[index] !== serializeAction(action)) return null;
   const placement = serverRules.value?.rules.find((entry) => entry.rule_id === saved.id);
   const entry = placement?.actions[index];
   if (!entry) return null;
@@ -280,7 +282,7 @@ function brokenReason(rule: BackendRule): string {
   if (rule.account_id && !emailAccounts.value.some((account) => account.id === rule.account_id)) {
     return t('settings.ruleActions.accountMissing');
   }
-  const missing = rule.actions.map(parseAction).some((action) =>
+  const missing = parseActions(rule.actions).some((action) =>
     action.kind === 'move_to_folder' && !mailboxes.value.some((mailbox) => mailbox.id === action.value));
   return missing ? t('settings.ruleActions.folderMissing') : '';
 }
@@ -316,7 +318,7 @@ function ruleInput(rule: BackendRule) {
     description: rule.description,
     trigger_type: rule.trigger_type,
     trigger_config: rule.trigger_config,
-    actions: rule.actions,
+    actions: rule.actions.filter((action) => !RETIRED_ACTION.test(action)),
     is_active: rule.is_active,
     priority: rule.priority,
     account_id: rule.account_id,
@@ -324,6 +326,7 @@ function ruleInput(rule: BackendRule) {
 }
 
 function resetEditor() {
+  keepsNoAction.value = false;
   editingId.value = null;
   name.value = '';
   description.value = '';
@@ -362,19 +365,29 @@ function editRule(rule: BackendRule) {
     .filter((field) => typeof rule.trigger_config[field] === 'string')
     .map((field) => ({ field, value: String(rule.trigger_config[field]) }));
   if (conditions.value.length === 0) conditions.value = [{ field: 'from_contains', value: '' }];
-  actions.value = rule.actions.map(parseAction);
-  if (actions.value.length === 0) actions.value = [draft('set_category', 'updates')];
+  actions.value = parseActions(rule.actions);
+  // A rule whose only action was retired stays without one until the user picks.
+  keepsNoAction.value = actions.value.length === 0 && rule.actions.length > 0;
+  if (actions.value.length === 0 && !keepsNoAction.value) actions.value = [draft('set_category', 'updates')];
   editorOpen.value = true;
   notice.value = '';
 }
 
-function parseAction(action: string): ActionDraft {
+/** A stored action the editor offers; kinds it no longer knows (a removed tag action) are null. */
+/** Kinds that no longer exist (ADR 0024); the backend skips them the same way. */
+const RETIRED_ACTION = /^\s*add_tag:/;
+
+function parseAction(action: string): ActionDraft | null {
   if (action === 'mark_read' || action === 'star') return draft(action);
   const [kind, ...rest] = action.split(':');
   const value = rest.join(':');
   if (kind === 'forward_no_copy') return draft('forward', value, false);
   if (kind && actionKinds.includes(kind as ActionKind)) return draft(kind as ActionKind, value);
-  return draft('add_tag', action);
+  return null;
+}
+
+function parseActions(stored: string[]): ActionDraft[] {
+  return stored.map(parseAction).filter((action): action is ActionDraft => action !== null);
 }
 
 function serializeAction(action: ActionDraft): string {
@@ -566,7 +579,7 @@ onMounted(() => {
             <span class="flow-copy">{{ ruleSummary(rule) }}</span>
             <AppIcon class="flow-arrow" :icon="ArrowRight" />
             <span class="flow-kicker action">{{ $t('settings.rules.then') }}</span>
-            <span class="flow-copy">{{ rule.actions.map(parseAction).map(actionSummary).join(' · ') }}</span>
+            <span class="flow-copy">{{ parseActions(rule.actions).map(actionSummary).join(' · ') || $t('settings.rules.noAction') }}</span>
           </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
@@ -625,6 +638,7 @@ onMounted(() => {
 
       <fieldset>
         <legend>{{ $t('settings.rules.actionsLegend') }}</legend>
+        <p v-if="actions.length === 0" class="field-hint" data-testid="rule-no-action">{{ $t('settings.rules.noAction') }}</p>
         <div v-for="(action, index) in actions" :key="index" class="flow-row">
           <select :value="action.kind" @change="changeActionKind(action, $event)">
             <option v-for="(label, kind) in actionLabels" :key="kind" :value="kind">{{ label }}</option>
@@ -632,7 +646,6 @@ onMounted(() => {
           <select v-if="action.kind === 'set_state'" v-model="action.value"><option value="inbox">{{ $t('settings.rules.states.inbox') }}</option><option value="todo">{{ $t('settings.rules.states.todo') }}</option><option value="waiting">{{ $t('settings.rules.states.waiting') }}</option><option value="aside">{{ $t('settings.rules.states.aside') }}</option><option value="done">{{ $t('settings.rules.states.done') }}</option></select>
           <select v-else-if="action.kind === 'set_priority'" v-model="action.value"><option value="0">{{ $t('common.none') }}</option><option value="1">{{ $t('settings.rules.priorities.low') }}</option><option value="2">{{ $t('settings.rules.priorities.medium') }}</option><option value="3">{{ $t('settings.rules.priorities.high') }}</option></select>
           <select v-else-if="action.kind === 'set_category'" v-model="action.value"><option value="personal">{{ $t('settings.rules.categories.personal') }}</option><option value="updates">{{ $t('settings.rules.categories.updates') }}</option><option value="promotions">{{ $t('settings.rules.categories.promotions') }}</option><option value="social">{{ $t('settings.rules.categories.social') }}</option><option value="none">{{ $t('common.none') }}</option></select>
-          <input v-else-if="action.kind === 'add_tag'" v-model="action.value" maxlength="80" :placeholder="$t('settings.rules.tagPlaceholder')" />
           <template v-else-if="action.kind === 'move_to_folder'">
             <select
               v-if="ruleAccount && folderOptions.length > 0"

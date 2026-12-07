@@ -2982,7 +2982,7 @@ mod tests {
             .unwrap();
         sqlx::query(
             r#"INSERT INTO rules (id,name,trigger_type,trigger_config,actions,is_active,created_at,updated_at)
-             VALUES ('rule','Tag','on_receive','{"from_contains":"sender"}','["add_tag:incoming"]',1,'','')"#,
+             VALUES ('rule','Prioritise','on_receive','{"from_contains":"sender"}','["set_priority:2"]',1,'','')"#,
         ).execute(&pool).await.unwrap();
         let account = MailAccountRow::load(&pool, "account")
             .await
@@ -3018,12 +3018,11 @@ mod tests {
         let mut deferred = envelope("2");
         deferred.received_at_rfc3339 = Some("2026-01-01T00:05:00Z".into());
         let outcome = ingest(&pool, &account, "inbox", vec![deferred]).await;
-        let (rule_tagged, notification): (bool, String) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM thread_tags tt JOIN tags t ON t.id = tt.tag_id
-                           WHERE tt.thread_id = m.thread_id AND t.name = 'incoming'), n.state
+        let (rule_applied, notification): (bool, String) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM threads t WHERE t.id = m.thread_id AND t.priority = 2), n.state
              FROM messages m JOIN notification_outbox n ON n.message_id = m.id WHERE m.remote_id = '2'",
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!((rule_tagged, notification.as_str()), (true, "pending"));
+        assert_eq!((rule_applied, notification.as_str()), (true, "pending"));
 
         let caught_up = r#"{"high_uid":2,"incremental_pending":0,"backfill_next_seq":2}"#;
         let caught_up_at = "2026-01-01T00:11:00Z";

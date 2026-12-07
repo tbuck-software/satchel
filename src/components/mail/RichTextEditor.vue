@@ -534,11 +534,6 @@ function insertHtml(html: string): boolean {
   return current.chain().focus().insertContent(html).run();
 }
 
-/** Inserts plain text at the caret, as typed: a mail merge `{{Field}}`. */
-function insertText(text: string) {
-  editor.value?.chain().focus().insertContent({ type: 'text', text }).run();
-}
-
 function shortcutHint(binding: string): ShortcutHint {
   return { label: formatBinding(binding), keys: bindingKeycaps(binding), aria: ariaKeyshortcuts(binding) };
 }

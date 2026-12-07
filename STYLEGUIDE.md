@@ -579,7 +579,6 @@ that introduces it.
 | pin · unpin (`isStarred` means pinned) | `Pin` · `PinOff` |
 | favourite folder | `Star` |
 | mark read · mark unread, mail, account | `MailOpen` · `Mail` |
-| mail merge | `Mails` |
 | mute · unmute, notifications, reminder | `BellOff` · `Bell` |
 | spam | `ShieldAlert` |
 | block sender, blocked, sender settings | `Ban` |
@@ -620,7 +619,6 @@ that introduces it.
 | remote images blocked, certificate exception | `Shield` |
 | resting account, dark rendering | `Moon` |
 | quota, storage · backup | `HardDrive` · `Database` |
-| translate | `Languages` |
 | show source | `Code` |
 | editor: bold, italic, strike, lists, link, table | `Bold`, `Italic`, `Strikethrough`, `List`, `ListOrdered`, `Link`, `Table` |
 | editor: insert row/column before · after, header row | `BetweenHorizontalStart`/`BetweenVerticalStart` · `…End`, `PanelTop` |

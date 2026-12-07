@@ -4,6 +4,8 @@ Notes per published stable release. Changes that have not shipped yet are listed
 
 ## Unreleased
 
+- DeepL translation, mail merge and tags are removed. Data you already saved stays on your device, unused, and old backups still restore. Rules that added a tag keep their other actions.
+
 ## 0.1.23 - 2026-12-06
 
 - Thread rows keep their start still while you hover them or the scrollbar appears.

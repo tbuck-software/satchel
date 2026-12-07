@@ -361,23 +361,7 @@
       "inlineBackfillAlreadyRunning": "The inline image backfill is already running.",
       "logsFolderUnavailable": "The logs folder could not be opened.",
       "mailActionFailed": "The mail action could not be saved. Please try again.",
-      "mailMergeCsvEmpty": "The file is empty.",
-      "mailMergeCsvNoRows": "The file has a header row but no recipients.",
-      "mailMergeCsvTooLarge": "The file is larger than 5 MB. That is not a recipient list.",
-      "mailMergeCsvTooManyColumns": "The file has more than {limit} columns. That is not a recipient list.",
-      "mailMergeCsvUnreadable": "The file could not be read.",
-      "mailMergeCsvUnterminatedQuote": "A quotation mark in row {line} is never closed.",
-      "mailMergeDelayInvalid": "Choose between 1 and 3600 seconds between messages.",
-      "mailMergeInvalidState": "The mail merge cannot do that right now. It may have changed in the meantime.",
-      "mailMergeJobNotFound": "This mail merge no longer exists.",
-      "mailMergeMissingKeys": "Recipients without an encryption key: {count} ({addresses}). Nothing was sent.",
-      "mailMergeMissingValues": "A placeholder had no value for this recipient.",
-      "mailMergeNoRecipients": "No row of the list can be sent.",
-      "mailMergePersistenceFailed": "The mail merge could not be saved.",
-      "mailMergeRemovedFromOutbox": "Removed from the Outbox before it was sent.",
-      "mailMergeReplyNotAllowed": "A mail merge is a new message. It cannot answer or forward a conversation.",
-      "mailMergeSmimeSigningUnavailable": "The S/MIME signing certificate is locked or missing. Unlock it and start again.",
-      "mailMergeTooManyRecipients": "One mail merge sends at most {limit} messages. Split the list.",
+      "mailMergeHeld": "Held: mail merge was removed. Discard this message.",
       "mailMoveInterrupted": "The move was interrupted before it finished. Try again.",
       "mailMovePending": "Server move pending or failed. Check the Outbox.",
       "mailUndoUnavailable": "This action can no longer be undone.",
@@ -587,28 +571,6 @@
       "topicPersistenceFailed": "The topic could not be saved. Please try again.",
       "topicStatusInvalid": "The topic status is invalid.",
       "transferSignIn": "Sign in to this account on this device.",
-      "translation": {
-        "consentRequired": "Mail from this account may not be sent for translation yet.",
-        "credentialsUnavailable": "The key store is locked, so the API key cannot be read or saved.",
-        "encrypted": "Encrypted mail is not sent for translation.",
-        "engineUnknown": "Unknown translation engine.",
-        "freePlanNotForMail": "DeepL API Free keys can't be used for mail: DeepL forbids personal data on the free API, and every mail contains some. Translating needs a Pro key.",
-        "invalidKey": "DeepL did not accept the API key. Check it in Settings → Translation.",
-        "invalidResponse": "DeepL's answer could not be read.",
-        "keyMalformed": "That does not look like an API key. Paste the key without spaces or line breaks.",
-        "keyMissing": "No API key is saved for the translation engine.",
-        "messageNotFound": "This message is not stored on this device.",
-        "network": "DeepL could not be reached. Check the connection.",
-        "notConfigured": "Translation is not set up. Choose an engine in Settings → Translation.",
-        "nothingToTranslate": "This message has no text to translate.",
-        "persistenceFailed": "The translation could not be saved on this device.",
-        "quotaExceeded": "The DeepL character allowance is used up for this billing period.",
-        "rateLimited": "DeepL is getting too many requests. Try again in a minute.",
-        "rejected": "DeepL refused the request.",
-        "tooLarge": "This message is too long to translate in one go.",
-        "unavailable": "DeepL is not available right now. Try again later.",
-        "unsupportedLanguage": "The translation engine does not translate into this language."
-      },
       "trayDestinationInvalid": "This tray destination is not available.",
       "trayMessageNotFound": "This email is no longer available.",
       "trayThreadInvalid": "This tray email reference is invalid.",
@@ -993,7 +955,6 @@
     "syncFailedCause": "Sync failed: {cause}",
     "syncMail": "Sync email",
     "toggleTheme": "Switch theme (light/dark)",
-    "translateMessage": "Translate message or show the original",
     "trashMany": "Delete {count} emails",
     "undo": "Undo: {label}",
     "waiting": "Wait for a reply"
@@ -1945,132 +1906,6 @@
       "text": "Text",
       "textTitle": "Plain text"
     }
-  },
-  "mailMerge": {
-    "bar": {
-      "change": "Change list",
-      "insertField": "Insert field",
-      "insertFieldHint": "Inserts the field where the cursor was, in the subject or the message",
-      "recipients": "one recipient from {source} | {count} recipients from {source}",
-      "stop": "Stop mail merge",
-      "title": "Mail merge"
-    },
-    "command": "Mail merge…",
-    "commandKeywords": "mail merge serial letter personalised copies bulk csv list",
-    "confirm": {
-      "body": "From {address} ({account}), one copy per recipient, each addressed to them alone.",
-      "detail": "The messages leave through the Outbox one at a time. You can pause or cancel the rest there.",
-      "send": "Send",
-      "title": "Send one personalised message? | Send {count} personalised messages?"
-    },
-    "contactsAction": "Mail merge to one contact… | Mail merge to {count} contacts…",
-    "jobs": {
-      "cancel": "Cancel the rest",
-      "cancelConfirm": {
-        "body": "Nothing is left to send. | The remaining message is not sent. | The remaining {count} messages are not sent. Messages already sent stay sent.",
-        "title": "Cancel this mail merge?"
-      },
-      "cancelledCount": "one not sent | {count} not sent",
-      "failed": "one failed | {count} failed",
-      "hideRecipients": "Hide recipients",
-      "loadFailed": "Could not load the mail merge jobs.",
-      "next": "Next message at {time}",
-      "noSource": "list",
-      "pause": "Pause",
-      "progressLabel": "Progress of {subject}",
-      "remove": "Remove",
-      "resume": "Resume",
-      "retry": "Retry the failed one | Retry {count} failed",
-      "row": {
-        "cancelled": "Not sent",
-        "failed": "Failed",
-        "pending": "Waiting",
-        "queued": "In the Outbox",
-        "sent": "Sent",
-        "unknown": "Delivery unconfirmed"
-      },
-      "sent": "{count} of {total} sent",
-      "showRecipients": "Show recipients",
-      "status": {
-        "cancelled": "Cancelled",
-        "completed": "Finished",
-        "paused": "Paused",
-        "pausedAccountFailures": "Paused: another mail merge on this account kept failing",
-        "pausedFailures": "Paused after repeated failures",
-        "pausedRestart": "Paused when Satchel restarted",
-        "running": "Sending"
-      },
-      "title": "Mail merge",
-      "unknown": "one unconfirmed | {count} unconfirmed"
-    },
-    "menuItem": "Mail merge…",
-    "notForReplies": "Mail merge works with a new message, not with a reply or forward.",
-    "review": {
-      "delay": "Time between messages",
-      "delayHint": "A slower pace keeps the provider from flagging the account; Gmail and Microsoft are strict.",
-      "delayInvalid": "Choose between 1 and 3600 seconds.",
-      "duration": "Sends right away. | Takes about a minute. | Takes about {minutes} minutes.",
-      "encrypted": "Each copy is encrypted for its recipient. Before the first one goes, every recipient's key and your own are checked; a key that goes missing later stops that copy, which is then not sent unencrypted.",
-      "issue": {
-        "duplicate": "The address appears in an earlier row",
-        "invalidEmail": "No valid email address",
-        "missing": "No value for {fields}"
-      },
-      "line": "Row {line}",
-      "next": "Next recipient",
-      "noAddress": "No address",
-      "overLimit": "{count} recipients is more than one job may send ({limit}).",
-      "overLimitDetail": "Split the list into parts of at most {limit} and send each as its own mail merge.",
-      "position": "{index} of {total}",
-      "previewLabel": "Preview",
-      "previous": "Previous recipient",
-      "rowSkipped": "This row is skipped",
-      "seconds": "seconds",
-      "skipped": "One row is skipped | {count} rows are skipped",
-      "start": "Send one message from {address} | Send {count} messages from {address}",
-      "summary": "One of {total} rows in {source} will be sent. | {count} of {total} rows in {source} will be sent.",
-      "title": "Review mail merge",
-      "unknownFields": "No field of the list is called {fields}.",
-      "unknownFieldsDetail": "Fields in the list: {fields}. Rows without a fallback for these are skipped."
-    },
-    "reviewAndSend": "Review and send…",
-    "source": {
-      "apply": "Use one recipient | Use {count} recipients",
-      "chooseFile": "Choose CSV file…",
-      "chooseOther": "Choose another file…",
-      "contacts": "Contacts",
-      "contactsLabel": "one contact | {count} contacts",
-      "csv": "CSV file",
-      "csvHint": "The first row names the fields. Comma or semicolon, UTF-8 or Windows-1252, as Excel and LibreOffice save it.",
-      "delimiter": {
-        "comma": "comma-separated",
-        "semicolon": "semicolon-separated",
-        "tab": "tab-separated"
-      },
-      "emailColumn": "Email address column",
-      "emailColumnPick": "Choose a column",
-      "emailColumnRequired": "Choose the column that holds the email addresses.",
-      "encoding": {
-        "utf16": "UTF-16",
-        "utf8": "UTF-8",
-        "utf8Bom": "UTF-8 (BOM)",
-        "windows1252": "Windows-1252"
-      },
-      "fields": "Fields: {fields}",
-      "kindLabel": "Where the recipients come from",
-      "lead": "Each recipient gets a copy addressed to them alone. Fields from the list fill the placeholders in subject and message.",
-      "noContacts": "No contacts yet",
-      "rows": "One row | {count} rows",
-      "searchContacts": "Search contacts",
-      "sectionLabel": "{section} (one contact) | {section} ({count} contacts)",
-      "selectAll": "Select the one shown | Select all {count} shown",
-      "selectNone": "Clear selection",
-      "title": "Mail merge",
-      "truncated": "The file has more rows. Only the first {count} were read.",
-      "windows1252Hint": "The file was read as Windows-1252. If umlauts or accents look wrong, save it as \"CSV UTF-8\" and choose it again."
-    },
-    "started": "Mail merge started: one copy is on its way. | Mail merge started: {count} copies go out one by one.",
-    "viewProgress": "View progress"
   },
   "nativeUi": {
     "composeWindowTitle": "New message — Satchel",
@@ -3393,7 +3228,6 @@
     },
     "rules": {
       "actions": {
-        "addTag": "Add tag",
         "markRead": "Mark as read",
         "setCategory": "Set category",
         "setPriority": "Set priority",
@@ -3427,7 +3261,7 @@
       "duplicateCondition": "Use each condition field only once.",
       "editTitle": "Edit rule",
       "empty": "No rules yet.",
-      "emptyHint": "Rules handle new mail as it arrives: sort it into a category, add a tag, set its priority or mark it read.",
+      "emptyHint": "Rules handle new mail as it arrives: sort it into a category, set its priority or mark it read.",
       "emptyTitle": "No rules yet",
       "loadFailed": "Could not load rules: {error}",
       "loading": "Loading rules…",
@@ -3436,6 +3270,7 @@
       "matchMode": "Match",
       "nameFromSender": "Mail from {sender}",
       "newRule": "New rule",
+      "noAction": "No action. Add one to make this rule do something.",
       "noExtraInput": "Nothing else to set",
       "noRuleMatched": "No rule matched the open mail.",
       "pause": "Pause",
@@ -3471,7 +3306,6 @@
       "summaryAnd": " and ",
       "summaryCondition": "{label} “{value}”",
       "summaryOr": " or ",
-      "tagPlaceholder": "Tag",
       "then": "Then",
       "title": "Automatic rules",
       "valuePlaceholder": "Search value",
@@ -3628,10 +3462,6 @@
         "description": "Reusable email texts",
         "label": "Templates"
       },
-      "translation": {
-        "description": "DeepL key, target language and what is sent",
-        "label": "Translation"
-      },
       "tray": {
         "description": "Menu bar and tray behaviour",
         "label": "System tray"
@@ -3757,7 +3587,6 @@
       "syntaxFrom": "from:",
       "syntaxHasAttachment": "has:attachment",
       "syntaxIn": "in:",
-      "syntaxTag": "tag:",
       "title": "Smart folders (saved searches)",
       "validation": "Name and search query are required."
     },
@@ -3933,59 +3762,6 @@
       "title": "General",
       "vim": "Vim navigation",
       "vimHint": "Navigate with j/k and work through messages from the keyboard."
-    },
-    "translation": {
-      "consentAria": "Allow translation for {account}",
-      "consentHint": "Off for every account until you switch it on. Applies to this device only.",
-      "consentTitle": "Accounts that may be translated",
-      "engineAria": "Translation engine",
-      "engineDeepl": "DeepL",
-      "engineHint": "DeepL runs on DeepL's servers. It is never a local engine.",
-      "engineLabel": "Engine",
-      "engineOff": "Off",
-      "keyEncrypted": "Stored encrypted and included in backups; Satchel never shows it again. Switching off keeps the key; Remove key deletes it.",
-      "keyHint": "From your DeepL account under API keys. Satchel needs a DeepL API Pro key; keys ending in :fx are DeepL API Free (also called DeepL API Developer) and can't be used for mail.",
-      "keyLabel": "DeepL API key",
-      "keyPlaceholder": "Paste the API key",
-      "keyRemovedToast": "API key removed",
-      "keySaved": "Key saved on this device ({plan})",
-      "keySavedToast": "API key saved",
-      "logClear": "Clear log",
-      "logClearConfirm": "Clear the request log?",
-      "logClearConfirmBody": "The entries are deleted from this device. Translations stay cached.",
-      "logEmpty": "Nothing has been sent.",
-      "logEntry": "{provider} · {units}",
-      "logHideText": "Hide sent text",
-      "logHint": "Every request that left this device in the last 30 days.",
-      "logKeepText": "Keep the text that was sent",
-      "logKeepTextHint": "Off by default. Turning it off also deletes the text already kept.",
-      "logOk": "Translated",
-      "logShowText": "Show sent text",
-      "logTitle": "Request log",
-      "logUnits": "{count} characters",
-      "noAccounts": "No mail accounts yet.",
-      "planFree": "DeepL API Free",
-      "planPro": "DeepL API Pro",
-      "purpose": "Translate mail into your language with DeepL. Nothing is sent until you translate a message from an account you allowed.",
-      "removeKey": "Remove key",
-      "replaceKey": "Replace key",
-      "saveKey": "Save key",
-      "sentBody": "Translating sends the message body to DeepL: text and formatting. Links and addresses starting with http(s)://, //, www. or mailto: are held back as Satchel recognises them, everywhere in HTML and plain-text mail, and put back on this device; a link broken across lines of a plain-text mail may go in part. Host names without those prefixes and e-mail addresses in the text go as text. Sender, recipients, subject, attachments and encrypted mail are never sent.",
-      "sentCache": "Each translation is stored on this device, so opening the message again sends nothing.",
-      "sentTerms": "Per DeepL's terms (deepl.com/pro-license, 3.1.2, 3.3.2) and privacy policy (deepl.com/privacy, section 4), as of November 2026.",
-      "sentTitle": "What is sent?",
-      "targetFollowUi": "App language ({language})",
-      "targetHint": "Mail already in this language gets no Translate button.",
-      "targetLabel": "Translate into",
-      "termsFree": "DeepL's terms forbid personal data on the free API and allow it to keep what is sent. Satchel sends no mail with a free key; Test still shows its plan and allowance.",
-      "termsPro": "With a Pro key, DeepL keeps the text only for the translation and does not use it to improve its service; up to 72 hours when an error occurs.",
-      "test": "Test",
-      "testHint": "Checks the key with one request and shows the allowance left.",
-      "testing": "Testing…",
-      "title": "Translation",
-      "usage": "{used} of {limit} characters used this billing period",
-      "usageMeter": "DeepL characters used",
-      "usageUnlimited": "{used} characters used this billing period, no limit set"
     },
     "tray": {
       "autostart": "Start Satchel automatically at login",
@@ -4166,10 +3942,6 @@
       "toggleSelection": {
         "keywords": "select toggle",
         "label": "Toggle selection"
-      },
-      "translateMessage": {
-        "keywords": "translate translation deepl language original",
-        "label": "Translate message"
       },
       "trash": {
         "keywords": "delete trash",
@@ -4833,22 +4605,6 @@
     "signIn": "Sign in for {email}",
     "skipped": "One account was already on this device. | {count} accounts were already on this device.",
     "submit": "Transfer"
-  },
-  "translation": {
-    "consent": {
-      "body": "Satchel sends the body of this message to DeepL ({plan}): text and formatting. Links and addresses starting with http(s)://, //, www. or mailto: are held back as Satchel recognises them; a link broken across lines of a plain-text mail may go in part. Host names without those prefixes and e-mail addresses in the text go as text. Sender, recipients, subject and attachments stay here. Applies to all mail of {account} on this device.",
-      "confirm": "Allow and translate",
-      "detail": "You can withdraw it in Settings → Translation, where the request log shows what was sent.",
-      "title": "Send this message to DeepL?"
-    },
-    "reader": {
-      "openSettings": "Settings",
-      "showOriginal": "Show original",
-      "translate": "Translate",
-      "translated": "Translated",
-      "translatedFrom": "Translated from {language}",
-      "translating": "Translating…"
-    }
   },
   "tray": {
     "actionFailed": "Action failed: {detail}",

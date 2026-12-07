@@ -40,7 +40,6 @@ import Avatar from '@/components/common/Avatar.vue';
 import TimeAgo from '@/components/common/TimeAgo.vue';
 import type { BackendOutboxItem } from '@/types/outbox';
 
-const MailMergeJobsPanel = defineAsyncComponent(() => import('@/components/mail/MailMergeJobsPanel.vue'));
 // Phone only: sync and account status on the subtitle line.
 const ShellStatusChip = defineAsyncComponent(() => import('@/components/layout/ShellStatusChip.vue'));
 
@@ -204,6 +203,7 @@ async function retry(item: BackendOutboxItem) {
 
 function canRetry(item: BackendOutboxItem): boolean {
   return item.last_error !== 'backend.errors.imapMoveCopyNeedsReview'
+    && item.last_error !== 'backend.errors.mailMergeHeld'
     && outboxActionCanBeRetried(item.action_type, item.status, item.submission_started_at);
 }
 
@@ -322,7 +322,6 @@ usePageListKeys({
     </PaneHeader>
 
     <div class="outbox__body">
-      <MailMergeJobsPanel />
       <SkeletonRow v-if="outbox.loading && outbox.items.length === 0" :count="3" height="76px" />
 
       <!-- A failed list leaves the queue empty. Without this branch the empty

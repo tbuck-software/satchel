@@ -365,18 +365,6 @@ async fn run_once(
                 error = %err, "reply-thread merge skipped"
             ),
         }
-        // Finished mail merge jobs keep their message and list for 30 days.
-        match satchel_core::mail_merge::job::delete_expired_jobs(pool, chrono::Utc::now()).await {
-            Ok(removed) if removed > 0 => info!(
-                target: "satchel::maintenance",
-                removed, "removed finished mail merge jobs"
-            ),
-            Ok(_) => {}
-            Err(err) => info!(
-                target: "satchel::maintenance",
-                error = %err, "mail merge cleanup skipped"
-            ),
-        }
         match TopicRepository::new(pool).cleanup_orphaned_items().await {
             Ok(removed) if removed > 0 => info!(
                 target: "satchel::maintenance",
@@ -572,12 +560,18 @@ async fn prune_then_clean_trash(pool: &SqlitePool) -> Result<u64, String> {
     trash_cleanup(pool).await
 }
 
+/// DeepL translation was removed (ADR 0024); its leftovers are still pruned,
+/// so the 30-day promise for what once left the device keeps holding.
 async fn prune_translation_records(pool: &SqlitePool) {
-    let repo = satchel_core::db::translation::TranslationRepository::new(pool);
-    match repo.prune_request_log(chrono::Utc::now()).await {
-        Ok(removed) if removed > 0 => info!(
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    match sqlx::query("DELETE FROM outbound_request_log WHERE created_at < ?")
+        .bind(&cutoff)
+        .execute(pool)
+        .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
             target: "satchel::maintenance",
-            removed, "pruned outbound request log"
+            removed = done.rows_affected(), "pruned outbound request log"
         ),
         Ok(_) => {}
         Err(err) => warn!(
@@ -585,15 +579,45 @@ async fn prune_translation_records(pool: &SqlitePool) {
             error = %err, "outbound request log pruning skipped"
         ),
     }
-    match repo.prune_unreachable_translations().await {
-        Ok(removed) if removed > 0 => info!(
+    match sqlx::query(
+        "DELETE FROM message_translations
+         WHERE NOT EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.id = message_translations.message_id
+               AND (NULLIF(m.body_text, '') IS NOT NULL OR NULLIF(m.body_html, '') IS NOT NULL)
+         )",
+    )
+    .execute(pool)
+    .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
             target: "satchel::maintenance",
-            removed, "removed translations without a body"
+            removed = done.rows_affected(), "removed translations without a body"
         ),
         Ok(_) => {}
         Err(err) => warn!(
             target: "satchel::maintenance",
             error = %err, "translation pruning skipped"
+        ),
+    }
+    // Mail merge was removed too; finished jobs (recipients cascade) still expire.
+    match sqlx::query(
+        "DELETE FROM mail_merge_jobs
+         WHERE status IN ('completed', 'cancelled')
+           AND COALESCE(finished_at, updated_at) < ?",
+    )
+    .bind(&cutoff)
+    .execute(pool)
+    .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
+            target: "satchel::maintenance",
+            removed = done.rows_affected(), "expired finished mail merge jobs"
+        ),
+        Ok(_) => {}
+        Err(err) => warn!(
+            target: "satchel::maintenance",
+            error = %err, "mail merge expiry skipped"
         ),
     }
 }
@@ -963,6 +987,55 @@ mod body_window_tests {
             .await
             .unwrap();
         assert_eq!(left, 0, "the log was pruned before the trash pass failed");
+    }
+
+    #[tokio::test]
+    async fn finished_mail_merge_jobs_expire_after_thirty_days_with_their_recipients() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let old = (chrono::Utc::now() - chrono::Duration::days(31)).to_rfc3339();
+        let recent = chrono::Utc::now().to_rfc3339();
+        for (id, status, at) in [
+            ("old-done", "completed", &old),
+            ("old-paused", "paused", &old),
+            ("new-done", "completed", &recent),
+        ] {
+            sqlx::query(
+                "INSERT INTO mail_merge_jobs (id, account_id, status, subject, template, delay_seconds, created_at, updated_at, finished_at)
+                 VALUES (?, 'acc', ?, '', '', 1, ?, ?, ?)",
+            )
+            .bind(id).bind(status).bind(at).bind(at).bind(at)
+            .execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO mail_merge_recipients (id, job_id, position, email, fields, status, message_id_header, updated_at)
+                 VALUES (?, ?, 0, 'a@b.c', '{}', 'sent', '<x@y>', ?)",
+            )
+            .bind(format!("r-{id}")).bind(id).bind(at)
+            .execute(&pool).await.unwrap();
+        }
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::prune_translation_records(&pool).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM mail_merge_jobs ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, ["new-done", "old-paused"]);
+        let recipients: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mail_merge_recipients")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(recipients, 2);
     }
 
     #[tokio::test]

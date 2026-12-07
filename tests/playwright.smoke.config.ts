@@ -51,7 +51,7 @@ export default defineConfig({
      */
     {
       name: 'webkit-mail',
-      testMatch: ['account-visibility.pw.ts', 'composer.pw.ts', 'compose-drag.pw.ts', 'email-rendering.pw.ts', 'sync-progress.pw.ts', 'settings-layout.pw.ts', 'attachment-preview.pw.ts', 'mail-keyboard.pw.ts', 'sheet-interactions.pw.ts', 'failure-visibility.pw.ts', 'topic-memberships.pw.ts', 'i18n-chunks.pw.ts', 'translation.pw.ts', 'thread-menu.pw.ts', 'thread-row-layout.pw.ts', 'reader-copy.pw.ts', 'reader-find.pw.ts', 'page-list-keys.pw.ts'],
+      testMatch: ['account-visibility.pw.ts', 'composer.pw.ts', 'compose-drag.pw.ts', 'email-rendering.pw.ts', 'sync-progress.pw.ts', 'settings-layout.pw.ts', 'attachment-preview.pw.ts', 'mail-keyboard.pw.ts', 'sheet-interactions.pw.ts', 'failure-visibility.pw.ts', 'topic-memberships.pw.ts', 'i18n-chunks.pw.ts', 'thread-menu.pw.ts', 'thread-row-layout.pw.ts', 'reader-copy.pw.ts', 'reader-find.pw.ts', 'page-list-keys.pw.ts'],
       use: { browserName: 'webkit' },
     },
   ],

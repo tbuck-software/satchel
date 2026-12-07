@@ -144,7 +144,7 @@
         "loading": "Loading rules…",
         "empty": "No rules yet.",
         "emptyTitle": "No rules yet",
-        "emptyHint": "Rules handle new mail as it arrives: sort it into a category, add a tag, set its priority or mark it read.",
+        "emptyHint": "Rules handle new mail as it arrives: sort it into a category, set its priority or mark it read.",
         "loadFailed": "Could not load rules: {error}",
         "paused": "Paused",
         "pause": "Pause",
@@ -162,7 +162,6 @@
         "addCondition": "Add condition",
         "removeCondition": "Remove condition",
         "actionsLegend": "Actions",
-        "tagPlaceholder": "Tag",
         "noExtraInput": "Nothing else to set",
         "addAction": "Add action",
         "removeAction": "Remove action",
@@ -190,7 +189,6 @@
           "setState": "Set status on this device",
           "setPriority": "Set priority",
           "setCategory": "Set category",
-          "addTag": "Add tag",
           "markRead": "Mark as read"
         },
         "states": {
@@ -221,7 +219,8 @@
           "reasonExtension": "The server lacks the Sieve extension “{extension}”.",
           "reasonCondition": "This condition runs only in Satchel.",
           "reasonOther": "This rule runs only in Satchel."
-        }
+        },
+        "noAction": "No action. Add one to make this rule do something."
       },
       "smime": {
         "title": "S/MIME certificates",
@@ -522,7 +521,7 @@
         "loading": "Regeln werden geladen …",
         "empty": "Noch keine Regeln angelegt.",
         "emptyTitle": "Noch keine Regeln",
-        "emptyHint": "Regeln bearbeiten neue Mails beim Eintreffen: Kategorie zuordnen, Tag setzen, Priorität festlegen oder als gelesen markieren.",
+        "emptyHint": "Regeln bearbeiten neue Mails beim Eintreffen: Kategorie zuordnen, Priorität festlegen oder als gelesen markieren.",
         "loadFailed": "Regeln konnten nicht geladen werden: {error}",
         "paused": "Pausiert",
         "pause": "Pausieren",
@@ -540,7 +539,6 @@
         "addCondition": "Bedingung hinzufügen",
         "removeCondition": "Bedingung entfernen",
         "actionsLegend": "Aktionen",
-        "tagPlaceholder": "Tag",
         "noExtraInput": "Keine weitere Angabe",
         "addAction": "Aktion hinzufügen",
         "removeAction": "Aktion entfernen",
@@ -568,7 +566,6 @@
           "setState": "Status auf diesem Gerät setzen",
           "setPriority": "Priorität setzen",
           "setCategory": "Kategorie setzen",
-          "addTag": "Tag hinzufügen",
           "markRead": "Als gelesen markieren"
         },
         "states": {
@@ -599,7 +596,8 @@
           "reasonExtension": "Dem Server fehlt die Sieve-Erweiterung „{extension}“.",
           "reasonCondition": "Diese Bedingung läuft nur in Satchel.",
           "reasonOther": "Diese Regel läuft nur in Satchel."
-        }
+        },
+        "noAction": "Keine Aktion. Füge eine hinzu, damit die Regel etwas tut."
       },
       "smime": {
         "title": "S/MIME-Zertifikate",

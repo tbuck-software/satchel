@@ -1,6 +1,6 @@
 # 0018 Bereinigtes HTML an Übersetzungs-Engines ohne Sprachmodell
 
-Status: angenommen 2026-11-06
+Status: angenommen 2026-11-06; abgelöst durch 0024
 
 ## Kontext
 

@@ -22,11 +22,12 @@ keine Statusquelle.
 | 0013 | Doppelt geführte Spalten im Mail-Modell | angenommen |
 | 0014 | Ausnahmen für abgelaufene Server-Zertifikate | angenommen |
 | 0015 | Sync-Transport für den Hub: iroh, verschlüsseltes Ereignis-Log, vertrauter und blinder Hub | angenommen |
-| 0016 | KI-Anbieter und KI-Funktionen | angenommen |
+| 0016 | KI-Anbieter und KI-Funktionen | teilweise ersetzt durch 0024 |
 | 0017 | Der Katalog des Hauptfensters wird nach Ladezeitpunkt geteilt | angenommen |
-| 0018 | Bereinigtes HTML an Übersetzungs-Engines ohne Sprachmodell | angenommen |
+| 0018 | Bereinigtes HTML an Übersetzungs-Engines ohne Sprachmodell | ersetzt durch 0024 |
 | 0019 | Regeln verschieben und leiten weiter, lokal und auf dem Server | vorgeschlagen |
 | 0020 | Labs: Experimente hinter einem Schalter pro Gerät | vorgeschlagen |
 | 0021 | Icons aus Lucide statt selbst gezeichnet | angenommen |
 | 0022 | Eine Antwort legt den Thread ab, Warten ist eine Bitte | teilweise ersetzt durch 0023 |
 | 0023 | Antworten und Erledigen sind getrennte Aktionen | angenommen |
+| 0024 | Übersetzung, Serienmail und Tags entfernen | angenommen |

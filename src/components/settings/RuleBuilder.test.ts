@@ -274,3 +274,46 @@ it('says why Save is off with a second move or forward', async () => {
     'A rule can move to one folder and forward to one address. Remove the extra action to save.');
   expect(wrapper.findAll('button').find((b) => b.text() === 'Save')!.attributes('disabled')).toBeDefined();
 });
+
+it('shows a stored rule without its removed tag action and saves it without', async () => {
+  backend.backendListRules.mockResolvedValue([
+    { id: 'old', name: 'Old tagger', priority: 0, is_active: true, trigger_config: { from_contains: 'billing@' }, actions: ['add_tag:billing', 'star'] },
+  ]);
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.find('.rule-flow-preview').text()).not.toContain('Add tag');
+  await wrapper.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click');
+  expect(wrapper.findAll('fieldset')[1]!.findAll('.flow-row')).toHaveLength(1);
+  await wrapper.get('form').trigger('submit');
+  await flushPromises();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'old', actions: ['star'] }));
+});
+
+it('pauses a stored mixed rule with the surviving actions only', async () => {
+  backend.backendListRules.mockResolvedValue([
+    { id: 'old', name: 'Mixed', priority: 0, is_active: true, trigger_config: { from_contains: 'billing@' }, actions: ['add_tag:billing', 'forward:a@example.test'] },
+  ]);
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  await wrapper.findAll('button').find((b) => b.text() === 'Pause')!.trigger('click');
+  await flushPromises();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'old', is_active: false, actions: ['forward:a@example.test'] }),
+  );
+});
+
+it('keeps a tag-only rule without an action instead of inventing one', async () => {
+  backend.backendListRules.mockResolvedValue([
+    { id: 'old', name: 'Tagger', priority: 0, is_active: true, trigger_config: { from_contains: 'billing@' }, actions: ['add_tag:billing'] },
+  ]);
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.find('.rule-flow-preview').text()).toContain('No action');
+  await wrapper.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click');
+  expect(wrapper.findAll('fieldset')[1]!.findAll('.flow-row')).toHaveLength(0);
+  expect(wrapper.find('[data-testid="rule-no-action"]').exists()).toBe(true);
+  await wrapper.get('form > label input').setValue('Renamed');
+  await wrapper.get('form').trigger('submit');
+  await flushPromises();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'old', name: 'Renamed', actions: [] }));
+});

@@ -12,7 +12,6 @@ import {
   FlaskConical,
   FolderSearch,
   Keyboard,
-  Languages,
   Lock,
   Mail,
   MoveHorizontal,
@@ -46,7 +45,6 @@ export type SettingsSection =
   | 'swipes'
   | 'senders'
   | 'encryption'
-  | 'translation'
   | 'calendar'
   | 'contacts'
   | 'shortcuts'
@@ -124,7 +122,7 @@ const BASE_GROUPS: SettingsSectionGroupDefinition[] = [
   { id: 'essentials', items: ['general', 'accounts', 'notifications'] },
   { id: 'writing', items: ['composing', 'signatures', 'templates', 'aliases', 'vacation'] },
   { id: 'organising', items: ['rules', 'smart-folders', 'swipes'] },
-  { id: 'privacy', items: ['senders', 'encryption', 'translation'] },
+  { id: 'privacy', items: ['senders', 'encryption'] },
   { id: 'people', items: ['calendar', 'contacts'] },
   { id: 'app', items: ['shortcuts', 'plugins', 'storage', 'diagnostics', 'labs', 'about'] },
 ];
@@ -150,7 +148,6 @@ export const settingsSectionIcons: Record<SettingsSection, IconNode> = {
   composing: SquarePen,
   senders: Ban,
   encryption: Lock,
-  translation: Languages,
   storage: Database,
 };
 
