@@ -339,6 +339,7 @@
       "restoreDatabaseInvalid": "The backup database failed its integrity check.",
       "restoreKeyMismatch": "The backup credentials cannot be decrypted with the supplied keys.",
       "restoreKeyUnavailable": "The active credential key is unavailable. Unlock the system keychain and try again.",
+      "restoreProfileLocked": "This profile is locked because its credential key is missing. Reset the stored credentials first (see the banner in the sidebar), then restore the backup.",
       "restoreRecoveryInProgress": "Restore recovery is in progress. Restart the app to finish it.",
       "restoreSchemaTooNew": "This backup was written by a newer version of Satchel (database schema {backupSchema}; this build knows {appSchema}). Update Satchel before restoring it.",
       "restoreSearchIndexInvalid": "The backup's search index does not match its messages. Make a fresh backup instead of restoring this one.",

@@ -468,6 +468,7 @@
       "restoreDatabaseInvalid": "Die Datenbank der Sicherung hat die Integritätsprüfung nicht bestanden.",
       "restoreKeyMismatch": "Die Zugangsdaten der Sicherung lassen sich mit den mitgelieferten Schlüsseln nicht entschlüsseln.",
       "restoreKeyUnavailable": "Schlüssel nicht verfügbar. Entsperre den Systemschlüsselbund und versuche es erneut.",
+      "restoreProfileLocked": "Dieses Profil ist gesperrt, weil der Schlüssel für die Zugangsdaten fehlt. Setze zuerst die gespeicherten Zugangsdaten zurück (siehe Hinweis in der Seitenleiste) und stelle dann die Sicherung wieder her.",
       "restoreRecoveryInProgress": "Die Wiederherstellung läuft. Starte die App neu, um sie abzuschließen.",
       "restoreSchemaTooNew": "Sicherung mit Schema {backupSchema}, Satchel unterstützt {appSchema}. Aktualisiere Satchel vor der Wiederherstellung.",
       "restoreSearchIndexInvalid": "Der Suchindex passt nicht zu den gesicherten Nachrichten. Erstelle eine neue Sicherung.",

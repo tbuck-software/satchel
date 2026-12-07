@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { translateBackendError } from '@/utils/backendErrors';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
@@ -274,7 +275,8 @@ async function restoreBackup(path: string, name: string, document = false) {
     });
     await loadCredentialsStatus();
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    // A locked profile says what to do first; other failures keep their text.
+    backupStatus.value = translateBackendError(err) || (err instanceof Error ? err.message : String(err));
   } finally {
     busy.value = false;
   }

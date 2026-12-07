@@ -561,6 +561,53 @@ fn load_master_key_uncached(profile_dir: &Path) -> Result<[u8; 32], String> {
     load_master_key_locked(profile_dir)
 }
 
+/// The cached key, if one is loaded in this process.
+pub fn peek_master_key() -> Option<[u8; 32]> {
+    MASTER_KEY.peek()
+}
+
+/// Every key stored for this profile (fallback file, keychain entry, other path
+/// spelling, shared legacy entry) and the first read error, for a decision that
+/// must not rest on one candidate.
+pub fn stored_candidate_keys(profile_dir: &Path) -> (Vec<[u8; 32]>, Option<String>) {
+    if cfg!(any(test, feature = "test-support")) {
+        let _ = profile_dir;
+        return (Vec::new(), None);
+    }
+    #[cfg(mobile)]
+    {
+        initialize_mobile_keyring().map_or_else(
+            |err| (Vec::new(), Some(err)),
+            |()| match keyring_core::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+                .and_then(|entry| entry.get_secret())
+            {
+                Ok(bytes) => decode_raw_key_material(&bytes)
+                    .map_or_else(|err| (Vec::new(), Some(err)), |key| (vec![key], None)),
+                Err(keyring_core::Error::NoEntry) => (Vec::new(), None),
+                Err(err) => (Vec::new(), Some(err.to_string())),
+            },
+        )
+    }
+    #[cfg(desktop)]
+    {
+        let account = profile_keyring_account(profile_dir);
+        let accounts = std::iter::once(account.clone())
+            .chain(canonical_keyring_account(profile_dir).filter(|alias| *alias != account));
+        let mut results = vec![load_existing_file_master_key(profile_dir)];
+        results.extend(accounts.map(|account| load_keychain_account(&account)));
+        results.push(load_master_key_from_keychain());
+        let mut keys = Vec::new();
+        let mut error = None;
+        for result in results {
+            match result {
+                Ok(found) => keys.extend(found),
+                Err(err) => error = error.or(Some(err)),
+            }
+        }
+        (keys, error)
+    }
+}
+
 /// Selection, creation and reset of the key take turns across processes. Not
 /// reentrant: a second handle in the same process waits for the first.
 pub fn lock_profile_keys(profile_dir: &Path) -> Result<std::fs::File, String> {
@@ -594,11 +641,18 @@ pub fn load_master_key_locked(profile_dir: &Path) -> Result<[u8; 32], String> {
             || {
                 // Another spelling of this profile, then the older shared entry.
                 let mut keys = Vec::new();
-                if let Some(alias) = &alias {
-                    keys.extend(load_keychain_account(alias)?);
+                let mut error = None;
+                let entries = alias
+                    .iter()
+                    .map(|alias| load_keychain_account(alias))
+                    .chain(std::iter::once(load_master_key_from_keychain()));
+                for entry in entries {
+                    match entry {
+                        Ok(found) => keys.extend(found),
+                        Err(err) => error = error.or(Some(err)),
+                    }
                 }
-                keys.extend(load_master_key_from_keychain()?);
-                Ok(keys)
+                (keys, error)
             },
             plaintext_fallback_allowed(),
             |candidate| master_key_guard::admit(profile_dir, candidate),
@@ -624,16 +678,6 @@ pub fn mint_replacement_master_key(profile_dir: &Path) -> Result<[u8; 32], Strin
     rand::rngs::OsRng.fill_bytes(&mut key);
     store_profile_key(profile_dir, &key)?;
     Ok(key)
-}
-
-/// Makes `key` the profile's key, taking the key lock itself. For a restore
-/// that brings its own key; nothing changes if the write fails.
-pub fn install_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
-    if cfg!(any(test, feature = "test-support")) {
-        return Ok(());
-    }
-    let _lock = lock_profile_keys(profile_dir)?;
-    store_profile_key(profile_dir, key)
 }
 
 fn store_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
@@ -835,7 +879,7 @@ fn load_desktop_master_key(
     profile_dir: &Path,
     mut load: impl FnMut() -> Result<Option<[u8; 32]>, String>,
     mut store: impl FnMut(&[u8; 32]) -> Result<(), String>,
-    mut legacy: impl FnMut() -> Result<Vec<[u8; 32]>, String>,
+    mut legacy: impl FnMut() -> (Vec<[u8; 32]>, Option<String>),
     allow_plaintext: bool,
     guard: impl Fn(Option<&[u8; 32]>) -> Result<(), String>,
 ) -> Result<[u8; 32], String> {
@@ -873,16 +917,16 @@ fn load_desktop_master_key(
         Err(error) => unavailable = unavailable.or(Some(error)),
     }
     let mut adopted = None;
-    match legacy() {
-        Ok(keys) => {
-            for key in keys {
-                if admits(&guard, &key, &mut rejected)? {
-                    adopted = Some(key);
-                    break;
-                }
-            }
+    // Each entry is read on its own: an error is reported only if no candidate works.
+    let (keys, legacy_error) = legacy();
+    for key in keys {
+        if admits(&guard, &key, &mut rejected)? {
+            adopted = Some(key);
+            break;
         }
-        Err(error) => unavailable = unavailable.or(Some(error)),
+    }
+    if adopted.is_none() {
+        unavailable = unavailable.or(legacy_error);
     }
 
     let outcome = if let Some(key) = adopted {
@@ -1428,7 +1472,7 @@ mod desktop_migration_tests {
                     stored.set(Some(*key));
                     Ok(())
                 },
-                || Ok(vec![[3; 32]]),
+                || (vec![[3; 32]], None),
                 false,
                 |_| Ok(())
             )
@@ -1450,7 +1494,7 @@ mod desktop_migration_tests {
                 stored.set(Some(*key));
                 Ok(())
             },
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             |_| Ok(()),
         )
@@ -1475,7 +1519,7 @@ mod desktop_migration_tests {
                     stored.set(Some(*value));
                     Ok(())
                 },
-                || Ok(vec![]),
+                || (vec![], None),
                 false,
                 |_| Ok(())
             )
@@ -1500,7 +1544,7 @@ mod desktop_migration_tests {
                     profile.path(),
                     || read.clone(),
                     |_| write.clone(),
-                    || Ok(vec![]),
+                    || (vec![], None),
                     false,
                     |_| Ok(())
                 )
@@ -1521,7 +1565,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Err("locked".into()),
             |_| panic!("no write on inaccessible store"),
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             |_| Ok(()),
         );
@@ -1537,7 +1581,7 @@ mod desktop_migration_tests {
                 profile.path(),
                 || Ok(None),
                 |_| Err("write denied".into()),
-                || Ok(vec![]),
+                || (vec![], None),
                 allowed,
                 |_| Ok(()),
             );
@@ -1558,7 +1602,7 @@ mod desktop_migration_tests {
                 profile.path(),
                 || Ok(None),
                 |_| panic!("no replacement key may be stored"),
-                || Ok(vec![]),
+                || (vec![], None),
                 allow_plaintext,
                 refuse,
             );
@@ -1577,7 +1621,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Err("locked".into()),
             |_| panic!("no write"),
-            || Ok(vec![]),
+            || (vec![], None),
             true,
             refuse,
         );
@@ -1595,7 +1639,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Ok(None),
             |_| panic!("a rejected key must not be stored"),
-            || Ok(vec![[3; 32]]),
+            || (vec![[3; 32]], None),
             false,
             refuse,
         );
@@ -1650,7 +1694,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Ok(None),
             |_| panic!("a rejected file key must not be stored"),
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             refuse,
         );
@@ -1669,7 +1713,7 @@ mod desktop_migration_tests {
             other.path(),
             || Ok(Some([5; 32])),
             |_| panic!("no write"),
-            || Ok(vec![]),
+            || (vec![], None),
             true,
             refuse,
         );
@@ -1688,7 +1732,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Ok(Some([5; 32])),
             |_| panic!("no write"),
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             |candidate| {
                 seen.borrow_mut().push(candidate.copied());
@@ -1724,7 +1768,7 @@ mod desktop_migration_tests {
                 stored.set(Some(*key));
                 Ok(())
             },
-            || Ok(vec![[9; 32], [3; 32]]),
+            || (vec![[9; 32], [3; 32]], None),
             false,
             only([3; 32]),
         )
@@ -1740,7 +1784,7 @@ mod desktop_migration_tests {
             other.path(),
             || Ok(Some([2; 32])),
             |_| Ok(()),
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             only([4; 32]),
         )
@@ -1761,7 +1805,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Err("keychain locked".into()),
             |_| panic!("no write"),
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             only([3; 32]),
         )
@@ -1776,7 +1820,7 @@ mod desktop_migration_tests {
             broken.path(),
             || Ok(None),
             |_| panic!("no write"),
-            || Ok(vec![]),
+            || (vec![], None),
             false,
             refuse,
         )
@@ -1799,7 +1843,7 @@ mod desktop_migration_tests {
                     *keychain.lock().unwrap() = Some(*key);
                     Ok(())
                 },
-                || Ok(vec![]),
+                || (vec![], None),
                 false,
                 // A found key is accepted, nothing sealed: minting is allowed.
                 |_| Ok(()),
