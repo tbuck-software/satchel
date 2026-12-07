@@ -408,6 +408,20 @@ useDismissable(() => props.draft !== null, () => emit('close'));
           </header>
 
           <div class="event-editor__form">
+            <AppBanner
+              v-if="writeAccessMissing"
+              tone="info"
+              variant="card"
+              :title="$t('calendar.writeAccess.title')"
+              :detail="$t('calendar.writeAccess.detail')"
+            >
+              <template #actions>
+                <AppButton variant="soft" size="sm" :disabled="saving" @click="emit('grantWrite')">
+                  {{ $t('calendar.writeAccess.grant') }}
+                </AppButton>
+              </template>
+            </AppBanner>
+
             <label class="field">
               <span>{{ $t('calendar.event.title') }}</span>
               <input :disabled="saving" ref="titleField" v-model="title" :placeholder="$t('calendar.editor.titlePlaceholder')" />
@@ -536,20 +550,6 @@ useDismissable(() => props.draft !== null, () => emit('close'));
             <p class="event-editor__hint">{{ $t('calendar.editor.serverNotifications') }}</p>
             <p v-if="isEdit && draft.occurrence" class="event-editor__hint">{{ $t('calendar.editor.occurrenceScope') }}</p>
             <p v-if="isEdit && draft.notifiesAttendees" class="event-editor__hint">{{ $t('calendar.editor.attendeesNotified') }}</p>
-
-            <AppBanner
-              v-if="writeAccessMissing"
-              tone="info"
-              variant="card"
-              :title="$t('calendar.writeAccess.title')"
-              :detail="$t('calendar.writeAccess.detail')"
-            >
-              <template #actions>
-                <AppButton variant="soft" size="sm" :disabled="saving" @click="emit('grantWrite')">
-                  {{ $t('calendar.writeAccess.grant') }}
-                </AppButton>
-              </template>
-            </AppBanner>
 
             <p v-if="error" class="event-editor__error" role="alert">{{ error }}</p>
           </div>
