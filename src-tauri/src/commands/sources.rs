@@ -175,6 +175,17 @@ pub async fn create_source(
     Ok(create_source_inner(pool.inner(), input).await?)
 }
 
+/// Scheme and literal host of a feed URL. Names are checked again, after
+/// resolution, whenever the feed is fetched.
+pub(crate) fn validate_feed_url(url: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(url).map_err(|_| "invalid feed URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("feed URL must use http or https".into());
+    }
+    satchel_core::utils::public_http::is_public_host(&url)
+        .map_err(|_| "feed URL must point to a public host".to_string())
+}
+
 pub async fn create_source_inner(
     pool: &SqlitePool,
     input: CreateSourceInput,
@@ -192,10 +203,7 @@ pub async fn create_source_inner(
         config = serde_json::json!({});
     }
     if input.kind == "rss" {
-        let url = reqwest::Url::parse(&identity).map_err(|_| "invalid feed URL".to_string())?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err("feed URL must use http or https".into());
-        }
+        validate_feed_url(&identity)?;
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?)")
@@ -672,24 +680,62 @@ struct FeedDocument {
     last_modified: Option<String>,
 }
 
+const FEED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const FEED_MAX_REDIRECTS: usize = 5;
+
 async fn fetch_feed_document(
     url: &str,
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<Option<FeedDocument>, String> {
-    let client = satchel_core::utils::http::client_builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .user_agent("Satchel/0.1 feed reader")
-        .build()
-        .map_err(|error| error.to_string())?;
-    let mut request = client.get(url);
-    if let Some(etag) = etag {
-        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
-    }
-    if let Some(modified) = last_modified {
-        request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
-    }
-    let response = request.send().await.map_err(|error| error.to_string())?;
+    fetch_feed_document_with(url, etag, last_modified, |target| async move {
+        satchel_core::utils::public_http::public_feed_client(&target, FEED_TIMEOUT)
+            .await
+            .map_err(|_| "feed URL must point to a public host".to_string())
+    })
+    .await
+}
+
+/// Fetches a feed, following redirects by hand: `client_for` yields a client
+/// for each hop and is where a target gets checked and pinned.
+async fn fetch_feed_document_with<F, Fut>(
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    client_for: F,
+) -> Result<Option<FeedDocument>, String>
+where
+    F: Fn(reqwest::Url) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
+{
+    let mut target = reqwest::Url::parse(url).map_err(|_| "invalid feed URL".to_string())?;
+    let mut hops = 0;
+    let response = loop {
+        let client = client_for(target.clone()).await?;
+        let mut request = client
+            .get(target.clone())
+            .header(reqwest::header::USER_AGENT, "Satchel/0.1 feed reader");
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        if let Some(modified) = last_modified {
+            request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
+        }
+        let response = request.send().await.map_err(|error| error.to_string())?;
+        if !response.status().is_redirection()
+            || response.status() == reqwest::StatusCode::NOT_MODIFIED
+        {
+            break response;
+        }
+        hops += 1;
+        let next = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|location| target.join(location).ok())
+            .filter(|next| hops <= FEED_MAX_REDIRECTS && matches!(next.scheme(), "http" | "https"));
+        target = next.ok_or_else(|| "feed redirect rejected".to_string())?;
+    };
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(None);
     }
@@ -1135,6 +1181,112 @@ mod tests {
             false
         ));
     }
+    /// Serves `replies` in order, one connection each, and counts requests.
+    async fn feed_server(
+        replies: Vec<&'static str>,
+    ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            for reply in replies {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buffer = [0; 2048];
+                let _ = stream.read(&mut buffer).await;
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        (port, count)
+    }
+
+    /// Lets `feed.test` through to the local server and sends every other
+    /// target through the real guard.
+    fn feed_test_client(
+        port: u16,
+    ) -> impl Fn(
+        reqwest::Url,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<reqwest::Client, String>>>,
+    > {
+        move |target| {
+            Box::pin(async move {
+                if target.host_str() == Some("feed.test") {
+                    return reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .resolve("feed.test", ([127, 0, 0, 1], port).into())
+                        .build()
+                        .map_err(|error| error.to_string());
+                }
+                satchel_core::utils::public_http::public_feed_client(&target, FEED_TIMEOUT)
+                    .await
+                    .map_err(|_| "public host required".to_string())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn feed_fetch_refuses_private_and_loopback_targets() {
+        let (port, count) = feed_server(vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]).await;
+        for target in [
+            format!("http://127.0.0.1:{port}/feed"),
+            format!("http://localhost:{port}/feed"),
+            "http://169.254.169.254/latest/meta-data/".to_string(),
+            "http://192.168.1.1/feed".to_string(),
+        ] {
+            assert!(
+                fetch_feed_document(&target, None, None).await.is_err(),
+                "{target}"
+            );
+        }
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn feed_redirect_to_a_private_address_is_not_followed() {
+        let (port, count) = feed_server(vec![
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/secret\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n",
+        ])
+        .await;
+        let url = format!("http://feed.test:{port}/feed");
+        let error = fetch_feed_document_with(&url, None, None, feed_test_client(port))
+            .await
+            .err()
+            .expect("redirect to loopback is refused");
+        assert!(error.contains("public host"), "{error}");
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn feed_redirects_are_followed_within_a_hop_limit() {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
+        let (port, _) = feed_server(vec![
+            "HTTP/1.1 301 Moved\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
+            ok,
+        ])
+        .await;
+        let url = format!("http://feed.test:{port}/feed");
+        let document = fetch_feed_document_with(&url, None, None, feed_test_client(port))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(document.body, "body");
+
+        let loop_reply = "HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n";
+        let (port, _) = feed_server(vec![loop_reply; FEED_MAX_REDIRECTS + 2]).await;
+        let url = format!("http://feed.test:{port}/feed");
+        assert!(
+            fetch_feed_document_with(&url, None, None, feed_test_client(port))
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn discovers_relative_rss_and_atom_links_from_html() {
         assert_eq!(

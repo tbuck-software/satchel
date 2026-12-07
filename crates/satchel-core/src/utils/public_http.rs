@@ -61,22 +61,52 @@ async fn public_addresses(url: &Url) -> Result<Vec<std::net::SocketAddr>, Public
     if addresses.is_empty() {
         return Err(PublicHttpError);
     }
-    for address in &addresses {
-        ensure_globally_routable(address.ip())?;
-    }
+    ensure_all_public(&addresses)?;
     Ok(addresses)
+}
+
+/// One private answer among public ones is enough to reject: the dialer could
+/// pick it.
+fn ensure_all_public(addresses: &[std::net::SocketAddr]) -> Result<(), PublicHttpError> {
+    addresses
+        .iter()
+        .try_for_each(|address| ensure_globally_routable(address.ip()))
 }
 
 /// Pin the checked answers so DNS cannot rebind between validation and dialing.
 pub async fn client(url: &Url, timeout: Duration) -> Result<reqwest::Client, PublicHttpError> {
     is_public_https_target(url)?;
     let addresses = public_addresses(url).await?;
+    pinned_client(url, &addresses, timeout, true)
+}
+
+/// Client for one hop of a feed fetch: http or https, any port, public hosts
+/// only. Redirects are off; the caller follows them and asks for a new client
+/// per hop, so every target is checked and pinned on its own.
+pub async fn public_feed_client(
+    url: &Url,
+    timeout: Duration,
+) -> Result<reqwest::Client, PublicHttpError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(PublicHttpError);
+    }
+    let addresses = public_addresses(url).await?;
+    pinned_client(url, &addresses, timeout, false)
+}
+
+fn pinned_client(
+    url: &Url,
+    addresses: &[std::net::SocketAddr],
+    timeout: Duration,
+    https_only: bool,
+) -> Result<reqwest::Client, PublicHttpError> {
     guarded_builder(timeout)
+        .https_only(https_only)
         .resolve_to_addrs(
             url.host_str()
                 .ok_or(PublicHttpError)?
                 .trim_matches(['[', ']']),
-            &addresses,
+            addresses,
         )
         .build()
         .map_err(|_| PublicHttpError)
@@ -184,6 +214,61 @@ mod tests {
                 .is_err());
         }
     }
+    #[tokio::test]
+    async fn feed_client_takes_http_but_never_a_private_target() {
+        for target in [
+            "http://127.0.0.1:8080/feed",
+            "http://10.0.0.1/feed",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/feed",
+            "http://[::ffff:192.168.1.1]/feed",
+            "http://localhost/feed",
+            "http://0x7f.1/feed",
+            "ftp://example.com/feed",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                public_feed_client(&Url::parse(target).unwrap(), Duration::from_secs(1))
+                    .await
+                    .is_err(),
+                "{target}"
+            );
+        }
+        let public: Vec<std::net::SocketAddr> = vec!["93.184.215.14:80".parse().unwrap()];
+        assert!(ensure_all_public(&public).is_ok());
+    }
+
+    #[test]
+    fn one_private_dns_answer_rejects_the_whole_set() {
+        let mixed: Vec<std::net::SocketAddr> = vec![
+            "93.184.215.14:80".parse().unwrap(),
+            "10.0.0.5:80".parse().unwrap(),
+        ];
+        assert!(ensure_all_public(&mixed).is_err());
+    }
+
+    #[tokio::test]
+    async fn pinned_client_dials_the_checked_address_not_a_fresh_lookup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 1024];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        // The name does not resolve anywhere: only the pin can reach the listener.
+        let url = Url::parse(&format!("http://pinned.invalid:{}/", address.port())).unwrap();
+        let client = pinned_client(&url, &[address], Duration::from_secs(2), false).unwrap();
+        let body = client.get(url).send().await.unwrap().text().await.unwrap();
+        assert_eq!(body, "ok");
+        task.await.unwrap();
+    }
+
     #[test]
     fn mixed_dns_answers_are_not_public() {
         for ip in [
