@@ -38,36 +38,42 @@ export function recordFrontendDiagnostic(
   });
 }
 
+const CLICK_TARGETS = [
+  'button',
+  'a',
+  'summary',
+  'input',
+  'select',
+  'textarea',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+].join(', ');
+
+// Mail content and the lists built from it: never named in the log.
+const NEVER_LOGGED = '.satchel-email-hotspots, [role="option"], [role="listbox"], [data-thread-message-id]';
+
+/** A stable id the component chose, else the element's kind. Never its text. */
+export function describeClickTarget(target: Element): string | null {
+  if (target.closest(NEVER_LOGGED)) return null;
+  const id = target.closest('[data-diagnostic-id]')?.getAttribute('data-diagnostic-id')?.trim();
+  if (id && /^[\w.:-]{1,80}$/.test(id)) return `id=${id}`;
+  const role = target.getAttribute('role');
+  return `kind=${role && /^[\w-]{1,20}$/.test(role) ? role : target.tagName.toLowerCase()}`;
+}
+
 export function installInteractionDiagnostics(): void {
   if (typeof document === 'undefined') {
     return;
   }
 
   document.addEventListener('click', (event) => {
-    const target = event.target instanceof Element
-      ? event.target.closest([
-        'button',
-        'a',
-        'summary',
-        'input',
-        'select',
-        'textarea',
-        '[role="button"]',
-        '[role="link"]',
-        '[role="menuitem"]',
-        '[role="tab"]',
-      ].join(', '))
-      : null;
+    const target = event.target instanceof Element ? event.target.closest(CLICK_TARGETS) : null;
     if (!target) {
       return;
     }
-
-    const label = (
-      target.getAttribute('aria-label')
-      || target.getAttribute('title')
-      || target.textContent
-      || target.tagName.toLowerCase()
-    ).replace(/\s+/g, ' ').trim().slice(0, 160);
-    recordFrontendDiagnostic('ui.click', `label=${label || target.tagName.toLowerCase()}`);
+    const description = describeClickTarget(target);
+    if (description) recordFrontendDiagnostic('ui.click', description);
   }, { capture: true });
 }

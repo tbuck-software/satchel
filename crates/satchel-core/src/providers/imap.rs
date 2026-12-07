@@ -556,7 +556,7 @@ where
     (session, parsed)
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 struct FlatImapConfig {
     host: String,
     port: Option<u16>,
@@ -572,6 +572,7 @@ struct FlatImapConfig {
     smtp_from: Option<String>,
     smtp_from_address: Option<String>,
 }
+crate::impl_redacted_debug!(FlatImapConfig { host, port, tls, username, smtp, smtp_host, smtp_port, smtp_tls, smtp_username, smtp_from, smtp_from_address; secret: password, smtp_password });
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ImapDraftRef {
@@ -639,7 +640,7 @@ fn namespace_retry_folder(
         .flatten()
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 struct FlatSmtpConfig {
     host: Option<String>,
     port: Option<u16>,
@@ -649,6 +650,7 @@ struct FlatSmtpConfig {
     from: Option<String>,
     from_address: Option<String>,
 }
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, username, from, from_address; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 struct NestedImapConfig {
@@ -656,7 +658,7 @@ struct NestedImapConfig {
     smtp: Option<FlatSmtpConfig>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImapRuntimeConfig {
     pub host: String,
     pub port: u16,
@@ -665,6 +667,7 @@ pub struct ImapRuntimeConfig {
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
 }
+crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, username, smtp; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct ImapProvider {
@@ -5617,6 +5620,16 @@ fn strip_parenthesized_comments(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_config_debug_hides_the_password() {
+        let config: super::FlatImapConfig =
+            serde_json::from_str(r#"{"host":"h","password":"hunter2","smtp_password":"hunter3"}"#)
+                .unwrap();
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("hunter"), "{printed}");
+        assert!(printed.contains("[redacted]"));
+    }
+
     #[test]
     fn sender_names_decode_quoted_pairs() {
         assert_eq!(

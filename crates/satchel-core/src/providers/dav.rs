@@ -34,7 +34,7 @@ const GROUPWARE_TASK_SYNC_ERROR_KEY: &str = "backend.errors.groupwareTaskSyncFai
 
 pub mod tasks;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "core/providers/dav/"))]
 pub struct DavConfig {
@@ -42,6 +42,7 @@ pub struct DavConfig {
     pub username: String,
     pub password: String,
 }
+crate::impl_redacted_debug!(DavConfig { server, username; secret: password });
 
 #[derive(Debug, Default, Deserialize)]
 struct GroupwareConfigSnapshot {

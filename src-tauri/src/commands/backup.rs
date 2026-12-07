@@ -99,6 +99,13 @@ pub struct PlatformDataResult {
     pub path: String,
     pub table_count: usize,
     pub row_count: usize,
+    /// Rows an import refused because they failed the checks the settings UI
+    /// applies (rules, webhooks, feed URLs). Always 0 for an export.
+    pub skipped_count: usize,
+    /// Rows imported switched off: forward rules, webhooks and plugin
+    /// permissions stay off until the person turns them on. Always 0 for an
+    /// export.
+    pub held_back_count: usize,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -143,7 +150,8 @@ const PORTABLE_TABLES: &[PortableTable] = &[
         name: "accounts",
         primary_key: &["id"],
         // `config` holds the account secrets: IMAP/SMTP passwords and OAuth
-        // refresh tokens, encrypted or — after a failed encryption — not.
+        // refresh tokens, always encrypted (`encrypt_account_config` has no
+        // plaintext fallback).
         redacted_columns: &["config", "credentials_ref"],
     },
     PortableTable {
@@ -947,6 +955,8 @@ pub async fn export_platform_data(
         path,
         table_count: PORTABLE_TABLES.len(),
         row_count,
+        skipped_count: 0,
+        held_back_count: 0,
     })
 }
 
@@ -971,7 +981,10 @@ pub async fn import_platform_data(
     }
 
     IMPORT_CANCELLED.store(false, Ordering::SeqCst);
-    let row_count = apply_platform_export(Some(&app), pool.inner(), &parsed).await?;
+    let outcome = apply_platform_export(Some(&app), pool.inner(), &parsed).await?;
+    // Imported grants arrive denied; an existing grant was revoked with them.
+    let grants = crate::commands::plugins::load_plugin_grants(pool.inner()).await?;
+    state.plugin_runtime.set_permission_grants(grants)?;
     satchel_core::db::maintenance::request_fts_check(pool.inner())
         .await
         .map_err(|err| err.to_string())?;
@@ -979,7 +992,9 @@ pub async fn import_platform_data(
     Ok(PlatformDataResult {
         path,
         table_count: parsed.tables.len(),
-        row_count,
+        row_count: outcome.rows,
+        skipped_count: outcome.skipped,
+        held_back_count: outcome.held_back,
     })
 }
 
@@ -1012,6 +1027,157 @@ async fn collect_platform_export(
     ))
 }
 
+/// What an import did, beyond the rows it wrote.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ImportOutcome {
+    rows: usize,
+    skipped: usize,
+    held_back: usize,
+}
+
+/// How an imported row is treated before it is written.
+enum RowVerdict {
+    Import,
+    /// Written, but switched off.
+    HeldBack,
+    Skip,
+}
+
+/// Parents whose rows were skipped, so their children are too.
+#[derive(Default)]
+struct SkippedParents {
+    accounts: std::collections::HashSet<String>,
+    lists: std::collections::HashSet<String>,
+}
+
+/// Rows that act on their own (a forward rule, a webhook, a plugin grant) or
+/// fetch from a URL come from a file the person may not have written. They
+/// pass the checks of the settings UI, and what sends mail or data elsewhere
+/// arrives switched off.
+async fn vet_import_row(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    row: &mut BTreeMap<String, Option<String>>,
+    skipped: &mut SkippedParents,
+) -> Result<RowVerdict, String> {
+    let text = |row: &BTreeMap<String, Option<String>>, key: &str| row.get(key).cloned().flatten();
+    // Children of an account or task list that did not make it would break
+    // the foreign key.
+    let orphaned = |key: &str, parents: &std::collections::HashSet<String>| {
+        text(row, key).is_some_and(|parent| parents.contains(&parent))
+    };
+    if table != "accounts" && orphaned("account_id", &skipped.accounts) {
+        if let (true, Some(id)) = (table == "task_lists", text(row, "id")) {
+            skipped.lists.insert(id);
+        }
+        return Ok(RowVerdict::Skip);
+    }
+    if table == "tasks" && orphaned("list_id", &skipped.lists) {
+        return Ok(RowVerdict::Skip);
+    }
+    match table {
+        "accounts" => {
+            if text(row, "kind").as_deref() == Some("rss") {
+                let valid = text(row, "email")
+                    .is_some_and(|url| crate::commands::sources::validate_feed_url(&url).is_ok());
+                if !valid {
+                    if let Some(id) = text(row, "id") {
+                        skipped.accounts.insert(id);
+                    }
+                    return Ok(RowVerdict::Skip);
+                }
+            }
+            Ok(RowVerdict::Import)
+        }
+        "rules" => {
+            let parse = |key: &str| text(row, key).and_then(|v| serde_json::from_str(&v).ok());
+            let (Some(trigger_config), Some(actions)) = (
+                parse("trigger_config"),
+                parse("actions")
+                    .and_then(|v: serde_json::Value| serde_json::from_value::<Vec<String>>(v).ok()),
+            ) else {
+                return Ok(RowVerdict::Skip);
+            };
+            // Malformed numbers are rejected, not defaulted.
+            let priority = match text(row, "priority") {
+                Some(value) => match value.parse::<i64>() {
+                    Ok(value) => Some(value),
+                    Err(_) => return Ok(RowVerdict::Skip),
+                },
+                None => None,
+            };
+            let is_active = match text(row, "is_active").as_deref() {
+                Some("1") => true,
+                Some("0") | None => false,
+                Some(_) => return Ok(RowVerdict::Skip),
+            };
+            let mut input = crate::commands::rules::UpsertRuleInput {
+                id: text(row, "id"),
+                name: text(row, "name").unwrap_or_default(),
+                description: text(row, "description"),
+                trigger_type: text(row, "trigger_type").unwrap_or_default(),
+                trigger_config,
+                actions,
+                is_active,
+                priority: priority.unwrap_or(0),
+                account_id: text(row, "account_id"),
+            };
+            if crate::commands::rules::validate_rule(&mut input).is_err()
+                || crate::commands::rules::validate_rule_targets(conn, &input)
+                    .await
+                    .is_err()
+            {
+                return Ok(RowVerdict::Skip);
+            }
+            // Store what the settings UI would have stored.
+            let (Ok(trigger_config), Ok(actions)) = (
+                serde_json::to_string(&input.trigger_config),
+                serde_json::to_string(&input.actions),
+            ) else {
+                return Ok(RowVerdict::Skip);
+            };
+            row.insert("name".into(), Some(input.name.clone()));
+            row.insert("description".into(), input.description.clone());
+            row.insert("trigger_config".into(), Some(trigger_config));
+            row.insert("actions".into(), Some(actions));
+            row.insert("account_id".into(), input.account_id.clone());
+            if priority.is_some() {
+                row.insert("priority".into(), Some(input.priority.to_string()));
+            }
+            let forwards = satchel_core::rules::parse_actions(&input.actions)
+                .unwrap_or_default()
+                .iter()
+                .any(|action| matches!(action, satchel_core::rules::RuleAction::Forward { .. }));
+            if forwards {
+                row.insert("is_active".into(), Some("0".into()));
+                return Ok(RowVerdict::HeldBack);
+            }
+            Ok(RowVerdict::Import)
+        }
+        "local_webhooks" => {
+            let valid = text(row, "url")
+                .is_some_and(|url| crate::commands::webhooks::validate_webhook_url(&url).is_ok());
+            if !valid {
+                return Ok(RowVerdict::Skip);
+            }
+            row.insert("enabled".into(), Some("0".into()));
+            Ok(RowVerdict::HeldBack)
+        }
+        "plugin_permissions" => {
+            // Always written denied, over an existing grant too; the caller
+            // reloads the runtime grants after the commit.
+            let granted = text(row, "granted").as_deref() == Some("1");
+            row.insert("granted".into(), Some("0".into()));
+            Ok(if granted {
+                RowVerdict::HeldBack
+            } else {
+                RowVerdict::Import
+            })
+        }
+        _ => Ok(RowVerdict::Import),
+    }
+}
+
 /// Write every portable table in a single transaction and report how many rows
 /// were inserted or updated.
 ///
@@ -1021,7 +1187,7 @@ async fn apply_platform_export(
     app: Option<&tauri::AppHandle>,
     pool: &SqlitePool,
     parsed: &PlatformDataExport,
-) -> Result<usize, String> {
+) -> Result<ImportOutcome, String> {
     let mut progress = ImportProgress {
         kind: "platform".into(),
         total: PORTABLE_TABLES.len() as i64,
@@ -1031,7 +1197,8 @@ async fn apply_platform_export(
     emit_import_progress(app, &progress);
 
     let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
-    let mut row_count = 0usize;
+    let mut outcome = ImportOutcome::default();
+    let mut skipped = SkippedParents::default();
     for table in PORTABLE_TABLES {
         if IMPORT_CANCELLED.swap(false, Ordering::SeqCst) {
             drop(tx);
@@ -1047,7 +1214,16 @@ async fn apply_platform_export(
         };
         let columns = portable_columns(&mut *tx, table.name).await?;
         for row in rows {
-            row_count += import_portable_row(&mut tx, table, &columns, row).await? as usize;
+            let mut row = row.clone();
+            match vet_import_row(&mut tx, table.name, &mut row, &mut skipped).await? {
+                RowVerdict::Skip => {
+                    outcome.skipped += 1;
+                    continue;
+                }
+                RowVerdict::HeldBack => outcome.held_back += 1,
+                RowVerdict::Import => {}
+            }
+            outcome.rows += import_portable_row(&mut tx, table, &columns, &row).await? as usize;
         }
     }
     tx.commit().await.map_err(|err| err.to_string())?;
@@ -1055,7 +1231,7 @@ async fn apply_platform_export(
     progress.running = false;
     progress.finished_reason = Some("completed".into());
     emit_import_progress(app, &progress);
-    Ok(row_count)
+    Ok(outcome)
 }
 
 /// Reads one table and reports how many secret values it let through
@@ -2819,7 +2995,7 @@ mod tests {
         let written = apply_platform_export(None, &pool, &export)
             .await
             .expect("import platform data");
-        assert!(written > 0, "import reported no written rows");
+        assert!(written.rows > 0, "import reported no written rows");
 
         let (name, email): (String, String) =
             sqlx::query_as("SELECT display_name, email FROM accounts WHERE id = 'account'")
@@ -2829,6 +3005,321 @@ mod tests {
         assert_eq!(name, "Renamed");
         assert_eq!(email, "renamed@example.com");
         assert_eq!(row_count(&pool, "accounts").await, 1);
+    }
+
+    fn export_with(tables: Vec<(&str, Vec<Vec<(&str, Option<&str>)>>)>) -> PlatformDataExport {
+        PlatformDataExport {
+            schema_version: 1,
+            exported_at: String::new(),
+            redacted_sensitive: true,
+            tables: tables
+                .into_iter()
+                .map(|(name, rows)| {
+                    let rows = rows
+                        .into_iter()
+                        .map(|row| {
+                            row.into_iter()
+                                .map(|(key, value)| (key.to_string(), value.map(String::from)))
+                                .collect()
+                        })
+                        .collect();
+                    (name.to_string(), rows)
+                })
+                .collect(),
+        }
+    }
+
+    fn rule_row(
+        id: &'static str,
+        actions: &'static str,
+    ) -> Vec<(&'static str, Option<&'static str>)> {
+        vec![
+            ("id", Some(id)),
+            ("name", Some("Imported")),
+            ("trigger_type", Some("on_receive")),
+            ("trigger_config", Some(r#"{"from_contains":"boss"}"#)),
+            ("actions", Some(actions)),
+            ("is_active", Some("1")),
+            ("priority", Some("0")),
+            ("account_id", Some("account")),
+            ("created_at", Some("")),
+            ("updated_at", Some("")),
+        ]
+    }
+
+    #[tokio::test]
+    async fn platform_import_holds_back_forwards_webhooks_and_grants() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let export = export_with(vec![
+            (
+                "rules",
+                vec![
+                    rule_row("fwd", r#"["forward:someone@elsewhere.test"]"#),
+                    rule_row("plain", r#"["mark_read"]"#),
+                ],
+            ),
+            (
+                "local_webhooks",
+                vec![vec![
+                    ("id", Some("hook")),
+                    ("url", Some("https://hooks.example.test/in")),
+                    ("enabled", Some("1")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
+                "plugin_permissions",
+                vec![
+                    vec![
+                        ("plugin_id", Some("p")),
+                        ("capability", Some("net")),
+                        ("granted", Some("1")),
+                        ("updated_at", Some("")),
+                    ],
+                    vec![
+                        ("plugin_id", Some("p")),
+                        ("capability", Some("fs")),
+                        ("granted", Some("0")),
+                        ("updated_at", Some("")),
+                    ],
+                ],
+            ),
+        ]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!((outcome.skipped, outcome.held_back), (0, 3));
+
+        let active = |table: &'static str, column: &'static str, id: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT {column} FROM {table} WHERE {} = ?",
+                    if table == "plugin_permissions" {
+                        "capability"
+                    } else {
+                        "id"
+                    }
+                ))
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(active("rules", "is_active", "fwd").await, 0);
+        assert_eq!(active("rules", "is_active", "plain").await, 1);
+        assert_eq!(active("local_webhooks", "enabled", "hook").await, 0);
+        assert_eq!(active("plugin_permissions", "granted", "net").await, 0);
+    }
+
+    #[tokio::test]
+    async fn platform_import_skips_rows_that_fail_the_ui_validators() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let export = export_with(vec![
+            (
+                "rules",
+                vec![
+                    // Forward to one of our own addresses.
+                    rule_row("own", r#"["forward:account@example.com"]"#),
+                    // Two forwards.
+                    rule_row("two", r#"["forward:a@x.test","forward:b@x.test"]"#),
+                    // Unknown action.
+                    rule_row("bad", r#"["exfiltrate:all"]"#),
+                ],
+            ),
+            (
+                "local_webhooks",
+                vec![vec![
+                    ("id", Some("evil")),
+                    ("url", Some("http://attacker.test/hook")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
+                "accounts",
+                vec![vec![
+                    ("id", Some("feed")),
+                    ("display_name", Some("Feed")),
+                    ("email", Some("http://169.254.169.254/latest")),
+                    ("provider", Some("rss")),
+                    ("kind", Some("rss")),
+                    ("config", Some("{}")),
+                    ("credentials_ref", Some("")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
+                "task_lists",
+                vec![vec![
+                    ("id", Some("feed-list")),
+                    ("account_id", Some("feed")),
+                    ("provider", Some("caldav")),
+                    ("remote_id", Some("r")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
+                "tasks",
+                vec![vec![
+                    ("id", Some("feed-task")),
+                    ("list_id", Some("feed-list")),
+                    ("uid", Some("u")),
+                    ("title", Some("T")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
+                "folders",
+                vec![vec![
+                    ("id", Some("feed-folder")),
+                    ("account_id", Some("feed")),
+                    ("name", Some("Feed")),
+                    ("full_path", Some("Feed")),
+                    ("folder_type", Some("inbox")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+        ]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!(outcome.skipped, 8);
+        assert_eq!(outcome.rows, 0);
+        for (table, id) in [
+            ("rules", "own"),
+            ("rules", "two"),
+            ("rules", "bad"),
+            ("local_webhooks", "evil"),
+            ("accounts", "feed"),
+            ("folders", "feed-folder"),
+            ("task_lists", "feed-list"),
+            ("tasks", "feed-task"),
+        ] {
+            let found: Option<i64> =
+                sqlx::query_scalar(&format!("SELECT 1 FROM {table} WHERE id = ?"))
+                    .bind(id)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap();
+            assert!(found.is_none(), "{table}/{id} was imported");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_imported_grant_replaces_an_existing_one_with_a_denial() {
+        let pool = migrated_pool().await;
+        sqlx::query(
+            "INSERT INTO plugin_permissions (plugin_id, capability, granted, updated_at)
+             VALUES ('p', 'net', 1, '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let export = export_with(vec![(
+            "plugin_permissions",
+            vec![vec![
+                ("plugin_id", Some("p")),
+                ("capability", Some("net")),
+                ("granted", Some("1")),
+                ("updated_at", Some("")),
+            ]],
+        )]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!(outcome.held_back, 1);
+        let granted: i64 = sqlx::query_scalar("SELECT granted FROM plugin_permissions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(granted, 0);
+    }
+
+    #[tokio::test]
+    async fn an_imported_rule_is_stored_like_a_settings_save() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let mut messy = rule_row("messy", r#"[" mark_read "]"#);
+        messy.retain(|(key, _)| !matches!(*key, "priority" | "name"));
+        messy.push(("priority", Some("5000")));
+        messy.push(("name", Some("  Padded  ")));
+        let export = export_with(vec![("rules", vec![messy])]);
+        apply_platform_export(None, &pool, &export).await.unwrap();
+        let (name, priority, actions): (String, i64, String) =
+            sqlx::query_as("SELECT name, priority, actions FROM rules WHERE id = 'messy'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        let saved = crate::commands::rules::upsert_rule_inner(
+            &pool,
+            crate::commands::rules::UpsertRuleInput {
+                id: Some("saved".into()),
+                name: "  Padded  ".into(),
+                description: None,
+                trigger_type: "on_receive".into(),
+                trigger_config: serde_json::json!({"from_contains":"boss"}),
+                actions: vec![" mark_read ".into()],
+                is_active: true,
+                priority: 5000,
+                account_id: Some("account".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(priority, saved.priority);
+        assert_eq!(priority, 1000);
+        assert_eq!(name, saved.name);
+        assert_eq!(actions, serde_json::to_string(&saved.actions).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_rule_with_a_malformed_number_is_skipped() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let mut bad = rule_row("bad-priority", r#"["mark_read"]"#);
+        bad.retain(|(key, _)| *key != "priority");
+        bad.push(("priority", Some("high")));
+        let outcome = apply_platform_export(None, &pool, &export_with(vec![("rules", vec![bad])]))
+            .await
+            .unwrap();
+        assert_eq!((outcome.skipped, outcome.rows), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn enabling_an_imported_webhook_keeps_its_secret() {
+        let pool = migrated_pool().await;
+        let export = export_with(vec![(
+            "local_webhooks",
+            vec![vec![
+                ("id", Some("hook")),
+                ("url", Some("https://hooks.example.test/in")),
+                ("secret", Some("signing")),
+                ("enabled", Some("1")),
+                ("created_at", Some("")),
+                ("updated_at", Some("")),
+            ]],
+        )]);
+        apply_platform_export(None, &pool, &export).await.unwrap();
+        satchel_core::db::webhooks::WebhookRepository::new(&pool)
+            .upsert(satchel_core::db::webhooks::WebhookUpsertRequest {
+                id: Some("hook".into()),
+                url: "https://hooks.example.test/in".into(),
+                events: vec![],
+                enabled: true,
+                secret: None,
+            })
+            .await
+            .unwrap();
+        let (enabled, secret): (i64, Option<String>) =
+            sqlx::query_as("SELECT enabled, secret FROM local_webhooks WHERE id = 'hook'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((enabled, secret.as_deref()), (1, Some("signing")));
     }
 
     async fn account_secrets(pool: &SqlitePool) -> (String, String) {

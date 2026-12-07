@@ -40,8 +40,54 @@ macro_rules! frontend_event {
     };
 }
 
+const EVENT_MAX_CHARS: usize = 80;
+const DETAIL_MAX_CHARS: usize = 400;
+/// Per window of `DIAGNOSTIC_WINDOW_SECS`; the narrow viewer window can call
+/// this too, and the log is kept for days.
+const DIAGNOSTICS_PER_WINDOW: u32 = 300;
+const DIAGNOSTIC_WINDOW_SECS: u64 = 10;
+
+/// Caps the length and turns control characters (line breaks above all) into
+/// spaces, so one call cannot forge a second log line.
+fn sanitize_log_field(value: &str, max_chars: usize) -> String {
+    value
+        .chars()
+        .take(max_chars)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// `state` holds the window start in its high bits and the count in the low 32.
+fn diagnostic_rate_allows(state: &std::sync::atomic::AtomicU64, now_secs: u64) -> bool {
+    use std::sync::atomic::Ordering;
+    let mut current = state.load(Ordering::Relaxed);
+    loop {
+        let (start, count) = (current >> 32, current as u32);
+        let next = if now_secs.saturating_sub(start) >= DIAGNOSTIC_WINDOW_SECS {
+            (now_secs << 32) | 1
+        } else if count >= DIAGNOSTICS_PER_WINDOW {
+            return false;
+        } else {
+            current + 1
+        };
+        match state.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 #[tauri::command]
-pub fn record_frontend_diagnostic(input: FrontendDiagnosticInput) {
+pub fn record_frontend_diagnostic(mut input: FrontendDiagnosticInput) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    static STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !diagnostic_rate_allows(&STATE, now) {
+        return;
+    }
+    input.event = sanitize_log_field(&input.event, EVENT_MAX_CHARS);
+    input.detail = sanitize_log_field(&input.detail, DETAIL_MAX_CHARS);
     match input.level.as_deref() {
         Some("error") => frontend_event!(tracing::Level::ERROR, input),
         Some("warn") => frontend_event!(tracing::Level::WARN, input),
@@ -586,6 +632,32 @@ pub async fn build_overview(pool: &SqlitePool) -> Result<DiagnosticsOverviewDto,
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn log_fields_are_capped_and_lose_line_breaks() {
+        let forged = format!(
+            "ok\n2026-01-01 ERROR forged\r\u{1b}[31m{}",
+            "x".repeat(1_000)
+        );
+        let clean = sanitize_log_field(&forged, DETAIL_MAX_CHARS);
+        assert_eq!(clean.chars().count(), DETAIL_MAX_CHARS);
+        assert!(!clean.chars().any(char::is_control));
+        assert!(clean.starts_with("ok 2026-01-01 ERROR forged"));
+    }
+
+    #[test]
+    fn diagnostics_are_rate_limited_per_window() {
+        let state = std::sync::atomic::AtomicU64::new(0);
+        let base = 1_800_000_000;
+        let allowed = (0..DIAGNOSTICS_PER_WINDOW + 50)
+            .filter(|_| diagnostic_rate_allows(&state, base))
+            .count();
+        assert_eq!(allowed, DIAGNOSTICS_PER_WINDOW as usize);
+        assert!(diagnostic_rate_allows(
+            &state,
+            base + DIAGNOSTIC_WINDOW_SECS
+        ));
+    }
 
     #[test]
     fn split_reason_separates_code_from_detail() {

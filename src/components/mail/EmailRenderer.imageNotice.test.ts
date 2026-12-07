@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EmailRenderer from './EmailRenderer.vue';
 import { useImagePolicy } from '@/composables/useImagePolicy';
+import { useSettingsStore } from '@/stores/settings';
 import { useUiStore } from '@/stores/ui';
 import { IMAGE_GUARD_PHONE_ACTIONS } from './imageGuardActions';
 import ImageGuardPhoneActions from './ImageGuardPhoneActions.vue';
@@ -92,7 +93,7 @@ describe('EmailRenderer blocked-images notice', () => {
     allowSender?.click();
     await flushPromises();
 
-    expect(useImagePolicy().isAllowed('newsletter@metro.de')).toBe(true);
+    expect(useImagePolicy().isAllowed('newsletter@metro.de', true)).toBe(true);
     // The notice goes with the block, and the sheet with it.
     expect(wrapper.find('.image-guard').exists()).toBe(false);
     expect(document.body.querySelector('.image-choices')).toBeNull();
@@ -186,5 +187,22 @@ describe('EmailRenderer blocked-images notice', () => {
     expect(guard.classes()).not.toContain('image-guard--phone');
     expect(guard.text()).toContain('not confirmed as genuine');
     expect(useImagePolicy().isAllowed('newsletter@metro.de')).toBe(false);
+  });
+
+  it('keeps images blocked for an accepted sender on mail without a DMARC pass', async () => {
+    useUiStore().isMobile = false;
+    useImagePolicy().setMode('accepted');
+    const settings = useSettingsStore();
+    settings.acceptedSenders['newsletter@metro.de'] = true;
+    try {
+      const forged = await mountNotice('newsletter@metro.de', true, false);
+      expect(forged.find('.image-guard').exists()).toBe(true);
+      forged.unmount();
+
+      const genuine = await mountNotice('newsletter@metro.de', true, true);
+      expect(genuine.find('.image-guard').exists()).toBe(false);
+    } finally {
+      delete settings.acceptedSenders['newsletter@metro.de'];
+    }
   });
 });

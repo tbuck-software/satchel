@@ -151,7 +151,9 @@ RUSTSEC-2026-0571 and RUSTSEC-2026-0573. Version 36.0.21 still falls
 within the affected range for RUSTSEC-2026-0567 and RUSTSEC-2026-0573.
 Plugin runtime tests run with built components required.
 
-The plugin compilation cache remains enabled. Satchel vendors
+The plugin compilation cache remains enabled in debug builds only; release
+builds compile plugins in memory, because the cache holds native code in a
+user-writable folder. Satchel vendors
 `wasmtime-internal-cache` 48.0.10 with only its zstd dependency requirement
 changed to 0.14.3. The root lockfile now uses zstd 0.14.3, zstd-safe 8.2.0 and
 zstd-sys 2.1.2, fixing RUSTSEC-2026-0391, RUSTSEC-2026-0398,

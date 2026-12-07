@@ -17,8 +17,20 @@ describe('useImagePolicy allow-list', () => {
   it('allows an exact sender, case- and whitespace-insensitively', async () => {
     const policy = await freshPolicy();
     policy.allow(' Alice@Example.COM ');
-    expect(policy.isAllowed('alice@example.com')).toBe(true);
-    expect(policy.isAllowed('bob@example.com')).toBe(false);
+    expect(policy.isAllowed('alice@example.com', true)).toBe(true);
+    expect(policy.isAllowed('bob@example.com', true)).toBe(false);
+  });
+
+  it('does not load images for an allowed sender on mail without a DMARC pass', async () => {
+    const policy = await freshPolicy();
+    policy.allow('alice@example.com');
+    expect(policy.isAllowed('alice@example.com')).toBe(false);
+    expect(policy.isAllowed('alice@example.com', false)).toBe(false);
+    expect(policy.isAllowed('alice@example.com', true)).toBe(true);
+
+    // The per-domain opt-out covers sender allows too.
+    policy.allowDomain('example.com', { includeUnverified: true });
+    expect(policy.isAllowed('alice@example.com', false)).toBe(true);
   });
 
   it('requires a trusted DMARC pass for an allowed domain', async () => {
@@ -77,7 +89,7 @@ describe('useImagePolicy allow-list', () => {
     policy.allowDomain('shop.example');
 
     policy = await freshPolicy();
-    expect(policy.isAllowed('alice@example.com')).toBe(true);
+    expect(policy.isAllowed('alice@example.com', true)).toBe(true);
     expect(policy.isAllowed('anyone@shop.example', true)).toBe(true);
   });
 
@@ -102,7 +114,7 @@ describe('useImagePolicy allow-list', () => {
     policy.setMode('accepted');
     expect(policy.isAllowed('anyone@anywhere.example')).toBe(false);
     policy.allow('anyone@anywhere.example');
-    expect(policy.isAllowed('anyone@anywhere.example')).toBe(true);
+    expect(policy.isAllowed('anyone@anywhere.example', true)).toBe(true);
   });
 
   it('migrates the legacy allow-all flag into the mode', async () => {
@@ -127,6 +139,6 @@ describe('useImagePolicy allow-list', () => {
     expect(policy.isAllowed('alice@example.com', true)).toBe(true);
 
     policy.revokeDomain('@example.com');
-    expect(policy.isAllowed('alice@example.com')).toBe(false);
+    expect(policy.isAllowed('alice@example.com', true)).toBe(false);
   });
 });

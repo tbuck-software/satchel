@@ -15,7 +15,7 @@ use lettre::{address::Envelope, AsyncSmtpTransport, AsyncTransport, Message, Tok
 use super::traits::OutgoingMessage;
 
 /// The SMTP server an IMAP or POP3 account submits through.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmtpRuntimeConfig {
     pub host: String,
     pub port: u16,
@@ -24,6 +24,7 @@ pub struct SmtpRuntimeConfig {
     pub password: String,
     pub from_address: String,
 }
+crate::impl_redacted_debug!(SmtpRuntimeConfig { host, port, tls, username, from_address; secret: password });
 
 /// What the client calls itself when a sender domain cannot be derived.
 ///

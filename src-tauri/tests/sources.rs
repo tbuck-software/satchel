@@ -291,13 +291,24 @@ async fn rss_initial_watermark_subsequent_item_and_conditional_get_work_end_to_e
         CreateSourceInput {
             name: "Feed".into(),
             kind: "rss".into(),
-            identity: format!("http://{address}/feed"),
+            identity: format!("http://feed.test:{}/feed", address.port()),
             color: None,
             config: serde_json::json!({"poll_minutes":30,"notify":false}),
         },
     )
     .await
     .unwrap();
+    // The guard refuses loopback by design; the seam maps the name to the server.
+    let client_for = |_target: reqwest::Url| async move {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("feed.test", address)
+            .build()
+            .map_err(|error| error.to_string())
+    };
+    satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, true, &client_for)
+        .await
+        .unwrap();
     let initial_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE account_id=?")
         .bind(&source.id)
         .fetch_one(&pool)
@@ -305,13 +316,13 @@ async fn rss_initial_watermark_subsequent_item_and_conditional_get_work_end_to_e
         .unwrap();
     assert_eq!(initial_count, 1);
     assert_eq!(
-        satchel_lib::commands::sources::poll_rss_inner(&pool, &source.id, false)
+        satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, false, &client_for)
             .await
             .unwrap(),
         1
     );
     assert_eq!(
-        satchel_lib::commands::sources::poll_rss_inner(&pool, &source.id, false)
+        satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, false, &client_for)
             .await
             .unwrap(),
         0

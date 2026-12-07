@@ -172,7 +172,9 @@ pub async fn upsert_rule_inner(
     mut input: UpsertRuleInput,
 ) -> Result<RuleDto, String> {
     validate_rule(&mut input)?;
-    validate_rule_targets(pool, &input).await?;
+    let mut conn = pool.acquire().await.map_err(|error| error.to_string())?;
+    validate_rule_targets(&mut conn, &input).await?;
+    drop(conn);
     let now = chrono::Utc::now().to_rfc3339();
     let id = input
         .id
@@ -765,7 +767,7 @@ fn to_rule_dto(row: RuleRow) -> RuleDto {
     }
 }
 
-fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
+pub(crate) fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
     input.name = input.name.trim().to_string();
     if input.name.is_empty() || input.name.chars().count() > 160 {
         return Err("rule name must contain 1 to 160 characters".to_string());
@@ -839,11 +841,14 @@ fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
 /// What a rule names in the database: its account, the folder it moves to
 /// (one of that account's, not the Inbox), and a forward address that is not
 /// one of Satchel's own.
-async fn validate_rule_targets(pool: &SqlitePool, input: &UpsertRuleInput) -> Result<(), String> {
+pub(crate) async fn validate_rule_targets(
+    conn: &mut sqlx::SqliteConnection,
+    input: &UpsertRuleInput,
+) -> Result<(), String> {
     if let Some(account_id) = input.account_id.as_deref() {
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM accounts WHERE id = ?")
             .bind(account_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|error| error.to_string())?;
         if exists.is_none() {
@@ -861,7 +866,7 @@ async fn validate_rule_targets(pool: &SqlitePool, input: &UpsertRuleInput) -> Re
                 )
                 .bind(&folder_id)
                 .bind(account_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(|error| error.to_string())?;
                 match kind {
@@ -872,7 +877,7 @@ async fn validate_rule_targets(pool: &SqlitePool, input: &UpsertRuleInput) -> Re
                     Some(_) => {}
                 }
             }
-            RuleAction::Forward { to, .. } if is_own_address(pool, &to).await? => {
+            RuleAction::Forward { to, .. } if is_own_address(&mut *conn, &to).await? => {
                 return Err("backend.errors.rules.actionsInvalid".to_string());
             }
             _ => {}

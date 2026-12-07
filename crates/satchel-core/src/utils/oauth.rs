@@ -202,7 +202,7 @@ pub enum OAuthProvider {
     Outlook,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OAuthClientConfig {
     pub provider: OAuthProvider,
     pub client_id: String,
@@ -212,8 +212,9 @@ pub struct OAuthClientConfig {
     pub token_url: String,
     pub scopes: Vec<&'static str>,
 }
+crate::impl_redacted_debug!(OAuthClientConfig { provider, client_id, redirect_uri, auth_url, token_url, scopes; secret: client_secret });
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OAuthTokenPayload {
     pub access_token: String,
     pub refresh_token: Option<String>,
@@ -221,6 +222,7 @@ pub struct OAuthTokenPayload {
     pub scope: Option<String>,
     pub expires_at: Option<String>,
 }
+crate::impl_redacted_debug!(OAuthTokenPayload { token_type, scope, expires_at; secret: access_token, refresh_token });
 
 #[derive(Debug, Clone)]
 pub struct OAuthIdentity {
@@ -228,7 +230,7 @@ pub struct OAuthIdentity {
     pub display_name: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct OAuthTokenResponse {
     access_token: String,
     refresh_token: Option<String>,
@@ -236,6 +238,7 @@ struct OAuthTokenResponse {
     scope: Option<String>,
     expires_in: Option<i64>,
 }
+crate::impl_redacted_debug!(OAuthTokenResponse { token_type, scope, expires_in; secret: access_token, refresh_token });
 
 #[derive(Debug, Deserialize)]
 struct GoogleMailProfileResponse {
@@ -252,7 +255,7 @@ struct GraphMeResponse {
     user_principal_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct StoredOAuthConfig {
     pub provider: Option<String>,
     pub client_id: Option<String>,
@@ -267,6 +270,7 @@ pub struct StoredOAuthConfig {
     /// a poll uses it to tell a finished flow from one still under way.
     pub connected_at: Option<String>,
 }
+crate::impl_redacted_debug!(StoredOAuthConfig { provider, client_id, redirect_uri, token_type, scope, expires_at, connected_at; secret: client_secret, access_token, refresh_token });
 
 #[derive(Debug, Clone, Deserialize)]
 struct AccountOAuthSnapshot {

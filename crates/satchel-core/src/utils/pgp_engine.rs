@@ -32,20 +32,22 @@ use pgp::{
     },
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GenerateKeyRequest<'a> {
     pub uid: &'a str,
     pub algorithm: &'a str,
     pub expires_in: &'a str,
     pub passphrase: Option<&'a str>,
 }
+crate::impl_redacted_debug!(GenerateKeyRequest<'a> { uid, algorithm, expires_in; secret: passphrase });
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GeneratedKeyPair {
     pub fingerprint: String,
     pub private_armored: String,
     pub public_armored: String,
 }
+crate::impl_redacted_debug!(GeneratedKeyPair { fingerprint, public_armored; secret: private_armored });
 
 /// What a key says about itself, read from its self-signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]

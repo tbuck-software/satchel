@@ -34,10 +34,13 @@ export function useImagePolicy() {
     if (state.mode === 'all') return true;
     if (!senderEmail) return false;
     const email = senderEmail.trim().toLowerCase();
-    if (state.allowedSenders.has(email)) return true;
     const domain = senderDomain(email);
+    // A forged From must not inherit an allow, sender or domain: both need an
+    // aligned pass, unless the domain opted out.
+    const authenticated = trustedDmarcPass || (domain !== '' && state.unverifiedDomains.has(domain));
+    if (state.allowedSenders.has(email)) return authenticated;
     if (domain === '' || !state.allowedDomains.has(domain)) return false;
-    return trustedDmarcPass || state.unverifiedDomains.has(domain);
+    return authenticated;
   }
 
   function allow(senderEmail: string) {
