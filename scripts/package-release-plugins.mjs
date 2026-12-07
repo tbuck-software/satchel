@@ -2,7 +2,13 @@
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RELEASE_PLUGINS } from './release-plugins.mjs';
+import { RELEASE_PLUGINS, releaseShipsPlugins } from './release-plugins.mjs';
+
+if (!releaseShipsPlugins()) {
+  rmSync('output/bundled-plugins', { recursive: true, force: true });
+  console.log('This release carries no plugin runtime; no plugins are packaged.');
+  process.exit(0);
+}
 
 const pem = process.env.SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY
   ?? (process.env.SATCHEL_PLUGIN_SIGNING_KEY ? readFileSync(process.env.SATCHEL_PLUGIN_SIGNING_KEY, 'utf8') : null);

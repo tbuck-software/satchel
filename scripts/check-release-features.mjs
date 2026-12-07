@@ -25,3 +25,18 @@ if (corePackages.some(([, features]) => features.split(/[,\s]+/).includes('test-
 }
 
 console.log('Satchel release dependencies exclude satchel-core/test-support.');
+
+// The default build carries no WASM runtime (ADR 0025). Dev edges stay out;
+// the runtime is only reachable through the `plugins` feature.
+const defaults = spawnSync('cargo', [
+  'tree', '-p', 'satchel', '--locked', '--target', 'all', '--edges', 'no-dev', '--prefix', 'none',
+], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+if (defaults.error || defaults.status !== 0) {
+  console.error(defaults.error?.message ?? 'Could not inspect the default Satchel dependency graph.');
+  process.exit(defaults.status ?? 1);
+}
+if (/^wasmtime/m.test(defaults.stdout)) {
+  console.error('wasmtime is in the default Satchel build; it belongs behind the `plugins` feature.');
+  process.exit(1);
+}
+console.log('The default Satchel build excludes wasmtime.');

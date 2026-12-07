@@ -143,13 +143,10 @@ jobs:
           cache: false
           build-warnings: ''
       # With CI reused, only the Rust tests CI does not run on Linux remain.
-      - name: Build plugin components
-        if: steps.ci.outputs.reuse == 'true'
-        run: node scripts/build-plugins.mjs --release
+      # Default features: the release has no plugin runtime (ADR 0025), so no
+      # plugin components are needed. The feature-on tests belong to CI.
       - name: Linux Rust tests
         if: steps.ci.outputs.reuse == 'true'
-        env:
-          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
         run: cargo test -p satchel -p satchel-core -p satchel-ipc-manifest
       # CI never saw this commit: everything it enforces, minus the macOS/Windows jobs
       # the release build covers.
@@ -166,8 +163,6 @@ jobs:
           node scripts/check-migrations.mjs "${base:-origin/main}"
       - name: Check the complete source before packaging
         if: steps.ci.outputs.reuse != 'true'
-        env:
-          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
         run: |
           make check
           pnpm run bundle:check
@@ -301,12 +296,6 @@ jobs:
           key_path="$RUNNER_TEMP/satchel-notarization/AuthKey_${APPLE_API_KEY_ID}.p8"
           printf '%s' "$APPLE_API_KEY_P8" > "$key_path"
           printf 'APPLE_API_KEY_PATH=%s\n' "$key_path" >> "$GITHUB_ENV"
-      - run: pnpm run plugins:build
-      - name: Sign bundled plugin packages
-        shell: bash
-        env:
-          SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY: ${{ secrets.SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY }}
-        run: node scripts/package-release-plugins.mjs
       - name: Configure Google desktop OAuth
         env:
           SATCHEL_GMAIL_DESKTOP_CLIENT_CONFIG: ${{ secrets.SATCHEL_GMAIL_DESKTOP_CLIENT_CONFIG }}
@@ -337,13 +326,12 @@ jobs:
           else
             pnpm exec tauri build "${build_args[@]}"
           fi
-      - name: Verify plugin signatures with the release host
+      - name: Verify the release host configuration
         shell: bash
         run: |
           host="target/${{ matrix.target }}/release/satchel"
           if [ "$RUNNER_OS" = Windows ]; then host="$host.exe"; fi
           "$host" --verify-oauth-config
-          "$host" --verify-plugin-packages output/bundled-plugins
       - name: Verify macOS code signature and notarization ticket
         if: runner.os == 'macOS'
         shell: bash
@@ -354,9 +342,10 @@ jobs:
           apps=(target/${{ matrix.target }}/release/bundle/macos/*.app)
           test "${#apps[@]}" -eq 1
           codesign --verify --deep --strict "${apps[0]}"
-          "${apps[0]}/Contents/MacOS/satchel" --verify-plugin-packages "${apps[0]}/Contents/Resources/plugins"
+          # No plugin runtime in this build: no plugins, and no JIT entitlement.
+          test ! -e "${apps[0]}/Contents/Resources/plugins"
           codesign --display --entitlements :- "${apps[0]}" > "$RUNNER_TEMP/satchel-entitlements.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-unsigned-executable-memory' "$RUNNER_TEMP/satchel-entitlements.plist")" = true
+          ! /usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-unsigned-executable-memory' "$RUNNER_TEMP/satchel-entitlements.plist" 2>/dev/null
           if [ "$HAS_APPLE_CERTIFICATE" = true ]; then
             bash scripts/verify-notarization-ticket.sh "${apps[0]}"
             # Check the shipped copies too: packaging must retain the app ticket.
@@ -370,12 +359,10 @@ jobs:
             tar -xzf "${archives[0]}" -C "$verify_dir/update"
             codesign --verify --deep --strict "$verify_dir/update/$app_name"
             bash scripts/verify-notarization-ticket.sh "$verify_dir/update/$app_name"
-            "$verify_dir/update/$app_name/Contents/MacOS/satchel" --verify-plugin-packages "$verify_dir/update/$app_name/Contents/Resources/plugins"
             trap 'hdiutil detach "$verify_dir/dmg" -quiet >/dev/null 2>&1 || true' EXIT
             hdiutil attach "${images[0]}" -mountpoint "$verify_dir/dmg" -nobrowse -readonly -quiet
             codesign --verify --deep --strict "$verify_dir/dmg/$app_name"
             bash scripts/verify-notarization-ticket.sh "$verify_dir/dmg/$app_name"
-            "$verify_dir/dmg/$app_name/Contents/MacOS/satchel" --verify-plugin-packages "$verify_dir/dmg/$app_name/Contents/Resources/plugins"
           fi
       - run: node scripts/collect-release.mjs ${{ matrix.target }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

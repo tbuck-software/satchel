@@ -290,6 +290,10 @@ jobs:
         # `wasm32-wasip2` components and do not link for the host.
         run: cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 
+      # The plugin runtime is off by default (ADR 0025); lint it as well.
+      - name: Clippy (plugin runtime feature)
+        run: cargo clippy -p satchel --features plugins --all-targets -- -D warnings
+
       # Required by the plugin runtime tests: they load these components through
       # wasmtime. Without them the WASM assertions would silently skip.
       - name: Build plugin components
@@ -307,15 +311,20 @@ jobs:
 
       - name: Tests
         env:
-          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
           SATCHEL_GPG_BIN: gpg
         run: cargo test -p satchel -p satchel-core -p satchel-ipc-manifest
 
-      - name: Run a WASM plugin with the macOS release entitlements
+      # Release builds leave the plugin runtime out; this keeps its code tested.
+      - name: Tests (plugin runtime feature)
+        env:
+          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
+        run: cargo test -p satchel --features plugins --lib
+
+      - name: Run a WASM plugin with the plugin entitlements
         env:
           SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
         run: |
-          cargo test -p satchel --lib --no-run --message-format=json > "$RUNNER_TEMP/satchel-test-artifacts.jsonl"
+          cargo test -p satchel --features plugins --lib --no-run --message-format=json > "$RUNNER_TEMP/satchel-test-artifacts.jsonl"
           test_binary="$(node --input-type=module - "$RUNNER_TEMP/satchel-test-artifacts.jsonl" <<'NODE'
           import { readFileSync } from 'node:fs';
           const artifacts = readFileSync(process.argv[2], 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -324,7 +333,7 @@ jobs:
           process.stdout.write(tests[0].executable);
           NODE
           )"
-          codesign --force --sign - --options runtime --timestamp=none --entitlements src-tauri/Entitlements.plist "$test_binary"
+          codesign --force --sign - --options runtime --timestamp=none --entitlements src-tauri/Entitlements.plugins.plist "$test_binary"
           plugin_test=plugins::runtime::tests::loads_and_runs_a_real_component_through_wasmtime
           "$test_binary" --list | grep -Fx "$plugin_test: test"
           "$test_binary" --exact "$plugin_test" --nocapture

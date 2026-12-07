@@ -49,6 +49,8 @@ if (!componentPath || !existsSync(componentPath)) {
 const result = spawnSync('cargo', [
   'run',
   '--quiet',
+  '--features',
+  'plugins',
   '--manifest-path',
   join(repoRoot, 'src-tauri', 'Cargo.toml'),
   '--example',

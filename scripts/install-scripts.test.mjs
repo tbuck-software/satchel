@@ -88,6 +88,7 @@ describe('release-check script', () => {
       "['clippy', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest', '--all-targets', '--', '-D', 'warnings']",
       "['test', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest']",
       "['run', 'plugins:build']",
+      "['test', '-p', 'satchel', '--features', 'plugins', '--lib']",
       "['run', 'build']",
       "['run', 'bundle:check']",
       "['run', 'test:smoke']",

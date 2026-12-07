@@ -23,7 +23,7 @@ function fixture(run) {
   writeFileSync(join(root, 'src-tauri/src/plugins/registry.rs'), `const SATCHEL_PLUGIN_TRUSTED_KEYS: &[&str] = &["${publicHex}"];`);
   const execute = (value = pem) => execFileSync(process.execPath, [script], {
     cwd: root,
-    env: { ...process.env, SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY: value, SATCHEL_PLUGIN_SIGNING_KEY: '' },
+    env: { ...process.env, SATCHEL_RELEASE_PLUGINS: '1', SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY: value, SATCHEL_PLUGIN_SIGNING_KEY: '' },
     stdio: 'pipe',
   });
   try { run({ root, key, execute }); } finally { rmSync(root, { recursive: true, force: true }); }
@@ -42,6 +42,13 @@ describe('signed bundled release plugins', () => {
     expect(verify(null, bytes, key.publicKey, Buffer.from(signature, 'hex'))).toBe(true);
     expect(verify(null, Buffer.concat([bytes, Buffer.from('changed')]), key.publicKey, Buffer.from(signature, 'hex'))).toBe(false);
     expect(readFileSync(join(root, 'plugins/pgp-support/Cargo.toml'), 'utf8')).toBe(manifest);
+  }));
+
+  it('packages nothing and needs no key unless the release carries the runtime', () => fixture(({ root }) => {
+    const env = { ...process.env, SATCHEL_RELEASE_PLUGINS: '', SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY: '', SATCHEL_PLUGIN_SIGNING_KEY: '' };
+    mkdirSync(join(root, 'output/bundled-plugins/stale'), { recursive: true });
+    execFileSync(process.execPath, [script], { cwd: root, env, stdio: 'pipe' });
+    expect(existsSync(join(root, 'output/bundled-plugins'))).toBe(false);
   }));
 
   it('ships only the listed plugin, not development examples', () => fixture(({ root, execute }) => {

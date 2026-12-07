@@ -1,6 +1,6 @@
 // @ts-check
 import { readFileSync, writeFileSync } from 'node:fs';
-import { RELEASE_PLUGINS } from './release-plugins.mjs';
+import { RELEASE_PLUGINS, releaseShipsPlugins } from './release-plugins.mjs';
 
 const plan = JSON.parse(readFileSync('output/release-plan.json', 'utf8'));
 if (!/^\d+\.\d+\.\d+(?:-nightly\.\d+)?$/.test(plan.version)) throw new Error('Invalid release version');
@@ -27,7 +27,7 @@ const config = {
     ...(process.platform === 'darwin' ? { macOS: { signingIdentity: process.env.APPLE_SIGNING_IDENTITY || '-' } } : {}),
   },
 };
-for (const plugin of RELEASE_PLUGINS.map(name => ({ name }))) {
+for (const plugin of (releaseShipsPlugins() ? RELEASE_PLUGINS : []).map(name => ({ name }))) {
   for (const filename of ['Cargo.toml', 'dist/component.wasm']) {
     config.bundle.resources[`../output/bundled-plugins/${plugin.name}/${filename}`] = `plugins/${plugin.name}/${filename}`;
   }
