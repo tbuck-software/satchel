@@ -48,7 +48,7 @@ const SweepRulesEditor = defineAsyncComponent(() => import('@/components/setting
 const SignaturesEditor = defineAsyncComponent(() => import('@/components/settings/SignaturesEditor.vue'));
 const SmartFoldersEditor = defineAsyncComponent(() => import('@/components/settings/SmartFoldersEditor.vue'));
 const SmimeManager = defineAsyncComponent(() => import('@/components/settings/SmimeManager.vue'));
-const SourceManager = defineAsyncComponent(() => import('@/components/settings/SourceManager.vue'));
+const FeedsSettings = defineAsyncComponent(() => import('@/components/settings/FeedsSettings.vue'));
 const SpamFilterSettings = defineAsyncComponent(() => import('@/components/settings/SpamFilterSettings.vue'));
 const TemplatesEditor = defineAsyncComponent(() => import('@/components/settings/TemplatesEditor.vue'));
 const SwipeSettings = defineAsyncComponent(() => import('@/components/settings/SwipeSettings.vue'));
@@ -98,7 +98,7 @@ function sectionDescription(section: SettingsSection): string {
 }
 
 const sectionTones: Record<SettingsSection, string> = {
-  general: 'blue', accounts: 'blue', notifications: 'orange',
+  general: 'blue', accounts: 'blue', feeds: 'orange', webhooks: 'cyan', notifications: 'orange',
   composing: 'blue', signatures: 'orange', templates: 'blue', aliases: 'cyan', vacation: 'amber',
   rules: 'purple', 'smart-folders': 'purple', swipes: 'purple',
   senders: 'red', encryption: 'green',
@@ -201,15 +201,13 @@ onBeforeUnmount(() => unregisterFilter?.());
           v-else-if="activeSection === 'calendar'"
           @manage-accounts="openSection('accounts')"
         />
-        <!-- What comes in and goes out: mail accounts, feeds and webhooks. An
+        <!-- What comes in: mail accounts. Feeds and webhooks have sections of their own. An
              account's own settings (labels, server rules) are on its page. -->
         <template v-else-if="activeSection === 'accounts'">
           <AccountSetup />
-          <template v-if="!openAccount">
-            <section class="settings-subsection"><SourceManager /></section>
-            <section class="settings-subsection"><WebhooksEditor /></section>
-          </template>
         </template>
+        <FeedsSettings v-else-if="activeSection === 'feeds'" />
+        <WebhooksEditor v-else-if="activeSection === 'webhooks'" />
         <SignaturesEditor v-else-if="activeSection === 'signatures'" />
         <AliasEditor v-else-if="activeSection === 'aliases'" />
         <ContactAvatarSettings v-else-if="activeSection === 'contacts'" />

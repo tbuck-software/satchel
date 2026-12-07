@@ -13,7 +13,7 @@ import {
 import { createPersistedSlot, persistence } from '@/persistence';
 import type { BackendAccountQuota, BackendAccountVisibilityPolicy } from './accounts';
 import type { BackendTask, BackendTaskList } from './tasks';
-import type { BackendSource, BackendWebhook } from './sources';
+import type { BackendFeedPreview, BackendSource, BackendWebhook, BackendWebhookDelivery } from './sources';
 import { splitSubjectPrefixes } from '@/utils/composerText';
 import { cleanContactName, isContactEmail } from '@/utils/contactIdentity';
 import { bytesToBase64 } from '@/utils/base64';
@@ -665,8 +665,120 @@ const calendarEvents: BackendCalendarEvent[] = mockCalendarEvents.map((event) =>
 const calendarInvites: BackendCalendarInvite[] = mockCalendarInvites.map((invite) => ({ ...invite }));
 const calendarSources: BackendCalendarSource[] = mockCalendarSources.map((source) => ({ ...source }));
 // Feeds and webhooks start empty, as on a fresh install.
-const sources: BackendSource[] = [];
 const webhooks: BackendWebhook[] = [];
+const webhookDeliveries = new Map<string, BackendWebhookDelivery[]>();
+
+/*
+ * Feeds are accounts of kind `rss`, like the backend keeps them. The mock
+ * fetches nothing: every feed "serves" the same dated articles, newest first.
+ * The first poll takes the newest, each later one the next, as a feed that
+ * keeps publishing would.
+ */
+interface MockFeedState {
+  poll_minutes: number;
+  notify: boolean;
+  deliver_to_inbox: boolean;
+  paused: boolean;
+  last_sync_at: string | null;
+  last_sync_error: string | null;
+  taken: number;
+}
+const feedStates = new Map<string, MockFeedState>();
+const FEED_ARTICLES = [
+  'Release notes for version 2.4', 'Why we rewrote the sync engine', 'Keyboard shortcuts you may have missed',
+  'A year of local-first mail', 'Notes from the offline-first meetup', 'Monthly changelog',
+];
+
+function feedHost(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+
+/** The public http(s) check `validate_feed_url` makes before anything is fetched. */
+function feedTargetAllowed(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (!['http:', 'https:'].includes(url.protocol)) return false;
+    const host = url.hostname;
+    return !(host === 'localhost' || host.endsWith('.local')
+      || /^(127|10)\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]');
+  } catch {
+    return false;
+  }
+}
+
+function feedAccount(id: string): Account | undefined {
+  return accounts.find((account) => account.id === id && account.kind === 'rss');
+}
+
+function mockIngestFeedItem(accountId: string, index: number): boolean {
+  const account = feedAccount(accountId);
+  const state = feedStates.get(accountId);
+  if (!account || !state || index >= FEED_ARTICLES.length) return false;
+  const title = FEED_ARTICLES[index]!;
+  const when = new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString();
+  const threadId = `th-${accountId}-${index}`;
+  const url = `${account.email.replace(/\/[^/]*$/, '')}/posts/${index + 1}`;
+  const html = `<p>${title}: the short version.</p><p>Read the <a href="${url}">full article</a> for details.</p>`;
+  const author = { name: account.displayName, email: `rss:${accountId}` };
+  threads.push({
+    id: threadId, accountId, subject: title, participants: [author],
+    snippet: `${title}: the short version.`, lastMessageAt: when, sortDate: when,
+    lastMessageAtMs: Date.parse(when), messageCount: 1, unreadCount: 1, hasAttachments: false,
+    workflowState: 'inbox', priority: 0,
+    mailboxNames: [state.deliver_to_inbox ? 'Inbox' : 'Feed'], tags: [], category: 'updates',
+  });
+  messages[threadId] = [{
+    id: `m-${threadId}`, threadId, from: author, to: [], subject: title,
+    bodyText: `${title}: the short version.\nRead the full article for details.`, bodyHtml: html,
+    timestamp: when, isRead: false, attachments: [],
+    sourcePayload: { kind: 'rss', level: 'info', url },
+  }];
+  state.taken = Math.max(state.taken, index + 1);
+  return true;
+}
+
+function mockPollFeed(accountId: string): number {
+  const state = feedStates.get(accountId);
+  const account = feedAccount(accountId);
+  if (!state || !account) throw new Error('rss source not found');
+  state.last_sync_at = new Date().toISOString();
+  if (feedHost(account.email).includes('broken')) {
+    state.last_sync_error = JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } });
+    return 0;
+  }
+  state.last_sync_error = null;
+  return mockIngestFeedItem(accountId, state.taken) ? 1 : 0;
+}
+
+function sourceDto(account: Account): BackendSource {
+  const state = feedStates.get(account.id)!;
+  const own = threads.filter((thread) => thread.accountId === account.id);
+  return {
+    id: account.id, display_name: account.displayName, identity: account.email, kind: account.kind,
+    provider: account.provider, color: account.color, poll_minutes: state.poll_minutes, notify: state.notify,
+    deliver_to_inbox: state.deliver_to_inbox, paused: state.paused, last_sync_at: state.last_sync_at,
+    last_sync_error: state.last_sync_error, last_sync_error_at: state.last_sync_error ? state.last_sync_at : null,
+    unread_count: own.filter((thread) => ['inbox', 'todo'].includes(thread.workflowState) && thread.unreadCount > 0).length,
+    item_count: own.length,
+  };
+}
+
+function mockFeedPreview(url: string): BackendFeedPreview {
+  if (!feedTargetAllowed(url)) throw new Error('backend.errors.feedTargetRejected');
+  const host = feedHost(url);
+  if (host.includes('broken')) throw new Error(JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } }));
+  if (host.includes('nofeed')) throw new Error('backend.errors.feedNotAFeed');
+  const isFeed = /\.(xml|rss|atom)$|\/(feed|rss|atom)\/?$/.test(new URL(url).pathname);
+  return {
+    feed_url: isFeed ? url : `${new URL(url).origin}/feed.xml`,
+    title: `${host} blog`,
+    items: FEED_ARTICLES.slice(0, 5).map((title, index) => ({
+      title, url: `${new URL(url).origin}/posts/${index + 1}`,
+      published: new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString(),
+    })),
+  };
+}
 
 function webhookUrlValid(raw: unknown): boolean {
   try {
@@ -817,6 +929,7 @@ function messageDto(message: Message): BackendMessage {
     auth_spf: message.authSpf ?? null,
     auth_dkim: message.authDkim ?? null,
     auth_dmarc: message.authDmarc ?? null,
+    source_payload: message.sourcePayload ? JSON.stringify(message.sourcePayload) : null,
   };
 }
 
@@ -838,6 +951,7 @@ function messageBodyDto(message: Message): BackendMessageBody {
     auth_spf: message.authSpf ?? null,
     auth_dkim: message.authDkim ?? null,
     auth_dmarc: message.authDmarc ?? null,
+    source_payload: message.sourcePayload ? JSON.stringify(message.sourcePayload) : null,
   };
 }
 
@@ -982,6 +1096,11 @@ function inThreadList(thread: Thread, scope: Record<string, unknown>): boolean {
   if (scope.mailbox_kind === 'chat' && !chatThreads.has(thread.id)) return false;
   if (scope.mailbox_kind === 'folder' && mailbox && !folders.includes(mailbox)) return false;
   if (scope.mailbox_kind === 'section') {
+    if (mailbox === 'feeds') {
+      // Every feed's items awaiting triage, delivered to the Inbox or not.
+      return ['inbox', 'todo'].includes(thread.workflowState)
+        && accounts.some((account) => account.id === thread.accountId && account.kind === 'rss');
+    }
     if (mailbox === 'inbox' && (!['inbox', 'todo'].includes(thread.workflowState)
       || !folders.some(folder => folder.toLowerCase() === 'inbox'))) return false;
     const patterns: Record<string, RegExp> = {
@@ -2007,23 +2126,20 @@ const handlers: Record<string, Handler> = {
     connectionSecurity[String(accountId)] = { incoming: (incoming as string | null) ?? null, smtp: (smtp as string | null) ?? null };
     return undefined;
   },
-  get_source_capabilities: () =>
-    Object.fromEntries(
-      accounts.map((account) => [
-        account.id,
-        {
-          can_reply: true,
-          can_forward: true,
-          can_compose: true,
-          has_folders: true,
-          remote_flags: true,
-          remote_archive: true,
-          remote_delete: true,
-          has_recipients: true,
-          default_notify: true,
-        },
-      ]),
-    ),
+  // Keyed by kind (and "pop3"), like `capabilities_for`: feeds read and triage locally only.
+  get_source_capabilities: () => {
+    const email = { can_reply: true, can_forward: true, can_compose: true, has_folders: true, remote_flags: true,
+      remote_archive: true, remote_delete: true, has_recipients: true, default_notify: true };
+    const local = { can_reply: false, can_forward: false, can_compose: false, has_folders: false, remote_flags: false,
+      remote_archive: false, remote_delete: false, has_recipients: false };
+    return {
+      email,
+      pop3: { ...email, has_folders: false, remote_flags: false, remote_archive: false, remote_delete: false },
+      webhook: { ...local, default_notify: true },
+      script: { ...local, default_notify: false },
+      rss: { ...local, default_notify: false },
+    };
+  },
 
   /* --- labs ----------------------------------------------------------- */
   list_labs_flags: () => LABS_FLAG_IDS.map((id) => ({ id, enabled: Boolean(labsFlags[id]) })),
@@ -2160,7 +2276,9 @@ const handlers: Record<string, Handler> = {
   list_smart_inbox_summary: (payload) => {
     const accountId = payload.accountId as string | null | undefined;
     const inbox = threads
-      .filter((thread) => thread.workflowState === 'inbox' && (accountId ? thread.accountId === accountId : accountVisible(thread.accountId)))
+      .filter((thread) => thread.workflowState === 'inbox' && (accountId ? thread.accountId === accountId : accountVisible(thread.accountId))
+        // A feed's items stay out of the Inbox unless the feed delivers there.
+        && !(feedAccount(thread.accountId) && !(thread.mailboxNames ?? []).includes('Inbox')))
       .sort(byDateDesc);
     const keys = ['priority', 'pinned', 'invitations', 'notifications', 'newsletter'] as const;
     const buckets = keys.flatMap((key) => {
@@ -3056,7 +3174,7 @@ const handlers: Record<string, Handler> = {
   ack_pending_share: () => undefined,
   // No native notification gate retains responses here.
   mobile_notification_response_handled: () => undefined,
-  list_sources: () => sources.map((source) => ({ ...source })),
+  list_sources: () => accounts.filter((account) => account.kind !== 'email').map(sourceDto),
   create_source: ({ input }) => {
     const fields = input as { name?: string; kind?: string; identity?: string; color?: string; config?: unknown };
     const name = String(fields.name ?? '').trim();
@@ -3064,38 +3182,109 @@ const handlers: Record<string, Handler> = {
     if (!name || name.length > 160) throw new Error('invalid name');
     if (!identity || identity.length > 2048) throw new Error('invalid identity');
     if (!['webhook', 'script', 'rss'].includes(String(fields.kind))) throw new Error('unsupported source kind');
-    if (fields.kind === 'rss' && !/^https?:\/\//i.test(identity)) throw new Error('feed URL must use http or https');
-    const config = fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : {};
-    const source: BackendSource = {
-      id: `src-${++sequence}`,
-      display_name: name,
-      identity,
-      kind: String(fields.kind),
-      provider: String(fields.kind),
+    if (fields.kind === 'rss' && !feedTargetAllowed(identity)) throw new Error('backend.errors.feedTargetRejected');
+    const config = (fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : {}) as Record<string, unknown>;
+    const id = `src-${++sequence}`;
+    accounts.push({
+      id, displayName: name, email: identity, provider: String(fields.kind), kind: fields.kind as Account['kind'],
       color: fields.color ?? '#4cd68a',
-      config: JSON.stringify(config),
-      sync_state: '{}',
-    };
-    sources.push(source);
-    return { ...source };
+    });
+    feedStates.set(id, {
+      poll_minutes: Math.min(1440, Math.max(5, Number(config.poll_minutes ?? 30))),
+      notify: Boolean(config.notify), deliver_to_inbox: Boolean(config.deliver_to_inbox),
+      paused: false, last_sync_at: null, last_sync_error: null, taken: 0,
+    });
+    if (fields.kind === 'rss') mockPollFeed(id);
+    return sourceDto(accounts.find((account) => account.id === id)!);
+  },
+  update_source: ({ input }) => {
+    const fields = input as { id: string; name?: string | null; color?: string | null; poll_minutes?: number | null;
+      notify?: boolean | null; deliver_to_inbox?: boolean | null; paused?: boolean | null };
+    const account = accounts.find((entry) => entry.id === fields.id && entry.kind !== 'email');
+    const state = feedStates.get(fields.id);
+    if (!account || !state) throw new Error('source not found');
+    if (fields.name != null) {
+      const name = fields.name.trim();
+      if (!name || name.length > 160) throw new Error('invalid name');
+      account.displayName = name;
+    }
+    if (fields.color != null) account.color = fields.color;
+    if (fields.poll_minutes != null) state.poll_minutes = Math.min(1440, Math.max(5, fields.poll_minutes));
+    if (fields.notify != null) state.notify = fields.notify;
+    if (fields.paused != null) state.paused = fields.paused;
+    if (fields.deliver_to_inbox != null) {
+      state.deliver_to_inbox = fields.deliver_to_inbox;
+      for (const thread of threads.filter((entry) => entry.accountId === account.id)) {
+        thread.mailboxNames = [state.deliver_to_inbox ? 'Inbox' : 'Feed'];
+      }
+    }
+    return sourceDto(account);
   },
   delete_source: ({ sourceId }) => {
-    const index = sources.findIndex((source) => source.id === sourceId);
-    if (index >= 0) sources.splice(index, 1);
+    const index = accounts.findIndex((account) => account.id === sourceId && account.kind !== 'email');
+    if (index < 0) return;
+    accounts.splice(index, 1);
+    feedStates.delete(sourceId as string);
+    for (let i = threads.length - 1; i >= 0; i--) {
+      if (threads[i]!.accountId === sourceId) { delete messages[threads[i]!.id]; threads.splice(i, 1); }
+    }
   },
-  // The mock fetches no feeds.
-  poll_source: () => 0,
+  // Fetching on demand, like the "Fetch now" button.
+  poll_source: ({ sourceId }) => mockPollFeed(String(sourceId)),
+  preview_feed: ({ url }) => mockFeedPreview(String(url).trim()),
+  // The mock has no file system: the dialog "saves" to a made-up path.
+  choose_save_path: ({ suggestedName }) => `/mock/${String(suggestedName)}`,
+  export_opml: () => accounts.filter((account) => account.kind === 'rss').length,
+  import_opml: ({ input }) => {
+    const fields = input as { opml: string; poll_minutes?: number; notify?: boolean; deliver_to_inbox?: boolean };
+    const outlines = [...fields.opml.matchAll(/<outline\b[^>]*>/gi)].flatMap((match) => {
+      const attr = (name: string) => new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(match[0])?.[1];
+      const url = attr('xmlUrl');
+      return url && /^https?:\/\//i.test(url) ? [{ url, name: attr('title') || attr('text') || url }] : [];
+    });
+    if (outlines.length === 0) throw new Error('OPML contains no feed outlines');
+    const summary = { created: 0, skipped: 0, errors: [] as string[] };
+    for (const outline of outlines) {
+      if (accounts.some((account) => account.kind === 'rss' && account.email.toLowerCase() === outline.url.toLowerCase())) {
+        summary.skipped++;
+        continue;
+      }
+      try {
+        handlers.create_source!({ input: { name: outline.name, kind: 'rss', identity: outline.url, config: {
+          poll_minutes: fields.poll_minutes ?? 30, notify: fields.notify ?? false, deliver_to_inbox: fields.deliver_to_inbox ?? false,
+        } } });
+        summary.created++;
+      } catch (error) {
+        summary.errors.push(`${outline.name}: ${String(error)}`);
+      }
+    }
+    return summary;
+  },
   list_webhooks: () => webhooks.map((webhook) => ({ ...webhook })),
   upsert_webhook: ({ input }) => {
-    const fields = input as { id?: string | null; url: string; events: string[]; enabled: boolean };
+    const fields = input as { id?: string | null; name?: string | null; url: string; events: string[]; enabled: boolean;
+      secret?: string | null; clear_secret?: boolean; filter?: { account_ids: string[]; senders: string[] } | null;
+      include_preview?: boolean | null };
     if (!webhookUrlValid(fields.url)) throw new Error('backend.errors.webhookUrlInvalid');
+    if ((fields.events ?? []).some((event) => !['message.received', 'thread.updated'].includes(event))) {
+      throw new Error('backend.errors.webhookEventInvalid');
+    }
     const now = new Date().toISOString();
     const existing = fields.id ? webhooks.find((webhook) => webhook.id === fields.id) : undefined;
     const webhook: BackendWebhook = {
       id: existing?.id ?? fields.id ?? `wh-${++sequence}`,
+      name: fields.name?.trim() ?? existing?.name ?? '',
       url: fields.url,
       events_json: JSON.stringify(fields.events ?? []),
       enabled: fields.enabled ? 1 : 0,
+      filter_json: fields.filter ? JSON.stringify(fields.filter) : existing?.filter_json ?? '{}',
+      include_preview: fields.include_preview == null ? existing?.include_preview ?? 0 : fields.include_preview ? 1 : 0,
+      has_secret: fields.clear_secret ? false : Boolean(fields.secret?.trim()) || (existing?.has_secret ?? false),
+      last_delivery_at: existing?.last_delivery_at ?? null,
+      last_delivery_status: existing?.last_delivery_status ?? null,
+      last_error: existing?.last_error ?? null,
+      failed_count: existing?.failed_count ?? 0,
+      pending_count: existing?.pending_count ?? 0,
       created_at: existing?.created_at ?? now,
       updated_at: now,
     };
@@ -3106,6 +3295,25 @@ const handlers: Record<string, Handler> = {
   delete_webhook: ({ id }) => {
     const index = webhooks.findIndex((webhook) => webhook.id === id);
     if (index >= 0) webhooks.splice(index, 1);
+    webhookDeliveries.delete(String(id));
+  },
+  list_webhook_deliveries: ({ id }) => [...(webhookDeliveries.get(String(id)) ?? [])],
+  // An address with "down" in its host stands for an endpoint that answers 500.
+  test_webhook: ({ id }) => {
+    const webhook = webhooks.find((entry) => entry.id === id);
+    if (!webhook) throw new Error('webhook not found');
+    const failed = new URL(webhook.url).hostname.includes('down');
+    const now = new Date().toISOString();
+    const row: BackendWebhookDelivery = {
+      id: `wd-${++sequence}`, event_name: 'webhook.test', status: failed ? 'failed' : 'delivered', attempt_count: 1,
+      last_error: failed ? 'http 500' : null, created_at: now, updated_at: now,
+    };
+    webhookDeliveries.set(webhook.id, [row, ...(webhookDeliveries.get(webhook.id) ?? [])]);
+    Object.assign(webhook, {
+      last_delivery_at: now, last_delivery_status: row.status, last_error: row.last_error,
+      failed_count: webhook.failed_count + (failed ? 1 : 0),
+    });
+    if (failed) throw new Error('backend.errors.webhookTestRejected');
   },
   list_plugins: () => [],
   list_plugin_metrics: () => [],

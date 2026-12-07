@@ -17,7 +17,7 @@ describe('mock feeds and webhooks', () => {
     expect(feed).toMatchObject({ display_name: 'Blog', kind: 'rss' });
     await expect(sendCommand('create_source', {
       input: { name: 'Bad', kind: 'rss', identity: 'ftp://example.test', config: {} },
-    })).rejects.toThrow('feed URL must use http or https');
+    })).rejects.toThrow('backend.errors.feedTargetRejected');
 
     await sendCommand('delete_source', { sourceId: feed.id });
     expect(await sendCommand<BackendSource[]>('list_sources')).toEqual([]);

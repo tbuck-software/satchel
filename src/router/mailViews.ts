@@ -1,4 +1,5 @@
 import type { Router } from 'vue-router';
+import { useAccountsStore } from '@/stores/accounts';
 import { useThreadsStore } from '@/stores/threads';
 import type { WorkflowFilter } from '@/types/workflow';
 import type { MailboxFilter } from '@/utils/threadList';
@@ -9,12 +10,12 @@ import type { MailboxFilter } from '@/utils/threadList';
  * the `g` keys, the palette and the redirect routes all land on the same
  * scope instead of each setting the filters its own way.
  */
-export type MailListView = 'inbox' | 'later' | 'aside' | 'done' | 'sent';
+export type MailListView = 'inbox' | 'feeds' | 'later' | 'aside' | 'done' | 'sent';
 
 /** Views that are a list scope rather than a page; each also has a redirect route. */
-export const MAIL_LIST_VIEWS: readonly MailListView[] = ['inbox', 'later', 'aside', 'done', 'sent'];
+export const MAIL_LIST_VIEWS: readonly MailListView[] = ['inbox', 'feeds', 'later', 'aside', 'done', 'sent'];
 /** Mailbox sections among them; the rest are workflow states. */
-const SECTIONS: ReadonlySet<string> = new Set(['inbox', 'sent']);
+const SECTIONS: ReadonlySet<string> = new Set(['inbox', 'feeds', 'sent']);
 
 /** Point the shared list at a scope. */
 export function showMailList(workflow: WorkflowFilter, mailbox: MailboxFilter) {
@@ -24,6 +25,11 @@ export function showMailList(workflow: WorkflowFilter, mailbox: MailboxFilter) {
 }
 
 export function selectMailListView(view: MailListView) {
+  if (view === 'feeds') {
+    // A mail account's scope would leave the list empty: feeds are accounts of their own.
+    const accounts = useAccountsStore();
+    if (accounts.activeAccount?.kind !== 'rss') accounts.setActiveAccount('');
+  }
   if (SECTIONS.has(view)) showMailList('all', { kind: 'section', value: view });
   else showMailList(view as WorkflowFilter, { kind: 'all', value: null });
 }

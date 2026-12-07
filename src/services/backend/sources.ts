@@ -4,6 +4,8 @@ import type { WebhookDto as WireWebhookDto } from './generated/app/commands/webh
 import type { SourceDto as WireSourceDto } from './generated/app/commands/sources/SourceDto';
 import type { SourceCapabilities as WireSourceCapabilities } from './generated/app/commands/sources/SourceCapabilities';
 import type { OpmlImportSummary as WireOpmlImportSummary } from './generated/app/commands/sources/OpmlImportSummary';
+import type { FeedPreview as WireFeedPreview } from './generated/app/commands/sources/FeedPreview';
+import type { WebhookDeliveryDto as WireWebhookDeliveryDto } from './generated/app/commands/webhooks/WebhookDeliveryDto';
 import type { OptionalWireFields } from './wireTypes';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
@@ -20,7 +22,17 @@ export type BackendPluginAuditRecord = OptionalWireFields<WirePluginAuditRecord,
 export type BackendWebhook = WireWebhookDto;
 
 
-export type BackendSource = OptionalWireFields<WireSourceDto, 'color' | 'sync_state'>;
+export type BackendSource = OptionalWireFields<WireSourceDto, 'color' | 'last_sync_at' | 'last_sync_error' | 'last_sync_error_at'>;
+
+export type BackendFeedPreview = WireFeedPreview;
+
+export type BackendWebhookDelivery = WireWebhookDeliveryDto;
+
+/** What a webhook narrows to; empty lists match everything. */
+export interface BackendWebhookFilter {
+  account_ids: string[];
+  senders: string[];
+}
 
 export type SourceCapabilities = WireSourceCapabilities;
 
@@ -36,7 +48,39 @@ export async function backendPollSource(sourceId:string):Promise<number>{return 
 
 export type OpmlImportSummary = WireOpmlImportSummary;
 
-export async function backendImportOpml(input:{opml:string;pollMinutes:number;notify:boolean}):Promise<OpmlImportSummary>{return invoke('import_opml',{input:{opml:input.opml,poll_minutes:input.pollMinutes,notify:input.notify}})}
+export async function backendImportOpml(input:{opml:string;pollMinutes:number;notify:boolean;deliverToInbox:boolean}):Promise<OpmlImportSummary>{return invoke('import_opml',{input:{opml:input.opml,poll_minutes:input.pollMinutes,notify:input.notify,deliver_to_inbox:input.deliverToInbox}})}
+
+/** Writes the subscriptions to a path the save dialog returned; resolves to how many. */
+export async function backendExportOpml(path: string): Promise<number> {
+  return invoke<number>('export_opml', { path });
+}
+
+export async function backendUpdateSource(input: {
+  id: string;
+  name?: string;
+  color?: string;
+  pollMinutes?: number;
+  notify?: boolean;
+  deliverToInbox?: boolean;
+  paused?: boolean;
+}): Promise<BackendSource> {
+  return invoke<BackendSource>('update_source', {
+    input: {
+      id: input.id,
+      name: input.name ?? null,
+      color: input.color ?? null,
+      poll_minutes: input.pollMinutes ?? null,
+      notify: input.notify ?? null,
+      deliver_to_inbox: input.deliverToInbox ?? null,
+      paused: input.paused ?? null,
+    },
+  });
+}
+
+/** What an address is, without subscribing: finds the feed a page links to. */
+export async function backendPreviewFeed(url: string): Promise<BackendFeedPreview> {
+  return invoke<BackendFeedPreview>('preview_feed', { url });
+}
 
 
 export async function backendGetMessageSource(messageId: string): Promise<BackendMessageSource> {
@@ -99,14 +143,45 @@ export async function backendListWebhooks(): Promise<BackendWebhook[]> {
 }
 
 
+/**
+ * Fields left out keep what is stored: a toggle sends only `enabled`, and the
+ * secret, name and filter stay. `clearSecret` is the one way to drop signing.
+ */
 export async function backendUpsertWebhook(input: {
   id?: string;
+  name?: string;
   url: string;
   events: string[];
   enabled: boolean;
   secret?: string;
+  clearSecret?: boolean;
+  filter?: BackendWebhookFilter;
+  includePreview?: boolean;
 }): Promise<BackendWebhook> {
-  return invoke<BackendWebhook>('upsert_webhook', { input });
+  return invoke<BackendWebhook>('upsert_webhook', {
+    input: {
+      id: input.id ?? null,
+      name: input.name ?? null,
+      url: input.url,
+      events: input.events,
+      enabled: input.enabled,
+      secret: input.secret ?? null,
+      clear_secret: input.clearSecret ?? false,
+      filter: input.filter ?? null,
+      include_preview: input.includePreview ?? null,
+    },
+  });
+}
+
+
+export async function backendListWebhookDeliveries(id: string, limit = 20): Promise<BackendWebhookDelivery[]> {
+  return invoke<BackendWebhookDelivery[]>('list_webhook_deliveries', { id, limit });
+}
+
+
+/** One signed request to the saved address; rejects with the reason it failed. */
+export async function backendTestWebhook(id: string): Promise<void> {
+  return invoke<void>('test_webhook', { id });
 }
 
 

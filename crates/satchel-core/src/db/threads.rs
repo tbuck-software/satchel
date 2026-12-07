@@ -305,7 +305,8 @@ pub(crate) fn push_thread_scope_filters(
                     }
                 }
             }
-            if section == "inbox" {
+            // Done and snoozed items leave both lists.
+            if section == "inbox" || section == "feeds" {
                 query.push(" AND threads.workflow_state IN ('inbox', 'todo')");
             }
         }
@@ -7189,6 +7190,10 @@ pub(crate) fn mailbox_section_predicate(section: &str) -> Option<&'static str> {
             "(LOWER(mailbox_folders.folder_type) = 'spam'
               OR LOWER(mailbox_folders.name) LIKE '%spam%'
               OR LOWER(mailbox_folders.name) LIKE '%junk%')",
+        ),
+        // Feeds: every feed's items, whether or not they are also in the Inbox.
+        "feeds" => Some(
+            "mailbox_folders.account_id IN (SELECT id FROM accounts WHERE kind = 'rss' AND is_active = 1)",
         ),
         "inbox" => Some(
             "(LOWER(TRIM(mailbox_folders.name)) = 'inbox'

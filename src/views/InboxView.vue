@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { Bookmark, Check, ChevronLeft, Clock, Inbox, Plus, Search } from 'lucide';
+import { Bookmark, Check, ChevronLeft, Clock, Inbox, Plus, Rss, Search } from 'lucide';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -332,6 +332,7 @@ const bulkBusy = ref(false);
 
 const mailboxSectionLabelKeys: Record<string, string> = {
   inbox: 'folders.inbox',
+  feeds: 'nav.folders.feeds',
   drafts: 'folders.drafts',
   sent: 'folders.sent',
   trash: 'folders.trash',
@@ -373,7 +374,17 @@ const listTitle = computed(() => {
   return key ? t(key) : filter;
 });
 
+const feedsViewActive = computed(() => threads.mailboxFilter.kind === 'section' && threads.mailboxFilter.value === 'feeds');
+
 const workflowEmpty = computed(() => {
+  if (feedsViewActive.value && !threads.activeContact) {
+    return {
+      title: t('feeds.empty.title'),
+      description: t('feeds.empty.description'),
+      icon: Rss,
+      actionLabel: t('feeds.empty.manage'),
+    };
+  }
   if (activeBundle.value || threads.activeContact || threads.mailboxFilter.kind !== 'all') return null;
   switch (threads.workflowFilter) {
     case 'later': return { title: t('inbox.empty.later.title'), description: t('inbox.empty.later.description'), icon: Clock };
@@ -1103,7 +1114,12 @@ function acceptExistingSenders() {
           @accept-domain="onAcceptDomain"
         >
           <template v-if="workflowEmpty" #empty>
-            <EmptyState :title="workflowEmpty.title" :description="workflowEmpty.description">
+            <EmptyState
+              :title="workflowEmpty.title"
+              :description="workflowEmpty.description"
+              :action-label="'actionLabel' in workflowEmpty ? workflowEmpty.actionLabel : undefined"
+              @action="ui.openSettings('feeds')"
+            >
               <template #icon>
                 <AppIcon size="lg" :icon="workflowEmpty.icon" />
               </template>

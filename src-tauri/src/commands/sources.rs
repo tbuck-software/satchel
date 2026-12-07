@@ -68,7 +68,7 @@ pub fn get_source_capabilities() -> std::collections::HashMap<String, SourceCapa
         .collect()
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/sources/"))]
 pub struct SourceDto {
@@ -78,8 +78,57 @@ pub struct SourceDto {
     pub kind: String,
     pub provider: String,
     pub color: Option<String>,
-    pub config: String,
-    pub sync_state: Option<String>,
+    pub poll_minutes: i64,
+    pub notify: bool,
+    /// Whether new items also land in the Inbox, not only in Feeds.
+    pub deliver_to_inbox: bool,
+    pub paused: bool,
+    pub last_sync_at: Option<String>,
+    /// A message key (encoded with its parameters when it has any).
+    pub last_sync_error: Option<String>,
+    pub last_sync_error_at: Option<String>,
+    /// Items still waiting in Inbox or To do with something unread.
+    pub unread_count: i64,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/sources/", optional_fields = nullable))]
+pub struct UpdateSourceInput {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub poll_minutes: Option<i64>,
+    #[serde(default)]
+    pub notify: Option<bool>,
+    #[serde(default)]
+    pub deliver_to_inbox: Option<bool>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/sources/"))]
+pub struct FeedPreviewItem {
+    pub title: String,
+    pub url: Option<String>,
+    pub published: Option<String>,
+}
+
+/// What a feed address turns out to be, before anything is subscribed.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/sources/"))]
+pub struct FeedPreview {
+    /// The feed itself; differs from the input when a page linked to it.
+    pub feed_url: String,
+    pub title: Option<String>,
+    pub items: Vec<FeedPreviewItem>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,6 +153,8 @@ pub struct ImportOpmlInput {
     pub poll_minutes: i64,
     #[serde(default)]
     pub notify: bool,
+    #[serde(default)]
+    pub deliver_to_inbox: bool,
 }
 
 fn default_poll_minutes() -> i64 {
@@ -163,8 +214,108 @@ pub async fn list_sources(
 }
 
 pub async fn list_sources_inner(pool: &SqlitePool) -> Result<Vec<SourceDto>, String> {
-    sqlx::query_as("SELECT id, display_name, email AS identity, kind, provider, color, config, sync_state FROM accounts WHERE kind <> 'email' AND is_active=1 ORDER BY created_at")
-        .fetch_all(pool).await.map_err(|e| e.to_string())
+    let rows = sqlx::query_as::<_, SourceRow>(&format!(
+        "{SOURCE_SELECT} WHERE a.kind <> 'email' AND a.is_active=1 ORDER BY a.created_at"
+    ))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().map(source_dto).collect())
+}
+
+async fn load_source(pool: &SqlitePool, id: &str) -> Result<SourceDto, String> {
+    sqlx::query_as::<_, SourceRow>(&format!(
+        "{SOURCE_SELECT} WHERE a.id = ? AND a.kind <> 'email' AND a.is_active=1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?
+    .map(source_dto)
+    .ok_or_else(|| "source not found".to_string())
+}
+
+const SOURCE_SELECT: &str = "SELECT a.id, a.display_name, a.email AS identity, a.kind, a.provider,
+    a.color, a.config, a.last_sync_at, a.last_sync_error, a.last_sync_error_at,
+    (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id
+       AND t.workflow_state IN ('inbox', 'todo') AND t.unread_count > 0) AS unread_count,
+    (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id) AS item_count
+    FROM accounts a";
+
+#[derive(FromRow)]
+struct SourceRow {
+    id: String,
+    display_name: String,
+    identity: String,
+    kind: String,
+    provider: String,
+    color: Option<String>,
+    config: String,
+    last_sync_at: Option<String>,
+    last_sync_error: Option<String>,
+    last_sync_error_at: Option<String>,
+    unread_count: i64,
+    item_count: i64,
+}
+
+fn source_dto(row: SourceRow) -> SourceDto {
+    // The column is ciphertext; the webview gets the settings, not the blob.
+    let settings = crate::commands::accounts::decrypt_account_config(&row.id, &row.config)
+        .map(|config| feed_settings(&config))
+        .unwrap_or_else(|_| feed_settings("{}"));
+    SourceDto {
+        id: row.id,
+        display_name: row.display_name,
+        identity: row.identity,
+        kind: row.kind,
+        provider: row.provider,
+        color: row.color,
+        poll_minutes: settings.poll_minutes,
+        notify: settings.notify,
+        deliver_to_inbox: settings.deliver_to_inbox,
+        paused: settings.paused,
+        last_sync_at: row.last_sync_at,
+        last_sync_error: row.last_sync_error,
+        last_sync_error_at: row.last_sync_error_at,
+        unread_count: row.unread_count,
+        item_count: row.item_count,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeedSettings {
+    poll_minutes: i64,
+    notify: bool,
+    deliver_to_inbox: bool,
+    paused: bool,
+}
+
+/// Reads a decrypted source config. A feed from before the Feeds view has no
+/// `deliver_to_inbox` and keeps landing in the Inbox, as it always did.
+fn feed_settings(config: &str) -> FeedSettings {
+    let value = serde_json::from_str::<serde_json::Value>(config).unwrap_or_default();
+    let flag = |name: &str, default: bool| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(default)
+    };
+    FeedSettings {
+        poll_minutes: configured_poll_minutes(config),
+        notify: flag("notify", false),
+        deliver_to_inbox: flag("deliver_to_inbox", true),
+        paused: flag("paused", false),
+    }
+}
+
+/// Folder type of a feed's one synthetic folder. Only `inbox` shows up in the
+/// Inbox list, so this is what "also deliver to the Inbox" switches.
+fn feed_folder_type(deliver_to_inbox: bool) -> &'static str {
+    if deliver_to_inbox {
+        "inbox"
+    } else {
+        "feed"
+    }
 }
 
 #[tauri::command]
@@ -204,29 +355,32 @@ pub async fn create_source_inner(
     }
     if input.kind == "rss" {
         validate_feed_url(&identity)?;
+        // New feeds stay out of the Inbox unless asked.
+        if let Some(object) = config.as_object_mut() {
+            object
+                .entry("deliver_to_inbox")
+                .or_insert(serde_json::json!(false));
+        }
     }
+    let folder_type = if input.kind == "rss" {
+        feed_folder_type(feed_settings(&config.to_string()).deliver_to_inbox)
+    } else {
+        "inbox"
+    };
+    // Not the feed's name: a folder named "Archive" or "Sent" would be read as that mailbox.
+    let folder_name = "Feed".to_string();
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?)")
         .bind(&id).bind(&name).bind(&identity).bind(&input.kind).bind(&input.kind).bind(crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?)
         .bind(format!("source://{id}")).bind(input.color.as_deref().unwrap_or("#4cd68a")).bind(&now).bind(&now)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO folders (id,account_id,name,full_path,folder_type,remote_id,message_count,unread_count,sync_enabled,sort_order,created_at,updated_at) VALUES (?,?,?,?, 'inbox',?,0,0,1,0,?,?)")
-        .bind(&folder_id).bind(&id).bind(&name).bind(&name).bind(&id).bind(&now).bind(&now)
+    sqlx::query("INSERT INTO folders (id,account_id,name,full_path,folder_type,remote_id,message_count,unread_count,sync_enabled,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,0,0,1,0,?,?)")
+        .bind(&folder_id).bind(&id).bind(&folder_name).bind(&folder_name).bind(folder_type).bind(&id).bind(&now).bind(&now)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
-    let dto = SourceDto {
-        id: id.clone(),
-        display_name: name,
-        identity,
-        kind: input.kind.clone(),
-        provider: input.kind,
-        color: input.color.or(Some("#4cd68a".into())),
-        config: config.to_string(),
-        sync_state: Some("{}".into()),
-    };
     // Sources keep their own status columns; `sync_failing_since` belongs to
     // mail accounts (see mailbox_sync) and stays untouched here.
-    if dto.kind == "rss" {
+    if input.kind == "rss" {
         if let Err(error) = poll_rss_inner(pool, &id, true).await {
             let now = chrono::Utc::now().to_rfc3339();
             let _ = sqlx::query(
@@ -240,7 +394,7 @@ pub async fn create_source_inner(
             .await;
         }
     }
-    Ok(dto)
+    load_source(pool, &id).await
 }
 
 #[tauri::command]
@@ -300,6 +454,7 @@ pub async fn import_opml(
                 config: serde_json::json!({
                     "poll_minutes": input.poll_minutes.clamp(5, 24 * 60),
                     "notify": input.notify,
+                    "deliver_to_inbox": input.deliver_to_inbox,
                 }),
             },
         )
@@ -310,6 +465,191 @@ pub async fn import_opml(
         }
     }
     Ok(summary)
+}
+
+#[tauri::command]
+pub async fn update_source(
+    pool: tauri::State<'_, SqlitePool>,
+    input: UpdateSourceInput,
+) -> CommandResult<SourceDto> {
+    Ok(update_source_inner(pool.inner(), input).await?)
+}
+
+pub async fn update_source_inner(
+    pool: &SqlitePool,
+    input: UpdateSourceInput,
+) -> Result<SourceDto, String> {
+    let (kind, raw): (String, String) = sqlx::query_as(
+        "SELECT kind, config FROM accounts WHERE id = ? AND kind <> 'email' AND is_active = 1",
+    )
+    .bind(&input.id)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| "source not found".to_string())?;
+    let config = crate::commands::accounts::decrypt_account_config(&input.id, &raw)?;
+    let mut value = serde_json::from_str::<serde_json::Value>(&config).unwrap_or_default();
+    if !value.is_object() {
+        value = serde_json::json!({});
+    }
+    let object = value.as_object_mut().expect("object");
+    if let Some(minutes) = input.poll_minutes {
+        object.insert(
+            "poll_minutes".into(),
+            serde_json::json!(minutes.clamp(5, 24 * 60)),
+        );
+    }
+    if let Some(notify) = input.notify {
+        object.insert("notify".into(), serde_json::json!(notify));
+    }
+    if let Some(paused) = input.paused {
+        object.insert("paused".into(), serde_json::json!(paused));
+    }
+    if let Some(deliver) = input.deliver_to_inbox {
+        object.insert("deliver_to_inbox".into(), serde_json::json!(deliver));
+    }
+    let name = input
+        .name
+        .as_deref()
+        .map(|value| clean(value, 160, "name"))
+        .transpose()?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE accounts SET config = ?, display_name = COALESCE(?, display_name), color = COALESCE(?, color), updated_at = ? WHERE id = ?")
+        .bind(crate::commands::accounts::encrypt_account_config(&input.id, &value.to_string())?)
+        .bind(name)
+        .bind(input.color.as_deref())
+        .bind(&now)
+        .bind(&input.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if kind == "rss" {
+        if let Some(deliver) = input.deliver_to_inbox {
+            sqlx::query("UPDATE folders SET folder_type = ?, updated_at = ? WHERE account_id = ?")
+                .bind(feed_folder_type(deliver))
+                .bind(&now)
+                .bind(&input.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            // The first-paint cache would keep showing the old Inbox.
+            sqlx::query(
+                "INSERT INTO app_settings(key, value, updated_at)
+                 VALUES('thread_list_snapshot_epoch', '1', '')
+                 ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM thread_list_snapshots")
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    load_source(pool, &input.id).await
+}
+
+/// Fetches an address and says what it is, so the form can show the feed it
+/// would subscribe to. Nothing is stored.
+#[tauri::command]
+pub async fn preview_feed(url: String) -> CommandResult<FeedPreview> {
+    Ok(preview_feed_with(url.trim(), &guarded_feed_client).await?)
+}
+
+async fn preview_feed_with<F, Fut>(url: &str, client_for: &F) -> Result<FeedPreview, String>
+where
+    F: Fn(reqwest::Url) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
+{
+    validate_feed_url(url)?;
+    let mut feed_url = url.to_string();
+    let mut document = fetch_feed_document_with(url, None, None, FEED_DEADLINE, client_for)
+        .await?
+        .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
+    let mut entries = parse_feed(&document.body);
+    if entries.is_empty() {
+        let discovered =
+            discover_feed_url(url, &document.body).ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
+        validate_feed_url(&discovered)?;
+        document = fetch_feed_document_with(&discovered, None, None, FEED_DEADLINE, client_for)
+            .await?
+            .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
+        entries = parse_feed(&document.body);
+        if entries.is_empty() {
+            return Err(FEED_NOT_A_FEED.into());
+        }
+        feed_url = discovered;
+    }
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry_timestamp(entry)));
+    Ok(FeedPreview {
+        feed_url,
+        title: feed_title(&document.body),
+        items: entries
+            .into_iter()
+            .take(5)
+            .map(|entry| FeedPreviewItem {
+                title: entry.title,
+                url: entry.url,
+                published: entry.timestamp,
+            })
+            .collect(),
+    })
+}
+
+/// The feed's own title: the first `<title>` before the first item.
+fn feed_title(xml: &str) -> Option<String> {
+    let head_end = ["<item", "<entry"]
+        .iter()
+        .filter_map(|tag| xml.find(tag))
+        .min()
+        .unwrap_or(xml.len());
+    let title = xml_value(&xml[..head_end], "title")?;
+    let title = normalize_text(&crate::utils::mime::decode_html_entities(&strip_tags(
+        &title,
+    )));
+    (!title.is_empty()).then_some(title)
+}
+
+#[tauri::command]
+pub async fn export_opml(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    pool: tauri::State<'_, crate::db::ReadPool>,
+    path: String,
+) -> CommandResult<usize> {
+    let destination = state.write_grants.take_export(&app, &path)?;
+    let feeds = list_sources_inner(pool.inner().as_ref()).await?;
+    let opml = build_opml(&feeds);
+    tokio::fs::write(destination.path(), opml)
+        .await
+        .map_err(|error| format!("write {path}: {error}"))?;
+    destination.publish(&app).await?;
+    Ok(feeds.iter().filter(|feed| feed.kind == "rss").count())
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn build_opml(feeds: &[SourceDto]) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>Satchel feeds</title></head>\n  <body>\n",
+    );
+    for feed in feeds.iter().filter(|feed| feed.kind == "rss") {
+        let name = xml_escape(&feed.display_name);
+        out.push_str(&format!(
+            "    <outline type=\"rss\" text=\"{name}\" title=\"{name}\" xmlUrl=\"{}\"/>\n",
+            xml_escape(&feed.identity)
+        ));
+    }
+    out.push_str("  </body>\n</opml>\n");
+    out
 }
 
 pub async fn publish_source_event(
@@ -494,6 +834,15 @@ pub fn spawn_rss_worker(pool: SqlitePool, events: std::sync::Arc<EventBus>) {
             .unwrap_or_default();
             let now = chrono::Utc::now();
             for (id, config, last_sync_at, last_error_at) in sources {
+                // The column is ciphertext; reading the interval off it
+                // silently pinned every feed to the 30 minute default.
+                let Ok(config) = crate::commands::accounts::decrypt_account_config(&id, &config)
+                else {
+                    continue;
+                };
+                if feed_settings(&config).paused {
+                    continue;
+                }
                 if !feed_poll_due(
                     &config,
                     last_sync_at.as_deref(),
@@ -638,15 +987,15 @@ where
     let mut effective_url = url.clone();
     let mut entries = parse_feed(&document.body);
     if entries.is_empty() {
-        let discovered = discover_feed_url(&url, &document.body).ok_or_else(|| {
-            "URL contains neither RSS/Atom nor a discoverable feed link".to_string()
-        })?;
+        let discovered =
+            discover_feed_url(&url, &document.body).ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
+        validate_feed_url(&discovered)?;
         document = fetch_feed_document_with(&discovered, None, None, FEED_DEADLINE, client_for)
             .await?
-            .ok_or_else(|| "discovered feed unexpectedly returned not-modified".to_string())?;
+            .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
         entries = parse_feed(&document.body);
         if entries.is_empty() {
-            return Err("discovered URL is not a supported RSS/Atom feed".into());
+            return Err(FEED_NOT_A_FEED.into());
         }
         effective_url = discovered;
         sqlx::query("UPDATE accounts SET email=?,updated_at=? WHERE id=?")
@@ -674,7 +1023,15 @@ where
     let mut created = 0;
     let candidates = feed_candidates(&entries, &seen, initial, watermark);
     for item in candidates.into_iter().rev() {
-        let result = ingest_source_inner(pool, source_id, item.clone()).await?;
+        // One malformed entry must not stop the ones behind it, or the feed
+        // would fail the same way on every poll.
+        let result = match ingest_source_inner(pool, source_id, item.clone()).await {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(source_id, "skipping a feed item: {error}");
+                continue;
+            }
+        };
         if result.created {
             created += 1
         }
@@ -734,6 +1091,9 @@ const FEED_TARGET_REJECTED: &str = "backend.errors.feedTargetRejected";
 const FEED_LOOKUP_FAILED: &str = "backend.errors.feedLookupFailed";
 const FEED_REDIRECT_REJECTED: &str = "backend.errors.feedRedirectRejected";
 const FEED_TIMED_OUT: &str = "backend.errors.feedTimedOut";
+const FEED_NOT_A_FEED: &str = "backend.errors.feedNotAFeed";
+const FEED_FETCH_FAILED: &str = "backend.errors.feedFetchFailed";
+const FEED_TOO_LARGE: &str = "backend.errors.feedTooLarge";
 
 async fn guarded_feed_client(target: reqwest::Url) -> Result<reqwest::Client, String> {
     satchel_core::utils::public_http::public_feed_client(&target, FEED_TIMEOUT)
@@ -789,7 +1149,10 @@ where
         if let Some(modified) = last_modified {
             request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
         }
-        let response = request.send().await.map_err(|error| error.to_string())?;
+        let response = request.send().await.map_err(|error| {
+            tracing::debug!("feed request failed: {error}");
+            FEED_FETCH_FAILED.to_string()
+        })?;
         if !response.status().is_redirection()
             || response.status() == reqwest::StatusCode::NOT_MODIFIED
         {
@@ -807,9 +1170,15 @@ where
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(None);
     }
-    let mut response = response
-        .error_for_status()
-        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(
+            crate::commands::error::CommandError::new("backend.errors.feedHttpStatus")
+                .with_param("status", status.as_u16())
+                .encoded(),
+        );
+    }
+    let mut response = response;
     let etag = response
         .headers()
         .get(reqwest::header::ETAG)
@@ -821,14 +1190,18 @@ where
         .and_then(|value| value.to_str().ok())
         .map(ToString::to_string);
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        tracing::debug!("feed body failed: {error}");
+        FEED_FETCH_FAILED.to_string()
+    })? {
         if body.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err("feed/page exceeds 2 MiB".into());
+            return Err(FEED_TOO_LARGE.into());
         }
         body.extend_from_slice(&chunk);
     }
     Ok(Some(FeedDocument {
-        body: String::from_utf8(body).map_err(|_| "feed/page is not valid UTF-8".to_string())?,
+        // Feeds in other encodings still read well enough; refusing them would not.
+        body: String::from_utf8_lossy(&body).into_owned(),
         etag,
         last_modified,
     }))
@@ -971,7 +1344,7 @@ fn parse_feed(xml: &str) -> Vec<IngestItem> {
             break;
         };
         let block = &rest[open + 1..end];
-        let title = xml_value(block, "title").unwrap_or_else(|| "Ohne Titel".into());
+        let title = xml_value(block, "title").unwrap_or_default();
         let link = xml_value(block, "link").or_else(|| xml_attr(block, "link", "href"));
         let id = xml_value(block, "guid")
             .or_else(|| xml_value(block, "id"))
@@ -979,9 +1352,12 @@ fn parse_feed(xml: &str) -> Vec<IngestItem> {
             .unwrap_or_else(|| {
                 satchel_core::utils::hex::lower_hex(&Sha256::digest(block.as_bytes()))
             });
-        let body = xml_value(block, "description")
-            .or_else(|| xml_value(block, "summary"))
-            .or_else(|| xml_value(block, "content"));
+        // `content:encoded` is the full article; `description` is often a teaser.
+        let body = xml_value_raw(block, "content:encoded")
+            .or_else(|| xml_value_raw(block, "description"))
+            .or_else(|| xml_value_raw(block, "summary"))
+            .or_else(|| xml_value_raw(block, "content"))
+            .map(|(value, cdata)| feed_html(&value, cdata));
         let timestamp = xml_value(block, "pubDate")
             .and_then(|d| {
                 chrono::DateTime::parse_from_rfc2822(&d)
@@ -998,11 +1374,25 @@ fn parse_feed(xml: &str) -> Vec<IngestItem> {
         out.push(IngestItem {
             external_id: Some(id),
             thread_key: None,
-            title: crate::utils::mime::decode_html_entities(&strip_tags(&title)),
-            author: xml_value(block, "author").or_else(|| xml_value(block, "dc:creator")),
-            body: body
-                .as_deref()
-                .map(|v| crate::utils::mime::decode_html_entities(&strip_tags(v))),
+            title: match normalize_text(&crate::utils::mime::decode_html_entities(&strip_tags(
+                &title,
+            ))) {
+                title if title.is_empty() => "Untitled".into(),
+                title => title,
+            },
+            author: xml_value(block, "author")
+                .or_else(|| xml_value(block, "dc:creator"))
+                .map(|author| {
+                    normalize_text(&crate::utils::mime::decode_html_entities(&strip_tags(
+                        &author,
+                    )))
+                })
+                .filter(|author| !author.is_empty()),
+            body: body.as_deref().map(|html| {
+                crate::utils::mime::decode_html_entities(&strip_tags(html))
+                    .trim()
+                    .to_string()
+            }),
             body_html: body,
             timestamp,
             level: Some("info".into()),
@@ -1026,6 +1416,35 @@ fn xml_value(block: &str, tag: &str) -> Option<String> {
             .to_string(),
     )
 }
+/// Like [`xml_value`], and whether the value came wrapped in CDATA.
+fn xml_value_raw(block: &str, tag: &str) -> Option<(String, bool)> {
+    let start = block.find(&format!("<{tag}"))?;
+    let tail = &block[start..];
+    let open = tail.find('>')?;
+    let end = tail.find(&format!("</{tag}>"))?;
+    let inner = tail[open + 1..end].trim();
+    Some(match inner.strip_prefix("<![CDATA[") {
+        Some(rest) => (rest.trim_end_matches("]]>").to_string(), true),
+        None => (inner.to_string(), false),
+    })
+}
+
+/// A feed's markup as HTML. Outside CDATA the markup is entity-escaped
+/// (`&lt;p&gt;`); left as it is, readers show the tags as text.
+fn feed_html(value: &str, cdata: bool) -> String {
+    if cdata || value.contains('<') {
+        value.to_string()
+    } else {
+        crate::utils::mime::decode_html_entities(value)
+    }
+}
+
+/// One line: titles and names run across lines in the wild, and the item
+/// validator refuses control characters.
+fn normalize_text(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn xml_attr(block: &str, tag: &str, attr: &str) -> Option<String> {
     let start = block.find(&format!("<{tag}"))?;
     let tail = &block[start..block[start..].find('>')? + start];
@@ -1420,5 +1839,64 @@ mod tests {
         assert_eq!(feeds.len(), 2);
         assert_eq!(feeds[0].0, "Example");
         assert_eq!(feeds[1].1, "https://example.com/atom");
+    }
+
+    #[test]
+    fn settings_default_to_the_behaviour_feeds_had_before_the_feeds_list() {
+        let legacy = feed_settings(r#"{"notify":true}"#);
+        assert!(legacy.deliver_to_inbox && legacy.notify && !legacy.paused);
+        assert_eq!(legacy.poll_minutes, 30);
+        assert!(!feed_settings("not json").notify);
+    }
+
+    #[test]
+    fn opml_export_escapes_and_round_trips_through_the_importer() {
+        let feed = |name: &str, url: &str| SourceDto {
+            id: "x".into(),
+            display_name: name.into(),
+            identity: url.into(),
+            kind: "rss".into(),
+            provider: "rss".into(),
+            color: None,
+            poll_minutes: 30,
+            notify: false,
+            deliver_to_inbox: false,
+            paused: false,
+            last_sync_at: None,
+            last_sync_error: None,
+            last_sync_error_at: None,
+            unread_count: 0,
+            item_count: 0,
+        };
+        let opml = build_opml(&[feed("A & \"B\"", "https://a.test/feed?x=1&y=2")]);
+        assert!(opml.contains("A &amp; &quot;B&quot;"));
+        assert!(opml.contains("x=1&amp;y=2"));
+        // The importer reads attributes as written, so it sees the escaped form.
+        assert_eq!(parse_opml(&opml).len(), 1);
+    }
+
+    #[test]
+    fn titles_run_on_one_line_and_escaped_markup_becomes_markup() {
+        let items = parse_feed(
+            "<rss><item><title> Two\n  lines </title><guid>1</guid>\
+             <description>&lt;p&gt;Hi&lt;/p&gt;</description></item></rss>",
+        );
+        assert_eq!(items[0].title, "Two lines");
+        assert_eq!(items[0].body_html.as_deref(), Some("<p>Hi</p>"));
+        assert_eq!(items[0].body.as_deref(), Some("Hi"));
+        assert_eq!(
+            parse_feed("<rss><item><guid>1</guid></item></rss>")[0].title,
+            "Untitled"
+        );
+    }
+
+    #[test]
+    fn the_feed_title_is_the_one_before_the_first_item() {
+        assert_eq!(
+            feed_title("<rss><channel><title>Blog</title><item><title>Post</title></item>")
+                .as_deref(),
+            Some("Blog")
+        );
+        assert_eq!(feed_title("<feed><entry><title>Post</title></entry>"), None);
     }
 }

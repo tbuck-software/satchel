@@ -335,3 +335,227 @@ async fn rss_initial_watermark_subsequent_item_and_conditional_get_work_end_to_e
     assert_eq!(final_count, 2);
     server.await.unwrap();
 }
+
+async fn memory_pool() -> sqlx::SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+    init_credential_key();
+    pool
+}
+
+async fn feed(
+    pool: &sqlx::SqlitePool,
+    config: serde_json::Value,
+) -> satchel_lib::commands::sources::SourceDto {
+    create_source_inner(
+        pool,
+        CreateSourceInput {
+            name: "Blog".into(),
+            kind: "rss".into(),
+            identity: "https://feed.test/rss".into(),
+            color: None,
+            config,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn listed_ids(pool: &sqlx::SqlitePool, section: &str) -> Vec<String> {
+    use satchel_core::db::threads::{ThreadListRequest, ThreadRepository};
+    ThreadRepository::new(pool)
+        .list(ThreadListRequest {
+            mailbox_kind: Some("section".into()),
+            mailbox_value: Some(section.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .threads
+        .into_iter()
+        .map(|thread| thread.id)
+        .collect()
+}
+
+fn item(id: &str) -> IngestItem {
+    IngestItem {
+        external_id: Some(id.into()),
+        thread_key: None,
+        title: format!("Article {id}"),
+        author: None,
+        body: Some("text".into()),
+        body_html: None,
+        timestamp: None,
+        level: None,
+        url: Some("https://example.test/a".into()),
+        data: None,
+    }
+}
+
+/// The owner's default: a new feed fills the Feeds list, not the Inbox, until
+/// the feed is switched to "also deliver to the Inbox".
+#[tokio::test]
+async fn a_new_feed_stays_out_of_the_inbox_until_asked() {
+    use satchel_lib::commands::sources::{update_source_inner, UpdateSourceInput};
+    let pool = memory_pool().await;
+    let source = feed(&pool, serde_json::json!({})).await;
+    assert!(!source.deliver_to_inbox);
+    let thread = ingest_source_inner(&pool, &source.id, item("one"))
+        .await
+        .unwrap()
+        .thread_id;
+
+    assert_eq!(
+        listed_ids(&pool, "feeds").await,
+        std::slice::from_ref(&thread)
+    );
+    assert!(listed_ids(&pool, "inbox").await.is_empty());
+
+    let update = |deliver| UpdateSourceInput {
+        id: source.id.clone(),
+        name: None,
+        color: None,
+        poll_minutes: None,
+        notify: None,
+        deliver_to_inbox: Some(deliver),
+        paused: None,
+    };
+    update_source_inner(&pool, update(true)).await.unwrap();
+    assert_eq!(
+        listed_ids(&pool, "inbox").await,
+        std::slice::from_ref(&thread)
+    );
+    update_source_inner(&pool, update(false)).await.unwrap();
+    assert!(listed_ids(&pool, "inbox").await.is_empty());
+
+    // Done leaves the Feeds list too.
+    sqlx::query("UPDATE threads SET workflow_state = 'done' WHERE id = ?")
+        .bind(&thread)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(listed_ids(&pool, "feeds").await.is_empty());
+}
+
+/// `accounts.config` is ciphertext. The list used to hand it to the webview,
+/// which read an empty object and showed every feed at 30 minutes.
+#[tokio::test]
+async fn the_list_reports_the_decrypted_settings_and_updates_keep_the_rest() {
+    use satchel_lib::commands::sources::{
+        list_sources_inner, update_source_inner, UpdateSourceInput,
+    };
+    let pool = memory_pool().await;
+    let source = feed(
+        &pool,
+        serde_json::json!({"poll_minutes": 15, "notify": true}),
+    )
+    .await;
+    let listed = &list_sources_inner(&pool).await.unwrap()[0];
+    assert_eq!(
+        (listed.poll_minutes, listed.notify, listed.paused),
+        (15, true, false)
+    );
+    assert_eq!(
+        listed.last_sync_error.as_deref(),
+        Some("backend.errors.feedTargetRejected")
+    );
+
+    let updated = update_source_inner(
+        &pool,
+        UpdateSourceInput {
+            id: source.id.clone(),
+            name: Some("  Renamed ".into()),
+            color: None,
+            poll_minutes: Some(1),
+            notify: None,
+            deliver_to_inbox: None,
+            paused: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.display_name, "Renamed");
+    // Clamped to the floor; notify survives an update that does not name it.
+    assert_eq!(
+        (updated.poll_minutes, updated.notify, updated.paused),
+        (5, true, true)
+    );
+}
+
+/// An entry the validator refuses used to abort the poll before `seen` was
+/// stored, so the same entry blocked every later one on every poll.
+#[tokio::test]
+async fn a_malformed_item_does_not_block_the_others() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            let body = "<rss><channel>\
+                <item><title>Good</title><guid>good</guid><link>https://example.test/g</link><pubDate>Fri, 17 Jul 2026 10:00:00 +0000</pubDate></item>\
+                <item><title>Bad</title><guid>bad</guid><link>javascript:alert(1)</link><pubDate>Thu, 16 Jul 2026 10:00:00 +0000</pubDate></item>\
+                <item><title>Split\nacross lines</title><guid>lines</guid><pubDate>Wed, 15 Jul 2026 10:00:00 +0000</pubDate>\
+                <description>&lt;p&gt;Escaped &lt;b&gt;markup&lt;/b&gt;&lt;/p&gt;</description></item></channel></rss>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let pool = memory_pool().await;
+    let source = create_source_inner(
+        &pool,
+        CreateSourceInput {
+            name: "Feed".into(),
+            kind: "rss".into(),
+            identity: format!("http://feed.test:{}/feed", address.port()),
+            color: None,
+            config: serde_json::json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let client_for = |_target: reqwest::Url| async move {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("feed.test", address)
+            .build()
+            .map_err(|error| error.to_string())
+    };
+    // The first poll takes only the newest item; the second takes the rest.
+    satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, true, &client_for)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET sync_state = json_remove(sync_state, '$.rss_seen', '$.rss_watermark') WHERE id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, false, &client_for)
+        .await
+        .unwrap();
+
+    let subjects: Vec<String> =
+        sqlx::query_scalar("SELECT subject FROM messages WHERE account_id = ? ORDER BY subject")
+            .bind(&source.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(subjects, ["Good", "Split across lines"]);
+    let html: String =
+        sqlx::query_scalar("SELECT body_html FROM messages WHERE subject = 'Split across lines'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(html, "<p>Escaped <b>markup</b></p>");
+}
