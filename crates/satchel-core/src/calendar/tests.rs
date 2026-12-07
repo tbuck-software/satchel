@@ -31,6 +31,7 @@ fn input() -> EventInput {
         all_day: false,
         attendees: vec!["guest@example.com".into()],
         send_invites: false,
+        ..Default::default()
     }
 }
 
@@ -161,9 +162,10 @@ async fn local_save_and_invitation_queue_are_atomic_and_retryable() {
 async fn unsupported_edits_leave_the_original_resource_untouched() {
     let pool = pool().await;
     create_event(&pool, input()).await;
-    let original = raw(&pool)
-        .await
-        .replace("END:VEVENT", "RRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT");
+    let original = raw(&pool).await.replace(
+        "END:VEVENT",
+        "RRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:20260329T100000Z\r\nEND:VEVENT",
+    );
     sqlx::query("UPDATE calendar_events SET raw_ics = ? WHERE id = 'event'")
         .bind(&original)
         .execute(&pool)
@@ -444,7 +446,7 @@ async fn deletion_conflict_leaves_the_local_event_available_for_sync() {
     let (server, request) = dav_server(412).await;
     remote_event(&pool, &server).await;
     assert!(matches!(
-        delete_event(&pool, "event").await,
+        delete_event(&pool, &SyncQueue::new(), "event", RecurrenceScope::All).await,
         Err(SaveError::Remote(_))
     ));
     let request = request.await.unwrap();
@@ -934,6 +936,8 @@ async fn all_day_sync_writes_keep_date_boundaries_and_editor_revision() {
             collection_href: state.event.collection_href.as_deref(),
             raw_ics: state.raw_ics.as_deref(),
             flags: Default::default(),
+            reminders_json: state.event.reminders_json.as_deref(),
+            response_status: None,
         })
         .await
         .unwrap();
@@ -949,4 +953,200 @@ async fn all_day_sync_writes_keep_date_boundaries_and_editor_revision() {
             .title,
         "After sync"
     );
+}
+
+fn series_input(count: u32) -> EventInput {
+    let first = (Utc::now() + Duration::days(1))
+        .date_naive()
+        .and_hms_opt(8, 0, 0)
+        .unwrap()
+        .and_utc();
+    EventInput {
+        id: None,
+        title: "Standup".into(),
+        starts_at: first.to_rfc3339(),
+        ends_at: (first + Duration::minutes(30)).to_rfc3339(),
+        attendees: Vec::new(),
+        reminders: Some(vec![15]),
+        recurrence: Some(RecurrenceInput {
+            frequency: "daily".into(),
+            interval: 1,
+            weekdays: Vec::new(),
+            until: None,
+            count: Some(count),
+        }),
+        time_zone: Some("Europe/Berlin".into()),
+        ..input()
+    }
+}
+
+async fn listed(pool: &SqlitePool) -> Vec<CalendarEventRecord> {
+    list_events(pool, Some("a")).await.unwrap()
+}
+
+/// The `n`th occurrence as the grid hands it back, with the series' revision.
+fn occurrence(events: &[CalendarEventRecord], n: usize, scope: RecurrenceScope) -> EventInput {
+    let event = &events[n];
+    EventInput {
+        id: Some(event.id.clone()),
+        expected_updated_at: Some(event.updated_at.clone()),
+        title: event.title.clone(),
+        starts_at: event.starts_at.clone(),
+        ends_at: event.ends_at.clone(),
+        scope,
+        reminders: None,
+        recurrence: None,
+        ..series_input(1)
+    }
+}
+
+#[tokio::test]
+async fn a_new_series_is_written_in_its_zone_with_its_alarm_and_listed_by_occurrence() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
+    let raw: String = sqlx::query_scalar("SELECT raw_ics FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(raw.contains("RRULE:FREQ=DAILY;COUNT=4\r\n"));
+    assert!(raw.contains("DTSTART;TZID=Europe/Berlin:"));
+    assert!(raw.contains("TRIGGER:-PT15M\r\n"));
+    let events = listed(&pool).await;
+    assert_eq!(events.len(), 4);
+    assert!(events.iter().all(|event| event.id.contains("#occ:")));
+    assert!(events.iter().all(|event| event.recurrence_instance == 1));
+    assert_eq!(events[0].reminders_json.as_deref(), Some("[15]"));
+    assert_ne!(events[0].starts_at, events[1].starts_at);
+}
+
+#[tokio::test]
+async fn one_occurrence_can_be_changed_or_dropped_without_touching_the_others() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
+    let events = listed(&pool).await;
+    let mut edit = occurrence(&events, 1, RecurrenceScope::This);
+    edit.title = "Moved".into();
+    save_event(&pool, &queue, edit).await.unwrap();
+    let after = listed(&pool).await;
+    assert_eq!(after.len(), 4);
+    assert_eq!(
+        after
+            .iter()
+            .map(|event| event.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Standup", "Moved", "Standup", "Standup"]
+    );
+
+    delete_event(&pool, &queue, &after[2].id, RecurrenceScope::This)
+        .await
+        .unwrap();
+    assert_eq!(listed(&pool).await.len(), 3);
+}
+
+#[tokio::test]
+async fn this_and_the_following_split_the_series_and_keep_the_count() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
+    let events = listed(&pool).await;
+    let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
+    edit.title = "Renamed".into();
+    save_event(&pool, &queue, edit).await.unwrap();
+    let after = listed(&pool).await;
+    assert_eq!(after.len(), 4);
+    assert_eq!(
+        after
+            .iter()
+            .map(|event| event.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Standup", "Renamed", "Renamed", "Renamed"]
+    );
+    // Two resources now: the old one ended, the new one carries on.
+    let rules: Vec<String> =
+        sqlx::query_scalar("SELECT raw_ics FROM calendar_events ORDER BY created_at")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(rules.iter().any(|raw| raw.contains("UNTIL=")));
+    assert!(rules.iter().any(|raw| raw.contains("COUNT=3")));
+
+    // Dropping the tail of the new series leaves the old one alone.
+    delete_event(&pool, &queue, &after[2].id, RecurrenceScope::Following)
+        .await
+        .unwrap();
+    assert_eq!(listed(&pool).await.len(), 2);
+    delete_event(&pool, &queue, &after[0].id, RecurrenceScope::All)
+        .await
+        .unwrap();
+    assert_eq!(listed(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_series_moves_as_a_whole_unless_it_has_exceptions() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(3)).await.unwrap();
+    let events = listed(&pool).await;
+    let mut edit = occurrence(&events, 1, RecurrenceScope::All);
+    let later = DateTime::parse_from_rfc3339(&edit.starts_at).unwrap() + Duration::hours(2);
+    edit.starts_at = later.to_rfc3339();
+    edit.ends_at = (later + Duration::minutes(30)).to_rfc3339();
+    save_event(&pool, &queue, edit).await.unwrap();
+    let after = listed(&pool).await;
+    assert_eq!(after.len(), 3);
+    for (before, now) in events.iter().zip(&after) {
+        let moved = DateTime::parse_from_rfc3339(&now.starts_at).unwrap()
+            - DateTime::parse_from_rfc3339(&before.starts_at).unwrap();
+        assert_eq!(moved, Duration::hours(2));
+    }
+
+    // With an override in place a move would strand it: refused.
+    let mut change = occurrence(&after, 0, RecurrenceScope::This);
+    change.title = "Special".into();
+    save_event(&pool, &queue, change).await.unwrap();
+    let after = listed(&pool).await;
+    let mut shift = occurrence(&after, 1, RecurrenceScope::All);
+    let later = DateTime::parse_from_rfc3339(&shift.starts_at).unwrap() + Duration::hours(1);
+    shift.starts_at = later.to_rfc3339();
+    shift.ends_at = (later + Duration::minutes(30)).to_rfc3339();
+    assert!(matches!(
+        save_event(&pool, &queue, shift).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarEditUnsupported"
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn reminders_and_rules_are_checked_before_anything_is_written() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    for bad in [
+        EventInput {
+            reminders: Some(vec![-5]),
+            ..series_input(2)
+        },
+        EventInput {
+            time_zone: Some("Mars/Base".into()),
+            ..series_input(2)
+        },
+        EventInput {
+            recurrence: Some(RecurrenceInput {
+                frequency: "hourly".into(),
+                interval: 1,
+                weekdays: Vec::new(),
+                until: None,
+                count: None,
+            }),
+            ..series_input(2)
+        },
+    ] {
+        assert!(matches!(
+            save_event(&pool, &queue, bad).await,
+            Err(SaveError::Validation(_))
+        ));
+    }
+    assert!(listed(&pool).await.is_empty());
 }

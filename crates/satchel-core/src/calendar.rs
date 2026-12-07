@@ -1,18 +1,28 @@
 //! Calendar event application service. No window or mail-worker dependencies.
-use crate::db::accounts::{AccountError, AccountRepository};
+use crate::db::accounts::{AccountError, AccountRepository, CalendarAccountConnection};
 use crate::db::calendar::{
-    CalendarError, CalendarEventRecord, CalendarEventWrite, CalendarRepository,
+    CalendarError, CalendarEventEditState, CalendarEventRecord, CalendarEventWrite,
+    CalendarRepository,
 };
 use crate::drafts::outgoing::{OutgoingAttachmentInput, OutgoingMessageInput};
 use crate::drafts::send_queue::{build_send_action, SendActionPayload};
 use crate::sync::queue::{QueuedAction, SyncQueue};
+use chrono::{DateTime, Duration, Utc};
 use sqlx::SqlitePool;
 
 pub mod availability;
+mod caldav_series;
 pub(crate) mod content_lines;
+pub mod due;
 pub mod free_busy;
+mod google;
 mod ics;
+mod ics_series;
 mod outlook;
+pub mod reminders;
+pub mod series;
+
+pub use series::{RecurrenceInput, RecurrenceScope};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
@@ -30,8 +40,9 @@ pub enum SaveError {
     Invitation(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EventInput {
+    /// A row id, or `<row id>#occ:<original start>` for one occurrence of a series.
     pub id: Option<String>,
     /// The editor's original revision. Legacy callers may omit this precondition.
     pub expected_updated_at: Option<String>,
@@ -46,6 +57,47 @@ pub struct EventInput {
     pub all_day: bool,
     pub attendees: Vec<String>,
     pub send_invites: bool,
+    /// Which occurrences of a series the change reaches.
+    pub scope: RecurrenceScope,
+    /// Minutes before the start; `None` leaves the event's reminders alone.
+    pub reminders: Option<Vec<i64>>,
+    /// Repeats a new event, or makes a single one repeat.
+    pub recurrence: Option<RecurrenceInput>,
+    /// IANA zone the editor works in; recurring events are written in it.
+    pub time_zone: Option<String>,
+}
+
+/// An input checked once, for every provider alike.
+pub(crate) struct Plan<'a> {
+    pub input: &'a EventInput,
+    pub title: &'a str,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub attendees: Vec<String>,
+    pub reminders: Option<Vec<i64>>,
+    pub zone: chrono_tz::Tz,
+    pub rule: Option<series::RecurrenceRule>,
+    /// Original start of the occurrence being edited.
+    pub occurrence: Option<DateTime<Utc>>,
+    pub row_id: String,
+}
+
+impl Plan<'_> {
+    /// The local calendar day the first (or only) occurrence starts on.
+    pub fn start_date(&self) -> chrono::NaiveDate {
+        if self.input.all_day {
+            self.starts_at.date_naive()
+        } else {
+            self.starts_at.with_timezone(&self.zone).date_naive()
+        }
+    }
+
+    /// RRULE of a new series, when the editor asked for one.
+    pub fn rrule(&self) -> Option<String> {
+        self.rule
+            .as_ref()
+            .map(|rule| rule.rrule(self.start_date(), self.input.all_day, self.zone))
+    }
 }
 
 struct Invitation {
@@ -56,6 +108,40 @@ struct Invitation {
     pub ics: String,
 }
 
+/// The row fields a written resource is mirrored with.
+pub(crate) struct Row<'a> {
+    pub title: &'a str,
+    pub description: Option<&'a str>,
+    pub location: Option<&'a str>,
+    pub starts_at: String,
+    pub ends_at: String,
+    pub all_day: bool,
+    pub attendees_json: String,
+}
+
+impl<'a> Row<'a> {
+    /// The row as the stored event already has it.
+    pub fn of(event: &'a CalendarEventRecord) -> Self {
+        Self {
+            title: &event.title,
+            description: event.description.as_deref(),
+            location: event.location.as_deref(),
+            starts_at: event.starts_at.clone(),
+            ends_at: event.ends_at.clone(),
+            all_day: event.all_day == 1,
+            attendees_json: event.attendees_json.clone(),
+        }
+    }
+}
+
+pub(crate) fn time_text(time: DateTime<Utc>, all_day: bool) -> String {
+    if all_day {
+        time.format("%Y-%m-%d").to_string()
+    } else {
+        time.to_rfc3339()
+    }
+}
+
 /// Remote writes precede the mirror. A remote error leaves local state alone;
 /// after remote success a mirror failure requires a sync before retrying.
 /// Local events and their invitation queue entries commit atomically. The
@@ -63,8 +149,15 @@ struct Invitation {
 pub async fn save_event(
     pool: &SqlitePool,
     queue: &SyncQueue,
-    input: EventInput,
+    mut input: EventInput,
 ) -> Result<CalendarEventRecord, SaveError> {
+    let reminders = input
+        .reminders
+        .as_deref()
+        .map(reminders::normalize)
+        .transpose()
+        .map_err(SaveError::Validation)?;
+    input.reminders.clone_from(&reminders);
     let starts_at = parse_calendar_time(&input.starts_at, input.all_day)?;
     let ends_at = parse_calendar_time(&input.ends_at, input.all_day)?;
     if ends_at <= starts_at {
@@ -78,66 +171,102 @@ pub async fn save_event(
             "backend.errors.calendarTitleRequired",
         ));
     }
+    let zone = series::parse_zone(input.time_zone.as_deref()).map_err(SaveError::Validation)?;
+    let rule = input
+        .recurrence
+        .as_ref()
+        .map(series::RecurrenceRule::parse)
+        .transpose()
+        .map_err(SaveError::Validation)?;
 
     let account = AccountRepository::new(pool)
         .calendar_connection(&input.account_id)
         .await?;
 
-    let id = input
-        .id
-        .clone()
-        .unwrap_or_else(|| format!("cal-{}", uuid::Uuid::new_v4()));
+    let (row_id, occurrence) = match input.id.as_deref() {
+        Some(id) => {
+            let (row, at) = series::split_occurrence_id(id);
+            (row.to_string(), at)
+        }
+        None => (format!("cal-{}", uuid::Uuid::new_v4()), None),
+    };
+    let plan = Plan {
+        input: &input,
+        title,
+        starts_at,
+        ends_at,
+        attendees: normalize_attendees(&input.attendees),
+        reminders,
+        zone,
+        rule,
+        occurrence,
+        row_id,
+    };
+    if let Some(rule) = &plan.rule {
+        if rule.ends_before(plan.start_date()) {
+            return Err(SaveError::Validation(
+                "backend.errors.calendarRecurrenceInvalid",
+            ));
+        }
+    }
     let repository = CalendarRepository::new(pool);
-    let existing = repository.event_edit_state(&input.account_id, &id).await?;
+    let existing = repository
+        .event_edit_state(&input.account_id, &plan.row_id)
+        .await?;
+    if input.id.is_some() && existing.is_none() {
+        return Err(CalendarError::EventNotFound.into());
+    }
+    if let Some(existing) = &existing {
+        if input
+            .expected_updated_at
+            .as_deref()
+            .is_some_and(|version| version != existing.event.updated_at.as_str())
+        {
+            return Err(CalendarError::EventChanged.into());
+        }
+        match existing.event.source.as_str() {
+            "outlook" => return outlook::save_edit(pool, &plan, existing).await,
+            "google" => return google::save_edit(pool, &plan, existing).await,
+            "local" | "caldav" => {}
+            _ => {
+                return Err(SaveError::Validation(
+                    "backend.errors.calendarEditUnsupported",
+                ))
+            }
+        }
+    } else if crate::providers::outlook::calendar::calendar_granted(&account.config) {
+        return outlook::save_new(pool, &plan).await;
+    } else if crate::providers::google_calendar::write::write_granted(&account.config) {
+        return google::save_new(pool, &plan).await;
+    }
+
+    let id = plan.row_id.clone();
     let uid = existing
         .as_ref()
         .map(|row| row.event.uid.clone())
         .unwrap_or_else(|| format!("{}@satchel.local", uuid::Uuid::new_v4()));
-    let attendees = normalize_attendees(&input.attendees);
-    if input.id.is_some() && existing.is_none() {
-        return Err(CalendarError::EventNotFound.into());
-    }
-    if let Some(existing) = existing
-        .as_ref()
-        .filter(|row| row.event.source == "outlook")
-    {
-        if input
-            .expected_updated_at
-            .as_deref()
-            .is_some_and(|version| version != existing.event.updated_at.as_str())
-        {
-            return Err(CalendarError::EventChanged.into());
-        }
-        return outlook::save_edit(pool, &input, existing, title, starts_at, ends_at).await;
-    }
-    if existing.is_none() && crate::providers::outlook::calendar::calendar_granted(&account.config)
-    {
-        return outlook::save_new(pool, &input, title, starts_at, ends_at, &attendees).await;
-    }
+    let attendees = &plan.attendees;
     let ics = if let Some(existing) = &existing {
-        if input
-            .expected_updated_at
-            .as_deref()
-            .is_some_and(|version| version != existing.event.updated_at.as_str())
-        {
-            return Err(CalendarError::EventChanged.into());
-        }
-        if !matches!(existing.event.source.as_str(), "local" | "caldav") {
-            return Err(SaveError::Validation(
-                "backend.errors.calendarEditUnsupported",
-            ));
-        }
         let original = existing.raw_ics.as_deref().ok_or(SaveError::Validation(
             "backend.errors.calendarEditUnsupported",
         ))?;
-        ics::patch_event(
+        if ics_series::is_series(original, &existing.event.uid)? {
+            return caldav_series::save_edit(pool, queue, &account, &plan, existing, original)
+                .await;
+        }
+        let mut patched = ics::patch_event(
             original,
             &existing.event,
             &input,
             starts_at,
             ends_at,
             &account.email,
-        )?
+            false,
+        )?;
+        if let Some(rrule) = plan.rrule() {
+            patched = ics_series::with_rrule(&patched, &existing.event.uid, &rrule)?;
+        }
+        patched
     } else {
         build_request_ics(
             &uid,
@@ -149,10 +278,81 @@ pub async fn save_event(
             input.all_day,
             &account.email,
             account.display_name.as_deref(),
-            &attendees,
+            attendees,
+            &NewSeries {
+                rrule: plan.rrule(),
+                zone,
+                reminders: plan.reminders.as_deref().unwrap_or(&[]),
+            },
         )
     };
-    let existing_remote = existing.as_ref().filter(|row| row.event.source == "caldav");
+    let attendees_json = existing
+        .as_ref()
+        .map(|row| row.event.attendees_json.clone())
+        .unwrap_or_else(|| serde_json::to_string(attendees).expect("string list serializes"));
+    let row = Row {
+        title,
+        description: input.description.as_deref(),
+        location: input.location.as_deref(),
+        starts_at: time_text(starts_at, input.all_day),
+        ends_at: time_text(ends_at, input.all_day),
+        all_day: input.all_day,
+        attendees_json,
+    };
+    put_resource(
+        pool,
+        queue,
+        &account,
+        Put {
+            id: &id,
+            uid: &uid,
+            existing: existing.as_ref(),
+            ics: &ics,
+            row: &row,
+            invite: (input.send_invites && !attendees.is_empty()).then_some(Invite {
+                attendees: attendees.clone(),
+                title: title.to_string(),
+                description: input.description.clone(),
+            }),
+        },
+    )
+    .await
+}
+
+pub(crate) struct Invite {
+    pub attendees: Vec<String>,
+    pub title: String,
+    pub description: Option<String>,
+}
+
+pub(crate) struct Put<'a> {
+    pub id: &'a str,
+    pub uid: &'a str,
+    pub existing: Option<&'a CalendarEventEditState>,
+    pub ics: &'a str,
+    pub row: &'a Row<'a>,
+    /// Mailed only when the resource stays local: a CalDAV server schedules itself.
+    pub invite: Option<Invite>,
+}
+
+/// Write a resource to the account's CalDAV server (or keep it local), then
+/// mirror it. The remote write comes first; see [`save_event`].
+pub(crate) async fn put_resource(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    account: &CalendarAccountConnection,
+    put: Put<'_>,
+) -> Result<CalendarEventRecord, SaveError> {
+    let Put {
+        id,
+        uid,
+        existing,
+        ics,
+        row,
+        invite,
+    } = put;
+    let repository = CalendarRepository::new(pool);
+    let existing_remote = existing.filter(|row| row.event.source == "caldav");
     if existing_remote.is_some_and(|row| {
         row.remote_href
             .as_deref()
@@ -168,14 +368,14 @@ pub async fn save_event(
     }
     let remote = crate::providers::dav::put_calendar_event(
         &account.config,
-        &uid,
-        &ics,
+        uid,
+        ics,
         existing_remote.and_then(|row| row.remote_href.as_deref()),
         existing_remote.and_then(|row| row.remote_etag.as_deref()),
     )
     .await
     .map_err(|error| {
-        tracing::warn!(%error, account_id = %input.account_id, "CalDAV event write failed");
+        tracing::warn!(%error, account_id = %account.id, "CalDAV event write failed");
         SaveError::Remote(error)
     })?;
     if existing_remote.is_some() && remote.is_none() {
@@ -184,34 +384,20 @@ pub async fn save_event(
         ));
     }
     let source = if remote.is_some() { "caldav" } else { "local" };
-    let attendees_json = existing
-        .as_ref()
-        .map(|row| row.event.attendees_json.clone())
-        .unwrap_or_else(|| serde_json::to_string(&attendees).expect("string list serializes"));
-    let starts_at_text = if input.all_day {
-        starts_at.format("%Y-%m-%d").to_string()
-    } else {
-        starts_at.to_rfc3339()
-    };
-    let ends_at_text = if input.all_day {
-        ends_at.format("%Y-%m-%d").to_string()
-    } else {
-        ends_at.to_rfc3339()
-    };
-    let invitation = if remote.is_none() && input.send_invites && !attendees.is_empty() {
-        Some(
+    let invitation = match invite.filter(|_| remote.is_none()) {
+        Some(invite) => Some(
             build_invitation(Invitation {
-                account_id: input.account_id.clone(),
-                attendees,
-                title: title.to_string(),
-                description: input.description.clone(),
-                ics: invitation_ics(&ics),
+                account_id: account.id.clone(),
+                attendees: invite.attendees,
+                title: invite.title,
+                description: invite.description,
+                ics: invitation_ics(ics),
             })
             .map_err(SaveError::Invitation)?,
-        )
-    } else {
-        None
+        ),
+        None => None,
     };
+    let reminders_json = reminders::to_json(&reminders::parse_valarms(ics));
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|error| {
         if remote.is_some() {
             SaveError::RemoteCommittedLocalFailed(error.into())
@@ -220,7 +406,7 @@ pub async fn save_event(
         }
     })?;
     let result: Result<CalendarEventRecord, CalendarError> = async {
-        if let Some(existing) = &existing {
+        if let Some(existing) = existing {
             repository
                 .require_event_version(&mut transaction, existing)
                 .await?;
@@ -229,25 +415,27 @@ pub async fn save_event(
             .upsert_event_in_transaction(
                 &mut transaction,
                 CalendarEventWrite {
-                    id: &id,
-                    account_id: &input.account_id,
-                    uid: &uid,
-                    title,
-                    description: input.description.as_deref(),
-                    location: input.location.as_deref(),
-                    starts_at: &starts_at_text,
-                    ends_at: &ends_at_text,
-                    all_day: input.all_day,
-                    attendees_json: &attendees_json,
+                    id,
+                    account_id: &account.id,
+                    uid,
+                    title: row.title,
+                    description: row.description,
+                    location: row.location,
+                    starts_at: &row.starts_at,
+                    ends_at: &row.ends_at,
+                    all_day: row.all_day,
+                    attendees_json: &row.attendees_json,
                     source,
                     remote_href: remote.as_ref().map(|value| value.href.as_str()),
                     remote_etag: remote.as_ref().and_then(|value| value.etag.as_deref()),
                     collection_href: remote.as_ref().map(|value| value.collection_href.as_str()),
-                    raw_ics: Some(&ics),
+                    raw_ics: Some(ics),
                     flags: crate::db::calendar::EventFlags {
-                        transparent: availability::ics_transparent(&ics),
+                        transparent: availability::ics_transparent(ics),
                         ..Default::default()
                     },
+                    reminders_json: Some(&reminders_json),
+                    response_status: None,
                 },
             )
             .await?;
@@ -282,14 +470,42 @@ pub async fn save_event(
 }
 
 /// Delete remotely first; a failed DAV precondition leaves the local event intact.
-pub async fn delete_event(pool: &SqlitePool, id: &str) -> Result<(), SaveError> {
+/// `scope` picks what of a recurring series goes; `id` may name one occurrence.
+pub async fn delete_event(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    id: &str,
+    scope: RecurrenceScope,
+) -> Result<(), SaveError> {
+    let (row_id, occurrence) = series::split_occurrence_id(id);
     let repository = CalendarRepository::new(pool);
     let remote = repository
-        .event_sync_state_by_id(id)
+        .event_sync_state_by_id(row_id)
         .await?
         .ok_or(CalendarError::EventNotFound)?;
-    if remote.source == "outlook" {
-        outlook::delete(pool, &remote).await?;
+    let edit = repository
+        .event_edit_state(&remote.account_id, row_id)
+        .await?
+        .ok_or(CalendarError::EventNotFound)?;
+    match remote.source.as_str() {
+        "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,
+        "google" => return google::delete(pool, &remote, &edit, scope).await,
+        _ => {}
+    }
+    if remote.source == "caldav" || remote.source == "local" {
+        if let Some(raw) = edit.raw_ics.as_deref() {
+            if ics_series::is_series(raw, &edit.event.uid)? {
+                let account = AccountRepository::new(pool)
+                    .calendar_connection(&remote.account_id)
+                    .await?;
+                let done =
+                    caldav_series::delete(pool, queue, &account, &edit, raw, occurrence, scope)
+                        .await?;
+                if done {
+                    return Ok(());
+                }
+            }
+        }
     }
     if remote.source == "caldav" {
         let href = remote
@@ -324,8 +540,129 @@ pub async fn delete_event(pool: &SqlitePool, id: &str) -> Result<(), SaveError> 
             })?;
         }
     }
-    repository.delete_event(&remote.account_id, id).await?;
+    repository.delete_event(&remote.account_id, row_id).await?;
     Ok(())
+}
+
+/// How far an expanded series reaches back and ahead of now.
+const EXPAND_PAST_DAYS: i64 = 90;
+const EXPAND_HORIZON_DAYS: i64 = 455;
+const EXPAND_LIMIT: usize = 500;
+
+/// Events for the grid. A series kept in a resource is listed by its
+/// occurrences, each with an id that names the series and the occurrence.
+pub async fn list_events(
+    pool: &SqlitePool,
+    account_id: Option<&str>,
+) -> Result<Vec<CalendarEventRecord>, CalendarError> {
+    let repository = CalendarRepository::new(pool);
+    let events = repository.list_events(account_id).await?;
+    let series = repository.series_resources(account_id).await?;
+    if series.is_empty() {
+        return Ok(events);
+    }
+    let after = Utc::now() - Duration::days(EXPAND_PAST_DAYS);
+    let mut listed = Vec::with_capacity(events.len());
+    for event in events {
+        match series
+            .get(&event.id)
+            .and_then(|raw| expand_series(&event, raw, after))
+        {
+            Some(occurrences) => listed.extend(occurrences),
+            None => listed.push(event),
+        }
+    }
+    listed.sort_by(|a, b| a.starts_at.cmp(&b.starts_at));
+    Ok(listed)
+}
+
+/// The occurrences of a stored series; `None` when its rule cannot be followed.
+fn expand_series(
+    event: &CalendarEventRecord,
+    raw: &str,
+    after: DateTime<Utc>,
+) -> Option<Vec<CalendarEventRecord>> {
+    let all_day = event.all_day == 1;
+    let occurrences = crate::email::calendar::recurrence_occurrences_within(
+        raw,
+        after,
+        EXPAND_LIMIT,
+        EXPAND_HORIZON_DAYS,
+    )?;
+    let day = |text: &str| text.get(..10).unwrap_or(text).to_string();
+    Some(
+        occurrences
+            .into_iter()
+            .map(|occurrence| {
+                let replaced = occurrence
+                    .override_event
+                    .as_deref()
+                    .map(crate::email::calendar::override_fields);
+                let key = replaced
+                    .as_ref()
+                    .and_then(|fields| fields.recurrence_id.clone())
+                    .unwrap_or_else(|| occurrence.starts_at.clone());
+                let mut row = event.clone();
+                row.id = series::occurrence_id(&event.id, &key);
+                row.recurrence_instance = 1;
+                if all_day {
+                    row.starts_at = day(&occurrence.starts_at);
+                    row.ends_at = day(&occurrence.ends_at);
+                } else {
+                    row.starts_at = occurrence.starts_at;
+                    row.ends_at = occurrence.ends_at;
+                }
+                if let Some(fields) = replaced {
+                    if let Some(title) = fields.summary {
+                        row.title = title;
+                    }
+                    if fields.description.is_some() {
+                        row.description = fields.description;
+                    }
+                    if fields.location.is_some() {
+                        row.location = fields.location;
+                    }
+                }
+                row
+            })
+            .collect(),
+    )
+}
+
+/// Answer an invitation on a provider calendar as the account itself.
+pub async fn respond_to_event(
+    pool: &SqlitePool,
+    id: &str,
+    response: &str,
+) -> Result<CalendarEventRecord, SaveError> {
+    let (row_id, _) = series::split_occurrence_id(id);
+    let repository = CalendarRepository::new(pool);
+    let remote = repository
+        .event_sync_state_by_id(row_id)
+        .await?
+        .ok_or(CalendarError::EventNotFound)?;
+    let edit = repository
+        .event_edit_state(&remote.account_id, row_id)
+        .await?
+        .ok_or(CalendarError::EventNotFound)?;
+    match remote.source.as_str() {
+        "google" => google::respond(pool, &edit, response).await,
+        _ => Err(SaveError::Validation(
+            "backend.errors.calendarEditUnsupported",
+        )),
+    }
+}
+
+/// `starts` moved by the same step as `from` to `to`, checked: an occurrence
+/// start and a shifted master come from a server or a mail.
+pub(crate) fn shifted(
+    base: DateTime<Utc>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<DateTime<Utc>, SaveError> {
+    let delta: Duration = to.signed_duration_since(from);
+    base.checked_add_signed(delta)
+        .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))
 }
 
 fn build_invitation(invitation: Invitation) -> Result<QueuedAction, String> {
@@ -405,7 +742,14 @@ fn normalize_attendees(input: &[String]) -> Vec<String> {
     out
 }
 
-fn build_request_ics(
+/// What a new resource adds beyond one plain event.
+pub(crate) struct NewSeries<'a> {
+    pub rrule: Option<String>,
+    pub zone: chrono_tz::Tz,
+    pub reminders: &'a [i64],
+}
+
+pub(crate) fn build_request_ics(
     uid: &str,
     title: &str,
     description: Option<&str>,
@@ -416,6 +760,7 @@ fn build_request_ics(
     organizer_email: &str,
     organizer_name: Option<&str>,
     attendees: &[String],
+    series: &NewSeries<'_>,
 ) -> String {
     let dtstamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let mut ics = String::new();
@@ -435,12 +780,27 @@ fn build_request_ics(
             "DTEND;VALUE=DATE:{}\r\n",
             ends_at.format("%Y%m%d")
         ));
+    } else if series.rrule.is_some() {
+        // A series follows the wall clock of its zone across daylight saving.
+        let zone = series.zone;
+        let tzid = zone.name();
+        ics.push_str(&format!(
+            "DTSTART;TZID={tzid}:{}\r\n",
+            starts_at.with_timezone(&zone).format("%Y%m%dT%H%M%S")
+        ));
+        ics.push_str(&format!(
+            "DTEND;TZID={tzid}:{}\r\n",
+            ends_at.with_timezone(&zone).format("%Y%m%dT%H%M%S")
+        ));
     } else {
         ics.push_str(&format!(
             "DTSTART:{}\r\n",
             starts_at.format("%Y%m%dT%H%M%SZ")
         ));
         ics.push_str(&format!("DTEND:{}\r\n", ends_at.format("%Y%m%dT%H%M%SZ")));
+    }
+    if let Some(rrule) = &series.rrule {
+        ics.push_str(&format!("RRULE:{rrule}\r\n"));
     }
     ics.push_str(&format!("SUMMARY:{}\r\n", escape_ics(title)));
     if let Some(description) = description.filter(|value| !value.trim().is_empty()) {
@@ -463,12 +823,16 @@ fn build_request_ics(
             attendee
         ));
     }
+    for line in reminders::valarm_lines(series.reminders, title) {
+        ics.push_str(&line);
+        ics.push_str("\r\n");
+    }
     ics.push_str("END:VEVENT\r\n");
     ics.push_str("END:VCALENDAR\r\n");
     ics
 }
 
-fn escape_ics(input: &str) -> String {
+pub(crate) fn escape_ics(input: &str) -> String {
     input
         .replace('\\', "\\\\")
         .replace(';', "\\;")
