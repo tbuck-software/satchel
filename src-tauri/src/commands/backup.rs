@@ -2181,6 +2181,8 @@ pub async fn restore_backup(
     passphrase: Option<String>,
     document: Option<bool>,
 ) -> CommandResult<RestoreStaged> {
+    // Before anything is opened, extracted or unwrapped.
+    let current_key = live_profile_key(&app)?;
     if document == Some(true) {
         let (file, _access) = state.read_grants.open_file(&app, &path).await?;
         let file = file.into_std().await;
@@ -2196,7 +2198,15 @@ pub async fn restore_backup(
             CommandError::new("backend.errors.restoreDatabaseInvalid")
         })?;
         let db = temporary.path().join(BACKUP_DATABASE);
-        return stage_backup(&app, temporary.path(), &db, path, passphrase.as_deref()).await;
+        return stage_backup(
+            &app,
+            temporary.path(),
+            &db,
+            path,
+            passphrase.as_deref(),
+            current_key,
+        )
+        .await;
     }
     let source = state.read_grants.folder_or_entry(Path::new(&path))?;
     let candidate = if source.is_dir() {
@@ -2217,11 +2227,33 @@ pub async fn restore_backup(
     }
 
     let source = candidate.to_string_lossy().into_owned();
-    stage_backup(&app, &candidate, &db, source, passphrase.as_deref()).await
+    stage_backup(
+        &app,
+        &candidate,
+        &db,
+        source,
+        passphrase.as_deref(),
+        current_key,
+    )
+    .await
 }
 
 /// Message key: restore is refused while the profile's credential key is lost.
 const PROFILE_LOCKED: &str = "backend.errors.restoreProfileLocked";
+
+/// The profile's live key. A lost key refuses the restore here: nothing could
+/// re-seal the backup's secrets, but a reset gives the profile a live key and
+/// the restore then re-seals them. Unavailable (`None`) is not lost.
+fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<Option<[u8; 32]>> {
+    let profile = profile_dir(app)?;
+    match crate::utils::crypto::load_or_create_master_key(&profile) {
+        Ok(key) => Ok(Some(key)),
+        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {
+            Err(PROFILE_LOCKED.to_string().into())
+        }
+        Err(_) => Ok(None),
+    }
+}
 
 async fn stage_backup(
     app: &tauri::AppHandle,
@@ -2229,6 +2261,7 @@ async fn stage_backup(
     db: &Path,
     source: String,
     passphrase: Option<&str>,
+    current_key: Option<[u8; 32]>,
 ) -> CommandResult<RestoreStaged> {
     // Refuse a corrupt backup before it can displace a working database.
     let facts = inspect_database(db).await?;
@@ -2242,16 +2275,6 @@ async fn stage_backup(
         candidate,
         passphrase.filter(|value| !value.is_empty()),
     )?;
-    let current_key = match crate::utils::crypto::load_or_create_master_key(&profile) {
-        Ok(key) => Some(key),
-        // The profile's key is lost: nothing here could re-seal the backup's
-        // secrets. A reset gives the profile a live key, and the restore then
-        // re-seals the backup's secrets under it.
-        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {
-            return Err(PROFILE_LOCKED.to_string().into());
-        }
-        Err(_) => None,
-    };
     satchel_core::backup::stage_restore(&profile, db, &keys, current_key.as_ref()).await?;
     let master_key_files = keys.len();
 

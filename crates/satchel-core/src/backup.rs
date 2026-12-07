@@ -881,7 +881,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let profile = directory.path().join("profile");
         let source = directory.path().join("backup.db");
-        let (lost, backup_key, new_key) = ([1; 32], [2; 32], [3; 32]);
+        // Under test the loader's key is [7; 32], which is what gets wrapped.
+        let (lost, backup_key, new_key) = ([1; 32], [7; 32], [3; 32]);
         fs::create_dir_all(&profile).unwrap();
         backup_file(&profile.join(DATABASE), &lost).await;
         backup_file(&source, &backup_key).await;
@@ -897,8 +898,16 @@ mod tests {
             .unwrap();
         pool.close().await;
 
-        // The restore of the (wrapped) backup then goes the normal way.
-        stage_restore(&profile, &source, &[backup_key], Some(&new_key))
+        // The backup's key file is a real wrapped one, opened with its passphrase.
+        let passphrase = "a long enough passphrase";
+        crypto::export_master_key(&profile, directory.path(), Some(passphrase)).unwrap();
+        let key_file = fs::read_to_string(directory.path().join(MASTER_KEY_FILES[0])).unwrap();
+        assert!(key_file.starts_with("wrapped:v1:"));
+        let keys = crypto::backup_master_keys(directory.path(), Some(passphrase)).unwrap();
+        assert_eq!(keys, vec![backup_key]);
+
+        // The restore then goes the normal way.
+        stage_restore(&profile, &source, &keys, Some(&new_key))
             .await
             .unwrap();
         assert!(apply_pending_restore(&profile, Some(&new_key))

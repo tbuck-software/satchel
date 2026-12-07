@@ -174,6 +174,7 @@
       "contactPersistenceFailed": "Kontakte sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "credentialKeyMissing": "Der Schlüssel, der gespeicherte Anmeldungen schützt, fehlt oder passt nicht zu dieser Datenbank. Satchel legt deshalb keinen neuen an. Stelle den Schlüsselbund-Eintrag oder eine Sicherung mit dem Master-Key wieder her.",
       "credentialKeyUnavailable": "Der Schlüsselbund des Systems ist nicht erreichbar. Entsperre ihn und versuche es erneut.",
+      "credentialsPartiallyRecoverable": "Einige gespeicherte Zugangsdaten lassen sich noch mit einem gefundenen Schlüssel lesen, deshalb wurde nichts zurückgesetzt. Stelle diesen Schlüssel wieder bereit (Schlüsselbund-Eintrag oder Schlüsseldatei) und starte Satchel neu.",
       "credentialsReset": "Die gespeicherte Anmeldung wurde gelöscht. Melde dich bei diesem Konto neu an.",
       "credentialsResetNotNeeded": "Der Schlüssel für die Zugangsdaten funktioniert; es wurde nichts zurückgesetzt.",
       "decryptedAttachmentUnavailable": "Dieser Anhang stammt aus einer verschlüsselten Nachricht, und seine entschlüsselte Kopie ist nicht mehr gespeichert. Öffne die Nachricht, um ihn erneut zu entschlüsseln.",

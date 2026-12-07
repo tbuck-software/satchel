@@ -14,6 +14,8 @@ use crate::utils::{
 /// `accounts.last_oauth_error` of an account whose sign-in was cleared.
 pub const CREDENTIALS_RESET_ERROR: &str = "backend.errors.credentialsReset";
 const NOT_NEEDED: &str = "backend.errors.credentialsResetNotNeeded";
+/// Some stored credentials still open with a key we found.
+const PARTLY_RECOVERABLE: &str = "backend.errors.credentialsPartiallyRecoverable";
 const KEY_UNAVAILABLE: &str = "backend.errors.credentialKeyUnavailable";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
@@ -50,6 +52,12 @@ pub async fn reset_stored_credentials(
         Err(error) if error == CREDENTIAL_KEY_MISSING => {}
         Err(_) => return Err(KEY_UNAVAILABLE.into()),
     }
+    // One write transaction from the scan to the commit: nothing can be sealed
+    // under a candidate between "no key opens anything" and the clear.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
     // The startup probe samples a few rows. Before anything is destroyed, every
     // key we can find is tried against every ciphertext.
     let dir = profile_dir.to_path_buf();
@@ -58,44 +66,36 @@ pub async fn reset_stored_credentials(
             .await
             .map_err(|err| err.to_string())?;
     candidates.extend(crypto::peek_master_key());
-    ensure_no_key_opens_anything(pool, &candidates).await?;
+    ensure_no_key_opens_anything(&mut tx, &candidates).await?;
     if read_error.is_some() {
         // A store that cannot be read may hold the key: inconclusive.
         return Err(KEY_UNAVAILABLE.into());
     }
-    let result = reset_locked(pool, profile_dir).await;
-    drop(lock);
-    result
-}
-
-/// Refuses unless every row stays unreadable for every candidate.
-async fn ensure_no_key_opens_anything(
-    pool: &SqlitePool,
-    candidates: &[[u8; 32]],
-) -> Result<(), String> {
-    let mut conn = pool.acquire().await.map_err(|err| err.to_string())?;
-    let evidence = master_key_guard::evidence_full(&mut conn)
-        .await
-        .map_err(|err| err.to_string())?;
-    if candidates.iter().any(|key| evidence.is_usable_by(key)) {
-        return Err(NOT_NEEDED.into());
-    }
-    Ok(())
-}
-
-/// The key is stored first: if the transaction then fails, the old fingerprint
-/// no longer matches it, the profile stays locked, and the reset can be repeated.
-async fn reset_locked(
-    pool: &SqlitePool,
-    profile_dir: &Path,
-) -> Result<CredentialsResetReport, String> {
+    // The key is stored first: if the transaction then fails, the old fingerprint
+    // no longer matches it, the profile stays locked, and the reset can be repeated.
     let dir = profile_dir.to_path_buf();
     let key = tokio::task::spawn_blocking(move || crypto::mint_replacement_master_key(&dir))
         .await
         .map_err(|err| err.to_string())??;
-    let report = clear_secrets(pool, &key).await?;
+    let report = clear_in(&mut tx, &key).await?;
+    tx.commit().await.map_err(|err| err.to_string())?;
     crypto::install_master_key(key);
+    drop(lock);
     Ok(report)
+}
+
+/// Refuses unless every row stays unreadable for every candidate.
+async fn ensure_no_key_opens_anything(
+    conn: &mut sqlx::SqliteConnection,
+    candidates: &[[u8; 32]],
+) -> Result<(), String> {
+    let evidence = master_key_guard::evidence_full(conn)
+        .await
+        .map_err(|err| err.to_string())?;
+    if candidates.iter().any(|key| evidence.is_usable_by(key)) {
+        return Err(PARTLY_RECOVERABLE.into());
+    }
+    Ok(())
 }
 
 /// One transaction: clear what the old key sealed, re-seal accounts under
@@ -106,6 +106,17 @@ pub async fn clear_secrets(
 ) -> Result<CredentialsResetReport, String> {
     let sql = |err: sqlx::Error| err.to_string();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(sql)?;
+    let report = clear_in(&mut tx, key).await?;
+    tx.commit().await.map_err(sql)?;
+    Ok(report)
+}
+
+/// The clearing itself, inside the caller's write transaction.
+async fn clear_in(
+    tx: &mut sqlx::SqliteConnection,
+    key: &[u8; 32],
+) -> Result<CredentialsResetReport, String> {
+    let sql = |err: sqlx::Error| err.to_string();
     let mut report = CredentialsResetReport::default();
     let now = chrono::Utc::now().to_rfc3339();
 
@@ -180,10 +191,7 @@ pub async fn clear_secrets(
                 .rows_affected();
     }
 
-    master_key_guard::write_check(&mut tx, key)
-        .await
-        .map_err(sql)?;
-    tx.commit().await.map_err(sql)?;
+    master_key_guard::write_check(tx, key).await.map_err(sql)?;
     Ok(report)
 }
 
@@ -371,13 +379,14 @@ mod tests {
             .unwrap();
         }
         // The key that sealed the five is gone; the sixth's key is still stored somewhere.
+        let mut conn = pool.acquire().await.unwrap();
         assert_eq!(
-            ensure_no_key_opens_anything(&pool, &[[9; 32], usable])
+            ensure_no_key_opens_anything(&mut conn, &[[9; 32], usable])
                 .await
                 .unwrap_err(),
-            NOT_NEEDED
+            PARTLY_RECOVERABLE
         );
-        assert!(ensure_no_key_opens_anything(&pool, &[[9; 32]])
+        assert!(ensure_no_key_opens_anything(&mut conn, &[[9; 32]])
             .await
             .is_ok());
     }
