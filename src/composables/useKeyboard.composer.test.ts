@@ -67,6 +67,7 @@ vi.mock('./useThreadMessageKeyboardNavigation', () => ({
 }));
 
 import { useKeyboard } from './useKeyboard';
+import { registerThreadReaderCommands } from './useThreadReaderCommands';
 
 let mounted: ReturnType<typeof mount> | null = null;
 
@@ -122,6 +123,57 @@ describe('shortcuts while the composer is open', () => {
 
     expect(harness.ui.dismissTopmostOverlay).toHaveBeenCalledTimes(1);
     expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Cmd+K inside the composer for its link dialog and still opens the palette on Cmd+F', () => {
+    harness.composer.isOpen = true;
+    mountKeyboard();
+    document.body.innerHTML = '<div data-composer-surface><input id="subject" /></div>';
+    const subject = document.getElementById('subject')!;
+    const key = (name: string) => {
+      const event = new KeyboardEvent('keydown', { key: name, metaKey: true, bubbles: true, cancelable: true });
+      subject.dispatchEvent(event);
+      return event;
+    };
+
+    expect(key('k').defaultPrevented).toBe(true);
+    expect(harness.ui.openOmni).not.toHaveBeenCalled();
+
+    key('f');
+    expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
+  });
+
+  describe('find in the open conversation', () => {
+    it('sends Cmd+F to the reader and leaves Cmd+K to the palette', () => {
+      const openFind = vi.fn();
+      const unregister = registerThreadReaderCommands({ threadId: 'thread-1', openFind } as never);
+      mountKeyboard();
+
+      press('f', { metaKey: true });
+      expect(openFind).toHaveBeenCalledTimes(1);
+      expect(harness.ui.openOmni).not.toHaveBeenCalled();
+
+      press('k', { metaKey: true });
+      expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
+      unregister();
+    });
+
+    it('keeps Cmd+F on the palette when no conversation is open', () => {
+      mountKeyboard();
+      press('f', { metaKey: true });
+      expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps Cmd+F on the palette from the composer, even with a reader behind it', () => {
+      const openFind = vi.fn();
+      const unregister = registerThreadReaderCommands({ threadId: 'thread-1', openFind } as never);
+      harness.composer.isOpen = true;
+      mountKeyboard();
+      press('f', { metaKey: true });
+      expect(openFind).not.toHaveBeenCalled();
+      expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
+      unregister();
+    });
   });
 
   it('still trashes with Delete once the composer is closed', () => {

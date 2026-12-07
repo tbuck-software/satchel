@@ -1,0 +1,115 @@
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue';
+import { ChevronDown, ChevronUp, X } from 'lucide';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import IconButton from '@/components/ui/IconButton.vue';
+import SearchInput from '@/components/ui/SearchInput.vue';
+import { useI18n } from 'vue-i18n';
+
+const props = defineProps<{
+  modelValue: string;
+  /** Matches found. */
+  count: number;
+  /** The current match, 0-based. */
+  index: number;
+  /** The search stopped at its limit. */
+  capped: boolean;
+}>();
+const emit = defineEmits<{
+  'update:modelValue': [value: string];
+  next: [];
+  prev: [];
+  close: [];
+}>();
+
+const { t } = useI18n();
+const input = ref<InstanceType<typeof SearchInput> | null>(null);
+
+const status = computed(() => {
+  if (!props.modelValue.trim()) return '';
+  if (props.count === 0) return t('thread.find.none');
+  return t(props.capped ? 'thread.find.positionCapped' : 'thread.find.position', {
+    current: props.index + 1,
+    total: props.count,
+  });
+});
+
+function onKeydown(event: KeyboardEvent) {
+  // Handled here, before the global Escape would leave the thread.
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    emit('close');
+    return;
+  }
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  if (event.shiftKey) emit('prev');
+  else emit('next');
+}
+
+/** Cmd/Ctrl+F again while the bar is open selects the query for retyping. */
+function focus() {
+  void nextTick(() => {
+    input.value?.focus();
+    input.value?.select();
+  });
+}
+
+defineExpose({ focus });
+</script>
+
+<template>
+  <div class="thread-find" role="search" :aria-label="t('thread.find.label')">
+    <div class="thread-find__field">
+      <SearchInput
+        ref="input"
+        :model-value="props.modelValue"
+        :label="t('thread.find.label')"
+        :placeholder="t('thread.find.placeholder')"
+        data-thread-find-input
+        @update:model-value="emit('update:modelValue', $event)"
+        @keydown="onKeydown"
+      >
+        <template #trailing>
+          <span class="thread-find__status" role="status" aria-live="polite">{{ status }}</span>
+        </template>
+      </SearchInput>
+    </div>
+    <IconButton size="sm" :title="t('thread.find.previous')" :disabled="props.count === 0" @click="emit('prev')">
+      <AppIcon :icon="ChevronUp" size="sm" />
+    </IconButton>
+    <IconButton size="sm" :title="t('thread.find.next')" :disabled="props.count === 0" @click="emit('next')">
+      <AppIcon :icon="ChevronDown" size="sm" />
+    </IconButton>
+    <IconButton size="sm" :title="t('thread.find.close')" @click="emit('close')">
+      <AppIcon :icon="X" size="sm" />
+    </IconButton>
+  </div>
+</template>
+
+<style scoped>
+.thread-find {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  width: min(24rem, calc(100% - 2 * var(--space-lg)));
+  padding: var(--space-xs);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-dropdown);
+}
+
+.thread-find__field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.thread-find__status {
+  padding-inline-end: var(--space-sm);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+</style>

@@ -57,6 +57,8 @@ import { registerThreadMessageKeyboardNavigation } from '@/composables/useThread
 import { registerThreadReaderCommands } from '@/composables/useThreadReaderCommands';
 import { useToast } from '@/composables/useToast';
 import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
+import { useReaderFind } from '@/composables/useReaderFind';
+import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
@@ -292,6 +294,15 @@ const replyInReader = computed(() =>
 const replyFoot = ref<HTMLElement | null>(null);
 const readingColumn = ref<HTMLElement | null>(null);
 useReaderSelectAll({ root: readingColumn, focusedMessageId, enabled: () => !ui.modalOpen });
+
+const find = useReaderFind(readingColumn);
+const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);
+function openFind() {
+  find.open();
+  findBar.value?.focus();
+  // The bar mounts on the next tick; `focus` above only reaches one already there.
+  void nextTick(() => findBar.value?.focus());
+}
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
 
@@ -895,6 +906,7 @@ onBeforeUnmount(registerThreadReaderCommands({
       : defaultFocusedMessageId();
     return messageCanTranslate(id);
   },
+  openFind,
   print: printThread,
   exportThread,
 }));
@@ -1136,6 +1148,19 @@ function showEntireThread() {
       <div class="mobile-top-meta">
         <span class="mobile-top-count">{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
       </div>
+    </div>
+
+    <div v-if="find.isOpen.value" class="thread-find-row">
+      <ThreadFindBar
+        ref="findBar"
+        v-model="find.query.value"
+        :count="find.count.value"
+        :index="find.index.value"
+        :capped="find.capped.value"
+        @next="find.next"
+        @prev="find.prev"
+        @close="find.close"
+      />
     </div>
 
     <!-- ═══ SCROLLABLE CONTENT ═══ -->
@@ -1389,6 +1414,13 @@ function showEntireThread() {
 /* The column's left edge is the content's side padding, or half of what is
    left beside 48rem once the pane is wider; the toolbar pads itself by
    --space-xl, so the frame adds the difference. */
+.thread-find-row {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding: var(--space-xs) var(--space-lg);
+}
+
 .thread-toolbar-frame {
   flex-shrink: 0;
   padding-inline: max(

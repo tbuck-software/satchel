@@ -495,6 +495,11 @@ export function useKeyboard() {
       return true;
     }
 
+    if (threadId && matches(event, 'priority')) {
+      void actions.togglePriority(threadId);
+      return true;
+    }
+
     // `t` is the second key for File… (`aliasOf` in the registry).
     if (matches(event, 'fileTo') || matches(event, 'addToTopic')) {
       const ids = targetIds();
@@ -593,9 +598,25 @@ export function useKeyboard() {
     };
 
     // The composer covers the page but is a workspace: the palette stays
-    // reachable from it, as it does from the palette itself.
+    // reachable from it (Cmd+F), as it does from the palette itself. Cmd+K is
+    // the link dialog there, which the composer answers itself.
     if (isOmniCombo) {
+      const key = event.key.toLowerCase();
+      const inComposer = composer.isOpen && Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
+      if (inComposer && key === 'k') {
+        event.preventDefault();
+        return;
+      }
       if (scope.covered && !composer.isOpen && !ui.omniOpen) return;
+      // With a conversation open, Cmd+F finds in it; the palette keeps Cmd+K.
+      if (key === 'f' && !scope.covered && !composer.isOpen) {
+        const reader = activeThreadReaderCommands();
+        if (reader?.threadId) {
+          reader.openFind();
+          event.preventDefault();
+          return;
+        }
+      }
       ui.openOmni();
       event.preventDefault();
       return;
