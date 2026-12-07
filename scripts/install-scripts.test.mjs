@@ -79,14 +79,14 @@ describe('install-mac script', () => {
 });
 
 describe('release-check script', () => {
-  it('runs the complete release gate for both Rust crates and the production frontend', () => {
+  it('runs the complete release gate for every host crate and the production frontend', () => {
     for (const command of [
       "['scripts/check-release-features.mjs']",
       "['run', 'i18n:check']",
       "['exec', 'vue-tsc', '-b']",
       "['fmt', '--all', '--check']",
-      "['clippy', '-p', 'satchel', '-p', 'satchel-core', '--all-targets', '--', '-D', 'warnings']",
-      "['test', '-p', 'satchel', '-p', 'satchel-core']",
+      "['clippy', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest', '--all-targets', '--', '-D', 'warnings']",
+      "['test', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest']",
       "['run', 'plugins:build']",
       "['run', 'build']",
       "['run', 'bundle:check']",

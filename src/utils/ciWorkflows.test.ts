@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /*
@@ -14,6 +14,28 @@ describe("CI workflows", () => {
       expect(workflow).not.toContain("self-hosted");
       expect(workflow).not.toContain("head.repo.full_name");
     }
+  });
+
+  it("pins every external action to a commit SHA", () => {
+    const dir = new URL("../../.github/workflows/", import.meta.url);
+    const files = readdirSync(dir).filter((name) => name.endsWith(".yml"));
+    expect(files.length).toBeGreaterThan(5);
+    for (const name of files) {
+      const lines = readFileSync(new URL(name, dir), "utf8").split("\n");
+      for (const line of lines.filter((entry) => /^\s*(-\s+)?uses:/.test(entry))) {
+        const reference = line.replace(/^\s*(-\s+)?uses:\s*/, "").trim();
+        if (reference.startsWith("./")) continue;
+        expect(reference, `${name}: ${line.trim()}`).toMatch(/^\S+@[0-9a-f]{40} # v\d+(\.\d+)*$/);
+      }
+    }
+  });
+
+  it("keeps the smoke suite sharded and the CSP test off a second build", () => {
+    const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+    expect(ci).toContain("--shard ${{ matrix.shard }}");
+    expect(ci).toContain("pnpm run test:csp:run");
+    expect(ci).not.toMatch(/run: pnpm run test:smoke\s*$/m);
+    expect(ci).not.toMatch(/run: pnpm run test:csp\s*$/m);
   });
 
   it("applies the macOS sqlx macro workaround to every local Cargo invocation", () => {
@@ -32,7 +54,7 @@ describe("CI workflows", () => {
       expect(workflow).not.toContain("mail-core.git");
       expect(workflow).not.toContain("core.sshCommand");
       expect(workflow).not.toContain("dtolnay/rust-toolchain@stable");
-      expect(workflow).toContain("uses: actions-rust-lang/setup-rust-toolchain@v2");
+      expect(workflow).toMatch(/uses: actions-rust-lang\/setup-rust-toolchain@[0-9a-f]{40} # v2\./);
       expect(workflow).not.toMatch(/toolchain:\s*(stable|nightly)/);
       expect(workflow).toContain("target:");
     }
@@ -65,6 +87,14 @@ describe("CI workflows", () => {
     }
     const android = readFileSync(new URL("../../.github/workflows/android.yml", import.meta.url), "utf8");
     expect(android).toContain('cron: "35 2 * * *"');
+    const ios = readFileSync(new URL("../../.github/workflows/ios.yml", import.meta.url), "utf8");
+    expect(ios).toContain('cron: "50 2 * * *"');
+    // Web-only changes are built by CI; the mobile workflows ignore them.
+    for (const workflow of [android, ios]) {
+      expect(workflow).not.toContain("- 'src/**'");
+      expect(workflow).not.toContain("- 'scripts/**'");
+      expect(workflow).toContain("- 'src/mobile/**'");
+    }
     expect(android).toContain("Install and launch APK on Android 8\n        if: github.event_name != 'pull_request'");
     expect(android).not.toContain("Build x86_64 debug APK\n        if:");
   });
@@ -95,7 +125,7 @@ describe("CI workflows", () => {
     expect(workflow).toContain(
       "tauri android build --debug --apk --target x86_64 --ci",
     );
-    expect(workflow).toContain("reactivecircus/android-emulator-runner@v2");
+    expect(workflow).toMatch(/uses: reactivecircus\/android-emulator-runner@[0-9a-f]{40} # v2\./);
     expect(workflow).toContain("Reclaim build disk before emulator");
     expect(workflow).toContain('rm -rf "$ANDROID_HOME/ndk"');
     expect(workflow.indexOf("Build x86_64 debug APK")).toBeLessThan(
