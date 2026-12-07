@@ -224,8 +224,8 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
           >
             <CardButton
               class="grid h-full w-full min-w-0 grid-cols-[20px_minmax(0,1fr)] items-center gap-2.5 rounded-sm pl-2.5 pr-9 text-left"
-              :title="$t('nav.contactSummary', { name: contact.name, email: contact.email, count: contact.threadCount })"
-              :aria-label="$t('nav.contactLabel', { name: contact.name, count: contact.threadCount })"
+              :title="$t('nav.contactSummary', { name: contact.name, email: contact.email, count: contact.threadCount }, contact.threadCount)"
+              :aria-label="$t('nav.contactLabel', { name: contact.name, count: contact.threadCount }, contact.threadCount)"
               @click="openContact(contact)"
             >
               <span class="relative shrink-0">
