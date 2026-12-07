@@ -271,13 +271,12 @@ fn client_filesystem_scope_excludes_credentials_and_configuration() {
             .find(|value| value["identifier"] == "fs:scope")
             .unwrap();
         let allow = scope["allow"].as_array().unwrap();
-        assert_eq!(
-            allow,
-            &vec![
-                serde_json::json!("$APPDATA/satchel/attachments/**"),
-                serde_json::json!("$APPCACHE/satchel-transfer-*")
-            ]
-        );
+        let mut expected = vec![serde_json::json!("$APPDATA/satchel/attachments/**")];
+        // Only mobile stages Android content URIs in the cache.
+        if capability == "mobile" {
+            expected.push(serde_json::json!("$APPCACHE/satchel-transfer-*"));
+        }
+        assert_eq!(allow, &expected);
         for denied in [
             "$APPDATA/satchel/.env",
             "$APPDATA/satchel/pgp-master-key-v1",
