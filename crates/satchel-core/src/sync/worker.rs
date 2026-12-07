@@ -255,10 +255,16 @@ pub async fn drain_actions(
 
 #[async_trait]
 pub trait ActionExecutor: Send + Sync + 'static {
-    type Permit: Send + 'static;
+    type Permit: Send + Sync + 'static;
     /// Return immediately when the account is busy; never wait on its lock.
     async fn try_acquire(&self, action: &QueuedAction) -> Result<Option<Self::Permit>, String>;
     async fn execute(&self, action: &QueuedAction) -> SyncResult<()>;
+    /// Execute while `permit` is held. A permit whose exclusivity can be
+    /// taken away (Android's cross-process lease) cancels the work and fails
+    /// it as transient when that happens.
+    async fn execute_held(&self, _permit: &Self::Permit, action: &QueuedAction) -> SyncResult<()> {
+        self.execute(action).await
+    }
     async fn observe(&self, action: &QueuedAction, outcome: Result<Outcome, String>);
 }
 
@@ -376,7 +382,7 @@ impl<E: ActionExecutor> QueueWorker<E> {
             let (pool, queue, executor) =
                 (self.pool.clone(), self.queue.clone(), self.executor.clone());
             self.tasks.spawn(async move {
-                let result = executor.execute(&action).await;
+                let result = executor.execute_held(&permit, &action).await;
                 let outcome =
                     settle_action_with_retry(&pool, &queue, &action, result.clone()).await;
                 drop(permit);

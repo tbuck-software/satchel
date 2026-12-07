@@ -358,7 +358,12 @@ async fn execute_background_mail_sync_inner(
         .collect();
     let (retry, error) = match sync_result {
         Ok(summary) if summary.accounts_failed == 0 => (false, None),
-        Ok(summary) => (true, Some(summary.failures.join("; "))),
+        // Rejected credentials stay in the error, but WorkManager retrying the
+        // same run only repeats the rejection.
+        Ok(summary) => (
+            summary.accounts_failed > summary.accounts_parked,
+            Some(summary.failures.join("; ")),
+        ),
         Err(error) => (true, Some(error)),
     };
     Ok(BackgroundMailSyncResult {
@@ -536,30 +541,46 @@ pub(crate) async fn drain_notification_action_mutations(
 ) -> Result<DrainOutcome, String> {
     // An IMAP flag write must not complete between a snapshot's read and its
     // reconcile; the locks are held until `drain_actions` has settled the rows.
-    let Some(_flag_permits) =
+    let Some(flag_permits) =
         crate::sync::queue_worker::acquire_flag_permits(pool, queued_ids).await?
     else {
         return Ok(DrainOutcome::Pending {
             error: "the account is syncing; the queue will finish this".into(),
         });
     };
-    drain_actions(
+    let outcome = drain_actions(
         pool,
         &state.queue,
         queued_ids,
         async |action: &QueuedAction| {
-            if matches!(
-                serde_json::from_value(action.payload.clone()),
-                Ok(
-                    crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMove { .. }
-                        | crate::sync::remote_mutations::RemoteMutationPayload::BlockedMove { .. }
-                )
-            ) {
-                execute_queued_remote_mutation(pool, None, state, action).await
-            } else {
-                execute_remote_mutation(pool, &action.account_id, action.payload.clone()).await
+            let work = async {
+                if matches!(
+                    serde_json::from_value(action.payload.clone()),
+                    Ok(
+                        crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMove { .. }
+                            | crate::sync::remote_mutations::RemoteMutationPayload::BlockedMove { .. }
+                    )
+                ) {
+                    execute_queued_remote_mutation(pool, None, state, action).await
+                } else {
+                    execute_remote_mutation(pool, &action.account_id, action.payload.clone()).await
+                }
+            };
+            // A flag write loses its lease the way the worker's does: dropped
+            // and retried, not finished beside the other process.
+            match flag_permits
+                .iter()
+                .find(|permit| permit.account_id() == action.account_id)
+            {
+                Some(permit) => permit.guard(work).await,
+                None => work.await,
             }
         },
     )
-    .await
+    .await;
+    // This process may end right after; a dropped lease would linger.
+    for permit in flag_permits {
+        permit.release().await;
+    }
+    outcome
 }

@@ -45,6 +45,7 @@ pub struct Pop3RuntimeConfig {
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
     pub config: Option<Pop3RuntimeConfig>,
+    rejection: super::traits::CredentialRejection,
 }
 
 /// Whether this account wants its mail removed from the server once it is
@@ -212,6 +213,7 @@ impl Pop3Provider {
                     from_address,
                 },
             }),
+            rejection: Default::default(),
         })
     }
 
@@ -268,7 +270,18 @@ impl Pop3Provider {
         Ok(())
     }
 
+    /// The server said the credentials are wrong: remember it for this run.
+    fn rejected(&self, error: &Pop3Error) -> String {
+        let message = format!("pop3 authentication failed: {error}");
+        self.rejection.record(&message);
+        message
+    }
+
     async fn connect(&self) -> Result<Pop3Session, String> {
+        // A rejected login is not repeated within the run.
+        if let Some(message) = self.rejection.get() {
+            return Err(message);
+        }
         let cfg = self.cfg()?;
         if rejects_plaintext(cfg) {
             return Err(PLAINTEXT_REJECTED_KEY.to_string());
@@ -320,14 +333,14 @@ impl Pop3Provider {
             .command(&format!("USER {}", cfg.username))
             .await
             .map_err(|err| match err {
-                Pop3Error::AuthRejected => credentials_rejected_text(&err),
+                Pop3Error::AuthRejected => self.rejected(&err),
                 _ => format!("pop3 USER failed: {err}"),
             })?;
         session
             .command(&format!("PASS {}", cfg.password))
             .await
             .map_err(|err| match err {
-                Pop3Error::AuthRejected => credentials_rejected_text(&err),
+                Pop3Error::AuthRejected => self.rejected(&err),
                 _ => format!("pop3 authentication failed: {err}"),
             })?;
         Ok(session)
@@ -389,13 +402,6 @@ enum Pop3Error {
     WriteTimeout,
     #[error("pop3 write failed: {0}")]
     Write(std::io::Error),
-}
-
-fn credentials_rejected_text(error: &Pop3Error) -> String {
-    format!(
-        "pop3 authentication failed {}: {error}",
-        crate::sync::errors::CREDENTIALS_REJECTED
-    )
 }
 
 fn contains_command_control(line: &str) -> bool {
@@ -809,6 +815,10 @@ impl Pop3Provider {
 
 #[async_trait]
 impl MailProvider for Pop3Provider {
+    fn credential_rejection(&self) -> Option<super::traits::CredentialRejection> {
+        Some(self.rejection.clone())
+    }
+
     async fn sync_folders(&self) -> crate::sync::errors::SyncResult<Vec<RemoteFolder>> {
         // POP3 has exactly one mailbox and no way to name it.
         Ok(vec![RemoteFolder {
@@ -1031,8 +1041,10 @@ mod tests {
                 .unwrap_err();
             assert_eq!(format!("{error:?}"), expected, "{reply}");
         }
-        let text = credentials_rejected_text(&Pop3Error::AuthRejected);
-        assert!(crate::sync::errors::is_credential_rejection(&text));
+        let provider = Pop3Provider::default();
+        assert!(provider.rejection.get().is_none());
+        provider.rejected(&Pop3Error::AuthRejected);
+        assert!(provider.rejection.get().is_some());
     }
 
     /// The password would otherwise go out as `PASS hunter2` on a port that
@@ -1041,6 +1053,7 @@ mod tests {
     async fn port_110_without_explicit_plaintext_opt_in_is_rejected() {
         let provider = Pop3Provider {
             config: Some(runtime_config(110, true)),
+            ..Pop3Provider::default()
         };
 
         let error = match provider.connect().await {

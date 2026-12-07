@@ -654,6 +654,12 @@ impl<'a> AccountRepository<'a> {
                 .await?;
         }
 
+        // The auth-park mark of src-tauri's sync::auth_park.
+        sqlx::query("DELETE FROM app_settings WHERE key = ?")
+            .bind(format!("sync.auth_parked.{account_id}"))
+            .execute(&mut *tx)
+            .await?;
+
         tx.commit().await?;
         Ok(())
     }

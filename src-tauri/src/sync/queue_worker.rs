@@ -149,6 +149,13 @@ impl ActionExecutor for TauriExecutor {
         }
     }
 
+    async fn execute_held(&self, permit: &Self::Permit, action: &QueuedAction) -> SyncResult<()> {
+        match permit {
+            Some(permit) => permit.guard(self.execute(action)).await,
+            None => self.execute(action).await,
+        }
+    }
+
     async fn observe(&self, action: &QueuedAction, outcome: Result<Outcome, String>) {
         match outcome {
             Ok(Outcome::Completed) => {
@@ -528,6 +535,81 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, 0);
+    }
+
+    /// Android: the other process takes the account's lease while this
+    /// worker's flag write is in flight. The write is dropped and the row
+    /// waits for a retry; it is not recorded as done.
+    struct LeaseLosingExecutor {
+        pool: SqlitePool,
+    }
+
+    #[async_trait]
+    impl ActionExecutor for LeaseLosingExecutor {
+        type Permit = MailboxMutationPermit;
+
+        async fn try_acquire(&self, action: &QueuedAction) -> Result<Option<Self::Permit>, String> {
+            let local = sync_run_lock(&action.account_id).lock_owned().await;
+            let lease = crate::sync::leases::CrossProcessSyncLease::acquire_with_heartbeat(
+                &self.pool,
+                &action.account_id,
+                std::time::Duration::from_millis(10),
+            )
+            .await?
+            .ok_or("lease taken")?;
+            Ok(Some(MailboxMutationPermit::with_lease(
+                &action.account_id,
+                local,
+                lease,
+            )))
+        }
+
+        async fn execute(&self, _action: &QueuedAction) -> SyncResult<()> {
+            sqlx::query("UPDATE account_sync_leases SET owner_token = 'successor'")
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            std::future::pending().await
+        }
+
+        async fn execute_held(
+            &self,
+            permit: &Self::Permit,
+            action: &QueuedAction,
+        ) -> SyncResult<()> {
+            permit.guard(self.execute(action)).await
+        }
+
+        async fn observe(&self, _action: &QueuedAction, _outcome: Result<Outcome, String>) {}
+    }
+
+    #[tokio::test]
+    async fn a_flag_row_whose_lease_is_taken_over_is_retried() {
+        let (pool, action) = queued(serde_json::json!({"kind": "flags"}), "imap").await;
+        let queue = Arc::new(SyncQueue::new());
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        let mut worker = QueueWorker::new(
+            pool.clone(),
+            queue,
+            Arc::new(LeaseLosingExecutor { pool: pool.clone() }),
+            1,
+        );
+        worker.dispatch_ready().await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            worker.wait_for_completion(),
+        )
+        .await
+        .expect("the takeover must end the write");
+        let (status, retries, error): (String, i64, Option<String>) =
+            sqlx::query_as("SELECT status, retry_count, last_error FROM sync_queue WHERE id = ?")
+                .bind(&action.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(retries, 1);
+        assert_ne!(status, "sending");
+        assert!(error.unwrap().contains("lease lost"));
     }
 
     #[tokio::test]

@@ -41,15 +41,6 @@ pub enum SyncError {
     Transient(String),
 }
 
-/// Added to a login failure only when the server said the credentials are
-/// wrong, never for an outage or a dropped connection. Automatic sync stops
-/// retrying such an account until its credentials change.
-pub const CREDENTIALS_REJECTED: &str = "(credentials rejected)";
-
-pub fn is_credential_rejection(message: &str) -> bool {
-    message.contains(CREDENTIALS_REJECTED)
-}
-
 impl SyncError {
     pub fn rate_limited(
         message: impl Into<String>,

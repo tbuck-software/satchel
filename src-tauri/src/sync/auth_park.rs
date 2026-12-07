@@ -27,41 +27,46 @@ fn fingerprint(config: &str) -> String {
         .collect()
 }
 
-/// Whether a sync failure says the server rejected the credentials.
-pub(crate) fn is_auth_rejection(error: &str) -> bool {
-    satchel_core::sync::errors::is_credential_rejection(error)
-}
-
-/// Remember that `config` was rejected.
-pub(crate) async fn park(pool: &SqlitePool, account_id: &str, config: &str) {
-    let now = chrono::Utc::now().to_rfc3339();
-    if let Err(error) = sqlx::query(
+/// Remember that `config` was rejected, in the caller's transaction so the
+/// mark and the account's error status land together.
+pub(crate) async fn park_in(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    config: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
         "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
     )
     .bind(key(account_id))
     .bind(fingerprint(config))
-    .bind(now)
-    .execute(pool)
-    .await
-    {
-        tracing::warn!(%account_id, %error, "could not record the rejected credentials");
-    }
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
-pub(crate) async fn unpark(pool: &SqlitePool, account_id: &str) {
-    if let Err(error) = sqlx::query("DELETE FROM app_settings WHERE key = ?")
+pub(crate) async fn unpark_in(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM app_settings WHERE key = ?")
         .bind(key(account_id))
-        .execute(pool)
-        .await
-    {
-        tracing::warn!(%account_id, %error, "could not clear the rejected-credentials mark");
-    }
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn park(pool: &SqlitePool, account_id: &str, config: &str) {
+    let mut conn = pool.acquire().await.unwrap();
+    park_in(&mut conn, account_id, config).await.unwrap();
 }
 
 /// Whether automatic work for the account should stay quiet. A config that
-/// changed since the rejection clears the park. A database error keeps it:
-/// no answer is not a reason to try the login again.
+/// changed since the rejection ends the park; the stale mark goes with the
+/// next successful sync. Read-only. A database error keeps the park: no
+/// answer is not a reason to try the login again.
 pub(crate) async fn is_parked_for(pool: &SqlitePool, account_id: &str, config: &str) -> bool {
     let stored =
         match sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
@@ -77,11 +82,7 @@ pub(crate) async fn is_parked_for(pool: &SqlitePool, account_id: &str, config: &
         };
     match stored {
         None => false,
-        Some(stored) if stored == fingerprint(config) => true,
-        Some(_) => {
-            unpark(pool, account_id).await;
-            false
-        }
+        Some(stored) => stored == fingerprint(config),
     }
 }
 
@@ -124,20 +125,6 @@ mod tests {
         pool
     }
 
-    #[test]
-    fn only_a_marked_login_failure_is_a_rejection() {
-        use satchel_core::sync::errors::CREDENTIALS_REJECTED;
-        assert!(is_auth_rejection(&format!(
-            "imap login failed {CREDENTIALS_REJECTED}: No Response: Invalid credentials"
-        )));
-        assert!(!is_auth_rejection(
-            "imap login refused: No Response: [UNAVAILABLE] later"
-        ));
-        assert!(!is_auth_rejection(
-            "imap login interrupted: connection reset"
-        ));
-    }
-
     #[tokio::test]
     async fn a_parked_account_resumes_when_its_config_changes() {
         let pool = pool_with_account("acc-config", r#"{"password":"old"}"#).await;
@@ -151,13 +138,13 @@ mod tests {
             .await
             .unwrap();
         assert!(!is_parked(&pool, "acc-config").await);
-        // Gone for good, not skipped once.
+        // Reading never deletes: a check from IDLE must not race the sync.
         let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM app_settings WHERE key = ?")
             .bind(key("acc-config"))
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rows, 0);
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]
@@ -183,7 +170,9 @@ mod tests {
     async fn a_manual_success_unparks() {
         let pool = pool_with_account("acc-manual", "{}").await;
         park(&pool, "acc-manual", "{}").await;
-        unpark(&pool, "acc-manual").await;
+        let mut conn = pool.acquire().await.unwrap();
+        unpark_in(&mut conn, "acc-manual").await.unwrap();
+        drop(conn);
         assert!(!is_parked(&pool, "acc-manual").await);
     }
 }

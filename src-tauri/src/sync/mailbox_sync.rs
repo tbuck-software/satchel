@@ -32,9 +32,9 @@ use crate::sync::gmail_reconcile::{
 
 #[cfg(mobile)]
 use crate::sync::leases::acquire_mobile_mailbox_work_permit;
+use crate::sync::leases::begin_sync_write;
 #[cfg(target_os = "android")]
 use crate::sync::leases::CrossProcessSyncLease;
-use crate::sync::leases::{begin_sync_write, sync_run_lock};
 use crate::sync::message_ingest::{replay_ingest_effects, upsert_provider_messages};
 use crate::sync::outlook_migration::migrate_outlook_remote_ids;
 use crate::sync::queue::{QueuedAction, SyncQueue};
@@ -194,6 +194,9 @@ struct FolderIngestContext<'a> {
 pub(crate) struct MailboxSyncSummary {
     pub(crate) accounts_synced: usize,
     pub(crate) accounts_failed: usize,
+    /// Of `accounts_failed`, the ones whose credentials were rejected: they
+    /// stay visible, but retrying the same run cannot help.
+    pub(crate) accounts_parked: usize,
     pub(crate) folders_synced: usize,
     pub(crate) messages_synced: usize,
     pub(crate) backfill_pending_accounts: usize,
@@ -1152,6 +1155,42 @@ async fn write_sync_status<'q>(
     }
 }
 
+/// What a status write does to the account's auth-park mark, in the same
+/// transaction, so a crash cannot leave a park with no error shown.
+#[derive(Clone, Copy)]
+enum ParkChange<'a> {
+    Keep,
+    Park(&'a str),
+    Unpark,
+}
+
+async fn write_sync_status_with_park<'q>(
+    pool: &SqlitePool,
+    account_id: &str,
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    park: ParkChange<'_>,
+) -> Result<(), String> {
+    let mut tx = begin_sync_write(pool, account_id).await?;
+    query
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    match park {
+        ParkChange::Keep => {}
+        ParkChange::Park(config) => {
+            crate::sync::auth_park::park_in(&mut tx, account_id, config)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        ParkChange::Unpark => {
+            crate::sync::auth_park::unpark_in(&mut tx, account_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 async fn stamp_inbox_fetch(
     pool: &SqlitePool,
     account_id: &str,
@@ -1276,10 +1315,8 @@ async fn account_run_exclusive<T>(
 ) -> T {
     #[cfg(mobile)]
     let _mobile_work_guard = acquire_mobile_mailbox_work_permit().await;
-    crate::sync::leases::yield_to_waiting_mutation(account_id).await;
-    let run_lock = sync_run_lock(account_id);
     let result = {
-        let _run_guard = run_lock.lock().await;
+        let _run_guard = crate::sync::leases::lock_for_sync_run(account_id).await;
         run.await
     };
     crate::sync::leases::wake_waiting_mutation(account_id);
@@ -1437,7 +1474,8 @@ async fn sync_one_account(
         // Rejected credentials are not tried again by anything automatic. The
         // stored error stays, and is reported so a clean-looking run does not
         // clear the banner.
-        if !manual && crate::sync::auth_park::is_parked_for(pool, &account.id, &account.config).await {
+        let parked = crate::sync::auth_park::is_parked_for(pool, &account.id, &account.config).await;
+        if !manual && parked {
             let failure = sqlx::query_scalar::<_, Option<String>>(
                 "SELECT last_sync_error FROM accounts WHERE id = ?",
             )
@@ -1449,6 +1487,7 @@ async fn sync_one_account(
             .flatten();
             if let Some(failure) = failure {
                 summary.accounts_failed += 1;
+                summary.accounts_parked += 1;
                 summary.failures.push(failure);
             }
             return Ok(());
@@ -1471,15 +1510,16 @@ async fn sync_one_account(
         write_sync_status(pool, &account.id, sqlx::query(
             "UPDATE accounts
              SET sync_status = 'syncing',
-                 last_sync_error = NULL,
-                 last_sync_error_at = NULL,
-                 sync_progress_json = ?,
-                 updated_at = ?
-             WHERE id = ?",
+                 last_sync_error = CASE WHEN ?4 THEN last_sync_error END,
+                 last_sync_error_at = CASE WHEN ?4 THEN last_sync_error_at END,
+                 sync_progress_json = ?1,
+                 updated_at = ?2
+             WHERE id = ?3",
         )
         .bind(serde_json::json!({"phase": "starting"}).to_string())
         .bind(&sync_started_at)
-        .bind(&account.id)).await?;
+        .bind(&account.id)
+        .bind(parked)).await?;
 
         // Before new mail meets the rules: is Satchel's Sieve script still the
         // one the server runs? A forward Satchel leaves to the server depends
@@ -1487,6 +1527,14 @@ async fn sync_one_account(
         if account.provider == "imap" {
             satchel_core::server_rules::service::verify_if_due(pool, &account.id).await;
         }
+        // The provider's record of a rejected login, read after the run.
+        let rejection = std::sync::Mutex::new(None::<satchel_core::providers::traits::CredentialRejection>);
+        let rejected = || {
+            rejection
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().and_then(|slot| slot.get()))
+        };
         // Keep the provider and ingest future off the stack of the deadline
         // and lease wrappers.
         let account_sync_result: Result<(usize, usize, bool, usize, usize), String> = Box::pin(async {
@@ -1504,6 +1552,9 @@ async fn sync_one_account(
                     &account.email,
                     stored_body_window_days(pool).await,
                 )?;
+            if let Ok(mut slot) = rejection.lock() {
+                *slot = provider.credential_rejection();
+            }
 
             // Durable queue of the running app when there is one, so a fresh
             // deletion wakes the worker instead of waiting for its next poll.
@@ -1659,6 +1710,11 @@ async fn sync_one_account(
 
             let total_folders = folders.len();
             for (folder_index, folder) in folders.into_iter().enumerate() {
+                // A rejected login ends the run: every further folder would
+                // log in again and be refused the same way.
+                if rejected().is_some() {
+                    break;
+                }
                 let folder_id = match satchel_core::db::folders::resolve_provider_folder_id(
                     pool,
                     &account.id,
@@ -1912,6 +1968,9 @@ async fn sync_one_account(
                 let passes = snapshot_folders.into_iter().map(|folder| (folder, true))
                     .chain(owed_folders.into_iter().map(|folder| (folder, false)));
                 for ((folder_id, remote_folder_id, folder_name), listed) in passes {
+                    if rejected().is_some() {
+                        break;
+                    }
                     let context = FolderIngestContext {
                         app, events, account: &account, config: &config,
                         folder_id: &folder_id, folder_remote_id: &remote_folder_id,
@@ -2005,6 +2064,11 @@ async fn sync_one_account(
             // cursors, they are already durable per folder.
             persist_sync_cursors(pool, &account.id, &state, queue.as_ref(), None).await?;
 
+            // Reported as the account's own failure, not as a folder's.
+            if let Some(message) = rejected() {
+                return Err(message);
+            }
+
             if !folder_fetch_failures.is_empty() {
                 return Err(folder_fetch_failures.join("; "));
             }
@@ -2022,7 +2086,7 @@ async fn sync_one_account(
             }
 
             let now = chrono::Utc::now().to_rfc3339();
-            write_sync_status(pool, &account.id, sqlx::query(
+            write_sync_status_with_park(pool, &account.id, sqlx::query(
                 "UPDATE accounts
                  SET sync_status = 'idle',
                      last_sync_error = NULL,
@@ -2034,7 +2098,7 @@ async fn sync_one_account(
             )
                 .bind(serde_json::json!({"phase": "complete"}).to_string())
                 .bind(&now)
-                .bind(&account.id)).await?;
+                .bind(&account.id), ParkChange::Unpark).await?;
 
             Ok((
                 folders_synced,
@@ -2058,7 +2122,6 @@ async fn sync_one_account(
                     tracing::info!(account_id = %account.id, provider = %account.provider,
                         "account sync recovered");
                 }
-                crate::sync::auth_park::unpark(pool, &account.id).await;
                 summary.accounts_synced += 1;
                 summary.folders_synced += folders_synced;
                 summary.messages_synced += messages_synced;
@@ -2073,9 +2136,11 @@ async fn sync_one_account(
                 if CrossProcessSyncLease::was_lost(&error) {
                     return Err(error);
                 }
-                if crate::sync::auth_park::is_auth_rejection(&error) {
-                    crate::sync::auth_park::park(pool, &account.id, &account.config).await;
-                }
+                let park = if rejected().is_some() {
+                    ParkChange::Park(&account.config)
+                } else {
+                    ParkChange::Keep
+                };
                 let now = chrono::Utc::now().to_rfc3339();
                 let since = failing_since.clone().unwrap_or_else(|| now.clone());
                 let failure =
@@ -2088,7 +2153,7 @@ async fn sync_one_account(
                     tracing::warn!(account_id = %account.id, provider = %account.provider,
                         error = %error, "account sync failed");
                 }
-                write_sync_status(pool, &account.id, sqlx::query(
+                write_sync_status_with_park(pool, &account.id, sqlx::query(
                     "UPDATE accounts
                      SET sync_status = 'error',
                          last_sync_error = ?,
@@ -2103,8 +2168,11 @@ async fn sync_one_account(
                 .bind(&since)
                 .bind(serde_json::json!({"phase": "error"}).to_string())
                 .bind(&now)
-                .bind(&account.id)).await?;
+                .bind(&account.id), park).await?;
                 summary.accounts_failed += 1;
+                if matches!(park, ParkChange::Park(_)) {
+                    summary.accounts_parked += 1;
+                }
                 summary.failures.push(failure);
             }
         }
@@ -3136,7 +3204,14 @@ mod tests {
             if command.starts_with("UIDL") && messages.iter().any(|(_, id)| *id == "fail-listing") {
                 return;
             }
-            let response = if command.starts_with("UIDL") {
+            let login_refusal = messages.iter().find_map(|(_, id)| match *id {
+                "reject-auth" => Some("-ERR [AUTH] invalid password\r\n"),
+                "reject-busy" => Some("-ERR [IN-USE] mailbox locked\r\n"),
+                _ => None,
+            });
+            let response = if command.starts_with("PASS") && login_refusal.is_some() {
+                login_refusal.unwrap_or_default().to_string()
+            } else if command.starts_with("UIDL") {
                 let mut body = String::from("+OK listing\r\n");
                 for (number, uidl) in &messages {
                     body.push_str(&format!("{number} {uidl}\r\n"));
@@ -3401,6 +3476,78 @@ mod tests {
         assert_eq!(manual.accounts_synced, 1);
         assert!(!server.commands().is_empty());
         assert!(!crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+    }
+
+    async fn account_status(pool: &sqlx::SqlitePool) -> (String, Option<String>) {
+        sqlx::query_as(
+            "SELECT sync_status, last_sync_error FROM accounts WHERE id = 'pop3-account'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A rejected password parks the account together with the error the
+    /// banner shows; a retry keeps both until the server answers.
+    #[tokio::test]
+    async fn a_rejected_login_parks_with_its_error_and_keeps_it_through_a_retry() {
+        let server = Pop3Fake::spawn(vec![(1, "reject-auth")]).await;
+        let pool = pop3_pool(server.port, true).await;
+
+        let first = sync_pop3_account(&pool).await;
+        assert_eq!(first.accounts_failed, 1);
+        let (status, error) = account_status(&pool).await;
+        assert_eq!(status, "error");
+        let error = error.expect("the banner has an error");
+        assert!(crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+
+        // The next automatic run neither logs in nor loses the error.
+        let logins = || {
+            server
+                .commands()
+                .iter()
+                .filter(|command| command.starts_with("PASS"))
+                .count()
+        };
+        assert_eq!(logins(), 1);
+        let second = sync_pop3_account(&pool).await;
+        assert_eq!(second.failures, std::slice::from_ref(&error));
+        assert_eq!(logins(), 1);
+
+        // A person's retry logs in once more; the error is still the parked one.
+        let retry = super::sync_mailboxes(
+            &pool,
+            super::MailboxSyncRequest {
+                events: None,
+                app: None,
+                accounts: super::AccountSelection::One("pop3-account"),
+                folders: FolderSelection::All,
+                manual: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry.accounts_failed, 1);
+        assert_eq!(logins(), 2);
+        assert!(crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+        assert!(account_status(&pool).await.1.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_login_refused_for_another_reason_does_not_park() {
+        let server = Pop3Fake::spawn(vec![(1, "reject-busy")]).await;
+        let pool = pop3_pool(server.port, true).await;
+
+        let summary = sync_pop3_account(&pool).await;
+        assert_eq!(summary.accounts_failed, 1);
+        assert!(!crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+        sync_pop3_account(&pool).await;
+        let passes = server
+            .commands()
+            .iter()
+            .filter(|command| command.starts_with("PASS"))
+            .count();
+        assert_eq!(passes, 2, "a transient refusal is retried");
     }
 
     #[tokio::test]
