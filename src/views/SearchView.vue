@@ -298,7 +298,7 @@ function goBack() {
               :title="$t('search.searchAllAccounts')"
               :aria-label="$t('search.removeAccountFilter')"
               @click="accountFilterId = ''"
-            >×</IconButton>
+            ><AppIcon size="sm" :icon="X" /></IconButton>
           </span>
         </div>
       </header>

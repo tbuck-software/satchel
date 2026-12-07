@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppIcon from '@/components/ui/AppIcon.vue';
+import { Pencil, Trash2, X } from 'lucide';
 import { computed } from 'vue';
 import { isSameDay, type CalendarItem } from '@/utils/calendarGrid';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -86,17 +88,17 @@ const rangeLabel = computed(() => {
       </span>
       <span class="event-card__tools">
         <template v-if="canModify">
-          <IconButton size="sm" :title="$t('calendar.event.edit')" @click="emit('edit', item)">✎</IconButton>
+          <IconButton size="sm" :title="$t('calendar.event.edit')" @click="emit('edit', item)"><AppIcon size="sm" :icon="Pencil" /></IconButton>
           <IconButton
             size="sm"
             tone="danger"
             :title="$t('calendar.event.delete')"
             @click="emit('remove', item)"
           >
-            🗑
+            <AppIcon size="sm" :icon="Trash2" />
           </IconButton>
         </template>
-        <IconButton size="sm" :title="$t('common.close')" @click="emit('close')">✕</IconButton>
+        <IconButton size="sm" :title="$t('common.close')" @click="emit('close')"><AppIcon size="sm" :icon="X" /></IconButton>
       </span>
     </header>
 
@@ -193,7 +195,7 @@ const rangeLabel = computed(() => {
 
 .event-card__status--own {
   background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .event-card__title {
