@@ -528,3 +528,34 @@ async fn missing_schema_is_reported_as_a_typed_persistence_error() {
         .expect_err("missing webhook table");
     assert!(matches!(error, WebhookError::Persistence(_)));
 }
+
+#[tokio::test]
+async fn an_upsert_without_a_secret_keeps_the_stored_one() {
+    let pool = pool().await;
+    insert_webhook(
+        &pool,
+        "wh",
+        "https://h.example/in",
+        "[]",
+        0,
+        Some("signing"),
+        "t",
+    )
+    .await;
+    WebhookRepository::new(&pool)
+        .upsert(WebhookUpsertRequest {
+            id: Some("wh".into()),
+            url: "https://h.example/in".into(),
+            events: vec![],
+            enabled: true,
+            secret: None,
+        })
+        .await
+        .unwrap();
+    let (enabled, secret): (i64, Option<String>) =
+        sqlx::query_as("SELECT enabled, secret FROM local_webhooks WHERE id = 'wh'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((enabled, secret.as_deref()), (1, Some("signing")));
+}

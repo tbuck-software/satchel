@@ -982,6 +982,9 @@ pub async fn import_platform_data(
 
     IMPORT_CANCELLED.store(false, Ordering::SeqCst);
     let outcome = apply_platform_export(Some(&app), pool.inner(), &parsed).await?;
+    // Imported grants arrive denied; an existing grant was revoked with them.
+    let grants = crate::commands::plugins::load_plugin_grants(pool.inner()).await?;
+    state.plugin_runtime.set_permission_grants(grants)?;
     satchel_core::db::maintenance::request_fts_check(pool.inner())
         .await
         .map_err(|err| err.to_string())?;
@@ -1040,6 +1043,13 @@ enum RowVerdict {
     Skip,
 }
 
+/// Parents whose rows were skipped, so their children are too.
+#[derive(Default)]
+struct SkippedParents {
+    accounts: std::collections::HashSet<String>,
+    lists: std::collections::HashSet<String>,
+}
+
 /// Rows that act on their own (a forward rule, a webhook, a plugin grant) or
 /// fetch from a URL come from a file the person may not have written. They
 /// pass the checks of the settings UI, and what sends mail or data elsewhere
@@ -1048,16 +1058,22 @@ async fn vet_import_row(
     conn: &mut sqlx::SqliteConnection,
     table: &str,
     row: &mut BTreeMap<String, Option<String>>,
-    skipped_accounts: &mut std::collections::HashSet<String>,
+    skipped: &mut SkippedParents,
 ) -> Result<RowVerdict, String> {
     let text = |row: &BTreeMap<String, Option<String>>, key: &str| row.get(key).cloned().flatten();
-    // Children of an account that did not make it would break the foreign key.
-    if table != "accounts" {
-        if let Some(account) = text(row, "account_id") {
-            if skipped_accounts.contains(&account) {
-                return Ok(RowVerdict::Skip);
-            }
+    // Children of an account or task list that did not make it would break
+    // the foreign key.
+    let orphaned = |key: &str, parents: &std::collections::HashSet<String>| {
+        text(row, key).is_some_and(|parent| parents.contains(&parent))
+    };
+    if table != "accounts" && orphaned("account_id", &skipped.accounts) {
+        if let (true, Some(id)) = (table == "task_lists", text(row, "id")) {
+            skipped.lists.insert(id);
         }
+        return Ok(RowVerdict::Skip);
+    }
+    if table == "tasks" && orphaned("list_id", &skipped.lists) {
+        return Ok(RowVerdict::Skip);
     }
     match table {
         "accounts" => {
@@ -1066,7 +1082,7 @@ async fn vet_import_row(
                     .is_some_and(|url| crate::commands::sources::validate_feed_url(&url).is_ok());
                 if !valid {
                     if let Some(id) = text(row, "id") {
-                        skipped_accounts.insert(id);
+                        skipped.accounts.insert(id);
                     }
                     return Ok(RowVerdict::Skip);
                 }
@@ -1082,6 +1098,19 @@ async fn vet_import_row(
             ) else {
                 return Ok(RowVerdict::Skip);
             };
+            // Malformed numbers are rejected, not defaulted.
+            let priority = match text(row, "priority") {
+                Some(value) => match value.parse::<i64>() {
+                    Ok(value) => Some(value),
+                    Err(_) => return Ok(RowVerdict::Skip),
+                },
+                None => None,
+            };
+            let is_active = match text(row, "is_active").as_deref() {
+                Some("1") => true,
+                Some("0") | None => false,
+                Some(_) => return Ok(RowVerdict::Skip),
+            };
             let mut input = crate::commands::rules::UpsertRuleInput {
                 id: text(row, "id"),
                 name: text(row, "name").unwrap_or_default(),
@@ -1089,10 +1118,8 @@ async fn vet_import_row(
                 trigger_type: text(row, "trigger_type").unwrap_or_default(),
                 trigger_config,
                 actions,
-                is_active: text(row, "is_active").as_deref() == Some("1"),
-                priority: text(row, "priority")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0),
+                is_active,
+                priority: priority.unwrap_or(0),
                 account_id: text(row, "account_id"),
             };
             if crate::commands::rules::validate_rule(&mut input).is_err()
@@ -1101,6 +1128,21 @@ async fn vet_import_row(
                     .is_err()
             {
                 return Ok(RowVerdict::Skip);
+            }
+            // Store what the settings UI would have stored.
+            let (Ok(trigger_config), Ok(actions)) = (
+                serde_json::to_string(&input.trigger_config),
+                serde_json::to_string(&input.actions),
+            ) else {
+                return Ok(RowVerdict::Skip);
+            };
+            row.insert("name".into(), Some(input.name.clone()));
+            row.insert("description".into(), input.description.clone());
+            row.insert("trigger_config".into(), Some(trigger_config));
+            row.insert("actions".into(), Some(actions));
+            row.insert("account_id".into(), input.account_id.clone());
+            if priority.is_some() {
+                row.insert("priority".into(), Some(input.priority.to_string()));
             }
             let forwards = satchel_core::rules::parse_actions(&input.actions)
                 .unwrap_or_default()
@@ -1122,9 +1164,10 @@ async fn vet_import_row(
             Ok(RowVerdict::HeldBack)
         }
         "plugin_permissions" => {
-            // Without the column a new row takes the default (denied) and an
-            // existing grant stays as it is.
-            let granted = row.remove("granted").flatten().as_deref() == Some("1");
+            // Always written denied, over an existing grant too; the caller
+            // reloads the runtime grants after the commit.
+            let granted = text(row, "granted").as_deref() == Some("1");
+            row.insert("granted".into(), Some("0".into()));
             Ok(if granted {
                 RowVerdict::HeldBack
             } else {
@@ -1155,7 +1198,7 @@ async fn apply_platform_export(
 
     let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
     let mut outcome = ImportOutcome::default();
-    let mut skipped_accounts = std::collections::HashSet::new();
+    let mut skipped = SkippedParents::default();
     for table in PORTABLE_TABLES {
         if IMPORT_CANCELLED.swap(false, Ordering::SeqCst) {
             drop(tx);
@@ -1172,7 +1215,7 @@ async fn apply_platform_export(
         let columns = portable_columns(&mut *tx, table.name).await?;
         for row in rows {
             let mut row = row.clone();
-            match vet_import_row(&mut tx, table.name, &mut row, &mut skipped_accounts).await? {
+            match vet_import_row(&mut tx, table.name, &mut row, &mut skipped).await? {
                 RowVerdict::Skip => {
                     outcome.skipped += 1;
                     continue;
@@ -3110,6 +3153,28 @@ mod tests {
                 ]],
             ),
             (
+                "task_lists",
+                vec![vec![
+                    ("id", Some("feed-list")),
+                    ("account_id", Some("feed")),
+                    ("provider", Some("caldav")),
+                    ("remote_id", Some("r")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
+                "tasks",
+                vec![vec![
+                    ("id", Some("feed-task")),
+                    ("list_id", Some("feed-list")),
+                    ("uid", Some("u")),
+                    ("title", Some("T")),
+                    ("created_at", Some("")),
+                    ("updated_at", Some("")),
+                ]],
+            ),
+            (
                 "folders",
                 vec![vec![
                     ("id", Some("feed-folder")),
@@ -3123,7 +3188,7 @@ mod tests {
             ),
         ]);
         let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
-        assert_eq!(outcome.skipped, 6);
+        assert_eq!(outcome.skipped, 8);
         assert_eq!(outcome.rows, 0);
         for (table, id) in [
             ("rules", "own"),
@@ -3132,6 +3197,8 @@ mod tests {
             ("local_webhooks", "evil"),
             ("accounts", "feed"),
             ("folders", "feed-folder"),
+            ("task_lists", "feed-list"),
+            ("tasks", "feed-task"),
         ] {
             let found: Option<i64> =
                 sqlx::query_scalar(&format!("SELECT 1 FROM {table} WHERE id = ?"))
@@ -3141,6 +3208,118 @@ mod tests {
                     .unwrap();
             assert!(found.is_none(), "{table}/{id} was imported");
         }
+    }
+
+    #[tokio::test]
+    async fn an_imported_grant_replaces_an_existing_one_with_a_denial() {
+        let pool = migrated_pool().await;
+        sqlx::query(
+            "INSERT INTO plugin_permissions (plugin_id, capability, granted, updated_at)
+             VALUES ('p', 'net', 1, '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let export = export_with(vec![(
+            "plugin_permissions",
+            vec![vec![
+                ("plugin_id", Some("p")),
+                ("capability", Some("net")),
+                ("granted", Some("1")),
+                ("updated_at", Some("")),
+            ]],
+        )]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!(outcome.held_back, 1);
+        let granted: i64 = sqlx::query_scalar("SELECT granted FROM plugin_permissions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(granted, 0);
+    }
+
+    #[tokio::test]
+    async fn an_imported_rule_is_stored_like_a_settings_save() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let mut messy = rule_row("messy", r#"[" mark_read "]"#);
+        messy.retain(|(key, _)| !matches!(*key, "priority" | "name"));
+        messy.push(("priority", Some("5000")));
+        messy.push(("name", Some("  Padded  ")));
+        let export = export_with(vec![("rules", vec![messy])]);
+        apply_platform_export(None, &pool, &export).await.unwrap();
+        let (name, priority, actions): (String, i64, String) =
+            sqlx::query_as("SELECT name, priority, actions FROM rules WHERE id = 'messy'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        let saved = crate::commands::rules::upsert_rule_inner(
+            &pool,
+            crate::commands::rules::UpsertRuleInput {
+                id: Some("saved".into()),
+                name: "  Padded  ".into(),
+                description: None,
+                trigger_type: "on_receive".into(),
+                trigger_config: serde_json::json!({"from_contains":"boss"}),
+                actions: vec![" mark_read ".into()],
+                is_active: true,
+                priority: 5000,
+                account_id: Some("account".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(priority, saved.priority);
+        assert_eq!(priority, 1000);
+        assert_eq!(name, saved.name);
+        assert_eq!(actions, serde_json::to_string(&saved.actions).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_rule_with_a_malformed_number_is_skipped() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let mut bad = rule_row("bad-priority", r#"["mark_read"]"#);
+        bad.retain(|(key, _)| *key != "priority");
+        bad.push(("priority", Some("high")));
+        let outcome = apply_platform_export(None, &pool, &export_with(vec![("rules", vec![bad])]))
+            .await
+            .unwrap();
+        assert_eq!((outcome.skipped, outcome.rows), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn enabling_an_imported_webhook_keeps_its_secret() {
+        let pool = migrated_pool().await;
+        let export = export_with(vec![(
+            "local_webhooks",
+            vec![vec![
+                ("id", Some("hook")),
+                ("url", Some("https://hooks.example.test/in")),
+                ("secret", Some("signing")),
+                ("enabled", Some("1")),
+                ("created_at", Some("")),
+                ("updated_at", Some("")),
+            ]],
+        )]);
+        apply_platform_export(None, &pool, &export).await.unwrap();
+        satchel_core::db::webhooks::WebhookRepository::new(&pool)
+            .upsert(satchel_core::db::webhooks::WebhookUpsertRequest {
+                id: Some("hook".into()),
+                url: "https://hooks.example.test/in".into(),
+                events: vec![],
+                enabled: true,
+                secret: None,
+            })
+            .await
+            .unwrap();
+        let (enabled, secret): (i64, Option<String>) =
+            sqlx::query_as("SELECT enabled, secret FROM local_webhooks WHERE id = 'hook'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((enabled, secret.as_deref()), (1, Some("signing")));
     }
 
     async fn account_secrets(pool: &SqlitePool) -> (String, String) {

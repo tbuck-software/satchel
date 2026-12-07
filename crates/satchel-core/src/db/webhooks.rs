@@ -100,6 +100,8 @@ impl<'a> WebhookRepository<'a> {
         .map_err(Into::into)
     }
 
+    /// A request without a secret keeps the stored one: toggling a webhook
+    /// must not erase its signing key.
     pub async fn upsert(&self, input: WebhookUpsertRequest) -> Result<WebhookRecord, WebhookError> {
         let id = input
             .id
@@ -117,7 +119,7 @@ impl<'a> WebhookRepository<'a> {
                 url = excluded.url,
                 events_json = excluded.events_json,
                 enabled = excluded.enabled,
-                secret = excluded.secret,
+                secret = COALESCE(excluded.secret, local_webhooks.secret),
                 updated_at = excluded.updated_at
              RETURNING id, url, events_json, enabled, created_at, updated_at",
         )
