@@ -479,8 +479,17 @@ pub fn encrypt_aead_with_key(
     key: &[u8; 32],
     context: SecretContext<'_>,
 ) -> Result<String, String> {
+    seal_v2(value, key, context, random_bytes::<12>()?)
+}
+
+/// The one `enc:v2` encoder; the nonce is a parameter so tests can pin it.
+fn seal_v2(
+    value: &str,
+    key: &[u8; 32],
+    context: SecretContext<'_>,
+    nonce_bytes: [u8; 12],
+) -> Result<String, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|err| err.to_string())?;
-    let nonce_bytes = random_bytes::<12>()?;
     let nonce = Nonce::from(nonce_bytes);
     let associated_data = context.associated_data();
     let ciphertext = cipher
@@ -1320,20 +1329,17 @@ mod aead_format_tests {
     const NONCE: [u8; 12] = *b"satchel-nonc";
     const PLAIN: &str = "p\u{e4}ssw\u{f6}rd-\u{1f511}";
 
-    /// Same construction as `encrypt_aead_with_key`, with a caller-chosen nonce.
-    fn seal(aad: &[u8]) -> String {
+    /// `enc:v1` as written before AAD existed (empty AAD); production no longer emits it.
+    fn seal_v1() -> String {
         let cipher = Aes256Gcm::new_from_slice(&KEY).unwrap();
-        let nonce = Nonce::from(NONCE);
         let ciphertext = cipher
-            .encrypt(
-                &nonce,
-                aes_gcm::aead::Payload {
-                    msg: PLAIN.as_bytes(),
-                    aad,
-                },
-            )
+            .encrypt(&Nonce::from(NONCE), PLAIN.as_bytes())
             .unwrap();
-        format!("{}:{}", STANDARD.encode(NONCE), STANDARD.encode(ciphertext))
+        format!(
+            "{LEGACY_PREFIX}{}:{}",
+            STANDARD.encode(NONCE),
+            STANDARD.encode(ciphertext)
+        )
     }
 
     // Produced by aes-gcm 0.10.3 for KEY, NONCE, PLAIN and the contexts below.
@@ -1361,11 +1367,8 @@ mod aead_format_tests {
     #[test]
     fn same_inputs_still_produce_the_stored_ciphertext() {
         let ctx = SecretContext::account_config("acct-1");
-        assert_eq!(
-            format!("{ENCRYPTED_PREFIX}{}", seal(&ctx.associated_data())),
-            V2
-        );
-        assert_eq!(format!("{LEGACY_PREFIX}{}", seal(&[])), V1);
+        assert_eq!(seal_v2(PLAIN, &KEY, ctx, NONCE).unwrap(), V2);
+        assert_eq!(seal_v1(), V1);
     }
 
     #[test]

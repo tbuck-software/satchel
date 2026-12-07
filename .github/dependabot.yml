@@ -18,8 +18,8 @@ updates:
         update-types: ['version-update:semver-major']
       # The Tauri crates, plugins and @tauri-apps/* packages must move in
       # lockstep (the CLI refuses a version mismatch with the crate, and
-      # minors deprecate APIs). Minor bumps are done by hand, together; only
-      # patch releases arrive here.
+      # minors deprecate APIs). Minor bumps are done by hand, together; patch
+      # and major releases still arrive here.
       - dependency-name: 'tauri'
         update-types: ['version-update:semver-minor']
       - dependency-name: 'tauri-*'

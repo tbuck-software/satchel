@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { mount } from '@vue/test-utils';
+import { enableAutoUnmount, mount } from '@vue/test-utils';
 import ListDetailLayout from './ListDetailLayout.vue';
 import { useUiStore } from '@/stores/ui';
 
@@ -10,8 +10,12 @@ function render(hasDetail: boolean, singlePane: boolean) {
   return mount(ListDetailLayout, {
     props: { hasDetail },
     slots: { list: 'LIST', detail: 'DETAIL', empty: 'EMPTY' },
+    // Attached: jsdom only resolves styles (and so isVisible) for connected nodes.
+    attachTo: document.body,
   });
 }
+
+enableAutoUnmount(afterEach);
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -50,8 +54,7 @@ describe('list and detail by width', () => {
   it('replaces the list with the detail when narrow', () => {
     const wrapper = render(true, true);
     expect(wrapper.text()).toContain('DETAIL');
-    // v-show: isVisible() no longer sees inline styles of a detached mount in jsdom 31.
-    expect(wrapper.get('.split-layout__list').attributes('style')).toContain('display: none');
+    expect(wrapper.get('.split-layout__list').isVisible()).toBe(false);
   });
 
   it('preserves list state when returning from a narrow detail screen', async () => {
@@ -61,7 +64,7 @@ describe('list and detail by width', () => {
     expect(wrapper.get('.split-layout__list').element).toBe(list);
     await wrapper.setProps({ hasDetail: false });
     expect(wrapper.get('.split-layout__list').element).toBe(list);
-    expect(wrapper.get('.split-layout__list').attributes('style') ?? '').not.toContain('display: none');
+    expect(wrapper.get('.split-layout__list').isVisible()).toBe(true);
   });
 
   it('drops the resize handle when there is nothing beside the pane', () => {
