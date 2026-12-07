@@ -352,7 +352,7 @@ describe('composer placement', () => {
     const wrapper = mount(ComposerHost, { attachTo: document.body });
     await flushPromises();
     const section = wrapper.get('.composer-window');
-    expect(section.attributes('style')).toContain(`translate3d(${window.innerWidth - 620 - 18}px, ${window.innerHeight - 540 - 18}px, 0)`);
+    expect(section.attributes('style')).toContain(`translate3d(${window.innerWidth - 620 - 18}px, ${window.innerHeight - 540 - 18}px, 0px)`);
     wrapper.unmount();
   });
 

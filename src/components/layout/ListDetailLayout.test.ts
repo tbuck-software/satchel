@@ -50,7 +50,8 @@ describe('list and detail by width', () => {
   it('replaces the list with the detail when narrow', () => {
     const wrapper = render(true, true);
     expect(wrapper.text()).toContain('DETAIL');
-    expect(wrapper.get('.split-layout__list').isVisible()).toBe(false);
+    // v-show: isVisible() no longer sees inline styles of a detached mount in jsdom 31.
+    expect(wrapper.get('.split-layout__list').attributes('style')).toContain('display: none');
   });
 
   it('preserves list state when returning from a narrow detail screen', async () => {
@@ -60,7 +61,7 @@ describe('list and detail by width', () => {
     expect(wrapper.get('.split-layout__list').element).toBe(list);
     await wrapper.setProps({ hasDetail: false });
     expect(wrapper.get('.split-layout__list').element).toBe(list);
-    expect(wrapper.get('.split-layout__list').isVisible()).toBe(true);
+    expect(wrapper.get('.split-layout__list').attributes('style') ?? '').not.toContain('display: none');
   });
 
   it('drops the resize handle when there is nothing beside the pane', () => {
