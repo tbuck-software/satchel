@@ -17,6 +17,9 @@ pub const GOOGLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contact
 pub const GOOGLE_OTHER_CONTACTS_SCOPE: &str =
     "https://www.googleapis.com/auth/contacts.other.readonly";
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
+/// Create, change and delete events. Requested on its own, later than the
+/// read grant, so accounts that only mirror their calendar are never asked.
+pub const GOOGLE_CALENDAR_WRITE_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
 /// Read and write the signed-in user's Outlook calendars. Requested only when
 /// someone connects the calendar, so a mail-only sign-in never asks for it.
 pub const OUTLOOK_CALENDAR_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
@@ -47,6 +50,9 @@ pub enum OAuthPurpose {
     Mail,
     Contacts,
     Calendar,
+    /// Calendar write access on top of the read grant.
+    #[serde(rename = "calendar_write")]
+    CalendarWrite,
 }
 
 impl OAuthPurpose {
@@ -55,6 +61,7 @@ impl OAuthPurpose {
             "mail" => Ok(Self::Mail),
             "contacts" => Ok(Self::Contacts),
             "calendar" => Ok(Self::Calendar),
+            "calendar_write" => Ok(Self::CalendarWrite),
             _ => Err("unsupported OAuth purpose".into()),
         }
     }
@@ -83,6 +90,7 @@ pub fn configure_google_grants(
         GOOGLE_CONTACTS_SCOPE,
         GOOGLE_OTHER_CONTACTS_SCOPE,
         GOOGLE_CALENDAR_SCOPE,
+        GOOGLE_CALENDAR_WRITE_SCOPE,
     ] {
         if previous_scopes
             .split_whitespace()
@@ -91,6 +99,8 @@ pub fn configure_google_grants(
                 (purpose, scope),
                 (OAuthPurpose::Contacts, GOOGLE_CONTACTS_SCOPE)
                     | (OAuthPurpose::Calendar, GOOGLE_CALENDAR_SCOPE)
+                    | (OAuthPurpose::CalendarWrite, GOOGLE_CALENDAR_SCOPE)
+                    | (OAuthPurpose::CalendarWrite, GOOGLE_CALENDAR_WRITE_SCOPE)
             )
         {
             config.scopes.push(scope);
@@ -111,7 +121,11 @@ pub fn configure_outlook_grants(
         .filter(|stored| stored.client_id.as_deref() == Some(&config.client_id))
         .and_then(|stored| outlook_scope_in(stored.scope.as_deref(), OUTLOOK_CALENDAR_SCOPE))
         .unwrap_or(false);
-    if purpose == OAuthPurpose::Calendar || previously_granted {
+    if matches!(
+        purpose,
+        OAuthPurpose::Calendar | OAuthPurpose::CalendarWrite
+    ) || previously_granted
+    {
         config.scopes.push(OUTLOOK_CALENDAR_SCOPE);
     }
 }
@@ -153,8 +167,10 @@ pub fn validate_outlook_grant(
     request: &OAuthGrantRequest,
 ) -> Result<(), &'static str> {
     // A response that names no scopes proves no calendar access either.
-    if request.purpose == OAuthPurpose::Calendar
-        && outlook_scope_in(token.scope.as_deref(), OUTLOOK_CALENDAR_SCOPE) != Some(true)
+    if matches!(
+        request.purpose,
+        OAuthPurpose::Calendar | OAuthPurpose::CalendarWrite
+    ) && outlook_scope_in(token.scope.as_deref(), OUTLOOK_CALENDAR_SCOPE) != Some(true)
     {
         return Err("backend.errors.oauthCalendarPermissionRequired");
     }
@@ -191,6 +207,9 @@ pub fn validate_google_grant(
         }
         OAuthPurpose::Calendar if !has(GOOGLE_CALENDAR_SCOPE) => {
             Err("backend.errors.oauthCalendarPermissionRequired")
+        }
+        OAuthPurpose::CalendarWrite if !has(GOOGLE_CALENDAR_WRITE_SCOPE) => {
+            Err("backend.errors.oauthCalendarWritePermissionRequired")
         }
         _ => Ok(()),
     }
@@ -1419,6 +1438,72 @@ mod tests {
         assert_eq!(
             super::loopback_redirect_uri(49152),
             "http://127.0.0.1:49152/oauth/callback"
+        );
+    }
+    #[test]
+    fn calendar_write_is_requested_on_top_of_the_read_grant_and_kept_afterwards() {
+        let mut client =
+            OAuthProvider::Gmail.build_config("desktop".into(), None, loopback_redirect_uri(1));
+        configure_google_grants(&mut client, OAuthPurpose::CalendarWrite, None);
+        assert_eq!(
+            client.scopes,
+            [
+                GOOGLE_MAIL_SCOPE,
+                GOOGLE_CALENDAR_SCOPE,
+                GOOGLE_CALENDAR_WRITE_SCOPE
+            ]
+        );
+        // A later mail or contacts reconnect repeats the write grant.
+        let stored = load_stored_oauth(&serde_json::json!({"oauth": {
+            "client_id": "desktop",
+            "scope": format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_SCOPE} {GOOGLE_CALENDAR_WRITE_SCOPE}")
+        }}).to_string()).unwrap();
+        configure_google_grants(&mut client, OAuthPurpose::Contacts, Some(&stored));
+        assert_eq!(
+            client.scopes,
+            [
+                GOOGLE_MAIL_SCOPE,
+                GOOGLE_CONTACTS_SCOPE,
+                GOOGLE_CALENDAR_SCOPE,
+                GOOGLE_CALENDAR_WRITE_SCOPE
+            ]
+        );
+        // The read grant alone never asks for write access.
+        let read_only = load_stored_oauth(&serde_json::json!({"oauth": {
+            "client_id": "desktop", "scope": format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_SCOPE}")
+        }}).to_string()).unwrap();
+        configure_google_grants(&mut client, OAuthPurpose::Calendar, Some(&read_only));
+        assert_eq!(client.scopes, [GOOGLE_MAIL_SCOPE, GOOGLE_CALENDAR_SCOPE]);
+    }
+
+    #[test]
+    fn a_calendar_write_consent_without_the_write_scope_is_refused() {
+        let request = OAuthGrantRequest {
+            purpose: OAuthPurpose::CalendarWrite,
+            scopes: vec![
+                GOOGLE_MAIL_SCOPE.into(),
+                GOOGLE_CALENDAR_SCOPE.into(),
+                GOOGLE_CALENDAR_WRITE_SCOPE.into(),
+            ],
+        };
+        let mut token = OAuthTokenPayload {
+            access_token: "access".into(),
+            refresh_token: None,
+            token_type: None,
+            scope: Some(format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_SCOPE}")),
+            expires_at: None,
+        };
+        assert_eq!(
+            validate_google_grant(&mut token, &request),
+            Err("backend.errors.oauthCalendarWritePermissionRequired")
+        );
+        token.scope = Some(format!(
+            "{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_SCOPE} {GOOGLE_CALENDAR_WRITE_SCOPE}"
+        ));
+        assert_eq!(validate_google_grant(&mut token, &request), Ok(()));
+        assert_eq!(
+            OAuthPurpose::parse(Some("calendar_write")),
+            Ok(OAuthPurpose::CalendarWrite)
         );
     }
 }
