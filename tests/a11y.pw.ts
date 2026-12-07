@@ -62,11 +62,9 @@ test.describe('smart view', () => {
     await row.click();
     await page.mouse.move(1000, 0);
     await expect(wrapper).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  });
-
-  test('keeps the contact pin out of the row button', async ({ page }) => {
-    expect(await page.locator('aside button.card-button .contact-pin').count()).toBe(0);
-    await expect(page.locator('aside button.contact-pin').first()).toBeAttached();
+    // The pin is a control of its own, not a descendant of the row button.
+    await expect(row.locator('.contact-pin')).toHaveCount(0);
+    await expect(wrapper.locator('button.contact-pin')).toHaveCount(1);
   });
 
   test('keeps cards, headers and buttons out of every listbox', async ({ page }) => {
@@ -137,10 +135,14 @@ test.describe('list view', () => {
     expect(Number(setSize)).toBeGreaterThanOrEqual(renderedCount);
   });
 
-  test('marks selection with aria-selected rather than colour alone', async ({ page }) => {
-    const firstRow = page.getByRole('group', { name: 'Message list' }).getByRole('option').first();
+  test('marks the open row as current and a checked row as selected, not by colour alone', async ({ page }) => {
+    const rows = page.getByRole('group', { name: 'Message list' }).getByRole('option');
+    const firstRow = rows.first();
     await firstRow.click();
-    await expect(firstRow).toHaveAttribute('aria-selected', 'true');
+    await expect(firstRow).toHaveAttribute('aria-current', 'true');
+    await expect(firstRow).toHaveAttribute('aria-selected', 'false');
+    await rows.nth(1).locator('[data-test="thread-row-check"]').click();
+    await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   });
 });
 
