@@ -1,3 +1,4 @@
+import { composerNestedDialogOpen, runComposerChord } from '@/composables/composerChords';
 import { onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useUiStore } from '@/stores/ui';
@@ -257,7 +258,7 @@ export function useKeyboard() {
       && ((router.currentRoute.value.name === 'settings' && !ui.modalOpen) || ui.settingsDialogOnTop)
     ) {
       (target as HTMLElement).blur();
-    } else if (!ui.dismissTopmostOverlay()) {
+    } else if (!ui.dismissTopmostOverlay() && !activeThreadReaderCommands()?.closeFind()) {
       leaveCurrentLevel();
     }
     ui.inputMode = ui.omniOpen ? 'insert' : 'normal';
@@ -458,6 +459,13 @@ export function useKeyboard() {
       return true;
     }
 
+    if (matches(event, 'followUp')) {
+      const ids = targetIds();
+      if (ids.length === 0) return false;
+      ui.openFollowUp(ids);
+      return true;
+    }
+
     // `e` is the second key for Done (`aliasOf` in the registry), not a
     // separate archive action. On mail that is done already it sends it back
     // to the Inbox, as the Done button there does.
@@ -603,7 +611,10 @@ export function useKeyboard() {
     if (isOmniCombo) {
       const key = event.key.toLowerCase();
       const inComposer = composer.isOpen && Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
-      if (inComposer && key === 'k') {
+      // Cmd+K is the composer's link chord from anywhere in it, and nothing
+      // for the palette while one of its dialogs is up.
+      if (composer.isOpen && key === 'k' && !event.shiftKey && (inComposer || composerNestedDialogOpen())) {
+        runComposerChord(event);
         event.preventDefault();
         return;
       }
@@ -611,8 +622,7 @@ export function useKeyboard() {
       // With a conversation open, Cmd+F finds in it; the palette keeps Cmd+K.
       if (key === 'f' && !scope.covered && !composer.isOpen) {
         const reader = activeThreadReaderCommands();
-        if (reader?.threadId) {
-          reader.openFind();
+        if (reader?.threadId && reader.openFind()) {
           event.preventDefault();
           return;
         }
@@ -625,7 +635,11 @@ export function useKeyboard() {
     // The composer owns the keyboard while it is open. Its toolbar buttons hand
     // focus back to `<body>`, and without this the next keystroke archived or
     // trashed the thread behind the window.
-    if (composer.isOpen) return;
+    if (composer.isOpen) {
+      const inSurface = Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
+      if (inSurface && runComposerChord(event)) event.preventDefault();
+      return;
+    }
 
     if (handleUniversalKeys(event) || handleBoundKeys(event)) {
       event.preventDefault();

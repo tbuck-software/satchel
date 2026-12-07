@@ -67,6 +67,7 @@ vi.mock('./useThreadMessageKeyboardNavigation', () => ({
 }));
 
 import { useKeyboard } from './useKeyboard';
+import { registerComposerChords } from './composerChords';
 import { registerThreadReaderCommands } from './useThreadReaderCommands';
 
 let mounted: ReturnType<typeof mount> | null = null;
@@ -143,9 +144,60 @@ describe('shortcuts while the composer is open', () => {
     expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
   });
 
+  describe('composer chords', () => {
+    const chords = () => ({ root: () => null, insertLink: vi.fn(), insertTemplate: vi.fn() });
+    const fire = (target: Element, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, metaKey: true, ...init });
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    it('sends Cmd+K from the window buttons to the composer, not the palette', () => {
+      const handlers = chords();
+      const unregister = registerComposerChords(handlers);
+      harness.composer.isOpen = true;
+      mountKeyboard();
+      document.body.innerHTML = '<div data-composer-surface><button id="maximize" type="button">Max</button></div>';
+      const event = fire(document.getElementById('maximize')!, { key: 'k' });
+      expect(event.defaultPrevented).toBe(true);
+      expect(handlers.insertLink).toHaveBeenCalledTimes(1);
+      expect(harness.ui.openOmni).not.toHaveBeenCalled();
+      unregister();
+    });
+
+    it('sends Cmd+Shift+T from the window buttons to the template picker', () => {
+      const handlers = chords();
+      const unregister = registerComposerChords(handlers);
+      harness.composer.isOpen = true;
+      mountKeyboard();
+      document.body.innerHTML = '<div data-composer-surface><button id="maximize" type="button">Max</button></div>';
+      fire(document.getElementById('maximize')!, { key: 'T', shiftKey: true });
+      expect(handlers.insertTemplate).toHaveBeenCalledTimes(1);
+      unregister();
+    });
+
+    it('lets a dialog opened from the composer keep its keys', () => {
+      const handlers = chords();
+      const unregister = registerComposerChords({ ...handlers, root: () => document.getElementById('composer') });
+      harness.composer.isOpen = true;
+      mountKeyboard();
+      document.body.innerHTML = `
+        <div data-composer-surface><div role="dialog" id="composer"><button id="x" type="button">x</button></div></div>
+        <div role="dialog" id="link"><input id="url" /></div>`;
+      const url = document.getElementById('url')!;
+      expect(fire(url, { key: 'k' }).defaultPrevented).toBe(true);
+      fire(document.getElementById('x')!, { key: 'T', shiftKey: true });
+      fire(document.getElementById('x')!, { key: 'k' });
+      expect(handlers.insertLink).not.toHaveBeenCalled();
+      expect(handlers.insertTemplate).not.toHaveBeenCalled();
+      expect(harness.ui.openOmni).not.toHaveBeenCalled();
+      unregister();
+    });
+  });
+
   describe('find in the open conversation', () => {
     it('sends Cmd+F to the reader and leaves Cmd+K to the palette', () => {
-      const openFind = vi.fn();
+      const openFind = vi.fn(() => true);
       const unregister = registerThreadReaderCommands({ threadId: 'thread-1', openFind } as never);
       mountKeyboard();
 
@@ -158,6 +210,25 @@ describe('shortcuts while the composer is open', () => {
       unregister();
     });
 
+    it('keeps Cmd+F on the palette when the reader is hidden behind a multi-selection', () => {
+      const openFind = vi.fn(() => false);
+      const unregister = registerThreadReaderCommands({ threadId: 'thread-1', openFind } as never);
+      mountKeyboard();
+      press('f', { metaKey: true });
+      expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
+      unregister();
+    });
+
+    it('lets Escape close an open find bar before it leaves the thread', () => {
+      const closeFind = vi.fn(() => true);
+      const unregister = registerThreadReaderCommands({ threadId: 'thread-1', closeFind } as never);
+      harness.ui.dismissTopmostOverlay.mockReturnValueOnce(false);
+      mountKeyboard();
+      press('Escape');
+      expect(closeFind).toHaveBeenCalledTimes(1);
+      unregister();
+    });
+
     it('keeps Cmd+F on the palette when no conversation is open', () => {
       mountKeyboard();
       press('f', { metaKey: true });
@@ -165,7 +236,7 @@ describe('shortcuts while the composer is open', () => {
     });
 
     it('keeps Cmd+F on the palette from the composer, even with a reader behind it', () => {
-      const openFind = vi.fn();
+      const openFind = vi.fn(() => true);
       const unregister = registerThreadReaderCommands({ threadId: 'thread-1', openFind } as never);
       harness.composer.isOpen = true;
       mountKeyboard();

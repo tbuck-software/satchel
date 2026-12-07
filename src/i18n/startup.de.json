@@ -1145,6 +1145,10 @@
         "keywords": "ablegen verschieben ordner thema label file move",
         "label": "In Ordner oder Thema ablegen"
       },
+      "followUp": {
+        "keywords": "nachfassen erinnerung follow-up",
+        "label": "Nachfassen festlegen"
+      },
       "forward": {
         "keywords": "forward weiterleiten",
         "label": "Weiterleiten"

@@ -10,6 +10,7 @@ import {
   type IconNode,
 } from 'lucide';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import KeyCap from '@/components/ui/KeyCap.vue';
 import type { ShortcutHint } from '@/types/shortcuts';
 
 export type MenuIcon =
@@ -96,7 +97,7 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
     <span class="menu-item__label"><slot>{{ props.label }}</slot></span>
 
     <span v-if="$slots.trailing || props.shortcut" class="menu-item__trailing">
-      <slot name="trailing"><kbd class="menu-item__shortcut" aria-hidden="true">{{ props.shortcut?.label }}</kbd></slot>
+      <slot name="trailing"><KeyCap class="menu-item__shortcut" aria-hidden="true">{{ props.shortcut?.label }}</KeyCap></slot>
     </span>
     <AppIcon v-if="props.checked" class="menu-item__state" :icon="Check" />
     <AppIcon v-else-if="props.submenu" class="menu-item__state menu-item__state--chevron" :icon="ChevronRight" />
@@ -105,13 +106,7 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
 
 <style scoped>
 .menu-item__shortcut {
-  min-width: 22px;
-  color: inherit;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-3xs);
-  font-weight: var(--weight-semibold);
-  opacity: .58;
-  text-align: center;
+  opacity: .7;
 }
 
 .menu-item {

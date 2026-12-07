@@ -636,10 +636,11 @@ function onDragStart(event: DragEvent) {
       <MenuItem
         icon="bell"
         :label="followUp ? $t('thread.followUp.change') : $t('thread.followUp.set')"
+        :shortcut="hint('followUp')"
         @select="pickFollowUp"
       />
       <MenuItem v-if="followUp" icon="check" :label="$t('thread.followUp.done')" @select="cancelFollowUp" />
-      <MenuItem v-if="showNotSpam" icon="inbox" :label="$t('thread.actions.notSpam')" @select="markNotSpam" />
+      <MenuItem v-if="showNotSpam" icon="inbox" :label="$t('thread.actions.notSpam')" :shortcut="hint('markNotSpam')" @select="markNotSpam" />
     </div>
 
     <div class="menu-group" @mouseenter="senderMenuAnchor = null">

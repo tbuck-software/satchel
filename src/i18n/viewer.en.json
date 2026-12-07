@@ -205,6 +205,10 @@
         "keywords": "file move folder topic label",
         "label": "File in a folder or topic"
       },
+      "followUp": {
+        "keywords": "follow up reminder nudge",
+        "label": "Set a follow-up"
+      },
       "forward": {
         "keywords": "forward",
         "label": "Forward"

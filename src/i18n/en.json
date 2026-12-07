@@ -2188,11 +2188,14 @@
     "omni": {
       "activateAccount": "Switch to account",
       "ariaLabel": "Search and commands",
+      "followUpPlaceholder": "When should it come back? e.g. next Friday 9, in 3 days…",
       "groups": {
         "accounts": "Accounts",
         "app": "App",
         "commands": "Commands",
         "contacts": "Contacts",
+        "followUp": "Follow up",
+        "followUpForMany": "Follow up on {count} emails",
         "mailActions": "Mail actions",
         "mails": "Mail",
         "navigation": "Navigation",
@@ -4051,6 +4054,10 @@
       "fileTo": {
         "keywords": "file move folder topic label",
         "label": "File in a folder or topic"
+      },
+      "followUp": {
+        "keywords": "follow up reminder nudge",
+        "label": "Set a follow-up"
       },
       "forward": {
         "keywords": "forward",

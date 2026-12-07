@@ -93,7 +93,7 @@ describe('likely spam in the thread list', () => {
 
   it('offers Not spam in the row menu and runs it for the row', async () => {
     const wrapper = mountRow(thread({ likelySpam: true }));
-    const entry = (await menuEntries(wrapper)).find((button) => button.textContent?.trim() === 'Not spam');
+    const entry = (await menuEntries(wrapper)).find((button) => (button.querySelector('.menu-item__label') ?? button).textContent?.trim() === 'Not spam');
     expect(entry).toBeDefined();
     entry!.click();
     await vi.waitFor(() => expect(actions.markNotSpam).toHaveBeenCalledWith(['thread-1']));
@@ -102,14 +102,14 @@ describe('likely spam in the thread list', () => {
 
   it('offers Not spam for mail sitting in a Spam folder', async () => {
     const wrapper = mountRow(thread({ mailboxNames: ['Junk'] }));
-    const labels = (await menuEntries(wrapper)).map((button) => button.textContent?.trim());
+    const labels = (await menuEntries(wrapper)).map((button) => (button.querySelector('.menu-item__label') ?? button).textContent?.trim());
     expect(labels).toContain('Not spam');
     wrapper.unmount();
   });
 
   it('keeps Not spam out of the menu of ordinary Inbox mail', async () => {
     const wrapper = mountRow(thread());
-    const labels = (await menuEntries(wrapper)).map((button) => button.textContent?.trim());
+    const labels = (await menuEntries(wrapper)).map((button) => (button.querySelector('.menu-item__label') ?? button).textContent?.trim());
     expect(labels).not.toContain('Not spam');
     wrapper.unmount();
   });

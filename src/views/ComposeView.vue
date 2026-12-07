@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
+import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
@@ -1596,18 +1597,15 @@ function currentDraftState(): ComposerDraftState {
 
 /** Composer-owned chords; they run before the global handler and so keep Cmd+K off the palette. */
 function onComposerKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.altKey || !(event.metaKey || event.ctrlKey)) return;
-  const key = event.key.toLowerCase();
-  if (key === 't' && event.shiftKey) {
-    if (!supportsBackend) return;
-    event.preventDefault();
-    showTemplatePicker.value = true;
-  } else if (key === 'k' && !event.shiftKey) {
-    // The editor handles its own focus; from the other fields it is the body that gets the link.
-    event.preventDefault();
-    richEditorRef.value?.openLinkDialog();
-  }
+  if (event.defaultPrevented) return;
+  if (runComposerChord(event)) event.preventDefault();
 }
+
+onBeforeUnmount(registerComposerChords({
+  root: () => composeRef.value,
+  insertLink: () => richEditorRef.value?.openLinkDialog(),
+  insertTemplate: () => { if (supportsBackend) showTemplatePicker.value = true; },
+}));
 
 function onTemplateApply(rendered: {
   subject?: string | null;

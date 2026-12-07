@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { composerNestedDialogOpen } from '@/composables/composerChords';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -208,7 +209,7 @@ editor.value = new Editor({
       // Cmd/Ctrl+K is the link dialog here, not the command palette.
       if (isLinkShortcut(event)) {
         event.preventDefault();
-        openLinkDialog();
+        if (!composerNestedDialogOpen()) openLinkDialog();
         return true;
       }
       if (isPlainPasteShortcut(event)) {

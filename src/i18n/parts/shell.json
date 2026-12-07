@@ -257,7 +257,9 @@
           "recent": "Recent searches",
           "reminder": "Snooze",
           "reminderForMany": "Snooze {count} emails",
-          "recentCommands": "Recently used"
+          "recentCommands": "Recently used",
+          "followUp": "Follow up",
+          "followUpForMany": "Follow up on {count} emails"
         },
         "hint": "Searches mail, contacts and commands. Operators such as from: or has:attachment can be combined.",
         "hints": {
@@ -274,7 +276,8 @@
         "searching": "Searching",
         "searchingState": "Searching…",
         "showAll": "Show all results in the list",
-        "syntaxHint": "Narrow mail with"
+        "syntaxHint": "Narrow mail with",
+        "followUpPlaceholder": "When should it come back? e.g. next Friday 9, in 3 days…"
       },
       "pinContact": "Pin contact",
       "pinContactNamed": "Pin {name}",
@@ -445,6 +448,10 @@
         "createTask": {
           "keywords": "task todo",
           "label": "Add mail as task"
+        },
+        "followUp": {
+          "keywords": "follow up reminder nudge",
+          "label": "Set a follow-up"
         }
       },
       "close": "Close keyboard shortcuts",
@@ -764,7 +771,9 @@
           "recent": "Letzte Suchen",
           "reminder": "Auf Wiedervorlage legen",
           "reminderForMany": "{count} E-Mails auf Wiedervorlage legen",
-          "recentCommands": "Zuletzt verwendet"
+          "recentCommands": "Zuletzt verwendet",
+          "followUp": "Nachfassen",
+          "followUpForMany": "{count} E-Mails nachfassen"
         },
         "hint": "Durchsucht Mails, Kontakte und Befehle. Operatoren wie from: oder has:attachment lassen sich kombinieren.",
         "hints": {
@@ -781,7 +790,8 @@
         "searching": "Suche läuft",
         "searchingState": "Suche läuft …",
         "showAll": "Alle Treffer in der Liste zeigen",
-        "syntaxHint": "Mails eingrenzen mit"
+        "syntaxHint": "Mails eingrenzen mit",
+        "followUpPlaceholder": "Wann nachfassen? z. B. nächsten Freitag 9, in 3 Tagen …"
       },
       "pinContact": "Kontakt anheften",
       "pinContactNamed": "{name} anheften",
@@ -952,6 +962,10 @@
         "createTask": {
           "keywords": "aufgabe todo",
           "label": "E-Mail als Aufgabe anlegen"
+        },
+        "followUp": {
+          "keywords": "nachfassen erinnerung follow-up",
+          "label": "Nachfassen festlegen"
         }
       },
       "close": "Tastenkürzel schließen",

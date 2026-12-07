@@ -78,7 +78,7 @@ async function openFollowUpPicker() {
   await vi.waitFor(() => expect(document.body.querySelector('.context-menu')).not.toBeNull());
 
   const entry = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
-    .find((button) => button.textContent?.trim() === 'Follow up…');
+    .find((button) => (button.querySelector('.menu-item__label') ?? button).textContent?.trim() === 'Follow up…');
   expect(entry, 'the row context menu offers a follow-up entry').toBeDefined();
   entry!.click();
   await nextTick();

@@ -70,6 +70,7 @@ export const KEYBINDING_SPECS: readonly KeybindingSpec[] = [
   { action: 'trash', defaultBinding: '#', context: 'mail' },
   { action: 'pin', defaultBinding: '*', context: 'mail' },
   { action: 'priority', defaultBinding: 'P', context: 'mail' },
+  { action: 'followUp', defaultBinding: 'F', context: 'mail' },
   { action: 'fileTo', defaultBinding: 'v', context: 'mail' },
   { action: 'addToTopic', defaultBinding: 't', context: 'mail', aliasOf: 'fileTo' },
   { action: 'copyLink', defaultBinding: 'y', context: 'mail' },
