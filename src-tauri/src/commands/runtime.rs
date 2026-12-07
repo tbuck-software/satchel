@@ -16,7 +16,12 @@ pub fn runtime_capabilities() -> RuntimeCapabilitiesDto {
     let platform = current_platform();
     RuntimeCapabilitiesDto {
         platform,
-        capabilities: capabilities_for(platform),
+        capabilities: RuntimeCapabilities {
+            // Core cannot see this crate's feature: the plugin runtime is a
+            // build option here, not a property of the platform.
+            plugins: cfg!(all(desktop, feature = "plugins")),
+            ..capabilities_for(platform)
+        },
     }
 }
 
@@ -57,5 +62,11 @@ mod tests {
             format!("{:?}", current_platform()).to_ascii_lowercase()
         );
         assert!(value.get("capabilities").is_none());
+    }
+
+    #[test]
+    fn plugins_follow_the_cargo_feature_not_the_platform() {
+        let value = serde_json::to_value(runtime_capabilities()).unwrap();
+        assert_eq!(value["plugins"], cfg!(all(desktop, feature = "plugins")));
     }
 }

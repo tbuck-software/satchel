@@ -42,6 +42,9 @@ pub struct PluginDto {
 pub fn open_plugins_folder(app: tauri::AppHandle) -> CommandResult<()> {
     use tauri_plugin_opener::OpenerExt;
 
+    if !cfg!(all(desktop, feature = "plugins")) {
+        return Err(CommandError::new("backend.errors.pluginsUnavailable"));
+    }
     let unavailable = || CommandError::new("backend.errors.pluginsFolderUnavailable");
     let directory = crate::utils::profile_dir(&app)
         .map_err(|_| unavailable())?
@@ -256,6 +259,18 @@ impl From<PluginPermissionError> for CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(all(desktop, feature = "plugins")))]
+    #[test]
+    fn a_build_without_the_runtime_refuses_plugin_commands_with_a_stable_key() {
+        let error = crate::plugins::runtime::PluginRuntime::default()
+            .execute("satchel-plugin-pgp", "transform-message", "{}")
+            .expect_err("no runtime");
+        assert_eq!(
+            serde_json::to_value(CommandError::from(error)).expect("command error JSON"),
+            serde_json::json!({ "key": "backend.errors.pluginsUnavailable" })
+        );
+    }
 
     #[test]
     fn persistence_errors_use_a_stable_key_without_sql_details() {

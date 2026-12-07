@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::plugins::registry::{PluginCapability, PluginDisabledReason, RegisteredPlugin};
 
-/// Mobile has no executable plugin runtime, so no command capabilities apply.
+/// Without the `plugins` feature (and on mobile) nothing executes, so no
+/// command capabilities apply.
 pub fn enforced_plugin_capabilities() -> Vec<PluginCapability> {
     Vec::new()
 }
@@ -149,7 +150,7 @@ impl PluginRuntime {
         _command: &str,
         _payload: &str,
     ) -> Result<String, String> {
-        Err("executable plugins are not available on mobile".to_string())
+        Err("backend.errors.pluginsUnavailable".to_string())
     }
 
     pub fn transform_message(

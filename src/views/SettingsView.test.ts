@@ -104,6 +104,7 @@ const paneStubs = {
   MobileSyncSettings: paneStub('mobile-sync'),
   NotificationSettings: paneStub('notifications'),
   PluginManager: paneStub('plugins'),
+  PgpKeysSettings: paneStub('pgp'),
   ProviderFeaturesEditor: paneStub('provider-features'),
   RemoteImageAllowlist: paneStub('images'),
   RuleBuilder: paneStub('rules'),

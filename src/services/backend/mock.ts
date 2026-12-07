@@ -1820,8 +1820,9 @@ const handlers: Record<string, Handler> = {
     const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
     const platform = /Android/.test(agent) ? 'android' : /iPhone|iPad/.test(agent) ? 'ios' : 'macos';
     const mobile = platform !== 'macos';
+    // Production default: the plugin runtime is a Cargo feature that is off.
     return {
-      platform, mobile, tray: !mobile, autostart: !mobile, single_instance: !mobile, plugins: !mobile,
+      platform, mobile, tray: !mobile, autostart: !mobile, single_instance: !mobile, plugins: false,
       native_crypto: !mobile, background_sync: mobile, contacts: true, file_associations: !mobile,
       deep_links: mobile, push: mobile, directory_backup: false, document_backup: false,
     };

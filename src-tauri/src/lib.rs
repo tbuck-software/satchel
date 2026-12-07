@@ -204,11 +204,11 @@ pub fn run() {
             // after a compatibility check only, so a same-user process could
             // plant an entry. Release builds compile in memory (once per start,
             // on first use of a plugin); debug builds keep the cache for speed.
-            #[cfg(all(desktop, debug_assertions))]
+            #[cfg(all(desktop, feature = "plugins", debug_assertions))]
             let plugin_runtime = PluginRuntime::with_compilation_cache(
                 app.path().resolve("satchel/wasmtime", tauri::path::BaseDirectory::AppCache).ok(),
             );
-            #[cfg(not(all(desktop, debug_assertions)))]
+            #[cfg(not(all(desktop, feature = "plugins", debug_assertions)))]
             let plugin_runtime = PluginRuntime::default();
             let state = AppState::with_plugin_runtime(plugin_runtime);
             app.manage(state.clone());

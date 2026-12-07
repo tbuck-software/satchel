@@ -41,6 +41,7 @@ const PushDevices = defineAsyncComponent(() => import('@/components/settings/Pus
 const MobileSyncSettings = defineAsyncComponent(() => import('@/components/settings/MobileSyncSettings.vue'));
 const NotificationSettings = defineAsyncComponent(() => import('@/components/settings/NotificationSettings.vue'));
 const PluginManager = defineAsyncComponent(() => import('@/components/settings/PluginManager.vue'));
+const PgpKeysSettings = defineAsyncComponent(() => import('@/components/settings/PgpKeysSettings.vue'));
 const RemoteImageAllowlist = defineAsyncComponent(() => import('@/components/settings/RemoteImageAllowlist.vue'));
 const RuleBuilder = defineAsyncComponent(() => import('@/components/settings/RuleBuilder.vue'));
 const SweepRulesEditor = defineAsyncComponent(() => import('@/components/settings/SweepRulesEditor.vue'));
@@ -214,7 +215,7 @@ onBeforeUnmount(() => unregisterFilter?.());
         <ContactAvatarSettings v-else-if="activeSection === 'contacts'" />
         <template v-else-if="activeSection === 'encryption'">
           <section class="settings-subsection"><SmimeManager /></section>
-          <section class="settings-subsection"><PluginManager only="pgp" @open-integrations="openSection('plugins')" /></section>
+          <section class="settings-subsection"><PgpKeysSettings /></section>
         </template>
         <TemplatesEditor v-else-if="activeSection === 'templates'" />
         <template v-else-if="activeSection === 'notifications'">
@@ -242,7 +243,7 @@ onBeforeUnmount(() => unregisterFilter?.());
           <section class="settings-subsection"><RuleBuilder /></section>
           <section class="settings-subsection"><SweepRulesEditor /></section>
         </template>
-        <PluginManager v-else-if="activeSection === 'plugins'" only="plugins" />
+        <PluginManager v-else-if="activeSection === 'plugins'" />
         <SmartFoldersEditor v-else-if="activeSection === 'smart-folders'" />
         <VacationSettings v-else-if="activeSection === 'vacation'" />
         <template v-else-if="activeSection === 'senders'">

@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+import { mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BackendPgpKey } from '@/services/backend';
+import { answerConfirms } from '@/test/dialogs';
+
+const backend = vi.hoisted(() => ({
+  backendErrorKey: vi.fn(() => null),
+  backendDeletePgpKey: vi.fn(),
+  backendGeneratePgpKey: vi.fn(),
+  backendImportPgpKeys: vi.fn(),
+  backendListPgpKeys: vi.fn(),
+  backendPgpEngineStatus: vi.fn(async () => ({ engine: 'builtin', available: true })),
+  backendUnlockPgpKeys: vi.fn(),
+  backendValidatePgpBundlePassphrase: vi.fn(),
+  translateBackendError: vi.fn(() => null),
+}));
+const toast = vi.hoisted(() => ({
+  info: vi.fn(),
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+}));
+const messages = vi.hoisted(() => ({ reloadPgpMessages: vi.fn(async () => {}) }));
+
+vi.mock('@/services/backend', () => backend);
+vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
+vi.mock('@/stores/messages', () => ({ useMessagesStore: () => messages }));
+
+import PgpKeysSettings from './PgpKeysSettings.vue';
+
+function pgpKey(overrides: Partial<BackendPgpKey> = {}): BackendPgpKey {
+  return {
+    id: 'key-1',
+    label: 'Alex (privat)',
+    key_type: 'private',
+    fingerprint: 'AAAABBBBCCCCDDDDEEEEFFFF0000111122223333',
+    user_ids: ['alex@example.com'],
+    has_passphrase: true,
+    is_unlocked: false,
+    is_expired: false,
+    can_encrypt: true,
+    created_at: '2026-08-01T10:00:00Z',
+    updated_at: '2026-08-01T10:00:00Z',
+    ...overrides,
+  };
+}
+
+async function renderWithKey(key: BackendPgpKey) {
+  backend.backendListPgpKeys.mockResolvedValue([key]);
+  const wrapper = mount(PgpKeysSettings);
+  await vi.waitFor(() => {
+    expect(wrapper.find('.key-card').exists()).toBe(true);
+  });
+  const deleteButton = wrapper
+    .findAll('.key-card-actions button')
+    .find((button) => button.text() === 'Delete');
+  if (!deleteButton) throw new Error('no delete button');
+  return { wrapper, deleteButton };
+}
+
+describe('PgpKeysSettings key deletion', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    backend.backendDeletePgpKey.mockResolvedValue(undefined);
+  });
+
+  it('deletes nothing when the confirmation is declined', async () => {
+    const confirmSpy = answerConfirms(false);
+    const { wrapper, deleteButton } = await renderWithKey(pgpKey());
+
+    await deleteButton.trigger('click');
+
+    expect(backend.backendDeletePgpKey).not.toHaveBeenCalled();
+    expect(wrapper.findAll('.key-card')).toHaveLength(1);
+    confirmSpy.stop();
+  });
+
+  it('names the fingerprint and the permanent loss before deleting a private key', async () => {
+    const confirmSpy = answerConfirms(true);
+    const { deleteButton } = await renderWithKey(pgpKey());
+
+    await deleteButton.trigger('click');
+
+    const question = confirmSpy.asked.mock.calls[0]?.[0]?.body ?? '';
+    expect(question).toContain('AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111 2222 3333');
+    expect(question).toContain('can never be opened again');
+    confirmSpy.stop();
+  });
+
+  it('deletes the confirmed key exactly once', async () => {
+    const confirmSpy = answerConfirms(true);
+    const { deleteButton } = await renderWithKey(pgpKey({ id: 'key-7' }));
+
+    await deleteButton.trigger('click');
+    await vi.waitFor(() => {
+      expect(backend.backendDeletePgpKey).toHaveBeenCalledTimes(1);
+    });
+
+    expect(backend.backendDeletePgpKey).toHaveBeenCalledWith('key-7');
+    confirmSpy.stop();
+  });
+
+  it('raises a toast when the deletion fails', async () => {
+    const confirmSpy = answerConfirms(true);
+    backend.backendDeletePgpKey.mockRejectedValue(new Error('keyring locked'));
+    const { deleteButton } = await renderWithKey(pgpKey());
+
+    await deleteButton.trigger('click');
+    await vi.waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Delete failed: keyring locked');
+    });
+    confirmSpy.stop();
+  });
+});
+
+describe('PgpKeysSettings', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey()]);
+  });
+
+  it('reloads cached encrypted messages when a private key is unlocked', async () => {
+    backend.backendUnlockPgpKeys.mockResolvedValue({ unlocked: 1, key_ids: ['key-1'] });
+    const { wrapper } = await renderWithKey(pgpKey());
+    const unlock = wrapper.findAll('.key-card-actions button').find((button) => button.text() === 'Unlock');
+    await unlock!.trigger('click');
+    await vi.waitFor(() => expect(messages.reloadPgpMessages).toHaveBeenCalledOnce());
+  });
+
+  it('puts existing keys before import and generation and omits plugin internals', async () => {
+    const { wrapper } = await renderWithKey(pgpKey({ is_unlocked: true }));
+    const text = wrapper.text();
+    expect(text.indexOf('Stored keys')).toBeLessThan(text.indexOf('Import keys'));
+    expect(text).not.toContain('read_threads');
+    expect(text).not.toContain('Webhooks');
+  });
+});
+
+
+describe('PgpKeysSettings without the plugin runtime', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey()]);
+  });
+
+  it('lists, imports and generates keys without asking for any plugin', async () => {
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.find('.key-card').exists()).toBe(true));
+    expect(wrapper.text()).toContain('Import keys');
+    expect(wrapper.text()).toContain('Generate');
+    expect(wrapper.text()).not.toContain('plugin');
+  });
+});

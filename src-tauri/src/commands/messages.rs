@@ -3405,7 +3405,7 @@ mod tests {
 
     use super::{is_owned_sender, normalize_recipients, parse_raw_message_body, raw_header_block};
 
-    #[cfg(desktop)]
+    #[cfg(all(desktop, feature = "plugins"))]
     #[test]
     fn a_failing_transform_explains_itself_and_the_next_plugin_still_runs() {
         use crate::plugins::runtime::PluginRuntime;
@@ -3451,6 +3451,21 @@ mod tests {
         assert_eq!(attempted, ["first-plugin", "second-plugin"]);
     }
 
+    #[test]
+    fn encrypted_mail_keeps_a_native_unlock_action_without_any_plugin() {
+        let runtime = crate::plugins::runtime::PluginRuntime::default();
+        for (has_key, expected) in [(true, "key_available_locked"), (false, "encrypted_no_key")] {
+            let mut dto = super::map_stored_message_row(stored_body_record(
+                Some("-----BEGIN PGP MESSAGE-----\nciphertext\n-----END PGP MESSAGE-----".into()),
+                None,
+            ));
+            super::apply_message_plugins(&runtime, &[], has_key, &mut dto);
+            assert_eq!(dto.pgp_state.as_deref(), Some(expected));
+            assert!(dto.pgp_error_detail.is_none());
+        }
+    }
+
+    #[cfg(all(desktop, feature = "plugins"))]
     #[test]
     fn encrypted_mail_keeps_a_native_unlock_action_when_the_pgp_plugin_is_denied() {
         let runtime = crate::plugins::runtime::PluginRuntime::default();
