@@ -54,15 +54,10 @@ jobs:
           node scripts/check-migrations.mjs "$base"
 
   frontend:
-    name: Frontend (types, unit, smoke)
+    name: Frontend (types, unit, CSP, i18n)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-
-      - name: Isolate Playwright browser cache
-        # Other jobs on this runner may install a different Playwright version.
-        # Set this for all later steps so their cleanup cannot remove our browsers.
-        run: echo "PLAYWRIGHT_BROWSERS_PATH=${RUNNER_TEMP}/satchel-playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
 
       - uses: pnpm/action-setup@v6
 
@@ -109,57 +104,15 @@ jobs:
       - name: Unit tests
         run: pnpm exec vitest run
 
-      - name: Install Playwright browsers
-        # WebKit as well: the mail renderer is covered in both engines because
-        # the app ships on WKWebView, where listeners inside the scriptless
-        # sandboxed mail frame never fire.
-        run: pnpm exec playwright install --with-deps chromium webkit
-
-      - name: Choose isolated Playwright ports
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const net = require('node:net');
-          const servers = [];
-          const reserve = () => new Promise((resolve, reject) => {
-            const server = net.createServer();
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', () => resolve(server));
-          });
-          (async () => {
-            try {
-              servers.push(await reserve());
-              servers.push(await reserve());
-              servers.push(await reserve());
-              const [smoke, csp, i18n] = servers.map((server) => server.address().port);
-              fs.appendFileSync(process.env.GITHUB_ENV,
-                `SATCHEL_SMOKE_PORT=${smoke}\nSATCHEL_CSP_PORT=${csp}\nSATCHEL_I18N_PORT=${i18n}\n`);
-            } finally {
-              await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-            }
-          })().catch((error) => {
-            console.error(error);
-            process.exitCode = 1;
-          });
-          NODE
-
-      - name: Smoke tests
-        run: pnpm run test:smoke
-
-      # Flaky attempts pass on retry and leave no trace in the log; keep their context.
-      - name: Keep smoke test output
-        if: always()
-        uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/playwright-setup
         with:
-          name: smoke-output
-          path: output/playwright/smoke
-          if-no-files-found: ignore
-          retention-days: 7
+          browsers: chromium webkit
 
       # Verifies the production CSP against the real build. A policy that
       # blocks the app's own assets otherwise only shows up in the desktop app.
+      # Serves the dist/ built above; `test:csp` alone would build it again.
       - name: CSP tests
-        run: pnpm run test:csp
+        run: pnpm run test:csp:run
 
       # The independent check of the split catalogue (ADR 0017): a mock
       # production build, chunks precompiled and hashed as they ship, crawled
@@ -178,6 +131,54 @@ jobs:
           # Failure output is useful immediately, but keeping it longer adds
           # little value and consumes the account-wide Actions storage quota.
           retention-days: 1
+
+  # The browser suite is the longest job, so it runs as shards beside the
+  # frontend job. Each test builds its own page and mock backend state, so
+  # workers within a shard do not share anything but the Vite dev server.
+  smoke:
+    name: Smoke (${{ matrix.project }} ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SATCHEL_SMOKE_WORKERS: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: chromium, shard: 1/3, browsers: chromium }
+          - { project: chromium, shard: 2/3, browsers: chromium }
+          - { project: chromium, shard: 3/3, browsers: chromium }
+          - { project: webkit-mail, shard: 1/2, browsers: webkit }
+          - { project: webkit-mail, shard: 2/2, browsers: webkit }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/playwright-setup
+        with:
+          browsers: ${{ matrix.browsers }}
+
+      - name: Smoke tests
+        run: pnpm run test:smoke --project ${{ matrix.project }} --shard ${{ matrix.shard }}
+
+      # Flaky attempts pass on retry and leave no trace in the log; keep their context.
+      - name: Keep smoke test output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-output-${{ matrix.project }}-${{ strategy.job-index }}
+          path: output/playwright/smoke
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The release builds the Windows installer from this frontend build. Vite
   # writes module ids with `/` there and `path` with `\`, so build-time
@@ -236,6 +237,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          # Pull requests restore main's cache; only main writes it, so the
+          # 10 GB repository quota is not spent on per-branch copies.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Compile native event handlers on both platforms, even when the full
       # backend test job runs on macOS.
       - name: Check native targets
@@ -259,6 +263,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          # Pull requests restore main's cache; only main writes it, so the
+          # 10 GB repository quota is not spent on per-branch copies.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v7
         with:
