@@ -2,7 +2,7 @@
 import AddContactDialog from '@/components/contacts/AddContactDialog.vue';
 import ListRowButton from '@/components/ui/ListRowButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { Mails, Pin, Settings, UserPlus, Users } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import Avatar from '@/components/common/Avatar.vue';
@@ -220,9 +220,19 @@ async function deleteContact(email: string) {
 const scrollRef = ref<HTMLElement | null>(null);
 const profilePerson = ref<Participant | null>(null);
 /** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
+let profileOpener: HTMLElement | null = null;
 function openProfile(email: string) {
   const contact = contactGroups.value.flatMap((group) => group.contacts).find((item) => item.email === email);
+  profileOpener = document.activeElement as HTMLElement | null;
   profilePerson.value = { name: contact?.name ?? '', email };
+  // The sheet does not trap focus; without this the next key still lands on the row behind it.
+  void nextTick(() => document.querySelector<HTMLElement>('.person-profile button')?.focus());
+}
+function closeProfile() {
+  profilePerson.value = null;
+  const opener = profileOpener;
+  profileOpener = null;
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
 usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => void deleteContact(email) });
 </script>
@@ -350,7 +360,7 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
       v-if="profilePerson"
       open
       :person="profilePerson"
-      @dismiss="profilePerson = null"
+      @dismiss="closeProfile"
       @navigate="profilePerson = null"
     />
   </section>

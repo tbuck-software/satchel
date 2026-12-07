@@ -77,8 +77,11 @@ test('Contacts: j and k move through the rows and Delete asks before removing a 
   const profile = page.getByRole('dialog').filter({ hasText: 'keyboard@example.test' });
   await expect(profile.first()).toBeVisible();
   await expect(page).toHaveURL(/\/contacts/);
+  // Focus moves into the profile, and comes back to the row when it closes.
+  await expect(page.locator('.person-profile button').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(profile).toHaveCount(0);
+  await expect(stored).toBeFocused();
 
   await stored.focus();
   await page.keyboard.press('Delete');

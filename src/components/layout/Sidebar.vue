@@ -433,6 +433,14 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
   }
 }
 
+/* No hover to reveal it: show the control, so an unpinned contact can be pinned. */
+@media (hover: none) {
+  .contact-pin {
+    opacity: .6;
+    pointer-events: auto;
+  }
+}
+
 .contact-pin--pinned {
   opacity: 1;
   pointer-events: auto;

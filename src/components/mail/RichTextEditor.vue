@@ -209,7 +209,7 @@ editor.value = new Editor({
       // Cmd/Ctrl+K is the link dialog here, not the command palette.
       if (isLinkShortcut(event)) {
         event.preventDefault();
-        if (!composerNestedDialogOpen()) openLinkDialog();
+        if (!composerNestedDialogOpen(view.dom)) openLinkDialog();
         return true;
       }
       if (isPlainPasteShortcut(event)) {

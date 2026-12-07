@@ -27,9 +27,15 @@ export function composerChordKind(event: KeyboardEvent): 'link' | 'template' | n
   return null;
 }
 
-/** A dialog other than the composer's own window is open on top of it. */
-export function composerNestedDialogOpen(): boolean {
-  const root = active?.root() ?? null;
+/**
+ * A dialog other than the composer's own window is open on top of it. With an
+ * `origin`, only an editor inside that composer counts: a signature editor in
+ * Settings, or one with no composer at all, keeps its own keys.
+ */
+export function composerNestedDialogOpen(origin?: Element | null): boolean {
+  if (!active) return false;
+  const root = active.root();
+  if (origin && root && !root.contains(origin)) return false;
   return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]'))
     .some((dialog) => !(root && dialog.contains(root)) && !dialog.hasAttribute('hidden'));
 }

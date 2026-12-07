@@ -39,4 +39,19 @@ describe('composer chords', () => {
     expect(composerNestedDialogOpen()).toBe(false);
     unregister();
   });
+
+  it('leaves an editor outside the composer, or with no composer at all, its own Cmd+K', () => {
+    document.body.innerHTML = `
+      <div role="dialog" id="settings"><div id="signature"></div></div>
+      <div role="dialog"><section id="root"></section></div>`;
+    const signature = document.getElementById('signature')!;
+    // No composer registered: nothing can be nested over it.
+    expect(composerNestedDialogOpen(signature)).toBe(false);
+
+    const unregister = registerComposerChords({ root: () => document.getElementById('root'), insertLink: vi.fn(), insertTemplate: vi.fn() });
+    expect(composerNestedDialogOpen()).toBe(true);
+    expect(composerNestedDialogOpen(signature)).toBe(false);
+    expect(composerNestedDialogOpen(document.getElementById('root'))).toBe(true);
+    unregister();
+  });
 });
