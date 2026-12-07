@@ -218,6 +218,7 @@ pub fn registered_repairs() -> &'static [DataRepair] {
         crate::spam::bootstrap::SPAM_BOOTSTRAP,
         super::known_senders::KNOWN_SENDERS_SENT,
         OUTLOOK_CALENDAR_RESYNC,
+        CALENDAR_RESYNC_REMINDERS,
         super::sent_copies::SENT_LOCAL_COPIES,
         super::attachment_flag::LISTED_ATTACHMENT_FLAGS,
         super::attachment_flag::ATTACHMENT_CID_BOUNDARY_FLAGS,
@@ -600,6 +601,14 @@ fn outlook_calendar_resync_block<'c>(
         Ok(None)
     })
 }
+
+/// The same once-only resync for migration 0245: reminders and answers come
+/// from fields the stored Outlook rows were mirrored without.
+pub const CALENDAR_RESYNC_REMINDERS: DataRepair = DataRepair {
+    name: "calendar_resync_reminders",
+    block: outlook_calendar_resync_block,
+    prepare: None,
+};
 
 pub const FTS_PREFIX: DataRepair = DataRepair {
     name: "fts_prefix",
