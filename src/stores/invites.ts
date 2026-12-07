@@ -1,6 +1,7 @@
 import { orderedLoad } from './internal/orderedLoad';
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { hasOptionalGrant } from '@/utils/oauthGrants';
 import {
   backendListInvites,
   backendListCalendarEvents,
@@ -8,6 +9,7 @@ import {
   backendCreateCalendarEvent,
   backendDeleteCalendarEvent,
   backendRespondToCalendarEvent,
+  backendOauthStatus,
   backendImportIcs,
   backendCommandsAvailable,
   backendRespondToInvite,
@@ -106,6 +108,12 @@ export const useInvitesStore = defineStore('invites', () => {
     if (scope && scope !== 'this') await load();
   }
 
+  /** Whether a Google account has granted Satchel write access to its calendar. */
+  async function calendarWriteGranted(accountId: string): Promise<boolean> {
+    const status = await backendOauthStatus(accountId);
+    return hasOptionalGrant('gmail', 'calendar_write', status.granted_scopes);
+  }
+
   /** Answer an invitation that sits on a provider calendar. */
   async function respondToEvent(id: string, response: 'accepted' | 'declined' | 'tentative') {
     return loader.mutate(async () => {
@@ -155,6 +163,7 @@ export const useInvitesStore = defineStore('invites', () => {
     createEvent,
     deleteEvent,
     respondToEvent,
+    calendarWriteGranted,
     importIcs,
     syncRemote,
   };

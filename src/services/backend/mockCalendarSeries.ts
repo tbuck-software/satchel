@@ -47,7 +47,8 @@ function daysInMonth(year: number, month: number): number {
 
 /** Starts of a series, the first one included, keeping the wall-clock time. */
 export function recurrenceStarts(first: Date, rule: MockRecurrence, now = Date.now()): Date[] {
-  const horizon = now + WINDOW_FUTURE_DAYS * DAY_MS;
+  // Measured from the later of now and the start, so a far-off series still shows.
+  const horizon = Math.max(now, first.getTime()) + WINDOW_FUTURE_DAYS * DAY_MS;
   const untilEnd = rule.until ? new Date(`${rule.until}T00:00`).getTime() + DAY_MS : Infinity;
   const limit = Math.min(rule.count ?? MAX_OCCURRENCES, MAX_OCCURRENCES);
   const out: Date[] = [];

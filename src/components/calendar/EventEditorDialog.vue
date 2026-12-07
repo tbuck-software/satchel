@@ -21,7 +21,7 @@ import AppBanner from '@/components/ui/AppBanner.vue';
 import { useI18n } from 'vue-i18n';
 import { useUiStore } from '@/stores/ui';
 import { useSettingsStore } from '@/stores/settings';
-import type { RecurrenceInput } from '@/services/backend';
+import type { RecurrenceInput } from '@/types/calendar';
 import {
   REMINDER_PRESETS,
   isPresetReminder,
@@ -95,17 +95,18 @@ const dialogRef = ref<HTMLElement | null>(null);
 // Reminder: one lead time. A stored list with more entries stays as it is
 // until the user picks something here.
 const reminderChoice = ref('none');
-const customAmount = ref('30');
+// Number inputs hand back numbers once edited, strings before.
+const customAmount = ref<string | number>('30');
 const customUnit = ref<ReminderUnit>('minutes');
 const remindersTouched = ref(false);
 const extraReminders = ref(false);
 
 const recurrenceFrequency = ref<RecurrenceFrequency>('none');
-const recurrenceInterval = ref('1');
+const recurrenceInterval = ref<string | number>('1');
 const recurrenceDays = ref<string[]>([]);
 const recurrenceEnd = ref<'never' | 'until' | 'count'>('never');
 const recurrenceUntil = ref('');
-const recurrenceCount = ref('10');
+const recurrenceCount = ref<string | number>('10');
 
 const weekdayLabels = computed(() => WEEKDAYS.map((code, index) => ({
   code,
@@ -123,7 +124,7 @@ const reminderOptions = computed(() => [
 const reminderMinutes = computed<number | null | undefined>(() => {
   if (reminderChoice.value === 'none') return null;
   if (reminderChoice.value === 'custom') {
-    const amount = customAmount.value.trim();
+    const amount = String(customAmount.value).trim();
     return amount === '' ? undefined : joinReminder(Number(amount), customUnit.value) ?? undefined;
   }
   return Number(reminderChoice.value);

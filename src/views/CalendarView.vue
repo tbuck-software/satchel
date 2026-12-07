@@ -11,8 +11,6 @@ import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
-import { backendOauthStatus } from '@/services/backend';
-import { hasOptionalGrant } from '@/utils/oauthGrants';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
@@ -322,11 +320,7 @@ function isGoogleCalendarAccount(accountId: string | null | undefined): boolean 
 async function refreshWriteGrant(accountId: string | null | undefined) {
   if (!accountId || !isGoogleCalendarAccount(accountId) || writeGranted.value[accountId] !== undefined) return;
   try {
-    const status = await backendOauthStatus(accountId);
-    writeGranted.value = {
-      ...writeGranted.value,
-      [accountId]: hasOptionalGrant('gmail', 'calendar_write', status.granted_scopes),
-    };
+    writeGranted.value = { ...writeGranted.value, [accountId]: await invites.calendarWriteGranted(accountId) };
   } catch {
     // Unknown stays unknown; a refused write reports the missing grant itself.
   }

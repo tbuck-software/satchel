@@ -737,7 +737,7 @@
       "min5": "5 Minuten vorher",
       "none": "Keine Erinnerung",
       "open": "Öffnen",
-      "several": "Dieser Termin hat mehrere Erinnerungen. Sie bleiben unverändert, solange du hier keine wählst.",
+      "several": "Dieser Termin hat mehrere Erinnerungen. Die bestehenden bleiben unverändert, solange du hier keine wählst.",
       "toast": "Erinnerung: {title}",
       "toastTimed": "Erinnerung: {title} um {time}",
       "unitDays": "Tage",

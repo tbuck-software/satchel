@@ -678,7 +678,7 @@
         "beforeHours": "{count} Stunde vorher | {count} Stunden vorher",
         "beforeDays": "{count} Tag vorher | {count} Tage vorher",
         "invalid": "Gib eine Erinnerung zwischen 0 Minuten und 4 Wochen ein.",
-        "several": "Dieser Termin hat mehrere Erinnerungen. Sie bleiben unverändert, solange du hier keine wählst.",
+        "several": "Dieser Termin hat mehrere Erinnerungen. Die bestehenden bleiben unverändert, solange du hier keine wählst.",
         "toast": "Erinnerung: {title}",
         "toastTimed": "Erinnerung: {title} um {time}",
         "open": "Öffnen"

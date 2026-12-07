@@ -4,6 +4,8 @@ import type { CalendarSourceRecord as WireCalendarSourceRecord } from '../servic
 import type { OptionalWireFields } from '../services/backend/wireTypes';
 import type { GoogleCalendarSyncSummary as WireGoogleCalendarSyncSummary } from '../services/backend/generated/app/commands/calendar/GoogleCalendarSyncSummary';
 import type { TrayCalendarEventDto as WireTrayCalendarEventDto } from '../services/backend/generated/app/commands/tray/TrayCalendarEventDto';
+export type { RecurrenceInput } from '../services/backend/generated/core/calendar/RecurrenceInput';
+export type { RecurrenceScope } from '../services/backend/generated/core/calendar/RecurrenceScope';
 export type CalendarViewMode = 'month' | 'week' | 'day';
 
 export type BackendCalendarInvite = OptionalWireFields<WireCalendarInviteRecord, 'message_id' | 'organizer_email' | 'organizer_name' | 'summary' | 'description' | 'location' | 'starts_at' | 'ends_at' | 'method' | 'cancelled' | 'recurrence_id' | 'recurring' | 'recurrence_unbounded' | 'sequence'>;
