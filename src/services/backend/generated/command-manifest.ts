@@ -2120,6 +2120,10 @@ export default {
                 }
             }
         },
+        "reset_stored_credentials": {
+            "kind": "object",
+            "fields": {}
+        },
         "resolve_message_link": {
             "kind": "object",
             "fields": {

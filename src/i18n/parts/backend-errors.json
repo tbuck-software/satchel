@@ -4,7 +4,10 @@
       "errors": {
         "accountConfigurationInvalid": "The account configuration is invalid.",
         "accountCredentialAccessFailed": "The saved account credentials could not be accessed. Please try again.",
-        "credentialKeyMissing": "The key that protects stored sign-ins is missing, so Satchel will not create a new one. Restore the keychain entry or a backup that includes the master key.",
+        "credentialKeyMissing": "The key that protects stored sign-ins is missing or does not match this database, so Satchel will not create a new one. Restore the keychain entry or a backup that includes the master key.",
+        "credentialKeyUnavailable": "The system keychain could not be reached. Unlock it and try again.",
+        "credentialsReset": "The saved sign-in was cleared. Sign in to this account again.",
+        "credentialsResetNotNeeded": "The credential key is working; nothing was reset.",
         "accountNotFound": "The account was not found.",
         "accountVisibilityInvalid": "Choose valid weekdays and a time window that ends later on the same day.",
         "accountNotImap": "This account does not use IMAP.",
@@ -346,7 +349,10 @@
       "errors": {
         "accountConfigurationInvalid": "Die Kontokonfiguration ist ungültig.",
         "accountCredentialAccessFailed": "Auf die gespeicherten Zugangsdaten des Kontos konnte nicht zugegriffen werden. Bitte versuche es erneut.",
-        "credentialKeyMissing": "Der Schlüssel, der gespeicherte Anmeldungen schützt, fehlt. Satchel legt deshalb keinen neuen an. Stelle den Schlüsselbund-Eintrag oder eine Sicherung mit dem Master-Key wieder her.",
+        "credentialKeyMissing": "Der Schlüssel, der gespeicherte Anmeldungen schützt, fehlt oder passt nicht zu dieser Datenbank. Satchel legt deshalb keinen neuen an. Stelle den Schlüsselbund-Eintrag oder eine Sicherung mit dem Master-Key wieder her.",
+        "credentialKeyUnavailable": "Der Schlüsselbund des Systems ist nicht erreichbar. Entsperre ihn und versuche es erneut.",
+        "credentialsReset": "Die gespeicherte Anmeldung wurde gelöscht. Melde dich bei diesem Konto neu an.",
+        "credentialsResetNotNeeded": "Der Schlüssel für die Zugangsdaten funktioniert; es wurde nichts zurückgesetzt.",
         "accountNotFound": "Das Konto wurde nicht gefunden.",
         "accountVisibilityInvalid": "Wähle gültige Wochentage und ein Zeitfenster, das am selben Tag später endet.",
         "accountNotImap": "Dieses Konto verwendet kein IMAP.",

@@ -4,6 +4,10 @@ export type CredentialsStatus = {
     encrypted_accounts: number;
     plaintext_accounts: number;
     master_key_present: boolean;
+    /**
+     * The key is gone, not merely unreachable: only a reset or a backup recovers.
+     */
+    master_key_lost: boolean;
     database_bytes: number;
     /**
      * A restore is staged and takes effect on the next start.

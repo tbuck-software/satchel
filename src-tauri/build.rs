@@ -265,6 +265,7 @@ const COMMANDS: &[&str] = &[
     "cancel_pending_restore",
     "prune_backups",
     "credentials_status",
+    "reset_stored_credentials",
     "list_provider_labels",
     "refresh_provider_labels",
     "create_provider_label",

@@ -5,6 +5,7 @@ import type { PlatformDataResult as WirePlatformDataResult } from './generated/a
 import type { BackupEntry as WireBackupEntry } from './generated/app/commands/backup/BackupEntry';
 import type { RestoreStaged as WireRestoreStaged } from './generated/app/commands/backup/RestoreStaged';
 import type { CredentialsStatus as WireCredentialsStatus } from './generated/app/commands/backup/CredentialsStatus';
+import type { CredentialsResetReport as WireCredentialsResetReport } from './generated/app/commands/backup/CredentialsResetReport';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 
@@ -81,6 +82,9 @@ export type BackendRestoreStaged = WireRestoreStaged;
 
 
 export type BackendCredentialsStatus = WireCredentialsStatus;
+
+
+export type BackendCredentialsResetReport = WireCredentialsResetReport;
 
 
 /**
@@ -160,4 +164,10 @@ export async function backendPruneBackups(dir: string, keep: number): Promise<st
 
 export async function backendCredentialsStatus(): Promise<BackendCredentialsStatus> {
   return invoke<BackendCredentialsStatus>('credentials_status');
+}
+
+
+/** Clear the secrets a lost master key sealed, keep mail, mint a new key. */
+export async function backendResetStoredCredentials(): Promise<BackendCredentialsResetReport> {
+  return invoke<BackendCredentialsResetReport>('reset_stored_credentials');
 }
