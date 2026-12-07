@@ -183,7 +183,8 @@ pub async fn execute_send_action(
 
     // Decide where the Sent copy comes from before send consumes the message —
     // SMTP-only accounts need it APPENDed to the remote Sent folder below.
-    let sent_copy = (account.provider == "imap").then(|| sent_copy_source(&outgoing));
+    let sent_copy = (account.provider == "imap" && !provider.submission_files_sent_copy())
+        .then(|| sent_copy_source(&outgoing));
 
     // Point of no return. Before this line a crash cannot have produced a
     // delivery, so recovery may send the row again; after it, it may not.
@@ -193,10 +194,9 @@ pub async fn execute_send_action(
         .await?;
     let wire_copy = provider.send_returning_wire_copy(outgoing).await?;
 
-    // SMTP doesn't file a Sent copy; without this the mail exists only in the
-    // local DB and is invisible in webmail/other clients. A failure must not
-    // fail the send — the mail IS out, and retrying this action would resend
-    // it — so the copy gets a queue row of its own that only ever appends.
+    // SMTP doesn't file a Sent copy; without one the mail exists only in the
+    // local DB. Queue the APPEND before anything slow: a crash after this row
+    // is stored still files the copy, and the queue retries a failed APPEND.
     if let Some(raw) = sent_copy.and_then(|source| source.resolve(wire_copy)) {
         // Same choice as the local copy, so the server copy can replace it.
         let folder_hint = satchel_core::db::sent_copies::preferred_sent_folder(pool, &account.id)
@@ -204,19 +204,17 @@ pub async fn execute_send_action(
             .ok()
             .flatten()
             .map(|folder| folder.remote_path);
-        if let Err(err) = provider.append_sent(&raw, folder_hint.as_deref()).await {
-            tracing::warn!(target: "outbox", "append to Sent failed, queued for retry: {err}");
-            if let Err(queue_err) = satchel_core::sync::remote_mutations::enqueue_append_sent(
-                pool,
-                &state.queue,
-                &account.id,
-                &raw,
-                folder_hint.as_deref(),
-            )
-            .await
-            {
-                tracing::error!(target: "outbox", "could not queue the Sent copy: {queue_err}");
-            }
+        if let Err(queue_err) = satchel_core::sync::remote_mutations::enqueue_append_sent(
+            pool,
+            &state.queue,
+            &account.id,
+            &raw,
+            folder_hint.as_deref(),
+        )
+        .await
+        {
+            // The mail is out; a failed send action would resend it.
+            tracing::error!(target: "outbox", "could not queue the Sent copy: {queue_err}");
         }
     }
 

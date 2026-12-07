@@ -3023,6 +3023,12 @@ impl MailProvider for ImapProvider {
         ))
     }
 
+    fn submission_files_sent_copy(&self) -> bool {
+        self.config.as_ref().is_some_and(|config| {
+            is_gmail_imap_host(&config.host) || smtp_host_files_sent_copy(&config.smtp.host)
+        })
+    }
+
     async fn set_flags(
         &self,
         _messages: &[MessageRef],
@@ -5846,6 +5852,16 @@ fn keyword_support(
 pub(crate) fn is_gmail_imap_host(host: &str) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     host == "imap.gmail.com" || host == "imap.googlemail.com" || host.ends_with(".googlemail.com")
+}
+
+/// SMTP hosts that save every accepted submission to Sent themselves: Gmail
+/// does so unconditionally, Exchange Online by default for SMTP AUTH.
+pub(crate) fn smtp_host_files_sent_copy(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "smtp.gmail.com" | "smtp.googlemail.com" | "smtp.office365.com" | "smtp-mail.outlook.com"
+    )
 }
 
 /// One copy in a folder's marker write.
@@ -10074,6 +10090,17 @@ Content-Type: text/html\r\n\r\n\
         use crate::providers::traits::WorkflowMarkerWrite::*;
         assert_eq!(report.targets, vec![Applied, Applied, Refused]);
         assert!(!report.refused_in_inbox);
+    }
+
+    #[test]
+    fn self_filing_smtp_hosts_are_recognised() {
+        assert!(super::smtp_host_files_sent_copy("smtp.gmail.com"));
+        assert!(super::smtp_host_files_sent_copy("SMTP.Office365.com."));
+        assert!(super::smtp_host_files_sent_copy("smtp-mail.outlook.com"));
+        assert!(!super::smtp_host_files_sent_copy("smtp.fastmail.com"));
+        assert!(!super::smtp_host_files_sent_copy(
+            "smtp.gmail.com.example.net"
+        ));
     }
 
     #[test]

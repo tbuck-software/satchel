@@ -778,6 +778,12 @@ pub trait MailProvider: Send + Sync {
         Ok(None)
     }
 
+    /// Whether the server files an accepted submission in Sent itself, so an
+    /// APPEND of our own would leave a second copy.
+    fn submission_files_sent_copy(&self) -> bool {
+        false
+    }
+
     async fn set_flags(&self, messages: &[MessageRef], flags: FlagUpdate) -> SyncResult<()>;
     /// Replace Satchel's Done/Snooze marker on these threads' copies with
     /// `marker`, leaving every other keyword or label alone, in one session.
