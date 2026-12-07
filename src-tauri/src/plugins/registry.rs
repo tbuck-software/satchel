@@ -885,19 +885,15 @@ mod tests {
     #[test]
     fn release_packaging_rejects_unsigned_builtin_plugins_even_in_debug_builds() {
         let root = tempfile::tempdir().expect("plugin packages");
-        for name in ["pgp"] {
-            let folder = root.path().join(name);
-            fs::create_dir_all(folder.join("dist")).expect("plugin folder");
-            fs::write(folder.join("dist/component.wasm"), b"component").expect("component");
-            fs::write(
-                folder.join("Cargo.toml"),
-                format!(
-                    "[package]\nname = \"satchel-plugin-{name}\"\nversion = \"0.1.0\"\n\n\
-                     [package.metadata.satchel]\ntrust = \"local_unsigned\"\n"
-                ),
-            )
-            .expect("manifest");
-        }
+        let folder = root.path().join("pgp");
+        fs::create_dir_all(folder.join("dist")).expect("plugin folder");
+        fs::write(folder.join("dist/component.wasm"), b"component").expect("component");
+        fs::write(
+            folder.join("Cargo.toml"),
+            "[package]\nname = \"satchel-plugin-pgp\"\nversion = \"0.1.0\"\n\n\
+             [package.metadata.satchel]\ntrust = \"local_unsigned\"\n",
+        )
+        .expect("manifest");
         let error =
             PluginRegistry::verify_release_packages(root.path()).expect_err("unsigned release");
         assert!(error.contains("is unsigned"), "{error}");
