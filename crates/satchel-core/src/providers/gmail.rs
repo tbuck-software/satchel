@@ -696,6 +696,21 @@ struct GmailAttachmentResponse {
     data: Option<String>,
 }
 
+/// History pages one run reads before it commits its progress and stops.
+///
+/// The cursor used to move only after the last page, and every touched message
+/// is fetched in full. A mailbox with tens of thousands of changes never
+/// finished inside the account timeout, discarded its work and started over.
+const MAX_HISTORY_PAGES_PER_RUN: usize = 25;
+
+fn max_history_pages_per_run() -> usize {
+    std::env::var("SATCHEL_GMAIL_HISTORY_PAGES")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(MAX_HISTORY_PAGES_PER_RUN)
+}
+
 #[derive(Debug, Deserialize)]
 struct GmailHistoryResponse {
     history: Option<Vec<GmailHistoryRecord>>,
@@ -707,6 +722,7 @@ struct GmailHistoryResponse {
 
 #[derive(Debug, Deserialize)]
 struct GmailHistoryRecord {
+    id: Option<String>,
     #[serde(rename = "messagesAdded")]
     messages_added: Option<Vec<GmailHistoryMessage>>,
     #[serde(rename = "messagesDeleted")]
@@ -1835,6 +1851,7 @@ impl MailProvider for GmailProvider {
         let mut messages = Vec::new();
         let mut removals = Vec::new();
         let mut snapshot_required = false;
+        let mut interruption = None::<String>;
         let mut latest_ts = cursor_state.latest_ts;
 
         // ---- Phase 1: incremental. Runs on every sync, backfill or not. ----
@@ -1843,6 +1860,10 @@ impl MailProvider for GmailProvider {
             if let Some(history_id) = plan.incremental_from.clone() {
                 let mut page_token = None::<String>;
                 history_synced = true;
+                let mut pages_read = 0usize;
+                // Across pages: a message touched again later is fetched once,
+                // and its fetched state already includes the later change.
+                let mut seen = std::collections::HashSet::<String>::new();
                 loop {
                     token = self.access_token().await?;
                     let payload = match self
@@ -1872,13 +1893,23 @@ impl MailProvider for GmailProvider {
                             snapshot_required = true;
                             break;
                         }
+                        // Pages already read are committed with the cursor.
+                        Err(err) if pages_read > 0 => {
+                            interruption = Some(err.to_string());
+                            break;
+                        }
                         Err(err) => return Err(err),
                     };
-                    let mut seen = std::collections::HashSet::<String>::new();
+                    let last_record_id = payload
+                        .history
+                        .as_ref()
+                        .and_then(|records| records.last())
+                        .and_then(|record| record.id.clone());
+                    let mut page_removals = Vec::new();
                     let mut items = Vec::new();
                     for record in payload.history.unwrap_or_default() {
                         for deleted in record.messages_deleted.unwrap_or_default() {
-                            removals.push(RemoteMessageRemoval {
+                            page_removals.push(RemoteMessageRemoval {
                                 remote_id: deleted.message.id,
                                 // messagesDeleted is mailbox-wide. It is not a
                                 // label removal, so every local label copy must go.
@@ -1894,30 +1925,50 @@ impl MailProvider for GmailProvider {
                             }
                         }
                     }
-                    let (page_messages, page_latest_ts, _detail_history_id) = self
+                    let (page_messages, page_latest_ts, _detail_history_id) = match self
                         .fetch_message_details(&client, &token, &self.account_key(&token), items)
-                        .await?;
-                    latest_ts = latest_ts.max(page_latest_ts);
-                    // Details may already reflect changes beyond this history
-                    // response. Only the completed feed authorizes progress.
-                    if payload
-                        .next_page_token
-                        .as_deref()
-                        .is_none_or(|token| token.trim().is_empty())
+                        .await
                     {
-                        cursor_state.history_id = Self::newest_history_id(
-                            cursor_state.history_id.take(),
-                            payload.history_id.clone(),
-                        );
-                    }
+                        Ok(details) => details,
+                        Err(err) if pages_read > 0 => {
+                            interruption = Some(err.to_string());
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    pages_read += 1;
+                    latest_ts = latest_ts.max(page_latest_ts);
+                    removals.extend(page_removals);
                     messages.extend(page_messages);
 
-                    match payload
+                    let next_page = payload
                         .next_page_token
-                        .filter(|value| !value.trim().is_empty())
-                    {
-                        Some(next) => page_token = Some(next),
-                        None => break,
+                        .filter(|value| !value.trim().is_empty());
+                    match next_page {
+                        // Details may already reflect changes beyond this
+                        // history response. Only the completed feed authorizes
+                        // the mailbox's current historyId.
+                        None => {
+                            cursor_state.history_id = Self::newest_history_id(
+                                cursor_state.history_id.take(),
+                                payload.history_id.clone(),
+                            );
+                            break;
+                        }
+                        Some(next) => {
+                            // Every record on this page is processed, so the
+                            // cursor may move to its last one.
+                            if let Some(id) = last_record_id {
+                                cursor_state.history_id = Self::newest_history_id(
+                                    cursor_state.history_id.take(),
+                                    Some(id),
+                                );
+                                if pages_read >= max_history_pages_per_run() {
+                                    break;
+                                }
+                            }
+                            page_token = Some(next);
+                        }
                     }
                 }
             }
@@ -2055,7 +2106,7 @@ impl MailProvider for GmailProvider {
             remote_uidvalidity: None,
             reset_folder: false,
             snapshot_required,
-            interruption: None,
+            interruption,
             next: SyncCheckpoint {
                 cursor: Self::finalize_cursor(cursor_state),
             },
