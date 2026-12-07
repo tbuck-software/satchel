@@ -53,6 +53,7 @@ fn parked_fingerprint(account_id: &str) -> Option<u64> {
     lock().as_ref()?.get(account_id).copied()
 }
 
+#[cfg(test)]
 pub(crate) async fn park(pool: &SqlitePool, account_id: &str) {
     if let Some(config) = stored_config(pool, account_id).await {
         park_with_config(account_id, &config);
