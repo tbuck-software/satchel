@@ -1304,3 +1304,70 @@ mod desktop_migration_tests {
         }
     }
 }
+
+/// Pins the stored `enc:v2` / `enc:v1` wire format: these vectors were produced
+/// before the aes-gcm 0.11 upgrade and must keep decrypting byte for byte.
+#[cfg(test)]
+mod aead_format_tests {
+    use super::*;
+
+    const KEY: [u8; 32] = [0x42; 32];
+    const NONCE: [u8; 12] = *b"satchel-nonc";
+    const PLAIN: &str = "p\u{e4}ssw\u{f6}rd-\u{1f511}";
+
+    /// Same construction as `encrypt_aead_with_key`, with a caller-chosen nonce.
+    fn seal(aad: &[u8]) -> String {
+        let cipher = Aes256Gcm::new_from_slice(&KEY).unwrap();
+        let nonce = Nonce::from_slice(&NONCE);
+        let ciphertext = cipher
+            .encrypt(
+                nonce,
+                aes_gcm::aead::Payload {
+                    msg: PLAIN.as_bytes(),
+                    aad,
+                },
+            )
+            .unwrap();
+        format!("{}:{}", STANDARD.encode(NONCE), STANDARD.encode(ciphertext))
+    }
+
+    // Produced by aes-gcm 0.10.3 for KEY, NONCE, PLAIN and the contexts below.
+    const V2: &str = "enc:v2:c2F0Y2hlbC1ub25j:EnqQTF8InLXF1mzAurOg8FNvgh6kSISp/SfLjQfJAA==";
+    const V1: &str = "enc:v1:c2F0Y2hlbC1ub25j:EnqQTF8InLXF1mzAurOg22vAgLZA/LU68hkGveiUXg==";
+
+    #[test]
+    fn stored_v2_ciphertext_still_decrypts() {
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(decrypt_with_key(V2, &KEY, ctx).unwrap(), PLAIN);
+    }
+
+    #[test]
+    fn stored_v2_ciphertext_is_bound_to_its_row() {
+        let other = SecretContext::account_config("acct-2");
+        assert!(decrypt_with_key(V2, &KEY, other).is_err());
+    }
+
+    #[test]
+    fn stored_v1_ciphertext_still_decrypts() {
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(decrypt_with_key(V1, &KEY, ctx).unwrap(), PLAIN);
+    }
+
+    #[test]
+    fn same_inputs_still_produce_the_stored_ciphertext() {
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(
+            format!("{ENCRYPTED_PREFIX}{}", seal(&ctx.associated_data())),
+            V2
+        );
+        assert_eq!(format!("{LEGACY_PREFIX}{}", seal(&[])), V1);
+    }
+
+    #[test]
+    fn round_trip_with_the_production_encrypt_path() {
+        let ctx = SecretContext::account_config("acct-1");
+        let sealed = encrypt_aead_with_key(PLAIN, &KEY, ctx).unwrap();
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(decrypt_with_key(&sealed, &KEY, ctx).unwrap(), PLAIN);
+    }
+}
