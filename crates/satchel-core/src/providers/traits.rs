@@ -645,17 +645,6 @@ impl WorkflowMarkerReport {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum MailEvent {
-    // Boxed: the envelope is ~580 bytes while every other variant is under 30,
-    // so an unboxed variant would size the whole broadcast channel to the
-    // largest case.
-    NewMessage(Box<MessageEnvelope>),
-    FlagsChanged { uid: u32, flags: Vec<String> },
-    MessageExpunged(u32),
-    FolderChanged(String),
-}
-
 /// Where a provider records that the server refused the account's
 /// credentials. Shared by every clone of the provider, so the sync run that
 /// built it can ask afterwards, and later logins of the same run can be
