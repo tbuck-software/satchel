@@ -9,42 +9,55 @@ import { useI18n } from 'vue-i18n';
 import {
   backendGetAccountSentCopyMode,
   backendSetAccountSentCopyMode,
-  translateBackendError,
   type BackendSentCopyMode,
 } from '@/services/backend';
+import { useConnectionStore } from '@/stores/connection';
+import AppButton from '@/components/ui/AppButton.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 
 const props = defineProps<{ accountId: string }>();
 const { t } = useI18n();
+const connection = useConnectionStore();
 
 const mode = ref<BackendSentCopyMode>('auto');
+const loaded = ref(false);
+const loadFailed = ref(false);
 const busy = ref(false);
-const error = ref('');
-const options = computed(() => [
-  { value: 'auto', label: t('accountSentCopy.auto') },
-  { value: 'append', label: t('accountSentCopy.append') },
-  { value: 'skip', label: t('accountSentCopy.skip') },
-]);
+// A read that returns after the user chose must not replace the choice.
+let choiceMade = false;
+const options = computed(() =>
+  (['auto', 'append', 'skip'] as const).map(value => ({
+    value,
+    label: t(`accountSentCopy.${value}`),
+    disabled: !loaded.value || busy.value,
+  })),
+);
 
-onMounted(async () => {
+async function load() {
+  loadFailed.value = false;
   try {
-    mode.value = await backendGetAccountSentCopyMode(props.accountId);
-  } catch (failure) {
-    error.value = translateBackendError(failure) ?? '';
+    const current = await backendGetAccountSentCopyMode(props.accountId);
+    if (!choiceMade) mode.value = current;
+    loaded.value = true;
+  } catch {
+    loadFailed.value = true;
   }
-});
+}
+
+onMounted(load);
 
 async function choose(next: string) {
-  if (busy.value) return;
+  if (busy.value || !loaded.value) return;
   const previous = mode.value;
   busy.value = true;
-  error.value = '';
+  choiceMade = true;
   mode.value = next as BackendSentCopyMode;
   try {
     await backendSetAccountSentCopyMode(props.accountId, mode.value);
+    connection.clearBackendError('accounts');
   } catch (failure) {
     mode.value = previous;
-    error.value = translateBackendError(failure) ?? '';
+    connection.reportBackendError('accounts', failure);
   } finally {
     busy.value = false;
   }
@@ -62,7 +75,10 @@ async function choose(next: string) {
       @update:model-value="choose"
     />
     <p class="sent-copy-settings__help">{{ t('accountSentCopy.help') }}</p>
-    <p v-if="error" class="sent-copy-settings__error" role="alert">{{ error }}</p>
+    <p v-if="loadFailed" class="sent-copy-settings__error" role="alert">
+      {{ t('accountSentCopy.loadFailed') }}
+      <AppButton size="sm" variant="link" @click="load">{{ t('accountSentCopy.retry') }}</AppButton>
+    </p>
   </section>
 </template>
 

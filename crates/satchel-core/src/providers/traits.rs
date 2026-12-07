@@ -856,7 +856,14 @@ pub trait MailProvider: Send + Sync {
     /// this — the SMTP server doesn't file a copy, so without it sent mail is
     /// invisible in webmail and other clients. API providers (Gmail/Outlook)
     /// file sent mail themselves; the default no-op is correct for them.
-    async fn append_sent(&self, _raw_rfc822: &[u8], _folder_hint: Option<&str>) -> SyncResult<()> {
+    ///
+    /// `retry` is true when an earlier attempt may have reached the server.
+    async fn append_sent(
+        &self,
+        _raw_rfc822: &[u8],
+        _folder_hint: Option<&str>,
+        _retry: bool,
+    ) -> SyncResult<()> {
         Ok(())
     }
 

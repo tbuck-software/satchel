@@ -44,6 +44,21 @@ pub(crate) async fn execute_queued_remote_mutation(
             })?;
         return Ok(());
     }
+    if let RemoteMutationPayload::AppendSent {
+        attempted: false, ..
+    } = &mutation
+    {
+        // Recorded before the first APPEND leaves: a later run repeats an
+        // append the server may have stored and must look before filing again.
+        sqlx::query(
+            "UPDATE sync_queue SET payload = json_set(payload, '$.attempted', json('true'))
+             WHERE id = ? AND status = 'sending'",
+        )
+        .bind(&action.id)
+        .execute(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    }
     let is_blocked_move = matches!(&mutation, RemoteMutationPayload::BlockedMove { .. });
     let mut workflow_move = match mutation {
         RemoteMutationPayload::WorkflowMove {

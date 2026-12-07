@@ -2764,18 +2764,32 @@ pub(crate) async fn persist_sent_message_record_in_transaction(
     let persisted = SentMessageRepository::persist_in_transaction(tx, request, reply_context)
         .await
         .map_err(sent_persistence_error)?;
-    FollowUpRepository::create_for_sent_message_in_transaction(
-        tx,
-        &account_id,
-        &persisted.thread_id,
-        &persisted.message_id,
-        input.follow_up_at.as_deref(),
-    )
-    .await
-    .map_err(|error| {
-        tracing::error!(error = ?error, "sent-message follow-up creation failed");
-        CommandError::new("backend.errors.sentMessagePostProcessingFailed")
-    })?;
+    // A savepoint: a reminder that cannot be stored must not undo the record
+    // of a mail that is already out.
+    {
+        use sqlx::Acquire as _;
+        let mut reminder = tx.begin().await.map_err(|error| {
+            tracing::error!(%error, "sent-message follow-up savepoint failed");
+            CommandError::new("backend.errors.sentMessagePostProcessingFailed")
+        })?;
+        match FollowUpRepository::create_for_sent_message_in_transaction(
+            &mut reminder,
+            &account_id,
+            &persisted.thread_id,
+            &persisted.message_id,
+            input.follow_up_at.as_deref(),
+        )
+        .await
+        {
+            Ok(()) => reminder.commit().await.map_err(|error| {
+                tracing::error!(%error, "sent-message follow-up commit failed");
+                CommandError::new("backend.errors.sentMessagePostProcessingFailed")
+            })?,
+            Err(error) => {
+                tracing::warn!(error = ?error, "sent-message follow-up creation failed; the mail is recorded without it");
+            }
+        }
+    }
     Ok(SendMessageResult {
         status: "sent".to_string(),
         thread_id: persisted.thread_id,

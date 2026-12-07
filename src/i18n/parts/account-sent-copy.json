@@ -5,7 +5,9 @@
       "auto": "Automatic",
       "append": "Satchel files it",
       "skip": "Server files it",
-      "help": "After sending, Satchel saves a copy in the Sent folder unless the mail server does it itself, as Gmail and Microsoft 365 do. Choose a fixed setting if your sent mail shows up twice or not at all."
+      "help": "After sending, Satchel saves a copy in the Sent folder unless the mail server does it itself, as Gmail and Microsoft 365 do. Choose a fixed setting if your sent mail shows up twice or not at all.",
+      "loadFailed": "The setting could not be loaded.",
+      "retry": "Try again"
     }
   },
   "de": {
@@ -14,7 +16,9 @@
       "auto": "Automatisch",
       "append": "Satchel legt sie ab",
       "skip": "Server legt sie ab",
-      "help": "Nach dem Senden legt Satchel eine Kopie im Ordner Gesendet ab, außer der Mailserver tut das selbst, wie Gmail und Microsoft 365. Wähle eine feste Einstellung, wenn gesendete Mails doppelt oder gar nicht erscheinen."
+      "help": "Nach dem Senden legt Satchel eine Kopie im Ordner Gesendet ab, außer der Mailserver tut das selbst, wie Gmail und Microsoft 365. Wähle eine feste Einstellung, wenn gesendete Mails doppelt oder gar nicht erscheinen.",
+      "loadFailed": "Die Einstellung konnte nicht geladen werden.",
+      "retry": "Erneut versuchen"
     }
   }
 }

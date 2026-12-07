@@ -1291,17 +1291,72 @@ pub async fn lock_remote_draft_sync() -> tokio::sync::MutexGuard<'static, ()> {
         .await
 }
 
-/// `delete_after_send` inside the caller's transaction, so a sent mail's draft
-/// goes with its Sent record. The caller commits and wakes the queue.
+/// Remove the draft a sent mail was composed from, inside the caller's
+/// transaction. Returns `false` and keeps the row when it is no longer that
+/// draft: another account's row, or one a UIDVALIDITY reset replaced under
+/// the same local id. The caller commits and wakes the queue.
 pub async fn delete_after_send_in_transaction(
     tx: &mut Transaction<'_, Sqlite>,
     queue: &SyncQueue,
+    account_id: &str,
     id: &str,
-) -> Result<(), String> {
+    reference: Option<&ContentReference>,
+) -> Result<bool, String> {
+    if !sent_draft_is_current(tx, account_id, id, reference).await? {
+        return Ok(false);
+    }
     delete_draft_in_transaction(tx, queue, id, false)
         .await
-        .map(|_| ())
+        .map(|_| true)
         .map_err(|error| error.encoded())
+}
+
+/// Same identity rule as restoring a queued snapshot: the saved reference must
+/// still describe the row, and a snapshot without one only matches a local row.
+async fn sent_draft_is_current(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    id: &str,
+    reference: Option<&ContentReference>,
+) -> Result<bool, String> {
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1)",
+    )
+    .bind(id)
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if !owned {
+        return Ok(false);
+    }
+    let Some(current) = ContentReference::find_on(tx, id).await? else {
+        return Ok(false);
+    };
+    Ok(match reference {
+        Some(saved) => saved.same_draft_identity(&current),
+        None => !current.is_remote_imap(),
+    })
+}
+
+/// The durable form of the cleanup: runs from the queue when the inline
+/// attempt after an accepted send could not finish.
+pub async fn cleanup_sent_draft(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    account_id: &str,
+    id: &str,
+    reference: Option<&ContentReference>,
+) -> Result<(), String> {
+    let _remote_guard = lock_remote_draft_sync().await;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    queue.wake_worker();
+    Ok(())
 }
 
 /// True when a background provider deletion must confirm before pruning the hidden local draft.

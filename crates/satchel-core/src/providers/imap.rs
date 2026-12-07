@@ -3057,6 +3057,7 @@ impl MailProvider for ImapProvider {
                 config.sent_copy,
                 &config.smtp.host,
                 &config.smtp.username,
+                &config.host,
                 &config.username,
             )
         })
@@ -3296,6 +3297,7 @@ impl MailProvider for ImapProvider {
         &self,
         raw_rfc822: &[u8],
         folder_hint: Option<&str>,
+        retry: bool,
     ) -> crate::sync::errors::SyncResult<()> {
         let mut session = self.login_session().await?;
         let folder = folder_hint.unwrap_or("Sent");
@@ -3308,7 +3310,7 @@ impl MailProvider for ImapProvider {
             session: &mut session,
             append_timeout,
         };
-        file_sent_copy(&mut ops, folder, raw_rfc822).await?;
+        file_sent_copy(&mut ops, folder, raw_rfc822, retry).await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
         Ok(())
     }
@@ -3716,6 +3718,22 @@ pub fn mail_tls_client_config(login: &str) -> Result<rustls::ClientConfig, Strin
 ///
 /// It is a bracketed protocol token (`NO [TRYCREATE] ...`), not prose, so a
 /// match on it is a match on the protocol, not on a server's wording.
+/// A `NO` on SELECT that says the mailbox does not exist.
+fn is_missing_mailbox_response(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "nonexistent",
+        "does not exist",
+        "doesn't exist",
+        "not exist",
+        "no such mailbox",
+        "unknown mailbox",
+        "[trycreate]",
+    ]
+    .iter()
+    .any(|needle| reason.contains(needle))
+}
+
 fn is_trycreate_response(error: &str) -> bool {
     error.to_ascii_uppercase().contains("[TRYCREATE]")
 }
@@ -5865,32 +5883,60 @@ pub(crate) fn is_gmail_imap_host(host: &str) -> bool {
     host == "imap.gmail.com" || host == "imap.googlemail.com" || host.ends_with(".googlemail.com")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelfFilingFamily {
+    Gmail,
+    Microsoft365,
+}
+
+fn bare_host(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
 /// SMTP hosts that save every accepted submission to Sent themselves: Gmail
 /// does so unconditionally, Exchange Online by default for SMTP AUTH.
+fn smtp_family(host: &str) -> Option<SelfFilingFamily> {
+    match bare_host(host).as_str() {
+        "smtp.gmail.com" | "smtp.googlemail.com" => Some(SelfFilingFamily::Gmail),
+        "smtp.office365.com" | "smtp-mail.outlook.com" => Some(SelfFilingFamily::Microsoft365),
+        _ => None,
+    }
+}
+
+fn imap_family(host: &str) -> Option<SelfFilingFamily> {
+    if is_gmail_imap_host(host) {
+        return Some(SelfFilingFamily::Gmail);
+    }
+    match bare_host(host).as_str() {
+        "outlook.office365.com" | "imap-mail.outlook.com" => Some(SelfFilingFamily::Microsoft365),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn smtp_host_files_sent_copy(host: &str) -> bool {
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    matches!(
-        host.as_str(),
-        "smtp.gmail.com" | "smtp.googlemail.com" | "smtp.office365.com" | "smtp-mail.outlook.com"
-    )
+    smtp_family(host).is_some()
 }
 
 /// Whether our own Sent APPEND would duplicate the server's copy.
 ///
-/// Decided by the submission host, and only when the SMTP login is the IMAP
-/// account itself: a relay login can file into a different mailbox, leaving
-/// this one without any copy.
+/// Automatic only when the submission and the mailbox belong to the same
+/// self-filing provider and the SMTP login is the IMAP account itself: a relay
+/// or another mailbox's login leaves this mailbox without any copy.
 pub(crate) fn submission_files_sent_copy(
     mode: SentCopyMode,
     smtp_host: &str,
     smtp_username: &str,
+    imap_host: &str,
     imap_username: &str,
 ) -> bool {
     match mode {
         SentCopyMode::Skip => true,
         SentCopyMode::Append => false,
         SentCopyMode::Auto => {
-            smtp_host_files_sent_copy(smtp_host)
+            let family = smtp_family(smtp_host);
+            family.is_some()
+                && family == imap_family(imap_host)
                 && smtp_username
                     .trim()
                     .eq_ignore_ascii_case(imap_username.trim())
@@ -5898,28 +5944,69 @@ pub(crate) fn submission_files_sent_copy(
     }
 }
 
+/// What a lookup of the copy in the Sent folder found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SentLookup {
+    /// The folder was searched, or does not exist: the copy is not there.
+    Absent,
+    /// A message with this identity is already filed.
+    Present,
+    /// The server did not answer the question.
+    Unknown(String),
+}
+
 /// What filing a Sent copy needs from the server.
 #[async_trait::async_trait]
 trait SentFolderOps: Send {
-    /// Whether `folder` already holds this Message-ID. Not knowing counts as no.
-    async fn holds_message_id(&mut self, folder: &str, message_id: &str) -> bool;
+    /// Whether `folder` holds this very message.
+    async fn lookup(&mut self, folder: &str, raw: &[u8], message_id: &str) -> SentLookup;
     async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<(), String>;
 }
 
-/// APPEND the copy unless the folder already has it. A restart or a lost ack
-/// repeats the job after the server stored the message, and appending again
-/// would file it twice.
+/// File the copy. `retry` says an earlier attempt may have reached the server:
+/// only then is the folder searched, because on a first attempt a hit would be
+/// someone else's message. A lookup that cannot settle the question stops the
+/// job for recovery instead of guessing between a duplicate and a lost copy.
 async fn file_sent_copy(
     ops: &mut dyn SentFolderOps,
     folder: &str,
     raw: &[u8],
-) -> Result<(), String> {
-    if let Some(id) = raw_message_id(raw) {
-        if ops.holds_message_id(folder, &id).await {
-            return Ok(());
+    retry: bool,
+) -> crate::sync::errors::SyncResult<()> {
+    if retry {
+        let Some(id) = raw_message_id(raw) else {
+            return Err(SyncError::Permanent(
+                "backend.errors.sentCopyUnverified".into(),
+            ));
+        };
+        match ops.lookup(folder, raw, &id).await {
+            SentLookup::Present => return Ok(()),
+            SentLookup::Absent => {}
+            SentLookup::Unknown(reason) => {
+                tracing::warn!("sent copy lookup inconclusive: {reason}");
+                return Err(SyncError::Transient(
+                    "backend.errors.sentCopyUnverified".into(),
+                ));
+            }
         }
     }
-    ops.append(folder, raw).await
+    ops.append(folder, raw).await.map_err(Into::into)
+}
+
+/// Header values that must agree for a stored message to be our copy.
+fn same_sent_identity(ours: &[u8], stored_header: &str) -> bool {
+    let head_end = ours
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or(ours.len());
+    let ours = String::from_utf8_lossy(&ours[..head_end]).into_owned();
+    ["Message-ID", "Date", "From"]
+        .iter()
+        .all(|name| match parse_raw_header_value(&ours, name) {
+            None => true,
+            Some(ours) => parse_raw_header_value(stored_header, name)
+                .is_some_and(|theirs| theirs.trim().eq_ignore_ascii_case(ours.trim())),
+        })
 }
 
 /// The `Message-ID` of a raw message, from the header block only.
@@ -5954,14 +6041,52 @@ struct ImapSentOps<'a> {
 
 #[async_trait::async_trait]
 impl SentFolderOps for ImapSentOps<'_> {
-    async fn holds_message_id(&mut self, folder: &str, message_id: &str) -> bool {
-        let selected = timeout(ImapProvider::op_timeout(), self.session.select(folder)).await;
-        if !matches!(selected, Ok(Ok(_))) {
-            return false;
+    async fn lookup(&mut self, folder: &str, raw: &[u8], message_id: &str) -> SentLookup {
+        match timeout(ImapProvider::op_timeout(), self.session.select(folder)).await {
+            Ok(Ok(_)) => {}
+            // A folder that is not there cannot hold the copy.
+            Ok(Err(async_imap::error::Error::No(reason)))
+                if is_missing_mailbox_response(&reason) =>
+            {
+                return SentLookup::Absent;
+            }
+            Ok(Err(error)) => return SentLookup::Unknown(format!("SELECT {folder}: {error}")),
+            Err(_) => return SentLookup::Unknown(format!("SELECT {folder} timed out")),
         }
-        ImapProvider::find_draft_uids(self.session, message_id)
-            .await
-            .is_ok_and(|uids| !uids.is_empty())
+        let uids = match ImapProvider::find_draft_uids(self.session, message_id).await {
+            Ok(uids) => uids,
+            Err(error) => return SentLookup::Unknown(format!("SEARCH: {error}")),
+        };
+        if uids.is_empty() {
+            return SentLookup::Absent;
+        }
+        let mut uids = uids.into_iter().collect::<Vec<_>>();
+        uids.sort_unstable();
+        let set = uids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let entries = match collect_imap_response(
+            ImapProvider::op_timeout(),
+            self.session.uid_fetch(&set, "(BODY.PEEK[HEADER])"),
+            "UID FETCH sent copy",
+        )
+        .await
+        {
+            Ok(entries) => entries,
+            Err(error) => return SentLookup::Unknown(error),
+        };
+        let found = entries.iter().any(|entry| {
+            entry
+                .header()
+                .is_some_and(|header| same_sent_identity(raw, &String::from_utf8_lossy(header)))
+        });
+        if found {
+            SentLookup::Present
+        } else {
+            SentLookup::Absent
+        }
     }
 
     async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<(), String> {
@@ -10226,14 +10351,26 @@ Content-Type: text/html\r\n\r\n\
     }
 
     struct FakeSentFolder {
-        stored: bool,
+        lookup: super::SentLookup,
+        lookups: usize,
         appended: usize,
+    }
+
+    impl FakeSentFolder {
+        fn new(lookup: super::SentLookup) -> Self {
+            Self {
+                lookup,
+                lookups: 0,
+                appended: 0,
+            }
+        }
     }
 
     #[async_trait::async_trait]
     impl super::SentFolderOps for FakeSentFolder {
-        async fn holds_message_id(&mut self, _folder: &str, _id: &str) -> bool {
-            self.stored
+        async fn lookup(&mut self, _folder: &str, _raw: &[u8], _id: &str) -> super::SentLookup {
+            self.lookups += 1;
+            self.lookup.clone()
         }
         async fn append(&mut self, _folder: &str, _raw: &[u8]) -> Result<(), String> {
             self.appended += 1;
@@ -10241,35 +10378,60 @@ Content-Type: text/html\r\n\r\n\
         }
     }
 
+    const RAW: &[u8] = b"Message-ID: <a@example.test>\r\nSubject: x\r\n\r\nbody";
+
     #[tokio::test]
     async fn a_sent_copy_the_server_already_stored_is_not_appended_again() {
-        let raw = b"Message-ID: <a@example.test>\r\nSubject: x\r\n\r\nbody";
+        use super::SentLookup::*;
         // The first attempt reached the server but its answer was lost.
-        let mut stored = FakeSentFolder {
-            stored: true,
-            appended: 0,
-        };
-        super::file_sent_copy(&mut stored, "Sent", raw)
+        let mut stored = FakeSentFolder::new(Present);
+        super::file_sent_copy(&mut stored, "Sent", RAW, true)
             .await
             .unwrap();
         assert_eq!(stored.appended, 0);
-        let mut missing = FakeSentFolder {
-            stored: false,
-            appended: 0,
-        };
-        super::file_sent_copy(&mut missing, "Sent", raw)
+        let mut missing = FakeSentFolder::new(Absent);
+        super::file_sent_copy(&mut missing, "Sent", RAW, true)
             .await
             .unwrap();
         assert_eq!(missing.appended, 1);
-        // Without a Message-ID there is nothing to look for.
-        let mut anonymous = FakeSentFolder {
-            stored: true,
-            appended: 0,
-        };
-        super::file_sent_copy(&mut anonymous, "Sent", b"Subject: x\r\n\r\nbody")
+    }
+
+    #[tokio::test]
+    async fn a_first_attempt_appends_without_searching() {
+        // A hit on a first attempt would be someone else's message.
+        let mut folder = FakeSentFolder::new(super::SentLookup::Present);
+        super::file_sent_copy(&mut folder, "Sent", RAW, false)
             .await
             .unwrap();
-        assert_eq!(anonymous.appended, 1);
+        assert_eq!((folder.lookups, folder.appended), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn an_inconclusive_lookup_keeps_the_job_instead_of_guessing() {
+        let mut folder = FakeSentFolder::new(super::SentLookup::Unknown("SELECT refused".into()));
+        super::file_sent_copy(&mut folder, "Sent", RAW, true)
+            .await
+            .expect_err("neither append nor drop the copy");
+        assert_eq!(folder.appended, 0);
+        // A copy without a Message-ID cannot be told apart from another one.
+        let mut anonymous = FakeSentFolder::new(super::SentLookup::Absent);
+        super::file_sent_copy(&mut anonymous, "Sent", b"Subject: x\r\n\r\nbody", true)
+            .await
+            .expect_err("unverifiable");
+        assert_eq!(anonymous.appended, 0);
+    }
+
+    #[test]
+    fn a_stored_message_must_match_the_copy_beyond_its_message_id() {
+        let ours = b"Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\nbody";
+        assert!(super::same_sent_identity(
+            ours,
+            "Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\nX-Other: 1\r\n\r\n"
+        ));
+        assert!(!super::same_sent_identity(
+            ours,
+            "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n"
+        ));
     }
 
     #[test]
@@ -10301,20 +10463,42 @@ Content-Type: text/html\r\n\r\n\
     fn the_submission_host_and_login_decide_whether_the_server_files_the_copy() {
         use super::{submission_files_sent_copy as files, SentCopyMode::*};
         let me = "me@example.test";
-        assert!(files(Auto, "smtp.gmail.com", me, me));
-        assert!(files(Auto, "smtp.office365.com", "ME@example.test", me));
+        assert!(files(Auto, "smtp.gmail.com", me, "imap.gmail.com", me));
+        assert!(files(
+            Auto,
+            "smtp.office365.com",
+            "ME@example.test",
+            "outlook.office365.com",
+            me
+        ));
         // Reading from Gmail but submitting through another relay: no copy
         // would exist without ours.
-        assert!(!files(Auto, "smtp.relay.example", me, me));
+        assert!(!files(Auto, "smtp.relay.example", me, "imap.gmail.com", me));
+        // Submitting through Gmail for a mailbox somewhere else.
+        assert!(!files(Auto, "smtp.gmail.com", me, "imap.example.test", me));
+        assert!(!files(
+            Auto,
+            "smtp.gmail.com",
+            me,
+            "outlook.office365.com",
+            me
+        ));
         // A different login can file into a different mailbox.
         assert!(!files(
             Auto,
             "smtp.office365.com",
             "shared@example.test",
+            "outlook.office365.com",
             me
         ));
-        assert!(files(Skip, "smtp.relay.example", me, me));
-        assert!(!files(Append, "smtp.gmail.com", me, me));
+        assert!(files(
+            Skip,
+            "smtp.relay.example",
+            me,
+            "imap.example.test",
+            me
+        ));
+        assert!(!files(Append, "smtp.gmail.com", me, "imap.gmail.com", me));
     }
 
     #[test]

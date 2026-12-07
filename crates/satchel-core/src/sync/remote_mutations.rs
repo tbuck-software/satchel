@@ -139,6 +139,18 @@ pub enum RemoteMutationPayload {
     AppendSent {
         raw_base64: String,
         folder_hint: Option<String>,
+        /// Set by the worker before the first attempt: a later run may be
+        /// repeating an APPEND the server already stored.
+        #[serde(default)]
+        attempted: bool,
+    },
+    /// Remove the draft of a mail that has been delivered, when the inline
+    /// cleanup could not. Local only; checked against the identity the send
+    /// captured, so a draft that replaced it is left alone.
+    CleanupSentDraft {
+        draft_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_reference: Option<crate::db::remote_content::ContentReference>,
     },
 }
 
@@ -675,6 +687,21 @@ async fn execute_remote_mutation_inner(
 ) -> crate::sync::errors::SyncResult<()> {
     let mutation: RemoteMutationPayload =
         serde_json::from_value(payload).map_err(|err| format!("decode remote mutation: {err}"))?;
+    if let RemoteMutationPayload::CleanupSentDraft {
+        draft_id,
+        draft_reference,
+    } = &mutation
+    {
+        return crate::drafts::cleanup_sent_draft(
+            pool,
+            &SyncQueue::new(),
+            account_id,
+            draft_id,
+            draft_reference.as_ref(),
+        )
+        .await
+        .map_err(Into::into);
+    }
     let mutation = match mutation {
         RemoteMutationPayload::WorkflowMarker { threads, marker } => {
             // Compare-and-clear entries whose thread moved on are dropped
@@ -835,6 +862,7 @@ async fn execute_remote_mutation_inner(
         RemoteMutationPayload::AppendSent {
             raw_base64,
             folder_hint,
+            attempted,
         } => {
             use base64::Engine as _;
             let raw = base64::engine::general_purpose::STANDARD
@@ -842,8 +870,11 @@ async fn execute_remote_mutation_inner(
                 .map_err(|err| {
                     crate::sync::errors::SyncError::Permanent(format!("decode sent copy: {err}"))
                 })?;
-            provider.append_sent(&raw, folder_hint.as_deref()).await
+            provider
+                .append_sent(&raw, folder_hint.as_deref(), attempted)
+                .await
         }
+        RemoteMutationPayload::CleanupSentDraft { .. } => Ok(()),
     }
 }
 
@@ -856,6 +887,7 @@ fn append_sent_action(
     let payload = serde_json::to_value(RemoteMutationPayload::AppendSent {
         raw_base64: base64::engine::general_purpose::STANDARD.encode(raw_rfc822),
         folder_hint: folder_hint.map(str::to_string),
+        attempted: false,
     })
     .map_err(|err| err.to_string())?;
     Ok(QueuedAction::new(
@@ -879,6 +911,26 @@ pub async fn enqueue_append_sent(
             append_sent_action(account_id, raw_rfc822, folder_hint)?,
         )
         .await
+}
+
+/// Queue the draft cleanup inside the transaction that records the delivery.
+pub async fn enqueue_sent_draft_cleanup_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    queue: &SyncQueue,
+    account_id: &str,
+    draft_id: &str,
+    draft_reference: Option<&crate::db::remote_content::ContentReference>,
+) -> Result<(), String> {
+    let payload = serde_json::to_value(RemoteMutationPayload::CleanupSentDraft {
+        draft_id: draft_id.to_string(),
+        draft_reference: draft_reference.cloned(),
+    })
+    .map_err(|err| err.to_string())?;
+    let action = QueuedAction::new(account_id.to_string(), ACTION_REMOTE_MUTATION, payload);
+    queue
+        .enqueue_in_transaction(tx, &action)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 /// Queue the Sent copy inside the transaction that records the delivery, so
@@ -1340,6 +1392,7 @@ mod tests {
         let RemoteMutationPayload::AppendSent {
             raw_base64,
             folder_hint,
+            ..
         } = payload
         else {
             panic!("queued something other than an append: {}", rows[0].1);

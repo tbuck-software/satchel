@@ -39,6 +39,8 @@
     "append": "Satchel files it",
     "auto": "Automatic",
     "help": "After sending, Satchel saves a copy in the Sent folder unless the mail server does it itself, as Gmail and Microsoft 365 do. Choose a fixed setting if your sent mail shows up twice or not at all.",
+    "loadFailed": "The setting could not be loaded.",
+    "retry": "Try again",
     "skip": "Server files it",
     "title": "Sent copy"
   },
@@ -525,6 +527,7 @@
       "senderSweepSenderInvalid": "That is not a sender address.",
       "senderSweepTrashNeedsAge": "A rule that moves mail to Trash needs an age of at least one day.",
       "sentCopyHeldAfterRestore": "Saving a copy to Sent was paused after restore or import. Check Sent before retrying.",
+      "sentCopyUnverified": "The message was sent, but Satchel could not tell whether its copy is already in the Sent folder. It will check again; do not send it again.",
       "sentMessagePersistenceFailed": "The message was sent, but its local Sent record could not be saved. Do not send it again.",
       "sentMessagePostProcessingFailed": "The message was sent, but its local follow-up could not be completed. Do not send it again.",
       "serverHostAndPortRequired": "Enter both a server host and port.",

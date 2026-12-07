@@ -39,6 +39,8 @@
     "append": "Satchel legt sie ab",
     "auto": "Automatisch",
     "help": "Nach dem Senden legt Satchel eine Kopie im Ordner Gesendet ab, außer der Mailserver tut das selbst, wie Gmail und Microsoft 365. Wähle eine feste Einstellung, wenn gesendete Mails doppelt oder gar nicht erscheinen.",
+    "loadFailed": "Die Einstellung konnte nicht geladen werden.",
+    "retry": "Erneut versuchen",
     "skip": "Server legt sie ab",
     "title": "Kopie im Ordner Gesendet"
   },
@@ -525,6 +527,7 @@
       "senderSweepSenderInvalid": "Das ist keine Absenderadresse.",
       "senderSweepTrashNeedsAge": "Eine Regel, die Mails in den Papierkorb verschiebt, braucht ein Alter von mindestens einem Tag.",
       "sentCopyHeldAfterRestore": "Kopie nach Wiederherstellung oder Import angehalten. Prüfe vor dem nächsten Versuch den Ordner „Gesendet“.",
+      "sentCopyUnverified": "Die Nachricht wurde gesendet, aber Satchel konnte nicht feststellen, ob ihre Kopie schon im Ordner Gesendet liegt. Die Prüfung wird wiederholt; sende sie nicht erneut.",
       "sentMessagePersistenceFailed": "Die Nachricht wurde gesendet, aber der lokale Gesendet-Eintrag konnte nicht gespeichert werden. Sende sie nicht erneut.",
       "sentMessagePostProcessingFailed": "Die Nachricht wurde gesendet, aber die lokale Nachbereitung konnte nicht abgeschlossen werden. Sende sie nicht erneut.",
       "serverHostAndPortRequired": "Gib Serveradresse und Port ein.",

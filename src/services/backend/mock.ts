@@ -101,7 +101,12 @@ const visibilitySlot = createPersistedSlot<Record<string, BackendAccountVisibili
   encode: value => JSON.stringify(value),
 });
 const visibilityPolicies = persistence.read(visibilitySlot);
-const sentCopyModes: Record<string, 'auto' | 'append' | 'skip'> = {};
+const sentCopySlot = createPersistedSlot<Record<string, 'auto' | 'append' | 'skip'>>('satchel.mock.accountSentCopy', {
+  fallback: () => ({}),
+  decode: raw => JSON.parse(raw),
+  encode: value => JSON.stringify(value),
+});
+const sentCopyModes = persistence.read(sentCopySlot);
 function defaultVisibilityPolicy(): BackendAccountVisibilityPolicy {
   return { mode: 'always', weekdays: [1, 2, 3, 4, 5], from: null, to: null, override_date: null, override_visible: null };
 }
@@ -1978,6 +1983,7 @@ const handlers: Record<string, Handler> = {
   get_account_sent_copy_mode: ({ accountId }) => sentCopyModes[accountId as string] ?? 'auto',
   set_account_sent_copy_mode: ({ accountId, mode }) => {
     sentCopyModes[accountId as string] = mode as 'auto' | 'append' | 'skip';
+    persistence.write(sentCopySlot, sentCopyModes);
   },
   set_account_visibility: (payload) => {
     visibilityPolicies[payload.accountId as string] = JSON.parse(JSON.stringify(payload.policy)) as BackendAccountVisibilityPolicy;

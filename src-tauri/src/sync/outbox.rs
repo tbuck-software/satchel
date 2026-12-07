@@ -189,6 +189,16 @@ pub async fn execute_send_action(
     let sent_copy = (account.provider == "imap" && !provider.submission_files_sent_copy())
         .then(|| sent_copy_source(&outgoing));
 
+    // A reminder that cannot be stored must be refused here, not discovered
+    // after the mail is out.
+    if let Some(due) = payload.input.follow_up_at.as_deref() {
+        if chrono::DateTime::parse_from_rfc3339(due).is_err() {
+            return Err(crate::sync::errors::SyncError::Permanent(
+                "backend.errors.followUpTimestampInvalid".into(),
+            ));
+        }
+    }
+
     // Point of no return. Before this line a crash cannot have produced a
     // delivery, so recovery may send the row again; after it, it may not.
     state
@@ -223,6 +233,7 @@ pub async fn execute_send_action(
         account_display_name: &account.display_name,
         input: &payload.input,
         message_id_header: payload.message_id_header.as_deref(),
+        draft_reference: payload.draft_reference.as_ref(),
         sent_copy,
     })
     .await
@@ -239,6 +250,8 @@ pub(crate) struct AcceptedSend<'a> {
     pub account_display_name: &'a str,
     pub input: &'a OutgoingMessageInput,
     pub message_id_header: Option<&'a str>,
+    /// Identity of the draft as captured when the send was queued.
+    pub draft_reference: Option<&'a satchel_core::db::remote_content::ContentReference>,
     /// The raw copy and the Sent folder to file it in; `None` when the server
     /// files its own.
     pub sent_copy: Option<(Vec<u8>, Option<String>)>,
@@ -259,6 +272,7 @@ pub(crate) async fn commit_accepted_send(
         account_display_name,
         input,
         message_id_header,
+        draft_reference,
         sent_copy,
     } = accepted;
     let request = sent_message_request(
@@ -300,21 +314,37 @@ pub(crate) async fn commit_accepted_send(
     }
     if let Some(draft_id) = input.draft_id.as_deref() {
         use sqlx::Acquire as _;
-        // A savepoint: a draft that cannot be cleaned up must not undo the
-        // record of a mail that is already out.
+        // A savepoint: a draft that cannot be cleaned up now must not undo the
+        // record of a mail that is already out. The durable job retries it.
         let mut cleanup = tx
             .begin()
             .await
             .map_err(|error| failed("draft cleanup", error.to_string()))?;
-        match satchel_core::drafts::delete_after_send_in_transaction(&mut cleanup, queue, draft_id)
-            .await
+        match satchel_core::drafts::delete_after_send_in_transaction(
+            &mut cleanup,
+            queue,
+            account_id,
+            draft_id,
+            draft_reference,
+        )
+        .await
         {
-            Ok(()) => cleanup
+            Ok(_) => cleanup
                 .commit()
                 .await
                 .map_err(|error| failed("draft cleanup", error.to_string()))?,
             Err(error) => {
                 tracing::warn!("sent queued message but failed to delete its draft: {error}");
+                drop(cleanup);
+                satchel_core::sync::remote_mutations::enqueue_sent_draft_cleanup_in_transaction(
+                    &mut tx,
+                    queue,
+                    account_id,
+                    draft_id,
+                    draft_reference,
+                )
+                .await
+                .map_err(|error| failed("draft cleanup job", error))?;
             }
         }
     }
@@ -1324,10 +1354,23 @@ mod tests {
         queue: &satchel_core::sync::queue::SyncQueue,
         id: &str,
     ) -> Result<SendMessageResult, CommandError> {
+        commit_fixture_send_with(pool, queue, id, None, None, None).await
+    }
+
+    async fn commit_fixture_send_with(
+        pool: &SqlitePool,
+        queue: &satchel_core::sync::queue::SyncQueue,
+        id: &str,
+        draft_id: Option<&str>,
+        draft_reference: Option<&satchel_core::db::remote_content::ContentReference>,
+        follow_up_at: Option<&str>,
+    ) -> Result<SendMessageResult, CommandError> {
         let input = OutgoingMessageInput {
             to: vec!["you@example.test".into()],
             subject: "Hello".into(),
             body: "Body".into(),
+            draft_id: draft_id.map(str::to_string),
+            follow_up_at: follow_up_at.map(str::to_string),
             ..Default::default()
         };
         commit_accepted_send(AcceptedSend {
@@ -1339,6 +1382,7 @@ mod tests {
             account_display_name: "Me",
             input: &input,
             message_id_header: Some("<fixture@satchel.local>"),
+            draft_reference,
             sent_copy: Some((b"Subject: Hello\r\n\r\nBody".to_vec(), None)),
         })
         .await
@@ -1419,6 +1463,140 @@ mod tests {
                 &pool,
                 "SELECT COUNT(*) FROM sync_queue WHERE action_type = 'send_message'
                  AND submission_started_at IS NOT NULL"
+            )
+            .await,
+            1
+        );
+    }
+
+    async fn insert_draft(pool: &SqlitePool, id: &str) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('fld-drafts', 'account', 'Drafts', 'Drafts', 'drafts', 'Drafts', '2026-01-01', '2026-01-01')",
+        )
+        .execute(pool)
+        .await
+        .expect("folder");
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, is_draft, created_at, updated_at)
+             VALUES (?, 'account', 'fld-drafts', 'draft-thread', 'me@example.test', '[]', '2026-01-01', 1, '2026-01-01', '2026-01-01')",
+        )
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("draft");
+    }
+
+    async fn draft_reference_of(
+        pool: &SqlitePool,
+        id: &str,
+    ) -> satchel_core::db::remote_content::ContentReference {
+        satchel_core::db::remote_content::ContentReference::load(pool, id)
+            .await
+            .expect("reference")
+    }
+
+    #[tokio::test]
+    async fn the_sent_draft_goes_with_its_record() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        insert_draft(&pool, "draft-1").await;
+        let reference = draft_reference_of(&pool, "draft-1").await;
+        commit_fixture_send_with(&pool, &queue, &id, Some("draft-1"), Some(&reference), None)
+            .await
+            .expect("commit");
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE id = 'draft-1'").await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_replaced_the_sent_one_is_kept() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        insert_draft(&pool, "draft-1").await;
+        let mut reference = draft_reference_of(&pool, "draft-1").await;
+        // The queue captured another incarnation of this local id.
+        reference.created_at = "2025-01-01".into();
+        commit_fixture_send_with(&pool, &queue, &id, Some("draft-1"), Some(&reference), None)
+            .await
+            .expect("commit");
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE id = 'draft-1'").await,
+            1,
+            "the replacement draft survives"
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE is_sent = 1").await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_that_fails_leaves_a_durable_job_and_still_records_the_send() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        insert_draft(&pool, "draft-1").await;
+        let reference = draft_reference_of(&pool, "draft-1").await;
+        sqlx::query(
+            "CREATE TRIGGER refuse_draft_delete BEFORE DELETE ON messages
+             WHEN OLD.is_draft = 1 BEGIN SELECT RAISE(ABORT, 'locked'); END",
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger");
+        commit_fixture_send_with(&pool, &queue, &id, Some("draft-1"), Some(&reference), None)
+            .await
+            .expect("commit");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM sync_queue
+                 WHERE json_extract(payload, '$.kind') = 'cleanup_sent_draft'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE is_sent = 1").await,
+            1
+        );
+        // The job finishes once the draft can go.
+        sqlx::query("DROP TRIGGER refuse_draft_delete")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let payload: String = sqlx::query_scalar(
+            "SELECT payload FROM sync_queue WHERE json_extract(payload, '$.kind') = 'cleanup_sent_draft'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        satchel_core::sync::remote_mutations::execute_remote_mutation(
+            &pool,
+            "account",
+            serde_json::from_str(&payload).unwrap(),
+        )
+        .await
+        .expect("cleanup job");
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE id = 'draft-1'").await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unstorable_reminder_never_undoes_an_accepted_send() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        commit_fixture_send_with(&pool, &queue, &id, None, None, Some("not a timestamp"))
+            .await
+            .expect("the send is recorded");
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE is_sent = 1").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM sync_queue WHERE json_extract(payload, '$.kind') = 'append_sent'"
             )
             .await,
             1
