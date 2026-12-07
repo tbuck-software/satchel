@@ -1,5 +1,8 @@
 # Plugin CI Example
 
+Satchel loads plugins only when built with `--features plugins`; the default
+build and every release have no plugin runtime (ADR 0025).
+
 ```yaml
 name: plugin
 
