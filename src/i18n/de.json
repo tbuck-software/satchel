@@ -1726,10 +1726,10 @@
     "colorFor": "Farbe von {name}",
     "colorNew": "Farbe des neuen Feeds",
     "delivery": {
-      "feedAndInbox": "Feeds und Posteingang",
+      "feedAndInbox": "Feeds und Inbox",
       "feedOnly": "Nur Feeds",
-      "hint": "Nur Feeds hält den Posteingang für Mails frei. Erledigte Artikel verschwinden aus beiden Listen.",
-      "inboxTag": "auch im Posteingang",
+      "hint": "Nur Feeds hält die Inbox für Mails frei. Erledigte Artikel verschwinden aus beiden Listen.",
+      "inboxTag": "auch in der Inbox",
       "label": "Wohin neue Artikel kommen"
     },
     "description": "Abonniere RSS- und Atom-Feeds. Neue Artikel warten in Feeds; dort liest, überfliegst und erledigst du sie wie Mails.",
@@ -3570,12 +3570,10 @@
     "plugins": {
       "addHint": "Lege ein Plugin in den Plugin-Ordner deines Profils und starte Satchel neu.",
       "addTitle": "Integrationen hinzufügen",
-      "addWebhook": "Webhook hinzufügen",
       "auditTitle": "Plugin-Audit",
       "bearerToken": "Bearer {token}",
       "capabilities": "Funktionen: {list}",
       "capabilitiesNotEnforced": "Noch nicht wirksam: {list}. Für diese Funktionen hat die Plugin-Laufzeit keine Host-Schnittstelle; der Schalter wird gespeichert, ändert aber nichts.",
-      "deleteWebhook": "Webhook löschen",
       "description": "Satchel mit Plugins und Diensten von Drittanbietern erweitern.",
       "disabledByManifest": "Lässt sich nicht einschalten, solange das Manifest Fehler hat.",
       "disabledByTimeouts": "Nach wiederholten Zeitüberschreitungen abgeschaltet. Zum erneuten Versuch wieder einschalten.",
@@ -3586,7 +3584,6 @@
       "loading": "Plugins werden geladen …",
       "localApiTitle": "Local API / MCP",
       "metrics": "Aufrufe: {calls}, abgelehnt: {denied}, Fehler: {errors}",
-      "newWebhook": "Neuer Webhook",
       "noCapabilities": "keine Funktionen",
       "noContent": "Kein Inhalt.",
       "noneFound": "Noch keine Integrationen installiert",
@@ -5160,11 +5157,11 @@
     "eventNames": {
       "messageReceived": "Neue Nachricht",
       "test": "Test",
-      "threadUpdated": "Thread geändert"
+      "threadUpdated": "Unterhaltung geändert"
     },
     "events": {
       "messageReceived": "In einem Konto trifft eine Nachricht ein.",
-      "threadUpdated": "Ein Thread wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
+      "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
     },
     "eventsLabel": "Senden, wenn",
     "failedCount": "{count} fehlgeschlagene Zustellung | {count} fehlgeschlagene Zustellungen",
@@ -5192,13 +5189,13 @@
     "secretRemove": "Secret entfernen",
     "secretReplace": "Secret ersetzen",
     "secretStored": "Ein Secret ist gespeichert. Anfragen werden signiert.",
-    "senderFilterThreads": "Mit Absenderfilter werden Thread-Änderungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
+    "senderFilterThreads": "Mit Absenderfilter werden Änderungen an Unterhaltungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
     "sendersHint": "Eine Adresse oder {'@'}Domain pro Zeile. Leer heißt: jeder Absender.",
     "sendersLabel": "Nur für diese Absender",
     "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
     "sent": {
-      "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Thread, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-      "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, verschoben…): die IDs der Threads. Kein Betreff, kein Text."
+      "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
+      "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, verschoben…): deren IDs. Kein Betreff, kein Text."
     },
     "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
     "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",

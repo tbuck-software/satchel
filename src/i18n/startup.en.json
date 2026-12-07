@@ -1060,11 +1060,8 @@
       "title": "OpenPGP"
     },
     "plugins": {
-      "addWebhook": "Add webhook",
       "bearerToken": "Bearer {token}",
-      "deleteWebhook": "Delete webhook",
       "localApiTitle": "Local API / MCP",
-      "newWebhook": "New webhook",
       "noContent": "No content.",
       "title": "Integrations"
     },

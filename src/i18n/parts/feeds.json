@@ -186,9 +186,9 @@
       "delivery": {
         "label": "Wohin neue Artikel kommen",
         "feedOnly": "Nur Feeds",
-        "feedAndInbox": "Feeds und Posteingang",
-        "inboxTag": "auch im Posteingang",
-        "hint": "Nur Feeds hält den Posteingang für Mails frei. Erledigte Artikel verschwinden aus beiden Listen."
+        "feedAndInbox": "Feeds und Inbox",
+        "inboxTag": "auch in der Inbox",
+        "hint": "Nur Feeds hält die Inbox für Mails frei. Erledigte Artikel verschwinden aus beiden Listen."
       },
       "opml": {
         "import": "OPML importieren",
@@ -213,8 +213,8 @@
       "sentTitle": "Was gesendet wird",
       "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
       "sent": {
-        "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Thread, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-        "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, verschoben…): die IDs der Threads. Kein Betreff, kein Text."
+        "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
+        "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, verschoben…): deren IDs. Kein Betreff, kein Text."
       },
       "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",
       "sentSignature": "Mit Secret trägt jede Anfrage x-satchel-webhook-signature: sha256=HMAC-SHA256 über \"<Zeitstempel>.<Body>\" sowie x-satchel-webhook-timestamp. Prüfe die Signatur und lehne alte Zeitstempel ab.",
@@ -230,12 +230,12 @@
       "eventsLabel": "Senden, wenn",
       "eventNames": {
         "messageReceived": "Neue Nachricht",
-        "threadUpdated": "Thread geändert",
+        "threadUpdated": "Unterhaltung geändert",
         "test": "Test"
       },
       "events": {
         "messageReceived": "In einem Konto trifft eine Nachricht ein.",
-        "threadUpdated": "Ein Thread wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
+        "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
       },
       "includePreview": "Textvorschau neuer Nachrichten mitsenden",
       "includePreviewHint": "Standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was in der Nachricht steht.",
@@ -244,7 +244,7 @@
       "sendersLabel": "Nur für diese Absender",
       "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
       "sendersHint": "Eine Adresse oder {'@'}Domain pro Zeile. Leer heißt: jeder Absender.",
-      "senderFilterThreads": "Mit Absenderfilter werden Thread-Änderungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
+      "senderFilterThreads": "Mit Absenderfilter werden Änderungen an Unterhaltungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
       "secretLabel": "Signatur-Secret",
       "secretOnce": "Kopiere es jetzt. Es wird nur dieses eine Mal angezeigt und lässt sich nicht wieder auslesen.",
       "secretStored": "Ein Secret ist gespeichert. Anfragen werden signiert.",

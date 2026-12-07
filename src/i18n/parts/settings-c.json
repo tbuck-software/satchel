@@ -24,15 +24,12 @@
         "localApiTitle": "Local API / MCP",
         "bearerToken": "Bearer {token}",
         "auditTitle": "Plugin audit",
-        "newWebhook": "New webhook",
-        "addWebhook": "Add webhook",
         "permissionUpdateFailed": "Could not update plugin permission: {error}",
         "enabledSwitch": "Plugin active",
         "enableFailed": "Could not switch the plugin: {error}",
         "disabledByTimeouts": "Switched off after repeated timeouts. Switch it on to try again.",
         "disabledByManifest": "Cannot be switched on while its manifest has errors.",
-        "noContent": "No content.",
-        "deleteWebhook": "Delete webhook"
+        "noContent": "No content."
       },
       "pgp": {
         "title": "OpenPGP",
@@ -353,15 +350,12 @@
         "localApiTitle": "Local API / MCP",
         "bearerToken": "Bearer {token}",
         "auditTitle": "Plugin-Audit",
-        "newWebhook": "Neuer Webhook",
-        "addWebhook": "Webhook hinzufügen",
         "permissionUpdateFailed": "Plugin-Berechtigung konnte nicht aktualisiert werden: {error}",
         "enabledSwitch": "Plugin aktiv",
         "enableFailed": "Plugin konnte nicht umgeschaltet werden: {error}",
         "disabledByTimeouts": "Nach wiederholten Zeitüberschreitungen abgeschaltet. Zum erneuten Versuch wieder einschalten.",
         "disabledByManifest": "Lässt sich nicht einschalten, solange das Manifest Fehler hat.",
-        "noContent": "Kein Inhalt.",
-        "deleteWebhook": "Webhook löschen"
+        "noContent": "Kein Inhalt."
       },
       "pgp": {
         "title": "OpenPGP",
