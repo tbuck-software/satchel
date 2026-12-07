@@ -19,7 +19,10 @@ use sqlx::{
 
 use crate::{
     db::{MASTER_KEY_FILES, RESTORE_PENDING_SUFFIX},
-    utils::crypto,
+    utils::{
+        crypto,
+        master_key_guard::{self, context, ProtectedColumn, PROTECTED_COLUMNS},
+    },
 };
 
 pub mod publication;
@@ -186,8 +189,29 @@ pub fn recovery_in_progress(profile: &Path) -> bool {
     profile.join(APPLYING).exists()
 }
 
+/// When a displaced-profile directory was made, if `name` is one Satchel
+/// created: `satchel.db.replaced-<uuid>` (older builds, dated by mtime) or
+/// `satchel.db.replaced-<YYYYMMDDTHHMMSSZ>-<8 hex>` (dated by its name).
+fn displaced_profile_time(
+    name: &str,
+    modified: std::time::SystemTime,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let suffix = name.strip_prefix(REPLACED_PREFIX)?;
+    if uuid::Uuid::try_parse(suffix).is_ok() && suffix.len() == 36 {
+        return Some(modified.into());
+    }
+    let (stamp, tail) = suffix.split_once('-')?;
+    if tail.len() != 8 || !tail.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ")
+        .ok()
+        .map(|naive| naive.and_utc())
+}
+
 /// Removes displaced profiles older than `max_age`, always keeping the newest.
-/// Skipped while a restore is recovering: its manifest may still name one.
+/// Only directories Satchel named itself qualify. Skipped while a restore is
+/// recovering: its manifest may still name one.
 pub fn prune_replaced_profiles(
     profile: &Path,
     now: std::time::SystemTime,
@@ -199,21 +223,24 @@ pub fn prune_replaced_profiles(
     let Ok(entries) = fs::read_dir(profile) else {
         return 0;
     };
+    let now: chrono::DateTime<chrono::Utc> = now.into();
     let mut copies: Vec<_> = entries
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(REPLACED_PREFIX)
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            let made = displaced_profile_time(&entry.file_name().to_string_lossy(), modified)?;
+            Some((made, entry.path()))
         })
-        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
         .collect();
     copies.sort_by_key(|copy| std::cmp::Reverse(copy.0));
     let mut removed = 0;
-    for (modified, path) in copies.into_iter().skip(1) {
-        if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+    for (made, path) in copies.into_iter().skip(1) {
+        if now
+            .signed_duration_since(made)
+            .to_std()
+            .is_ok_and(|age| age > max_age)
+        {
             match fs::remove_dir_all(&path) {
                 Ok(()) => removed += 1,
                 Err(error) => {
@@ -257,26 +284,12 @@ async fn rewrap_secrets(
 ) -> Result<bool, String> {
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let mut protected = false;
-    fn context<'a>(column: &str, row_id: &'a str) -> crypto::SecretContext<'a> {
-        match column {
-            "config" => crypto::SecretContext::account_config(row_id),
-            "armored_key" => crypto::SecretContext::pgp_armored_key(),
-            "passphrase" => crypto::SecretContext::pgp_passphrase(),
-            "pem_private_key_encrypted" => crypto::SecretContext::smime_private_key(),
-            "encrypted_api_key" => crypto::SecretContext::translation_api_key(row_id),
-            "credential" => crypto::SecretContext::push_link(row_id),
-            _ => crypto::SecretContext::oauth_code_verifier(row_id),
-        }
-    }
-    for (table, id_column, column) in [
-        ("accounts", "id", "config"),
-        ("pgp_keys", "id", "armored_key"),
-        ("pgp_keys", "id", "passphrase"),
-        ("smime_certificates", "id", "pem_private_key_encrypted"),
-        ("oauth_flow_sessions", "state", "encrypted_code_verifier"),
-        ("translation_engine_keys", "engine", "encrypted_api_key"),
-        ("desktop_push_links", "id", "credential"),
-    ] {
+    for ProtectedColumn {
+        table,
+        id_column,
+        column,
+    } in PROTECTED_COLUMNS
+    {
         let exists: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?")
                 .bind(table)
@@ -316,6 +329,17 @@ async fn rewrap_secrets(
                 .map_err(|e| e.to_string())?;
         }
     }
+    // The fingerprint follows the secrets: copied from the source it would
+    // describe a key this profile never held and lock the restored accounts.
+    match target {
+        Some(target) => master_key_guard::write_check(&mut tx, target).await,
+        None => sqlx::query("DELETE FROM app_settings WHERE key = ?")
+            .bind(master_key_guard::KEY_CHECK_SETTING)
+            .execute(&mut *tx)
+            .await
+            .map(|_| ()),
+    }
+    .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(protected)
 }
@@ -850,6 +874,77 @@ mod tests {
         drop(open);
         assert!(apply_pending_restore(&profile, Some(&key)).await.unwrap());
         assert!(!restore_pending(&profile));
+    }
+
+    #[tokio::test]
+    async fn a_restore_under_another_key_moves_the_fingerprint_with_the_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let source = directory.path().join("backup.db");
+        let (source_key, destination_key) = ([7; 32], [9; 32]);
+        backup_file(&source, &source_key).await;
+        // The source profile recorded its own key.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&source))
+            .await
+            .unwrap();
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            master_key_guard::write_check(&mut conn, &source_key)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+
+        stage_restore(&profile, &source, &[source_key], Some(&destination_key))
+            .await
+            .unwrap();
+        assert!(apply_pending_restore(&profile, Some(&destination_key))
+            .await
+            .unwrap());
+
+        let db = profile.join(DATABASE);
+        let evidence = tokio::task::spawn_blocking(move || master_key_guard::probe_database(&db))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!evidence.samples.is_empty());
+        // Restart: the destination key is admitted, the source key is not.
+        assert!(evidence.authenticates(&destination_key));
+        assert!(!evidence.authenticates(&source_key));
+    }
+
+    #[tokio::test]
+    async fn a_restore_without_secrets_and_without_a_key_drops_the_source_fingerprint() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let source = directory.path().join("backup.db");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&source)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        crate::db::run_migrations(&pool).await.unwrap();
+        {
+            let mut conn = pool.acquire().await.unwrap();
+            master_key_guard::write_check(&mut conn, &[7; 32])
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+        stage_restore(&profile, &source, &[], None).await.unwrap();
+        let staged = profile.join(format!("{DATABASE}{RESTORE_PENDING_SUFFIX}"));
+        let evidence =
+            tokio::task::spawn_blocking(move || master_key_guard::probe_database(&staged))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(evidence.check.is_none());
     }
 
     #[tokio::test]
@@ -1709,36 +1804,74 @@ mod tests {
     fn old_displaced_profiles_are_pruned_but_the_newest_stays() {
         use std::time::{Duration, SystemTime};
         let profile = tempfile::tempdir().unwrap();
-        for name in ["a", "b", "c"] {
-            fs::create_dir(profile.path().join(format!("{REPLACED_PREFIX}{name}"))).unwrap();
-        }
-        fs::create_dir(profile.path().join("unrelated")).unwrap();
-        fs::write(profile.path().join(format!("{REPLACED_PREFIX}file")), b"x").unwrap();
         let month = Duration::from_secs(30 * 24 * 3600);
+        let uuid = uuid::Uuid::new_v4();
+        let made = |name: String| fs::create_dir(profile.path().join(name)).unwrap();
+        // Two timestamped copies, one older-format copy, and things Satchel never made.
+        let stamp = |days: i64| {
+            (chrono::Utc::now() - chrono::Duration::days(days))
+                .format("%Y%m%dT%H%M%SZ")
+                .to_string()
+        };
+        let (first, second) = (
+            format!("{}-deadbeef", stamp(10)),
+            format!("{}-cafe0123", stamp(5)),
+        );
+        made(format!("{REPLACED_PREFIX}{first}"));
+        made(format!("{REPLACED_PREFIX}{second}"));
+        made(format!("{REPLACED_PREFIX}{uuid}"));
+        for foreign in [
+            "a",
+            "b",
+            "20250101T000000Z",
+            "20250101T000000Z-nothex!!",
+            "backup-copy",
+        ] {
+            made(format!("{REPLACED_PREFIX}{foreign}"));
+        }
+        made("unrelated".into());
+        fs::write(profile.path().join(format!("{REPLACED_PREFIX}file")), b"x").unwrap();
 
+        // Nothing is old yet.
         assert_eq!(
             prune_replaced_profiles(profile.path(), SystemTime::now(), month),
             0
         );
 
-        let later = SystemTime::now() + month + Duration::from_secs(3600);
+        // A recovering restore may still name one of them.
+        let later = SystemTime::now() + Duration::from_secs(3 * 365 * 24 * 3600);
         fs::write(profile.path().join(APPLYING), b"{}").unwrap();
         assert_eq!(prune_replaced_profiles(profile.path(), later, month), 0);
         fs::remove_file(profile.path().join(APPLYING)).unwrap();
 
+        // Dated by the embedded timestamp, not the mtime (all are fresh on disk): both
+        // timestamped copies are old. The uuid copy, dated by its mtime, is the newest.
         assert_eq!(prune_replaced_profiles(profile.path(), later, month), 2);
-        let left = fs::read_dir(profile.path())
-            .unwrap()
-            .filter(|entry| {
-                let entry = entry.as_ref().unwrap();
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(REPLACED_PREFIX)
-                    && entry.file_type().unwrap().is_dir()
-            })
-            .count();
-        assert_eq!(left, 1);
+        assert!(profile
+            .path()
+            .join(format!("{REPLACED_PREFIX}{uuid}"))
+            .is_dir());
+        for gone in [&first, &second] {
+            assert!(!profile
+                .path()
+                .join(format!("{REPLACED_PREFIX}{gone}"))
+                .exists());
+        }
+        for kept in [
+            "a",
+            "b",
+            "20250101T000000Z",
+            "20250101T000000Z-nothex!!",
+            "backup-copy",
+        ] {
+            assert!(
+                profile
+                    .path()
+                    .join(format!("{REPLACED_PREFIX}{kept}"))
+                    .is_dir(),
+                "{kept}"
+            );
+        }
         assert!(profile.path().join("unrelated").is_dir());
         assert!(profile
             .path()
