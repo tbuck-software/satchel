@@ -87,7 +87,7 @@ const receiveOnly = ref(false);
  * still shows `?state=…&code=…` in its address bar even when it cannot reach
  * our listener, so the flow can be finished by hand from there.
  */
-const manualOauth = ref<{ accountId: string; state: string; seedSignature: boolean } | null>(null);
+const manualOauth = ref<{ accountId: string; state: string; seedSignature: boolean; created: boolean } | null>(null);
 const manualState = ref('');
 const manualCode = ref('');
 const resumedFlow = ref<BackendOpenOauthFlow | null>(null);
@@ -459,7 +459,11 @@ async function connectOAuth() {
   let flowState = '';
   let connectedAccountId = account.id;
   try {
-    const flow = await backendStartOauthFlow({ accountId: account.id, provider: selectedProvider });
+    const flow = await backendStartOauthFlow({
+      accountId: account.id,
+      provider: selectedProvider,
+      createdAccount: true,
+    });
     flowState = flow.state;
     // The backend opens the browser itself and reports whether it managed to.
     // That answer used to be ignored: when nothing opened — which is exactly
@@ -474,7 +478,7 @@ async function connectOAuth() {
     if (error instanceof OAuthCallbackTimeout) {
       // Keep the account and the open flow: the panel below can still spend
       // the code. Tearing down here is what left the user with no way out.
-      offerManualOauth(account.id, flowState, true);
+      offerManualOauth(account.id, flowState, true, true);
       showError(error);
       return;
     }
@@ -485,8 +489,8 @@ async function connectOAuth() {
   await finishOAuthAccount(connectedAccountId, true);
 }
 
-function offerManualOauth(accountId: string, state: string, seedSignature: boolean) {
-  manualOauth.value = { accountId, state, seedSignature };
+function offerManualOauth(accountId: string, state: string, seedSignature: boolean, created: boolean) {
+  manualOauth.value = { accountId, state, seedSignature, created };
   manualState.value = state;
   manualCode.value = '';
 }
@@ -543,7 +547,8 @@ async function abandonManualOauth() {
   const pending = manualOauth.value;
   manualOauth.value = null;
   if (!pending) return;
-  await backendDeactivateAccount(pending.accountId).catch(() => undefined);
+  // Only an account this setup created is its to deactivate.
+  if (pending.created) await backendDeactivateAccount(pending.accountId).catch(() => undefined);
   await accounts.load();
   step.value = 1;
 }
@@ -558,6 +563,8 @@ async function abandonManualOauth() {
  */
 async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
   resumedFlow.value = flow;
+  // The backend recorded, with the flow, whether the wizard created the account.
+  const created = flow.created_account;
   providerOverride.value = flow.provider === 'outlook' ? 'outlook' : 'gmail';
   await accounts.load();
   const account = accounts.accounts.find((entry) => entry.id === flow.account_id);
@@ -581,13 +588,13 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
     completeConnectionStep();
   } catch (error) {
     if (error instanceof OAuthCallbackTimeout) {
-      offerManualOauth(flow.account_id, flow.state, false);
+      offerManualOauth(flow.account_id, flow.state, false, created);
       showError(error);
       return;
     }
-    // The same cleanup the live flow does in its catch branch: a half
-    // connected account must not survive the attempt that created it.
-    await backendDeactivateAccount(flow.account_id).catch(() => undefined);
+    // The same cleanup the live flow does in its catch branch, but only for an
+    // account this setup created: a reauth of an existing mailbox keeps it.
+    if (created) await backendDeactivateAccount(flow.account_id).catch(() => undefined);
     await accounts.load();
     showError(error);
     step.value = 1;

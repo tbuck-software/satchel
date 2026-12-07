@@ -30,6 +30,7 @@ index idx_mail_merge_recipients_job_status: CREATE INDEX idx_mail_merge_recipien
 index idx_mail_merge_recipients_queue: CREATE INDEX idx_mail_merge_recipients_queue ON mail_merge_recipients(queue_id) WHERE queue_id IS NOT NULL
 index idx_message_addresses_email_thread: CREATE INDEX idx_message_addresses_email_thread ON message_addresses(email, thread_id, message_id)
 index idx_messages_account: CREATE INDEX idx_messages_account ON messages(account_id)
+index idx_messages_account_date: CREATE INDEX idx_messages_account_date ON messages(account_id, date, id)
 index idx_messages_account_in_reply_to: CREATE INDEX idx_messages_account_in_reply_to ON messages(account_id, in_reply_to) WHERE in_reply_to IS NOT NULL
 index idx_messages_account_msgid: CREATE INDEX idx_messages_account_msgid ON messages(account_id, message_id_header)
 index idx_messages_account_remote: CREATE INDEX idx_messages_account_remote ON messages(account_id, remote_id)
@@ -146,8 +147,8 @@ table messages (id TEXT PK1, account_id TEXT NOT NULL, folder_id TEXT NOT NULL, 
 table messages_fts: CREATE VIRTUAL TABLE messages_fts USING fts5( subject, body_text, from_name, from_address, to_addresses, content='messages', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2' )
 table messages_prefix_fts: CREATE VIRTUAL TABLE messages_prefix_fts USING fts5( subject, body_text, from_name, from_address, to_addresses, content='messages', content_rowid='rowid', tokenize='unicode61 remove_diacritics 2', prefix='2 3' )
 table notification_outbox (message_id TEXT PK1, state TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, dispatch_token TEXT, dispatch_at TEXT, delivered_at TEXT, last_error TEXT)
-table oauth_flow_outcomes (state TEXT PK1, account_id TEXT NOT NULL, provider TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, error_key TEXT, completed_connection TEXT)
-table oauth_flow_sessions (state TEXT PK1, account_id TEXT NOT NULL, provider TEXT NOT NULL, encrypted_code_verifier TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, redirect_uri TEXT, authorization_context TEXT)
+table oauth_flow_outcomes (state TEXT PK1, account_id TEXT NOT NULL, provider TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, error_key TEXT, completed_connection TEXT, created_account INTEGER NOT NULL DEFAULT 0)
+table oauth_flow_sessions (state TEXT PK1, account_id TEXT NOT NULL, provider TEXT NOT NULL, encrypted_code_verifier TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, redirect_uri TEXT, authorization_context TEXT, created_account INTEGER NOT NULL DEFAULT 0)
 table outbound_request_log (id INTEGER PK1, created_at TEXT NOT NULL, feature TEXT NOT NULL, provider TEXT NOT NULL, model TEXT, account_id TEXT, message_id TEXT, units INTEGER NOT NULL DEFAULT 0, unit TEXT NOT NULL, outcome TEXT NOT NULL, sent_text TEXT)
 table pgp_keys (id TEXT PK1, label TEXT NOT NULL, key_type TEXT NOT NULL, fingerprint TEXT NOT NULL, armored_key TEXT NOT NULL, passphrase TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
 table plugin_permissions (plugin_id TEXT NOT NULL PK1, capability TEXT NOT NULL PK2, granted INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)

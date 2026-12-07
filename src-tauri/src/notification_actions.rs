@@ -260,6 +260,9 @@ async fn open_background_database(database_path: &Path) -> Result<BackgroundData
     // WorkManager has its own process and never runs Tauri's setup hook.
     #[cfg(debug_assertions)]
     crate::load_debug_profile_env(profile);
+    // No Tauri setup runs here, so nothing else tells the key loader which
+    // profile it belongs to; without it the first credential read fails.
+    crate::utils::crypto::start_master_key_load(profile.to_path_buf());
     crate::db::apply_pending_restore(profile).await?;
     let open = crate::db::profile_lock::hold_open(profile).await?;
     let options = SqliteConnectOptions::new()
@@ -589,4 +592,35 @@ pub(crate) async fn drain_notification_action_mutations(
         permit.release().await;
     }
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cold worker start: an existing database, no pending restore.
+    #[tokio::test]
+    async fn the_background_opener_points_the_key_loader_at_its_profile() {
+        let profile = tempfile::tempdir().unwrap();
+        let database = profile.path().join("satchel.db");
+        sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap()
+            .close()
+            .await;
+        assert!(!crate::backup::restore_pending(profile.path()));
+
+        let opened = open_background_database(&database).await.unwrap();
+        assert_eq!(
+            crate::utils::crypto::remembered_profile_dir().as_deref(),
+            Some(profile.path())
+        );
+        drop(opened);
+    }
 }

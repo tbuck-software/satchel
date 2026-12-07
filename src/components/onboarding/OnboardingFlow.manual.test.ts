@@ -62,6 +62,7 @@ const OPEN_FLOW = {
   provider: 'gmail',
   created_at: new Date().toISOString(),
   expires_at: new Date(Date.now() + 600_000).toISOString(),
+  created_account: false,
 };
 
 beforeEach(() => {
@@ -79,8 +80,8 @@ afterEach(() => {
 });
 
 /** Run a resumed flow into its two-minute timeout. */
-async function timeOutAResumedFlow() {
-  backend.backendListOpenOauthFlows.mockResolvedValue([OPEN_FLOW]);
+async function timeOutAResumedFlow(createdAccount = false) {
+  backend.backendListOpenOauthFlows.mockResolvedValue([{ ...OPEN_FLOW, created_account: createdAccount }]);
   const wrapper = mount(OnboardingFlow);
   await settle();
   await vi.advanceTimersByTimeAsync(130_000);
@@ -141,9 +142,25 @@ describe('finishing an OAuth sign-in by hand', () => {
    * therefore terminal — say so and clean up rather than offering a retry
    * that cannot work.
    */
-  it('reports a refused pair and clears the half-connected account', async () => {
+  it('keeps an existing mailbox when its reauthorization is refused', async () => {
+    // Started from the reauth banner: this setup did not create the account.
     backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
     const wrapper = await timeOutAResumedFlow();
+
+    const inputs = wrapper.findAll('.manual-card input');
+    await inputs[1]!.setValue('wrong');
+    await wrapper.findAll('button')
+      .find((button) => button.text() === 'Complete sign-in')!
+      .trigger('click');
+    await settle();
+
+    expect(backend.backendCompleteOauthFlow).toHaveBeenCalled();
+    expect(backend.backendDeactivateAccount).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused pair and clears the half-connected account', async () => {
+    backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
+    const wrapper = await timeOutAResumedFlow(true);
 
     const inputs = wrapper.findAll('.manual-card input');
     await inputs[1]!.setValue('wrong');

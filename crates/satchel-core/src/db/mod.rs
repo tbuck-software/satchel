@@ -146,6 +146,14 @@ pub async fn connect(db_path: impl Into<PathBuf>) -> Result<SqlitePool, String> 
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         restored = apply_pending_restore(parent).await?;
+        let profile = parent.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            crate::backup::prune_replaced_profiles(
+                &profile,
+                std::time::SystemTime::now(),
+                Duration::from_secs(30 * 24 * 3600),
+            )
+        });
         let open = profile_lock::hold_open(parent).await?;
         // The app's pool lives as long as the process; so does its lock.
         HELD_OPEN_LOCKS

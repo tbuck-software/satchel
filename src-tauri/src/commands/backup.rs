@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
 
 use crate::commands::error::{CommandError, CommandResult};
+use crate::utils::master_key_guard;
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -2001,6 +2002,8 @@ pub struct CredentialsStatus {
     pub encrypted_accounts: i64,
     pub plaintext_accounts: i64,
     pub master_key_present: bool,
+    /// The key is gone, not merely unreachable: only a reset or a backup recovers.
+    pub master_key_lost: bool,
     pub database_bytes: u64,
     /// A restore is staged and takes effect on the next start.
     pub restore_pending: bool,
@@ -2354,6 +2357,8 @@ pub async fn restore_backup(
     passphrase: Option<String>,
     document: Option<bool>,
 ) -> CommandResult<RestoreStaged> {
+    // Before anything is opened, extracted or unwrapped.
+    let current_key = live_profile_key(&app)?;
     if document == Some(true) {
         let (file, _access) = state.read_grants.open_file(&app, &path).await?;
         let file = file.into_std().await;
@@ -2369,7 +2374,15 @@ pub async fn restore_backup(
             CommandError::new("backend.errors.restoreDatabaseInvalid")
         })?;
         let db = temporary.path().join(BACKUP_DATABASE);
-        return stage_backup(&app, temporary.path(), &db, path, passphrase.as_deref()).await;
+        return stage_backup(
+            &app,
+            temporary.path(),
+            &db,
+            path,
+            passphrase.as_deref(),
+            current_key,
+        )
+        .await;
     }
     let source = state.read_grants.folder_or_entry(Path::new(&path))?;
     let candidate = if source.is_dir() {
@@ -2390,7 +2403,32 @@ pub async fn restore_backup(
     }
 
     let source = candidate.to_string_lossy().into_owned();
-    stage_backup(&app, &candidate, &db, source, passphrase.as_deref()).await
+    stage_backup(
+        &app,
+        &candidate,
+        &db,
+        source,
+        passphrase.as_deref(),
+        current_key,
+    )
+    .await
+}
+
+/// Message key: restore is refused while the profile's credential key is lost.
+const PROFILE_LOCKED: &str = "backend.errors.restoreProfileLocked";
+
+/// The profile's live key. A lost key refuses the restore here: nothing could
+/// re-seal the backup's secrets, but a reset gives the profile a live key and
+/// the restore then re-seals them. Unavailable (`None`) is not lost.
+fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<Option<[u8; 32]>> {
+    let profile = profile_dir(app)?;
+    match crate::utils::crypto::load_or_create_master_key(&profile) {
+        Ok(key) => Ok(Some(key)),
+        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {
+            Err(PROFILE_LOCKED.to_string().into())
+        }
+        Err(_) => Ok(None),
+    }
 }
 
 async fn stage_backup(
@@ -2399,6 +2437,7 @@ async fn stage_backup(
     db: &Path,
     source: String,
     passphrase: Option<&str>,
+    current_key: Option<[u8; 32]>,
 ) -> CommandResult<RestoreStaged> {
     // Refuse a corrupt backup before it can displace a working database.
     let facts = inspect_database(db).await?;
@@ -2412,7 +2451,6 @@ async fn stage_backup(
         candidate,
         passphrase.filter(|value| !value.is_empty()),
     )?;
-    let current_key = crate::utils::crypto::load_or_create_master_key(&profile).ok();
     satchel_core::backup::stage_restore(&profile, db, &keys, current_key.as_ref()).await?;
     let master_key_files = keys.len();
 
@@ -2482,7 +2520,11 @@ pub async fn credentials_status(
 
     let profile = profile_dir(&app)?;
     // Keychain-only profiles have no fallback file to inspect.
-    let master_key_present = crate::utils::crypto::load_or_create_master_key(&profile).is_ok();
+    // The loader refuses a key that does not open this database, so "present" is
+    // also "the right one".
+    let key = crate::utils::crypto::load_or_create_master_key(&profile);
+    let master_key_present = key.is_ok();
+    let master_key_lost = key.is_err_and(|error| error == master_key_guard::CREDENTIAL_KEY_MISSING);
     let database_bytes = std::fs::metadata(profile.join("satchel.db"))
         .map(|meta| meta.len())
         .unwrap_or(0);
@@ -2492,8 +2534,38 @@ pub async fn credentials_status(
         encrypted_accounts,
         plaintext_accounts: (total_accounts - encrypted_accounts).max(0),
         master_key_present,
+        master_key_lost,
         database_bytes,
         restore_pending: satchel_core::backup::restore_pending(&profile),
+    })
+}
+
+/// Counts of what a reset cleared, for the confirmation toast.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/backup/"))]
+pub struct CredentialsResetReport {
+    pub accounts: u64,
+    pub pgp_keys: u64,
+    pub smime_keys: u64,
+    pub other_secrets: u64,
+}
+
+/// Recover from a lost master key: clear the secrets it sealed, keep mail and
+/// account ids, mint a new key. Refused unless the key is really lost.
+#[tauri::command]
+pub async fn reset_stored_credentials(
+    app: tauri::AppHandle,
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<CredentialsResetReport> {
+    let profile = profile_dir(&app)?;
+    let report =
+        satchel_core::credentials_reset::reset_stored_credentials(pool.inner(), &profile).await?;
+    Ok(CredentialsResetReport {
+        accounts: report.accounts,
+        pgp_keys: report.pgp_keys,
+        smime_keys: report.smime_keys,
+        other_secrets: report.other_secrets,
     })
 }
 

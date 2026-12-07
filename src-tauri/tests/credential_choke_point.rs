@@ -102,6 +102,9 @@ fn is_exempt(path: &Path) -> bool {
     name.ends_with("satchel-core/src/accounts.rs")
         || name.ends_with("commands/accounts.rs")
         || name.ends_with("db/mod.rs")
+        // Re-seals placeholder configs under a freshly minted key that is not
+        // the process key yet, so it cannot use the accessor.
+        || name.ends_with("satchel-core/src/credentials_reset.rs")
         || name.ends_with("_tests.rs")
 }
 
@@ -170,10 +173,10 @@ fn the_exemption_list_stays_small() {
     // Every exemption is a place where credentials could leak back into
     // plaintext. Keep it deliberate.
     let exempt = source_files().iter().filter(|p| is_exempt(p)).count();
-    // 8 = accounts.rs + db/mod.rs + six `_tests.rs` fixture modules
+    // 9 = accounts.rs + db/mod.rs + credentials_reset.rs + six `_tests.rs` fixture modules
     // (blocked_senders, followups, search, smime, topics, …).
     assert!(
-        exempt <= 8,
+        exempt <= 9,
         "credential accessor exemption list has grown to {exempt} files"
     );
 }

@@ -8,4 +8,5 @@ export type OpenOAuthFlow = {
     provider: string;
     created_at: string;
     expires_at: string;
+    created_account: boolean;
 };

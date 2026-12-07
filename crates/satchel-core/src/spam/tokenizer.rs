@@ -403,6 +403,33 @@ fn truncate_at_char_boundary(mut value: String, max: usize) -> String {
     value
 }
 
+/// Whether `tag` continues past the name `<name`/`</name` as a tag: a longer
+/// name such as `<styles` or `<scripted` is a different element.
+fn ends_name(after: Option<u8>) -> bool {
+    after.is_none_or(|byte| byte == b'>' || byte == b'/' || byte.is_ascii_whitespace())
+}
+
+/// For an opening `<name ...` at the start of `lower_rest`, how far to skip to
+/// reach its closing tag, or to the end if it never closes (as a browser does).
+/// Linear: one pass over the rest, however many tags follow.
+fn raw_text_len(lower_rest: &str, name: &str) -> Option<usize> {
+    let bytes = lower_rest.as_bytes();
+    let open = name.len() + 1;
+    if !lower_rest[1..].starts_with(name) || !ends_name(bytes.get(open).copied()) {
+        return None;
+    }
+    let close = format!("</{name}");
+    let mut from = open;
+    while let Some(found) = lower_rest[from..].find(&close) {
+        let at = from + found;
+        if ends_name(bytes.get(at + close.len()).copied()) {
+            return Some(at);
+        }
+        from = at + close.len();
+    }
+    Some(lower_rest.len())
+}
+
 /// Drop tags, `<style>`/`<script>` contents and entities; keep `href` targets
 /// so URL tokens still see the links.
 fn strip_tags(html: &str) -> String {
@@ -414,12 +441,14 @@ fn strip_tags(html: &str) -> String {
         let rest = &html[index..];
         if rest.starts_with('<') {
             let lower_rest = &lower[index..];
-            for skipped in ["style", "script"] {
-                if lower_rest.starts_with(&format!("<{skipped}")) {
-                    if let Some(end) = lower_rest.find(&format!("</{skipped}")) {
-                        index += end;
-                    }
+            for name in ["style", "script"] {
+                if let Some(skip) = raw_text_len(lower_rest, name) {
+                    index += skip;
+                    break;
                 }
+            }
+            if index >= html.len() {
+                break;
             }
             let rest = &html[index..];
             let end = rest.find('>').map(|end| end + 1).unwrap_or(rest.len());
@@ -640,5 +669,34 @@ mod tests {
     fn long_runs_collapse_into_length_classes() {
         let tokens = words("aGVsbG8gd29ybGQgdGhpcyBpcyBiYXNlNjQ= ok fine");
         assert_eq!(tokens, vec!["skip:a:30".to_string(), "fine".to_string()]);
+    }
+
+    #[test]
+    fn an_unclosed_style_or_script_runs_to_the_end_without_rescanning() {
+        assert_eq!(strip_tags("keep <style>body{} hidden").trim(), "keep");
+        assert_eq!(strip_tags("keep <SCRIPT src=x> hidden").trim(), "keep");
+        assert_eq!(
+            strip_tags("a<style>b</style>c<script>d</script>e")
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["a", "c", "e"]
+        );
+
+        // Each unclosed tag used to search the rest of the body again; the
+        // output pins the behaviour (nothing after the first one survives).
+        let hostile = "<style>a".repeat(16_000);
+        let started = std::time::Instant::now();
+        assert!(strip_tags(&hostile).trim().is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn only_the_exact_tag_name_opens_or_closes_raw_text() {
+        // `<styles>` and `<scripted>` are other elements; their text stays.
+        let kept = strip_tags("<styles>visible</styles> <scripted>also</scripted>");
+        assert!(kept.contains("visible") && kept.contains("also"), "{kept}");
+        // `</styled>` does not close a style element; `</style >` does.
+        assert_eq!(strip_tags("<style>x</styled>y</style >z").trim(), "z");
+        assert_eq!(strip_tags("<style\n>x</style/>z").trim(), "z");
     }
 }

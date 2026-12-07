@@ -2364,11 +2364,16 @@ const handlers: Record<string, Handler> = {
   pgp_engine_status: () => ({
     available: false, engine: 'sequoia', can_decrypt: false, can_sign: false, can_encrypt: false,
   }),
+  reset_stored_credentials: () => {
+    // The mock's key never goes missing, and production refuses a reset then too.
+    throw new Error('backend.errors.credentialsResetNotNeeded');
+  },
   credentials_status: () => ({
     total_accounts: accounts.length,
     encrypted_accounts: accounts.length,
     plaintext_accounts: 0,
     master_key_present: true,
+    master_key_lost: false,
     database_bytes: 0,
     restore_pending: false,
   }),

@@ -26,6 +26,18 @@ export function isSystemAttachment(attachment: MessageAttachment): boolean {
   );
 }
 
+/** What may end a `cid:` reference; the same set as `db::attachment_flag`. */
+const CID_END = /["')> \t\n\r]/;
+
+/** `cid:part1` is not shown by `cid:part10`: the reference has to end there. */
+function referencesCid(html: string, needle: string): boolean {
+  for (let at = html.indexOf(needle); at !== -1; at = html.indexOf(needle, at + 1)) {
+    const next = html[at + needle.length];
+    if (next === undefined || CID_END.test(next)) return true;
+  }
+  return false;
+}
+
 /**
  * Whether `html` (lowercased) shows this part at a `cid:` reference. An inline
  * part nothing references (GroupWise sends screenshots that way) is shown
@@ -33,7 +45,7 @@ export function isSystemAttachment(attachment: MessageAttachment): boolean {
  */
 function isShownInBody(attachment: MessageAttachment, html: string): boolean {
   return html.includes('cid:') && cidCandidates(attachment)
-    .some((candidate) => html.includes(`cid:${cleanCid(candidate).toLowerCase()}`));
+    .some((candidate) => referencesCid(html, `cid:${cleanCid(candidate).toLowerCase()}`));
 }
 
 /**

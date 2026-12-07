@@ -1989,6 +1989,10 @@ export default {
                 }
             }
         },
+        "reset_stored_credentials": {
+            "kind": "object",
+            "fields": {}
+        },
         "resolve_message_link": {
             "kind": "object",
             "fields": {
@@ -4167,6 +4171,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "created_account": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "provider": {

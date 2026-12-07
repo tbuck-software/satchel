@@ -465,9 +465,48 @@ impl<'a> AccountRepository<'a> {
         connection: &mut sqlx::SqliteConnection,
         input: CreateEmailAccount,
     ) -> Result<AccountSummary, AccountError> {
-        let id = format!("acc-{}", uuid::Uuid::new_v4());
         let now = chrono::Utc::now().to_rfc3339();
         let config = input.config.unwrap_or_else(|| serde_json::json!({}));
+        // Adding the mailbox again after a credentials reset takes the old
+        // account over, so its mail stays attached. Only password setups: an
+        // OAuth setup can be cancelled afterwards, which deactivates the account,
+        // so it signs in on the existing account from the banner instead.
+        let password_based = matches!(input.provider.as_str(), IMAP_PROVIDER | POP3_PROVIDER);
+        let reset: Option<String> = if !password_based {
+            None
+        } else {
+            sqlx::query_scalar(
+                "SELECT id FROM accounts
+             WHERE kind = 'email' AND provider = ? AND lower(trim(email)) = lower(trim(?))
+               AND last_oauth_error = ?
+             ORDER BY created_at LIMIT 1",
+            )
+            .bind(&input.provider)
+            .bind(&input.email)
+            .bind(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+            .fetch_optional(&mut *connection)
+            .await?
+        };
+        if let Some(id) = reset {
+            let stored_config = encrypt_account_config(&id, &config.to_string())
+                .map_err(|detail| AccountError::CredentialAccess { detail })?;
+            return sqlx::query_as::<_, AccountSummary>(
+                "UPDATE accounts SET config = ?, is_active = 1, updated_at = ?,
+                     last_oauth_error = NULL, last_oauth_error_at = NULL
+                 WHERE id = ?
+                 RETURNING id, display_name, label, email, provider, kind, color,
+                           last_oauth_error, last_oauth_error_at, last_sync_at,
+                           sync_status, last_sync_error, last_sync_error_at,
+                           sync_progress_json, avatar",
+            )
+            .bind(stored_config)
+            .bind(&now)
+            .bind(id)
+            .fetch_one(connection)
+            .await
+            .map_err(Into::into);
+        }
+        let id = format!("acc-{}", uuid::Uuid::new_v4());
         let stored_config = encrypt_account_config(&id, &config.to_string())
             .map_err(|detail| AccountError::CredentialAccess { detail })?;
         let color = next_account_color(&mut *connection).await?;
@@ -1616,6 +1655,90 @@ mod tests {
             AccountRepository::new(&pool).delete("acc-nope").await,
             Err(AccountError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn adding_a_mailbox_again_after_a_credentials_reset_keeps_its_account() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        let repository = AccountRepository::new(&pool);
+        let input = |host: &str| CreateEmailAccount {
+            display_name: "Personal".into(),
+            label: None,
+            email: "Person@Example.test".into(),
+            provider: "imap".into(),
+            config: Some(serde_json::json!({ "imap": { "host": host, "password": "pw" } })),
+        };
+        let first = repository
+            .create_email(input("old.example.test"))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE accounts SET last_oauth_error = ? WHERE id = ?")
+            .bind(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+            .bind(&first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let again = repository
+            .create_email(input("new.example.test"))
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.last_oauth_error, None);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        let stored: String = sqlx::query_scalar("SELECT config FROM accounts WHERE id = ?")
+            .bind(&first.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let config = decrypt_account_config(&first.id, &stored).unwrap();
+        assert!(config.contains("new.example.test"));
+
+        // An OAuth setup never takes the account over: cancelling it must not
+        // be able to deactivate the existing mailbox.
+        sqlx::query("UPDATE accounts SET last_oauth_error = ?, provider = 'gmail' WHERE id = ?")
+            .bind(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+            .bind(&first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let oauth = repository
+            .create_email(CreateEmailAccount {
+                provider: "gmail".into(),
+                config: None,
+                ..input("unused.example.test")
+            })
+            .await
+            .unwrap();
+        assert_ne!(oauth.id, first.id);
+        let (active, marker): (i64, Option<String>) =
+            sqlx::query_as("SELECT is_active, last_oauth_error FROM accounts WHERE id = ?")
+                .bind(&first.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(active, 1);
+        assert_eq!(
+            marker.as_deref(),
+            Some(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+        );
+        sqlx::query("UPDATE accounts SET provider = 'imap', last_oauth_error = NULL WHERE id = ?")
+            .bind(&first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Without the reset marker the same address is simply a second account.
+        let second = repository
+            .create_email(input("other.example.test"))
+            .await
+            .unwrap();
+        assert_ne!(second.id, first.id);
     }
 
     #[tokio::test]
