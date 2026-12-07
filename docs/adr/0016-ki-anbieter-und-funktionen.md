@@ -1,6 +1,6 @@
 # 0016 KI-Anbieter und KI-Funktionen
 
-Status: angenommen 2026-11-05
+Status: angenommen 2026-11-05; Funktion 7 (Übersetzung) abgelöst durch 0024
 
 ## Kontext
 
