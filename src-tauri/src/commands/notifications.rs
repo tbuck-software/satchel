@@ -1085,6 +1085,21 @@ pub(crate) fn compose_window_label() -> String {
     format!("compose-{}", uuid::Uuid::new_v4().simple())
 }
 
+/// Route of a composer popout; the draft id is encoded, it comes from the
+/// database and may hold any character.
+#[cfg(desktop)]
+fn compose_window_path(draft_id: Option<&str>) -> String {
+    let mut url = reqwest::Url::parse("http://localhost/compose").expect("static URL");
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("standalone", "1");
+        if let Some(id) = draft_id {
+            query.append_pair("draftId", id);
+        }
+    }
+    format!("/compose?{}", url.query().unwrap_or_default())
+}
+
 #[cfg(desktop)]
 pub(crate) fn build_compose_window(
     app: &AppHandle,
@@ -1109,11 +1124,7 @@ pub(crate) fn build_compose_window(
         }
         caller_held = editors.reserve_handoff(caller, &label, id);
     }
-    let path = match draft_id.as_deref() {
-        Some(id) => format!("/compose?standalone=1&draftId={id}"),
-        None => "/compose?standalone=1".to_string(),
-    };
-    let url = WebviewUrl::App(path.into());
+    let url = WebviewUrl::App(compose_window_path(draft_id.as_deref()).into());
     let strings = crate::commands::ui_strings::current();
     let built = crate::utils::navigation::guard(WebviewWindowBuilder::new(app, &label, url), app)
         .title(&strings.compose_window_title)
@@ -1293,6 +1304,21 @@ async fn set_setting(pool: &SqlitePool, key: &str, value: &str, now: &str) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[cfg(desktop)]
+    #[test]
+    fn compose_window_path_encodes_the_draft_id() {
+        assert_eq!(compose_window_path(None), "/compose?standalone=1");
+        assert_eq!(
+            compose_window_path(Some("d-1")),
+            "/compose?standalone=1&draftId=d-1"
+        );
+        let path = compose_window_path(Some("a&standalone=0#x y"));
+        assert_eq!(
+            path,
+            "/compose?standalone=1&draftId=a%26standalone%3D0%23x+y"
+        );
+    }
+
     #[test]
     fn notification_body_markup_is_escaped_after_entity_decoding() {
         let decoded = super::decode_html_entities("&lt;a href=x&gt;Tom &amp; Jerry&lt;/a&gt;");
