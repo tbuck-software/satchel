@@ -161,14 +161,20 @@ fn key_for_remembered_profile(
 }
 
 /// Records the loaded key's check value in the database, or compares against it.
-/// A mismatch means the key in use is not the one that sealed the stored secrets.
+/// A mismatch means the key in use is not the one that sealed the stored secrets:
+/// the cached key is dropped, so every later use authenticates again and the
+/// profile reads as locked until the right key is back or a reset replaces it.
 pub async fn verify_master_key_against(
     pool: &sqlx::SqlitePool,
 ) -> Result<master_key_guard::KeyCheck, String> {
     let key = MASTER_KEY.load_async(load_key_without_profile).await?;
-    master_key_guard::verify_or_record(pool, &key)
+    let check = master_key_guard::verify_or_record(pool, &key)
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    if check == master_key_guard::KeyCheck::Mismatch {
+        MASTER_KEY.forget();
+    }
+    Ok(check)
 }
 
 /// Encrypt a secret without the profile directory after startup initialization.
@@ -551,6 +557,22 @@ fn load_master_key_uncached(profile_dir: &Path) -> Result<[u8; 32], String> {
     if cfg!(any(test, feature = "test-support")) {
         return Ok([7; 32]);
     }
+    let _lock = lock_profile_keys(profile_dir)?;
+    load_master_key_locked(profile_dir)
+}
+
+/// Selection, creation and reset of the key take turns across processes. Not
+/// reentrant: a second handle in the same process waits for the first.
+pub fn lock_profile_keys(profile_dir: &Path) -> Result<std::fs::File, String> {
+    crate::db::profile_lock::lock_keys(profile_dir)
+}
+
+/// The loader proper. The caller holds [`lock_profile_keys`], so a key another
+/// process just created is found here rather than replaced.
+pub fn load_master_key_locked(profile_dir: &Path) -> Result<[u8; 32], String> {
+    if cfg!(any(test, feature = "test-support")) {
+        return Ok([7; 32]);
+    }
     #[cfg(mobile)]
     {
         load_or_create_mobile_master_key(profile_dir)
@@ -559,23 +581,9 @@ fn load_master_key_uncached(profile_dir: &Path) -> Result<[u8; 32], String> {
     {
         let account = profile_keyring_account(profile_dir);
         let alias = canonical_keyring_account(profile_dir).filter(|alias| *alias != account);
-        load_desktop_master_key(
+        let key = load_desktop_master_key(
             profile_dir,
-            || {
-                if let Some(key) = load_keychain_account(&account)? {
-                    // Best effort: lets a changed path spelling find the same key.
-                    if let Some(alias) = &alias {
-                        if matches!(load_keychain_account(alias), Ok(None)) {
-                            let _ = store_keychain_account(alias, &key);
-                        }
-                    }
-                    return Ok(Some(key));
-                }
-                match &alias {
-                    Some(alias) => load_keychain_account(alias),
-                    None => Ok(None),
-                }
-            },
+            || load_keychain_account(&account),
             |key| {
                 store_keychain_account(&account, key)?;
                 if let Some(alias) = &alias {
@@ -583,38 +591,72 @@ fn load_master_key_uncached(profile_dir: &Path) -> Result<[u8; 32], String> {
                 }
                 Ok(())
             },
-            load_master_key_from_keychain,
+            || {
+                // Another spelling of this profile, then the older shared entry.
+                let mut keys = Vec::new();
+                if let Some(alias) = &alias {
+                    keys.extend(load_keychain_account(alias)?);
+                }
+                keys.extend(load_master_key_from_keychain()?);
+                Ok(keys)
+            },
             plaintext_fallback_allowed(),
             |candidate| master_key_guard::admit(profile_dir, candidate),
-        )
+        )?;
+        // Only an authenticated key reaches this point; best effort for a
+        // changed path spelling.
+        if let Some(alias) = &alias {
+            if matches!(load_keychain_account(&account), Ok(Some(stored)) if stored == key)
+                && matches!(load_keychain_account(alias), Ok(None))
+            {
+                let _ = store_keychain_account(alias, &key);
+            }
+        }
+        Ok(key)
     }
 }
 
 /// Creates a replacement master key and stores it as the profile's key. Only
-/// for an authorised reset: the old key is gone and its secrets with it.
+/// for an authorised reset, with [`lock_profile_keys`] held: the old key is
+/// gone and its secrets with it.
 pub fn mint_replacement_master_key(profile_dir: &Path) -> Result<[u8; 32], String> {
     let mut key = [0_u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut key);
+    store_profile_key(profile_dir, &key)?;
+    Ok(key)
+}
+
+/// Makes `key` the profile's key, taking the key lock itself. For a restore
+/// that brings its own key; nothing changes if the write fails.
+pub fn install_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
     if cfg!(any(test, feature = "test-support")) {
-        return Ok(key);
+        return Ok(());
+    }
+    let _lock = lock_profile_keys(profile_dir)?;
+    store_profile_key(profile_dir, key)
+}
+
+fn store_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
+    if cfg!(any(test, feature = "test-support")) {
+        return Ok(());
     }
     #[cfg(mobile)]
     {
         let _ = profile_dir;
         initialize_mobile_keyring()?;
         keyring_core::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-            .and_then(|entry| entry.set_secret(&key))
+            .and_then(|entry| entry.set_secret(key))
             .map_err(|err| err.to_string())?;
     }
     #[cfg(desktop)]
     {
         let account = profile_keyring_account(profile_dir);
-        store_keychain_account(&account, &key)?;
-        verify_keychain_key(&key, load_keychain_account(&account))?;
+        store_keychain_account(&account, key)?;
+        verify_keychain_key(key, load_keychain_account(&account))?;
         if let Some(alias) =
             canonical_keyring_account(profile_dir).filter(|alias| *alias != account)
         {
-            let _ = store_keychain_account(&alias, &key);
+            let _ = store_keychain_account(&alias, key);
         }
         // A fallback file would win over the keychain on the next start.
         let stale = master_key_file_path(profile_dir);
@@ -624,7 +666,7 @@ pub fn mint_replacement_master_key(profile_dir: &Path) -> Result<[u8; 32], Strin
             std::fs::rename(&stale, &aside).map_err(|err| err.to_string())?;
         }
     }
-    Ok(key)
+    Ok(())
 }
 
 /// Makes `key` the process's master key after a reset. Only takes effect while
@@ -765,57 +807,102 @@ fn store_keychain_account(account: &str, key: &[u8; 32]) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+/// Whether the guard accepts `key`. A rejection is remembered, not returned:
+/// the next candidate may be the right one. Only a failed probe is an error.
+#[cfg(desktop)]
+fn admits(
+    guard: &impl Fn(Option<&[u8; 32]>) -> Result<(), String>,
+    key: &[u8; 32],
+    rejected: &mut bool,
+) -> Result<bool, String> {
+    match guard(Some(key)) {
+        Ok(()) => Ok(true),
+        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {
+            *rejected = true;
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Tries every place a key may live (fallback file, profile keychain entry,
+/// other spellings and the shared legacy entry) before judging the key lost.
+/// `guard` is given `Some(key)` for a key found somewhere, which must open the
+/// database, and `None` before a key is minted, which needs an unsealed one.
+/// A store that cannot be read is "unavailable", never "lost".
 #[cfg(desktop)]
 fn load_desktop_master_key(
     profile_dir: &Path,
     mut load: impl FnMut() -> Result<Option<[u8; 32]>, String>,
     mut store: impl FnMut(&[u8; 32]) -> Result<(), String>,
-    mut legacy: impl FnMut() -> Result<Option<[u8; 32]>, String>,
+    mut legacy: impl FnMut() -> Result<Vec<[u8; 32]>, String>,
     allow_plaintext: bool,
-    // `Some(key)` for a key found somewhere (it must open the database),
-    // `None` for a key about to be minted (nothing may be sealed).
     guard: impl Fn(Option<&[u8; 32]>) -> Result<(), String>,
 ) -> Result<[u8; 32], String> {
+    let mut rejected = false;
+    let mut unavailable: Option<String> = None;
+
     // The existing file is authoritative until its migration is verified.
-    if let Some(key) = load_existing_file_master_key(profile_dir)? {
-        guard(Some(&key))?;
-        let migrated = store(&key).and_then(|()| verify_keychain_key(&key, load()));
-        match migrated {
-            Ok(()) => {
-                if let Err(err) = std::fs::remove_file(master_key_file_path(profile_dir)) {
-                    tracing::warn!(%err, "verified key migration could not remove plaintext file");
+    match load_existing_file_master_key(profile_dir) {
+        Ok(Some(key)) => {
+            if admits(&guard, &key, &mut rejected)? {
+                let migrated = store(&key).and_then(|()| verify_keychain_key(&key, load()));
+                match migrated {
+                    Ok(()) => {
+                        if let Err(err) = std::fs::remove_file(master_key_file_path(profile_dir)) {
+                            tracing::warn!(%err, "verified key migration could not remove plaintext file");
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "keychain migration failed; retaining existing file key")
+                    }
+                }
+                return Ok(key);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => unavailable = Some(error),
+    }
+    match load() {
+        Ok(Some(key)) => {
+            if admits(&guard, &key, &mut rejected)? {
+                return Ok(key);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => unavailable = unavailable.or(Some(error)),
+    }
+    let mut adopted = None;
+    match legacy() {
+        Ok(keys) => {
+            for key in keys {
+                if admits(&guard, &key, &mut rejected)? {
+                    adopted = Some(key);
+                    break;
                 }
             }
-            Err(err) => {
-                tracing::warn!(%err, "keychain migration failed; retaining existing file key")
-            }
         }
-        return Ok(key);
+        Err(error) => unavailable = unavailable.or(Some(error)),
     }
 
-    let loaded = load().and_then(|existing| {
-        if let Some(key) = existing {
-            guard(Some(&key))?;
-            return Ok(key);
-        }
-        // Adopt an older shared key without replacing it for another profile.
-        let key = match legacy()? {
-            Some(key) => {
-                guard(Some(&key))?;
-                key
-            }
-            None => {
-                guard(None)?;
-                let mut key = [0_u8; 32];
-                rand::rngs::OsRng.fill_bytes(&mut key);
-                key
-            }
-        };
-        store(&key)?;
-        verify_keychain_key(&key, load())?;
-        Ok(key)
-    });
-    let failure = match loaded {
+    let outcome = if let Some(key) = adopted {
+        store(&key)
+            .and_then(|()| verify_keychain_key(&key, load()))
+            .map(|()| key)
+    } else if let Some(error) = unavailable {
+        Err(error)
+    } else if rejected {
+        return Err(master_key_guard::CREDENTIAL_KEY_MISSING.to_string());
+    } else {
+        // Nothing found anywhere: only a database with nothing sealed may mint.
+        guard(None)?;
+        let mut key = [0_u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut key);
+        store(&key)
+            .and_then(|()| verify_keychain_key(&key, load()))
+            .map(|()| key)
+    };
+    let failure = match outcome {
         Ok(key) => return Ok(key),
         Err(err) => err,
     };
@@ -824,8 +911,12 @@ fn load_desktop_master_key(
     }
     if allow_plaintext {
         tracing::warn!(%failure, "keychain unavailable; explicit plaintext fallback enabled");
-        guard(None)?;
-        return create_file_master_key(profile_dir);
+        match guard(None) {
+            Ok(()) => return create_file_master_key(profile_dir),
+            // The key may still be in the store that failed: not a lost key.
+            Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {}
+            Err(error) => return Err(error),
+        }
     }
     Err(format!(
         "system keychain unavailable: {failure}; refusing to write a plaintext master key. \
@@ -1337,7 +1428,7 @@ mod desktop_migration_tests {
                     stored.set(Some(*key));
                     Ok(())
                 },
-                || Ok(Some([3; 32])),
+                || Ok(vec![[3; 32]]),
                 false,
                 |_| Ok(())
             )
@@ -1359,7 +1450,7 @@ mod desktop_migration_tests {
                 stored.set(Some(*key));
                 Ok(())
             },
-            || Ok(None),
+            || Ok(vec![]),
             false,
             |_| Ok(()),
         )
@@ -1384,7 +1475,7 @@ mod desktop_migration_tests {
                     stored.set(Some(*value));
                     Ok(())
                 },
-                || Ok(None),
+                || Ok(vec![]),
                 false,
                 |_| Ok(())
             )
@@ -1409,7 +1500,7 @@ mod desktop_migration_tests {
                     profile.path(),
                     || read.clone(),
                     |_| write.clone(),
-                    || Ok(None),
+                    || Ok(vec![]),
                     false,
                     |_| Ok(())
                 )
@@ -1430,7 +1521,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Err("locked".into()),
             |_| panic!("no write on inaccessible store"),
-            || Ok(None),
+            || Ok(vec![]),
             false,
             |_| Ok(()),
         );
@@ -1446,7 +1537,7 @@ mod desktop_migration_tests {
                 profile.path(),
                 || Ok(None),
                 |_| Err("write denied".into()),
-                || Ok(None),
+                || Ok(vec![]),
                 allowed,
                 |_| Ok(()),
             );
@@ -1467,7 +1558,7 @@ mod desktop_migration_tests {
                 profile.path(),
                 || Ok(None),
                 |_| panic!("no replacement key may be stored"),
-                || Ok(None),
+                || Ok(vec![]),
                 allow_plaintext,
                 refuse,
             );
@@ -1486,14 +1577,14 @@ mod desktop_migration_tests {
             profile.path(),
             || Err("locked".into()),
             |_| panic!("no write"),
-            || Ok(None),
+            || Ok(vec![]),
             true,
             refuse,
         );
-        assert_eq!(
-            result.unwrap_err(),
-            master_key_guard::CREDENTIAL_KEY_MISSING
-        );
+        // The key may still sit in the store that could not be read.
+        let error = result.unwrap_err();
+        assert_ne!(error, master_key_guard::CREDENTIAL_KEY_MISSING);
+        assert!(error.contains("keychain unavailable"));
         assert!(!master_key_file_path(profile.path()).exists());
     }
 
@@ -1504,7 +1595,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Ok(None),
             |_| panic!("a rejected key must not be stored"),
-            || Ok(Some([3; 32])),
+            || Ok(vec![[3; 32]]),
             false,
             refuse,
         );
@@ -1557,9 +1648,9 @@ mod desktop_migration_tests {
         let key = create_file_master_key(profile.path()).unwrap();
         let result = load_desktop_master_key(
             profile.path(),
-            || panic!("a rejected file key must not be migrated"),
-            |_| panic!("a rejected file key must not be stored"),
             || Ok(None),
+            |_| panic!("a rejected file key must not be stored"),
+            || Ok(vec![]),
             false,
             refuse,
         );
@@ -1578,7 +1669,7 @@ mod desktop_migration_tests {
             other.path(),
             || Ok(Some([5; 32])),
             |_| panic!("no write"),
-            || panic!("no legacy lookup"),
+            || Ok(vec![]),
             true,
             refuse,
         );
@@ -1597,7 +1688,7 @@ mod desktop_migration_tests {
             profile.path(),
             || Ok(Some([5; 32])),
             |_| panic!("no write"),
-            || Ok(None),
+            || Ok(vec![]),
             false,
             |candidate| {
                 seen.borrow_mut().push(candidate.copied());
@@ -1607,5 +1698,120 @@ mod desktop_migration_tests {
         .unwrap();
         assert_eq!(key, [5; 32]);
         assert_eq!(*seen.borrow(), vec![Some([5; 32])]);
+    }
+
+    fn only(good: [u8; 32]) -> impl Fn(Option<&[u8; 32]>) -> Result<(), String> {
+        move |candidate| match candidate {
+            Some(key) if *key == good => Ok(()),
+            _ => Err(master_key_guard::CREDENTIAL_KEY_MISSING.to_string()),
+        }
+    }
+
+    #[test]
+    fn every_candidate_is_tried_before_the_key_is_called_lost() {
+        // A stale fallback file and a stale profile entry; the older shared key is right.
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            master_key_file_path(profile.path()),
+            STANDARD.encode([1; 32]),
+        )
+        .unwrap();
+        let stored = Cell::new(Some([2; 32]));
+        let key = load_desktop_master_key(
+            profile.path(),
+            || Ok(stored.get()),
+            |key| {
+                stored.set(Some(*key));
+                Ok(())
+            },
+            || Ok(vec![[9; 32], [3; 32]]),
+            false,
+            only([3; 32]),
+        )
+        .unwrap();
+        assert_eq!(key, [3; 32]);
+        // The rejected file key is left alone.
+        assert!(master_key_file_path(profile.path()).exists());
+
+        // The right key in the file wins over a stale keychain entry.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(master_key_file_path(other.path()), STANDARD.encode([4; 32])).unwrap();
+        let key = load_desktop_master_key(
+            other.path(),
+            || Ok(Some([2; 32])),
+            |_| Ok(()),
+            || Ok(vec![]),
+            false,
+            only([4; 32]),
+        )
+        .unwrap();
+        assert_eq!(key, [4; 32]);
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_is_unavailable_not_lost() {
+        let profile = tempfile::tempdir().unwrap();
+        // The file key is wrong and the keychain errors: the real key may be there.
+        std::fs::write(
+            master_key_file_path(profile.path()),
+            STANDARD.encode([1; 32]),
+        )
+        .unwrap();
+        let error = load_desktop_master_key(
+            profile.path(),
+            || Err("keychain locked".into()),
+            |_| panic!("no write"),
+            || Ok(vec![]),
+            false,
+            only([3; 32]),
+        )
+        .unwrap_err();
+        assert_ne!(error, master_key_guard::CREDENTIAL_KEY_MISSING);
+        assert!(error.contains("keychain locked"));
+
+        // A fallback file that cannot be decoded is unavailable too.
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(master_key_file_path(broken.path()), "not a key").unwrap();
+        let error = load_desktop_master_key(
+            broken.path(),
+            || Ok(None),
+            |_| panic!("no write"),
+            || Ok(vec![]),
+            false,
+            refuse,
+        )
+        .unwrap_err();
+        assert_ne!(error, master_key_guard::CREDENTIAL_KEY_MISSING);
+    }
+
+    #[test]
+    fn two_creators_end_with_one_key() {
+        let profile = tempfile::tempdir().unwrap();
+        let keychain = std::sync::Mutex::new(None::<[u8; 32]>);
+        let load_once = || {
+            let _lock = lock_profile_keys(profile.path()).unwrap();
+            load_desktop_master_key(
+                profile.path(),
+                || Ok(*keychain.lock().unwrap()),
+                |key| {
+                    // A slow store makes an unserialised second creator mint too.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    *keychain.lock().unwrap() = Some(*key);
+                    Ok(())
+                },
+                || Ok(vec![]),
+                false,
+                // A found key is accepted, nothing sealed: minting is allowed.
+                |_| Ok(()),
+            )
+            .unwrap()
+        };
+        let (first, second) = std::thread::scope(|scope| {
+            let a = scope.spawn(load_once);
+            let b = scope.spawn(load_once);
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(first, second);
+        assert_eq!(*keychain.lock().unwrap(), Some(first));
     }
 }

@@ -129,7 +129,11 @@ async fn read_evidence(db: &Path) -> Result<Evidence, sqlx::Error> {
     evidence
 }
 
-/// Reads the fingerprint and one ciphertext per protected column.
+/// Several rows per column, so a few unreadable ones (a partly re-sealed
+/// profile) do not condemn a key that opens the rest.
+const SAMPLES_PER_COLUMN: usize = 5;
+
+/// Reads the fingerprint and a few ciphertexts per protected column.
 pub async fn evidence_of(conn: &mut SqliteConnection) -> Result<Evidence, sqlx::Error> {
     let mut evidence = Evidence::default();
     let has_settings: i64 = sqlx::query_scalar(
@@ -155,13 +159,13 @@ pub async fn evidence_of(conn: &mut SqliteConnection) -> Result<Evidence, sqlx::
         if present == 0 {
             continue;
         }
-        let row = sqlx::query(&format!(
+        let rows = sqlx::query(&format!(
             "SELECT CAST({id_column} AS TEXT), {column} FROM {table}
-             WHERE {column} LIKE 'enc:v1:%' OR {column} LIKE 'enc:v2:%' LIMIT 1"
+             WHERE {column} LIKE 'enc:v1:%' OR {column} LIKE 'enc:v2:%' LIMIT {SAMPLES_PER_COLUMN}"
         ))
-        .fetch_optional(&mut *conn)
+        .fetch_all(&mut *conn)
         .await?;
-        if let Some(row) = row {
+        for row in rows {
             evidence.samples.push(Sample {
                 column,
                 row_id: row.get(0),
@@ -215,12 +219,6 @@ fn admit_given(evidence: &Evidence, candidate: Option<&[u8; 32]>) -> Result<(), 
     } else {
         Err(CREDENTIAL_KEY_MISSING.to_string())
     }
-}
-
-/// Whether any key in `keys` opens `db`; a database nothing is sealed in accepts any.
-pub fn any_key_authenticates(db: &Path, keys: &[[u8; 32]]) -> Result<bool, String> {
-    let evidence = probe_database(db)?;
-    Ok(evidence.is_unsealed() || keys.iter().any(|key| evidence.authenticates(key)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -395,9 +393,14 @@ mod tests {
         assert!(names.contains(&"encrypted_code_verifier"));
         let dir = profile_with(&[], &[1; 32]).await;
         let db = dir.path().join("satchel.db");
-        let pool = sqlx::SqlitePool::connect_with(SqliteConnectOptions::new().filename(&db))
-            .await
-            .unwrap();
+        // No account row: only this column may vouch for the key.
+        let pool = sqlx::SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(&db)
+                .foreign_keys(false),
+        )
+        .await
+        .unwrap();
         let value =
             crypto::encrypt_aead_with_key("v", &[1; 32], context("encrypted_code_verifier", "s1"))
                 .unwrap();
@@ -458,5 +461,17 @@ mod tests {
         assert!(admit_given(&evidence, Some(&[1; 32])).is_ok());
         assert!(admit_given(&evidence, Some(&[2; 32])).is_err());
         assert!(admit_given(&evidence, None).is_err());
+    }
+
+    #[test]
+    fn a_key_that_opens_any_sampled_row_is_accepted() {
+        // A partly re-sealed profile: one row under another key, one under this.
+        let evidence = Evidence {
+            check: None,
+            samples: vec![sealed(&[2; 32]), sealed(&[1; 32])],
+        };
+        assert!(evidence.authenticates(&[1; 32]));
+        assert!(evidence.authenticates(&[2; 32]));
+        assert!(!evidence.authenticates(&[3; 32]));
     }
 }

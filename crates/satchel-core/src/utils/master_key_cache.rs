@@ -46,6 +46,14 @@ impl MasterKeyCache {
         }
     }
 
+    /// Drops a cached key so the next use loads, and authenticates, it again.
+    pub(super) fn forget(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*state, State::Ready(_)) {
+            *state = State::Empty;
+        }
+    }
+
     pub(super) fn start(&'static self, load: impl FnOnce() -> KeyResult + Send + 'static) {
         let Claim::Load(attempt) = self.claim() else {
             return;
@@ -173,6 +181,14 @@ mod tests {
             );
         }
         assert_eq!(cache.load(|| panic!("already cached")), Ok([7; 32]));
+    }
+
+    #[test]
+    fn a_forgotten_key_is_loaded_again() {
+        let cache = MasterKeyCache::new();
+        assert_eq!(cache.load(|| Ok([1; 32])), Ok([1; 32]));
+        cache.forget();
+        assert_eq!(cache.load(|| Err("locked".into())), Err("locked".into()));
     }
 
     #[test]
