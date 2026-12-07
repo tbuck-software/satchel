@@ -82,6 +82,13 @@ pub async fn mark_delivered_terminal(
     Err(last_error.unwrap_or_else(|| "delivery terminalization failed".into()))
 }
 
+tokio::task_local! {
+    /// `(account id, owner token)` of the cross-process leases the running
+    /// task holds. A row of such an account is only completed while the
+    /// lease is still ours (`SyncQueue::mark_completed_if_leased`).
+    pub static LEASE_OWNERS: Vec<(String, String)>;
+}
+
 pub async fn settle_action(
     pool: &SqlitePool,
     queue: &SyncQueue,
@@ -89,8 +96,31 @@ pub async fn settle_action(
     result: SyncResult<()>,
 ) -> Result<Outcome, String> {
     let Err(failure) = result else {
-        queue.mark_completed(pool, &action.id).await?;
-        return Ok(Outcome::Completed);
+        let owner = LEASE_OWNERS
+            .try_with(|owners| {
+                owners
+                    .iter()
+                    .find(|(account, _)| *account == action.account_id)
+                    .map(|(_, token)| token.clone())
+            })
+            .ok()
+            .flatten();
+        let Some(owner) = owner else {
+            queue.mark_completed(pool, &action.id).await?;
+            return Ok(Outcome::Completed);
+        };
+        if queue
+            .mark_completed_if_leased(pool, &action.id, &action.account_id, &owner)
+            .await?
+        {
+            return Ok(Outcome::Completed);
+        }
+        // The successor settles it; this write must not.
+        return Ok(Outcome::Retry {
+            retry_count: action.retry_count,
+            next_at: Utc::now(),
+            error: super::queue::LEASE_LOST_ERROR.into(),
+        });
     };
     let error = if failure.was_delivered() {
         failure.to_string()
@@ -265,6 +295,10 @@ pub trait ActionExecutor: Send + Sync + 'static {
     async fn execute_held(&self, _permit: &Self::Permit, action: &QueuedAction) -> SyncResult<()> {
         self.execute(action).await
     }
+    /// The cross-process lease token behind `permit`, if it has one.
+    fn lease_owner(&self, _permit: &Self::Permit) -> Option<String> {
+        None
+    }
     async fn observe(&self, action: &QueuedAction, outcome: Result<Outcome, String>);
 }
 
@@ -383,8 +417,15 @@ impl<E: ActionExecutor> QueueWorker<E> {
                 (self.pool.clone(), self.queue.clone(), self.executor.clone());
             self.tasks.spawn(async move {
                 let result = executor.execute_held(&permit, &action).await;
-                let outcome =
-                    settle_action_with_retry(&pool, &queue, &action, result.clone()).await;
+                let settle = settle_action_with_retry(&pool, &queue, &action, result.clone());
+                let outcome = match executor.lease_owner(&permit) {
+                    Some(token) => {
+                        LEASE_OWNERS
+                            .scope(vec![(action.account_id.clone(), token)], settle)
+                            .await
+                    }
+                    None => settle.await,
+                };
                 drop(permit);
                 let deferred = outcome.is_err();
                 executor.observe(&action, outcome).await;

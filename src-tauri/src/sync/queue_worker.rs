@@ -149,6 +149,13 @@ impl ActionExecutor for TauriExecutor {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn lease_owner(&self, permit: &Self::Permit) -> Option<String> {
+        permit
+            .as_ref()
+            .and_then(|permit| permit.lease_owner_token())
+    }
+
     async fn execute_held(&self, permit: &Self::Permit, action: &QueuedAction) -> SyncResult<()> {
         match permit {
             Some(permit) => permit.guard(self.execute(action)).await,
@@ -542,6 +549,10 @@ mod tests {
     /// waits for a retry; it is not recorded as done.
     struct LeaseLosingExecutor {
         pool: SqlitePool,
+        heartbeat: std::time::Duration,
+        /// The write finishes after the takeover (a snapshot of the successor
+        /// runs in between) instead of hanging until it is cancelled.
+        finish_after_snapshot: bool,
     }
 
     #[async_trait]
@@ -553,7 +564,7 @@ mod tests {
             let lease = crate::sync::leases::CrossProcessSyncLease::acquire_with_heartbeat(
                 &self.pool,
                 &action.account_id,
-                std::time::Duration::from_millis(10),
+                self.heartbeat,
             )
             .await?
             .ok_or("lease taken")?;
@@ -569,7 +580,32 @@ mod tests {
                 .execute(&self.pool)
                 .await
                 .unwrap();
-            std::future::pending().await
+            if !self.finish_after_snapshot {
+                return std::future::pending().await;
+            }
+            // The successor's snapshot sees the server before this STORE.
+            use satchel_core::providers::traits::RemoteMessageState;
+            let snapshot = vec![RemoteMessageState {
+                remote_id: "1".into(),
+                is_read: Some(false),
+                is_starred: Some(false),
+                workflow_marker: None,
+            }];
+            crate::sync::folder_reconcile::reconcile_imap_folder_snapshot(
+                &self.pool,
+                "acc",
+                "folder",
+                "INBOX",
+                &snapshot,
+                Some(111),
+            )
+            .await
+            .unwrap();
+            Ok(())
+        }
+
+        fn lease_owner(&self, permit: &Self::Permit) -> Option<String> {
+            permit.lease_owner_token()
         }
 
         async fn execute_held(
@@ -591,7 +627,11 @@ mod tests {
         let mut worker = QueueWorker::new(
             pool.clone(),
             queue,
-            Arc::new(LeaseLosingExecutor { pool: pool.clone() }),
+            Arc::new(LeaseLosingExecutor {
+                pool: pool.clone(),
+                heartbeat: std::time::Duration::from_millis(10),
+                finish_after_snapshot: false,
+            }),
             1,
         );
         worker.dispatch_ready().await.unwrap();
@@ -610,6 +650,70 @@ mod tests {
         assert_eq!(retries, 1);
         assert_ne!(status, "sending");
         assert!(error.unwrap().contains("lease lost"));
+    }
+
+    /// Takeover, then the successor's snapshot, then the old worker's STORE
+    /// returns: its row must survive for the successor, and the snapshot must
+    /// not have overwritten the local mark-read.
+    #[tokio::test]
+    async fn a_store_finishing_after_a_takeover_leaves_its_row() {
+        use satchel_core::providers::traits::MessageRef;
+        let (pool, _) = queued(serde_json::json!({}), "imap").await;
+        for statement in [
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('folder', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', 111, '', '')",
+            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
+             VALUES ('thread', 'acc', 's', '2026-01-01', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, remote_id,
+                from_address, to_addresses, subject, date, is_read, created_at, updated_at)
+             VALUES ('message', 'acc', 'folder', 'thread', '<m@example.test>', '1',
+                'a@example.test', '[]', 's', '2026-01-01', 1, '', '')",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let queue = Arc::new(SyncQueue::new());
+        let action = QueuedAction::new(
+            "acc".into(),
+            ACTION_REMOTE_MUTATION,
+            serde_json::to_value(RemoteMutationPayload::Flags {
+                refs: vec![MessageRef {
+                    remote_id: "1".into(),
+                    source_folder: Some("INBOX".into()),
+                    source_uidvalidity: Some(111),
+                }],
+                read: Some(true),
+                starred: None,
+                superseded: Vec::new(),
+            })
+            .unwrap(),
+        );
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        let mut worker = QueueWorker::new(
+            pool.clone(),
+            queue,
+            Arc::new(LeaseLosingExecutor {
+                pool: pool.clone(),
+                // No heartbeat sees the loss: only the settlement can.
+                heartbeat: std::time::Duration::from_secs(3600),
+                finish_after_snapshot: true,
+            }),
+            1,
+        );
+        worker.dispatch_ready().await.unwrap();
+        worker.wait_for_completion().await;
+        let (status, error): (String, Option<String>) =
+            sqlx::query_as("SELECT status, last_error FROM sync_queue WHERE id = ?")
+                .bind(&action.id)
+                .fetch_one(&pool)
+                .await
+                .expect("the row must survive for the successor");
+        assert_eq!(status, "pending");
+        assert!(error.unwrap().contains("lease lost"));
+        let read: i64 = sqlx::query_scalar("SELECT is_read FROM messages WHERE id = 'message'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read, 1);
     }
 
     #[tokio::test]

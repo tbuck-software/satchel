@@ -5523,7 +5523,9 @@ where
     match timeout(op_timeout, session.run_command_and_check_ok(&command)).await {
         Err(_) => Err("imap UID STORE timed out".into()),
         Ok(Ok(())) => Ok(StoreAnswer::Accepted),
-        Ok(Err(async_imap::error::Error::No(reason))) if refusal_is_temporary(&reason) => {
+        Ok(Err(async_imap::error::Error::No(reason) | async_imap::error::Error::Bad(reason)))
+            if refusal_is_temporary(&reason) =>
+        {
             tracing::info!(%reason, "server is busy; workflow keyword STORE skipped");
             Ok(StoreAnswer::Busy)
         }
@@ -8842,6 +8844,8 @@ Content-Type: text/html\r\n\r\n\
             "NO [UNAVAILABLE] try again later",
             "NO [INUSE] mailbox in use",
             "NO [SERVERBUG] oops",
+            "BAD [SERVERBUG] oops",
+            "BAD [UNAVAILABLE] try again later",
         ] {
             let (outcome, _) = write_marker(
                 "\\Seen \\*",

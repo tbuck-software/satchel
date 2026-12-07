@@ -1509,7 +1509,7 @@ async fn sync_one_account(
         let sync_started_at = chrono::Utc::now().to_rfc3339();
         write_sync_status(pool, &account.id, sqlx::query(
             "UPDATE accounts
-             SET sync_status = 'syncing',
+             SET sync_status = CASE WHEN ?4 THEN sync_status ELSE 'syncing' END,
                  last_sync_error = CASE WHEN ?4 THEN last_sync_error END,
                  last_sync_error_at = CASE WHEN ?4 THEN last_sync_error_at END,
                  sync_progress_json = ?1,
@@ -1519,7 +1519,7 @@ async fn sync_one_account(
         .bind(serde_json::json!({"phase": "starting"}).to_string())
         .bind(&sync_started_at)
         .bind(&account.id)
-        .bind(parked)).await?;
+        .bind(parked)).await?; // a parked retry stays "error": an exit mid-run must not strand "syncing"
 
         // Before new mail meets the rules: is Satchel's Sieve script still the
         // one the server runs? A forward Satchel leaves to the server depends

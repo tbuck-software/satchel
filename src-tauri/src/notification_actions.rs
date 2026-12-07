@@ -548,7 +548,11 @@ pub(crate) async fn drain_notification_action_mutations(
             error: "the account is syncing; the queue will finish this".into(),
         });
     };
-    let outcome = drain_actions(
+    let owners = flag_permits
+        .iter()
+        .filter_map(|permit| Some((permit.account_id().to_string(), permit.lease_owner_token()?)))
+        .collect::<Vec<_>>();
+    let drain = drain_actions(
         pool,
         &state.queue,
         queued_ids,
@@ -576,8 +580,10 @@ pub(crate) async fn drain_notification_action_mutations(
                 None => work.await,
             }
         },
-    )
-    .await;
+    );
+    let outcome = satchel_core::sync::worker::LEASE_OWNERS
+        .scope(owners, drain)
+        .await;
     // This process may end right after; a dropped lease would linger.
     for permit in flag_permits {
         permit.release().await;

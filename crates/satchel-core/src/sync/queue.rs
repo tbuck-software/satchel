@@ -56,6 +56,9 @@ fn sending_session() -> &'static str {
     SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 
+/// What a row says when its settlement was handed back after a lease loss.
+pub const LEASE_LOST_ERROR: &str = "cross-process mailbox lease lost";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedAction {
     pub id: String,
@@ -532,6 +535,55 @@ impl SyncQueue {
             .await
             .map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// Delete the row only while `owner_token` still holds the account's
+    /// cross-process lease, checked in the write transaction. Otherwise the
+    /// row goes back to `pending` for whoever holds the lease now, and `false`
+    /// is returned.
+    pub async fn mark_completed_if_leased(
+        &self,
+        pool: &SqlitePool,
+        id: &str,
+        account_id: &str,
+        owner_token: &str,
+    ) -> Result<bool, String> {
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|err| err.to_string())?;
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM account_sync_leases
+             WHERE account_id = ? AND owner_token = ?
+               AND julianday(lease_expires_at) > julianday('now'))",
+        )
+        .bind(account_id)
+        .bind(owner_token)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| err.to_string())?;
+        if held {
+            sqlx::query("DELETE FROM sync_queue WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|err| err.to_string())?;
+        } else {
+            sqlx::query(
+                "UPDATE sync_queue SET status = 'pending', next_retry_at = NULL,
+                     last_error = ?, updated_at = ?, updated_at_ms = ?
+                 WHERE id = ?",
+            )
+            .bind(LEASE_LOST_ERROR)
+            .bind(Utc::now().to_rfc3339())
+            .bind(Utc::now().timestamp_millis())
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| err.to_string())?;
+        }
+        tx.commit().await.map_err(|err| err.to_string())?;
+        Ok(held)
     }
 
     /// Remove actions only when an account is permanently deleted.

@@ -99,6 +99,13 @@ impl MailboxMutationPermit {
         work.await
     }
 
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn lease_owner_token(&self) -> Option<String> {
+        self.cross_process
+            .as_ref()
+            .map(|lease| lease.owner_token.clone())
+    }
+
     /// Delete the lease row now. Dropping only schedules that, and a
     /// WorkManager process may exit before the task runs.
     #[cfg(target_os = "android")]

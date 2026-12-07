@@ -345,7 +345,7 @@ internal fun runBackgroundMailSync(
       if (runAttemptCount < 5) Result.retry() else Result.success()
     } else {
       // An error without a retry is a rejected login: shown in the app, not retried.
-      response.optString("error", "").takeIf { it.isNotEmpty() }?.let {
+      if (!response.isNull("error")) response.optString("error").takeIf { it.isNotEmpty() }?.let {
         Log.w(TAG, "Headless mail sync needs attention: $it")
       }
       Result.success()
