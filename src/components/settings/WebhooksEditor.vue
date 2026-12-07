@@ -19,7 +19,6 @@ import {
 } from '@/services/backend';
 import { writeClipboardText } from '@/services/clipboard';
 import { useAccountsStore } from '@/stores/accounts';
-import { translateBackendError } from '@/utils/backendErrors';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { formatMoment } from '@/utils/listTime';
 import { generateWebhookSecret } from '@/utils/webhookSecret';
@@ -239,7 +238,7 @@ async function save() {
       toast.success(t('webhooks.saved'));
     }
   } catch (error) {
-    toast.error(t('webhooks.saveFailed', { error: translateBackendError(error) ?? String(error) }));
+    toast.error(t('webhooks.saveFailed', { error: backendErrorLabel(error) }));
   } finally {
     busy.value = false;
   }
@@ -266,7 +265,7 @@ async function sendTest() {
     await backendTestWebhook(id);
     toast.success(t('webhooks.testOk'));
   } catch (error) {
-    toast.error(t('webhooks.testFailed', { error: translateBackendError(error) ?? backendErrorLabel(error) }));
+    toast.error(t('webhooks.testFailed', { error: backendErrorLabel(error) }));
   } finally {
     testing.value = false;
     await load();

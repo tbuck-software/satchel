@@ -16,6 +16,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useFeedsStore } from '@/stores/feeds';
 import { useThreadsStore } from '@/stores/threads';
 import { translateBackendError } from '@/utils/backendErrors';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { formatMoment } from '@/utils/listTime';
 
 /**
@@ -109,7 +110,7 @@ async function subscribe() {
     toast.success(t('feeds.subscribed', { name: feed.display_name }));
     cancelAdding();
   } catch (error) {
-    toast.error(t('feeds.subscribeFailed', { error: translateBackendError(error) ?? String(error) }));
+    toast.error(t('feeds.subscribeFailed', { error: backendErrorLabel(error) }));
   } finally {
     subscribing.value = false;
   }
@@ -128,7 +129,7 @@ async function guarded(id: string, work: () => Promise<void>) {
   try {
     await work();
   } catch (error) {
-    toast.error(translateBackendError(error) ?? String(error));
+    toast.error(backendErrorLabel(error));
   } finally {
     busyIds.value.delete(id);
   }
@@ -229,7 +230,7 @@ async function importOpml(event: Event) {
     if (result.errors.length) toast.warning(message);
     else toast.success(message);
   } catch (error) {
-    toast.error(t('feeds.opml.importFailed', { error: translateBackendError(error) ?? String(error) }));
+    toast.error(t('feeds.opml.importFailed', { error: backendErrorLabel(error) }));
   } finally {
     opmlBusy.value = false;
   }
@@ -247,7 +248,7 @@ async function exportOpml() {
     const count = await feeds.exportOpml(path);
     toast.success(t('feeds.opml.exported', { count }, count));
   } catch (error) {
-    toast.error(t('feeds.opml.exportFailed', { error: translateBackendError(error) ?? String(error) }));
+    toast.error(t('feeds.opml.exportFailed', { error: backendErrorLabel(error) }));
   } finally {
     opmlBusy.value = false;
   }
