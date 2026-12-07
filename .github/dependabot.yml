@@ -9,13 +9,21 @@ updates:
         patterns: ['*']
         update-types: ['minor', 'patch']
     ignore:
-      # The plugin runtime stays on the Wasmtime 36 LTS line, and
+      # The plugin runtime stays on the Wasmtime 48 LTS line, and
       # vendor/wasmtime-internal-cache is patched against it. Patch releases
-      # within 36 still arrive; moving to the next LTS is a deliberate change.
+      # within 48 still arrive; moving to the next LTS is a deliberate change.
       - dependency-name: 'wasmtime'
         update-types: ['version-update:semver-major']
       - dependency-name: 'wasmtime-*'
         update-types: ['version-update:semver-major']
+      # The Tauri crates, plugins and @tauri-apps/* packages must move in
+      # lockstep (the CLI refuses a version mismatch with the crate, and
+      # minors deprecate APIs). Minor bumps are done by hand, together; only
+      # patch releases arrive here.
+      - dependency-name: 'tauri'
+        update-types: ['version-update:semver-minor']
+      - dependency-name: 'tauri-*'
+        update-types: ['version-update:semver-minor']
     schedule:
       interval: weekly
   - package-ecosystem: npm
@@ -24,6 +32,11 @@ updates:
       javascript-dependencies:
         patterns: ['*']
         update-types: ['minor', 'patch']
+    ignore:
+      # Minor bumps of @tauri-apps/* are done by hand with the matching Rust
+      # crates; see the cargo ignore above.
+      - dependency-name: '@tauri-apps/*'
+        update-types: ['version-update:semver-minor']
     schedule:
       interval: weekly
   - package-ecosystem: github-actions
