@@ -428,32 +428,9 @@ impl SyncQueue {
     /// Inspect the next due action without publishing it as active. The worker
     /// uses this to acquire any provider/sync permit before claiming the row, so
     /// waiting for an internal lock is not shown to people as `sending`.
+    /// Goes through `ready_account_heads`, so it orders rows as the worker does.
     pub async fn peek_next_ready(&self, pool: &SqlitePool) -> Result<Option<QueuedAction>, String> {
-        let now = Utc::now().to_rfc3339();
-        let row: Option<QueueRow> = sqlx::query_as::<_, QueueRow>(
-            "SELECT id, account_id, action_type, payload, status, retry_count, created_at, updated_at, last_error, next_retry_at, scheduled_for,
-                    submission_started_at, rate_limit_rounds
-             FROM sync_queue
-             WHERE status IN ('pending', 'scheduled')
-               AND NOT EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)
-               AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id = sync_queue.account_id AND is_active = 0)
-               AND NOT EXISTS (SELECT 1 FROM sync_queue_dependencies d JOIN sync_queue predecessor ON predecessor.id = d.depends_on WHERE d.action_id = sync_queue.id)
-               AND (id NOT LIKE 'notification:%' OR COALESCE(updated_at_ms, 0) <= ?)
-               AND (next_retry_at IS NULL OR next_retry_at <= ?)
-               AND (scheduled_for IS NULL OR scheduled_for <= ?)
-             ORDER BY
-               CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 ELSE 1 END,
-               COALESCE(next_retry_at, scheduled_for, created_at) ASC
-             LIMIT 1",
-        )
-        .bind(notification_lease_cutoff_ms())
-        .bind(&now)
-        .bind(&now)
-        .fetch_optional(pool)
-        .await
-        .map_err(|err| err.to_string())?;
-
-        Ok(row.map(QueueRow::into_action))
+        Ok(self.ready_account_heads(pool).await?.into_iter().next())
     }
 
     /// Claim one previously inspected action if it is still due. Returning
