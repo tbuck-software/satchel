@@ -7,7 +7,6 @@ import { useUiStore } from '@/stores/ui';
 import type { Account } from '@/types/mail';
 import { useToast } from '@/composables/useToast';
 import { authErrorLabel } from '@/utils/oauthErrors';
-import { translateBackendError } from '@/utils/backendErrors';
 import { useConfirm } from '@/composables/useConfirm';
 import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -43,7 +42,7 @@ async function resetCredentials() {
     toast.success(t('settings.accounts.credentialLock.resetDone'));
   } catch (err) {
     toast.error(t('settings.accounts.credentialLock.resetFailed', {
-      error: translateBackendError(err) ?? (err instanceof Error ? err.message : String(err)),
+      error: backendErrorLabel(err),
     }));
   } finally {
     resetting.value = false;
