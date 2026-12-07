@@ -49,6 +49,7 @@ vi.mock('@/stores/ui', () => ({
   useUiStore: () => ({ accountSetupOpen: false, closeAccountSetup: vi.fn() }),
 }));
 
+import { oauthFlowOrigin } from '@/persistence/oauthFlows';
 import OnboardingFlow from './OnboardingFlow.vue';
 
 /** Let the mounted component's own promise chain settle. */
@@ -66,6 +67,7 @@ const OPEN_FLOW = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   vi.useFakeTimers();
   accounts.load.mockResolvedValue(undefined);
   backend.backendListOpenOauthFlows.mockResolvedValue([]);
@@ -141,7 +143,24 @@ describe('finishing an OAuth sign-in by hand', () => {
    * therefore terminal — say so and clean up rather than offering a retry
    * that cannot work.
    */
+  it('keeps an existing mailbox when its reauthorization is refused', async () => {
+    // Started from the reauth banner: this setup did not create the account.
+    backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
+    const wrapper = await timeOutAResumedFlow();
+
+    const inputs = wrapper.findAll('.manual-card input');
+    await inputs[1]!.setValue('wrong');
+    await wrapper.findAll('button')
+      .find((button) => button.text() === 'Complete sign-in')!
+      .trigger('click');
+    await settle();
+
+    expect(backend.backendCompleteOauthFlow).toHaveBeenCalled();
+    expect(backend.backendDeactivateAccount).not.toHaveBeenCalled();
+  });
+
   it('reports a refused pair and clears the half-connected account', async () => {
+    oauthFlowOrigin.remember('flow-1');
     backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
     const wrapper = await timeOutAResumedFlow();
 
