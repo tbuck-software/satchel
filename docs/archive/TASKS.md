@@ -4,7 +4,7 @@
 # Satchel Task Tracker
 
 Stand: 2026-03-08
-Referenzen: `docs/PLAN.md`, `docs/IMPLEMENTATION.md`
+Referenzen: `PLAN.md`, `IMPLEMENTATION.md`
 
 ## Offen
 

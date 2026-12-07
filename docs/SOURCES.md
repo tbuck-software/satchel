@@ -1,7 +1,7 @@
 # Satchel Sources — Design der generischen Quellen-Abstraktion
 
 Status: lokale v1 implementiert (2026-07-16)
-Baut auf: `docs/PLAN.md` (Architektur), Schema `src-tauri/src/db/migrations/`
+Baut auf: `docs/archive/PLAN.md` (Architektur), Schema `crates/satchel-core/src/db/migrations/`
 
 ## 1. Leitidee
 

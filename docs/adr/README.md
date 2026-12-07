@@ -2,7 +2,7 @@
 
 Eine Datei pro Entscheidung, nummeriert, nie umgeschrieben. Wird eine
 Entscheidung gekippt, bekommt sie ein neues ADR, das das alte als
-„ersetzt" markiert. Der historische Plan liegt in `docs/PLAN.md` und ist
+„ersetzt" markiert. Der historische Plan liegt in `docs/archive/PLAN.md` und ist
 keine Statusquelle.
 
 | Nr. | Titel | Status |
