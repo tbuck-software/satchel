@@ -179,6 +179,7 @@ where
             | RemoteMutationPayload::RenameFolder { .. }
             | RemoteMutationPayload::DeleteFolder { .. }
             | RemoteMutationPayload::AppendSent { .. }
+            | RemoteMutationPayload::CleanupSentDraft { .. }
             | RemoteMutationPayload::UndoTrash { .. }
             // A marker changes keywords, never where a message lies.
             | RemoteMutationPayload::WorkflowMarker { .. } => continue,
@@ -198,50 +199,53 @@ pub struct AppliedFlagUpdates {
     /// Threads whose read or star state changed.
     pub changed_threads: HashSet<String>,
     /// Updates for messages not stored here; the caller fetches them in full.
-    pub unknown: Vec<String>,
+    pub unknown: Vec<crate::providers::traits::RemoteFlagUpdate>,
 }
 
-/// Apply read/star values to the stored copies of each message, never to one
-/// a queued local flag change still owns.
-pub async fn apply_remote_flag_updates(
-    pool: &SqlitePool,
+/// Apply read/star values to the stored copies of each message, inside the
+/// caller's sync write.
+///
+/// A copy is left alone when a queued local flag change owns it, or when it
+/// changed after `fetched_at`: the provider answered before that change, and a
+/// local flag job may already have completed.
+pub async fn apply_remote_flag_updates_in_transaction(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
     account_id: &str,
     updates: &[crate::providers::traits::RemoteFlagUpdate],
+    fetched_at: &str,
 ) -> Result<AppliedFlagUpdates, String> {
     let mut applied = AppliedFlagUpdates::default();
     if updates.is_empty() {
         return Ok(applied);
     }
-    let mut tx = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|err| err.to_string())?;
-    let owned = pending_remote_message_refs(&mut *tx, account_id, PendingMutations::FlagsOnly)
+    let owned = pending_remote_message_refs(&mut **tx, account_id, PendingMutations::FlagsOnly)
         .await?
         .into_iter()
         .map(|(_, remote_id)| remote_id)
         .collect::<HashSet<_>>();
     let now = chrono::Utc::now().to_rfc3339();
     for update in updates {
-        let rows = sqlx::query_as::<_, (String, String, i64, i64)>(
-            "SELECT id, thread_id, is_read, is_starred FROM messages
+        let rows = sqlx::query_as::<_, (String, String, i64, i64, bool)>(
+            "SELECT id, thread_id, is_read, is_starred, julianday(updated_at) > julianday(?)
+             FROM messages
              WHERE account_id = ? AND remote_id = ? AND COALESCE(is_draft, 0) = 0",
         )
+        .bind(fetched_at)
         .bind(account_id)
         .bind(&update.remote_id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(|err| err.to_string())?;
         if rows.is_empty() {
-            applied.unknown.push(update.remote_id.clone());
+            applied.unknown.push(update.clone());
             continue;
         }
         if owned.contains(&update.remote_id) {
             continue;
         }
         let (read, starred) = (i64::from(update.is_read), i64::from(update.is_starred));
-        for (id, thread_id, was_read, was_starred) in rows {
-            if (was_read, was_starred) == (read, starred) {
+        for (id, thread_id, was_read, was_starred, changed_since) in rows {
+            if changed_since || (was_read, was_starred) == (read, starred) {
                 continue;
             }
             sqlx::query(
@@ -251,17 +255,16 @@ pub async fn apply_remote_flag_updates(
             .bind(starred)
             .bind(&now)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|err| err.to_string())?;
             applied.changed_threads.insert(thread_id);
         }
     }
     let threads = applied.changed_threads.iter().cloned().collect::<Vec<_>>();
-    refresh_thread_projections_batch_tx(&mut tx, &threads, &now)
+    refresh_thread_projections_batch_tx(tx, &threads, &now)
         .await
         .map_err(|error| error.to_string())?;
-    tx.commit().await.map_err(|err| err.to_string())?;
     Ok(applied)
 }
 
@@ -354,6 +357,7 @@ where
             // The forward move owns the folders until this dependent action
             // can enqueue its reverse move.
             RemoteMutationPayload::UndoTrash { .. } => {}
+            RemoteMutationPayload::CleanupSentDraft { .. } => {}
             RemoteMutationPayload::AppendSent { folder_hint, .. } => {
                 if let Some(folder) = folder_hint {
                     paths.insert(normalized_remote_folder(&folder));
@@ -2664,5 +2668,78 @@ mod tests {
             .await
             .expect("refs");
         assert_eq!(refs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_flag_update_never_overwrites_a_copy_changed_after_the_fetch() {
+        use crate::providers::traits::RemoteFlagUpdate;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        crate::db::init(&pool).await.expect("migrations");
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('a', 'A', 'a@example.test', 'gmail', '{}', '', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .expect("account");
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('inbox', 'a', 'INBOX', 'INBOX', 'inbox', 'INBOX', '2026-01-01', '2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("folder");
+        for (id, updated_at) in [
+            ("old", "2026-01-01T00:00:00+00:00"),
+            ("new", "2026-01-01T00:10:00+00:00"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, remote_id, from_address, to_addresses, date, is_read, is_starred, created_at, updated_at)
+                 VALUES (?, 'a', 'inbox', 'th', ?, 'x@example.test', '[]', '2026-01-01', 0, 0, '2026-01-01', ?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(updated_at)
+            .execute(&pool)
+            .await
+            .expect("message");
+        }
+        let update = |id: &str| RemoteFlagUpdate {
+            remote_id: id.into(),
+            is_read: true,
+            is_starred: true,
+            resume_cursor: None,
+        };
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        // The fetch started at 00:05: "new" changed locally after it.
+        let applied = super::apply_remote_flag_updates_in_transaction(
+            &mut tx,
+            "a",
+            &[update("old"), update("new"), update("absent")],
+            "2026-01-01T00:05:00+00:00",
+        )
+        .await
+        .expect("apply");
+        tx.commit().await.unwrap();
+        let state = |id: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (i64, i64)>(
+                    "SELECT is_read, is_starred FROM messages WHERE id = ?",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(state("old").await, (1, 1));
+        assert_eq!(state("new").await, (0, 0), "the newer local change stays");
+        assert_eq!(applied.unknown.len(), 1);
+        assert_eq!(applied.unknown[0].remote_id, "absent");
     }
 }

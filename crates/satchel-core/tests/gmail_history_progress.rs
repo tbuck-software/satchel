@@ -172,13 +172,26 @@ async fn a_run_stops_at_the_fetch_budget_on_a_record_boundary() {
 async fn a_record_larger_than_the_budget_is_resumed_without_being_skipped() {
     let _guard = env_lock().await;
     let ids = ["a", "b", "c", "d", "e"];
+    let reads = Arc::new(Mutex::new(0usize));
     let (base, _requests) = spawn_fake_gmail(move |line| {
         if !line.contains("/history") {
             return message(line, &["INBOX"]);
         }
+        // Gmail does not order the messages of a record: every read of it
+        // lists them differently.
+        let read = {
+            let mut reads = reads.lock().unwrap();
+            *reads += 1;
+            *reads
+        };
+        let mut listed = ids.to_vec();
+        listed.rotate_left(read % ids.len());
+        if read % 2 == 0 {
+            listed.reverse();
+        }
         let record = serde_json::json!({
             "id": "10",
-            "messagesAdded": ids.iter().map(|id| added(id)).collect::<Vec<_>>(),
+            "messagesAdded": listed.iter().map(|id| added(id)).collect::<Vec<_>>(),
         });
         (
             "200 OK",
@@ -318,6 +331,50 @@ async fn a_message_changed_between_history_pages_is_fetched_after_the_last_one()
         .find(|message| message.remote_id == "x")
         .expect("x");
     assert!(!x.is_read, "the fetch must postdate every record it covers");
+
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
+
+#[tokio::test]
+async fn a_flag_update_carries_a_cursor_that_resumes_before_its_record() {
+    let _guard = env_lock().await;
+    let (base, _requests) = spawn_fake_gmail(|line| {
+        if !line.contains("/history") {
+            return message(line, &["INBOX"]);
+        }
+        let records = serde_json::json!([
+            {"id": "10", "labelsRemoved": [label_change("early", &["UNREAD"])]},
+            {"id": "20", "messagesAdded": [added("fresh")]},
+            {"id": "30", "labelsAdded": [label_change("late", &["CATEGORY_UPDATES"])]},
+        ]);
+        (
+            "200 OK",
+            serde_json::json!({"history": records, "historyId": "30"}).to_string(),
+        )
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+
+    let start = serde_json::json!({"history_id": "5"});
+    let batch = provider()
+        .sync_messages("INBOX", checkpoint(start.clone()))
+        .await
+        .expect("run");
+    // A category change settles from labels too.
+    let by_id = |id: &str| {
+        batch
+            .flag_updates
+            .iter()
+            .find(|update| update.remote_id == id)
+            .unwrap_or_else(|| panic!("no update for {id}"))
+    };
+    let resume = |id: &str| -> serde_json::Value {
+        serde_json::from_str(by_id(id).resume_cursor.as_deref().expect("a resume cursor")).unwrap()
+    };
+    // Nothing completed before the first record: the run's own cursor.
+    assert_eq!(resume("early")["history_id"], "5");
+    // `late` follows records 10 and 20.
+    assert_eq!(resume("late")["history_id"], "20");
 
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }

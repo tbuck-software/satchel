@@ -458,6 +458,10 @@ pub struct RemoteFlagUpdate {
     pub remote_id: String,
     pub is_read: bool,
     pub is_starred: bool,
+    /// A cursor that resumes before this message's history record, for a
+    /// caller that cannot settle it in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

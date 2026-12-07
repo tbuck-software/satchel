@@ -47,23 +47,6 @@ impl PendingFlagLocks {
         .map(Self)
     }
 
-    /// The locks on one message: a snapshot resolution handles a single ID, so
-    /// it must not decode every queued flags payload.
-    async fn load_for_message(
-        connection: &mut sqlx::SqliteConnection,
-        account_id: &str,
-        remote_id: &str,
-    ) -> Result<Self, String> {
-        crate::sync::folder_reconcile::pending_refs_for_message(
-            connection,
-            account_id,
-            crate::sync::folder_reconcile::PendingMutations::FlagsOnly,
-            remote_id,
-        )
-        .await
-        .map(Self)
-    }
-
     fn holds(&self, folder_remote_id: &str, remote_id: &str) -> bool {
         // Same normalisation the queue side applies when the set is built.
         self.0
@@ -487,8 +470,9 @@ pub(crate) async fn upsert_gmail_snapshot_message(
             SnapshotDeferral::PendingMutation,
         ));
     }
-    let flag_locks =
-        PendingFlagLocks::load_for_message(&mut tx, account_id, &message.remote_id).await?;
+    // The pin check above covers every queued mutation of this message, flags
+    // included, so no flag lock can exist here.
+    let flag_locks = PendingFlagLocks(HashSet::new());
     let mut stored = Vec::new();
     for (folder_id, label, folder_type) in &targets {
         match persist_provider_message(

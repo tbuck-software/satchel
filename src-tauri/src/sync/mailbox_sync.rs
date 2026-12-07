@@ -45,6 +45,10 @@ use crate::sync::thread_resolution::{
     refresh_provider_thread_projections,
 };
 
+/// Full lookups one run spends on messages a flag-only change names but this
+/// device does not hold; the rest waits for the next run.
+const UNKNOWN_FLAG_RESOLUTIONS_PER_RUN: usize = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountSelection<'a> {
     AllActive,
@@ -1921,6 +1925,7 @@ async fn sync_one_account(
                 };
                 let inbox_fetch_started_at = (folder_type == "inbox")
                     .then(|| crate::commands::notifications::notification_cutoff_at(chrono::Utc::now()));
+                let fetch_started_at = chrono::Utc::now().to_rfc3339();
                 let mut batch = match provider.sync_messages(&folder.id, checkpoint).await
                 {
                     Ok(batch) => batch,
@@ -1975,30 +1980,42 @@ async fn sync_one_account(
                 // Flag-only changes touch stored copies in place; a message not
                 // stored here is fetched in full like any other new mail.
                 if !batch.flag_updates.is_empty() {
-                    let applied = satchel_core::sync::folder_reconcile::apply_remote_flag_updates(
-                        pool,
-                        &account.id,
-                        &batch.flag_updates,
-                    )
-                    .await?;
-                    externally_changed_threads.extend(applied.changed_threads);
-                    let mut lookup_failure = None;
-                    for remote_id in applied.unknown {
-                        match provider.resolve_snapshot_message(&remote_id).await {
+                    let mut tx = begin_sync_write(pool, &account.id).await?;
+                    let applied =
+                        satchel_core::sync::folder_reconcile::apply_remote_flag_updates_in_transaction(
+                            &mut tx,
+                            &account.id,
+                            &batch.flag_updates,
+                            &fetch_started_at,
+                        )
+                        .await?;
+                    tx.commit().await.map_err(|err| err.to_string())?;
+                    // Only a flag change; the thread keeps the place the user gave it.
+                    flag_changed_threads.extend(applied.changed_threads);
+                    // A bounded number of full lookups per run. What is not
+                    // settled leaves the cursor before its history record, and
+                    // everything fetched so far is still ingested below.
+                    let mut unsettled = None::<(Option<String>, Option<String>)>;
+                    for (index, update) in applied.unknown.into_iter().enumerate() {
+                        if index >= UNKNOWN_FLAG_RESOLUTIONS_PER_RUN {
+                            unsettled = Some((update.resume_cursor, None));
+                            break;
+                        }
+                        match provider.resolve_snapshot_message(&update.remote_id).await {
                             Ok(Some(message)) => batch.messages.push(message),
                             Ok(None) => {}
                             Err(err) => {
-                                lookup_failure = Some(err);
+                                unsettled = Some((update.resume_cursor, Some(err.to_string())));
                                 break;
                             }
                         }
                     }
-                    if let Some(err) = lookup_failure {
-                        // The cursor stays: the next run covers these again.
-                        let failure = encoded_folder_sync_failure(&account.email, &folder.name, err);
-                        folder_fetch_failures.push(failure.clone());
-                        summary.failures.push(failure);
-                        continue;
+                    if let Some((resume, failure)) = unsettled {
+                        batch.next.cursor =
+                            resume.or_else(|| state.cursors.get(&folder.id).cloned());
+                        if let Some(failure) = failure {
+                            batch.interruption.get_or_insert(failure);
+                        }
                     }
                 }
 

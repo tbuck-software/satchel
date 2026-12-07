@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct HistoryPartial {
     pub record_id: String,
-    /// Touched messages of that record already handled, in record order.
+    /// Touched messages of that record already handled, in id order.
     pub done: usize,
 }
 
@@ -68,7 +68,7 @@ impl HistorySlice {
             (Some(partial), Some(id)) if &partial.record_id == id => partial.done,
             _ => 0,
         };
-        // Within the record: first occurrence order, a Full touch wins.
+        // Within the record: a Full touch wins.
         let mut ordered: Vec<(String, Refresh)> = Vec::new();
         for (id, refresh) in record.touched {
             match ordered.iter_mut().find(|(seen, _)| *seen == id) {
@@ -80,6 +80,9 @@ impl HistorySlice {
                 None => ordered.push((id, refresh)),
             }
         }
+        // Gmail does not promise an order inside a record; the offset of a
+        // resumed record must count the same messages on every read.
+        ordered.sort_by(|a, b| a.0.cmp(&b.0));
         let entries = ordered.into_iter().skip(skip).collect::<Vec<_>>();
         let fresh = entries
             .iter()
@@ -143,9 +146,10 @@ impl HistorySlice {
     }
 }
 
-/// Labels whose change never alters which folder holds a message.
+/// Labels whose change never alters which folder holds a message: read and
+/// star state, and Gmail's own views, which are not places a message lives.
 pub(super) fn is_flag_label(label: &str) -> bool {
-    matches!(label, "UNREAD" | "STARRED")
+    matches!(label, "UNREAD" | "STARRED" | "IMPORTANT" | "CHAT") || label.starts_with("CATEGORY_")
 }
 
 #[cfg(test)]

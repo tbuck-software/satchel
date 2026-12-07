@@ -1231,6 +1231,7 @@ impl GmailProvider {
                         remote_id: id,
                         is_read: !labels.iter().any(|label| label == "UNREAD"),
                         is_starred: labels.iter().any(|label| label == "STARRED"),
+                        resume_cursor: None,
                     }),
                     None => need_full.push(id),
                 },
@@ -1959,6 +1960,7 @@ impl MailProvider for GmailProvider {
         let parsed_cursor = Self::parse_cursor_state(&since);
         let mut plan = Self::plan_sync(&parsed_cursor);
         let mut cursor_state = parsed_cursor.state;
+        let base_state = cursor_state.clone();
 
         let mut messages = Vec::new();
         let mut removals = Vec::new();
@@ -1982,7 +1984,15 @@ impl MailProvider for GmailProvider {
                 // The mailbox's current historyId, known only once the feed ended.
                 let mut feed_end_history_id = None::<Option<String>>;
                 loop {
-                    token = self.access_token().await?;
+                    token = match self.access_token().await {
+                        Ok(token) => token,
+                        // What was listed so far is still worth keeping.
+                        Err(err) if pages_read > 0 => {
+                            interruption = Some(err.to_string());
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    };
                     let payload = match self
                         .list_history_page(
                             &client,
@@ -2053,9 +2063,21 @@ impl MailProvider for GmailProvider {
                     // listed: a message's state then postdates all of them,
                     // and nothing is fetched twice.
                     let ids = slice.ids.clone();
+                    let positions = ids
+                        .iter()
+                        .enumerate()
+                        .map(|(index, id)| (id.clone(), index))
+                        .collect::<HashMap<_, _>>();
                     let mut fetched = 0usize;
                     for chunk in ids.chunks(HISTORY_FETCH_CHUNK) {
-                        token = self.access_token().await?;
+                        token = match self.access_token().await {
+                            Ok(token) => token,
+                            Err(err) if fetched > 0 => {
+                                interruption = Some(err.to_string());
+                                break;
+                            }
+                            Err(err) => return Err(err),
+                        };
                         let mut full = Vec::new();
                         let mut flags_only = Vec::new();
                         for id in chunk {
@@ -2082,8 +2104,25 @@ impl MailProvider for GmailProvider {
                         }
                         .await;
                         match step {
-                            Ok((updates, (page_messages, page_latest_ts, _))) => {
+                            Ok((mut updates, (page_messages, page_latest_ts, _))) => {
                                 latest_ts = latest_ts.max(page_latest_ts);
+                                for update in &mut updates {
+                                    let before = positions
+                                        .get(&update.remote_id)
+                                        .and_then(|index| slice.completed_through(*index).0);
+                                    update.resume_cursor = Some(match before {
+                                        None => since.cursor.clone().unwrap_or_default(),
+                                        Some(record) => {
+                                            let mut state = base_state.clone();
+                                            state.history_id = Self::newest_history_id(
+                                                state.history_id.take(),
+                                                Some(record.to_string()),
+                                            );
+                                            state.history_partial = None;
+                                            Self::finalize_cursor(state).unwrap_or_default()
+                                        }
+                                    });
+                                }
                                 flag_updates.extend(updates);
                                 messages.extend(page_messages);
                                 fetched += chunk.len();
