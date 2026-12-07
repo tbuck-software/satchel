@@ -214,6 +214,7 @@
       "imapDraftSyncUnsupported": "Your draft is saved on this device. Draft sync needs UIDPLUS or IMAP4rev2 to replace older server copies.",
       "imapDraftSyncUnverified": "Your draft is saved on this device. Satchel could not identify the old server copy. Check Drafts in webmail.",
       "imapDraftUidWithoutValidity": "Cannot verify this draft in \"{folder}\". Its server copy was kept.",
+      "imapFlagStoreRefused": "The server refused to change the read or star state of these messages. The folder may be read-only. Check it in webmail.",
       "imapMixedUidValidity": "The messages belong to different versions of \"{folder}\". Sync the folder before retrying.",
       "imapMoveCopyNeedsReview": "The server may have copied the messages. Check both folders before moving them again.",
       "imapMoveCopyRefused": "The server refused to copy these messages. Check the destination folder in webmail and retry.",

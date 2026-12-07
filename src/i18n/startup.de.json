@@ -214,6 +214,7 @@
       "imapDraftSyncUnsupported": "Dein Entwurf ist auf diesem Gerät gespeichert. Zum Ersetzen älterer Serverkopien braucht die Synchronisierung UIDPLUS oder IMAP4rev2.",
       "imapDraftSyncUnverified": "Dein Entwurf ist auf diesem Gerät gespeichert. Satchel konnte die alte Serverkopie nicht zuordnen. Prüfe die Entwürfe in Webmail.",
       "imapDraftUidWithoutValidity": "Die Kennung des Entwurfs in „{folder}“ ist unbestätigt. Die Serverkopie bleibt erhalten.",
+      "imapFlagStoreRefused": "Der Server hat es abgelehnt, den Gelesen- oder Stern-Status dieser Nachrichten zu ändern. Der Ordner ist eventuell schreibgeschützt. Prüfe ihn in Webmail.",
       "imapMixedUidValidity": "Die Nachrichten stammen aus verschiedenen Versionen von „{folder}“. Synchronisiere den Ordner vor dem nächsten Versuch.",
       "imapMoveCopyNeedsReview": "Der Server hat die Nachrichten eventuell kopiert. Prüfe vor dem nächsten Verschieben beide Ordner.",
       "imapMoveCopyRefused": "Der Server hat das Kopieren dieser Nachrichten abgelehnt. Prüfe den Zielordner in Webmail und versuche es erneut.",

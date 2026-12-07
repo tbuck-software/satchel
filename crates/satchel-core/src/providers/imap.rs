@@ -270,6 +270,9 @@ where
 
 const SNAPSHOT_FLAG_BATCH: usize = 500;
 
+/// UIDs per mutating command: keeps the line far below servers' limits.
+const MAX_UIDS_PER_COMMAND: usize = 1000;
+
 fn state_from_flags(uid: u32, entry: Option<&SyncFetch>) -> RemoteMessageState {
     RemoteMessageState {
         remote_id: uid.to_string(),
@@ -1415,21 +1418,73 @@ impl ImapProvider {
             .join(",")
     }
 
+    /// Sorted, deduplicated UIDs in groups small enough for one command line
+    /// (Dovecot rejects lines over 64 KB). Mutations run once per group.
+    fn uid_chunks(uids: &[u32]) -> Vec<Vec<u32>> {
+        let mut sorted = uids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        sorted
+            .chunks(MAX_UIDS_PER_COMMAND)
+            .map(<[u32]>::to_vec)
+            .collect()
+    }
+
+    /// Like `uid_set`, with runs of consecutive UIDs written as `a:b`.
+    /// Expects sorted, unique input, as `uid_chunks` returns it.
+    fn uid_ranges(uids: &[u32]) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let mut iter = uids.iter().copied().peekable();
+        while let Some(first) = iter.next() {
+            let mut last = first;
+            while iter
+                .next_if(|next| last.checked_add(1) == Some(*next))
+                .is_some()
+            {
+                last += 1;
+            }
+            parts.push(if first == last {
+                first.to_string()
+            } else {
+                format!("{first}:{last}")
+            });
+        }
+        parts.join(",")
+    }
+
+    /// A `NO` or `BAD` on a flag STORE is the server's answer (read-only or
+    /// ACL-restricted folder): retrying cannot change it, and a transient row
+    /// would hold every later row of the account. Server-side outages that
+    /// announce themselves with a response code stay retryable.
     async fn apply_uid_store<T>(
         session: &mut async_imap::Session<T>,
         uid_set: &str,
         query: &str,
-    ) -> Result<(), String>
+    ) -> SyncResult<()>
     where
         T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
     {
-        timeout(
+        match timeout(
             Self::op_timeout(),
             session.run_command_and_check_ok(format!("UID STORE {uid_set} {query}")),
         )
         .await
-        .map_err(|_| "imap UID STORE timed out".to_string())?
-        .map_err(|error| format!("imap UID STORE failed: {error}"))
+        {
+            Err(_) => Err("imap UID STORE timed out".into()),
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(async_imap::error::Error::No(reason))) if refusal_is_temporary(&reason) => Err(
+                SyncError::Transient(format!("imap UID STORE failed: {reason}")),
+            ),
+            Ok(Err(
+                error @ (async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_)),
+            )) => {
+                tracing::warn!(%error, "IMAP flag STORE refused");
+                Err(SyncError::Permanent(
+                    "backend.errors.imapFlagStoreRefused".into(),
+                ))
+            }
+            Ok(Err(error)) => Err(format!("imap UID STORE failed: {error}").into()),
+        }
     }
 
     /// Only these UIDs can be removed, including when another session has
@@ -1438,26 +1493,28 @@ impl ImapProvider {
     where
         T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
     {
-        let uid_set = Self::uid_set(uids);
-        for command in [
-            format!("UID STORE {uid_set} +FLAGS.SILENT (\\Deleted)"),
-            format!("UID EXPUNGE {uid_set}"),
-        ] {
-            match timeout(
-                Self::op_timeout(),
-                session.run_command_and_check_ok(&command),
-            )
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) if is_server_rejection(&error) => {
-                    tracing::warn!(%command, %error, "IMAP selective deletion refused");
-                    return Err(SyncError::Permanent(
-                        "backend.errors.imapDeleteRefused".into(),
-                    ));
+        for chunk in Self::uid_chunks(uids) {
+            let uid_set = Self::uid_ranges(&chunk);
+            for command in [
+                format!("UID STORE {uid_set} +FLAGS.SILENT (\\Deleted)"),
+                format!("UID EXPUNGE {uid_set}"),
+            ] {
+                match timeout(
+                    Self::op_timeout(),
+                    session.run_command_and_check_ok(&command),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) if is_server_rejection(&error) => {
+                        tracing::warn!(%command, %error, "IMAP selective deletion refused");
+                        return Err(SyncError::Permanent(
+                            "backend.errors.imapDeleteRefused".into(),
+                        ));
+                    }
+                    Ok(Err(error)) => return Err(format!("imap {command} failed: {error}").into()),
+                    Err(_) => return Err(format!("imap {command} timed out").into()),
                 }
-                Ok(Err(error)) => return Err(format!("imap {command} failed: {error}").into()),
-                Err(_) => return Err(format!("imap {command} timed out").into()),
             }
         }
         Ok(())
@@ -1568,26 +1625,27 @@ impl ImapProvider {
     {
         let mut uid_expunge = None;
         for (folder, group) in grouped {
-            let uid_set = Self::uid_set(&group.uids);
             let mailbox = timeout(Self::op_timeout(), session.select(folder.as_str()))
                 .await
                 .map_err(|_| format!("imap SELECT {folder} timed out"))?
                 .map_err(|err| format!("imap SELECT {folder} failed: {err}"))?;
             group.validate_generation(&folder, mailbox.uid_validity)?;
 
-            let move_result = timeout(Self::op_timeout(), session.uid_mv(&uid_set, target))
-                .await
-                .map_err(|_| "imap UID MOVE timed out".to_string())?;
+            for chunk in Self::uid_chunks(&group.uids) {
+                let uid_set = Self::uid_ranges(&chunk);
+                let move_result = timeout(Self::op_timeout(), session.uid_mv(&uid_set, target))
+                    .await
+                    .map_err(|_| "imap UID MOVE timed out".to_string())?;
 
-            if let Err(error) = move_result {
-                // Only a declined MOVE is a case for COPY. A broken exchange
-                // may have moved part of the set already, and copying on top
-                // of that duplicates mail in the target.
-                if !is_server_rejection(&error) {
-                    return Err(format!("imap UID MOVE failed: {error}").into());
+                if let Err(error) = move_result {
+                    // Only a declined MOVE is a case for COPY. A broken exchange
+                    // may have moved part of the set already, and copying on top
+                    // of that duplicates mail in the target.
+                    if !is_server_rejection(&error) {
+                        return Err(format!("imap UID MOVE failed: {error}").into());
+                    }
+                    Self::copy_and_remove_source(session, &chunk, target, &mut uid_expunge).await?;
                 }
-                Self::copy_and_remove_source(session, &group.uids, target, &mut uid_expunge)
-                    .await?;
             }
         }
 
@@ -1678,7 +1736,7 @@ impl ImapProvider {
             tracing::warn!(%error, "IMAP COPY move stopped after possible destination copy");
             SyncError::Permanent(IMAP_MOVE_COPY_NEEDS_REVIEW.into())
         };
-        let uid_set = Self::uid_set(uids);
+        let uid_set = Self::uid_ranges(uids);
         match timeout(Self::op_timeout(), session.uid_copy(&uid_set, target)).await {
             Ok(Ok(())) => {}
             Ok(Err(error))
@@ -1914,11 +1972,12 @@ where
         {
             Ok(entries) => {
                 // An unsolicited FETCH for another message (a flag change)
-                // carries no body and must not land as an empty message.
+                // carries no body and must not land as an empty message. One
+                // without a UID cannot be matched to the request at all.
                 fetched.entries.extend(
                     entries
                         .into_iter()
-                        .filter(|entry| entry.uid.is_none_or(|uid| wanted.contains(&uid))),
+                        .filter(|entry| entry.uid.is_some_and(|uid| wanted.contains(&uid))),
                 );
                 fetched.completed += 1;
             }
@@ -2275,7 +2334,7 @@ impl ImapProvider {
             tracing::warn!(
                 folder,
                 discarded = uidless_entries,
-                "imap protocol violation: FETCH answered without a UID, entries discarded"
+                "imap protocol violation: FETCH answered with an invalid UID, entries discarded"
             );
         }
 
@@ -2476,7 +2535,6 @@ impl MailProvider for ImapProvider {
 
         let mut session = self.login_session().await?;
         for (folder, group) in grouped {
-            let uid_set = Self::uid_set(&group.uids);
             let mailbox = timeout(Self::op_timeout(), session.select(folder.as_str()))
                 .await
                 .map_err(|_| format!("imap SELECT {folder} timed out"))?
@@ -2500,21 +2558,24 @@ impl MailProvider for ImapProvider {
                 }
             }
 
-            if !add_flags.is_empty() {
-                Self::apply_uid_store(
-                    &mut session,
-                    &uid_set,
-                    &format!("+FLAGS.SILENT ({})", add_flags.join(" ")),
-                )
-                .await?;
-            }
-            if !remove_flags.is_empty() {
-                Self::apply_uid_store(
-                    &mut session,
-                    &uid_set,
-                    &format!("-FLAGS.SILENT ({})", remove_flags.join(" ")),
-                )
-                .await?;
+            for chunk in Self::uid_chunks(&group.uids) {
+                let uid_set = Self::uid_ranges(&chunk);
+                if !add_flags.is_empty() {
+                    Self::apply_uid_store(
+                        &mut session,
+                        &uid_set,
+                        &format!("+FLAGS.SILENT ({})", add_flags.join(" ")),
+                    )
+                    .await?;
+                }
+                if !remove_flags.is_empty() {
+                    Self::apply_uid_store(
+                        &mut session,
+                        &uid_set,
+                        &format!("-FLAGS.SILENT ({})", remove_flags.join(" ")),
+                    )
+                    .await?;
+                }
             }
         }
 
@@ -5395,17 +5456,20 @@ where
         .map(|copy| copy.uid)
         .collect::<Vec<_>>();
     if !guarded.is_empty() {
-        let command = format!("UID FETCH {} (UID FLAGS)", ImapProvider::uid_set(&guarded));
-        let current = match timeout(op_timeout, checked_fetch(session, &command)).await {
-            Ok(Ok(entries)) => entries,
-            Ok(Err(error)) if is_server_rejection(&error) => {
-                return Ok(MarkerFolderOutcome::Unavailable);
+        let mut current = Vec::new();
+        for chunk in ImapProvider::uid_chunks(&guarded) {
+            let command = format!("UID FETCH {} (UID FLAGS)", ImapProvider::uid_ranges(&chunk));
+            match timeout(op_timeout, checked_fetch(session, &command)).await {
+                Ok(Ok(entries)) => current.extend(entries),
+                Ok(Err(error)) if is_server_rejection(&error) => {
+                    return Ok(MarkerFolderOutcome::Unavailable);
+                }
+                Ok(Err(error)) => {
+                    return Err(format!("imap UID FETCH workflow keywords failed: {error}"))
+                }
+                Err(_) => return Err("imap UID FETCH workflow keywords timed out".into()),
             }
-            Ok(Err(error)) => {
-                return Err(format!("imap UID FETCH workflow keywords failed: {error}"))
-            }
-            Err(_) => return Err("imap UID FETCH workflow keywords timed out".into()),
-        };
+        }
         let markers = current
             .iter()
             .filter_map(|entry| Some((entry.uid?, workflow_marker_from_flags(entry.flags()))))
@@ -5434,7 +5498,7 @@ where
     if uids.is_empty() {
         return Ok(MarkerFolderOutcome::Written { skipped });
     }
-    let uid_set = ImapProvider::uid_set(&uids);
+    let uid_chunks = ImapProvider::uid_chunks(&uids);
     let unwanted = crate::workflow::remote_marker::IMAP_KEYWORDS
         .iter()
         .filter(|keyword| !wanted.iter().any(|kept| kept.eq_ignore_ascii_case(keyword)))
@@ -5444,14 +5508,17 @@ where
         if keywords.is_empty() {
             continue;
         }
-        let command = format!(
-            "UID STORE {uid_set} {sign}FLAGS.SILENT ({})",
-            keywords.join(" ")
-        );
-        match marker_store(session, command, op_timeout).await? {
-            StoreAnswer::Accepted => {}
-            StoreAnswer::Refused => return Ok(MarkerFolderOutcome::Refused),
-            StoreAnswer::Busy => return Ok(MarkerFolderOutcome::Unavailable),
+        for chunk in &uid_chunks {
+            let command = format!(
+                "UID STORE {} {sign}FLAGS.SILENT ({})",
+                ImapProvider::uid_ranges(chunk),
+                keywords.join(" ")
+            );
+            match marker_store(session, command, op_timeout).await? {
+                StoreAnswer::Accepted => {}
+                StoreAnswer::Refused => return Ok(MarkerFolderOutcome::Refused),
+                StoreAnswer::Busy => return Ok(MarkerFolderOutcome::Unavailable),
+            }
         }
     }
     Ok(MarkerFolderOutcome::Written { skipped })
@@ -8038,11 +8105,82 @@ Content-Type: text/html\r\n\r\n\
             "NO read only",
         )])
         .await;
-        assert!(
+        let error =
             super::ImapProvider::apply_uid_store(&mut session, "7", "+FLAGS.SILENT (\\Seen)")
                 .await
-                .unwrap_err()
-                .contains("no response")
+                .unwrap_err();
+        // A read-only folder never accepts the write; retrying would hold the
+        // account's queue behind this row for good.
+        assert!(
+            matches!(&error, crate::sync::errors::SyncError::Permanent(key)
+                if key == "backend.errors.imapFlagStoreRefused"),
+            "{error:?}"
+        );
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_flag_store_refused_with_a_busy_code_stays_retryable() {
+        let (mut session, server) = scripted_mailbox(vec![(
+            "UID STORE 7 +FLAGS.SILENT (\\Seen)".into(),
+            String::new(),
+            "NO [UNAVAILABLE] try later",
+        )])
+        .await;
+        let error =
+            super::ImapProvider::apply_uid_store(&mut session, "7", "+FLAGS.SILENT (\\Seen)")
+                .await
+                .unwrap_err();
+        assert!(!error.is_permanent(), "{error:?}");
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn mutation_uid_sets_use_ranges_and_stay_bounded() {
+        use super::ImapProvider as P;
+        assert_eq!(P::uid_ranges(&[1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
+        assert_eq!(
+            P::uid_ranges(&[u32::MAX - 1, u32::MAX]),
+            "4294967294:4294967295"
+        );
+        let chunks = P::uid_chunks(&[5, 3, 3, 4, 1]);
+        assert_eq!(chunks, vec![vec![1, 3, 4, 5]]);
+
+        // 15k sparse UIDs: every command stays far below Dovecot's 64 KB line.
+        let uids = (1..=15_000u32).map(|n| n * 2).collect::<Vec<_>>();
+        let chunks = P::uid_chunks(&uids);
+        assert_eq!(chunks.len(), 15);
+        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), 15_000);
+        for chunk in &chunks {
+            assert!(P::uid_ranges(chunk).len() < 8 * 1024);
+        }
+        // One contiguous run compresses to a single range per command.
+        let run = (1..=15_000u32).collect::<Vec<_>>();
+        assert_eq!(P::uid_ranges(&P::uid_chunks(&run)[0]), "1:1000");
+    }
+
+    #[tokio::test]
+    async fn an_unsolicited_fetch_without_a_uid_is_not_kept() {
+        let (mut session, server) = scripted_mailbox(vec![(
+            format!("UID FETCH 1 {}", super::MESSAGE_FETCH_ITEMS),
+            "* 9 FETCH (FLAGS (\\Seen))\r\n* 1 FETCH (UID 1 FLAGS () BODY[HEADER] {2}\r\n\r\n BODY[TEXT] {1}\r\nx)\r\n"
+                .into(),
+            "OK done",
+        )])
+        .await;
+        let plan = super::plan_fetch(&[listed(1, 10)], TEST_LIMITS);
+        let fetched = super::fetch_planned_chunks(&mut session, &plan, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(
+            fetched
+                .entries
+                .iter()
+                .map(|entry| entry.uid)
+                .collect::<Vec<_>>(),
+            vec![Some(1)]
         );
         drop(session);
         server.await.unwrap();
