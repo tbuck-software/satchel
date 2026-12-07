@@ -40,6 +40,30 @@ impl MailSecurity {
     }
 }
 
+/// Plaintext is acceptable only to this machine: nothing leaves the host.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim().trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// `tls: false` next to a `security` value says two things at once; refuse it
+/// at parse time rather than guess which one was meant.
+pub fn reject_contradiction(
+    what: &str,
+    tls: Option<bool>,
+    security: Option<MailSecurity>,
+) -> Result<(), String> {
+    if tls == Some(false) && security.is_some() {
+        return Err(format!(
+            "{what} config sets tls=false and a connection security; remove one"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::MailSecurity::{self, *};
@@ -52,6 +76,30 @@ mod tests {
         assert_eq!(MailSecurity::smtp_default(465), Implicit);
         assert_eq!(MailSecurity::smtp_default(1025), Starttls);
         assert_eq!(MailSecurity::smtp_default(587), Starttls);
+    }
+
+    #[test]
+    fn only_loopback_hosts_may_skip_tls() {
+        use super::is_loopback_host;
+        for host in ["localhost", "127.0.0.1", "127.9.9.9", "::1", "[::1]"] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "mail.example.test",
+            "192.0.2.1",
+            "127.0.0.1.example.test",
+            "",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn tls_false_with_a_stated_security_is_contradictory() {
+        use super::reject_contradiction;
+        assert!(reject_contradiction("x", Some(false), Some(Starttls)).is_err());
+        assert!(reject_contradiction("x", Some(true), Some(Starttls)).is_ok());
+        assert!(reject_contradiction("x", Some(false), None).is_ok());
     }
 
     #[test]

@@ -40,11 +40,14 @@ pub struct Pop3RuntimeConfig {
     pub tls: bool,
     /// Implicit TLS, or plaintext greeting then `STLS`.
     pub security: MailSecurity,
+    /// The stored config named `security`; without it port 110 keeps its
+    /// legacy refusal.
+    pub security_stated: bool,
     pub username: String,
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
 }
-crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, security, username, smtp; secret: password });
+crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, security, security_stated, username, smtp; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
@@ -131,11 +134,14 @@ struct NestedPop3Config {
 const PLAINTEXT_REJECTED_KEY: &str = "backend.errors.pop3PlaintextRejected";
 
 /// Port 110 carries `USER`/`PASS` in the clear unless the session is upgraded
-/// with `STLS`. Only a stored `tls: false` — never the default and never the
-/// port alone — opts into plaintext; `security: "starttls"` is the encrypted
-/// way to use 110.
+/// with `STLS`. A config that names its `security` has made the choice and is
+/// taken at its word; without one, port 110 with TLS is refused rather than
+/// guessed. Plaintext itself (`tls: false`) is limited to loopback hosts.
 fn rejects_plaintext(cfg: &Pop3RuntimeConfig) -> bool {
-    cfg.port == 110 && cfg.tls && cfg.security == MailSecurity::Implicit
+    if cfg.tls {
+        return cfg.port == 110 && !cfg.security_stated;
+    }
+    cfg.security_stated || !super::security::is_loopback_host(&cfg.host)
 }
 
 impl Pop3Provider {
@@ -151,8 +157,8 @@ impl Pop3Provider {
             .ok_or_else(|| "missing POP3 host in account config".to_string())?
             .to_string();
 
-        // 995 is implicit TLS. 110 is plaintext: there is no STARTTLS here,
-        // so it stays reachable only through a stored `tls: false`.
+        // 995 is implicit TLS; 110 needs `security: "starttls"` (STLS).
+        super::security::reject_contradiction("pop3", pop3.tls, pop3.security)?;
         let tls = pop3.tls.unwrap_or(true);
         let port = pop3
             .port
@@ -190,6 +196,7 @@ impl Pop3Provider {
             })?;
 
         let smtp = nested.smtp.unwrap_or_default();
+        super::security::reject_contradiction("smtp", smtp.tls, smtp.security)?;
         let smtp_port = smtp.port.unwrap_or(match smtp.security {
             Some(MailSecurity::Implicit) => 465,
             _ => 587,
@@ -225,6 +232,7 @@ impl Pop3Provider {
                 port,
                 tls,
                 security,
+                security_stated: pop3.security.is_some(),
                 username,
                 password,
                 smtp: SmtpRuntimeConfig {
@@ -393,16 +401,18 @@ async fn stls_upgrade_prelude(mut tcp: TcpStream) -> Result<TcpStream, String> {
     async fn line(tcp: &mut TcpStream) -> Result<String, String> {
         let mut bytes = Vec::new();
         let mut byte = [0u8; 1];
-        while bytes.len() < PROTOCOL_LINE_BYTES {
+        loop {
+            if bytes.len() >= PROTOCOL_LINE_BYTES {
+                return Err("pop3 STLS reply line is not terminated".into());
+            }
             tcp.read_exact(&mut byte)
                 .await
                 .map_err(|err| format!("pop3 STLS read failed: {err}"))?;
             bytes.push(byte[0]);
             if bytes.ends_with(b"\r\n") {
-                break;
+                return Ok(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
     if !line(&mut tcp).await?.starts_with("+OK") {
         return Err("pop3 greeting refused".into());
@@ -1120,6 +1130,7 @@ mod tests {
             port,
             tls,
             security: MailSecurity::Implicit,
+            security_stated: false,
             username: "me@example.test".to_owned(),
             password: "secret".to_owned(),
             smtp: SmtpRuntimeConfig {
@@ -1180,23 +1191,57 @@ mod tests {
         assert_eq!(error, "backend.errors.pop3PlaintextRejected");
     }
 
-    /// A configuration that says `tls: false` has made the choice already.
+    /// `tls: false` is plaintext: only a loopback host may be reached that way,
+    /// and never next to a stated security.
     #[test]
-    fn an_explicit_plaintext_configuration_still_reaches_the_clear_path() {
-        let cfg = Pop3Provider::from_account_config(
-            &CONFIG.replace(
-                r#""host":"pop.example.test""#,
-                r#""host":"pop.example.test","tls":false,"port":110"#,
-            ),
-            "me@example.test",
-        )
-        .expect("plaintext config")
-        .config
-        .expect("runtime config");
-
-        assert!(!super::rejects_plaintext(&cfg));
+    fn plaintext_is_limited_to_loopback_and_never_combined_with_a_security() {
+        let plain = |host: &str| {
+            Pop3Provider::from_account_config(
+                &CONFIG.replace(
+                    r#""host":"pop.example.test""#,
+                    &format!(r#""host":"{host}","tls":false,"port":110"#),
+                ),
+                "me@example.test",
+            )
+            .expect("plaintext config")
+            .config
+            .expect("runtime config")
+        };
+        assert!(super::rejects_plaintext(&plain("pop.example.test")));
+        assert!(!super::rejects_plaintext(&plain("127.0.0.1")));
         assert!(super::rejects_plaintext(&runtime_config(110, true)));
         assert!(!super::rejects_plaintext(&runtime_config(995, true)));
+
+        let contradictory = CONFIG.replace(
+            r#""host":"pop.example.test""#,
+            r#""host":"127.0.0.1","tls":false,"security":"starttls""#,
+        );
+        assert!(Pop3Provider::from_account_config(&contradictory, "me@example.test").is_err());
+    }
+
+    #[test]
+    fn explicit_implicit_tls_on_port_110_is_not_refused_up_front() {
+        let mut cfg = runtime_config(110, true);
+        cfg.security_stated = true;
+        assert!(!super::rejects_plaintext(&cfg));
+    }
+
+    #[tokio::test]
+    async fn an_unterminated_stls_reply_is_refused_at_the_line_limit() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut line = b"+OK".to_vec();
+            line.resize(super::PROTOCOL_LINE_BYTES + 8, b'x');
+            let _ = socket.write_all(&line).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let error = super::stls_upgrade_prelude(tcp).await.unwrap_err();
+        assert!(error.contains("not terminated"), "{error}");
+        server.await.unwrap();
     }
 
     /// Deleting the user's only copy of their mail must never be the default.

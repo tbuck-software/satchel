@@ -1247,6 +1247,7 @@ impl ImapProvider {
 
         let nested_smtp = nested.and_then(|value| value.smtp);
         let inline_smtp = flat.smtp.clone();
+        super::security::reject_contradiction("imap", flat.tls, flat.security)?;
         let smtp_tls = nested_smtp
             .as_ref()
             .and_then(|value| value.tls)
@@ -1258,6 +1259,7 @@ impl ImapProvider {
             .and_then(|value| value.security)
             .or_else(|| inline_smtp.as_ref().and_then(|value| value.security))
             .or(flat.smtp_security);
+        super::security::reject_contradiction("smtp", Some(smtp_tls), smtp_security)?;
         let smtp_host = nested_smtp
             .as_ref()
             .and_then(|value| value.host.as_ref())
@@ -1343,9 +1345,6 @@ impl ImapProvider {
             .as_ref()
             .ok_or_else(|| "IMAP provider config missing".to_string())?
             .smtp;
-        if !smtp.tls {
-            return Err("SMTP connection test requires TLS".to_string());
-        }
         let transport = super::smtp::smtp_transport(smtp, &smtp.from_address)?;
 
         let connected = timeout(Self::op_timeout(), transport.test_connection())

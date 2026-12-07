@@ -259,6 +259,10 @@ pub(crate) fn smtp_transport(
             .credentials(creds)
             .build()
     } else {
+        // The one door to plaintext, shared by sending and the connection test.
+        if !super::security::is_loopback_host(&smtp.host) {
+            return Err("smtp plaintext is only allowed to a loopback host".to_string());
+        }
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host)
             .port(smtp.port)
             .hello_name(hello)
@@ -515,6 +519,19 @@ mod tests {
             password: "pw".into(),
             from_address: "anna@example.com".into(),
         }
+    }
+
+    #[test]
+    fn plaintext_submission_is_refused_off_loopback() {
+        let mut cfg = smtp_config();
+        cfg.tls = false;
+        cfg.host = "smtp.example.test".into();
+        let error = smtp_transport(&cfg, "anna@example.com")
+            .err()
+            .expect("refused");
+        assert!(error.contains("loopback"), "{error}");
+        cfg.host = "127.0.0.1".into();
+        assert!(smtp_transport(&cfg, "anna@example.com").is_ok());
     }
 
     /// 21092a3 as a unit: a display name with a dot and a comma used to fail
