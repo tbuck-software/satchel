@@ -2676,68 +2676,139 @@ pub async fn persist_sent_message_record(
     input: &OutgoingMessageInput,
     message_id_header: Option<&str>,
 ) -> CommandResult<SendMessageResult> {
-    let normalized_to = normalize_recipients(&input.to)?;
-    let normalized_cc = normalize_recipients(&input.cc)?;
-    let normalized_bcc = normalize_recipients(&input.bcc)?;
-    let from_address = input
+    let request = sent_message_request(
+        account_id,
+        account_email,
+        account_display_name,
+        input,
+        message_id_header,
+    )?;
+    let repository = SentMessageRepository::new(pool);
+    let reply_context = repository
+        .reply_context_for(&request)
+        .await
+        .map_err(sent_persistence_error)?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| sent_persistence_error(error.into()))?;
+    let result =
+        persist_sent_message_record_in_transaction(&mut tx, request.clone(), reply_context, input)
+            .await?;
+    tx.commit()
+        .await
+        .map_err(|error| sent_persistence_error(error.into()))?;
+    finish_sent_message_record(pool, account_email, account_display_name, &request, &result).await;
+    Ok(result)
+}
+
+pub(crate) fn sent_message_request(
+    account_id: &str,
+    account_email: &str,
+    account_display_name: &str,
+    input: &OutgoingMessageInput,
+    message_id_header: Option<&str>,
+) -> CommandResult<SentMessageWriteRequest> {
+    Ok(SentMessageWriteRequest {
+        account_id: account_id.to_string(),
+        account_email: account_email.to_string(),
+        account_display_name: account_display_name.to_string(),
+        thread_id: input.thread_id.clone(),
+        subject: input.subject.clone(),
+        body: input.body.clone(),
+        body_html: input.body_html.clone(),
+        from_address: input.from_address.clone(),
+        from_name: input.from_name.clone(),
+        to: normalize_recipients(&input.to)?,
+        cc: normalize_recipients(&input.cc)?,
+        bcc: normalize_recipients(&input.bcc)?,
+        reply_to: input.reply_to.clone(),
+        reply_to_message_id: input.reply_to_message_id.clone(),
+        message_id_header: message_id_header.map(str::to_string),
+        signature_id: input.signature_id.clone(),
+        signature_variant: input.signature_variant.clone(),
+        attachments: input
+            .attachments
+            .iter()
+            .map(|attachment| SentAttachmentMetadata {
+                filename: attachment.filename.clone(),
+                mime_type: attachment.mime_type.clone(),
+                size: attachment_decoded_size(&attachment.content_base64),
+                content_base64: attachment.content_base64.clone(),
+                content_id: attachment.content_id.clone(),
+                inline: attachment.inline,
+            })
+            .collect(),
+        awaits_reply: input.follow_up_at.is_some(),
+    })
+}
+
+fn sent_persistence_error(error: satchel_core::db::messages::SentMessageError) -> CommandError {
+    // Preserve the typed diagnostic in logs, but this path runs only
+    // after provider delivery. The user-facing contract must make that
+    // fact clearer than the individual database cause.
+    let diagnostic = CommandError::from(error);
+    tracing::error!(key = %diagnostic.key, "sent-message finalization failed after delivery");
+    CommandError::new("backend.errors.sentMessagePersistenceFailed")
+}
+
+/// The database half of recording a sent mail, inside the caller's transaction:
+/// the message, its thread and the follow-up reminder.
+pub(crate) async fn persist_sent_message_record_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    request: SentMessageWriteRequest,
+    reply_context: Option<satchel_core::db::messages::ReplyThreadContext>,
+    input: &OutgoingMessageInput,
+) -> CommandResult<SendMessageResult> {
+    let account_id = request.account_id.clone();
+    let persisted = SentMessageRepository::persist_in_transaction(tx, request, reply_context)
+        .await
+        .map_err(sent_persistence_error)?;
+    FollowUpRepository::create_for_sent_message_in_transaction(
+        tx,
+        &account_id,
+        &persisted.thread_id,
+        &persisted.message_id,
+        input.follow_up_at.as_deref(),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(error = ?error, "sent-message follow-up creation failed");
+        CommandError::new("backend.errors.sentMessagePostProcessingFailed")
+    })?;
+    Ok(SendMessageResult {
+        status: "sent".to_string(),
+        thread_id: persisted.thread_id,
+        message_id: persisted.message_id,
+        queued_id: None,
+        undo_until: None,
+    })
+}
+
+/// Best-effort bookkeeping after the sent record committed: spam training and
+/// contact history. None of it may fail a delivered send.
+pub(crate) async fn finish_sent_message_record(
+    pool: &SqlitePool,
+    account_email: &str,
+    account_display_name: &str,
+    request: &SentMessageWriteRequest,
+    result: &SendMessageResult,
+) {
+    let from_address = request
         .from_address
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(account_email);
-    let from_name = input
+    let from_name = request
         .from_name
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(account_display_name);
-
-    let persisted = SentMessageRepository::new(pool)
-        .persist(SentMessageWriteRequest {
-            account_id: account_id.to_string(),
-            account_email: account_email.to_string(),
-            account_display_name: account_display_name.to_string(),
-            thread_id: input.thread_id.clone(),
-            subject: input.subject.clone(),
-            body: input.body.clone(),
-            body_html: input.body_html.clone(),
-            from_address: input.from_address.clone(),
-            from_name: input.from_name.clone(),
-            to: normalized_to.clone(),
-            cc: normalized_cc.clone(),
-            bcc: normalized_bcc.clone(),
-            reply_to: input.reply_to.clone(),
-            reply_to_message_id: input.reply_to_message_id.clone(),
-            message_id_header: message_id_header.map(str::to_string),
-            signature_id: input.signature_id.clone(),
-            signature_variant: input.signature_variant.clone(),
-            attachments: input
-                .attachments
-                .iter()
-                .map(|attachment| SentAttachmentMetadata {
-                    filename: attachment.filename.clone(),
-                    mime_type: attachment.mime_type.clone(),
-                    size: attachment_decoded_size(&attachment.content_base64),
-                    content_base64: attachment.content_base64.clone(),
-                    content_id: attachment.content_id.clone(),
-                    inline: attachment.inline,
-                })
-                .collect(),
-            awaits_reply: input.follow_up_at.is_some(),
-        })
-        .await
-        .map_err(|error| {
-            // Preserve the typed diagnostic in logs, but this path runs only
-            // after provider delivery. The user-facing contract must make that
-            // fact clearer than the individual database cause.
-            let diagnostic = CommandError::from(error);
-            tracing::error!(key = %diagnostic.key, "sent-message finalization failed after delivery");
-            CommandError::new("backend.errors.sentMessagePersistenceFailed")
-        })?;
-
     // Answering a thread says its mail was wanted: a weak ham example for the
     // spam filter, never overriding a label the user gave.
     if let Err(error) = satchel_core::spam::train_threads(
         pool,
-        std::slice::from_ref(&persisted.thread_id),
+        std::slice::from_ref(&result.thread_id),
         satchel_core::spam::Label::Ham,
         satchel_core::spam::Signal::Weak,
         None,
@@ -2746,19 +2817,6 @@ pub async fn persist_sent_message_record(
     {
         tracing::warn!(%error, "spam filter training failed after a reply");
     }
-
-    FollowUpRepository::new(pool)
-        .create_for_sent_message(
-            account_id,
-            &persisted.thread_id,
-            &persisted.message_id,
-            input.follow_up_at.as_deref(),
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(error = ?error, "sent-message follow-up creation failed");
-            CommandError::new("backend.errors.sentMessagePostProcessingFailed")
-        })?;
     if let Err(error) =
         crate::commands::contacts::touch_contact(pool, from_address, Some(from_name)).await
     {
@@ -2768,10 +2826,11 @@ pub async fn persist_sent_message_record(
             "contact persistence failed after message delivery"
         );
     }
-    for recipient in normalized_to
+    for recipient in request
+        .to
         .iter()
-        .chain(normalized_cc.iter())
-        .chain(normalized_bcc.iter())
+        .chain(request.cc.iter())
+        .chain(request.bcc.iter())
     {
         if let Err(error) = crate::commands::contacts::touch_contact(pool, recipient, None).await {
             tracing::warn!(
@@ -2781,14 +2840,6 @@ pub async fn persist_sent_message_record(
             );
         }
     }
-
-    Ok(SendMessageResult {
-        status: "sent".to_string(),
-        thread_id: persisted.thread_id,
-        message_id: persisted.message_id,
-        queued_id: None,
-        undo_until: None,
-    })
 }
 
 pub(crate) async fn apply_selected_signature(

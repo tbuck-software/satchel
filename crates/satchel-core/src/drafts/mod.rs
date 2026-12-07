@@ -1282,6 +1282,28 @@ pub async fn delete_after_send(
         .map_err(|error| error.encoded())
 }
 
+/// Held across a transaction that calls [`delete_after_send_in_transaction`]:
+/// a concurrent save must publish its remote draft id before deletion reads it.
+pub async fn lock_remote_draft_sync() -> tokio::sync::MutexGuard<'static, ()> {
+    REMOTE_DRAFT_SYNC_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .await
+}
+
+/// `delete_after_send` inside the caller's transaction, so a sent mail's draft
+/// goes with its Sent record. The caller commits and wakes the queue.
+pub async fn delete_after_send_in_transaction(
+    tx: &mut Transaction<'_, Sqlite>,
+    queue: &SyncQueue,
+    id: &str,
+) -> Result<(), String> {
+    delete_draft_in_transaction(tx, queue, id, false)
+        .await
+        .map(|_| ())
+        .map_err(|error| error.encoded())
+}
+
 /// True when a background provider deletion must confirm before pruning the hidden local draft.
 pub async fn discard(pool: &SqlitePool, queue: &SyncQueue, id: &str) -> DraftResult<bool> {
     delete_draft_with_queue(pool, queue, id, true).await
@@ -1295,14 +1317,23 @@ async fn delete_draft_with_queue(
 ) -> DraftResult<bool> {
     // Lock before reading the identity: a concurrent save may have just created
     // or replaced the remote draft and must publish that id before deletion.
-    let _remote_guard = REMOTE_DRAFT_SYNC_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .await;
+    let _remote_guard = lock_remote_draft_sync().await;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(DraftError::unexpected)?;
+    let queued_discard = delete_draft_in_transaction(&mut tx, queue, id, cancel_send).await?;
+    tx.commit().await.map_err(DraftError::unexpected)?;
+    queue.wake_worker();
+    Ok(queued_discard)
+}
+
+async fn delete_draft_in_transaction(
+    tx: &mut Transaction<'_, Sqlite>,
+    queue: &SyncQueue,
+    id: &str,
+    cancel_send: bool,
+) -> DraftResult<bool> {
     let mut cancelled_schedule = false;
     if cancel_send {
         // The draft goes, so its queued snapshot is not restored first: a
@@ -1315,7 +1346,7 @@ async fn delete_draft_with_queue(
              RETURNING scheduled_for",
         )
         .bind(id)
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(DraftError::unexpected)?;
         cancelled_schedule = cancelled.into_iter().any(|schedule| schedule.is_some());
@@ -1324,7 +1355,7 @@ async fn delete_draft_with_queue(
              AND json_valid(payload) AND json_extract(payload, '$.input.draft_id') = ?)",
         )
         .bind(id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(DraftError::unexpected)?;
         if protected {
@@ -1352,7 +1383,7 @@ async fn delete_draft_with_queue(
          WHERE m.id = ? AND m.is_draft = 1",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(DraftError::unexpected)?;
 
@@ -1385,36 +1416,34 @@ async fn delete_draft_with_queue(
             if queued_discard {
                 sqlx::query("DELETE FROM sync_queue WHERE id = ? AND status = 'failed'")
                     .bind(&action.id)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(DraftError::unexpected)?;
             }
             let already_queued: bool =
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_queue WHERE id = ?)")
                     .bind(&action.id)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await
                     .map_err(DraftError::unexpected)?;
             if !already_queued {
-                queue.enqueue_in_transaction(&mut tx, &action).await?;
+                queue.enqueue_in_transaction(tx, &action).await?;
             }
         }
     }
     sqlx::query("DELETE FROM sync_queue WHERE action_type = 'sync_draft' AND status <> 'sending' AND json_extract(payload, '$.input.id') = ?")
-        .bind(id).execute(&mut *tx).await.map_err(DraftError::unexpected)?;
+        .bind(id).execute(&mut **tx).await.map_err(DraftError::unexpected)?;
     if !queued_discard {
-        remove_local_draft(&mut tx, id).await?;
+        remove_local_draft(tx, id).await?;
     } else if cancelled_schedule {
         // If the server refuses deletion, restore an ordinary editable draft.
         // Its explicitly cancelled send must not reappear or look scheduled.
         sqlx::query("UPDATE messages SET scheduled_for = NULL WHERE id = ? AND is_draft = 1")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(DraftError::unexpected)?;
     }
-    tx.commit().await.map_err(DraftError::unexpected)?;
-    queue.wake_worker();
     Ok(queued_discard)
 }
 

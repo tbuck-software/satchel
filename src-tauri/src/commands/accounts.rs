@@ -602,6 +602,30 @@ pub struct AccountVisibilityStatus {
     pub local_date: String,
 }
 
+/// Who files the Sent copy of mail an IMAP account submits over SMTP.
+#[tauri::command]
+pub async fn get_account_sent_copy_mode(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<satchel_core::providers::imap::SentCopyMode> {
+    AccountRepository::new(pool.inner())
+        .sent_copy_mode(&account_id)
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn set_account_sent_copy_mode(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    mode: satchel_core::providers::imap::SentCopyMode,
+) -> CommandResult<()> {
+    AccountRepository::new(pool.inner())
+        .set_sent_copy_mode(&account_id, mode)
+        .await
+        .map_err(CommandError::from)
+}
+
 #[tauri::command]
 pub async fn get_account_visibility(
     pool: tauri::State<'_, crate::db::ReadPool>,

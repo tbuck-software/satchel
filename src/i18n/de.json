@@ -35,6 +35,13 @@
     "title": "Postfach-Speicher",
     "warning": "Fast voll. Ist es voll, kommen neue Mails zurück."
   },
+  "accountSentCopy": {
+    "append": "Satchel legt sie ab",
+    "auto": "Automatisch",
+    "help": "Nach dem Senden legt Satchel eine Kopie im Ordner Gesendet ab, außer der Mailserver tut das selbst, wie Gmail und Microsoft 365. Wähle eine feste Einstellung, wenn gesendete Mails doppelt oder gar nicht erscheinen.",
+    "skip": "Server legt sie ab",
+    "title": "Kopie im Ordner Gesendet"
+  },
   "accountVisibility": {
     "accounts": "Konten",
     "always": "Immer",

@@ -119,33 +119,50 @@ impl<'a> SentMessageRepository<'a> {
         &self,
         request: SentMessageWriteRequest,
     ) -> Result<SentMessageRecord, SentMessageError> {
-        let now = Utc::now().to_rfc3339();
-        let message_id = format!("m-{}", uuid::Uuid::new_v4());
-        let message_id_header = request
-            .message_id_header
-            .clone()
-            .unwrap_or_else(|| format!("<{message_id}@satchel.local>"));
-        let reply_context = if let Some(thread_id) = request.thread_id.as_deref() {
-            Some(
+        let reply_context = self.reply_context_for(&request).await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let record = Self::persist_in_transaction(&mut tx, request, reply_context).await?;
+        tx.commit().await?;
+        Ok(record)
+    }
+
+    /// The reply headers a request inherits; read before the write transaction.
+    pub async fn reply_context_for(
+        &self,
+        request: &SentMessageWriteRequest,
+    ) -> Result<Option<ReplyThreadContext>, SentMessageError> {
+        match request.thread_id.as_deref() {
+            Some(thread_id) => Ok(Some(
                 self.load_reply_context(
                     &request.account_id,
                     thread_id,
                     request.reply_to_message_id.as_deref(),
                 )
                 .await?,
-            )
-        } else {
-            None
-        };
+            )),
+            None => Ok(None),
+        }
+    }
 
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+    /// `persist` inside a transaction the caller owns and commits, so the
+    /// record can commit together with the work that depends on it.
+    pub async fn persist_in_transaction(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        request: SentMessageWriteRequest,
+        reply_context: Option<ReplyThreadContext>,
+    ) -> Result<SentMessageRecord, SentMessageError> {
+        let now = Utc::now().to_rfc3339();
+        let message_id = format!("m-{}", uuid::Uuid::new_v4());
+        let message_id_header = request
+            .message_id_header
+            .clone()
+            .unwrap_or_else(|| format!("<{message_id}@satchel.local>"));
         // A sync that already fetched the server copy makes a local one a duplicate.
         if let Some(header) = request.message_id_header.as_deref() {
             if let Some((id, Some(thread_id))) =
-                crate::db::sent_copies::synced_sent_copy(&mut *tx, &request.account_id, header)
+                crate::db::sent_copies::synced_sent_copy(&mut **tx, &request.account_id, header)
                     .await?
             {
-                tx.commit().await?;
                 return Ok(SentMessageRecord {
                     message_id: id,
                     thread_id,
@@ -154,10 +171,10 @@ impl<'a> SentMessageRepository<'a> {
         }
         // Folder repair belongs to the same transaction: a failed sent-message
         // write must not leave a synthetic folder behind.
-        let sent_folder_id = ensure_sent_folder(&mut tx, &request.account_id, &now).await?;
+        let sent_folder_id = ensure_sent_folder(tx, &request.account_id, &now).await?;
 
         let thread_context = upsert_sent_thread(
-            &mut tx,
+            tx,
             &request.account_id,
             &request.account_email,
             request.thread_id.as_deref(),
@@ -216,7 +233,7 @@ impl<'a> SentMessageRepository<'a> {
         .bind(request.signature_variant.as_deref())
         .bind(&now)
         .bind(&now)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
 
         if let Some(from_state) = thread_context.workflow_transition_from.as_deref() {
@@ -228,7 +245,7 @@ impl<'a> SentMessageRepository<'a> {
             .bind(&thread_context.id)
             .bind(from_state)
             .bind(&now)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
 
@@ -247,12 +264,10 @@ impl<'a> SentMessageRepository<'a> {
             .bind(if attachment.inline { 1 } else { 0 })
             .bind(&now)
             .bind(&attachment.content_base64)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-        crate::db::attachment_flag::refresh(&mut tx, &message_id).await?;
-
-        tx.commit().await?;
+        crate::db::attachment_flag::refresh(tx, &message_id).await?;
 
         Ok(SentMessageRecord {
             message_id,

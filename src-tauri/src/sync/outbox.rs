@@ -19,7 +19,10 @@ use sqlx::SqlitePool;
 use crate::{
     commands::{
         error::CommandError,
-        messages::{persist_sent_message_record, OutgoingMessageInput, SendMessageResult},
+        messages::{
+            finish_sent_message_record, persist_sent_message_record_in_transaction,
+            sent_message_request, OutgoingMessageInput, SendMessageResult,
+        },
         pgp, smime,
     },
     email::build::{build_rfc822, with_bcc_delivery_header},
@@ -194,55 +197,139 @@ pub async fn execute_send_action(
         .await?;
     let wire_copy = provider.send_returning_wire_copy(outgoing).await?;
 
-    // SMTP doesn't file a Sent copy; without one the mail exists only in the
-    // local DB. Queue the APPEND before anything slow: a crash after this row
-    // is stored still files the copy, and the queue retries a failed APPEND.
-    if let Some(raw) = sent_copy.and_then(|source| source.resolve(wire_copy)) {
-        // Same choice as the local copy, so the server copy can replace it.
-        let folder_hint = satchel_core::db::sent_copies::preferred_sent_folder(pool, &account.id)
-            .await
-            .ok()
-            .flatten()
-            .map(|folder| folder.remote_path);
-        if let Err(queue_err) = satchel_core::sync::remote_mutations::enqueue_append_sent(
-            pool,
-            &state.queue,
-            &account.id,
-            &raw,
+    // The Sent copy's job, the local record, the draft cleanup and the send
+    // row's removal commit together: after this call a restart finds either
+    // all of it or nothing, and nothing is the only state that still asks the
+    // user whether the mail went out.
+    let sent_copy = match sent_copy.and_then(|source| source.resolve(wire_copy)) {
+        Some(raw) => {
+            // Same choice as the local copy, so the server copy can replace it.
+            let folder_hint =
+                satchel_core::db::sent_copies::preferred_sent_folder(pool, &account.id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|folder| folder.remote_path);
+            Some((raw, folder_hint))
+        }
+        None => None,
+    };
+    commit_accepted_send(AcceptedSend {
+        pool,
+        queue: &state.queue,
+        action_id: &action.id,
+        account_id: &account.id,
+        account_email: &account.email,
+        account_display_name: &account.display_name,
+        input: &payload.input,
+        message_id_header: payload.message_id_header.as_deref(),
+        sent_copy,
+    })
+    .await
+    .map_err(|error| crate::sync::errors::SyncError::Delivered(error.encoded()))
+}
+
+/// Everything the database must learn once a provider accepted a mail.
+pub(crate) struct AcceptedSend<'a> {
+    pub pool: &'a SqlitePool,
+    pub queue: &'a satchel_core::sync::queue::SyncQueue,
+    pub action_id: &'a str,
+    pub account_id: &'a str,
+    pub account_email: &'a str,
+    pub account_display_name: &'a str,
+    pub input: &'a OutgoingMessageInput,
+    pub message_id_header: Option<&'a str>,
+    /// The raw copy and the Sent folder to file it in; `None` when the server
+    /// files its own.
+    pub sent_copy: Option<(Vec<u8>, Option<String>)>,
+}
+
+/// Record an accepted send in one transaction: the local sent message, the
+/// job that APPENDs the server copy, the draft's cleanup and the removal of
+/// the send row.
+pub(crate) async fn commit_accepted_send(
+    accepted: AcceptedSend<'_>,
+) -> Result<SendMessageResult, CommandError> {
+    let AcceptedSend {
+        pool,
+        queue,
+        action_id,
+        account_id,
+        account_email,
+        account_display_name,
+        input,
+        message_id_header,
+        sent_copy,
+    } = accepted;
+    let request = sent_message_request(
+        account_id,
+        account_email,
+        account_display_name,
+        input,
+        message_id_header,
+    )?;
+    let reply_context = SentMessageRepository::new(pool)
+        .reply_context_for(&request)
+        .await
+        .map_err(CommandError::from)?;
+
+    let failed = |stage: &str, error: String| {
+        tracing::error!(target: "outbox", "accepted send not recorded ({stage}): {error}");
+        CommandError::new("backend.errors.sentMessagePersistenceFailed")
+    };
+    // Held until the commit: a concurrent draft save must publish its remote
+    // id before the cleanup below reads it.
+    let _draft_guard = satchel_core::drafts::lock_remote_draft_sync().await;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| failed("begin", error.to_string()))?;
+    let result =
+        persist_sent_message_record_in_transaction(&mut tx, request.clone(), reply_context, input)
+            .await?;
+    if let Some((raw, folder_hint)) = sent_copy.as_ref() {
+        satchel_core::sync::remote_mutations::enqueue_append_sent_in_transaction(
+            &mut tx,
+            queue,
+            account_id,
+            raw,
             folder_hint.as_deref(),
         )
         .await
-        {
-            // The mail is out; a failed send action would resend it.
-            tracing::error!(target: "outbox", "could not queue the Sent copy: {queue_err}");
-        }
+        .map_err(|error| failed("append job", error))?;
     }
-
-    let result = persist_sent_message_record(
-        pool,
-        &account.id,
-        &account.email,
-        &account.display_name,
-        &payload.input,
-        payload.message_id_header.as_deref(),
-    )
-    .await
-    .map_err(|error| crate::sync::errors::SyncError::Delivered(error.encoded()));
-
-    // The default send path goes through the undo-send delay, i.e. through this
-    // worker — the draft cleanup in the send_message command's immediate branch
-    // never runs for it. Without this, every sent mail leaves a stale draft.
-    if result.is_ok() {
-        if let Some(draft_id) = payload.input.draft_id.as_deref() {
-            if let Err(err) =
-                satchel_core::drafts::delete_after_send(pool, &state.queue, draft_id).await
-            {
-                tracing::warn!("sent queued message but failed to delete remote draft: {err}");
+    if let Some(draft_id) = input.draft_id.as_deref() {
+        use sqlx::Acquire as _;
+        // A savepoint: a draft that cannot be cleaned up must not undo the
+        // record of a mail that is already out.
+        let mut cleanup = tx
+            .begin()
+            .await
+            .map_err(|error| failed("draft cleanup", error.to_string()))?;
+        match satchel_core::drafts::delete_after_send_in_transaction(&mut cleanup, queue, draft_id)
+            .await
+        {
+            Ok(()) => cleanup
+                .commit()
+                .await
+                .map_err(|error| failed("draft cleanup", error.to_string()))?,
+            Err(error) => {
+                tracing::warn!("sent queued message but failed to delete its draft: {error}");
             }
         }
     }
-
-    result
+    sqlx::query("DELETE FROM sync_queue WHERE id = ? AND action_type = ?")
+        .bind(action_id)
+        .bind(ACTION_SEND_MESSAGE)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| failed("send row", error.to_string()))?;
+    tx.commit()
+        .await
+        .map_err(|error| failed("commit", error.to_string()))?;
+    queue.wake_worker();
+    finish_sent_message_record(pool, account_email, account_display_name, &request, &result).await;
+    Ok(result)
 }
 
 /// Where the copy filed in the remote Sent folder comes from.
@@ -1199,5 +1286,142 @@ mod tests {
             ..chat
         };
         assert!(protected_chat_parts(&mail).is_none());
+    }
+
+    async fn accepted_send_fixture() -> (SqlitePool, satchel_core::sync::queue::SyncQueue, String) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory db");
+        satchel_core::db::init(&pool).await.expect("migrations");
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('account', 'Me', 'me@example.test', 'imap', '{}', '', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .expect("account");
+        let queue = satchel_core::sync::queue::SyncQueue::new();
+        let input = OutgoingMessageInput {
+            to: vec!["you@example.test".into()],
+            subject: "Hello".into(),
+            body: "Body".into(),
+            ..Default::default()
+        };
+        let action = build_send_action("account".into(), input, None).expect("send action");
+        let id = action.id.clone();
+        queue.enqueue(&pool, action).await.expect("enqueue");
+        queue
+            .mark_submission_started(&pool, &id)
+            .await
+            .expect("submission started");
+        (pool, queue, id)
+    }
+
+    async fn commit_fixture_send(
+        pool: &SqlitePool,
+        queue: &satchel_core::sync::queue::SyncQueue,
+        id: &str,
+    ) -> Result<SendMessageResult, CommandError> {
+        let input = OutgoingMessageInput {
+            to: vec!["you@example.test".into()],
+            subject: "Hello".into(),
+            body: "Body".into(),
+            ..Default::default()
+        };
+        commit_accepted_send(AcceptedSend {
+            pool,
+            queue,
+            action_id: id,
+            account_id: "account",
+            account_email: "me@example.test",
+            account_display_name: "Me",
+            input: &input,
+            message_id_header: Some("<fixture@satchel.local>"),
+            sent_copy: Some((b"Subject: Hello\r\n\r\nBody".to_vec(), None)),
+        })
+        .await
+    }
+
+    async fn count(pool: &SqlitePool, sql: &str) -> i64 {
+        sqlx::query_scalar(sql)
+            .fetch_one(pool)
+            .await
+            .expect("count")
+    }
+
+    #[tokio::test]
+    async fn an_accepted_send_commits_record_job_and_row_removal_together() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        commit_fixture_send(&pool, &queue, &id)
+            .await
+            .expect("commit");
+
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE is_sent = 1").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM sync_queue WHERE action_type = 'send_message'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM sync_queue
+                 WHERE action_type = 'remote_mutation' AND status = 'pending'
+                   AND json_extract(payload, '$.kind') = 'append_sent'"
+            )
+            .await,
+            1
+        );
+        // A restart after the commit has nothing left to ask the user about.
+        queue.reset_sending(&pool).await.expect("recovery");
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM sync_queue WHERE status = 'delivery_unknown'"
+            )
+            .await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_append_job_rolls_the_whole_record_back() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        sqlx::query(
+            "CREATE TRIGGER refuse_append BEFORE INSERT ON sync_queue
+             WHEN json_extract(NEW.payload, '$.kind') = 'append_sent'
+             BEGIN SELECT RAISE(ABORT, 'queue full'); END",
+        )
+        .execute(&pool)
+        .await
+        .expect("trigger");
+
+        commit_fixture_send(&pool, &queue, &id)
+            .await
+            .expect_err("the failed job must fail the commit, not be logged away");
+
+        // Nothing half-recorded: no sent message without its Sent-copy job, and
+        // the send row still tells the user the outcome is unknown.
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM messages WHERE is_sent = 1").await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM sync_queue WHERE action_type = 'send_message'
+                 AND submission_started_at IS NOT NULL"
+            )
+            .await,
+            1
+        );
     }
 }

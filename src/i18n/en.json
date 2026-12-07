@@ -35,6 +35,13 @@
     "title": "Mailbox storage",
     "warning": "Almost full. Once it is full, new mail bounces."
   },
+  "accountSentCopy": {
+    "append": "Satchel files it",
+    "auto": "Automatic",
+    "help": "After sending, Satchel saves a copy in the Sent folder unless the mail server does it itself, as Gmail and Microsoft 365 do. Choose a fixed setting if your sent mail shows up twice or not at all.",
+    "skip": "Server files it",
+    "title": "Sent copy"
+  },
   "accountVisibility": {
     "accounts": "Accounts",
     "always": "Always",

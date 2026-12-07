@@ -710,6 +710,8 @@ pub fn run() {
             commands::accounts::list_account_quotas,
             commands::accounts::list_local_only_workflow_accounts,
             commands::accounts::set_account_visibility,
+            commands::accounts::get_account_sent_copy_mode,
+            commands::accounts::set_account_sent_copy_mode,
             commands::accounts::add_account,
             commands::accounts::deactivate_account,
             commands::accounts::delete_account,

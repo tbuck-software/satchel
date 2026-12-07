@@ -921,6 +921,7 @@ struct FlatSmtpConfig {
     password: Option<String>,
     from: Option<String>,
     from_address: Option<String>,
+    sent_copy: Option<SentCopyMode>,
 }
 crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address; secret: password });
 
@@ -940,6 +941,24 @@ pub struct ImapRuntimeConfig {
     pub username: String,
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
+    pub sent_copy: SentCopyMode,
+}
+
+/// Who files the Sent copy of a mail submitted over SMTP.
+///
+/// Stored as `smtp.sent_copy` in the account config; absent means `auto`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "core/providers/"))]
+#[serde(rename_all = "snake_case")]
+pub enum SentCopyMode {
+    /// Decided from the submission host and login.
+    #[default]
+    Auto,
+    /// Always APPEND our own copy.
+    Append,
+    /// Never: the server files it.
+    Skip,
 }
 crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp; secret: password });
 
@@ -1446,6 +1465,11 @@ impl ImapProvider {
         let nested_smtp = nested.and_then(|value| value.smtp);
         let inline_smtp = flat.smtp.clone();
         super::security::reject_contradiction("imap", flat.tls, flat.security)?;
+        let nested_sent_copy = nested_smtp
+            .as_ref()
+            .and_then(|value| value.sent_copy)
+            .or_else(|| inline_smtp.as_ref().and_then(|value| value.sent_copy))
+            .unwrap_or_default();
         let smtp_tls = nested_smtp
             .as_ref()
             .and_then(|value| value.tls)
@@ -1531,6 +1555,7 @@ impl ImapProvider {
                     password: smtp_password,
                     from_address: smtp_from_address,
                 },
+                sent_copy: nested_sent_copy,
             }),
             body_window_days: configured_body_window_days(config_json),
             rejection: Default::default(),
@@ -2632,6 +2657,7 @@ impl ImapProvider {
             }));
             let _ = timeout(Self::op_timeout(), session.logout()).await;
             return Ok(SyncBatch {
+                flag_updates: Vec::new(),
                 messages: vec![],
                 removals: Vec::new(),
                 remote_uidvalidity: Some(server_uidvalidity),
@@ -2831,6 +2857,7 @@ impl ImapProvider {
             let _ = timeout(Self::op_timeout(), session.logout()).await;
         }
         Ok(SyncBatch {
+            flag_updates: Vec::new(),
             messages,
             removals: Vec::new(),
             remote_uidvalidity: Some(server_uidvalidity),
@@ -2928,6 +2955,7 @@ impl MailProvider for ImapProvider {
         }
         let _ = timeout(Self::op_timeout(), session.logout()).await;
         Ok(Some(SyncBatch {
+            flag_updates: Vec::new(),
             messages,
             removals: Vec::new(),
             remote_uidvalidity: Some(server_uidvalidity),
@@ -3025,7 +3053,12 @@ impl MailProvider for ImapProvider {
 
     fn submission_files_sent_copy(&self) -> bool {
         self.config.as_ref().is_some_and(|config| {
-            is_gmail_imap_host(&config.host) || smtp_host_files_sent_copy(&config.smtp.host)
+            submission_files_sent_copy(
+                config.sent_copy,
+                &config.smtp.host,
+                &config.smtp.username,
+                &config.username,
+            )
         })
     }
 
@@ -3271,33 +3304,11 @@ impl MailProvider for ImapProvider {
         // the server had stored the copy anyway, the retry filed it twice.
         let append_timeout =
             crate::utils::http::upload_timeout(Self::op_timeout(), raw_rfc822.len());
-        let first = timeout(
+        let mut ops = ImapSentOps {
+            session: &mut session,
             append_timeout,
-            session.append(folder, Some("(\\Seen)"), None, raw_rfc822),
-        )
-        .await
-        .map_err(|_| format!("imap APPEND {folder} timed out"))?
-        .map_err(|err| format!("imap APPEND {folder} failed: {err}"));
-        if let Err(err) = first {
-            // RFC 3501 §6.3.11: TRYCREATE says the mailbox is missing and a
-            // CREATE would help. Once, not in a loop — a server that keeps
-            // answering TRYCREATE after a successful CREATE is not fixed by a
-            // second round.
-            if !is_trycreate_response(&err) {
-                return Err(err.into());
-            }
-            timeout(Self::op_timeout(), session.create(folder))
-                .await
-                .map_err(|_| format!("imap CREATE {folder} timed out"))?
-                .map_err(|create_err| format!("imap CREATE {folder} failed: {create_err}"))?;
-            timeout(
-                append_timeout,
-                session.append(folder, Some("(\\Seen)"), None, raw_rfc822),
-            )
-            .await
-            .map_err(|_| format!("imap APPEND {folder} timed out"))?
-            .map_err(|err| format!("imap APPEND {folder} failed: {err}"))?;
-        }
+        };
+        file_sent_copy(&mut ops, folder, raw_rfc822).await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
         Ok(())
     }
@@ -5862,6 +5873,128 @@ pub(crate) fn smtp_host_files_sent_copy(host: &str) -> bool {
         host.as_str(),
         "smtp.gmail.com" | "smtp.googlemail.com" | "smtp.office365.com" | "smtp-mail.outlook.com"
     )
+}
+
+/// Whether our own Sent APPEND would duplicate the server's copy.
+///
+/// Decided by the submission host, and only when the SMTP login is the IMAP
+/// account itself: a relay login can file into a different mailbox, leaving
+/// this one without any copy.
+pub(crate) fn submission_files_sent_copy(
+    mode: SentCopyMode,
+    smtp_host: &str,
+    smtp_username: &str,
+    imap_username: &str,
+) -> bool {
+    match mode {
+        SentCopyMode::Skip => true,
+        SentCopyMode::Append => false,
+        SentCopyMode::Auto => {
+            smtp_host_files_sent_copy(smtp_host)
+                && smtp_username
+                    .trim()
+                    .eq_ignore_ascii_case(imap_username.trim())
+        }
+    }
+}
+
+/// What filing a Sent copy needs from the server.
+#[async_trait::async_trait]
+trait SentFolderOps: Send {
+    /// Whether `folder` already holds this Message-ID. Not knowing counts as no.
+    async fn holds_message_id(&mut self, folder: &str, message_id: &str) -> bool;
+    async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<(), String>;
+}
+
+/// APPEND the copy unless the folder already has it. A restart or a lost ack
+/// repeats the job after the server stored the message, and appending again
+/// would file it twice.
+async fn file_sent_copy(
+    ops: &mut dyn SentFolderOps,
+    folder: &str,
+    raw: &[u8],
+) -> Result<(), String> {
+    if let Some(id) = raw_message_id(raw) {
+        if ops.holds_message_id(folder, &id).await {
+            return Ok(());
+        }
+    }
+    ops.append(folder, raw).await
+}
+
+/// The `Message-ID` of a raw message, from the header block only.
+fn raw_message_id(raw: &[u8]) -> Option<String> {
+    let head_end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..head_end]);
+    let mut lines = head.split("\r\n").peekable();
+    while let Some(line) = lines.next() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("message-id") {
+            continue;
+        }
+        let mut value = value.trim().to_string();
+        while let Some(next) = lines.peek().filter(|next| next.starts_with([' ', '\t'])) {
+            value.push_str(next.trim());
+            lines.next();
+        }
+        return (value.starts_with('<') && value.ends_with('>')).then_some(value);
+    }
+    None
+}
+
+struct ImapSentOps<'a> {
+    session: &'a mut async_imap::Session<TlsStream<TcpStream>>,
+    append_timeout: Duration,
+}
+
+#[async_trait::async_trait]
+impl SentFolderOps for ImapSentOps<'_> {
+    async fn holds_message_id(&mut self, folder: &str, message_id: &str) -> bool {
+        let selected = timeout(ImapProvider::op_timeout(), self.session.select(folder)).await;
+        if !matches!(selected, Ok(Ok(_))) {
+            return false;
+        }
+        ImapProvider::find_draft_uids(self.session, message_id)
+            .await
+            .is_ok_and(|uids| !uids.is_empty())
+    }
+
+    async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<(), String> {
+        let session = &mut *self.session;
+        let first = timeout(
+            self.append_timeout,
+            session.append(folder, Some("(\\Seen)"), None, raw),
+        )
+        .await
+        .map_err(|_| format!("imap APPEND {folder} timed out"))?
+        .map_err(|err| format!("imap APPEND {folder} failed: {err}"));
+        let Err(err) = first else {
+            return Ok(());
+        };
+        // RFC 3501 §6.3.11: TRYCREATE says the mailbox is missing and a
+        // CREATE would help. Once, not in a loop — a server that keeps
+        // answering TRYCREATE after a successful CREATE is not fixed by a
+        // second round.
+        if !is_trycreate_response(&err) {
+            return Err(err);
+        }
+        timeout(ImapProvider::op_timeout(), session.create(folder))
+            .await
+            .map_err(|_| format!("imap CREATE {folder} timed out"))?
+            .map_err(|create_err| format!("imap CREATE {folder} failed: {create_err}"))?;
+        timeout(
+            self.append_timeout,
+            session.append(folder, Some("(\\Seen)"), None, raw),
+        )
+        .await
+        .map_err(|_| format!("imap APPEND {folder} timed out"))?
+        .map_err(|err| format!("imap APPEND {folder} failed: {err}"))
+    }
 }
 
 /// One copy in a folder's marker write.
@@ -10092,6 +10225,67 @@ Content-Type: text/html\r\n\r\n\
         assert!(!report.refused_in_inbox);
     }
 
+    struct FakeSentFolder {
+        stored: bool,
+        appended: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl super::SentFolderOps for FakeSentFolder {
+        async fn holds_message_id(&mut self, _folder: &str, _id: &str) -> bool {
+            self.stored
+        }
+        async fn append(&mut self, _folder: &str, _raw: &[u8]) -> Result<(), String> {
+            self.appended += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sent_copy_the_server_already_stored_is_not_appended_again() {
+        let raw = b"Message-ID: <a@example.test>\r\nSubject: x\r\n\r\nbody";
+        // The first attempt reached the server but its answer was lost.
+        let mut stored = FakeSentFolder {
+            stored: true,
+            appended: 0,
+        };
+        super::file_sent_copy(&mut stored, "Sent", raw)
+            .await
+            .unwrap();
+        assert_eq!(stored.appended, 0);
+        let mut missing = FakeSentFolder {
+            stored: false,
+            appended: 0,
+        };
+        super::file_sent_copy(&mut missing, "Sent", raw)
+            .await
+            .unwrap();
+        assert_eq!(missing.appended, 1);
+        // Without a Message-ID there is nothing to look for.
+        let mut anonymous = FakeSentFolder {
+            stored: true,
+            appended: 0,
+        };
+        super::file_sent_copy(&mut anonymous, "Sent", b"Subject: x\r\n\r\nbody")
+            .await
+            .unwrap();
+        assert_eq!(anonymous.appended, 1);
+    }
+
+    #[test]
+    fn the_message_id_is_read_from_the_header_block_only() {
+        assert_eq!(
+            super::raw_message_id(
+                b"Subject: x\r\nmessage-id:\r\n <folded@example.test>\r\n\r\nbody"
+            ),
+            Some("<folded@example.test>".to_string())
+        );
+        assert_eq!(
+            super::raw_message_id(b"Subject: x\r\n\r\nMessage-ID: <body@example.test>"),
+            None
+        );
+    }
+
     #[test]
     fn self_filing_smtp_hosts_are_recognised() {
         assert!(super::smtp_host_files_sent_copy("smtp.gmail.com"));
@@ -10101,6 +10295,46 @@ Content-Type: text/html\r\n\r\n\
         assert!(!super::smtp_host_files_sent_copy(
             "smtp.gmail.com.example.net"
         ));
+    }
+
+    #[test]
+    fn the_submission_host_and_login_decide_whether_the_server_files_the_copy() {
+        use super::{submission_files_sent_copy as files, SentCopyMode::*};
+        let me = "me@example.test";
+        assert!(files(Auto, "smtp.gmail.com", me, me));
+        assert!(files(Auto, "smtp.office365.com", "ME@example.test", me));
+        // Reading from Gmail but submitting through another relay: no copy
+        // would exist without ours.
+        assert!(!files(Auto, "smtp.relay.example", me, me));
+        // A different login can file into a different mailbox.
+        assert!(!files(
+            Auto,
+            "smtp.office365.com",
+            "shared@example.test",
+            me
+        ));
+        assert!(files(Skip, "smtp.relay.example", me, me));
+        assert!(!files(Append, "smtp.gmail.com", me, me));
+    }
+
+    #[test]
+    fn sent_copy_mode_is_read_from_the_smtp_section() {
+        let provider = |smtp: &str| {
+            let config = format!(
+                r#"{{"imap":{{"host":"imap.example.test","username":"me@example.test","password":"x","smtp":{smtp}}}}}"#
+            );
+            let provider = super::ImapProvider::from_account_config(&config, "me@example.test")
+                .expect("config");
+            provider.config.expect("runtime config").sent_copy
+        };
+        assert_eq!(
+            provider(r#"{"host":"smtp.example.test"}"#),
+            super::SentCopyMode::Auto
+        );
+        assert_eq!(
+            provider(r#"{"host":"smtp.example.test","sent_copy":"skip"}"#),
+            super::SentCopyMode::Skip
+        );
     }
 
     #[test]

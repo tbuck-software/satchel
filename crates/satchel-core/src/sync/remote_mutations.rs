@@ -847,7 +847,25 @@ async fn execute_remote_mutation_inner(
     }
 }
 
-/// Queue the Sent copy of a delivered mail after the direct APPEND failed.
+fn append_sent_action(
+    account_id: &str,
+    raw_rfc822: &[u8],
+    folder_hint: Option<&str>,
+) -> Result<QueuedAction, String> {
+    use base64::Engine as _;
+    let payload = serde_json::to_value(RemoteMutationPayload::AppendSent {
+        raw_base64: base64::engine::general_purpose::STANDARD.encode(raw_rfc822),
+        folder_hint: folder_hint.map(str::to_string),
+    })
+    .map_err(|err| err.to_string())?;
+    Ok(QueuedAction::new(
+        account_id.to_string(),
+        ACTION_REMOTE_MUTATION,
+        payload,
+    ))
+}
+
+/// Queue the Sent copy of a delivered mail.
 pub async fn enqueue_append_sent(
     pool: &SqlitePool,
     queue: &SyncQueue,
@@ -855,16 +873,27 @@ pub async fn enqueue_append_sent(
     raw_rfc822: &[u8],
     folder_hint: Option<&str>,
 ) -> Result<(), String> {
-    use base64::Engine as _;
-    let payload = serde_json::to_value(RemoteMutationPayload::AppendSent {
-        raw_base64: base64::engine::general_purpose::STANDARD.encode(raw_rfc822),
-        folder_hint: folder_hint.map(str::to_string),
-    })
-    .map_err(|err| err.to_string())?;
     queue
         .enqueue(
             pool,
-            QueuedAction::new(account_id.to_string(), ACTION_REMOTE_MUTATION, payload),
+            append_sent_action(account_id, raw_rfc822, folder_hint)?,
+        )
+        .await
+}
+
+/// Queue the Sent copy inside the transaction that records the delivery, so
+/// the record and the job to file it exist together or not at all.
+pub async fn enqueue_append_sent_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    queue: &SyncQueue,
+    account_id: &str,
+    raw_rfc822: &[u8],
+    folder_hint: Option<&str>,
+) -> Result<(), String> {
+    queue
+        .enqueue_in_transaction(
+            tx,
+            &append_sent_action(account_id, raw_rfc822, folder_hint)?,
         )
         .await
 }
