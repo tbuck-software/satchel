@@ -213,41 +213,46 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
           <AppButton class="text-2xs" @click="goTo('contacts')" variant="ghost" size="sm">{{ $t('common.all') }}</AppButton>
         </div>
         <div class="grid gap-0.5">
-          <CardButton
+          <!-- The pin is a sibling of the row button: a button may not contain another control. -->
+          <div
             v-for="contact in frequentContacts"
             :key="contact.email"
             :class="[
-              'group/contact relative grid h-[34px] min-w-0 grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-sm px-2.5 text-left transition-colors hover:bg-hover',
+              'group/contact relative h-[34px] min-w-0 rounded-sm transition-colors hover:bg-hover',
               isHighlightedContact(contact) ? 'bg-hover' : ''
             ]"
-            :title="$t('nav.contactSummary', { name: contact.name, email: contact.email, count: contact.threadCount }, contact.threadCount)"
-            :aria-label="$t('nav.contactLabel', { name: contact.name, count: contact.threadCount }, contact.threadCount)"
-            @click="openContact(contact)"
           >
-            <span class="relative shrink-0">
-              <Avatar :name="contact.name" :email="contact.email" :size="20" />
-              <span
-                v-if="contact.unreadCount > 0"
-                class="absolute -left-2 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-accent-primary"
-                aria-hidden="true"
-              />
-            </span>
-            <span class="min-w-0 flex-1 truncate text-md font-medium text-primary">{{ contact.name }}</span>
-            <span
-              class="contact-pin"
+            <CardButton
+              class="grid h-full w-full min-w-0 grid-cols-[20px_minmax(0,1fr)] items-center gap-2.5 rounded-sm pl-2.5 pr-9 text-left"
+              :title="$t('nav.contactSummary', { name: contact.name, email: contact.email, count: contact.threadCount })"
+              :aria-label="$t('nav.contactLabel', { name: contact.name, count: contact.threadCount })"
+              @click="openContact(contact)"
+            >
+              <span class="relative shrink-0">
+                <Avatar :name="contact.name" :email="contact.email" :size="20" />
+                <span
+                  v-if="contact.unreadCount > 0"
+                  class="absolute -left-2 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-accent-primary"
+                  aria-hidden="true"
+                />
+              </span>
+              <span class="min-w-0 flex-1 truncate text-md font-medium text-primary">{{ contact.name }}</span>
+            </CardButton>
+            <IconButton
+              size="sm"
+              class="contact-pin absolute right-1.5 top-1/2 -translate-y-1/2"
               :class="{ 'contact-pin--pinned': isPinned(contact) }"
-              role="button"
-              tabindex="0"
+              :active="isPinned(contact)"
               :title="isPinned(contact) ? $t('nav.unpinContact') : $t('nav.pinContact')"
               :aria-label="isPinned(contact)
                 ? $t('nav.unpinContactNamed', { name: contact.name })
                 : $t('nav.pinContactNamed', { name: contact.name })"
-              @click.stop="settings.togglePinnedContact(contact.email)"
-              @keydown.enter.stop.prevent="settings.togglePinnedContact(contact.email)"
+              :aria-pressed="isPinned(contact)"
+              @click="settings.togglePinnedContact(contact.email)"
             >
               <AppIcon :icon="Pin" size="sm" :fill="isPinned(contact) ? 'currentColor' : 'none'" />
-            </span>
-          </CardButton>
+            </IconButton>
+          </div>
         </div>
       </nav>
 
@@ -399,12 +404,6 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
 }
 
 .contact-pin {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  color: var(--text-tertiary);
   opacity: 0;
   transition: opacity var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }

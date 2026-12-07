@@ -14,6 +14,7 @@ import ListRowMeta from '@/components/ui/ListRowMeta.vue';
 import CountBadge from '@/components/ui/CountBadge.vue';
 import ThreadListQuickActions from '@/components/mail/ThreadListQuickActions.vue';
 import { useThreadActions } from '@/composables/useThreadActions';
+import { useShortcutHints } from '@/composables/useShortcutHints';
 import { useMessageLinks } from '@/composables/useMessageLinks';
 import { useToast } from '@/composables/useToast';
 import { useRowSwipe } from '@/composables/useRowSwipe';
@@ -68,6 +69,7 @@ const threadsStore = useThreadsStore();
 const topicsStore = useTopicsStore();
 const accounts = useAccountsStore();
 const followUps = useFollowUpsStore();
+const { hint } = useShortcutHints();
 const toast = useToast();
 const ui = useUiStore();
 const contextMenuOpen = ref(false);
@@ -434,7 +436,8 @@ function onDragStart(event: DragEvent) {
       props.keyboardFocused ? 'thread-row--keyboard-focused' : '',
     ]"
     role="option"
-    :aria-selected="props.selected || props.active"
+    :aria-selected="props.selected"
+    :aria-current="props.active ? 'true' : undefined"
     :aria-label="rowLabel"
     :aria-posinset="props.posInSet"
     :aria-setsize="props.setSize"
@@ -447,8 +450,8 @@ function onDragStart(event: DragEvent) {
     @pointermove="onSwipePointerMove"
     @pointerup="onSwipePointerEnd"
     @pointercancel="onSwipePointerCancel"
-    @keydown.enter.prevent="emitActivate"
-    @keydown.space.prevent="emitActivate"
+    @keydown.enter.self.prevent="emitActivate"
+    @keydown.space.self.prevent="emitActivate"
   >
     <div
       class="thread-row__swipe-track"
@@ -603,26 +606,31 @@ function onDragStart(event: DragEvent) {
       <MenuItem
         :icon="targetsAreDone ? 'inbox' : 'check'"
         :label="targetsAreDone ? $t('thread.actions.moveToInbox') : $t('common.done')"
+        :shortcut="hint(targetsAreDone ? 'moveInbox' : 'markDone')"
         @select="markDone"
       />
       <MenuItem
         icon="clock"
         :label="$t('thread.actions.snooze')"
+        :shortcut="hint('moveSnoozed')"
         @select="pickSnooze"
       />
       <MenuItem
         :icon="props.thread.workflowState === 'aside' ? 'inbox' : 'aside'"
         :label="props.thread.workflowState === 'aside' ? $t('thread.actions.moveToInbox') : $t('thread.actions.setAside')"
+        :shortcut="hint(props.thread.workflowState === 'aside' ? 'moveInbox' : 'setAside')"
         @select="toggleAside"
       />
       <MenuItem
         :icon="props.thread.isStarred ? 'unpin' : 'pin'"
         :label="props.thread.isStarred ? $t('thread.actions.unpinMenu') : $t('thread.actions.pin')"
+        :shortcut="hint('pin')"
         @select="togglePinned"
       />
       <MenuItem
         :icon="isUnread ? 'envelope-open' : 'envelope'"
         :label="isUnread ? $t('thread.actions.markRead') : $t('thread.actions.markUnread')"
+        :shortcut="hint('toggleRead')"
         @select="toggleRead"
       />
       <MenuItem
@@ -639,10 +647,11 @@ function onDragStart(event: DragEvent) {
         icon="bolt"
         :label="$t('thread.actions.priority')"
         :checked="props.thread.priority >= 2"
+        :shortcut="hint('priority')"
         @select="toggleThreadPriority"
       />
-      <MenuItem icon="topic" :label="$t('thread.actions.fileTo')" @select="fileTo" />
-      <MenuItem icon="link" :label="$t('thread.link.copy')" @select="copyLink" />
+      <MenuItem icon="topic" :label="$t('thread.actions.fileTo')" :shortcut="hint('fileTo')" @select="fileTo" />
+      <MenuItem icon="link" :label="$t('thread.link.copy')" :shortcut="hint('copyLink')" @select="copyLink" />
     </div>
 
     <div class="menu-group">

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { shallowMount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 import type { ThreadListEntry } from '@/utils/threadList';
@@ -130,5 +131,28 @@ describe('thread list accessibility tree', () => {
       ['c', '1', '1'],
       ['d', '1', '1'],
     ]);
+  });
+});
+
+describe('bucket row keys', () => {
+  it('opens on its own Enter and Space, not on keys pressed in its action buttons', async () => {
+    const wrapper = mountList();
+    const row = wrapper.get('[data-list-target-key="bucket:bucket-news"]');
+    const inner = row.get('.bucket-actions');
+
+    await inner.trigger('keydown', { key: 'Enter' });
+    await inner.trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('openBucket')).toBeUndefined();
+
+    await row.trigger('keydown', { key: 'Enter' });
+    await row.trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('openBucket')).toEqual([['bucket-news'], ['bucket-news']]);
+  });
+
+  it('keeps its action buttons inert until hover or focus reveals them', () => {
+    const source = readFileSync('src/components/mail/ThreadGroupList.vue', 'utf8');
+    const rule = /\.bucket-actions \{[^}]*\}/.exec(source)?.[0] ?? '';
+    expect(rule).toContain('opacity: 0');
+    expect(rule).toContain('pointer-events: none');
   });
 });

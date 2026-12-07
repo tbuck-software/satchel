@@ -102,4 +102,16 @@ describe('new-sender review in the list', () => {
     expect(wrapper.text()).not.toContain('more sender');
     expect(sectionHeight(wrapper)).toContain(`height: ${16 + 44 + 2 * 72 + 32 + 4}px`);
   });
+
+  it('activates a sender from its own keys, not from keys pressed on Allow or Block', async () => {
+    const wrapper = mountReview({ expanded: true });
+    const row = wrapper.get('[data-list-target-key="new-sender:new-sender-1"]');
+
+    await row.get('.new-sender-actions').trigger('keydown', { key: 'Enter' });
+    await row.get('.new-sender-actions').trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('activate')).toBeUndefined();
+
+    await row.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('activate')).toHaveLength(1);
+  });
 });

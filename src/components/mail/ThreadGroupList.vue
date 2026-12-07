@@ -1039,8 +1039,8 @@ onBeforeUnmount(() => {
                       role="button"
                       tabindex="0"
                       @click="activateSender(sender)"
-                      @keydown.enter.prevent="activateSender(sender)"
-                      @keydown.space.prevent="activateSender(sender)"
+                      @keydown.enter.self.prevent="activateSender(sender)"
+                      @keydown.space.self.prevent="activateSender(sender)"
                     >
                       <Avatar :name="sender.senderName" :email="sender.senderEmail" :size="36" />
                       <div class="min-w-0 text-left">
@@ -1132,8 +1132,8 @@ onBeforeUnmount(() => {
               role="button"
               tabindex="0"
               @click="emit('openBucket', item.bucket.id)"
-              @keydown.enter.prevent="emit('openBucket', item.bucket.id)"
-              @keydown.space.prevent="emit('openBucket', item.bucket.id)"
+              @keydown.enter.self.prevent="emit('openBucket', item.bucket.id)"
+              @keydown.space.self.prevent="emit('openBucket', item.bucket.id)"
             >
               <SmartBucketIcon :bucket-key="item.bucket.key" :tone="item.bucket.tone" />
 
@@ -1151,7 +1151,7 @@ onBeforeUnmount(() => {
                 <p class="mt-0.5 min-w-0 truncate text-xs text-tertiary">{{ item.bucket.previewText }}</p>
               </div>
 
-              <div class="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover/bucket:opacity-100 group-focus-within/bucket:opacity-100">
+              <div class="bucket-actions flex shrink-0 items-center gap-1">
                 <IconButton
 
                   :title="$t('thread.list.markAllRead')"
@@ -1238,6 +1238,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Hidden at rest, and inert while hidden: on touch the row opens, it does not
+   trade taps with buttons the finger cannot see. */
+.bucket-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.bucket-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .group\/bucket:hover .bucket-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .mail-list-backfill {
   display: flex;
   flex-direction: column;

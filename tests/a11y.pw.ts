@@ -54,13 +54,19 @@ test.describe('smart view', () => {
   test('preserves contact rows layout and selected appearance through the UI kit', async ({ page }) => {
     await page.evaluate(() => localStorage.setItem('satchel.pinnedContacts', JSON.stringify(['sarah@app.io'])));
     await page.reload();
-    const row = page.locator('aside button.card-button').filter({ has: page.locator('.contact-pin') }).first();
+    const wrapper = page.locator('aside .contact-pin').first().locator('..');
+    const row = wrapper.locator('button.card-button');
     await expect(row).toBeVisible();
     await expect(row).toHaveCSS('display', 'grid');
     await expect(row).toHaveCSS('padding-left', '10px');
     await row.click();
     await page.mouse.move(1000, 0);
-    await expect(row).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(wrapper).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  });
+
+  test('keeps the contact pin out of the row button', async ({ page }) => {
+    expect(await page.locator('aside button.card-button .contact-pin').count()).toBe(0);
+    await expect(page.locator('aside button.contact-pin').first()).toBeAttached();
   });
 
   test('keeps cards, headers and buttons out of every listbox', async ({ page }) => {
