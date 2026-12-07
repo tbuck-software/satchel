@@ -1,3 +1,4 @@
+use super::security::MailSecurity;
 pub use super::smtp::{send_via_smtp, send_via_smtp_returning_wire_copy, SmtpRuntimeConfig};
 use super::traits::{FlagBaseline, FlagSnapshot};
 use async_imap::extensions::idle::IdleResponse;
@@ -631,18 +632,20 @@ struct FlatImapConfig {
     host: String,
     port: Option<u16>,
     tls: Option<bool>,
+    security: Option<MailSecurity>,
     username: Option<String>,
     password: Option<String>,
     smtp: Option<FlatSmtpConfig>,
     smtp_host: Option<String>,
     smtp_port: Option<u16>,
     smtp_tls: Option<bool>,
+    smtp_security: Option<MailSecurity>,
     smtp_username: Option<String>,
     smtp_password: Option<String>,
     smtp_from: Option<String>,
     smtp_from_address: Option<String>,
 }
-crate::impl_redacted_debug!(FlatImapConfig { host, port, tls, username, smtp, smtp_host, smtp_port, smtp_tls, smtp_username, smtp_from, smtp_from_address; secret: password, smtp_password });
+crate::impl_redacted_debug!(FlatImapConfig { host, port, tls, security, username, smtp, smtp_host, smtp_port, smtp_tls, smtp_security, smtp_username, smtp_from, smtp_from_address; secret: password, smtp_password });
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ImapDraftRef {
@@ -715,12 +718,13 @@ struct FlatSmtpConfig {
     host: Option<String>,
     port: Option<u16>,
     tls: Option<bool>,
+    security: Option<MailSecurity>,
     username: Option<String>,
     password: Option<String>,
     from: Option<String>,
     from_address: Option<String>,
 }
-crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, username, from, from_address; secret: password });
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 struct NestedImapConfig {
@@ -733,11 +737,13 @@ pub struct ImapRuntimeConfig {
     pub host: String,
     pub port: u16,
     pub tls: bool,
+    /// Resolved from the stored `security`, else from the port.
+    pub security: MailSecurity,
     pub username: String,
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
 }
-crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, username, smtp; secret: password });
+crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct ImapProvider {
@@ -1247,6 +1253,11 @@ impl ImapProvider {
             .or_else(|| inline_smtp.as_ref().and_then(|value| value.tls))
             .or(flat.smtp_tls)
             .unwrap_or(true);
+        let smtp_security = nested_smtp
+            .as_ref()
+            .and_then(|value| value.security)
+            .or_else(|| inline_smtp.as_ref().and_then(|value| value.security))
+            .or(flat.smtp_security);
         let smtp_host = nested_smtp
             .as_ref()
             .and_then(|value| value.host.as_ref())
@@ -1259,7 +1270,11 @@ impl ImapProvider {
             .and_then(|value| value.port)
             .or_else(|| inline_smtp.as_ref().and_then(|value| value.port))
             .or(flat.smtp_port)
-            .unwrap_or(if smtp_tls { 587 } else { 25 });
+            .unwrap_or(match smtp_security {
+                Some(MailSecurity::Implicit) => 465,
+                _ if smtp_tls => 587,
+                _ => 25,
+            });
         let smtp_username = nested_smtp
             .as_ref()
             .and_then(|value| value.username.as_ref())
@@ -1301,12 +1316,17 @@ impl ImapProvider {
                 host: flat.host,
                 port: imap_port,
                 tls: flat.tls.unwrap_or(true),
+                security: flat
+                    .security
+                    .unwrap_or_else(|| MailSecurity::imap_default(imap_port)),
                 username,
                 password,
                 smtp: SmtpRuntimeConfig {
                     host: smtp_host,
                     port: smtp_port,
                     tls: smtp_tls,
+                    security: smtp_security
+                        .unwrap_or_else(|| MailSecurity::smtp_default(smtp_port)),
                     username: smtp_username,
                     password: smtp_password,
                     from_address: smtp_from_address,
@@ -1462,7 +1482,7 @@ impl ImapProvider {
         let tls = TlsConnector::from(Arc::new(mail_tls_client_config(&cfg.username)?));
         let server_name = rustls_pki_types::ServerName::try_from(cfg.host.clone())
             .map_err(|err| format!("invalid IMAP TLS server name: {err}"))?;
-        let client = if cfg.port == 143 {
+        let client = if cfg.security == MailSecurity::Starttls {
             let mut plain_client = async_imap::Client::new(tcp_stream);
             let _ = timeout(Self::op_timeout(), plain_client.read_response())
                 .await
@@ -8085,6 +8105,40 @@ Content-Type: text/html\r\n\r\n\
             "user",
         )
         .unwrap()
+    }
+
+    fn security_of(config: &str) -> (super::MailSecurity, super::MailSecurity) {
+        let cfg = super::ImapProvider::from_account_config(config, "user")
+            .unwrap()
+            .config
+            .unwrap();
+        (cfg.security, cfg.smtp.security)
+    }
+
+    #[test]
+    fn security_defaults_to_the_port_and_an_explicit_value_wins() {
+        use super::MailSecurity::{Implicit, Starttls};
+        assert_eq!(
+            security_of(r#"{"host":"h","password":"p","port":143}"#),
+            (Starttls, Starttls)
+        );
+        assert_eq!(
+            security_of(r#"{"host":"h","password":"p","port":993,"smtp_port":465}"#),
+            (Implicit, Implicit)
+        );
+        assert_eq!(
+            security_of(
+                r#"{"imap":{"host":"127.0.0.1","password":"p","port":1143,"security":"starttls"},
+                    "smtp":{"port":1025,"security":"starttls"}}"#
+            ),
+            (Starttls, Starttls)
+        );
+        assert_eq!(
+            security_of(
+                r#"{"host":"h","password":"p","port":143,"security":"implicit","smtp_security":"implicit"}"#
+            ),
+            (Implicit, Implicit)
+        );
     }
 
     fn fetch_header(seq: u32, uid: u32, size: u32) -> String {

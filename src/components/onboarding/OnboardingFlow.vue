@@ -75,6 +75,10 @@ const incomingHost = ref('');
 const incomingPort = ref('');
 const smtpHost = ref('');
 const smtpPort = ref('587');
+/** '' = let the port decide, as before the setting existed. */
+type SecurityChoice = '' | 'implicit' | 'starttls';
+const incomingSecurity = ref<SecurityChoice>('');
+const smtpSecurity = ref<SecurityChoice>('');
 const connectedEmail = ref('');
 const connectedProvider = ref<Provider | null>(null);
 const contactImportStatus = ref('');
@@ -233,7 +237,7 @@ function showError(error: unknown) {
  * whether to create the account.
  */
 let testInputRevision = 0;
-watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, smtpHost, smtpPort, step], () => {
+watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, incomingSecurity, smtpHost, smtpPort, smtpSecurity, step], () => {
   testInputRevision += 1;
   testStatus.value = '';
 }, { flush: 'sync' });
@@ -258,6 +262,7 @@ async function testConnection() {
           port,
           username: username.value.trim() || normalizedEmail.value,
           password: password.value,
+          ...(incomingSecurity.value && { security: incomingSecurity.value }),
         },
       });
       if (revision !== testInputRevision) return;
@@ -274,6 +279,7 @@ async function testConnection() {
         host,
         port,
         tls: true,
+        ...(incomingSecurity.value && { security: incomingSecurity.value }),
         username: username.value.trim() || normalizedEmail.value,
         password: password.value,
       },
@@ -321,6 +327,8 @@ function resetWizard(startStep: number) {
   incomingPort.value = '';
   smtpHost.value = '';
   smtpPort.value = '587';
+  incomingSecurity.value = '';
+  smtpSecurity.value = '';
   connectedEmail.value = '';
   connectedProvider.value = null;
   contactImportStatus.value = '';
@@ -650,13 +658,13 @@ async function runDiscovery(useManualValues = false) {
       username: username.value.trim() || null,
       protocol: provider.value === 'pop3' ? 'pop3' : 'imap',
       imap: provider.value !== 'pop3' && useManualValues && incomingHost.value.trim()
-        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 993) }
+        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 993), security: incomingSecurity.value || null }
         : null,
       pop3: provider.value === 'pop3' && useManualValues && incomingHost.value.trim()
-        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 995) }
+        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 995), security: incomingSecurity.value || null }
         : null,
       smtp: useManualValues && smtpHost.value.trim()
-        ? { host: smtpHost.value.trim(), port: parsePort(smtpPort.value, 587) }
+        ? { host: smtpHost.value.trim(), port: parsePort(smtpPort.value, 587), security: smtpSecurity.value || null }
         : null,
     });
     services.value = result.services.map((service) => ({
@@ -933,6 +941,20 @@ function finish() {
                   <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="incomingPort" inputmode="numeric"></label>
                   <label><span>{{ $t('onboarding.connection.smtpHost') }}</span><input v-model="smtpHost" autocomplete="off"></label>
                   <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="smtpPort" inputmode="numeric"></label>
+                  <label class="security-field"><span>{{ $t('onboarding.connection.incomingSecurity') }}</span>
+                    <select v-model="incomingSecurity">
+                      <option value="">{{ $t('onboarding.connection.securityAuto') }}</option>
+                      <option value="implicit">{{ $t('onboarding.connection.securityImplicit') }}</option>
+                      <option value="starttls">{{ $t('onboarding.connection.securityStarttls') }}</option>
+                    </select>
+                  </label>
+                  <label class="security-field"><span>{{ $t('onboarding.connection.smtpSecurity') }}</span>
+                    <select v-model="smtpSecurity">
+                      <option value="">{{ $t('onboarding.connection.securityAuto') }}</option>
+                      <option value="implicit">{{ $t('onboarding.connection.securityImplicit') }}</option>
+                      <option value="starttls">{{ $t('onboarding.connection.securityStarttls') }}</option>
+                    </select>
+                  </label>
                 </div>
                 <p v-if="errorMessage" class="inline-error" role="alert">{{ errorMessage }}</p>
                 <details v-if="errorDetail" class="error-detail">
@@ -1174,7 +1196,9 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .manual-grid { display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 10px; }
 .manual-grid--wide { grid-template-columns: minmax(0, 1fr); }
 .manual-grid label { display: grid; gap: 5px; }
-.manual-grid input { padding: 9px 10px; font-size: var(--font-size-2xs); }
+.manual-grid input, .manual-grid select { padding: 9px 10px; font-size: var(--font-size-2xs); }
+.manual-grid select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: var(--radius-sm); color: var(--text-primary); background: color-mix(in srgb, var(--bg-base) 62%, transparent); }
+.manual-grid .security-field { grid-column: 1 / -1; }
 .manual-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .manual-buttons { display: flex; align-items: center; gap: 8px; }
 .inline-success { margin-top: 11px; color: var(--accent-green); font-size: var(--font-size-2xs); }

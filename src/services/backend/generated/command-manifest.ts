@@ -4311,6 +4311,15 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "security": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
                 }
             }
         },

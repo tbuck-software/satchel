@@ -23,6 +23,7 @@ use super::imap::{
     parse_header_address_list, parse_header_value, parse_message_body, parse_message_date,
     split_references,
 };
+use super::security::MailSecurity;
 use super::smtp::{send_via_smtp, SmtpRuntimeConfig};
 use super::traits::{
     FlagUpdate, MailProvider, MessageEnvelope, MessageRef, OutgoingMessage, RemoteFolder,
@@ -37,11 +38,13 @@ pub struct Pop3RuntimeConfig {
     pub host: String,
     pub port: u16,
     pub tls: bool,
+    /// Implicit TLS, or plaintext greeting then `STLS`.
+    pub security: MailSecurity,
     pub username: String,
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
 }
-crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, username, smtp; secret: password });
+crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, security, username, smtp; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
@@ -97,23 +100,25 @@ struct FlatPop3Config {
     host: Option<String>,
     port: Option<u16>,
     tls: Option<bool>,
+    security: Option<MailSecurity>,
     username: Option<String>,
     password: Option<String>,
     leave_on_server: Option<bool>,
 }
-crate::impl_redacted_debug!(FlatPop3Config { host, port, tls, username, leave_on_server; secret: password });
+crate::impl_redacted_debug!(FlatPop3Config { host, port, tls, security, username, leave_on_server; secret: password });
 
 #[derive(Deserialize, Clone, Default)]
 struct FlatSmtpConfig {
     host: Option<String>,
     port: Option<u16>,
     tls: Option<bool>,
+    security: Option<MailSecurity>,
     username: Option<String>,
     password: Option<String>,
     from: Option<String>,
     from_address: Option<String>,
 }
-crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, username, from, from_address; secret: password });
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address; secret: password });
 
 #[derive(Debug, Deserialize, Default)]
 struct NestedPop3Config {
@@ -125,11 +130,12 @@ struct NestedPop3Config {
 /// *why* the account will not connect.
 const PLAINTEXT_REJECTED_KEY: &str = "backend.errors.pop3PlaintextRejected";
 
-/// Port 110 carries `USER`/`PASS` in the clear, and `STLS` is not implemented,
-/// so nothing upgrades the session afterwards. Only a stored `tls: false` —
-/// never the default and never the port alone — opts into that.
+/// Port 110 carries `USER`/`PASS` in the clear unless the session is upgraded
+/// with `STLS`. Only a stored `tls: false` — never the default and never the
+/// port alone — opts into plaintext; `security: "starttls"` is the encrypted
+/// way to use 110.
 fn rejects_plaintext(cfg: &Pop3RuntimeConfig) -> bool {
-    cfg.port == 110 && cfg.tls
+    cfg.port == 110 && cfg.tls && cfg.security == MailSecurity::Implicit
 }
 
 impl Pop3Provider {
@@ -148,7 +154,16 @@ impl Pop3Provider {
         // 995 is implicit TLS. 110 is plaintext: there is no STARTTLS here,
         // so it stays reachable only through a stored `tls: false`.
         let tls = pop3.tls.unwrap_or(true);
-        let port = pop3.port.unwrap_or(if tls { 995 } else { 110 });
+        let port = pop3
+            .port
+            .unwrap_or(if !tls || pop3.security == Some(MailSecurity::Starttls) {
+                110
+            } else {
+                995
+            });
+        let security = pop3
+            .security
+            .unwrap_or_else(|| MailSecurity::pop3_default(port));
 
         let username = pop3
             .username
@@ -175,6 +190,10 @@ impl Pop3Provider {
             })?;
 
         let smtp = nested.smtp.unwrap_or_default();
+        let smtp_port = smtp.port.unwrap_or(match smtp.security {
+            Some(MailSecurity::Implicit) => 465,
+            _ => 587,
+        });
         let smtp_host = smtp
             .host
             .as_deref()
@@ -205,12 +224,16 @@ impl Pop3Provider {
                 host,
                 port,
                 tls,
+                security,
                 username,
                 password,
                 smtp: SmtpRuntimeConfig {
                     host: smtp_host,
-                    port: smtp.port.unwrap_or(587),
+                    port: smtp_port,
                     tls: smtp.tls.unwrap_or(true),
+                    security: smtp
+                        .security
+                        .unwrap_or_else(|| MailSecurity::smtp_default(smtp_port)),
                     username: smtp_username,
                     password: smtp_password,
                     from_address,
@@ -311,7 +334,17 @@ impl Pop3Provider {
         crate::utils::network::enable_mail_keepalive(&tcp)
             .map_err(|error| format!("pop3 keepalive setup failed: {error}"))?;
 
+        let mut greeted = false;
         let mut session = if cfg.tls {
+            let tcp = if cfg.security == MailSecurity::Starttls {
+                let tcp = timeout(Self::op_timeout(), stls_upgrade_prelude(tcp))
+                    .await
+                    .map_err(|_| "pop3 STLS timed out".to_string())??;
+                greeted = true;
+                tcp
+            } else {
+                tcp
+            };
             let connector = TlsConnector::from(Arc::new(mail_tls_client_config(&cfg.username)?));
             let server_name = rustls_pki_types::ServerName::try_from(cfg.host.clone())
                 .map_err(|err| format!("invalid POP3 TLS server name: {err}"))?;
@@ -326,12 +359,14 @@ impl Pop3Provider {
             Pop3Session::new(Box::new(tcp))
         };
 
-        // Greeting first, then credentials.
-        let deadline = Instant::now() + session.op_timeout;
-        session
-            .read_status(deadline)
-            .await
-            .map_err(|err| err.to_string())?;
+        // Greeting first (a STLS upgrade consumed it already), then credentials.
+        if !greeted {
+            let deadline = Instant::now() + session.op_timeout;
+            session
+                .read_status(deadline)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
         session
             .command(&format!("USER {}", cfg.username))
             .await
@@ -348,6 +383,37 @@ impl Pop3Provider {
             })?;
         Ok(session)
     }
+}
+
+/// Read the plaintext greeting and negotiate `STLS`; the stream is then ready
+/// for the TLS handshake. Byte-wise reads: nothing past the `+OK` line may be
+/// consumed before the handshake.
+async fn stls_upgrade_prelude(mut tcp: TcpStream) -> Result<TcpStream, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn line(tcp: &mut TcpStream) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        let mut byte = [0u8; 1];
+        while bytes.len() < PROTOCOL_LINE_BYTES {
+            tcp.read_exact(&mut byte)
+                .await
+                .map_err(|err| format!("pop3 STLS read failed: {err}"))?;
+            bytes.push(byte[0]);
+            if bytes.ends_with(b"\r\n") {
+                break;
+            }
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    if !line(&mut tcp).await?.starts_with("+OK") {
+        return Err("pop3 greeting refused".into());
+    }
+    tcp.write_all(b"STLS\r\n")
+        .await
+        .map_err(|err| format!("pop3 STLS write failed: {err}"))?;
+    if !line(&mut tcp).await?.starts_with("+OK") {
+        return Err("pop3 server refused STLS".into());
+    }
+    Ok(tcp)
 }
 
 // RFC 1939 allows 512 bytes for protocol response lines, including CRLF.
@@ -997,6 +1063,42 @@ mod tests {
     }
 
     #[test]
+    fn starttls_on_110_is_encrypted_and_accepted() {
+        let json = CONFIG.replace(
+            r#""host":"pop.example.test""#,
+            r#""host":"pop.example.test","security":"starttls""#,
+        );
+        let cfg = Pop3Provider::from_account_config(&json, "me@example.test")
+            .unwrap()
+            .config
+            .unwrap();
+        assert!(cfg.tls);
+        assert_eq!((cfg.port, cfg.security), (110, MailSecurity::Starttls));
+        assert!(!super::rejects_plaintext(&cfg));
+    }
+
+    #[tokio::test]
+    async fn stls_prelude_reads_the_greeting_and_stops_before_the_handshake() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"+OK hello\r\n").await.unwrap();
+            let mut buf = [0u8; 6];
+            socket.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"STLS\r\n");
+            socket.write_all(b"+OK go ahead\r\nTLS").await.unwrap();
+        });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let mut tcp = super::stls_upgrade_prelude(tcp).await.unwrap();
+        let mut rest = [0u8; 3];
+        tcp.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"TLS", "no byte past the +OK line is consumed");
+        server.await.unwrap();
+    }
+
+    #[test]
     fn plain_configuration_uses_110() {
         let json = CONFIG.replace(
             r#""host":"pop.example.test""#,
@@ -1017,12 +1119,14 @@ mod tests {
             host: "192.0.2.1".to_owned(),
             port,
             tls,
+            security: MailSecurity::Implicit,
             username: "me@example.test".to_owned(),
             password: "secret".to_owned(),
             smtp: SmtpRuntimeConfig {
                 host: "192.0.2.1".to_owned(),
                 port: 587,
                 tls: true,
+                security: MailSecurity::Starttls,
                 username: "me@example.test".to_owned(),
                 password: "secret".to_owned(),
                 from_address: "me@example.test".to_owned(),

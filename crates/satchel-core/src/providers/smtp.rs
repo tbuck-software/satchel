@@ -12,6 +12,7 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::extension::ClientId;
 use lettre::{address::Envelope, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
+use super::security::MailSecurity;
 use super::traits::OutgoingMessage;
 
 /// The SMTP server an IMAP or POP3 account submits through.
@@ -20,11 +21,14 @@ pub struct SmtpRuntimeConfig {
     pub host: String,
     pub port: u16,
     pub tls: bool,
+    /// How the connection is secured; absent in the stored config means the
+    /// port decides (`MailSecurity::smtp_default`).
+    pub security: MailSecurity,
     pub username: String,
     pub password: String,
     pub from_address: String,
 }
-crate::impl_redacted_debug!(SmtpRuntimeConfig { host, port, tls, username, from_address; secret: password });
+crate::impl_redacted_debug!(SmtpRuntimeConfig { host, port, tls, security, username, from_address; secret: password });
 
 /// What the client calls itself when a sender domain cannot be derived.
 ///
@@ -242,9 +246,8 @@ pub(crate) fn smtp_transport(
     let creds = Credentials::new(smtp.username.clone(), smtp.password.clone());
     let hello = ClientId::Domain(ehlo_name(hello_from));
     Ok(if smtp.tls {
-        // Port 465 speaks implicit TLS from the first byte; issuing STARTTLS
-        // there stalls until timeout. Everything else (587/25) uses STARTTLS.
-        let builder = if smtp.port == 465 {
+        // Issuing STARTTLS on an implicit-TLS port stalls until timeout.
+        let builder = if smtp.security == MailSecurity::Implicit {
             AsyncSmtpTransport::<Tokio1Executor>::relay(&smtp.host)
         } else {
             AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)
@@ -507,6 +510,7 @@ mod tests {
             host: "smtp.example.test".into(),
             port: 587,
             tls: true,
+            security: MailSecurity::Starttls,
             username: "anna@example.com".into(),
             password: "pw".into(),
             from_address: "anna@example.com".into(),

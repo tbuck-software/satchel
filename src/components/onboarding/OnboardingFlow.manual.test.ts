@@ -224,6 +224,29 @@ describe('testing a hand-entered mail server', () => {
     expect(wrapper.find('.inline-success').text()).toContain('7 folders found');
   });
 
+  it('sends the chosen connection security and omits it when left on automatic', async () => {
+    backend.backendTestImapConnection.mockResolvedValue({ ok: true, folders: 1, folder_sample: [] });
+    const wrapper = await openTheManualCard();
+
+    const inputs = wrapper.findAll('.manual-card input');
+    await inputs[1]!.setValue('127.0.0.1');
+    await inputs[2]!.setValue('1143');
+    await wrapper.findAll('.manual-card select')[0]!.setValue('starttls');
+    await testButton(wrapper)!.trigger('click');
+    await settle();
+
+    expect(backend.backendTestImapConnection).toHaveBeenCalledWith({
+      email: 'person@example.test',
+      config: expect.objectContaining({ port: 1143, security: 'starttls' }),
+    });
+
+    await wrapper.findAll('.manual-card select')[0]!.setValue('');
+    await testButton(wrapper)!.trigger('click');
+    await settle();
+    const lastConfig = backend.backendTestImapConnection.mock.calls.at(-1)![0].config;
+    expect(lastConfig).not.toHaveProperty('security');
+  });
+
   it('probes the typed POP3 server without saving the account or claiming SMTP works', async () => {
     const wrapper = await openTheManualCard('pop3');
     try {
