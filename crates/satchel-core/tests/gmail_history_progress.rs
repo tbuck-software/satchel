@@ -51,14 +51,10 @@ fn history_page_of(request_line: &str, start_history_id: &str) -> Option<usize> 
     )
 }
 
-fn route(request_line: &str, fail_page: Option<usize>) -> (&'static str, String) {
+fn route(request_line: &str) -> (&'static str, String) {
     if request_line.contains("/history") {
         let page = history_page_of(request_line, "5");
         return match page {
-            Some(page) if fail_page == Some(page) && page > 1 => (
-                "500 Internal Server Error",
-                r#"{"error":"boom"}"#.to_string(),
-            ),
             Some(page) => ("200 OK", history_page(page)),
             None => ("404 Not Found", "{}".to_string()),
         };
@@ -83,7 +79,7 @@ fn route(request_line: &str, fail_page: Option<usize>) -> (&'static str, String)
     ("404 Not Found", "{}".to_string())
 }
 
-async fn spawn_fake_gmail(fail_page: Option<usize>) -> (String, Arc<Mutex<Vec<String>>>) {
+async fn spawn_fake_gmail() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -101,7 +97,7 @@ async fn spawn_fake_gmail(fail_page: Option<usize>) -> (String, Arc<Mutex<Vec<St
                 };
                 let request = String::from_utf8_lossy(&buffer[..read]).to_string();
                 let request_line = request.lines().next().unwrap_or_default().to_string();
-                let (status, body) = route(&request_line, fail_page);
+                let (status, body) = route(&request_line);
                 recorded.lock().unwrap().push(request_line);
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -153,7 +149,7 @@ fn provider() -> GmailProvider {
 #[tokio::test]
 async fn a_bounded_history_pass_commits_its_progress() {
     let _guard = env_lock().await;
-    let (base, requests) = spawn_fake_gmail(None).await;
+    let (base, requests) = spawn_fake_gmail().await;
     std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
     std::env::set_var("SATCHEL_GMAIL_HISTORY_PAGES", "2");
 
@@ -174,22 +170,5 @@ async fn a_bounded_history_pass_commits_its_progress() {
     assert_eq!(shared_fetches, 1, "a message touched twice is fetched once");
 
     std::env::remove_var("SATCHEL_GMAIL_HISTORY_PAGES");
-    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
-}
-
-#[tokio::test]
-async fn a_failing_later_page_keeps_the_pages_before_it() {
-    let _guard = env_lock().await;
-    let (base, _requests) = spawn_fake_gmail(Some(3)).await;
-    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
-
-    let batch = provider()
-        .sync_messages("INBOX", checkpoint("5"))
-        .await
-        .expect("progress is returned, not discarded");
-    assert!(batch.interruption.is_some());
-    assert_eq!(message_ids(&batch), vec!["msg-1", "msg-2", "shared"]);
-    assert_eq!(history_id(&batch), "20");
-
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }

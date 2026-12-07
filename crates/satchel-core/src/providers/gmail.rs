@@ -1851,7 +1851,6 @@ impl MailProvider for GmailProvider {
         let mut messages = Vec::new();
         let mut removals = Vec::new();
         let mut snapshot_required = false;
-        let mut interruption = None::<String>;
         let mut latest_ts = cursor_state.latest_ts;
 
         // ---- Phase 1: incremental. Runs on every sync, backfill or not. ----
@@ -1893,11 +1892,6 @@ impl MailProvider for GmailProvider {
                             snapshot_required = true;
                             break;
                         }
-                        // Pages already read are committed with the cursor.
-                        Err(err) if pages_read > 0 => {
-                            interruption = Some(err.to_string());
-                            break;
-                        }
                         Err(err) => return Err(err),
                     };
                     let last_record_id = payload
@@ -1925,17 +1919,9 @@ impl MailProvider for GmailProvider {
                             }
                         }
                     }
-                    let (page_messages, page_latest_ts, _detail_history_id) = match self
+                    let (page_messages, page_latest_ts, _detail_history_id) = self
                         .fetch_message_details(&client, &token, &self.account_key(&token), items)
-                        .await
-                    {
-                        Ok(details) => details,
-                        Err(err) if pages_read > 0 => {
-                            interruption = Some(err.to_string());
-                            break;
-                        }
-                        Err(err) => return Err(err),
-                    };
+                        .await?;
                     pages_read += 1;
                     latest_ts = latest_ts.max(page_latest_ts);
                     removals.extend(page_removals);
@@ -2106,7 +2092,7 @@ impl MailProvider for GmailProvider {
             remote_uidvalidity: None,
             reset_folder: false,
             snapshot_required,
-            interruption,
+            interruption: None,
             next: SyncCheckpoint {
                 cursor: Self::finalize_cursor(cursor_state),
             },
