@@ -115,6 +115,7 @@ fn idle_sync_request<'a>(
         app,
         accounts: AccountSelection::One(account_id),
         folders: FolderSelection::Inbox,
+        manual: false,
     }
 }
 
@@ -466,9 +467,6 @@ async fn sync_polled_inbox(
     events: &Arc<EventBus>,
     account: &AccountRow,
 ) {
-    if crate::sync::auth_park::is_parked(pool, &account.id).await {
-        return;
-    }
     match crate::sync::mailbox_sync::sync_mailboxes(
         pool,
         idle_sync_request(Some(events), Some(app), &account.id),

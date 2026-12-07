@@ -62,6 +62,9 @@ pub(crate) struct MailboxSyncRequest<'a> {
     pub(crate) app: Option<&'a AppHandle>,
     pub(crate) accounts: AccountSelection<'a>,
     pub(crate) folders: FolderSelection,
+    /// A person asked for this run. Only then does an account whose server
+    /// rejected its credentials get another login attempt.
+    pub(crate) manual: bool,
 }
 
 fn prepare_folders_for_sync(
@@ -1253,6 +1256,17 @@ async fn account_run_with_deadline<T>(
     })?
 }
 
+/// The stored config of an active account, for code that only needs to tell
+/// whether it changed.
+pub(crate) async fn stored_account_config(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> sqlx::Result<Option<String>> {
+    Ok(MailAccountRow::load(pool, account_id)
+        .await?
+        .map(|account| account.config))
+}
+
 /// Serialize one complete account snapshot, then release the lock so due
 /// outbox work gets a turn before the next account. The deadline starts only
 /// once the local lock and the mobile permit are held.
@@ -1262,9 +1276,14 @@ async fn account_run_exclusive<T>(
 ) -> T {
     #[cfg(mobile)]
     let _mobile_work_guard = acquire_mobile_mailbox_work_permit().await;
+    crate::sync::leases::yield_to_waiting_mutation(account_id).await;
     let run_lock = sync_run_lock(account_id);
-    let _run_guard = run_lock.lock().await;
-    run.await
+    let result = {
+        let _run_guard = run_lock.lock().await;
+        run.await
+    };
+    crate::sync::leases::wake_waiting_mutation(account_id);
+    result
 }
 
 /// Execute one mailbox synchronization request.
@@ -1286,6 +1305,7 @@ pub(crate) async fn sync_mailboxes(
         app,
         accounts,
         folders: folder_selection,
+        manual,
     } = request;
     let account_ids = if let AccountSelection::One(account_id) = accounts {
         sqlx::query_scalar::<_, String>(
@@ -1329,6 +1349,7 @@ pub(crate) async fn sync_mailboxes(
                 app,
                 events,
                 folder_selection,
+                manual,
                 &mut summary,
             );
 
@@ -1397,6 +1418,7 @@ async fn sync_one_account(
     app: Option<&AppHandle>,
     events: Option<&Arc<EventBus>>,
     folder_selection: FolderSelection,
+    manual: bool,
     summary: &mut MailboxSyncSummary,
 ) -> Result<(), String> {
     let result = account_run_with_deadline(ACCOUNT_SYNC_TIMEOUT, async {
@@ -1410,6 +1432,25 @@ async fn sync_one_account(
         };
         // Seeded local demo account should not block or pollute real sync runs.
         if crate::sync::is_seeded_demo_account(&account.id, &account.email) {
+            return Ok(());
+        }
+        // Rejected credentials are not tried again by anything automatic. The
+        // stored error stays, and is reported so a clean-looking run does not
+        // clear the banner.
+        if !manual && crate::sync::auth_park::is_parked_for(pool, &account.id, &account.config).await {
+            let failure = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT last_sync_error FROM accounts WHERE id = ?",
+            )
+            .bind(&account.id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+            if let Some(failure) = failure {
+                summary.accounts_failed += 1;
+                summary.failures.push(failure);
+            }
             return Ok(());
         }
         // The Inbox is polled every few seconds; the log hears about a
@@ -2017,7 +2058,7 @@ async fn sync_one_account(
                     tracing::info!(account_id = %account.id, provider = %account.provider,
                         "account sync recovered");
                 }
-                crate::sync::auth_park::unpark(&account.id);
+                crate::sync::auth_park::unpark(pool, &account.id).await;
                 summary.accounts_synced += 1;
                 summary.folders_synced += folders_synced;
                 summary.messages_synced += messages_synced;
@@ -2033,7 +2074,7 @@ async fn sync_one_account(
                     return Err(error);
                 }
                 if crate::sync::auth_park::is_auth_rejection(&error) {
-                    crate::sync::auth_park::park_with_config(&account.id, &account.config);
+                    crate::sync::auth_park::park(pool, &account.id, &account.config).await;
                 }
                 let now = chrono::Utc::now().to_rfc3339();
                 let since = failing_since.clone().unwrap_or_else(|| now.clone());
@@ -3182,6 +3223,7 @@ mod tests {
                 app: None,
                 accounts: super::AccountSelection::One("pop3-account"),
                 folders: FolderSelection::All,
+                manual: false,
             },
         )
         .await
@@ -3313,6 +3355,54 @@ mod tests {
         assert_eq!(commands.iter().filter(|cmd| *cmd == "RETR 2").count(), 2);
     }
 
+    /// Automatic runs leave rejected credentials alone and keep the stored
+    /// error on screen; a person's sync tries again and clears the mark.
+    #[tokio::test]
+    async fn a_parked_account_is_only_retried_by_a_person() {
+        let server = Pop3Fake::spawn(vec![]).await;
+        let pool = pop3_pool(server.port, true).await;
+        let config: String =
+            sqlx::query_scalar("SELECT config FROM accounts WHERE id = 'pop3-account'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "UPDATE accounts SET sync_status = 'error', last_sync_error = 'stored failure'
+             WHERE id = 'pop3-account'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::sync::auth_park::park(&pool, "pop3-account", &config).await;
+
+        let automatic = sync_pop3_account(&pool).await;
+        assert_eq!(automatic.failures, ["stored failure"]);
+        assert!(server.commands().is_empty(), "automatic sync logged in");
+        let status: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_status, last_sync_error FROM accounts WHERE id = 'pop3-account'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, ("error".into(), Some("stored failure".into())));
+
+        let manual = super::sync_mailboxes(
+            &pool,
+            super::MailboxSyncRequest {
+                events: None,
+                app: None,
+                accounts: super::AccountSelection::One("pop3-account"),
+                folders: FolderSelection::All,
+                manual: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(manual.accounts_synced, 1);
+        assert!(!server.commands().is_empty());
+        assert!(!crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+    }
+
     #[tokio::test]
     async fn pop3_leaves_mail_alone_when_configured() {
         let server = Pop3Fake::spawn(vec![(1, "uidl-1")]).await;
@@ -3350,6 +3440,7 @@ mod tests {
                 app: None,
                 accounts: super::AccountSelection::One("pop3-account"),
                 folders: FolderSelection::All,
+                manual: false,
             },
         )
         .await

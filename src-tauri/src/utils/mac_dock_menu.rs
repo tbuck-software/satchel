@@ -248,6 +248,7 @@ fn start_sync() {
                 app: Some(&app),
                 accounts: crate::sync::mailbox_sync::AccountSelection::AllActive,
                 folders: crate::sync::mailbox_sync::FolderSelection::All,
+                manual: true,
             },
         )
         .await;

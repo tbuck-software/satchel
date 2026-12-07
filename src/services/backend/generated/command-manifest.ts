@@ -2240,7 +2240,17 @@ export default {
         },
         "run_imap_sync": {
             "kind": "object",
-            "fields": {}
+            "fields": {
+                "manual": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
         },
         "run_rules_for_thread": {
             "kind": "object",

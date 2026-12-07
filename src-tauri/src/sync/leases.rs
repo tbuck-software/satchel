@@ -69,6 +69,85 @@ pub(crate) fn sync_run_lock(account_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+/// The account's sync run lock, held by a queue row that mutates the mailbox
+/// from the moment it executes until its result is recorded.
+pub(crate) struct MailboxMutationPermit {
+    _local: tokio::sync::OwnedMutexGuard<()>,
+    #[cfg(target_os = "android")]
+    _cross_process: Option<CrossProcessSyncLease>,
+}
+
+/// Take the account's lock without waiting. A refusal is remembered, so the
+/// next sync run lets this row go first instead of winning the lock again
+/// (`yield_to_waiting_mutation`). `cross_process` also takes Android's
+/// SQLite lease, which a sync run in the other process holds.
+pub(crate) async fn try_mutation_permit(
+    _pool: &SqlitePool,
+    account_id: &str,
+    _cross_process: bool,
+) -> Result<Option<MailboxMutationPermit>, String> {
+    let Ok(local) = sync_run_lock(account_id).try_lock_owned() else {
+        waiting_mutations().insert(account_id.to_string(), std::time::Instant::now());
+        return Ok(None);
+    };
+    #[cfg(target_os = "android")]
+    let cross_process = if _cross_process {
+        match CrossProcessSyncLease::acquire(_pool, account_id).await? {
+            Some(lease) => Some(lease),
+            None => {
+                waiting_mutations().insert(account_id.to_string(), std::time::Instant::now());
+                return Ok(None);
+            }
+        }
+    } else {
+        None
+    };
+    waiting_mutations().remove(account_id);
+    Ok(Some(MailboxMutationPermit {
+        _local: local,
+        #[cfg(target_os = "android")]
+        _cross_process: cross_process,
+    }))
+}
+
+/// Accounts where a queued mutation found the lock taken, and since when.
+fn waiting_mutations() -> std::sync::MutexGuard<'static, HashMap<String, std::time::Instant>> {
+    static WAITING: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    WAITING
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A mark nobody refreshed (the row ended some other way) stops counting.
+const MUTATION_WAIT_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+/// What one sync run gives a waiting mutation before starting anyway.
+const MUTATION_WAIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn mutation_is_waiting(account_id: &str) -> bool {
+    waiting_mutations()
+        .get(account_id)
+        .is_some_and(|since| since.elapsed() < MUTATION_WAIT_FRESH)
+}
+
+/// Called before a sync run queues for the lock. The lock hands over in
+/// order, but the queue worker only tries it and never queues, so back-to-back
+/// runs would keep it away from a flag write for good.
+pub(crate) async fn yield_to_waiting_mutation(account_id: &str) {
+    let deadline = tokio::time::Instant::now() + MUTATION_WAIT_GRACE;
+    while mutation_is_waiting(account_id) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// After a sync run released the lock: wake the worker for the row that waited.
+pub(crate) fn wake_waiting_mutation(account_id: &str) {
+    if mutation_is_waiting(account_id) {
+        crate::sync::queue_worker::app_queue().wake_worker();
+    }
+}
+
 /// A renewable SQLite lease serializes Android's UI and WorkManager processes.
 /// The ordinary Tokio mutex above remains the cheaper first line of defence
 /// within either process.
@@ -260,6 +339,37 @@ pub(crate) async fn acquire_mobile_mailbox_work_permit() -> tokio::sync::OwnedSe
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_waiting_mutation_goes_before_the_next_sync_run() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let account = "fair-account";
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let running = sync_run_lock(account).lock_owned().await;
+        assert!(try_mutation_permit(&pool, account, false)
+            .await
+            .unwrap()
+            .is_none());
+        let next_run = tokio::spawn({
+            let order = order.clone();
+            async move {
+                yield_to_waiting_mutation(account).await;
+                let _lock = sync_run_lock(account).lock_owned().await;
+                order.lock().unwrap().push("sync");
+            }
+        });
+        drop(running);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let permit = try_mutation_permit(&pool, account, false)
+            .await
+            .unwrap()
+            .expect("the row gets its turn");
+        order.lock().unwrap().push("flag");
+        drop(permit);
+        next_run.await.unwrap();
+        assert_eq!(*order.lock().unwrap(), ["flag", "sync"]);
+    }
 
     #[tokio::test]
     async fn heartbeat_cancels_an_active_run_after_a_takeover() {

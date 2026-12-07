@@ -1,8 +1,6 @@
 //! Tauri adapters for the Core queue scheduler and its notifications.
-#[cfg(target_os = "android")]
-use crate::sync::leases::CrossProcessSyncLease;
 use crate::sync::{
-    leases::sync_run_lock,
+    leases::{try_mutation_permit, MailboxMutationPermit},
     outbox::{execute_send_action, ACTION_SEND_MESSAGE},
     remote_mutations::{RemoteMutationPayload, ACTION_REMOTE_MUTATION},
     workflow_executor::execute_queued_remote_mutation,
@@ -113,43 +111,12 @@ struct TauriExecutor {
     app: AppHandle,
 }
 
-struct MailboxMutationPermit {
-    _local: tokio::sync::OwnedMutexGuard<()>,
-    #[cfg(target_os = "android")]
-    _cross_process: Option<CrossProcessSyncLease>,
-}
-
 #[async_trait]
 impl ActionExecutor for TauriExecutor {
     type Permit = Option<MailboxMutationPermit>;
 
     async fn try_acquire(&self, action: &QueuedAction) -> Result<Option<Self::Permit>, String> {
-        if !queued_action_needs_sync_permit(&self.pool, action).await? {
-            return Ok(Some(None));
-        }
-        let Ok(local) = sync_run_lock(&action.account_id).try_lock_owned() else {
-            return Ok(None);
-        };
-        #[cfg(target_os = "android")]
-        let cross_process = if action.action_type == ACTION_SYNC_DRAFT
-            || matches!(
-                action.payload["kind"].as_str(),
-                Some("delete" | "delete_draft")
-            ) {
-            let Some(lease) =
-                CrossProcessSyncLease::acquire(&self.pool, &action.account_id).await?
-            else {
-                return Ok(None);
-            };
-            Some(lease)
-        } else {
-            None
-        };
-        Ok(Some(Some(MailboxMutationPermit {
-            _local: local,
-            #[cfg(target_os = "android")]
-            _cross_process: cross_process,
-        })))
+        try_acquire_for(&self.pool, action).await
     }
 
     async fn execute(&self, action: &QueuedAction) -> SyncResult<()> {
@@ -307,6 +274,70 @@ pub(crate) fn announce_sent_thread(events: &crate::events::bus::EventBus, thread
     events.publish(AppEvent::ThreadsUpdated(vec![thread_id]));
 }
 
+/// The permit step shared by the worker and the tests that drive it without a
+/// window: `Some(None)` needs no lock, `None` means the account is busy.
+async fn try_acquire_for(
+    pool: &SqlitePool,
+    action: &QueuedAction,
+) -> Result<Option<Option<MailboxMutationPermit>>, String> {
+    if !queued_action_needs_sync_permit(pool, action).await? {
+        return Ok(Some(None));
+    }
+    Ok(
+        try_mutation_permit(pool, &action.account_id, needs_cross_process_lease(action))
+            .await?
+            .map(Some),
+    )
+}
+
+/// Android's other process (WorkManager) runs mailbox work too; what could
+/// overwrite or race these rows takes the cross-process lease as well.
+fn needs_cross_process_lease(action: &QueuedAction) -> bool {
+    action.action_type == ACTION_SYNC_DRAFT
+        || matches!(
+            action.payload["kind"].as_str(),
+            Some("delete" | "delete_draft" | "flags")
+        )
+}
+
+/// Hold the account locks of the IMAP flag rows among `ids`, for a caller
+/// that executes and settles them itself (the notification actions). `None`:
+/// the accounts stayed busy, and the rows are left for the queue worker.
+#[cfg(target_os = "android")]
+pub(crate) async fn acquire_flag_permits(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<Option<Vec<MailboxMutationPermit>>, String> {
+    let accounts = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT q.account_id
+         FROM sync_queue q JOIN accounts a ON a.id = q.account_id
+         WHERE q.id IN (SELECT value FROM json_each(?))
+           AND q.action_type = ? AND json_extract(q.payload, '$.kind') = 'flags'
+           AND a.is_active = 1 AND lower(a.provider) = 'imap'
+         ORDER BY q.account_id",
+    )
+    .bind(serde_json::to_string(ids).map_err(|error| error.to_string())?)
+    .bind(ACTION_REMOTE_MUTATION)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut permits = Vec::new();
+    for account in accounts {
+        loop {
+            if let Some(permit) = try_mutation_permit(pool, &account, true).await? {
+                permits.push(permit);
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+    Ok(Some(permits))
+}
+
 async fn queued_action_needs_sync_permit(
     pool: &SqlitePool,
     action: &crate::sync::queue::QueuedAction,
@@ -367,6 +398,7 @@ fn should_notify_failure(action_type: &str, error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::leases::sync_run_lock;
 
     async fn queued(kind: serde_json::Value, provider: &str) -> (SqlitePool, QueuedAction) {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
@@ -382,6 +414,120 @@ mod tests {
         .unwrap();
         let action = QueuedAction::new("acc".into(), ACTION_REMOTE_MUTATION, kind);
         (pool, action)
+    }
+
+    struct FlagExecutor {
+        pool: SqlitePool,
+        server_read: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl ActionExecutor for FlagExecutor {
+        type Permit = Option<MailboxMutationPermit>;
+
+        async fn try_acquire(&self, action: &QueuedAction) -> Result<Option<Self::Permit>, String> {
+            try_acquire_for(&self.pool, action).await
+        }
+
+        async fn execute(&self, _action: &QueuedAction) -> SyncResult<()> {
+            self.server_read
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn observe(&self, _action: &QueuedAction, _outcome: Result<Outcome, String>) {}
+    }
+
+    /// The snapshot is read while the server still says unread; the user's
+    /// mark-read must not be stored and settled before that snapshot lands.
+    #[tokio::test]
+    async fn a_flag_write_cannot_finish_inside_a_snapshot_pass() {
+        use satchel_core::providers::traits::{MessageRef, RemoteMessageState};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (pool, _) = queued(serde_json::json!({}), "imap").await;
+        for statement in [
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('folder', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', 111, '', '')",
+            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
+             VALUES ('thread', 'acc', 's', '2026-01-01', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, remote_id,
+                from_address, to_addresses, subject, date, is_read, created_at, updated_at)
+             VALUES ('message', 'acc', 'folder', 'thread', '<m@example.test>', '1',
+                'a@example.test', '[]', 's', '2026-01-01', 1, '', '')",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let queue = Arc::new(SyncQueue::new());
+        queue
+            .enqueue(
+                &pool,
+                QueuedAction::new(
+                    "acc".into(),
+                    ACTION_REMOTE_MUTATION,
+                    serde_json::to_value(RemoteMutationPayload::Flags {
+                        refs: vec![MessageRef {
+                            remote_id: "1".into(),
+                            source_folder: Some("INBOX".into()),
+                            source_uidvalidity: Some(111),
+                        }],
+                        read: Some(true),
+                        starred: None,
+                        superseded: Vec::new(),
+                    })
+                    .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        let server_read = Arc::new(AtomicBool::new(false));
+        let mut worker = QueueWorker::new(
+            pool.clone(),
+            queue,
+            Arc::new(FlagExecutor {
+                pool: pool.clone(),
+                server_read: server_read.clone(),
+            }),
+            2,
+        );
+
+        {
+            // One sync run: it reads the snapshot first, reconciles later.
+            let _run = sync_run_lock("acc").lock_owned().await;
+            let snapshot = vec![RemoteMessageState {
+                remote_id: "1".into(),
+                is_read: Some(server_read.load(Ordering::SeqCst)),
+                is_starred: Some(false),
+                workflow_marker: None,
+            }];
+            worker.dispatch_ready().await.unwrap();
+            worker.wait_for_completion().await;
+            crate::sync::folder_reconcile::reconcile_imap_folder_snapshot(
+                &pool,
+                "acc",
+                "folder",
+                "INBOX",
+                &snapshot,
+                Some(111),
+            )
+            .await
+            .unwrap();
+        }
+        let read: i64 = sqlx::query_scalar("SELECT is_read FROM messages WHERE id = 'message'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(read, 1, "the stale snapshot overwrote the local mark-read");
+
+        // Once the run is over, the row goes through.
+        worker.dispatch_ready().await.unwrap();
+        worker.wait_for_completion().await;
+        assert!(server_read.load(Ordering::SeqCst));
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[tokio::test]

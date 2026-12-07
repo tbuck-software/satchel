@@ -317,6 +317,7 @@ async fn execute_background_mail_sync_inner(
                 app: None,
                 accounts: crate::sync::mailbox_sync::AccountSelection::AllActive,
                 folders: crate::sync::mailbox_sync::FolderSelection::Inbox,
+                manual: false,
             },
         ))
         .await;
@@ -533,6 +534,15 @@ pub(crate) async fn drain_notification_action_mutations(
     state: &AppState,
     queued_ids: &[String],
 ) -> Result<DrainOutcome, String> {
+    // An IMAP flag write must not complete between a snapshot's read and its
+    // reconcile; the locks are held until `drain_actions` has settled the rows.
+    let Some(_flag_permits) =
+        crate::sync::queue_worker::acquire_flag_permits(pool, queued_ids).await?
+    else {
+        return Ok(DrainOutcome::Pending {
+            error: "the account is syncing; the queue will finish this".into(),
+        });
+    };
     drain_actions(
         pool,
         &state.queue,

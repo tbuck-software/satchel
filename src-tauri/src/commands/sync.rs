@@ -39,6 +39,7 @@ pub struct TestImapConnectionDto {
 
 #[tauri::command]
 pub async fn run_imap_sync(
+    manual: Option<bool>,
     app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     state: tauri::State<'_, crate::AppState>,
@@ -50,6 +51,9 @@ pub async fn run_imap_sync(
             app: Some(&app),
             accounts: crate::sync::mailbox_sync::AccountSelection::AllActive,
             folders: crate::sync::mailbox_sync::FolderSelection::All,
+            // The timers and the resume path leave it out; only a person's
+            // sync asks for another login on rejected credentials.
+            manual: manual.unwrap_or(false),
         },
     )
     .await?;
