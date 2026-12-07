@@ -46,26 +46,30 @@ pub fn decode_mime_encoded_words(input: &str) -> String {
 
     while offset < input.len() {
         let rest = &input[offset..];
-        if let Some((decoded, consumed)) = try_decode_encoded_word(rest) {
-            result.push_str(&decoded);
-            offset += consumed;
+        if let Some(word) = try_decode_encoded_word(rest) {
+            let charset = word.charset;
+            let mut bytes = word.bytes;
+            offset += word.consumed;
 
-            // RFC 2047: whitespace between adjacent encoded words is ignored.
-            let mut gap = offset;
-            while gap < input.len() {
-                let ch = input[gap..]
-                    .chars()
-                    .next()
-                    .expect("char boundary while scanning MIME header");
-                if matches!(ch, ' ' | '\t' | '\r' | '\n') {
-                    gap += ch.len_utf8();
-                } else {
+            // RFC 2047: whitespace between adjacent encoded words is ignored,
+            // and a character may be split across them, so equal charsets
+            // are joined before decoding.
+            loop {
+                let gap = offset
+                    + input[offset..]
+                        .find(|ch: char| !matches!(ch, ' ' | '\t' | '\r' | '\n'))
+                        .unwrap_or(input.len() - offset);
+                let Some(next) = try_decode_encoded_word(&input[gap..]) else {
+                    break;
+                };
+                offset = gap;
+                if next.charset != charset {
                     break;
                 }
+                bytes.extend(next.bytes);
+                offset += next.consumed;
             }
-            if input[gap..].starts_with("=?") {
-                offset = gap;
-            }
+            result.push_str(&charset.decode(&bytes).0);
             continue;
         }
 
@@ -624,7 +628,13 @@ fn is_likely_email(value: &str) -> bool {
     }
 }
 
-fn try_decode_encoded_word(rest: &str) -> Option<(String, usize)> {
+struct EncodedWord {
+    charset: &'static Encoding,
+    bytes: Vec<u8>,
+    consumed: usize,
+}
+
+fn try_decode_encoded_word(rest: &str) -> Option<EncodedWord> {
     // `=?charset?encoding?payload?=` — the terminating `?=` must be searched
     // within the payload only: in `=?UTF-8?Q?=5B...` the delimiter after `Q`
     // plus the payload's leading `=` already form a false `?=`.
@@ -653,9 +663,12 @@ fn try_decode_encoded_word(rest: &str) -> Option<(String, usize)> {
     };
 
     let charset_label = charset.split('*').next().unwrap_or(charset);
-    let decoder = Encoding::for_label(charset_label.as_bytes()).unwrap_or(UTF_8);
-    let (decoded, _, _) = decoder.decode(&bytes);
-    Some((decoded.into_owned(), consumed))
+    let charset = Encoding::for_label(charset_label.as_bytes()).unwrap_or(UTF_8);
+    Some(EncodedWord {
+        charset,
+        bytes,
+        consumed,
+    })
 }
 
 fn decode_rfc2047_q(input: &str) -> Option<Vec<u8>> {
@@ -907,6 +920,39 @@ mod tests {
         assert_eq!(
             decode_mime_encoded_words("=?ISO-8859-1?Q?Gr=FC=DFe?= =?UTF-8?Q?_und_T=C3=BCcken?="),
             "Grüße und Tücken"
+        );
+    }
+
+    #[test]
+    fn joins_a_character_split_across_adjacent_b_words() {
+        // U+00E4 is C3 A4; U+1F600 is F0 9F 98 80.
+        assert_eq!(
+            decode_mime_encoded_words("=?utf-8?B?ww==?= =?utf-8?B?pA==?="),
+            "ä"
+        );
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?B?8J+Y?=\r\n =?UTF-8?B?gA==?= x"),
+            "\u{1F600} x"
+        );
+    }
+
+    #[test]
+    fn joins_a_character_split_across_adjacent_q_words() {
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?Q?=C3?= =?UTF-8?Q?=A4?="),
+            "ä"
+        );
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?Q?M=C3?=\t=?UTF-8?Q?=BCller?="),
+            "Müller"
+        );
+    }
+
+    #[test]
+    fn keeps_whitespace_before_text_that_is_not_an_encoded_word() {
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?Q?a?= =?not a word"),
+            "a =?not a word"
         );
     }
 
