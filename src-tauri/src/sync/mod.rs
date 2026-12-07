@@ -6,6 +6,7 @@
 pub use satchel_core::sync::*;
 
 pub mod attachment_processing;
+pub mod auth_park;
 pub mod delivery_reconciliation;
 pub mod gmail_reconcile;
 pub mod idle;

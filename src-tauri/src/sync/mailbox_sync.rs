@@ -2017,6 +2017,7 @@ async fn sync_one_account(
                     tracing::info!(account_id = %account.id, provider = %account.provider,
                         "account sync recovered");
                 }
+                crate::sync::auth_park::unpark(&account.id);
                 summary.accounts_synced += 1;
                 summary.folders_synced += folders_synced;
                 summary.messages_synced += messages_synced;
@@ -2030,6 +2031,9 @@ async fn sync_one_account(
                 #[cfg(target_os = "android")]
                 if CrossProcessSyncLease::was_lost(&error) {
                     return Err(error);
+                }
+                if crate::sync::auth_park::is_auth_rejection(&error) {
+                    crate::sync::auth_park::park_with_config(&account.id, &account.config);
                 }
                 let now = chrono::Utc::now().to_rfc3339();
                 let since = failing_since.clone().unwrap_or_else(|| now.clone());

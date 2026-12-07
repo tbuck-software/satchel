@@ -407,6 +407,8 @@ async fn run_account_loop(
             });
 
             loop {
+                // The poll after a failed IDLE parks a rejected login; wait out the park.
+                crate::sync::auth_park::wait_until_unparked(pool, &account.id).await;
                 match provider.idle("INBOX", on_event.clone()).await {
                     Ok(()) => return Ok(()),
                     Err(err) => {
@@ -464,6 +466,9 @@ async fn sync_polled_inbox(
     events: &Arc<EventBus>,
     account: &AccountRow,
 ) {
+    if crate::sync::auth_park::is_parked(pool, &account.id).await {
+        return;
+    }
     match crate::sync::mailbox_sync::sync_mailboxes(
         pool,
         idle_sync_request(Some(events), Some(app), &account.id),
