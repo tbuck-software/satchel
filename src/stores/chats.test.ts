@@ -79,6 +79,6 @@ describe('chats store', () => {
     await store.load();
     store.markRead('c1');
     store.markRead('unknown');
-    expect(store.items[0].unreadCount).toBe(0);
+    expect(store.items[0]?.unreadCount).toBe(0);
   });
 });
