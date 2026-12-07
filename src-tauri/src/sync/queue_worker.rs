@@ -322,6 +322,9 @@ async fn queued_action_needs_sync_permit(
             serde_json::from_value::<RemoteMutationPayload>(action.payload.clone()),
             Ok(RemoteMutationPayload::WorkflowMove { .. })
                 | Ok(RemoteMutationPayload::BlockedMove { .. })
+                // A STORE finishing between a snapshot's read and its
+                // reconcile would be overwritten with the stale server flags.
+                | Ok(RemoteMutationPayload::Flags { .. })
                 | Ok(RemoteMutationPayload::Delete { .. })
                 | Ok(RemoteMutationPayload::DeleteDraft {
                     discard_revision: Some(_),
@@ -364,6 +367,35 @@ fn should_notify_failure(action_type: &str, error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn queued(kind: serde_json::Value, provider: &str) -> (SqlitePool, QueuedAction) {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO accounts
+             (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('acc', 'Test', 'test@example.test', ?, '{}', '', '', '')",
+        )
+        .bind(provider)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let action = QueuedAction::new("acc".into(), ACTION_REMOTE_MUTATION, kind);
+        (pool, action)
+    }
+
+    #[tokio::test]
+    async fn imap_flag_writes_wait_for_the_account_sync_run() {
+        let flags = serde_json::json!({"kind": "flags", "refs": [], "read": true});
+        let (pool, action) = queued(flags.clone(), "imap").await;
+        assert!(queued_action_needs_sync_permit(&pool, &action)
+            .await
+            .unwrap());
+        let (pool, action) = queued(flags, "gmail").await;
+        assert!(!queued_action_needs_sync_permit(&pool, &action)
+            .await
+            .unwrap());
+    }
 
     #[test]
     fn a_finished_send_names_its_thread_to_the_window() {
