@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearHits, findInReader, MAX_HITS, paintHits } from './readerFind';
+import { clearHits, countMatches, findInReader, MAX_HITS, paintHits } from './readerFind';
 
 function reader(html: string): HTMLElement {
   const root = document.createElement('div');
@@ -50,6 +50,24 @@ describe('findInReader', () => {
     expect(texts(root, 'invoice')).toHaveLength(1);
   });
 
+  it('leaves out text the page does not show', () => {
+    Object.defineProperty(Element.prototype, 'checkVisibility', {
+      configurable: true,
+      value(this: HTMLElement) { return this.style.display !== 'none'; },
+    });
+    try {
+      const root = reader('<div data-reader-body><p style="display: none">invoice</p><p>invoice</p></div>');
+      expect(texts(root, 'invoice')).toHaveLength(1);
+    } finally {
+      delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility;
+    }
+  });
+
+  it('names the message each match belongs to', () => {
+    const root = reader('<article data-thread-message-id="m1"><div data-reader-body>invoice</div></article><article data-thread-message-id="m2"><div data-reader-body>invoice</div></article>');
+    expect(findInReader(root, 'invoice').hits.map((hit) => hit.messageId)).toEqual(['m1', 'm2']);
+  });
+
   it('searches inside the mail frame, which the app document cannot reach by walking', () => {
     const root = reader('<div data-reader-body></div>');
     const frame = withFrame(root, '<p>Your <b>invoice</b> is ready</p>');
@@ -95,5 +113,39 @@ describe('paintHits', () => {
     paintHits(hits, 1);
     expect(document.getSelection()?.toString()).toBe('one');
     expect(document.getSelection()?.getRangeAt(0).startOffset).toBe(8);
+  });
+});
+
+describe('countMatches', () => {
+  it('counts a message\'s source the way the page would show it', () => {
+    expect(countMatches({ text: 'one two ONE' }, 'one')).toBe(2);
+    expect(countMatches({ html: '<p>Hel<b>lo</b> world</p><style>.hello{}</style><p>hello</p>', text: '' }, 'hello')).toBe(2);
+    expect(countMatches({ html: '<p style="display:none">hello</p><p>hello</p>', text: '' }, 'hello')).toBe(1);
+    expect(countMatches({ text: 'one' }, ' ')).toBe(0);
+  });
+});
+
+describe('selection fallback', () => {
+  it('clears the selection it made, and only that', () => {
+    const root = reader('<div data-reader-body>one two one</div>');
+    const { hits } = findInReader(root, 'one');
+    const painted = paintHits(hits, 0);
+    expect(document.getSelection()?.toString()).toBe('one');
+    clearHits(painted);
+    expect(document.getSelection()?.rangeCount).toBe(0);
+
+    // A selection the user made stays: nothing was painted into that window.
+    const range = document.createRange();
+    range.selectNodeContents(root.firstElementChild!);
+    document.getSelection()?.addRange(range);
+    clearHits(new Set());
+    expect(document.getSelection()?.rangeCount).toBe(1);
+  });
+
+  it('drops the selection when the matches go away', () => {
+    const root = reader('<div data-reader-body>one two one</div>');
+    const painted = paintHits(findInReader(root, 'one').hits, 0);
+    paintHits([], -1, painted);
+    expect(document.getSelection()?.rangeCount).toBe(0);
   });
 });

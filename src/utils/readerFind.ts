@@ -12,6 +12,8 @@ import { READER_BODY_ATTRIBUTE } from '@/utils/mailFrameSelection';
 
 export interface FindHit {
   range: Range;
+  /** The message whose body holds the match; null outside a message. */
+  messageId: string | null;
   /** The mail frame the range lives in; null for text in the app's own document. */
   frame: HTMLIFrameElement | null;
 }
@@ -27,11 +29,15 @@ const HIGHLIGHT_ALL = 'satchel-find';
 const HIGHLIGHT_CURRENT = 'satchel-find-current';
 const FRAME_STYLE_ID = 'satchel-find-style';
 
-// System colours: the frame has no tokens. The app's own document styles the marks in base.css.
-const FRAME_STYLE = `
-::highlight(${HIGHLIGHT_ALL}) { background-color: Mark; color: MarkText; }
-::highlight(${HIGHLIGHT_CURRENT}) { background-color: Highlight; color: HighlightText; }
+/** The marks' colours, resolved from the app's tokens: the frame has none of its own. */
+function frameStyle(): string {
+  const root = getComputedStyle(document.documentElement);
+  const pick = (name: string, fallback: string) => root.getPropertyValue(name).trim() || fallback;
+  return `
+::highlight(${HIGHLIGHT_ALL}) { background-color: ${pick('--find-match-bg', 'Mark')}; color: ${pick('--find-match-fg', 'MarkText')}; }
+::highlight(${HIGHLIGHT_CURRENT}) { background-color: ${pick('--find-current-bg', 'Highlight')}; color: ${pick('--find-current-fg', 'HighlightText')}; }
 `;
+}
 
 const SKIPPED = new Set(['STYLE', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE']);
 const BLOCK = /^(P|DIV|LI|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|UL|OL|TABLE|SECTION|ARTICLE|HEADER|FOOTER|BR|HR)$/;
@@ -39,16 +45,19 @@ const BLOCK = /^(P|DIV|LI|TR|TD|TH|BLOCKQUOTE|PRE|H[1-6]|UL|OL|TABLE|SECTION|ART
 interface TextRoot {
   root: Node;
   frame: HTMLIFrameElement | null;
+  messageId: string | null;
 }
 
 /** Each message body's own text, plus the document of every mail frame in it. */
 function textRoots(container: ParentNode): TextRoot[] {
   const roots: TextRoot[] = [];
   for (const body of container.querySelectorAll(`[${READER_BODY_ATTRIBUTE}]`)) {
-    roots.push({ root: body, frame: null });
+    const messageId = body.closest<HTMLElement>('[data-thread-message-id]')?.dataset.threadMessageId ?? null;
+    roots.push({ root: body, frame: null, messageId });
     for (const frame of body.querySelectorAll<HTMLIFrameElement>('iframe.satchel-email-document')) {
       const doc = frame.contentDocument;
-      if (doc?.body) roots.push({ root: doc.body, frame });
+      // The frame's own document cannot tell that the frame itself is hidden.
+      if (doc?.body && frame.checkVisibility?.() !== false) roots.push({ root: doc.body, frame, messageId });
     }
   }
   return roots;
@@ -72,9 +81,23 @@ interface Segment {
   end: number;
 }
 
-/** All text of `root` as one string, so a match may cross inline elements, not blocks. */
-function collectText(root: Node): { text: string; segments: Segment[] } {
+/**
+ * All text of `root` as one string, so a match may cross inline elements, not blocks.
+ * With `live`, text the page does not show (display:none, a closed details, a
+ * hidden pane) is left out; a parsed document has no layout to ask.
+ */
+function collectText(root: Node, live = true): { text: string; segments: Segment[] } {
   const doc = root.ownerDocument ?? (root as Document);
+  const shown = new Map<Element, boolean>();
+  const isShown = (el: Element): boolean => {
+    let value = shown.get(el);
+    if (value === undefined) {
+      const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
+      value = live && check ? check.call(el, { visibilityProperty: true }) : !(el as HTMLElement).style?.display?.startsWith('none');
+      shown.set(el, value);
+    }
+    return value;
+  };
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       for (let el = node.parentElement; el && el !== root; el = el.parentElement) {
@@ -82,7 +105,8 @@ function collectText(root: Node): { text: string; segments: Segment[] } {
           return NodeFilter.FILTER_REJECT;
         }
       }
-      return NodeFilter.FILTER_ACCEPT;
+      const parent = node.parentElement;
+      return parent && !isShown(parent) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
     },
   });
   const segments: Segment[] = [];
@@ -105,6 +129,21 @@ function locate(segments: Segment[], offset: number, from: number, atEnd: boolea
     if (atEnd ? offset <= segment.end : offset < segment.end) return i;
   }
   return segments.length - 1;
+}
+
+/** Matches of `needle` in a message's source, counted the way `rangesIn` finds them on screen. */
+export function countMatches(source: { html?: string | null; text: string }, query: string): number {
+  const needle = fold(query.trim());
+  if (!needle) return 0;
+  let text = source.text;
+  if (source.html) {
+    const doc = new DOMParser().parseFromString(source.html, 'text/html');
+    text = collectText(doc.body, false).text;
+  }
+  const haystack = fold(text);
+  let count = 0;
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + needle.length)) count++;
+  return count;
 }
 
 function rangesIn(root: Node, needle: string, limit: number): Range[] {
@@ -136,8 +175,8 @@ export function findInReader(container: ParentNode, query: string): FindResult {
   const needle = fold(query.trim());
   if (!needle) return { hits: [], capped: false };
   const hits: FindHit[] = [];
-  for (const { root, frame } of textRoots(container)) {
-    for (const range of rangesIn(root, needle, MAX_HITS - hits.length)) hits.push({ range, frame });
+  for (const { root, frame, messageId } of textRoots(container)) {
+    for (const range of rangesIn(root, needle, MAX_HITS - hits.length)) hits.push({ range, frame, messageId });
     if (hits.length >= MAX_HITS) break;
   }
   return { hits, capped: hits.length >= MAX_HITS };
@@ -158,21 +197,28 @@ function windowOf(hit: FindHit): Window | null {
   return hit.frame ? hit.frame.contentWindow : hit.range.startContainer.ownerDocument?.defaultView ?? null;
 }
 
+/** Windows whose selection holds the current match because they cannot paint highlights. */
+const selecting = new WeakSet<Window>();
+
 /** Removes the marks from every window `paintHits` touched. */
 export function clearHits(windows: Iterable<Window>) {
   for (const win of windows) {
     const api = highlightApi(win);
     api?.registry.delete(HIGHLIGHT_ALL);
     api?.registry.delete(HIGHLIGHT_CURRENT);
+    if (selecting.delete(win)) win.getSelection()?.removeAllRanges();
   }
 }
 
 function ensureFrameStyle(doc: Document) {
-  if (doc.getElementById(FRAME_STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = FRAME_STYLE_ID;
-  style.textContent = FRAME_STYLE;
-  doc.head.append(style);
+  let style = doc.getElementById(FRAME_STYLE_ID);
+  if (!style) {
+    style = doc.createElement('style');
+    style.id = FRAME_STYLE_ID;
+    doc.head.append(style);
+  }
+  const css = frameStyle();
+  if (style.textContent !== css) style.textContent = css;
 }
 
 /**
@@ -205,9 +251,14 @@ export function paintHits(hits: readonly FindHit[], current: number, previous: I
     painted.add(win);
   }
   if (!supported && currentHit) {
-    const selection = (currentHit.frame?.contentDocument ?? currentHit.range.startContainer.ownerDocument)?.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(currentHit.range);
+    const win = windowOf(currentHit);
+    const selection = win?.getSelection();
+    if (win && selection) {
+      selection.removeAllRanges();
+      selection.addRange(currentHit.range);
+      selecting.add(win);
+      painted.add(win);
+    }
   }
   return painted;
 }
@@ -220,20 +271,22 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** Brings a hit to the middle of the reader's scroll area unless it is already comfortably in view. */
+/** Brings the match itself to the middle of the reader's scroll area unless it is already comfortably in view. */
 export function revealHit(hit: FindHit) {
-  if (!hit.frame) {
-    const target = hit.range.startContainer.parentElement;
-    target?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+  const anchor = hit.frame ?? hit.range.startContainer.parentElement;
+  if (!anchor) return;
+  // The match's own box, not its element's: a plain-text body is one tall element.
+  if (typeof hit.range.getBoundingClientRect !== 'function') {
+    anchor.scrollIntoView?.({ block: 'center', inline: 'nearest' });
     return;
   }
-  const scroller = scrollParent(hit.frame);
+  const scroller = scrollParent(anchor);
   if (!scroller) return;
-  const inFrame = hit.range.getBoundingClientRect();
-  const frameTop = hit.frame.getBoundingClientRect().top;
+  const box = hit.range.getBoundingClientRect();
+  const offset = hit.frame?.getBoundingClientRect().top ?? 0;
   const area = scroller.getBoundingClientRect();
-  const y = frameTop + inFrame.top;
+  const y = offset + box.top;
   const margin = area.height * 0.15;
-  if (y >= area.top + margin && y + inFrame.height <= area.bottom - margin) return;
+  if (y >= area.top + margin && y + box.height <= area.bottom - margin) return;
   scroller.scrollTop += y - (area.top + area.height / 2);
 }

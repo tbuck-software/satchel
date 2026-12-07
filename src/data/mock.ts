@@ -737,7 +737,12 @@ const baseMessages: Message[] = [
     from: { name: 'Engineering', email: 'eng@satchel.dev' },
     to: [{ name: 'Tom', email: 'tom@satchel.dev' }],
     subject: 'Team standup notes',
-    bodyText: 'Highlights: cache invalidation fix merged, release postponed by one day.',
+    // Long enough that two mentions of the fix sit screens apart (find in conversation).
+    bodyText: [
+      'Highlights: cache invalidation fix merged, release postponed by one day.',
+      ...Array.from({ length: 70 }, (_, index) => `Agenda item ${index + 1}: walk through the open pull requests and the on-call handover.`),
+      'Follow-up: the cache invalidation fix still needs a regression test.',
+    ].join('\n\n'),
     timestamp: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
     isRead: false,
     attachments: [],

@@ -295,13 +295,79 @@ const replyFoot = ref<HTMLElement | null>(null);
 const readingColumn = ref<HTMLElement | null>(null);
 useReaderSelectAll({ root: readingColumn, focusedMessageId, enabled: () => !ui.modalOpen });
 
-const find = useReaderFind(readingColumn);
+/** Polls for something a reveal is waiting to mount; null once the wait runs out. */
+function untilFound<T>(get: () => T | null | undefined, timeout = 2000): Promise<T | null> {
+  const started = performance.now();
+  return new Promise((resolve) => {
+    const poll = () => {
+      const value = get();
+      if (value) resolve(value);
+      else if (performance.now() - started > timeout) resolve(null);
+      else requestAnimationFrame(poll);
+    };
+    poll();
+  });
+}
+
+/** Opens the message and its quoted history so a match inside it is on the page. */
+async function revealForFind(messageId: string) {
+  expandedThread.value = true;
+  setMessagesOpen([messageId], true);
+  // The focused message always keeps its renderer mounted.
+  focusedMessageId.value = messageId;
+  await nextTick();
+  const element = await untilFound(() => readingColumn.value
+    ?.querySelector<HTMLElement>(`[data-thread-message-id="${CSS.escape(messageId)}"]`));
+  if (!element) return;
+  element.scrollIntoView?.({ block: 'nearest' });
+  await untilFound(() => element.querySelector('[data-reader-body]'));
+  for (const details of element.querySelectorAll<HTMLDetailsElement>('details.quote-part')) details.open = true;
+}
+
+// Counted in the messages' own text, so folded and not yet mounted ones count too.
+const find = useReaderFind(readingColumn, {
+  async messages() {
+    const sent = messages.value.filter((message) => !message.isDraft);
+    let loaded: readonly Message[] = sent;
+    if (props.threadId) {
+      try {
+        loaded = await messagesStore.messagesForExport(props.threadId, sent.map((message) => message.id));
+      } catch {
+        // A body that will not load is searched as far as it got.
+      }
+    }
+    return loaded.map((message) => ({ id: message.id, html: message.bodyHtml, text: message.bodyText ?? '' }));
+  },
+  reveal: revealForFind,
+});
+watch(
+  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}`).join('|'),
+  () => find.refreshSource(),
+);
 const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);
-function openFind() {
+/** False while several threads are selected: the reader is hidden then and Cmd+F belongs to the palette. */
+function openFind(): boolean {
+  if (showSelectionSummary.value) return false;
   find.open();
   findBar.value?.focus();
   // The bar mounts on the next tick; `focus` above only reaches one already there.
   void nextTick(() => findBar.value?.focus());
+  return true;
+}
+function dismissFind() {
+  find.close();
+  // Back to the message the reader was on, so the next key lands in the conversation.
+  void nextTick(() => {
+    const column = readingColumn.value;
+    const target = column?.querySelector<HTMLElement>(`[data-thread-message-id="${CSS.escape(focusedMessageId.value)}"]`)
+      ?? column?.querySelector<HTMLElement>('[data-thread-message-id]');
+    target?.focus({ preventScroll: true });
+  });
+}
+function closeFind(): boolean {
+  if (!find.isOpen.value) return false;
+  dismissFind();
+  return true;
 }
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
@@ -907,6 +973,7 @@ onBeforeUnmount(registerThreadReaderCommands({
     return messageCanTranslate(id);
   },
   openFind,
+  closeFind,
   print: printThread,
   exportThread,
 }));
@@ -1159,7 +1226,7 @@ function showEntireThread() {
         :capped="find.capped.value"
         @next="find.next"
         @prev="find.prev"
-        @close="find.close"
+        @close="dismissFind"
       />
     </div>
 

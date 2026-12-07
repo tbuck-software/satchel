@@ -71,3 +71,63 @@ test('Cmd/Ctrl+K opens the palette with a conversation open, and Cmd/Ctrl+F does
   await page.keyboard.press('ControlOrMeta+F');
   await expect(palette(page)).toBeVisible();
 });
+
+test('Cmd/Ctrl+F after a click on plain mail text focuses the find field', async ({ page }) => {
+  await openQuotaThread(page);
+  await page.frameLocator('iframe.satchel-email-document').getByText('Quota resets at midnight UTC').click();
+  await page.keyboard.press('ControlOrMeta+F');
+  await expect(bar(page)).toBeVisible();
+  await expect(bar(page).getByRole('searchbox')).toBeFocused();
+  await expect(palette(page)).toHaveCount(0);
+
+  // Escape closes the bar from a button in it too, and hands the keyboard back to the reader.
+  await bar(page).getByRole('button', { name: 'Next match' }).focus();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toHaveCount(0);
+  await expect(page.locator('h1', { hasText: 'Google AI Studio quota warning' })).toBeVisible();
+});
+
+test('marks plain-text matches that sit screens apart and scrolls each into view', async ({ page }) => {
+  await page.goto('/thread/th-3');
+  await expect(page.locator('h1', { hasText: 'Team standup notes' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText('Agenda item 70', { exact: false })).toBeAttached();
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('cache invalidation');
+  await expect(bar(page).getByRole('status')).toHaveText('1 of 2');
+
+  // The marks need a rule in the app's own stylesheet, or plain text shows none.
+  const styled = await page.evaluate(() => Array.from(document.styleSheets).some((sheet) => {
+    try { return Array.from(sheet.cssRules).some((rule) => rule.cssText.includes('::highlight(satchel-find-current)')); } catch { return false; }
+  }));
+  expect(styled).toBe(true);
+
+  const currentInView = () => page.evaluate(() => {
+    const highlights = (CSS as unknown as { highlights?: Map<string, Set<Range>> }).highlights;
+    const current = highlights?.get('satchel-find-current');
+    const range = current ? Array.from(current)[0] : undefined;
+    const scroller = document.querySelector('.thread-reading-content');
+    if (!range || !scroller) return null;
+    const box = range.getBoundingClientRect();
+    const area = scroller.getBoundingClientRect();
+    return { top: box.top >= area.top, bottom: box.bottom <= area.bottom, text: range.toString() };
+  });
+  await expect.poll(currentInView).toEqual({ top: true, bottom: true, text: 'cache invalidation' });
+
+  await page.keyboard.press('Enter');
+  await expect(bar(page).getByRole('status')).toHaveText('2 of 2');
+  await expect.poll(currentInView).toEqual({ top: true, bottom: true, text: 'cache invalidation' });
+});
+
+test('finds text in a folded earlier message and unfolds it to show the match', async ({ page }) => {
+  await page.goto('/thread/th-30');
+  await expect(page.locator('h1', { hasText: 'Release notes for 4.2' })).toBeVisible({ timeout: 15_000 });
+  const earlier = page.locator('[data-thread-message-id="m-th-30-sent"]');
+  await expect(earlier).toHaveAttribute('aria-expanded', 'false');
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('add the migration');
+  await expect(bar(page).getByRole('status')).toHaveText('1 of 1');
+  await expect(earlier).toHaveAttribute('aria-expanded', 'true');
+  await expect(earlier.getByText('add the migration notes')).toBeVisible();
+});

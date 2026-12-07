@@ -34,13 +34,14 @@ const status = computed(() => {
   });
 });
 
-function onKeydown(event: KeyboardEvent) {
-  // Handled here, before the global Escape would leave the thread.
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    emit('close');
-    return;
-  }
+/** Anywhere in the bar: handled here, before the global Escape would leave the thread. */
+function onBarKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  emit('close');
+}
+
+function onInputKeydown(event: KeyboardEvent) {
   if (event.key !== 'Enter') return;
   event.preventDefault();
   if (event.shiftKey) emit('prev');
@@ -59,7 +60,7 @@ defineExpose({ focus });
 </script>
 
 <template>
-  <div class="thread-find" role="search" :aria-label="t('thread.find.label')">
+  <div class="thread-find" role="search" :aria-label="t('thread.find.label')" @keydown="onBarKeydown">
     <div class="thread-find__field">
       <SearchInput
         ref="input"
@@ -68,7 +69,7 @@ defineExpose({ focus });
         :placeholder="t('thread.find.placeholder')"
         data-thread-find-input
         @update:model-value="emit('update:modelValue', $event)"
-        @keydown="onKeydown"
+        @keydown="onInputKeydown"
       >
         <template #trailing>
           <span class="thread-find__status" role="status" aria-live="polite">{{ status }}</span>
