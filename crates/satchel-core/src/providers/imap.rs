@@ -2994,6 +2994,9 @@ fn login_error_text(err: &async_imap::error::Error) -> String {
 /// proxy depend on exactly that. Both are wrapped in `MailCertVerifier`, which
 /// adds nothing but the record of a rejection and the one pinned exception.
 pub fn mail_tls_client_config(login: &str) -> Result<rustls::ClientConfig, String> {
+    // rustls 0.23.48 deprecates the ring provider (no post-quantum groups);
+    // we stay on ring on purpose, see above.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
 
     #[cfg(any(target_os = "android", target_os = "ios"))]

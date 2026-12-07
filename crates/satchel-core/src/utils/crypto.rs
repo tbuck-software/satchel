@@ -3,7 +3,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use rand::RngCore;
+use rand::TryRng as _;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -209,8 +209,7 @@ fn derive_wrapping_key(
 
 fn wrap_master_key(key: &[u8; 32], passphrase: &str) -> Result<String, String> {
     validate_backup_passphrase(passphrase)?;
-    let mut salt = [0_u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    let salt = random_bytes::<16>()?;
     let wrapping = derive_wrapping_key(passphrase, &salt, WRAP_M_COST, WRAP_T_COST, WRAP_P_COST)?;
     let sealed = encrypt_aead_with_key(
         &STANDARD.encode(key),
@@ -403,6 +402,15 @@ pub struct CredentialRef {
     pub key: String,
 }
 
+/// Key material, salts and nonces come straight from the OS CSPRNG.
+fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut out = [0_u8; N];
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut out)
+        .map_err(|err| format!("system random source unavailable: {err}"))?;
+    Ok(out)
+}
+
 pub fn encrypt_aead(
     value: &str,
     profile_dir: &Path,
@@ -452,10 +460,11 @@ pub fn decrypt_with_key(
     }
 
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|err| err.to_string())?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::try_from(nonce_bytes.as_slice())
+        .map_err(|_| "invalid encrypted secret nonce".to_string())?;
     let plain = cipher
         .decrypt(
-            nonce,
+            &nonce,
             aes_gcm::aead::Payload {
                 msg: &ciphertext,
                 aad: &associated_data,
@@ -470,14 +479,22 @@ pub fn encrypt_aead_with_key(
     key: &[u8; 32],
     context: SecretContext<'_>,
 ) -> Result<String, String> {
+    seal_v2(value, key, context, random_bytes::<12>()?)
+}
+
+/// The one `enc:v2` encoder; the nonce is a parameter so tests can pin it.
+fn seal_v2(
+    value: &str,
+    key: &[u8; 32],
+    context: SecretContext<'_>,
+    nonce_bytes: [u8; 12],
+) -> Result<String, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|err| err.to_string())?;
-    let mut nonce_bytes = [0_u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let associated_data = context.associated_data();
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             aes_gcm::aead::Payload {
                 msg: value.as_bytes(),
                 aad: &associated_data,
@@ -574,8 +591,7 @@ fn load_or_create_mobile_master_key() -> Result<[u8; 32], String> {
     match entry.get_secret() {
         Ok(bytes) => decode_raw_key_material(&bytes),
         Err(keyring_core::Error::NoEntry) => {
-            let mut key = [0_u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut key);
+            let key = random_bytes::<32>()?;
             entry.set_secret(&key).map_err(|err| err.to_string())?;
             Ok(key)
         }
@@ -667,11 +683,10 @@ fn load_desktop_master_key(
             return Ok(key);
         }
         // Adopt an older shared key without replacing it for another profile.
-        let key = legacy()?.unwrap_or_else(|| {
-            let mut key = [0_u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut key);
-            key
-        });
+        let key = match legacy()? {
+            Some(key) => key,
+            None => random_bytes::<32>()?,
+        };
         store(&key)?;
         verify_keychain_key(&key, load())?;
         Ok(key)
@@ -735,8 +750,7 @@ fn create_file_master_key(profile_dir: &Path) -> Result<[u8; 32], String> {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
 
-    let mut key = [0_u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut key);
+    let key = random_bytes::<32>()?;
     create_owner_only_file(&key_path, STANDARD.encode(key).as_bytes())?;
     tracing::warn!(
         path = %key_path.display(),
@@ -1302,5 +1316,66 @@ mod desktop_migration_tests {
             assert_eq!(result.is_ok(), allowed);
             assert_eq!(master_key_file_path(profile.path()).exists(), allowed);
         }
+    }
+}
+
+/// Pins the stored `enc:v2` / `enc:v1` wire format: these vectors were produced
+/// before the aes-gcm 0.11 upgrade and must keep decrypting byte for byte.
+#[cfg(test)]
+mod aead_format_tests {
+    use super::*;
+
+    const KEY: [u8; 32] = [0x42; 32];
+    const NONCE: [u8; 12] = *b"satchel-nonc";
+    const PLAIN: &str = "p\u{e4}ssw\u{f6}rd-\u{1f511}";
+
+    /// `enc:v1` as written before AAD existed (empty AAD); production no longer emits it.
+    fn seal_v1() -> String {
+        let cipher = Aes256Gcm::new_from_slice(&KEY).unwrap();
+        let ciphertext = cipher
+            .encrypt(&Nonce::from(NONCE), PLAIN.as_bytes())
+            .unwrap();
+        format!(
+            "{LEGACY_PREFIX}{}:{}",
+            STANDARD.encode(NONCE),
+            STANDARD.encode(ciphertext)
+        )
+    }
+
+    // Produced by aes-gcm 0.10.3 for KEY, NONCE, PLAIN and the contexts below.
+    const V2: &str = "enc:v2:c2F0Y2hlbC1ub25j:EnqQTF8InLXF1mzAurOg8FNvgh6kSISp/SfLjQfJAA==";
+    const V1: &str = "enc:v1:c2F0Y2hlbC1ub25j:EnqQTF8InLXF1mzAurOg22vAgLZA/LU68hkGveiUXg==";
+
+    #[test]
+    fn stored_v2_ciphertext_still_decrypts() {
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(decrypt_with_key(V2, &KEY, ctx).unwrap(), PLAIN);
+    }
+
+    #[test]
+    fn stored_v2_ciphertext_is_bound_to_its_row() {
+        let other = SecretContext::account_config("acct-2");
+        assert!(decrypt_with_key(V2, &KEY, other).is_err());
+    }
+
+    #[test]
+    fn stored_v1_ciphertext_still_decrypts() {
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(decrypt_with_key(V1, &KEY, ctx).unwrap(), PLAIN);
+    }
+
+    #[test]
+    fn same_inputs_still_produce_the_stored_ciphertext() {
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(seal_v2(PLAIN, &KEY, ctx, NONCE).unwrap(), V2);
+        assert_eq!(seal_v1(), V1);
+    }
+
+    #[test]
+    fn round_trip_with_the_production_encrypt_path() {
+        let ctx = SecretContext::account_config("acct-1");
+        let sealed = encrypt_aead_with_key(PLAIN, &KEY, ctx).unwrap();
+        let ctx = SecretContext::account_config("acct-1");
+        assert_eq!(decrypt_with_key(&sealed, &KEY, ctx).unwrap(), PLAIN);
     }
 }

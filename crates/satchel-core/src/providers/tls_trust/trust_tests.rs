@@ -107,6 +107,7 @@ fn verifier_for(ca: &Ca, login: &str) -> MailCertVerifier {
     MailCertVerifier::new(webpki(ca), login)
 }
 
+#[allow(deprecated)] // ring provider, see `mail_tls_client_config`
 fn webpki(ca: &Ca) -> Arc<dyn ServerCertVerifier> {
     let mut roots = rustls::RootCertStore::empty();
     roots

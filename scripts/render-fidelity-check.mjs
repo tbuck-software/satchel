@@ -854,10 +854,8 @@ async function main() {
   for (const result of results) {
     const status = result.issues.length === 0 ? 'PASS' : 'FAIL';
     console.log(`${status} ${result.label}: ${result.subject}`);
-    if (result.issues.length > 0) {
-      for (const issue of result.issues) {
-        console.log(`  - ${issue}`);
-      }
+    for (const issue of result.issues) {
+      console.log(`  - ${issue}`);
     }
     console.log(`  payload: ${result.payload}`);
     console.log(`  reference: ${result.reference}`);

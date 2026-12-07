@@ -578,7 +578,8 @@ describe('InboxView', () => {
     await wrapper.get('.large-title [title="common.search"]').trigger('click');
     expect(bar.classes()).not.toContain('inbox-search--collapsed');
     expect(bar.attributes('inert')).toBeUndefined();
-    expect(wrapper.get('.large-title').isVisible()).toBe(false);
+    // v-show: isVisible() no longer sees inline styles of a detached mount in jsdom 31.
+    expect(wrapper.get('.large-title').attributes('style')).toContain('display: none');
   });
 
   it('offers account and layout filtering in one list filter menu', async () => {

@@ -19,7 +19,7 @@ test-support = []
 test-hooks = []
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 ammonia = "4.2.4"
 argon2 = "0.6"
 async-imap = { version = "0.11.2", default-features = false, features = ["runtime-tokio"] }
@@ -46,8 +46,10 @@ postroom-imap = { git = "https://github.com/tbuck-software/postroom.git", rev = 
 # change with whatever OpenSSL a desktop happens to have installed. This does
 # not touch TLS — reqwest, sqlx and lettre stay rustls-only.
 openssl = { version = "=0.10.82", features = ["vendored"] }
-pgp = "0.20"
-rand = "0.8"
+pgp = "0.21"
+rand = "0.10"
+# pgp 0.21 is built on rand_core 0.6; its RNG arguments come from here.
+rand_core06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 ring = "0.17"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

@@ -7,7 +7,7 @@ mod wire;
 use super::error::{CommandError, CommandResult};
 use crate::sync::idle::IdleControl;
 use discovery::platform::Discovery;
-use rand::Rng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng, RngExt as _};
 use satchel_core::db::accounts::{AccountRepository, CreateEmailAccount};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddrV4, sync::Arc, time::Duration};
@@ -216,7 +216,7 @@ impl Transfers {
             let inbound_port = listener.local_addr().map_err(|_| failed())?.port();
             port = Some(inbound_port);
             status.address = discovery::local_address(inbound_port);
-            let code = format!("{:06}", rand::rngs::OsRng.gen_range(0..1_000_000));
+            let code = format!("{:06}", UnwrapErr(SysRng).random_range(0..1_000_000));
             status.code = Some(code.clone());
             status.phase = TransferPhase::Waiting;
             let state = self.clone();

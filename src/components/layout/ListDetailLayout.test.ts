@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { mount } from '@vue/test-utils';
+import { enableAutoUnmount, mount } from '@vue/test-utils';
 import ListDetailLayout from './ListDetailLayout.vue';
 import { useUiStore } from '@/stores/ui';
 
@@ -10,8 +10,12 @@ function render(hasDetail: boolean, singlePane: boolean) {
   return mount(ListDetailLayout, {
     props: { hasDetail },
     slots: { list: 'LIST', detail: 'DETAIL', empty: 'EMPTY' },
+    // Attached: jsdom only resolves styles (and so isVisible) for connected nodes.
+    attachTo: document.body,
   });
 }
+
+enableAutoUnmount(afterEach);
 
 beforeEach(() => {
   setActivePinia(createPinia());
