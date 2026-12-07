@@ -172,10 +172,10 @@ describe('NewSendersView', () => {
 
     const wrapper = render();
     const article = wrapper.get('article');
+    const accept = article.get('button[title="Allow this sender from now on"]');
 
-    expect(article.find('.accept').exists()).toBe(true);
-    expect(article.find('.domain').exists()).toBe(false);
-    await article.get('.accept').trigger('click');
+    expect(article.find('button[title^="Allow all past and future mail"]').exists()).toBe(false);
+    await accept.trigger('click');
 
     expect(harness.acceptSender).toHaveBeenCalledWith('person@gmail.com');
     expect(harness.acceptDomain).not.toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe('NewSendersView', () => {
     ]);
 
     const wrapper = render();
-    const domainButton = wrapper.get('article .domain');
+    const domainButton = wrapper.get('article button[title^="Allow all past and future mail"]');
 
     expect(domainButton.attributes('title')).toContain('example.org');
     await domainButton.trigger('click');
@@ -207,7 +207,7 @@ describe('NewSendersView', () => {
     harness.threads.newSenderStack = makeStack([first, second]);
 
     const wrapper = render();
-    await wrapper.get('.bulk-actions button.primary').trigger('click');
+    await wrapper.get('.banner__actions button').trigger('click');
 
     expect(harness.acceptSenders).toHaveBeenCalledWith([
       'first@example.org',
@@ -227,7 +227,7 @@ describe('NewSendersView', () => {
     harness.threads.newSenderStack = makeStack([first, second]);
 
     const wrapper = render();
-    await wrapper.get('.bulk-actions button.primary').trigger('click');
+    await wrapper.get('.banner__actions button').trigger('click');
 
     expect(harness.completeSenderReviewSetup).toHaveBeenCalledWith([
       'first@example.org',
@@ -246,7 +246,7 @@ describe('NewSendersView', () => {
     harness.threads.newSenderStack = makeStack([sender]);
 
     const wrapper = render();
-    const blockButton = wrapper.get('article .actions button:last-child');
+    const blockButton = wrapper.get('article .sender-row__actions button:last-child');
     await blockButton.trigger('click');
 
     await flushPromises();
@@ -287,7 +287,7 @@ describe('NewSendersView', () => {
     harness.blockSender.mockRejectedValue(new Error('rules table locked'));
 
     const wrapper = render();
-    await wrapper.get('article .actions button:last-child').trigger('click');
+    await wrapper.get('article .sender-row__actions button:last-child').trigger('click');
     await flushPromises();
 
     expect(harness.setDismissedNewSender).not.toHaveBeenCalled();
@@ -308,7 +308,7 @@ describe('NewSendersView', () => {
 
     const wrapper = render();
     try {
-      await wrapper.get('article .actions button:last-child').trigger('click');
+      await wrapper.get('article .sender-row__actions button:last-child').trigger('click');
       await flushPromises();
 
       expect(harness.selectThread).toHaveBeenCalledExactlyOnceWith('thread-2');
@@ -330,7 +330,7 @@ describe('NewSendersView', () => {
 
     const wrapper = render();
     try {
-      await wrapper.get('article .actions button:last-child').trigger('click');
+      await wrapper.get('article .sender-row__actions button:last-child').trigger('click');
       await flushPromises();
       expect(harness.blockSender).toHaveBeenCalledOnce();
       expect(harness.setDismissedNewSender).not.toHaveBeenCalled();
