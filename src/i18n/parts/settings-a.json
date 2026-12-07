@@ -143,7 +143,7 @@
           "resetLostAccounts": "Accounts",
           "resetLostAccountsWhat": "Passwords and sign-in tokens",
           "resetLostKeys": "Mail keys",
-          "resetLostKeysWhat": "PGP and S/MIME private keys and their passphrases",
+          "resetLostKeysWhat": "PGP keys, including imported public keys and their labels, and S/MIME private keys with their passphrases. S/MIME certificates stay as public ones.",
           "resetLostOther": "Other",
           "resetLostOtherWhat": "Translation API keys, push pairings and pending sign-ins",
           "resetLostRecovery": "Each account then asks you to sign in again; for IMAP or POP3, add the mailbox again with the same address to reattach its mail.",
@@ -155,6 +155,7 @@
           "bannerTitle": "{email} has stopped syncing",
           "expired": "The sign-in has expired.",
           "action": "Sign in again",
+          "setupAgain": "Set up mailbox again",
           "running": "Signing in…",
           "success": "Sign-in renewed.",
           "failed": "Sign-in failed: {error}"
@@ -716,7 +717,7 @@
           "resetLostAccounts": "Konten",
           "resetLostAccountsWhat": "Passwörter und Anmelde-Token",
           "resetLostKeys": "Mail-Schlüssel",
-          "resetLostKeysWhat": "Private PGP- und S/MIME-Schlüssel samt Passphrasen",
+          "resetLostKeysWhat": "PGP-Schlüssel, auch importierte öffentliche samt Bezeichnungen, und private S/MIME-Schlüssel mit ihren Passphrasen. S/MIME-Zertifikate bleiben als öffentliche erhalten.",
           "resetLostOther": "Sonstiges",
           "resetLostOtherWhat": "API-Schlüssel für Übersetzung, Push-Kopplungen und offene Anmeldungen",
           "resetLostRecovery": "Danach fragt jedes Konto nach einer neuen Anmeldung; bei IMAP oder POP3 fügst du das Postfach mit derselben Adresse erneut hinzu, damit die Mails wieder zugeordnet werden.",
@@ -728,6 +729,7 @@
           "bannerTitle": "{email} synchronisiert nicht mehr",
           "expired": "Die Anmeldung ist abgelaufen.",
           "action": "Erneut anmelden",
+          "setupAgain": "Postfach erneut einrichten",
           "running": "Anmeldung läuft …",
           "success": "Anmeldung erneuert.",
           "failed": "Anmeldung fehlgeschlagen: {error}"

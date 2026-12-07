@@ -2570,7 +2570,7 @@
         "resetLostAccounts": "Konten",
         "resetLostAccountsWhat": "Passwörter und Anmelde-Token",
         "resetLostKeys": "Mail-Schlüssel",
-        "resetLostKeysWhat": "Private PGP- und S/MIME-Schlüssel samt Passphrasen",
+        "resetLostKeysWhat": "PGP-Schlüssel, auch importierte öffentliche samt Bezeichnungen, und private S/MIME-Schlüssel mit ihren Passphrasen. S/MIME-Zertifikate bleiben als öffentliche erhalten.",
         "resetLostOther": "Sonstiges",
         "resetLostOtherWhat": "API-Schlüssel für Übersetzung, Push-Kopplungen und offene Anmeldungen",
         "resetLostRecovery": "Danach fragt jedes Konto nach einer neuen Anmeldung; bei IMAP oder POP3 fügst du das Postfach mit derselben Adresse erneut hinzu, damit die Mails wieder zugeordnet werden.",
@@ -2657,6 +2657,7 @@
         "expired": "Die Anmeldung ist abgelaufen.",
         "failed": "Anmeldung fehlgeschlagen: {error}",
         "running": "Anmeldung läuft …",
+        "setupAgain": "Postfach erneut einrichten",
         "success": "Anmeldung erneuert."
       },
       "reconnect": {

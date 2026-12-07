@@ -2570,7 +2570,7 @@
         "resetLostAccounts": "Accounts",
         "resetLostAccountsWhat": "Passwords and sign-in tokens",
         "resetLostKeys": "Mail keys",
-        "resetLostKeysWhat": "PGP and S/MIME private keys and their passphrases",
+        "resetLostKeysWhat": "PGP keys, including imported public keys and their labels, and S/MIME private keys with their passphrases. S/MIME certificates stay as public ones.",
         "resetLostOther": "Other",
         "resetLostOtherWhat": "Translation API keys, push pairings and pending sign-ins",
         "resetLostRecovery": "Each account then asks you to sign in again; for IMAP or POP3, add the mailbox again with the same address to reattach its mail.",
@@ -2657,6 +2657,7 @@
         "expired": "The sign-in has expired.",
         "failed": "Sign-in failed: {error}",
         "running": "Signing in…",
+        "setupAgain": "Set up mailbox again",
         "success": "Sign-in renewed."
       },
       "reconnect": {
