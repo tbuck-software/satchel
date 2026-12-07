@@ -414,12 +414,15 @@ fn strip_tags(html: &str) -> String {
         let rest = &html[index..];
         if rest.starts_with('<') {
             let lower_rest = &lower[index..];
-            for skipped in ["style", "script"] {
-                if lower_rest.starts_with(&format!("<{skipped}")) {
-                    if let Some(end) = lower_rest.find(&format!("</{skipped}")) {
-                        index += end;
-                    }
+            for (open, close) in [("<style", "</style"), ("<script", "</script")] {
+                if lower_rest.starts_with(open) {
+                    // An unclosed element runs to the end, as in a browser.
+                    index += lower_rest.find(close).unwrap_or(lower_rest.len());
+                    break;
                 }
+            }
+            if index >= html.len() {
+                break;
             }
             let rest = &html[index..];
             let end = rest.find('>').map(|end| end + 1).unwrap_or(rest.len());
@@ -640,5 +643,23 @@ mod tests {
     fn long_runs_collapse_into_length_classes() {
         let tokens = words("aGVsbG8gd29ybGQgdGhpcyBpcyBiYXNlNjQ= ok fine");
         assert_eq!(tokens, vec!["skip:a:30".to_string(), "fine".to_string()]);
+    }
+
+    #[test]
+    fn an_unclosed_style_or_script_runs_to_the_end_without_rescanning() {
+        assert_eq!(strip_tags("keep <style>body{} hidden").trim(), "keep");
+        assert_eq!(strip_tags("keep <SCRIPT src=x> hidden").trim(), "keep");
+        assert_eq!(
+            strip_tags("a<style>b</style>c<script>d</script>e")
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["a", "c", "e"]
+        );
+
+        // Each unclosed tag used to search the rest of the body again.
+        let hostile = "<style ".repeat(40_000);
+        let started = std::time::Instant::now();
+        assert!(strip_tags(&hostile).trim().is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }
