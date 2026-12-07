@@ -295,6 +295,10 @@ jobs:
       - name: Build plugin components
         run: node ./scripts/build-plugins.mjs --release
 
+      # Not linted anywhere else: they build for wasm32-wasip2, not the host.
+      - name: Clippy (plugin crates)
+        run: cargo clippy -p satchel-plugin-sdk -p satchel-plugin-pgp -p satchel-plugin-auto-unsubscribe -p satchel-plugin-calendar-sync -p satchel-plugin-github-integration --target wasm32-wasip2 -- -D warnings
+
       - name: Require GnuPG interoperability path
         run: |
           command -v gpg || brew install gnupg

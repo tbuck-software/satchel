@@ -82,11 +82,11 @@ run('pnpm', ['run', 'i18n:check']);
 run('pnpm', ['exec', 'vue-tsc', '-b']);
 run('pnpm', ['exec', 'vitest', 'run', '--maxWorkers=3']);
 run('cargo', ['fmt', '--all', '--check']);
-run('cargo', ['clippy', '-p', 'satchel', '-p', 'satchel-core', '--all-targets', '--', '-D', 'warnings']);
+run('cargo', ['clippy', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest', '--all-targets', '--', '-D', 'warnings']);
 run('pnpm', ['run', 'plugins:build']);
 const gpg = process.env.SATCHEL_GPG_BIN || 'gpg';
 run(gpg, ['--version']);
-run('cargo', ['test', '-p', 'satchel', '-p', 'satchel-core'], {
+run('cargo', ['test', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest'], {
   env: { ...process.env, SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1', SATCHEL_REQUIRE_GPG: '1', SATCHEL_GPG_BIN: gpg },
 });
 run('pnpm', ['run', 'build']);

@@ -6,7 +6,9 @@ const smokeBaseUrl = `http://127.0.0.1:${smokePort}`;
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['account-visibility.pw.ts', 'composer.pw.ts', 'compose-drag.pw.ts', 'core-flows.pw.ts', 'email-rendering.pw.ts', 'sync-progress.pw.ts', 'settings-layout.pw.ts', 'attachment-preview.pw.ts', 'mail-keyboard.pw.ts', 'thread-print.pw.ts', 'thread-menu.pw.ts', 'thread-row-layout.pw.ts', 'a11y.pw.ts', 'sheet-interactions.pw.ts', 'responsive-shell.pw.ts', 'responsive-search.pw.ts', 'failure-visibility.pw.ts', 'topic-memberships.pw.ts', 'i18n-chunks.pw.ts', 'translation.pw.ts', 'tasks.pw.ts', 'free-busy.pw.ts', 'mail-merge.pw.ts', 'labs-chats.pw.ts', 'reader-copy.pw.ts'],
+  // A glob, so a new *.pw.ts cannot be skipped silently; csp.pw.ts has its own config.
+  testMatch: ['*.pw.ts'],
+  testIgnore: ['csp.pw.ts'],
   fullyParallel: false,
   // Tests are isolated (fresh context and in-page mock state). One worker stays the local default; CI shards and raises it.
   workers: Number(process.env.SATCHEL_SMOKE_WORKERS ?? 1),

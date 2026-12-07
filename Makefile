@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: nightly stable help check test-push-device icons dev dev-android dev-ios daily install install-android install-all all _install-android-after-mac release import-daily-data render-fidelity
+.PHONY: nightly stable help check ci-local test-push-device icons dev dev-android dev-ios daily install install-android install-all all _install-android-after-mac release import-daily-data render-fidelity
 
 help:
 	@printf '%s\n' \
@@ -18,11 +18,24 @@ help:
 		'  make dev-android  Run the Android app with hot reload' \
 		'  make dev-ios      Run the iOS app with hot reload' \
 		'  make check    Run frontend, Rust, and push-device tests' \
+		'  make ci-local Run everything .github/workflows/ci.yml enforces (check plus fmt, clippy, budgets)' \
 		'  make test-push-device    Run push-device tests in a temporary Python environment' \
 		'  make icons    Render every app, tray, notification and web icon from public/branding'
 
 check: test-push-device
 	pnpm run check
+
+# Mirrors ci.yml. Plugin components are built and required, so the WASM tests
+# cannot skip silently. The GnuPG interop test needs a gpg without libgcrypt 1.12.0.
+ci-local:
+	cargo fmt --all --check
+	cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
+	cargo clippy -p satchel-plugin-sdk -p satchel-plugin-pgp -p satchel-plugin-auto-unsubscribe -p satchel-plugin-calendar-sync -p satchel-plugin-github-integration --target wasm32-wasip2 -- -D warnings
+	node scripts/check-release-features.mjs
+	node scripts/check-migrations.mjs origin/main
+	$(MAKE) check
+	pnpm run bundle:check
+	pnpm audit --audit-level=moderate
 
 test-push-device:
 	@set -eu; \

@@ -7,6 +7,7 @@ Rust + Tauri 2 im Backend, SQLite mit FTS5 als Speicher.
 
 ```bash
 make check     # vitest + cargo test + playwright smoke + test:i18n
+make ci-local  # check plus alles, was ci.yml erzwingt (fmt, clippy, Budgets, Migrationen)
 ```
 
 CI (`.github/workflows/ci.yml`) erzwingt zusätzlich:
@@ -15,11 +16,12 @@ CI (`.github/workflows/ci.yml`) erzwingt zusätzlich:
 npx vue-tsc -b
 pnpm run test:i18n     # Raw-Key-Crawl über den Mock-Produktionsbuild (ADR 0017)
 cargo fmt --all --check
-cargo clippy -p satchel -p satchel-core --all-targets -- -D warnings
+cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 ```
 
-`clippy` läuft über **beide** Rust-Crates (`--workspace` geht nicht: die
-Plugin-Crates sind `wasm32-wasip2`-Komponenten und linken für den Host nicht).
+`clippy` läuft über die **drei** Host-Crates (`--workspace` geht nicht: die
+Plugin-Crates sind `wasm32-wasip2`-Komponenten und linken für den Host nicht);
+sie werden getrennt mit `--target wasm32-wasip2` gelintet.
 Zwei Lints sind bewusst crate-weit erlaubt (`type_complexity`,
 `too_many_arguments`, begründet in `src-tauri/src/lib.rs` und
 `crates/satchel-core/src/lib.rs`) — alles andere ist ein Fehler, kein Hinweis.
