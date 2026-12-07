@@ -11,7 +11,9 @@
         "connected": "Connected",
         "connect": "Connect",
         "outlookCalendarTitle": "Outlook Calendar",
-        "outlookCalendarHint": "Connect an Outlook account to read and edit its calendars. Mail works without calendar access."
+        "outlookCalendarHint": "Connect an Outlook account to read and edit its calendars. Mail works without calendar access.",
+        "calendarWriteTitle": "Google Calendar editing",
+        "calendarWriteHint": "Allow Satchel to create, change and delete events and to answer invitations in Google Calendar. Reading works without it."
       }
     }
   },
@@ -27,7 +29,9 @@
         "connected": "Verbunden",
         "connect": "Verbinden",
         "outlookCalendarTitle": "Outlook-Kalender",
-        "outlookCalendarHint": "Verbinde ein Outlook-Konto, um seine Kalender zu lesen und zu bearbeiten. Mail funktioniert auch ohne Kalender-Zugriff."
+        "outlookCalendarHint": "Verbinde ein Outlook-Konto, um seine Kalender zu lesen und zu bearbeiten. Mail funktioniert auch ohne Kalender-Zugriff.",
+        "calendarWriteTitle": "Google Kalender bearbeiten",
+        "calendarWriteHint": "Erlaube Satchel, Termine in Google Kalender anzulegen, zu ändern und zu löschen und Einladungen zu beantworten. Lesen funktioniert auch ohne."
       }
     }
   }

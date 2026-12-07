@@ -242,7 +242,7 @@ export function backendTestPop3Connection(payload: {
 export async function backendStartOauthFlow(payload: {
   accountId: string;
   provider: 'gmail' | 'outlook';
-  purpose?: 'mail' | 'contacts' | 'calendar';
+  purpose?: 'mail' | 'contacts' | 'calendar' | 'calendar_write';
   /** The setup wizard created this account just for the sign-in. */
   createdAccount?: boolean;
 }): Promise<BackendOauthStartResult> {

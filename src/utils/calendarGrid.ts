@@ -1,6 +1,7 @@
 import type { BackendCalendarEvent, BackendCalendarInvite } from '@/services/backend';
 import { currentLocale, d, t } from '@/i18n/runtime';
 import { parseCalendarBoundary } from './calendarDates';
+import { parseReminders } from './reminders';
 import { inviteAcceptsResponse, isWholeInviteSeries } from './inviteMethods';
 export { parseCalendarBoundary, toDateInput } from './calendarDates';
 
@@ -53,6 +54,10 @@ export interface CalendarItem {
   occurrence?: boolean;
   /** A formatted description the plain-text editor would flatten. */
   richDescription?: boolean;
+  /** Minutes before the start at which the event reminds; empty for none. */
+  reminders?: number[];
+  /** The account's own answer to an invitation, when the provider reports one. */
+  responseStatus?: string | null;
 }
 
 /**
@@ -101,6 +106,8 @@ export function itemFromEvent(event: BackendCalendarEvent): CalendarItem {
     readOnly: event.read_only === 1,
     occurrence: event.recurrence_instance === 1,
     richDescription: event.rich_description === 1,
+    reminders: parseReminders(event.reminders_json),
+    responseStatus: event.response_status ?? null,
   };
 }
 
@@ -634,6 +641,10 @@ export interface CalendarEventDraft {
   occurrence?: boolean;
   /** The provider mails the event's attendees about a change. */
   notifiesAttendees?: boolean;
+  /** Stored reminders in minutes before the start. */
+  reminders?: number[];
+  /** The provider accepts changes to this event (Google needs write access first). */
+  source?: string | null;
 }
 
 /** A fresh one-hour draft starting at `at`. */
@@ -667,6 +678,8 @@ export function draftFromItem(item: CalendarItem): CalendarEventDraft {
     descriptionLocked: item.richDescription === true,
     occurrence: item.occurrence === true,
     notifiesAttendees: providerNotifiesAttendees(item),
+    reminders: item.reminders ?? [],
+    source: item.source,
   };
 }
 
@@ -684,7 +697,7 @@ export function deleteConfirmKey(item: Pick<CalendarItem, 'source' | 'attendees'
     }
     return notifies ? 'calendar.event.deleteConfirmAttendees' : 'calendar.event.deleteConfirmRemote';
   }
-  return item.source === 'caldav' ? 'calendar.event.deleteConfirmRemote' : 'calendar.event.deleteConfirmBody';
+  return item.source === 'caldav' || item.source === 'google' ? 'calendar.event.deleteConfirmRemote' : 'calendar.event.deleteConfirmBody';
 }
 
 /** Value for an `<input type="datetime-local">`, in local time. */

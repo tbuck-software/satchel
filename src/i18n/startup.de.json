@@ -513,6 +513,21 @@
       "thisAfternoon": "Heute Nachmittag",
       "tomorrowMorning": "Morgen früh"
     },
+    "reminders": {
+      "atStart": "Zum Beginn",
+      "beforeDays": "{count} Tag vorher | {count} Tage vorher",
+      "beforeHours": "{count} Stunde vorher | {count} Stunden vorher",
+      "beforeMinutes": "{count} Minute vorher | {count} Minuten vorher",
+      "day1": "1 Tag vorher",
+      "hour1": "1 Stunde vorher",
+      "min10": "10 Minuten vorher",
+      "min15": "15 Minuten vorher",
+      "min30": "30 Minuten vorher",
+      "min5": "5 Minuten vorher",
+      "open": "Öffnen",
+      "toast": "Erinnerung: {title}",
+      "toastTimed": "Erinnerung: {title} um {time}"
+    },
     "source": {
       "caldav": "CalDAV",
       "googlePrimary": "Hauptkalender",

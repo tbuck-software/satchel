@@ -369,7 +369,9 @@
         "manageAccounts": "Manage calendar accounts",
         "syncUpToDate": "Calendars are up to date.",
         "syncPartial": "Not all calendars could be synced: {error}",
-        "syncFailed": "Sync failed: {error}"
+        "syncFailed": "Sync failed: {error}",
+        "defaultReminder": "Default reminder",
+        "defaultReminderHint": "Applied to new events. You can change it per event."
       },
       "contacts": {
         "priorityHint": "Your own choice comes first, then contacts, sender logos and initials.",
@@ -960,7 +962,9 @@
         "manageAccounts": "Kalenderkonten verwalten",
         "syncUpToDate": "Kalender sind aktuell.",
         "syncPartial": "Nicht alle Kalender konnten synchronisiert werden: {error}",
-        "syncFailed": "Synchronisierung fehlgeschlagen: {error}"
+        "syncFailed": "Synchronisierung fehlgeschlagen: {error}",
+        "defaultReminder": "Standard-Erinnerung",
+        "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern."
       },
       "contacts": {
         "priorityHint": "Deine eigene Wahl zuerst, dann Kontakte, Absender-Logos und Initialen.",

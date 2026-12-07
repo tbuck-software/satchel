@@ -20,6 +20,7 @@ const SETTINGS_STORAGE_KEYS = {
   autoDarkHtmlMails: 'satchel.autoDarkHtmlMails',
   preferPlainTextReading: 'satchel.preferPlainTextReading',
   readerZoom: 'satchel.readerZoom',
+  defaultReminder: 'satchel.calendar.defaultReminder',
   composePlainText: 'satchel.composePlainText',
   collapseQuotedHistory: 'satchel.collapseQuotedHistory',
   attachmentOpenBehavior: 'satchel.attachmentOpenBehavior',
@@ -78,6 +79,17 @@ const readerZoomSlot = createPersistedSlot<number>(SETTINGS_STORAGE_KEYS.readerZ
     return Number.isFinite(parsed) ? parsed : undefined;
   },
   encode: (value) => String(value),
+});
+
+/** Minutes before a new event's start, or null for no reminder. */
+const defaultReminderSlot = createPersistedSlot<number | null>(SETTINGS_STORAGE_KEYS.defaultReminder, {
+  fallback: () => null,
+  decode: (raw) => {
+    if (raw === 'none') return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 0 && parsed <= 40_320 ? parsed : undefined;
+  },
+  encode: (value) => (value === null ? 'none' : String(value)),
 });
 
 const attachmentOpenBehaviorSlot = createPersistedSlot<AttachmentOpenBehavior>(
@@ -289,6 +301,7 @@ export const settingsPersistence = {
   autoDarkHtmlMails: setting(autoDarkHtmlMailsSlot),
   preferPlainTextReading: setting(preferPlainTextReadingSlot),
   readerZoom: setting(readerZoomSlot),
+  defaultReminder: setting(defaultReminderSlot),
   composePlainText: setting(composePlainTextSlot),
   collapseQuotedHistory: setting(collapseQuotedHistorySlot),
   thirdPartyContactAvatars: setting(booleanSlot(SETTINGS_STORAGE_KEYS.thirdPartyContactAvatars, false)),

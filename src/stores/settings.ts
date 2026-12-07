@@ -105,6 +105,9 @@ export const useSettingsStore = defineStore('settings', () => {
   const readerZoom = ref(settingsPersistence.readerZoom.read());
   watch(readerZoom, (next) => settingsPersistence.readerZoom.write(next));
 
+  const defaultReminder = ref<number | null>(settingsPersistence.defaultReminder.read());
+  watch(defaultReminder, (next) => settingsPersistence.defaultReminder.write(next));
+
   function setReaderZoom(percent: number) {
     // Below ~70% lines collapse; above 200% tables break out of the pane.
     readerZoom.value = Math.min(200, Math.max(70, Math.round(percent)));
@@ -336,6 +339,7 @@ export const useSettingsStore = defineStore('settings', () => {
     preferPlainTextReading,
     composePlainText,
     readerZoom,
+    defaultReminder,
     setReaderZoom,
     collapseQuotedHistory,
     thirdPartyContactAvatars,

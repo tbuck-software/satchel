@@ -636,7 +636,7 @@
       "guestsNeedInvites": "Gäste werden nur mit eingeschalteten Einladungen gespeichert.",
       "locationPlaceholder": "Ort oder Videolink",
       "newTitle": "Neuer Termin",
-      "occurrenceOnly": "Änderungen gelten nur für diesen Termin der Serie.",
+      "occurrenceScope": "Beim Speichern wählst du, welche Termine sich ändern.",
       "sendInvites": "ICS-Einladungen per Mail senden",
       "serverNotifications": "Kalenderserver können Gäste auch dann benachrichtigen, wenn Einladungen per E-Mail ausgeschaltet sind.",
       "submit": "Termin erstellen",
@@ -688,6 +688,29 @@
       "span": "{start} – {end}",
       "weekSameMonth": "{first}.–{last}. {monthYear}"
     },
+    "recurrence": {
+      "count": "Termine",
+      "daily": "Täglich",
+      "endCount": "Nach einer Anzahl von Terminen",
+      "endNever": "Nie",
+      "endUntil": "Am Datum",
+      "ends": "Endet",
+      "every": "Alle",
+      "invalidCount": "Die Anzahl der Termine muss zwischen 1 und 999 liegen.",
+      "invalidInterval": "Das Wiederholungsintervall muss zwischen 1 und 99 liegen.",
+      "invalidUntil": "Der letzte Tag der Serie darf nicht vor dem Beginn liegen.",
+      "label": "Wiederholen",
+      "monthly": "Monatlich",
+      "none": "Keine Wiederholung",
+      "unitDay": "Tag | Tage",
+      "unitMonth": "Monat | Monate",
+      "unitWeek": "Woche | Wochen",
+      "unitYear": "Jahr | Jahre",
+      "untilDate": "Letzter Tag",
+      "weekdays": "Wiederholen am",
+      "weekly": "Wöchentlich",
+      "yearly": "Jährlich"
+    },
     "refreshFailed": "Der Kalender konnte nicht aktualisiert werden. Die zuletzt geladenen Termine werden angezeigt.",
     "reminder": {
       "nextMonth": "Nächsten Monat",
@@ -696,10 +719,46 @@
       "thisAfternoon": "Heute Nachmittag",
       "tomorrowMorning": "Morgen früh"
     },
+    "reminders": {
+      "atStart": "Zum Beginn",
+      "beforeDays": "{count} Tag vorher | {count} Tage vorher",
+      "beforeHours": "{count} Stunde vorher | {count} Stunden vorher",
+      "beforeMinutes": "{count} Minute vorher | {count} Minuten vorher",
+      "custom": "Benutzerdefiniert…",
+      "customAmount": "Anzahl",
+      "customUnit": "Einheit",
+      "day1": "1 Tag vorher",
+      "hour1": "1 Stunde vorher",
+      "invalid": "Gib eine Erinnerung zwischen 0 Minuten und 4 Wochen ein.",
+      "label": "Erinnerung",
+      "min10": "10 Minuten vorher",
+      "min15": "15 Minuten vorher",
+      "min30": "30 Minuten vorher",
+      "min5": "5 Minuten vorher",
+      "none": "Keine Erinnerung",
+      "open": "Öffnen",
+      "several": "Dieser Termin hat mehrere Erinnerungen. Sie bleiben unverändert, solange du hier keine wählst.",
+      "toast": "Erinnerung: {title}",
+      "toastTimed": "Erinnerung: {title} um {time}",
+      "unitDays": "Tage",
+      "unitHours": "Stunden",
+      "unitMinutes": "Minuten"
+    },
     "rsvp": {
       "accept": "Zusagen",
       "decline": "Absagen",
       "maybe": "Vielleicht"
+    },
+    "scope": {
+      "all": "Alle Termine",
+      "allHint": "Die ganze Serie, vergangene und künftige.",
+      "deleteTitle": "Serientermin löschen",
+      "editTitle": "Serientermin bearbeiten",
+      "following": "Dieser und alle folgenden Termine",
+      "followingHint": "Dieser Termin und jeder spätere.",
+      "legend": "Gilt für",
+      "this": "Dieser Termin",
+      "thisHint": "Nur der geöffnete Termin."
     },
     "source": {
       "caldav": "CalDAV",
@@ -750,6 +809,15 @@
       "openDay": "Tagesansicht öffnen",
       "week": "Woche",
       "weekTitle": "Wochenansicht (2)"
+    },
+    "writeAccess": {
+      "confirmBody": "Google bittet dich im Browser um Bestätigung. Lesen funktioniert auch ohne Zustimmung weiter.",
+      "confirmTitle": "Schreibzugriff erteilen?",
+      "detail": "Erteile Schreibzugriff, um hier Termine anzulegen, zu ändern und zu löschen. Lesen funktioniert in beiden Fällen weiter.",
+      "failed": "Schreibzugriff konnte nicht erteilt werden: {error}",
+      "grant": "Schreibzugriff erteilen",
+      "granted": "Schreibzugriff erteilt. Versuche es erneut.",
+      "title": "Satchel kann diesen Google-Kalender nur lesen"
     }
   },
   "certificates": {
@@ -2734,6 +2802,8 @@
       "unblock": "Entsperren"
     },
     "calendar": {
+      "defaultReminder": "Standard-Erinnerung",
+      "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern.",
       "description": "Kalenderquellen auswählen und die verbundenen Kalender aktualisieren.",
       "eventCount": "keine Termine | ein Termin | {count} Termine",
       "manageAccounts": "Kalenderkonten verwalten",
@@ -2934,6 +3004,8 @@
       "authorizing": "Anmeldung im Browser abschließen…",
       "calendarHint": "Verbinde ein Google-Konto, um seine Kalender zu lesen. Mail funktioniert auch ohne Kalender-Zugriff.",
       "calendarTitle": "Google Kalender",
+      "calendarWriteHint": "Erlaube Satchel, Termine in Google Kalender anzulegen, zu ändern und zu löschen und Einladungen zu beantworten. Lesen funktioniert auch ohne.",
+      "calendarWriteTitle": "Google Kalender bearbeiten",
       "checking": "Wird geprüft…",
       "connect": "Verbinden",
       "connected": "Verbunden",

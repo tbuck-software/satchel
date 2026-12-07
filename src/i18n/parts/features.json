@@ -88,7 +88,6 @@
         "serverNotifications": "Calendar servers may notify guests even when mail invitations are turned off.",
         "guestsNeedInvites": "Guests are only saved with invitations on.",
         "descriptionLocked": "This description is formatted in Outlook (links, tables). Edit it there; everything else can be changed here.",
-        "occurrenceOnly": "Changes apply to this occurrence only.",
         "attendeesNotified": "Attendees will be notified of your changes.",
         "submit": "Create event",
         "add": "Add",
@@ -96,7 +95,8 @@
           "titleRequired": "Please enter a title.",
           "invalidDates": "Start and end do not contain a valid date.",
           "endBeforeStart": "The end must be after the start."
-        }
+        },
+        "occurrenceScope": "On saving you choose which occurrences change."
       },
       "quick": {
         "create": "Create event",
@@ -134,7 +134,75 @@
         "nextMonth": "Next month"
       },
       "createHint": "Click an empty day or time slot to create an event.",
-      "importIcsHint": "Import an .ics calendar file"
+      "importIcsHint": "Import an .ics calendar file",
+      "scope": {
+        "editTitle": "Edit recurring event",
+        "deleteTitle": "Delete recurring event",
+        "legend": "Apply to",
+        "this": "This event",
+        "thisHint": "Only the occurrence you opened.",
+        "following": "This and following events",
+        "followingHint": "This occurrence and every later one.",
+        "all": "All events",
+        "allHint": "The whole series, past and future."
+      },
+      "reminders": {
+        "label": "Reminder",
+        "none": "No reminder",
+        "atStart": "At time of event",
+        "min5": "5 minutes before",
+        "min10": "10 minutes before",
+        "min15": "15 minutes before",
+        "min30": "30 minutes before",
+        "hour1": "1 hour before",
+        "day1": "1 day before",
+        "custom": "Custom…",
+        "customAmount": "Amount",
+        "customUnit": "Unit",
+        "unitMinutes": "minutes",
+        "unitHours": "hours",
+        "unitDays": "days",
+        "beforeMinutes": "{count} minute before | {count} minutes before",
+        "beforeHours": "{count} hour before | {count} hours before",
+        "beforeDays": "{count} day before | {count} days before",
+        "invalid": "Enter a reminder between 0 minutes and 4 weeks.",
+        "several": "This event has several reminders. They stay as they are unless you pick one here.",
+        "toast": "Reminder: {title}",
+        "toastTimed": "Reminder: {title} at {time}",
+        "open": "Open"
+      },
+      "recurrence": {
+        "label": "Repeat",
+        "none": "Does not repeat",
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "monthly": "Monthly",
+        "yearly": "Yearly",
+        "every": "Every",
+        "unitDay": "day | days",
+        "unitWeek": "week | weeks",
+        "unitMonth": "month | months",
+        "unitYear": "year | years",
+        "weekdays": "Repeat on",
+        "ends": "Ends",
+        "endNever": "Never",
+        "endUntil": "On a date",
+        "endCount": "After a number of events",
+        "untilDate": "Last day",
+        "count": "Events",
+        "invalidInterval": "The repeat interval must be between 1 and 99.",
+        "invalidUntil": "The last day of the series must not be before the start.",
+        "invalidCount": "The number of events must be between 1 and 999."
+      },
+      "writeAccess": {
+        "title": "Satchel can only read this Google calendar",
+        "detail": "Grant write access to create, change and delete events here. Reading keeps working either way.",
+        "grant": "Grant write access",
+        "confirmTitle": "Grant write access?",
+        "confirmBody": "Google asks you to confirm in your browser. Reading your calendar keeps working if you decline.",
+        "granted": "Write access granted. Try again.",
+        "failed": "Granting write access failed: {error}"
+      }
     },
     "contacts": {
       "title": "Contacts",
@@ -532,7 +600,6 @@
         "serverNotifications": "Kalenderserver können Gäste auch dann benachrichtigen, wenn Einladungen per E-Mail ausgeschaltet sind.",
         "guestsNeedInvites": "Gäste werden nur mit eingeschalteten Einladungen gespeichert.",
         "descriptionLocked": "Diese Beschreibung ist in Outlook formatiert (Links, Tabellen). Bearbeite sie dort; alles andere lässt sich hier ändern.",
-        "occurrenceOnly": "Änderungen gelten nur für diesen Termin der Serie.",
         "attendeesNotified": "Die Teilnehmenden werden über deine Änderungen benachrichtigt.",
         "submit": "Termin erstellen",
         "add": "Hinzufügen",
@@ -540,7 +607,8 @@
           "titleRequired": "Bitte einen Titel angeben.",
           "invalidDates": "Start und Ende enthalten kein gültiges Datum.",
           "endBeforeStart": "Das Ende muss nach dem Start liegen."
-        }
+        },
+        "occurrenceScope": "Beim Speichern wählst du, welche Termine sich ändern."
       },
       "quick": {
         "create": "Termin anlegen",
@@ -578,7 +646,75 @@
         "nextMonth": "Nächsten Monat"
       },
       "createHint": "Klicke auf einen freien Tag oder eine freie Uhrzeit, um einen Termin anzulegen.",
-      "importIcsHint": "Eine .ics-Kalenderdatei importieren"
+      "importIcsHint": "Eine .ics-Kalenderdatei importieren",
+      "scope": {
+        "editTitle": "Serientermin bearbeiten",
+        "deleteTitle": "Serientermin löschen",
+        "legend": "Gilt für",
+        "this": "Dieser Termin",
+        "thisHint": "Nur der geöffnete Termin.",
+        "following": "Dieser und alle folgenden Termine",
+        "followingHint": "Dieser Termin und jeder spätere.",
+        "all": "Alle Termine",
+        "allHint": "Die ganze Serie, vergangene und künftige."
+      },
+      "reminders": {
+        "label": "Erinnerung",
+        "none": "Keine Erinnerung",
+        "atStart": "Zum Beginn",
+        "min5": "5 Minuten vorher",
+        "min10": "10 Minuten vorher",
+        "min15": "15 Minuten vorher",
+        "min30": "30 Minuten vorher",
+        "hour1": "1 Stunde vorher",
+        "day1": "1 Tag vorher",
+        "custom": "Benutzerdefiniert…",
+        "customAmount": "Anzahl",
+        "customUnit": "Einheit",
+        "unitMinutes": "Minuten",
+        "unitHours": "Stunden",
+        "unitDays": "Tage",
+        "beforeMinutes": "{count} Minute vorher | {count} Minuten vorher",
+        "beforeHours": "{count} Stunde vorher | {count} Stunden vorher",
+        "beforeDays": "{count} Tag vorher | {count} Tage vorher",
+        "invalid": "Gib eine Erinnerung zwischen 0 Minuten und 4 Wochen ein.",
+        "several": "Dieser Termin hat mehrere Erinnerungen. Sie bleiben unverändert, solange du hier keine wählst.",
+        "toast": "Erinnerung: {title}",
+        "toastTimed": "Erinnerung: {title} um {time}",
+        "open": "Öffnen"
+      },
+      "recurrence": {
+        "label": "Wiederholen",
+        "none": "Keine Wiederholung",
+        "daily": "Täglich",
+        "weekly": "Wöchentlich",
+        "monthly": "Monatlich",
+        "yearly": "Jährlich",
+        "every": "Alle",
+        "unitDay": "Tag | Tage",
+        "unitWeek": "Woche | Wochen",
+        "unitMonth": "Monat | Monate",
+        "unitYear": "Jahr | Jahre",
+        "weekdays": "Wiederholen am",
+        "ends": "Endet",
+        "endNever": "Nie",
+        "endUntil": "Am Datum",
+        "endCount": "Nach einer Anzahl von Terminen",
+        "untilDate": "Letzter Tag",
+        "count": "Termine",
+        "invalidInterval": "Das Wiederholungsintervall muss zwischen 1 und 99 liegen.",
+        "invalidUntil": "Der letzte Tag der Serie darf nicht vor dem Beginn liegen.",
+        "invalidCount": "Die Anzahl der Termine muss zwischen 1 und 999 liegen."
+      },
+      "writeAccess": {
+        "title": "Satchel kann diesen Google-Kalender nur lesen",
+        "detail": "Erteile Schreibzugriff, um hier Termine anzulegen, zu ändern und zu löschen. Lesen funktioniert in beiden Fällen weiter.",
+        "grant": "Schreibzugriff erteilen",
+        "confirmTitle": "Schreibzugriff erteilen?",
+        "confirmBody": "Google bittet dich im Browser um Bestätigung. Lesen funktioniert auch ohne Zustimmung weiter.",
+        "granted": "Schreibzugriff erteilt. Versuche es erneut.",
+        "failed": "Schreibzugriff konnte nicht erteilt werden: {error}"
+      }
     },
     "contacts": {
       "title": "Kontakte",

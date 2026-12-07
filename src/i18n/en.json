@@ -636,7 +636,7 @@
       "guestsNeedInvites": "Guests are only saved with invitations on.",
       "locationPlaceholder": "Location or video link",
       "newTitle": "New event",
-      "occurrenceOnly": "Changes apply to this occurrence only.",
+      "occurrenceScope": "On saving you choose which occurrences change.",
       "sendInvites": "Send ICS invitations by mail",
       "serverNotifications": "Calendar servers may notify guests even when mail invitations are turned off.",
       "submit": "Create event",
@@ -688,6 +688,29 @@
       "span": "{start} – {end}",
       "weekSameMonth": "{first}–{last} {monthYear}"
     },
+    "recurrence": {
+      "count": "Events",
+      "daily": "Daily",
+      "endCount": "After a number of events",
+      "endNever": "Never",
+      "endUntil": "On a date",
+      "ends": "Ends",
+      "every": "Every",
+      "invalidCount": "The number of events must be between 1 and 999.",
+      "invalidInterval": "The repeat interval must be between 1 and 99.",
+      "invalidUntil": "The last day of the series must not be before the start.",
+      "label": "Repeat",
+      "monthly": "Monthly",
+      "none": "Does not repeat",
+      "unitDay": "day | days",
+      "unitMonth": "month | months",
+      "unitWeek": "week | weeks",
+      "unitYear": "year | years",
+      "untilDate": "Last day",
+      "weekdays": "Repeat on",
+      "weekly": "Weekly",
+      "yearly": "Yearly"
+    },
     "refreshFailed": "Could not refresh the calendar. Showing the last loaded events.",
     "reminder": {
       "nextMonth": "Next month",
@@ -696,10 +719,46 @@
       "thisAfternoon": "This afternoon",
       "tomorrowMorning": "Tomorrow morning"
     },
+    "reminders": {
+      "atStart": "At time of event",
+      "beforeDays": "{count} day before | {count} days before",
+      "beforeHours": "{count} hour before | {count} hours before",
+      "beforeMinutes": "{count} minute before | {count} minutes before",
+      "custom": "Custom…",
+      "customAmount": "Amount",
+      "customUnit": "Unit",
+      "day1": "1 day before",
+      "hour1": "1 hour before",
+      "invalid": "Enter a reminder between 0 minutes and 4 weeks.",
+      "label": "Reminder",
+      "min10": "10 minutes before",
+      "min15": "15 minutes before",
+      "min30": "30 minutes before",
+      "min5": "5 minutes before",
+      "none": "No reminder",
+      "open": "Open",
+      "several": "This event has several reminders. They stay as they are unless you pick one here.",
+      "toast": "Reminder: {title}",
+      "toastTimed": "Reminder: {title} at {time}",
+      "unitDays": "days",
+      "unitHours": "hours",
+      "unitMinutes": "minutes"
+    },
     "rsvp": {
       "accept": "Accept",
       "decline": "Decline",
       "maybe": "Maybe"
+    },
+    "scope": {
+      "all": "All events",
+      "allHint": "The whole series, past and future.",
+      "deleteTitle": "Delete recurring event",
+      "editTitle": "Edit recurring event",
+      "following": "This and following events",
+      "followingHint": "This occurrence and every later one.",
+      "legend": "Apply to",
+      "this": "This event",
+      "thisHint": "Only the occurrence you opened."
     },
     "source": {
       "caldav": "CalDAV",
@@ -750,6 +809,15 @@
       "openDay": "Open day view",
       "week": "Week",
       "weekTitle": "Week view (2)"
+    },
+    "writeAccess": {
+      "confirmBody": "Google asks you to confirm in your browser. Reading your calendar keeps working if you decline.",
+      "confirmTitle": "Grant write access?",
+      "detail": "Grant write access to create, change and delete events here. Reading keeps working either way.",
+      "failed": "Granting write access failed: {error}",
+      "grant": "Grant write access",
+      "granted": "Write access granted. Try again.",
+      "title": "Satchel can only read this Google calendar"
     }
   },
   "certificates": {
@@ -2734,6 +2802,8 @@
       "unblock": "Unblock"
     },
     "calendar": {
+      "defaultReminder": "Default reminder",
+      "defaultReminderHint": "Applied to new events. You can change it per event.",
       "description": "Choose calendar sources and refresh the connected calendars.",
       "eventCount": "no events | one event | {count} events",
       "manageAccounts": "Manage calendar accounts",
@@ -2934,6 +3004,8 @@
       "authorizing": "Complete sign-in in your browser…",
       "calendarHint": "Connect a Google account to read its calendars. Mail works without calendar access.",
       "calendarTitle": "Google Calendar",
+      "calendarWriteHint": "Allow Satchel to create, change and delete events and to answer invitations in Google Calendar. Reading works without it.",
+      "calendarWriteTitle": "Google Calendar editing",
       "checking": "Checking…",
       "connect": "Connect",
       "connected": "Connected",

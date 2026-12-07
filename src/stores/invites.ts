@@ -7,6 +7,7 @@ import {
   backendListCalendarSources,
   backendCreateCalendarEvent,
   backendDeleteCalendarEvent,
+  backendRespondToCalendarEvent,
   backendImportIcs,
   backendCommandsAvailable,
   backendRespondToInvite,
@@ -16,6 +17,7 @@ import {
   type BackendCalendarEvent,
   type BackendCalendarInvite,
   type BackendCalendarSource,
+  type RecurrenceScope,
 } from '@/services/backend';
 
 export const useInvitesStore = defineStore('invites', () => {
@@ -87,13 +89,30 @@ export const useInvitesStore = defineStore('invites', () => {
       if (idx >= 0) events.value.splice(idx, 1, event);
       else events.value.push(event);
       return event;
+    }).then(async (event) => {
+      // A series write moves rows beyond the returned one: reread the mirror.
+      if (input.recurrence || (input.scope && input.scope !== 'this') || input.id?.includes('#occ:')) {
+        await load();
+      }
+      return event;
     });
   }
 
-  async function deleteEvent(id: string) {
-    return loader.mutate(async () => {
-      await backendDeleteCalendarEvent(id);
+  async function deleteEvent(id: string, scope?: RecurrenceScope) {
+    await loader.mutate(async () => {
+      await backendDeleteCalendarEvent(id, scope);
       events.value = events.value.filter((item) => item.id !== id);
+    });
+    if (scope && scope !== 'this') await load();
+  }
+
+  /** Answer an invitation that sits on a provider calendar. */
+  async function respondToEvent(id: string, response: 'accepted' | 'declined' | 'tentative') {
+    return loader.mutate(async () => {
+      const event = await backendRespondToCalendarEvent(id, response);
+      const idx = events.value.findIndex((item) => item.id === event.id);
+      if (idx >= 0) events.value.splice(idx, 1, event);
+      return event;
     });
   }
 
@@ -135,6 +154,7 @@ export const useInvitesStore = defineStore('invites', () => {
     respond,
     createEvent,
     deleteEvent,
+    respondToEvent,
     importIcs,
     syncRemote,
   };

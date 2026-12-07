@@ -19,6 +19,13 @@ export const useCalendarUiStore = defineStore('calendarUi', () => {
   const availabilityExcluded = ref<string[]>(calendarPersistence.availabilityExcludedKeys.read());
   const workingHours = ref<WorkingHours>(calendarPersistence.workingHours.read());
 
+  /** An event the calendar should show next, e.g. after a reminder was opened. */
+  const focusEventId = ref<string | null>(null);
+
+  function focusEvent(id: string | null) {
+    focusEventId.value = id;
+  }
+
   const anchor = computed(() => new Date(anchorMs.value));
 
   function setAnchor(date: Date) {
@@ -64,6 +71,8 @@ export const useCalendarUiStore = defineStore('calendarUi', () => {
     hiddenSources,
     availabilityExcluded,
     workingHours,
+    focusEventId,
+    focusEvent,
     setAnchor,
     setViewMode,
     isSourceHidden,

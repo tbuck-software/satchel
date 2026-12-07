@@ -14,7 +14,7 @@ import { hasOptionalGrant } from '@/utils/oauthGrants';
  * only its calendar is offered here.
  */
 const props = withDefaults(defineProps<{
-  purpose: 'contacts' | 'calendar';
+  purpose: 'contacts' | 'calendar' | 'calendar_write';
   provider?: 'gmail' | 'outlook';
 }>(), { provider: 'gmail' });
 const emit = defineEmits<{ connected: [accountId: string] }>();
@@ -27,10 +27,12 @@ const busy = ref('');
 const error = ref('');
 const title = computed(() => {
   if (props.provider === 'outlook') return t('settings.google.outlookCalendarTitle');
+  if (props.purpose === 'calendar_write') return t('settings.google.calendarWriteTitle');
   return props.purpose === 'calendar' ? t('settings.google.calendarTitle') : t('settings.google.contactsTitle');
 });
 const hint = computed(() => {
   if (props.provider === 'outlook') return t('settings.google.outlookCalendarHint');
+  if (props.purpose === 'calendar_write') return t('settings.google.calendarWriteHint');
   return props.purpose === 'calendar' ? t('settings.google.calendarHint') : t('settings.google.contactsHint');
 });
 
