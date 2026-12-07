@@ -2332,6 +2332,28 @@
       "title": "No results"
     },
     "noSubject": "(no subject)",
+    "operators": {
+      "account": "One account, by address or name",
+      "after": "On or after a date or an age (7d, 2w)",
+      "attachment": "Has an attachment",
+      "before": "Before a date or an age (1m, 1y)",
+      "cc": "Copied recipient",
+      "done": "In the Done state; also is:snoozed",
+      "exclude": "Leave out a word",
+      "filename": "Attachment name; * and ? are wildcards",
+      "from": "Sender, by address or name",
+      "group": "Group alternatives with parentheses",
+      "in": "Folder or state: inbox, sent, drafts, trash, archive, spam, todo, waiting, done, snoozed",
+      "is": "Unread; also is:read",
+      "larger": "Larger than a size (K, M or G)",
+      "newerThan": "Newer than an age: 7d, 2w, 1m, 1y",
+      "olderThan": "Older than an age: 7d, 2w, 1m, 1y",
+      "or": "Either side; words next to each other bind tighter than OR",
+      "smaller": "Smaller than a size (K, M or G)",
+      "starred": "Starred",
+      "subject": "Words in the subject",
+      "to": "Recipient"
+    },
     "pendingHits": "{count} new result – refresh | {count} new results – refresh",
     "placeholder": "Search all messages…",
     "queryLabel": "Search term",
@@ -2355,11 +2377,17 @@
       "retry": "Retry failed accounts",
       "running": "Searching the server…"
     },
+    "suggestions": "Operator suggestions",
     "tips": "Search tips",
+    "tipsHeading": "Search operators",
     "title": "Search",
     "warning": {
+      "age": "“{operator}:{value}” is ignored – give an age such as 7d, 2w, 1m or 1y.",
       "candidateLimit": "This broad search ranks matches dated {date} or later. Add before:{cutoff} to search older mail.",
       "date": "“{operator}:{value}” is ignored – give the date as YYYY-MM-DD or relative (7d, 2w, yesterday).",
+      "negatedGroup": "A negated group “-( … )” is ignored – it may only hold single words or operators joined by OR.",
+      "size": "“{operator}:{value}” is ignored – give a size such as 500K, 5M or 1G.",
+      "tooComplex": "This search has too many OR alternatives – only the first 16 are searched.",
       "unknown": "“{operator}:{value}” is ignored – unknown value."
     }
   },

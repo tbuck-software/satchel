@@ -42,7 +42,7 @@ const escapeKeyLabel = formatBinding('escape');
 const enterKeyLabel = formatBinding('enter');
 const showAllKeyLabel = formatBinding('mod+enter');
 /** Query syntax, not prose: shown as typed, in every language. */
-const SEARCH_OPERATORS = ['from:', 'subject:', 'has:attachment'];
+const SEARCH_OPERATORS = ['from:', 'subject:', 'has:attachment', 'filename:', 'larger:', 'OR'];
 
 type OmniItem =
   | { kind: 'command'; id: string; command: OmniCommand }

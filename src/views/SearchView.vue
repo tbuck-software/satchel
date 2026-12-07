@@ -22,20 +22,12 @@ import ListDetailLayout from '@/components/layout/ListDetailLayout.vue';
 import ThreadView from '@/components/mail/ThreadView.vue';
 import { useI18n } from 'vue-i18n';
 import { startMessageDrag } from '@/utils/appDragTarget';
+import { applyOperatorSuggestion, operatorSuggestions, searchOperatorHelp } from '@/utils/searchOperators';
 
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
-const operatorHints = computed(() => [
-  'from:name@example.com',
-  'to:name@example.com',
-  t('search.hints.subject'),
-  'in:sent',
-  'has:attachment',
-  'is:unread',
-  'after:7d',
-  '-newsletter',
-]);
+const operatorHelp = computed(() => searchOperatorHelp(t));
 const ui = useUiStore();
 const threads = useThreadsStore();
 const accounts = useAccountsStore();
@@ -54,6 +46,7 @@ const { push: pushRecent } = useRecentSearches();
 
 const searchInput = ref<InstanceType<typeof SearchInput> | null>(null);
 const tipsOpen = ref(false);
+const suggestions = computed(() => operatorSuggestions(query.value, operatorHelp.value));
 const highlightTerms = computed(() => searchHighlightTerms(query.value));
 const highlightedResults = computed(() => results.value.map((result) => ({
   ...result,
@@ -226,6 +219,12 @@ function open(result: SearchResult) {
   selectedThreadId.value = result.threadId;
 }
 
+function applySuggestion(suggestion: string) {
+  query.value = applyOperatorSuggestion(query.value, suggestion);
+  flushUrlSync();
+  searchInput.value?.focus();
+}
+
 function appendOperator(token: string) {
   query.value = query.value ? `${query.value.trimEnd()} ${token}` : token;
   // A chip is one deliberate edit, not typing to coalesce.
@@ -278,18 +277,31 @@ function goBack() {
           <template #icon><AppIcon :icon="tipsOpen ? ChevronUp : ChevronDown" /></template>
           {{ t('search.tips') }}
         </AppButton>
-        <div v-if="!hasQuery || tipsOpen" id="search-operators" class="operator-hints" :aria-label="t('search.tips')">
+        <div v-if="suggestions.length > 0" class="operator-suggestions" role="group" :aria-label="t('search.suggestions')">
           <AppButton
-            v-for="token in operatorHints"
-            :key="token"
-            class="operator-chip"
-            @click="appendOperator(token)"
-            variant="secondary"
+            v-for="suggestion in suggestions"
+            :key="suggestion"
+            class="operator-suggestion"
+            variant="soft"
             size="sm"
+            @click="applySuggestion(suggestion)"
           >
-            {{ token }}
+            {{ suggestion }}
           </AppButton>
         </div>
+        <ul v-if="!hasQuery || tipsOpen" id="search-operators" class="operator-hints" :aria-label="t('search.tipsHeading')">
+          <li v-for="entry in operatorHelp" :key="entry.example" class="operator-hint">
+            <AppButton
+              class="operator-chip"
+              variant="secondary"
+              size="sm"
+              @click="appendOperator(entry.example)"
+            >
+              {{ entry.example }}
+            </AppButton>
+            <span class="operator-hint__text">{{ entry.description }}</span>
+          </li>
+        </ul>
         <div v-if="accountFilterId" class="scope-row">
           <span class="scope-chip">
             {{ $t('search.accountScope', { account: accountFilterEmail || accountFilterId }) }}
@@ -562,9 +574,35 @@ function goBack() {
 }
 
 .operator-hints {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1-5);
+}
+
+.operator-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-md);
+  row-gap: var(--space-2xs);
+}
+
+.operator-hint__text {
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.operator-suggestions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1-5);
+}
+
+.operator-suggestion {
+  font-family: var(--font-mono);
 }
 
 .operator-chip {
