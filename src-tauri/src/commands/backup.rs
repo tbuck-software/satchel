@@ -2239,26 +2239,33 @@ async fn stage_backup(
         candidate,
         passphrase.filter(|value| !value.is_empty()),
     )?;
+    let mut install_key = false;
     let current_key = match crate::utils::crypto::load_or_create_master_key(&profile) {
         Ok(key) => Some(key),
         // This profile's key is lost. A backup whose key opens its own secrets
-        // can take over: the unreadable ones are cleared and a new key re-seals
-        // the backup's. Without secrets there is nothing to re-seal.
+        // can bring that key along: it is staged beside the database and takes
+        // over when the restore is applied. Nothing live changes before then.
         Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {
             let evidence = master_key_guard::probe_database(db)?;
             if evidence.samples.is_empty() {
                 None
-            } else if keys.iter().any(|key| evidence.authenticates(key)) {
-                let pool = app.state::<SqlitePool>();
-                satchel_core::credentials_reset::reset_with_new_key(pool.inner(), &profile).await?;
-                crate::utils::crypto::load_or_create_master_key(&profile).ok()
+            } else if let Some(key) = keys.iter().find(|key| evidence.authenticates(key)) {
+                install_key = true;
+                Some(*key)
             } else {
                 return Err("backend.errors.restoreKeyMismatch".to_string().into());
             }
         }
         Err(_) => None,
     };
-    satchel_core::backup::stage_restore(&profile, db, &keys, current_key.as_ref()).await?;
+    satchel_core::backup::stage_restore_with_key(
+        &profile,
+        db,
+        &keys,
+        current_key.as_ref(),
+        install_key,
+    )
+    .await?;
     let master_key_files = keys.len();
 
     Ok(RestoreStaged {

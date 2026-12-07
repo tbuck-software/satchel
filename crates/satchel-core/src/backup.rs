@@ -10,6 +10,7 @@ use std::{
     path::Path,
 };
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -31,6 +32,8 @@ const READY: &str = "satchel.restore-ready.json";
 const APPLYING: &str = "satchel.restore-applying.json";
 const PREVIOUS_STAGING: &str = ".satchel.restore-previous";
 const DATABASE: &str = "satchel.db";
+/// The backup's master key, staged beside the pending database. Owner-only.
+const RESTORE_KEY: &str = "satchel.restore-key.pending";
 /// Prefix of the directory that keeps the profile a restore displaced.
 const REPLACED_PREFIX: &str = "satchel.db.replaced-";
 const APPLY_INCOMING_CUTOFF: &str = include_str!("backup/apply_incoming_cutoff.sql");
@@ -76,6 +79,10 @@ struct RestoreManifest {
     replay_protection: ReplayProtection,
     #[serde(default)]
     activation_cutoff: Option<String>,
+    /// The staged backup brings the master key (`RESTORE_KEY`), for a profile
+    /// whose own key is lost. It is installed with the swap, never before.
+    #[serde(default)]
+    install_key: bool,
 }
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -197,16 +204,16 @@ fn displaced_profile_time(
     modified: std::time::SystemTime,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
     let suffix = name.strip_prefix(REPLACED_PREFIX)?;
-    if uuid::Uuid::try_parse(suffix).is_ok() && suffix.len() == 36 {
+    // Only the exact spelling Satchel wrote: it must format back to the input.
+    if uuid::Uuid::try_parse(suffix).is_ok_and(|id| id.hyphenated().to_string() == suffix) {
         return Some(modified.into());
     }
     let (stamp, tail) = suffix.split_once('-')?;
-    if tail.len() != 8 || !tail.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if tail.len() != 8 || !tail.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
-    chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ")
-        .ok()
-        .map(|naive| naive.and_utc())
+    let made = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").ok()?;
+    (made.format("%Y%m%dT%H%M%SZ").to_string() == stamp).then(|| made.and_utc())
 }
 
 /// Removes displaced profiles older than `max_age`, always keeping the newest.
@@ -258,6 +265,7 @@ pub fn cancel_restore(profile: &Path) -> Result<(), String> {
     }
     for name in [
         READY.to_string(),
+        RESTORE_KEY.to_string(),
         format!("{DATABASE}{RESTORE_PENDING_SUFFIX}"),
     ]
     .into_iter()
@@ -350,10 +358,28 @@ pub async fn stage_restore(
     source_keys: &[[u8; 32]],
     target_key: Option<&[u8; 32]>,
 ) -> Result<(), String> {
+    stage_restore_with_key(profile, source, source_keys, target_key, false).await
+}
+
+/// With `install_key`, `target_key` is the backup's own key and becomes the
+/// profile's key when the restore is applied. Until then the live profile, key
+/// included, is untouched; a failed or cancelled staging leaves nothing behind.
+pub async fn stage_restore_with_key(
+    profile: &Path,
+    source: &Path,
+    source_keys: &[[u8; 32]],
+    target_key: Option<&[u8; 32]>,
+    install_key: bool,
+) -> Result<(), String> {
+    if install_key && target_key.is_none() {
+        return Err("backend.errors.restoreKeyUnavailable".into());
+    }
     fs::create_dir_all(profile).map_err(|e| e.to_string())?;
     if profile.join(APPLYING).exists() {
         return Err("backend.errors.restoreRecoveryInProgress".into());
     }
+    // A key staged for an earlier attempt must not outlive its manifest.
+    remove_if_present(&profile.join(RESTORE_KEY))?;
     let temporary = tempfile::NamedTempFile::new_in(profile).map_err(|e| e.to_string())?;
     // VACUUM INTO also makes imports from an open SQLite file WAL-consistent.
     // It is allowed to renumber the rowids of `messages` (no explicit INTEGER
@@ -445,6 +471,7 @@ pub async fn stage_restore(
     pool.close().await;
     let protected = result?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+    let install_key = install_key && protected;
     let manifest = RestoreManifest {
         database_hash: file_hash(temporary.path())?,
         key_hash: if protected {
@@ -455,12 +482,48 @@ pub async fn stage_restore(
         previous: None,
         replay_protection: ReplayProtection::Prepared,
         activation_cutoff: None,
+        install_key,
     };
-    temporary
-        .persist(profile.join(format!("{DATABASE}{RESTORE_PENDING_SUFFIX}")))
-        .map_err(|e| e.to_string())?;
-    sync_directory(profile)?;
-    write_manifest(&profile.join(READY), &manifest)
+    let publish = || -> Result<(), String> {
+        if let (true, Some(key)) = (install_key, target_key) {
+            atomic_write(&profile.join(RESTORE_KEY), STANDARD.encode(key).as_bytes())?;
+        }
+        temporary
+            .persist(profile.join(format!("{DATABASE}{RESTORE_PENDING_SUFFIX}")))
+            .map_err(|e| e.to_string())?;
+        sync_directory(profile)?;
+        write_manifest(&profile.join(READY), &manifest)
+    };
+    publish().inspect_err(|_| {
+        let _ = fs::remove_file(profile.join(RESTORE_KEY));
+    })
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The staged key, checked against the manifest. `None` once it was consumed.
+fn staged_key(profile: &Path, manifest: &RestoreManifest) -> Result<Option<[u8; 32]>, String> {
+    let encoded = match fs::read_to_string(profile.join(RESTORE_KEY)) {
+        Ok(encoded) => encoded,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let bytes = STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| "backend.errors.restoreStagingChanged".to_string())?;
+    let key: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| "backend.errors.restoreStagingChanged".to_string())?;
+    if manifest.key_hash.as_deref() != Some(&key_hash(&key)) {
+        return Err("backend.errors.restoreStagingChanged".into());
+    }
+    Ok(Some(key))
 }
 
 /// Updates only the copied queue, schedules, and active intents. Also used
@@ -676,6 +739,14 @@ async fn recover_interrupted_apply(profile: &Path) -> Result<bool, String> {
             result
         };
         result.map_err(|e| e.to_string())?;
+        if manifest.install_key {
+            // The swap is done: the backup's key becomes the profile's. A failure
+            // keeps the manifest, so the next start tries again.
+            if let Some(key) = staged_key(profile, &manifest)? {
+                crypto::install_profile_key(profile, &key)?;
+            }
+            remove_if_present(&profile.join(RESTORE_KEY))?;
+        }
         if profile.join(READY).exists() {
             fs::remove_file(profile.join(READY)).map_err(|e| e.to_string())?;
         }
@@ -714,7 +785,12 @@ pub async fn apply_pending_restore(
     {
         return Err("backend.errors.restoreStagingChanged".into());
     }
-    if manifest.key_hash.is_some() && current_key.map(key_hash) != manifest.key_hash {
+    if manifest.install_key {
+        // The backup brings its own key; it must be there and match.
+        if staged_key(profile, &manifest)?.is_none() {
+            return Err("backend.errors.restoreStagingChanged".into());
+        }
+    } else if manifest.key_hash.is_some() && current_key.map(key_hash) != manifest.key_hash {
         return Err("backend.errors.restoreActiveKeyChanged".into());
     }
     // UTC timestamp first so the copies sort by age; the suffix keeps names unique.
@@ -874,6 +950,106 @@ mod tests {
         drop(open);
         assert!(apply_pending_restore(&profile, Some(&key)).await.unwrap());
         assert!(!restore_pending(&profile));
+    }
+
+    /// A profile whose key is lost, restoring a backup that brings its own.
+    async fn staged_with_backup_key(
+        directory: &Path,
+        key: &[u8; 32],
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let profile = directory.join("profile");
+        let source = directory.join("backup.db");
+        backup_file(&source, key).await;
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join(DATABASE), b"live database").unwrap();
+        fs::write(profile.join("satchel.db-wal"), b"live wal").unwrap();
+        (profile, source)
+    }
+
+    #[tokio::test]
+    async fn a_staged_then_cancelled_restore_leaves_the_live_profile_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = [5; 32];
+        let (profile, source) = staged_with_backup_key(directory.path(), &key).await;
+
+        stage_restore_with_key(&profile, &source, &[key], Some(&key), true)
+            .await
+            .unwrap();
+        // Staging brings the key along but changes nothing live.
+        assert!(profile.join(RESTORE_KEY).is_file());
+        assert_eq!(fs::read(profile.join(DATABASE)).unwrap(), b"live database");
+        assert_eq!(
+            fs::read(profile.join("satchel.db-wal")).unwrap(),
+            b"live wal"
+        );
+        assert!(read_manifest(&profile.join(READY)).unwrap().install_key);
+
+        cancel_restore(&profile).unwrap();
+        assert!(!profile.join(RESTORE_KEY).exists());
+        assert!(!restore_pending(&profile));
+        assert_eq!(fs::read(profile.join(DATABASE)).unwrap(), b"live database");
+    }
+
+    #[tokio::test]
+    async fn a_failing_ciphertext_stages_nothing_and_keeps_the_live_profile() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = [5; 32];
+        let (profile, source) = staged_with_backup_key(directory.path(), &key).await;
+        // One secret the backup key cannot open.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&source))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE accounts SET config = ?")
+            .bind(crypto::encrypt_aead_with_key("{}", &[6; 32], test_context("config")).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        assert!(
+            stage_restore_with_key(&profile, &source, &[key], Some(&key), true)
+                .await
+                .is_err()
+        );
+        assert!(!profile.join(RESTORE_KEY).exists());
+        assert!(!restore_pending(&profile));
+        assert!(!profile
+            .join(format!("{DATABASE}{RESTORE_PENDING_SUFFIX}"))
+            .exists());
+        assert_eq!(fs::read(profile.join(DATABASE)).unwrap(), b"live database");
+    }
+
+    #[tokio::test]
+    async fn applying_swaps_the_database_and_consumes_the_staged_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = [5; 32];
+        let (profile, source) = staged_with_backup_key(directory.path(), &key).await;
+        stage_restore_with_key(&profile, &source, &[key], Some(&key), true)
+            .await
+            .unwrap();
+
+        // The active key is lost (`None`); the staged one stands in.
+        assert!(apply_pending_restore(&profile, None).await.unwrap());
+        assert!(!profile.join(RESTORE_KEY).exists());
+        assert!(!restore_pending(&profile));
+        let db = profile.join(DATABASE);
+        let evidence = tokio::task::spawn_blocking(move || master_key_guard::probe_database(&db))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(evidence.authenticates(&key));
+
+        // A tampered key file stops the apply before the live profile is touched.
+        let other = tempfile::tempdir().unwrap();
+        let (profile, source) = staged_with_backup_key(other.path(), &key).await;
+        stage_restore_with_key(&profile, &source, &[key], Some(&key), true)
+            .await
+            .unwrap();
+        fs::write(profile.join(RESTORE_KEY), STANDARD.encode([8; 32])).unwrap();
+        assert!(apply_pending_restore(&profile, None).await.is_err());
+        assert_eq!(fs::read(profile.join(DATABASE)).unwrap(), b"live database");
     }
 
     #[tokio::test]
@@ -1536,6 +1712,7 @@ mod tests {
         )
         .unwrap();
         let manifest = RestoreManifest {
+            install_key: false,
             database_hash: file_hash(&profile.join(DATABASE)).unwrap(),
             key_hash: None,
             previous: Some(previous.into()),
@@ -1558,6 +1735,7 @@ mod tests {
         older_backup_file(&profile.join(DATABASE)).await;
         fs::write(profile.join("satchel.db-wal"), b"stale pages").unwrap();
         let manifest = RestoreManifest {
+            install_key: false,
             database_hash: file_hash(&profile.join(DATABASE)).unwrap(),
             key_hash: None,
             previous: Some("satchel.db.replaced-test".into()),
@@ -1748,6 +1926,7 @@ mod tests {
         let live = profile.join(DATABASE);
         older_backup_file(&live).await;
         let manifest = RestoreManifest {
+            install_key: false,
             database_hash: file_hash(&live).unwrap(),
             key_hash: None,
             previous: Some("satchel.db.replaced-test".into()),
@@ -1787,6 +1966,7 @@ mod tests {
         write_manifest(
             &profile.join(APPLYING),
             &RestoreManifest {
+                install_key: false,
                 database_hash: "expected hash".into(),
                 key_hash: None,
                 previous: Some(previous.into()),
@@ -1826,6 +2006,11 @@ mod tests {
             "20250101T000000Z",
             "20250101T000000Z-nothex!!",
             "backup-copy",
+            // Parses, but is not how Satchel writes a timestamp or an 8-hex suffix.
+            "20250101T00000Z-deadbeef",
+            "2025101T000000Z-deadbeef",
+            "20250101T000000Z-DEADBEEF",
+            "20250101T000000Z-deadbeef0",
         ] {
             made(format!("{REPLACED_PREFIX}{foreign}"));
         }
@@ -1863,6 +2048,10 @@ mod tests {
             "20250101T000000Z",
             "20250101T000000Z-nothex!!",
             "backup-copy",
+            "20250101T00000Z-deadbeef",
+            "2025101T000000Z-deadbeef",
+            "20250101T000000Z-DEADBEEF",
+            "20250101T000000Z-deadbeef0",
         ] {
             assert!(
                 profile
