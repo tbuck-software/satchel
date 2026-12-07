@@ -513,6 +513,17 @@ async fn a_large_trash_thread_is_deleted_in_bounded_batches_without_losing_its_a
 }
 
 #[tokio::test]
+async fn trash_discovery_skips_ineligible_threads_instead_of_locking_each_one() {
+    let pool = fixture().await;
+    sqlx::query("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<250) INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, message_count, created_at, updated_at) SELECT printf('a%04d', x), 'a', 'Live', '2020-01-01', 'inbox', 0, '2020-01-01', '2020-01-01' FROM n").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, message_count, created_at, updated_at) VALUES ('trash', 'a', 'Old', '2020-01-01', 'done', 1, '2020-01-01', '2020-01-01')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, subject, date, created_at, updated_at) VALUES ('m1', 'a', 'f', 'trash', 'a@b.test', '[]', 'Old', '2020-01-01', '', '')").execute(&pool).await.unwrap();
+    // 250 live threads sort before the old one; a page of them must not hide it.
+    let batch = trash::purge_batch(&pool, "2021-01-01", "").await.unwrap();
+    assert_eq!(batch.removed_threads, 1);
+}
+
+#[tokio::test]
 async fn vacuum_preserves_gapped_message_rowids_and_search_projection() {
     let pool = fixture().await;
     message(&pool, "a", "Firstword").await;
