@@ -53,8 +53,10 @@ function stateLabel(state: WorkflowState): string {
   return t(STATE_LABEL_KEYS[state]);
 }
 
-function workflowFailureMessage(count: number, state: WorkflowState, detail: string): string {
+function workflowFailureMessage(count: number, state: WorkflowState, rawDetail: string): string {
   const label = stateLabel(state);
+  // The batch response carries message keys; grouping stays on the raw value.
+  const detail = backendErrorLabel(rawDetail);
   if (count === 1) return t('thread.workflow.failedOne', { label, detail });
   return t('thread.workflow.failedMany', { count, label, detail });
 }

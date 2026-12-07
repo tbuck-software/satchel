@@ -76,6 +76,8 @@ const panelRef = ref<HTMLElement | null>(null);
 const resultsRef = ref<HTMLElement | null>(null);
 const activeIndex = ref(0);
 const reminderQuery = ref('');
+/** Bumped to rebuild the presets, which are computed against the clock at that moment. */
+const reminderClock = ref(0);
 
 // Tab jumps between result groups here and never leaves the search field, so
 // the panel needs only the third part of the trap: the focus goes back to
@@ -155,6 +157,7 @@ const groups = computed<OmniGroup[]>(() => {
   };
 
   if (ui.omniMode === 'reminder') {
+    void reminderClock.value;
     add(
       ui.omniReminderChoice
         ? ui.omniReminderChoice.title
@@ -387,6 +390,12 @@ function activate(item: OmniItem) {
       void router.push({ name: 'inbox' });
       break;
     case 'reminder': {
+      // A preset can lapse while the palette sits open ("This afternoon" at 14:00).
+      if (item.reminder.date.getTime() <= Date.now()) {
+        reminderClock.value += 1;
+        activeIndex.value = 0;
+        break;
+      }
       const choice = ui.omniReminderChoice;
       const targets = [...ui.omniTargetThreadIds];
       const isoDate = item.reminder.date.toISOString();

@@ -44,6 +44,8 @@ export const useUiStore = defineStore('ui', () => {
   const omniTargetThreadIds = ref<string[]>([]);
   /** Set when the reminder step picks a date for something other than a snooze. */
   const omniReminderChoice = ref<OmniReminderChoice | null>(null);
+  /** The reminder step was entered from the open palette, so Escape goes back to its list. */
+  const omniReminderFromPalette = ref(false);
   const keySequenceHint = ref('');
   const shortcutsOpen = ref(false);
   const settingsOpen = ref(false);
@@ -105,6 +107,7 @@ export const useUiStore = defineStore('ui', () => {
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
     omniReminderChoice.value = null;
+    omniReminderFromPalette.value = false;
     omniOpen.value = true;
     inputMode.value = 'insert';
   }
@@ -112,6 +115,7 @@ export const useUiStore = defineStore('ui', () => {
   function openReminder(threadIds: string[], choice: OmniReminderChoice | null = null) {
     const ids = Array.from(new Set(threadIds)).filter(Boolean);
     if (ids.length === 0 && !choice) return;
+    omniReminderFromPalette.value = omniOpen.value && omniMode.value === 'default';
     omniMode.value = 'reminder';
     omniTargetThreadIds.value = ids;
     omniReminderChoice.value = choice;
@@ -121,6 +125,8 @@ export const useUiStore = defineStore('ui', () => {
 
   function leaveOmniStep(): boolean {
     if (!omniOpen.value || omniMode.value === 'default') return false;
+    // Opened straight from a row, a topic or `s`: Escape closes, there is no list to return to.
+    if (omniMode.value === 'reminder' && !omniReminderFromPalette.value) return false;
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
     omniReminderChoice.value = null;
@@ -140,6 +146,7 @@ export const useUiStore = defineStore('ui', () => {
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
     omniReminderChoice.value = null;
+    omniReminderFromPalette.value = false;
     inputMode.value = 'normal';
   }
 
