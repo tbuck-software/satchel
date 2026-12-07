@@ -4,6 +4,17 @@ use satchel_core::email::sanitizer::{
     sanitize_email_html, sanitize_html, sanitize_stored_email_html,
 };
 
+/// What URL parsing leaves of an attribute value (WHATWG URL): leading and
+/// trailing C0 controls and spaces are trimmed, tab, LF and CR are removed
+/// everywhere. Other controls stay, so `javas\x17cript:` is not a script URL.
+fn url_text(value: &str) -> String {
+    value
+        .trim_matches(|c: char| c <= '\u{20}')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
 fuzz_target!(|data: &[u8]| {
     let input = String::from_utf8_lossy(data);
     let email = sanitize_email_html(&input);
@@ -31,11 +42,7 @@ fuzz_target!(|data: &[u8]| {
                     name,
                     "href" | "src" | "action" | "formaction" | "xlink:href"
                 ) {
-                    let compact: String = value
-                        .chars()
-                        .filter(|c| !c.is_ascii_control() && !c.is_ascii_whitespace())
-                        .collect();
-                    assert!(!compact.to_ascii_lowercase().starts_with("javascript:"));
+                    assert!(!url_text(value).to_ascii_lowercase().starts_with("javascript:"));
                 }
             }
         }

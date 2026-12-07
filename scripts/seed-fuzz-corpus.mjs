@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -20,6 +20,14 @@ for (const match of tests.matchAll(/r(#+)"([\s\S]*?)"\1/g)) {
     for (const token of ['url()', 'expression(', 'behavior:', '-moz-binding']) {
       writeFileSync(resolve(root, 'fuzz/corpus/sanitizer', `regression-${index++}.html`), match[2].replace('@import;', token));
     }
+  }
+}
+// Inputs that crashed a target once; crates/satchel-core/tests/fuzz_regressions.rs replays them too.
+for (const target of ['sanitizer', 'mime_body', 'ics', 'mbox_import']) {
+  const dir = resolve(root, 'fuzz/regressions', target);
+  if (!existsSync(dir)) continue;
+  for (const name of readdirSync(dir)) {
+    writeFileSync(resolve(root, 'fuzz/corpus', target, `regression-${name}`), readFileSync(resolve(dir, name)));
   }
 }
 writeFileSync(resolve(root, 'fuzz/corpus/ics/invite.ics'),
