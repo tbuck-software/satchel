@@ -9,6 +9,7 @@ use crate::db::threads::{push_thread_scope_filters, FolderLookup, ThreadListScop
 use crate::utils::mime::{decode_mime_encoded_words, repair_likely_utf8_mojibake};
 
 mod reads;
+mod search_expr;
 mod sent;
 mod signatures;
 
@@ -16,6 +17,7 @@ pub use reads::{
     MessagePreviewRecord, MessageReadError, MessageReadRecord, MessageReadRepository,
     MessageSourceRecord, UnsubscribeHeaders,
 };
+pub use search_expr::{remote_search_query, RemoteDialect};
 pub use sent::{
     ReplyThreadContext, SentAttachmentMetadata, SentMessageError, SentMessageRecord,
     SentMessageRepository, SentMessageWriteRequest,
@@ -93,6 +95,16 @@ struct ParsedSearchQuery {
     is_starred: bool,
     before: Option<String>,
     after: Option<String>,
+    /// `account:` — matched against the account's address and name.
+    account: Option<String>,
+    /// `filename:` — attachment name, `*`/`?` wildcards.
+    filename: Option<String>,
+    /// `larger:`/`smaller:` — bytes, compared with the stored message size.
+    larger: Option<i64>,
+    smaller: Option<i64>,
+    is_read: bool,
+    /// `is:done` / `is:snoozed`: thread workflow states.
+    workflow_is: Vec<String>,
     /// Operators that were recognized but ignored (unknown or invalid value).
     /// Not a constraint — deliberately absent from `has_filters`/`is_empty`.
     warnings: Vec<SearchWarningDto>,
@@ -112,6 +124,17 @@ impl ParsedSearchQuery {
             || self.has_attachment
             || self.is_unread
             || self.is_starred
+            || self.has_extra_filters()
+    }
+
+    /// Operators beyond the original set; none of them is a thread flag.
+    fn has_extra_filters(&self) -> bool {
+        self.account.is_some()
+            || self.filename.is_some()
+            || self.larger.is_some()
+            || self.smaller.is_some()
+            || self.is_read
+            || !self.workflow_is.is_empty()
     }
 
     /// True when the user typed nothing that constrains the result set — e.g.
@@ -132,6 +155,7 @@ impl ParsedSearchQuery {
             && self.in_state.is_none()
             && self.before.is_none()
             && self.after.is_none()
+            && !self.has_extra_filters()
             && self.excluded_terms.is_empty()
     }
 }
@@ -224,11 +248,21 @@ impl<'a> MessageSearchRepository<'a> {
         query: &str,
         remote_ids: &[String],
     ) -> Result<Vec<String>, MessageSearchError> {
-        let parsed = parse_search_query(query);
+        let mut branches: Vec<ParsedSearchQuery> = search_expr::expand_search_query(query)
+            .branches
+            .iter()
+            .map(|branch| parse_search_query(branch))
+            .collect();
+        if branches.len() > 1 {
+            branches.retain(branch_is_usable);
+        }
+        let any_of = branches.len() > 1;
+        let Some(parsed) = branches.first() else {
+            return Ok(Vec::new());
+        };
         let fts_match = build_fts_query(&parsed.text_terms, true);
         if remote_ids.is_empty()
-            || parsed.is_empty()
-            || (fts_match.is_empty() && !parsed.has_filters())
+            || (!any_of && (parsed.is_empty() || (fts_match.is_empty() && !parsed.has_filters())))
         {
             return Ok(Vec::new());
         }
@@ -243,14 +277,19 @@ impl<'a> MessageSearchRepository<'a> {
             ids.push_bind(id);
         }
         query.push(")");
+        let cc_index_ready = !branches.iter().any(|b| b.cc.is_some())
+            || !data_repairs::is_pending(self.pool, &data_repairs::CC_INDEX).await?;
+        if any_of {
+            push_account_scope(&mut query, Some(account_id));
+            push_any_of_branches(&mut query, &branches, cc_index_ready);
+            return Ok(query.build_query_scalar().fetch_all(self.pool).await?);
+        }
         if !fts_match.is_empty() {
             query.push(" AND EXISTS (SELECT 1 FROM messages_fts WHERE rowid = m.rowid AND messages_fts MATCH ");
             query.push_bind(fts_match);
             query.push(")");
         }
-        let cc_index_ready = parsed.cc.is_none()
-            || !data_repairs::is_pending(self.pool, &data_repairs::CC_INDEX).await?;
-        push_search_filters(&mut query, &parsed, Some(account_id), cc_index_ready);
+        push_search_filters(&mut query, parsed, Some(account_id), cc_index_ready);
         Ok(query.build_query_scalar().fetch_all(self.pool).await?)
     }
 
@@ -260,7 +299,34 @@ impl<'a> MessageSearchRepository<'a> {
     ) -> Result<MessageSearchResponseDto, MessageSearchError> {
         let pool = self.pool;
         let started_at = Instant::now();
-        let parsed = parse_search_query(&input.query);
+        let expansion = search_expr::expand_search_query(&input.query);
+        let mut branches: Vec<ParsedSearchQuery> = expansion
+            .branches
+            .iter()
+            .map(|branch| parse_search_query(branch))
+            .collect();
+        let mut warnings = expansion.warnings;
+        for branch in &mut branches {
+            for warning in std::mem::take(&mut branch.warnings) {
+                if !warnings
+                    .iter()
+                    .any(|w| w.operator == warning.operator && w.value == warning.value)
+                {
+                    warnings.push(warning);
+                }
+            }
+        }
+        if branches.len() > 1 {
+            branches.retain(branch_is_usable);
+        }
+        // Several alternatives (`a OR b`) cannot start from the FTS index.
+        let any_of = branches.len() > 1;
+        let mut parsed = if any_of || branches.is_empty() {
+            ParsedSearchQuery::default()
+        } else {
+            branches.swap_remove(0)
+        };
+        parsed.warnings = warnings;
         let empty = |parsed: &ParsedSearchQuery| MessageSearchResponseDto {
             hits: Vec::new(),
             warnings: parsed.warnings.clone(),
@@ -271,12 +337,12 @@ impl<'a> MessageSearchRepository<'a> {
         // An empty query would otherwise return the newest messages of the whole
         // mailbox, which reads like a broken search rather than "type something".
         // Warnings still go out: `in:xyz` alone must explain why nothing happens.
-        if parsed.is_empty() {
+        if !any_of && parsed.is_empty() {
             return Ok(empty(&parsed));
         }
 
         let fts_match = build_fts_query(&parsed.text_terms, true);
-        if fts_match.is_empty() && !parsed.has_filters() {
+        if !any_of && fts_match.is_empty() && !parsed.has_filters() {
             // Punctuation-only terms tokenize to nothing; without operators there
             // is no constraint left to search with.
             return Ok(empty(&parsed));
@@ -400,14 +466,19 @@ impl<'a> MessageSearchRepository<'a> {
         };
 
         // Until the backfill is through, the index misses older messages.
-        let cc_index_ready =
-            parsed.cc.is_none() || !data_repairs::is_pending(pool, &data_repairs::CC_INDEX).await?;
-        push_search_filters(
-            &mut query,
-            &parsed,
-            input.account_id.as_deref(),
-            cc_index_ready,
-        );
+        let cc_index_ready = !(parsed.cc.is_some() || branches.iter().any(|b| b.cc.is_some()))
+            || !data_repairs::is_pending(pool, &data_repairs::CC_INDEX).await?;
+        if any_of {
+            push_account_scope(&mut query, input.account_id.as_deref());
+            push_any_of_branches(&mut query, &branches, cc_index_ready);
+        } else {
+            push_search_filters(
+                &mut query,
+                &parsed,
+                input.account_id.as_deref(),
+                cc_index_ready,
+            );
+        }
         if let Some(list) = &list {
             list.push(&mut query, "m.thread_id");
         }
@@ -863,6 +934,11 @@ fn push_search_filters(
     account_id: Option<&str>,
     cc_index_ready: bool,
 ) {
+    push_account_scope(query, account_id);
+    push_branch_filters(query, parsed, cc_index_ready, false);
+}
+
+fn push_account_scope(query: &mut QueryBuilder<'_, Sqlite>, account_id: Option<&str>) {
     if let Some(account_id) = account_id.filter(|id| !id.is_empty()) {
         query.push(" AND m.account_id = ");
         query.push_bind(account_id.to_string());
@@ -872,6 +948,50 @@ fn push_search_filters(
             .push(crate::db::account_visibility::visible_account_sql(
                 "m.account_id",
             ));
+    }
+}
+
+/// ` AND (alt1 OR alt2 …)` for a query with `OR`. Each alternative carries its
+/// own free text as an FTS subquery, so nothing here drives from the index.
+fn push_any_of_branches(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    branches: &[ParsedSearchQuery],
+    cc_index_ready: bool,
+) {
+    query.push(" AND (");
+    for (index, branch) in branches.iter().enumerate() {
+        if index > 0 {
+            query.push(" OR ");
+        }
+        query.push("(1 = 1");
+        push_branch_filters(query, branch, cc_index_ready, true);
+        query.push(")");
+    }
+    query.push(")");
+}
+
+/// An alternative that can select something: text, an operator, or an exclusion.
+fn branch_is_usable(branch: &ParsedSearchQuery) -> bool {
+    !build_fts_query(&branch.text_terms, true).is_empty()
+        || branch.has_filters()
+        || !build_fts_exclusion(&branch.excluded_terms).is_empty()
+}
+
+/// The constraints of one AND query, each as ` AND …`. `with_text` adds the
+/// free text as a subquery for callers whose FTS is not the driving table.
+fn push_branch_filters(
+    query: &mut QueryBuilder<'_, Sqlite>,
+    parsed: &ParsedSearchQuery,
+    cc_index_ready: bool,
+    with_text: bool,
+) {
+    if with_text {
+        let fts_match = build_fts_query(&parsed.text_terms, true);
+        if !fts_match.is_empty() {
+            query.push(" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ");
+            query.push_bind(fts_match);
+            query.push(")");
+        }
     }
 
     if let Some(from) = &parsed.from {
@@ -952,6 +1072,46 @@ fn push_search_filters(
         query.push(" AND (m.is_starred = 1 OR COALESCE(t.is_starred, 0) = 1)");
     }
 
+    if let Some(account) = &parsed.account {
+        let pattern = like_pattern(account, false);
+        query.push(
+            " AND m.account_id IN (SELECT id FROM accounts
+               WHERE lower(email) LIKE ",
+        );
+        query.push_bind(pattern.clone());
+        query.push(" ESCAPE '\\' OR lower(display_name) LIKE ");
+        query.push_bind(pattern);
+        query.push(" ESCAPE '\\')");
+    }
+
+    if let Some(filename) = &parsed.filename {
+        query.push(
+            " AND EXISTS (SELECT 1 FROM attachments att
+               WHERE att.message_id = m.id AND att.filename LIKE ",
+        );
+        query.push_bind(like_pattern(filename, true));
+        query.push(" ESCAPE '\\')");
+    }
+
+    // A message without a stored size matches neither bound.
+    if let Some(larger) = parsed.larger {
+        query.push(" AND m.raw_size > ");
+        query.push_bind(larger);
+    }
+    if let Some(smaller) = parsed.smaller {
+        query.push(" AND m.raw_size < ");
+        query.push_bind(smaller);
+    }
+
+    if parsed.is_read {
+        query.push(" AND m.is_read = 1");
+    }
+
+    for state in &parsed.workflow_is {
+        query.push(" AND t.workflow_state = ");
+        query.push_bind(state.clone());
+    }
+
     if let Some(before) = &parsed.before {
         query.push(" AND m.date < ");
         query.push_bind(before.clone());
@@ -1007,7 +1167,7 @@ fn unquote(value: &str) -> String {
 
 fn parse_search_query(raw: &str) -> ParsedSearchQuery {
     let mut parsed = ParsedSearchQuery::default();
-    for token in tokenize_query(raw) {
+    'tokens: for token in tokenize_query(raw) {
         let token = token.as_str();
         // Negation first so `-from:x` and friends never fall through to the
         // operator arms below.
@@ -1075,6 +1235,12 @@ fn parse_search_query(raw: &str) -> ParsedSearchQuery {
             match value.to_ascii_lowercase().as_str() {
                 "unread" => parsed.is_unread = true,
                 "starred" | "flagged" => parsed.is_starred = true,
+                "read" => parsed.is_read = true,
+                state @ ("done" | "snoozed") => {
+                    if !parsed.workflow_is.iter().any(|s| s == state) {
+                        parsed.workflow_is.push(state.to_string());
+                    }
+                }
                 "" => {}
                 other => parsed.warnings.push(SearchWarningDto {
                     operator: "is".into(),
@@ -1082,6 +1248,54 @@ fn parse_search_query(raw: &str) -> ParsedSearchQuery {
                 }),
             }
             continue;
+        }
+
+        if let Some(value) = token.strip_prefix("account:") {
+            let value = unquote(value);
+            parsed.account = (!value.is_empty()).then_some(value.to_lowercase());
+            continue;
+        }
+
+        if let Some(value) = token.strip_prefix("filename:") {
+            let value = unquote(value);
+            parsed.filename = (!value.is_empty()).then_some(value);
+            continue;
+        }
+
+        for (prefix, is_larger) in [("larger:", true), ("smaller:", false)] {
+            if let Some(value) = token.strip_prefix(prefix) {
+                let size = parse_search_size(value);
+                if is_larger {
+                    parsed.larger = size;
+                } else {
+                    parsed.smaller = size;
+                }
+                if size.is_none() && !value.trim().is_empty() {
+                    parsed.warnings.push(SearchWarningDto {
+                        operator: prefix.trim_end_matches(':').into(),
+                        value: value.into(),
+                    });
+                }
+                continue 'tokens;
+            }
+        }
+
+        for (prefix, is_newer) in [("newer_than:", true), ("older_than:", false)] {
+            if let Some(value) = token.strip_prefix(prefix) {
+                let date = parse_search_age(value);
+                if is_newer {
+                    parsed.after = date.clone();
+                } else {
+                    parsed.before = date.clone();
+                }
+                if date.is_none() && !value.trim().is_empty() {
+                    parsed.warnings.push(SearchWarningDto {
+                        operator: prefix.trim_end_matches(':').into(),
+                        value: value.into(),
+                    });
+                }
+                continue 'tokens;
+            }
         }
 
         if let Some(value) = token.strip_prefix("before:") {
@@ -1112,6 +1326,72 @@ fn parse_search_query(raw: &str) -> ParsedSearchQuery {
         }
     }
     parsed
+}
+
+/// `5M`, `200k`, `1.5g`, `2048` → bytes (binary multiples, optional `b`).
+fn parse_search_size(raw: &str) -> Option<i64> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let lower = lower.strip_suffix('b').unwrap_or(&lower);
+    let (number, factor) = match lower.chars().last()? {
+        'k' => (&lower[..lower.len() - 1], 1u64 << 10),
+        'm' => (&lower[..lower.len() - 1], 1 << 20),
+        'g' => (&lower[..lower.len() - 1], 1 << 30),
+        _ => (lower, 1),
+    };
+    let value: f64 = number.trim().parse().ok()?;
+    let bytes = value * factor as f64;
+    (bytes.is_finite() && (0.0..9.0e15).contains(&bytes)).then_some(bytes as i64)
+}
+
+/// `7d`, `2w`, `1m`, `1y` only: unlike `before:`, an age is never a date.
+fn parse_search_age(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    let digits = value.get(..value.len().checked_sub(1)?)?;
+    if digits.is_empty()
+        || !digits.chars().all(|c| c.is_ascii_digit())
+        || !matches!(
+            value.chars().last()?.to_ascii_lowercase(),
+            'd' | 'w' | 'm' | 'y'
+        )
+    {
+        return None;
+    }
+    parse_relative_date(value)
+}
+
+/// The calendar day (`YYYY-MM-DD`) of a `before:`-style value.
+fn search_day(raw: &str) -> Option<String> {
+    parse_search_date(raw).and_then(|date| date.get(..10).map(str::to_string))
+}
+
+/// `LIKE` pattern for a user value. `%`/`_`/`\` are literal; with
+/// `wildcards`, `*` and `?` match any run and one character. Without a
+/// wildcard the value matches anywhere.
+fn like_pattern(value: &str, wildcards: bool) -> String {
+    let mut out = String::new();
+    let mut has_wildcard = false;
+    for ch in value.chars() {
+        match ch {
+            '%' | '_' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '*' if wildcards => {
+                has_wildcard = true;
+                out.push('%');
+            }
+            '?' if wildcards => {
+                has_wildcard = true;
+                out.push('_');
+            }
+            _ => out.push(ch),
+        }
+    }
+    if has_wildcard {
+        out
+    } else {
+        format!("%{out}%")
+    }
 }
 
 fn parse_search_date(raw: &str) -> Option<String> {
@@ -1531,6 +1811,57 @@ mod tests {
                 "expected {raw:?} to parse as a constraining query"
             );
         }
+    }
+
+    #[test]
+    fn parses_the_extended_operators() {
+        let parsed = parse_search_query(
+            "account:Work filename:*.pdf larger:5M smaller:1.5k is:read is:done is:snoozed newer_than:7d older_than:1y",
+        );
+        assert_eq!(parsed.account.as_deref(), Some("work"));
+        assert_eq!(parsed.filename.as_deref(), Some("*.pdf"));
+        assert_eq!(parsed.larger, Some(5 << 20));
+        assert_eq!(parsed.smaller, Some(1536));
+        assert!(parsed.is_read);
+        assert_eq!(parsed.workflow_is, vec!["done", "snoozed"]);
+        assert!(parsed.after.is_some() && parsed.before.is_some());
+        assert!(parsed.after > parsed.before);
+        assert!(parsed.warnings.is_empty());
+        assert!(parsed.text_terms.is_empty());
+    }
+
+    #[test]
+    fn invalid_extended_values_warn_and_constrain_nothing() {
+        let parsed = parse_search_query("larger:big smaller:-3 newer_than:2026-01-01 older_than:x");
+        let warned: Vec<_> = parsed
+            .warnings
+            .iter()
+            .map(|w| w.operator.as_str())
+            .collect();
+        assert_eq!(warned, ["larger", "smaller", "newer_than", "older_than"]);
+        assert!(parsed.is_empty());
+    }
+
+    #[test]
+    fn parses_sizes() {
+        use super::parse_search_size;
+        assert_eq!(parse_search_size("2048"), Some(2048));
+        assert_eq!(parse_search_size("10K"), Some(10 << 10));
+        assert_eq!(parse_search_size("2MB"), Some(2 << 20));
+        assert_eq!(parse_search_size("1g"), Some(1 << 30));
+        for raw in ["", "k", "m5", "-1", "1x", "NaN"] {
+            assert_eq!(parse_search_size(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn like_patterns_escape_user_text() {
+        use super::like_pattern;
+        assert_eq!(like_pattern("a_b%", false), "%a\\_b\\%%");
+        assert_eq!(like_pattern("*.pdf", true), "%.pdf");
+        assert_eq!(like_pattern("rep?rt.*", true), "rep_rt.%");
+        assert_eq!(like_pattern("*.pdf", false), "%*.pdf%");
+        assert_eq!(like_pattern("plan", true), "%plan%");
     }
 
     #[test]

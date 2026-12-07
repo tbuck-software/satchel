@@ -1472,3 +1472,250 @@ async fn later_scope_finds_snoozed_and_waiting_mail_like_the_later_list() {
         listed
     );
 }
+
+async fn seed_attachment(pool: &SqlitePool, message_id: &str, filename: &str, size: i64) {
+    sqlx::query(
+        "INSERT INTO attachments (id, message_id, filename, content_type, size, created_at)
+         VALUES (?, ?, ?, 'application/octet-stream', ?, '2026-01-01')",
+    )
+    .bind(format!("att-{message_id}-{filename}"))
+    .bind(message_id)
+    .bind(filename)
+    .bind(size)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed_operator_fixture() -> SqlitePool {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    sqlx::query(
+        "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, sync_state, color, is_active, created_at, updated_at)
+         VALUES ('acc-2', 'Work Desk', 'boss@corp.test', 'imap', '{}', '', '{}', '#000', 1, '2026-01-01', '2026-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (id, subject, body, from, date, read) in [
+        (
+            "m-a",
+            "Invoice March",
+            "pay the invoice",
+            "ann@example.com",
+            "2026-03-01T00:00:00Z",
+            true,
+        ),
+        (
+            "m-b",
+            "Holiday plans",
+            "beach and sun",
+            "bob@example.com",
+            "2026-03-02T00:00:00Z",
+            false,
+        ),
+        (
+            "m-c",
+            "Invoice April",
+            "second invoice",
+            "bob@example.com",
+            "2026-03-03T00:00:00Z",
+            false,
+        ),
+        (
+            "m-d",
+            "Team lunch",
+            "pizza",
+            "cy@example.com",
+            "2026-03-04T00:00:00Z",
+            true,
+        ),
+    ] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                subject,
+                body_text: body,
+                from_address: from,
+                date,
+                is_read: read,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    seed_attachment(&pool, "m-a", "Report_2026.PDF", 3_000_000).await;
+    seed_attachment(&pool, "m-b", "photo.jpg", 100).await;
+    sqlx::query("UPDATE messages SET raw_size = CASE id WHEN 'm-a' THEN 3500000 WHEN 'm-b' THEN 20000 WHEN 'm-c' THEN 1000 ELSE NULL END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE threads SET workflow_state = 'done' WHERE id = 'th-m-c'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // m-d lives in the other account.
+    sqlx::query("INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, message_count, unread_count, sync_enabled, sort_order, created_at, updated_at) VALUES ('fld-2', 'acc-2', 'Inbox', 'INBOX', 'inbox', 'INBOX', 0, 0, 1, 0, '2026-01-01', '2026-01-01')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE messages SET account_id = 'acc-2', folder_id = 'fld-2' WHERE id = 'm-d'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE threads SET account_id = 'acc-2' WHERE id = 'th-m-d'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+#[tokio::test]
+async fn account_operator_matches_address_or_name() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(search_ids(&pool, "account:corp.test").await, ["m-d"]);
+    assert_eq!(search_ids(&pool, "account:\"work desk\"").await, ["m-d"]);
+    assert_eq!(
+        search_ids(&pool, "account:me@example.com is:read").await,
+        ["m-a"]
+    );
+    assert!(search_ids(&pool, "account:nobody").await.is_empty());
+}
+
+#[tokio::test]
+async fn filename_operator_matches_names_and_wildcards() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(search_ids(&pool, "filename:*.pdf").await, ["m-a"]);
+    assert_eq!(search_ids(&pool, "filename:report").await, ["m-a"]);
+    assert_eq!(search_ids(&pool, "filename:photo.jp?").await, ["m-b"]);
+    assert_eq!(
+        search_ids(&pool, "filename:*.jpg invoice").await,
+        Vec::<String>::new()
+    );
+    assert_eq!(search_ids(&pool, "filename:%").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn size_operators_compare_the_stored_message_size() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(search_ids(&pool, "larger:1M").await, ["m-a"]);
+    assert_eq!(search_ids(&pool, "larger:5k smaller:1m").await, ["m-b"]);
+    assert_eq!(search_ids(&pool, "smaller:2k").await, ["m-c"]);
+}
+
+#[tokio::test]
+async fn read_and_workflow_state_operators() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(search_ids(&pool, "is:read").await, ["m-a", "m-d"]);
+    assert_eq!(search_ids(&pool, "is:done").await, ["m-c"]);
+    assert!(search_ids(&pool, "is:snoozed").await.is_empty());
+    assert!(search_ids(&pool, "is:read is:unread").await.is_empty());
+}
+
+#[tokio::test]
+async fn age_operators_count_back_from_today() {
+    let pool = seed_operator_fixture().await;
+    sqlx::query("UPDATE messages SET date = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', CASE id WHEN 'm-a' THEN '-10 days' ELSE '-500 days' END)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(search_ids(&pool, "newer_than:2w").await, ["m-a"]);
+    assert_eq!(
+        search_ids(&pool, "older_than:1y").await,
+        ["m-b", "m-c", "m-d"]
+    );
+    assert_eq!(
+        search_ids(&pool, "newer_than:2y older_than:2w").await,
+        ["m-b", "m-c", "m-d"]
+    );
+}
+
+#[tokio::test]
+async fn or_unions_alternatives_with_and_binding_tighter() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(search_ids(&pool, "holiday OR pizza").await, ["m-b", "m-d"]);
+    // `invoice from:bob OR pizza` is (invoice AND from:bob) OR pizza.
+    assert_eq!(
+        search_ids(&pool, "invoice from:bob OR pizza").await,
+        ["m-c", "m-d"]
+    );
+    assert_eq!(
+        search_ids(&pool, "from:bob (holiday OR invoice)").await,
+        ["m-b", "m-c"]
+    );
+    assert_eq!(
+        search_ids(&pool, "(filename:*.pdf OR is:done) is:unread").await,
+        ["m-c"]
+    );
+}
+
+#[tokio::test]
+async fn negation_works_inside_an_alternative() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(
+        search_ids(&pool, "invoice -april OR beach").await,
+        ["m-a", "m-b"]
+    );
+    assert_eq!(
+        search_ids(&pool, "from:bob -(holiday OR april)").await,
+        Vec::<String>::new()
+    );
+    assert_eq!(search_ids(&pool, "cy OR -invoice -holiday").await, ["m-d"]);
+}
+
+#[tokio::test]
+async fn or_search_pages_and_scopes_to_an_account() {
+    let pool = seed_operator_fixture().await;
+    let repo = MessageSearchRepository::new(&pool);
+    let mut input = query("invoice OR holiday OR pizza");
+    input.limit = Some(2);
+    let first = repo.search(&input).await.unwrap();
+    assert_eq!(first.hits.len(), 2);
+    assert!(first.has_more);
+    input.cursor = first.next_cursor;
+    let second = repo.search(&input).await.unwrap();
+    assert_eq!(second.hits.len(), 2);
+    assert!(!second.has_more);
+
+    let mut scoped = query("invoice OR pizza");
+    scoped.account_id = Some("acc-2".into());
+    let hits = repo.search(&scoped).await.unwrap().hits;
+    assert_eq!(
+        hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+        ["m-d"]
+    );
+}
+
+#[tokio::test]
+async fn malformed_boolean_input_degrades_to_text_search() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(search_ids(&pool, "pizza OR").await, ["m-d"]);
+    assert_eq!(search_ids(&pool, "(pizza").await, ["m-d"]);
+    assert_eq!(search_ids(&pool, "OR OR pizza)").await, ["m-d"]);
+    assert!(search_ids(&pool, "( ) OR ()").await.is_empty());
+    // FTS syntax typed by the user stays inert.
+    assert!(search_ids(&pool, "\"pizza\" NEAR/2 x OR \"")
+        .await
+        .is_empty());
+}
+
+#[tokio::test]
+async fn new_predicates_use_the_attachment_index() {
+    let pool = seed_operator_fixture().await;
+    let rows = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT m.id FROM messages m
+         WHERE EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.filename LIKE '%.pdf' ESCAPE '\\')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let detail: Vec<String> = rows
+        .iter()
+        .map(|row| sqlx::Row::get::<String, _>(row, 3))
+        .collect();
+    assert!(
+        detail.iter().any(|d| d.contains("idx_attachments_message")),
+        "{detail:?}"
+    );
+}

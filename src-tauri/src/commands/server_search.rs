@@ -15,6 +15,7 @@ use crate::sync::{
     gmail_reconcile::ensure_gmail_archive_folder, message_ingest::upsert_provider_message,
 };
 use crate::utils::oauth::{access_token_from_account_config, OAuthProvider};
+use satchel_core::db::messages::{remote_search_query, RemoteDialect};
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -291,10 +292,15 @@ async fn gmail_search(
         .await
         .map_err(|err| err.encoded())?;
     let client = satchel_core::utils::http::client();
+    let provider_query = remote_search_query(query, RemoteDialect::Gmail);
+    // Only local-only operators typed: nothing the server could answer.
+    if provider_query.is_empty() {
+        return Ok(Vec::new());
+    }
     let list = client
         .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
         .bearer_auth(&token)
-        .query(&[("q", query), ("maxResults", "30")])
+        .query(&[("q", provider_query.as_str()), ("maxResults", "30")])
         .send()
         .await
         .map_err(|err| format!("gmail search list failed: {err}"))?;
@@ -378,12 +384,21 @@ async fn outlook_search(
         .map_err(|err| err.encoded())?;
     let client = satchel_core::utils::http::client();
     // Microsoft Graph requires `ConsistencyLevel: eventual` for $search.
-    let escaped = query.replace('"', "\\\"");
-    let url = format!(
-        "https://graph.microsoft.com/v1.0/me/messages?$search=\"{escaped}\"&$top=30&$select=id,subject,bodyPreview,from,receivedDateTime"
-    );
+    let kql = remote_search_query(query, RemoteDialect::Graph);
+    if kql.is_empty() {
+        return Ok(Vec::new());
+    }
+    let escaped = kql.replace('"', "\\\"");
     let response = client
-        .get(&url)
+        .get("https://graph.microsoft.com/v1.0/me/messages")
+        .query(&[
+            ("$search", format!("\"{escaped}\"")),
+            ("$top", "30".to_string()),
+            (
+                "$select",
+                "id,subject,bodyPreview,from,receivedDateTime".to_string(),
+            ),
+        ])
         .bearer_auth(&token)
         .header("ConsistencyLevel", "eventual")
         .send()
