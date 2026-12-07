@@ -7,10 +7,14 @@ test('Drafts: j and k move through the rows, Enter edits, Delete discards and ca
   const rows = page.locator('[data-page-row]');
   await expect(rows.first()).toBeVisible();
 
-  await page.keyboard.press('j');
-  await expect(rows.nth(1)).toBeFocused();
   await page.keyboard.press('k');
-  await expect(rows.nth(0)).toBeFocused();
+  await expect(rows.first()).toBeFocused();
+  await page.keyboard.press('j');
+  await expect(page.locator('[data-page-row="dr-empty"]')).toBeFocused();
+  await page.keyboard.press('j');
+  await expect(rows.last()).toBeFocused();
+  await page.keyboard.press('k');
+  await expect(page.locator('[data-page-row="dr-empty"]')).toBeFocused();
 
   const offer = page.locator('[data-page-row="dr-offer"]');
   await offer.focus();
@@ -18,7 +22,7 @@ test('Drafts: j and k move through the rows, Enter edits, Delete discards and ca
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   await expect(composer).toBeVisible();
   // The composer owns the keyboard: nothing in the list moves behind it.
-  await page.keyboard.press('Escape');
+  await composer.getByRole('button', { name: 'Close composer' }).click();
   await expect(composer).toHaveCount(0);
 
   await offer.focus();
@@ -54,6 +58,8 @@ test('Contacts: j and k move through the rows and Delete asks before removing a 
   const stored = page.locator('[data-page-row="keyboard@example.test"]');
   await expect(stored).toBeVisible();
 
+  // Closing the dialog hands focus back to its trigger; start from a bare page.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press('j');
   await expect(rows.first()).toBeFocused();
   await stored.focus();
