@@ -300,6 +300,7 @@
       "contactAvatarProviderSyncFailed": "Kontaktbilder des Anbieters konnten nicht synchronisiert werden.",
       "contactEmailInvalid": "Gib eine gültige Kontakt-E-Mail-Adresse ein.",
       "contactPersistenceFailed": "Kontakte sind momentan nicht verfügbar. Bitte versuche es erneut.",
+      "credentialKeyMissing": "Der Schlüssel, der gespeicherte Anmeldungen schützt, fehlt. Satchel legt deshalb keinen neuen an. Stelle den Schlüsselbund-Eintrag oder eine Sicherung mit dem Master-Key wieder her.",
       "decryptedAttachmentUnavailable": "Dieser Anhang stammt aus einer verschlüsselten Nachricht, und seine entschlüsselte Kopie ist nicht mehr gespeichert. Öffne die Nachricht, um ihn erneut zu entschlüsseln.",
       "desktopUnavailable": "Das Desktop-Backend ist nicht verfügbar. Starte Satchel mit `pnpm tauri:dev`.",
       "directorySelectionUnavailable": "Die Ordnerauswahl ist auf dieser Plattform nicht verfügbar.",
@@ -2553,7 +2554,7 @@
       "checkOrRenew": "Anmeldung prüfen oder erneuern",
       "connected": "verbunden",
       "credentialLock": {
-        "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und Satchel neu starten.",
+        "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und Satchel neu starten. Fehlt sein Eintrag, etwa nach einem Umzug des Profils, aus einer Sicherung mit dem Master-Key wiederherstellen.",
         "keyTitle": "Der Schlüsselbund des Systems ist nicht erreichbar",
         "unreadableDetail": "Die gespeicherte Anmeldung stammt nicht von Satchel und wird nicht verwendet. Konto entfernen und neu hinzufügen.",
         "unreadableTitle": "{count} Konto ist gesperrt | {count} Konten sind gesperrt"

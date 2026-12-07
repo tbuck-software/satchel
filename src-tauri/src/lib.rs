@@ -243,6 +243,18 @@ pub fn run() {
                 let _ = plugin_runtime.prewarm_message_transform_plugins();
             });
             app.manage::<SqlitePool>(pool.clone());
+            // Record which key sealed this database, so a missing keychain entry
+            // is never answered with a new key.
+            let key_check_pool = pool.clone();
+            tauri::async_runtime::spawn(async move {
+                match utils::crypto::verify_master_key_against(&key_check_pool).await {
+                    Ok(utils::crypto::KeyCheck::Mismatch) => tracing::error!(
+                        "the credential key does not match the one that sealed this database"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "credential key check skipped"),
+                }
+            });
             app.manage(read_pool);
             // Checked once the pool exists; the window may show for a frame.
             #[cfg(desktop)]

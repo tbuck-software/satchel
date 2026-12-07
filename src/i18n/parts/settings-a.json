@@ -132,7 +132,7 @@
         },
         "credentialLock": {
           "keyTitle": "The system keychain is not reachable",
-          "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and restart Satchel.",
+          "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and restart Satchel. If its entry is gone, for example after the profile moved, restore it from a backup that includes the master key.",
           "unreadableTitle": "{count} account is locked | {count} accounts are locked",
           "unreadableDetail": "Their stored sign-in was not written by Satchel and will not be used. Remove the account and add it again."
         },
@@ -690,7 +690,7 @@
         },
         "credentialLock": {
           "keyTitle": "Der Schlüsselbund des Systems ist nicht erreichbar",
-          "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und Satchel neu starten.",
+          "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und Satchel neu starten. Fehlt sein Eintrag, etwa nach einem Umzug des Profils, aus einer Sicherung mit dem Master-Key wiederherstellen.",
           "unreadableTitle": "{count} Konto ist gesperrt | {count} Konten sind gesperrt",
           "unreadableDetail": "Die gespeicherte Anmeldung stammt nicht von Satchel und wird nicht verwendet. Konto entfernen und neu hinzufügen."
         },

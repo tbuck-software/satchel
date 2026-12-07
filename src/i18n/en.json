@@ -300,6 +300,7 @@
       "contactAvatarProviderSyncFailed": "Provider contact photos could not be synchronized.",
       "contactEmailInvalid": "Enter a valid contact email address.",
       "contactPersistenceFailed": "Contacts are currently unavailable. Please try again.",
+      "credentialKeyMissing": "The key that protects stored sign-ins is missing, so Satchel will not create a new one. Restore the keychain entry or a backup that includes the master key.",
       "decryptedAttachmentUnavailable": "This attachment comes from an encrypted message, and its decrypted copy is no longer stored. Open the message to decrypt it again.",
       "desktopUnavailable": "The desktop backend is unavailable. Start Satchel with `pnpm tauri:dev`.",
       "directorySelectionUnavailable": "Folder selection is not available on this platform.",
@@ -2553,7 +2554,7 @@
       "checkOrRenew": "Check or renew sign-in",
       "connected": "connected",
       "credentialLock": {
-        "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and restart Satchel.",
+        "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and restart Satchel. If its entry is gone, for example after the profile moved, restore it from a backup that includes the master key.",
         "keyTitle": "The system keychain is not reachable",
         "unreadableDetail": "Their stored sign-in was not written by Satchel and will not be used. Remove the account and add it again.",
         "unreadableTitle": "{count} account is locked | {count} accounts are locked"

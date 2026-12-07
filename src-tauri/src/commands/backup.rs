@@ -2306,7 +2306,9 @@ pub async fn credentials_status(
 
     let profile = profile_dir(&app)?;
     // Keychain-only profiles have no fallback file to inspect.
-    let master_key_present = crate::utils::crypto::load_or_create_master_key(&profile).is_ok();
+    // A key that is not the one this database was sealed with counts as absent.
+    let master_key_present = crate::utils::crypto::load_or_create_master_key(&profile).is_ok()
+        && crate::utils::crypto::master_key_usable(pool.inner().as_ref()).await;
     let database_bytes = std::fs::metadata(profile.join("satchel.db"))
         .map(|meta| meta.len())
         .unwrap_or(0);

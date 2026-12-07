@@ -172,6 +172,7 @@
       "contactAvatarProviderSyncFailed": "Provider contact photos could not be synchronized.",
       "contactEmailInvalid": "Enter a valid contact email address.",
       "contactPersistenceFailed": "Contacts are currently unavailable. Please try again.",
+      "credentialKeyMissing": "The key that protects stored sign-ins is missing, so Satchel will not create a new one. Restore the keychain entry or a backup that includes the master key.",
       "decryptedAttachmentUnavailable": "This attachment comes from an encrypted message, and its decrypted copy is no longer stored. Open the message to decrypt it again.",
       "desktopUnavailable": "The desktop backend is unavailable. Start Satchel with `pnpm tauri:dev`.",
       "directorySelectionUnavailable": "Folder selection is not available on this platform.",

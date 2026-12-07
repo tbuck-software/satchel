@@ -14,3 +14,4 @@ mod smime_trust;
 
 pub mod environment;
 mod master_key_cache;
+pub mod master_key_guard;
