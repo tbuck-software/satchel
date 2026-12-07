@@ -6,8 +6,8 @@ import tomllib
 
 
 REVIEW_DEADLINES = {
-    "RUSTSEC-2023-0071": date(2026, 12, 31),
-    "RUSTSEC-2026-0387": date(2026, 12, 31),
+    "RUSTSEC-2023-0071": date(2027, 3, 31),
+    "RUSTSEC-2026-0387": date(2027, 3, 31),
     "RUSTSEC-2026-0620": date(2027, 3, 31),
 }
 

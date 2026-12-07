@@ -413,6 +413,10 @@ fn parse_event_times(raw_ics: &str) -> (Option<String>, Option<String>, bool) {
 pub(crate) fn normalize_ics_dt(value: &str, tzid: Option<&str>, all_day: bool) -> Option<String> {
     use chrono::{NaiveDate, TimeZone};
 
+    // Untrusted text: the slices below are only on char boundaries for ASCII.
+    if !value.is_ascii() {
+        return None;
+    }
     if all_day && value.len() == 8 {
         return Some(format!(
             "{}-{}-{}T00:00:00Z",
@@ -968,7 +972,7 @@ fn parse_ics_naive(value: &str, all_day: bool) -> Option<chrono::NaiveDateTime> 
 
 fn parse_by_day(value: &str) -> Option<(Option<i32>, chrono::Weekday)> {
     let value = value.trim().to_ascii_uppercase();
-    if value.len() < 2 {
+    if value.len() < 2 || !value.is_ascii() {
         return None;
     }
     let (ordinal, day) = value.split_at(value.len() - 2);
@@ -1026,6 +1030,22 @@ mod tests {
     use super::*;
 
     const SAMPLE_ICS: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:abc-123@example.com\r\nORGANIZER;CN=Alice:mailto:alice@example.com\r\nSUMMARY:Wochenplanung\r\nLOCATION:Raum 4.2\r\nDTSTART:20260315T143000Z\r\nDTEND:20260315T153000Z\r\nSEQUENCE:0\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn multibyte_text_in_dates_and_rules_is_rejected_not_sliced() {
+        // Each of these used to cut a char in half and panic.
+        for value in [
+            "2026\u{fffd}\u{fffd}\u{fffd}1013T100000Z",
+            "2026\u{e9}\u{e9}\u{e9}",
+        ] {
+            assert_eq!(normalize_ics_dt(value, None, false), None);
+            assert_eq!(normalize_ics_dt(value, None, true), None);
+        }
+        assert_eq!(normalize_ics_dt("2026\u{e9}\u{e9}", None, true), None);
+        assert_eq!(parse_by_day("1\u{e9}"), None);
+        assert_eq!(parse_by_day("\u{e9}MO"), None);
+        assert_eq!(parse_by_day("-1fr"), Some((Some(-1), chrono::Weekday::Fri)));
+    }
 
     #[test]
     fn extracts_block() {
