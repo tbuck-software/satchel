@@ -84,7 +84,7 @@ describe('new-sender review in the list', () => {
     // Banner, three rows, domain line, rest line, card padding.
     expect(sectionHeight(wrapper)).toContain(`height: ${16 + 44 + 3 * 72 + 32 + 32 + 4}px`);
 
-    const allow = rows[1]!.findAll('button').find((button) => button.text() === 'Allow');
+    const allow = wrapper.findAll('.review-card__row')[1]!.findAll('button').find((button) => button.text() === 'Allow');
     await allow!.trigger('click');
     expect(wrapper.emitted('newSenderAction')).toEqual([[{ sender: sender(2), action: 'accept' }]]);
     expect(wrapper.emitted('activate')).toBeUndefined();
@@ -101,5 +101,20 @@ describe('new-sender review in the list', () => {
     expect(wrapper.findAll('[data-list-target-key^="new-sender:"]')).toHaveLength(2);
     expect(wrapper.text()).not.toContain('more sender');
     expect(sectionHeight(wrapper)).toContain(`height: ${16 + 44 + 2 * 72 + 32 + 4}px`);
+  });
+
+  it('keeps Allow and Block out of the sender button, so neither opens the sender', async () => {
+    const wrapper = mountReview({ expanded: true });
+    const row = wrapper.get('[data-list-target-key="new-sender:new-sender-1"]');
+
+    expect(row.find('button').exists()).toBe(false);
+    expect(row.element.closest('[role="button"]')).toBeNull();
+
+    const allow = wrapper.findAll('button').find((button) => button.text() === 'Allow');
+    await allow!.trigger('click');
+    expect(wrapper.emitted('activate')).toBeUndefined();
+
+    await row.trigger('click');
+    expect(wrapper.emitted('activate')).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
+import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
@@ -1594,6 +1595,18 @@ function currentDraftState(): ComposerDraftState {
   };
 }
 
+/** Composer-owned chords; they run before the global handler and so keep Cmd+K off the palette. */
+function onComposerKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
+  if (runComposerChord(event)) event.preventDefault();
+}
+
+onBeforeUnmount(registerComposerChords({
+  root: () => composeRef.value,
+  insertLink: () => richEditorRef.value?.openLinkDialog(),
+  insertTemplate: () => { if (supportsBackend) showTemplatePicker.value = true; },
+}));
+
 function onTemplateApply(rendered: {
   subject?: string | null;
   body_text: string;
@@ -1705,6 +1718,7 @@ defineExpose({
     @dragover.capture="onComposerDragOver"
     @dragleave.capture="onComposerDragLeave"
     @drop.capture="onComposerDrop"
+    @keydown="onComposerKeydown"
   >
     <div v-if="threadEmlDrop.dropActive.value" class="compose-eml-drop" aria-hidden="true">
       <span>{{ $t('compose.emlDrop.hint') }}</span>

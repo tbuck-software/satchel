@@ -2188,11 +2188,14 @@
     "omni": {
       "activateAccount": "Switch to account",
       "ariaLabel": "Search and commands",
+      "followUpPlaceholder": "When should it come back? e.g. next Friday 9, in 3 days…",
       "groups": {
         "accounts": "Accounts",
         "app": "App",
         "commands": "Commands",
         "contacts": "Contacts",
+        "followUp": "Follow up",
+        "followUpForMany": "Follow up on {count} emails",
         "mailActions": "Mail actions",
         "mails": "Mail",
         "navigation": "Navigation",
@@ -4052,6 +4055,10 @@
         "keywords": "file move folder topic label",
         "label": "File in a folder or topic"
       },
+      "followUp": {
+        "keywords": "follow up reminder nudge",
+        "label": "Set a follow-up"
+      },
       "forward": {
         "keywords": "forward",
         "label": "Forward"
@@ -4115,6 +4122,10 @@
       "print": {
         "keywords": "print paper pdf",
         "label": "Print conversation"
+      },
+      "priority": {
+        "keywords": "priority important urgent",
+        "label": "Mark as priority / remove priority"
       },
       "reply": {
         "keywords": "reply",
@@ -4181,6 +4192,7 @@
     "footerHint": "shows actions for the focused email right in the command palette.",
     "goTo": "Go to {view}",
     "groups": {
+      "calendar": "Calendar",
       "compose": "Compose",
       "more": "Fixed combinations",
       "navigation": "Navigation",
@@ -4188,7 +4200,13 @@
       "triage": "Triage"
     },
     "helper": {
+      "calendarStep": "Previous / next period",
+      "calendarToday": "Jump to today",
+      "calendarView": "Month, week or day view",
+      "findInMessage": "Find in the open message",
+      "insertLink": "Insert a link",
       "insertTemplate": "Insert a template",
+      "moveThroughLists": "Move through Drafts, Outbox and contacts",
       "moveThroughMail": "Move through mail and folders",
       "moveThroughMessages": "Move through messages and drafts",
       "newMail": "New email",
@@ -4200,7 +4218,9 @@
     "keys": {
       "inMailList": "above a mail list",
       "inReader": "in the reader",
-      "or": "or"
+      "or": "or",
+      "outsideComposer": "outside the composer",
+      "outsideReader": "outside the reader"
     },
     "subtitle": "Everything that matters stays under your fingers.",
     "title": "Keyboard shortcuts"
@@ -4458,6 +4478,16 @@
       "exported": "{filename} exported.",
       "failed": "Export failed: {error}",
       "filenameFallback": "Email"
+    },
+    "find": {
+      "close": "Close find",
+      "label": "Find in this conversation",
+      "next": "Next match",
+      "none": "No matches",
+      "placeholder": "Find in conversation",
+      "position": "{current} of {total}",
+      "positionCapped": "{current} of {total}+",
+      "previous": "Previous match"
     },
     "followUp": {
       "change": "Change follow-up…",

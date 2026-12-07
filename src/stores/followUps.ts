@@ -23,8 +23,22 @@ export const useFollowUpsStore = defineStore('followUps', () => {
     return result;
   });
 
+  let loaded = false;
+  let inflight: Promise<void> | null = null;
+
+  /** The reminders are known before one is set, so a thread never gets a second. */
+  async function ensureLoaded() {
+    if (loaded) return;
+    await (inflight ?? load());
+  }
+
   async function load() {
-    if (loading.value) return;
+    if (inflight) return inflight;
+    inflight = loadItems().finally(() => { inflight = null; });
+    return inflight;
+  }
+
+  async function loadItems() {
     if (!backendCommandsAvailable()) {
       items.value = [];
       return;
@@ -37,6 +51,7 @@ export const useFollowUpsStore = defineStore('followUps', () => {
         backendListFollowUps('due'),
       ]);
       items.value = [...due, ...pending].sort((a, b) => a.due_at.localeCompare(b.due_at));
+      loaded = true;
     } catch {
       // Reminder metadata is additive; a failed refresh must not make the mail
       // list fail or discard the last known due dates.
@@ -54,6 +69,7 @@ export const useFollowUpsStore = defineStore('followUps', () => {
    * reminder instead of stacking a second one: the row shows exactly one.
    */
   async function schedule(threadId: string, dueAt: string, note?: string | null) {
+    await ensureLoaded();
     const existing = byThread.value.get(threadId);
     const saved = await backendUpsertFollowUp({
       id: existing?.id ?? null,

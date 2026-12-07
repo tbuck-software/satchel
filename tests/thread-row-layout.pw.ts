@@ -38,7 +38,7 @@ test('keeps inbox columns aligned after resizing and hovering a row', async ({ p
   await expect(actions).toHaveCSS('opacity', '1');
   expect(await alignment()).toEqual([[12, 60], [12, 60]]);
   await second.locator('.thread-row-header').click();
-  await expect(second).toHaveAttribute('aria-selected', 'true');
+  await expect(second).toHaveAttribute('aria-current', 'true');
   await divider.hover();
   await expect(actions).toHaveCSS('opacity', '0');
   expect(await alignment()).toEqual([[12, 60], [12, 60]]);
@@ -138,7 +138,7 @@ for (const listWidth of [320, 364, 408]) {
     await away(); await settle();
     // open -> hover -> open
     await row(1).locator('.thread-row-header').click();
-    await expect(row(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(row(1)).toHaveAttribute('aria-current', 'true');
     await away(); await settle();
     await over(1); await settle();
     await over(0); await settle();

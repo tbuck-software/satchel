@@ -40,7 +40,7 @@ export interface OmniReminderChoice {
 export const useUiStore = defineStore('ui', () => {
   const inputMode = ref<InputMode>('normal');
   const omniOpen = ref(false);
-  const omniMode = ref<'default' | 'reminder'>('default');
+  const omniMode = ref<'default' | 'reminder' | 'followUp'>('default');
   const omniTargetThreadIds = ref<string[]>([]);
   /** Set when the reminder step picks a date for something other than a snooze. */
   const omniReminderChoice = ref<OmniReminderChoice | null>(null);
@@ -119,6 +119,18 @@ export const useUiStore = defineStore('ui', () => {
     omniMode.value = 'reminder';
     omniTargetThreadIds.value = ids;
     omniReminderChoice.value = choice;
+    omniOpen.value = true;
+    inputMode.value = 'insert';
+  }
+
+  /** The palette's date step, for a follow-up instead of a snooze. */
+  function openFollowUp(threadIds: string[]) {
+    const ids = Array.from(new Set(threadIds)).filter(Boolean);
+    if (ids.length === 0) return;
+    omniReminderFromPalette.value = false;
+    omniMode.value = 'followUp';
+    omniTargetThreadIds.value = ids;
+    omniReminderChoice.value = null;
     omniOpen.value = true;
     inputMode.value = 'insert';
   }
@@ -362,6 +374,7 @@ export const useUiStore = defineStore('ui', () => {
     newSendersExpanded,
     openOmni,
     openReminder,
+    openFollowUp,
     leaveOmniStep,
     showKeySequenceHint,
     clearKeySequenceHint,

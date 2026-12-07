@@ -6,6 +6,8 @@ import { useInvitesStore } from '@/stores/invites';
 import { useAccountsStore } from '@/stores/accounts';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useUiStore } from '@/stores/ui';
+import { useSettingsStore } from '@/stores/settings';
+import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
@@ -62,6 +64,7 @@ const confirmSeries = useInviteSeriesConfirm();
 
 const viewMode = computed(() => calendarUi.viewMode);
 const ui = useUiStore();
+const settings = useSettingsStore();
 /** The phone's month: a compact grid plus the picked day's agenda below it. */
 const phoneMonth = computed(() => ui.isMobile && viewMode.value === 'month');
 const agendaDays = computed(() => [anchor.value]);
@@ -377,23 +380,17 @@ function onFiles(event: Event) {
   target.value = '';
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  const tag = el.tagName?.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
-}
-
 function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  // Covers dialogs, the composer, text fields, chords and an armed `g` sequence.
+  if (pageKeyBlocked(event)) return;
   if (selected.value || quick.value || editorDraft.value) return;
-  if (isEditableTarget(event.target)) return;
-  if (event.key === 't') goToday();
+  const letters = settings.singleKeyShortcuts;
+  if (event.key === 't' && letters) goToday();
   else if (event.key === 'ArrowLeft') navigate(-1);
   else if (event.key === 'ArrowRight') navigate(1);
-  else if (event.key === '1') setViewMode('month');
-  else if (event.key === '2') setViewMode('week');
-  else if (event.key === '3') setViewMode('day');
+  else if (event.key === '1' && letters) setViewMode('month');
+  else if (event.key === '2' && letters) setViewMode('week');
+  else if (event.key === '3' && letters) setViewMode('day');
   else return;
   event.preventDefault();
 }

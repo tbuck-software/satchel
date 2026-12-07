@@ -2188,11 +2188,14 @@
     "omni": {
       "activateAccount": "Konto aktivieren",
       "ariaLabel": "Suche und Befehle",
+      "followUpPlaceholder": "Wann nachfassen? z. B. nächsten Freitag 9, in 3 Tagen …",
       "groups": {
         "accounts": "Konten",
         "app": "App",
         "commands": "Befehle",
         "contacts": "Kontakte",
+        "followUp": "Nachfassen",
+        "followUpForMany": "{count} E-Mails nachfassen",
         "mailActions": "E-Mail-Aktionen",
         "mails": "Mails",
         "navigation": "Navigation",
@@ -4052,6 +4055,10 @@
         "keywords": "ablegen verschieben ordner thema label file move",
         "label": "In Ordner oder Thema ablegen"
       },
+      "followUp": {
+        "keywords": "nachfassen erinnerung follow-up",
+        "label": "Nachfassen festlegen"
+      },
       "forward": {
         "keywords": "forward weiterleiten",
         "label": "Weiterleiten"
@@ -4115,6 +4122,10 @@
       "print": {
         "keywords": "drucken print pdf",
         "label": "Unterhaltung drucken"
+      },
+      "priority": {
+        "keywords": "priority priorität wichtig dringend",
+        "label": "Als Priorität markieren / Priorität entfernen"
       },
       "reply": {
         "keywords": "reply antwort",
@@ -4181,6 +4192,7 @@
     "footerHint": "zeigt Aktionen für die fokussierte E-Mail direkt in der Befehlspalette.",
     "goTo": "{view} öffnen",
     "groups": {
+      "calendar": "Kalender",
       "compose": "Verfassen",
       "more": "Feste Kombinationen",
       "navigation": "Navigation",
@@ -4188,7 +4200,13 @@
       "triage": "Triage"
     },
     "helper": {
+      "calendarStep": "Voriger / nächster Zeitraum",
+      "calendarToday": "Zu heute springen",
+      "calendarView": "Monats-, Wochen- oder Tagesansicht",
+      "findInMessage": "In der geöffneten Nachricht suchen",
+      "insertLink": "Link einfügen",
       "insertTemplate": "Vorlage einfügen",
+      "moveThroughLists": "Durch Entwürfe, Postausgang und Kontakte bewegen",
       "moveThroughMail": "Durch Mails und Ordner bewegen",
       "moveThroughMessages": "Durch Nachrichten und Entwürfe bewegen",
       "newMail": "Neue Mail",
@@ -4200,7 +4218,9 @@
     "keys": {
       "inMailList": "über einer Mailliste",
       "inReader": "im Reader",
-      "or": "oder"
+      "or": "oder",
+      "outsideComposer": "außerhalb des Verfassens",
+      "outsideReader": "außerhalb des Readers"
     },
     "subtitle": "Alles Wichtige bleibt direkt unter den Fingern.",
     "title": "Tastenkürzel"
@@ -4458,6 +4478,16 @@
       "exported": "{filename} exportiert.",
       "failed": "Export fehlgeschlagen: {error}",
       "filenameFallback": "E-Mail"
+    },
+    "find": {
+      "close": "Suche schließen",
+      "label": "In dieser Unterhaltung suchen",
+      "next": "Nächster Treffer",
+      "none": "Keine Treffer",
+      "placeholder": "In Unterhaltung suchen",
+      "position": "{current} von {total}",
+      "positionCapped": "{current} von {total}+",
+      "previous": "Vorheriger Treffer"
     },
     "followUp": {
       "change": "Nachfassen ändern …",

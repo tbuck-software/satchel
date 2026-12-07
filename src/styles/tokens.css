@@ -208,6 +208,17 @@
      stay legible — docking the composer. Not a general-purpose step. */
   --duration-spatial: 320ms;
 
+  /* Find in conversation: every match, and the one the bar is on. Mail frames read these too. */
+  --find-match-bg: color-mix(in srgb, var(--accent-amber) 45%, transparent);
+  --find-match-fg: var(--text-primary);
+  --find-current-bg: var(--accent-primary);
+  --find-current-fg: var(--text-on-accent);
+  /* In a mail frame the canvas is the sender's, so the pair is opaque and the same in both themes. */
+  --find-frame-match-bg: #fde68a;
+  --find-frame-match-fg: #1c1917;
+  --find-frame-current-bg: #fb923c;
+  --find-frame-current-fg: #1c1917;
+
   /* Legacy compatibility */
   --bg-primary: var(--bg-base);
   --bg-secondary: var(--bg-surface);

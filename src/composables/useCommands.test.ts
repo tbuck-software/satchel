@@ -96,6 +96,8 @@ describe('reader actions in the palette', () => {
       sweepSender: vi.fn(),
       toggleTranslation: vi.fn(() => true),
       translationAvailable: false,
+      openFind: vi.fn(() => true),
+      closeFind: vi.fn(() => false),
       print: vi.fn(),
       exportThread: vi.fn(),
     };
@@ -128,6 +130,8 @@ describe('reader actions in the palette', () => {
       sweepSender: vi.fn(),
       toggleTranslation: vi.fn(() => true),
       translationAvailable: false,
+      openFind: vi.fn(() => true),
+      closeFind: vi.fn(() => false),
       print: vi.fn(),
       exportThread: vi.fn(),
     };

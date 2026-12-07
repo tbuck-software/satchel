@@ -2,7 +2,7 @@
 import AddContactDialog from '@/components/contacts/AddContactDialog.vue';
 import ListRowButton from '@/components/ui/ListRowButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { Mails, Pin, Settings, UserPlus, Users } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import Avatar from '@/components/common/Avatar.vue';
@@ -24,6 +24,12 @@ import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import { useComposerStore } from '@/stores/composer';
 import { useI18n } from 'vue-i18n';
+import { useConfirm } from '@/composables/useConfirm';
+import { useToast } from '@/composables/useToast';
+import PersonProfileSheet from '@/components/contacts/PersonProfileSheet.vue';
+import type { Participant } from '@/types/mail';
+import { usePageListKeys } from '@/composables/usePageListKeys';
+import { transportErrorLabel } from '@/utils/transportLabels';
 import { startContactDrag } from '@/utils/contactDrag';
 import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
 
@@ -43,6 +49,8 @@ const addressBook = useContactsStore();
 const settings = useSettingsStore();
 const ui = useUiStore();
 const composer = useComposerStore();
+const toast = useToast();
+const { ask } = useConfirm();
 const addingContact = ref(false);
 const search = ref('');
 
@@ -191,6 +199,42 @@ function openContact(email: string) {
   threads.openContact(email);
   void router.push({ name: 'inbox' });
 }
+
+/** Same confirmation and wording as the profile sheet; only a stored contact can go. */
+async function deleteContact(email: string) {
+  if (!addressBook.byEmail.has(email.trim().toLowerCase())) return;
+  const confirmed = await ask({
+    title: t('contacts.profile.deleteTitle'),
+    body: t('contacts.profile.deleteConfirm', { email }),
+    confirmLabel: t('common.delete'),
+    tone: 'danger',
+  });
+  if (!confirmed) return;
+  try {
+    await addressBook.remove(email);
+  } catch (error) {
+    toast.error(t('contacts.profile.deleteFailed', { error: transportErrorLabel(error) }));
+  }
+}
+
+const scrollRef = ref<HTMLElement | null>(null);
+const profilePerson = ref<Participant | null>(null);
+/** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
+let profileOpener: HTMLElement | null = null;
+function openProfile(email: string) {
+  const contact = contactGroups.value.flatMap((group) => group.contacts).find((item) => item.email === email);
+  profileOpener = document.activeElement as HTMLElement | null;
+  profilePerson.value = { name: contact?.name ?? '', email };
+  // The sheet does not trap focus; without this the next key still lands on the row behind it.
+  void nextTick(() => document.querySelector<HTMLElement>('.person-profile button')?.focus());
+}
+function closeProfile() {
+  profilePerson.value = null;
+  const opener = profileOpener;
+  profileOpener = null;
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+}
+usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => void deleteContact(email) });
 </script>
 
 <template>
@@ -257,7 +301,7 @@ function openContact(email: string) {
     <div class="contact-search">
       <SearchInput id="contact-search" v-model="search" :label="t('contacts.search')" :placeholder="t('contacts.search')" />
     </div>
-    <div class="contacts-view__scroll">
+    <div ref="scrollRef" class="contacts-view__scroll">
       <div v-if="filteredCount" class="contact-list">
         <section v-for="group in contactGroups" :key="group.label" class="contact-group" :aria-label="group.label">
           <SectionHeading :label="group.label" />
@@ -265,6 +309,7 @@ function openContact(email: string) {
             v-for="contact in group.contacts"
             class="contact-row"
             :key="contact.email"
+            :data-page-row="contact.email"
             :title="[contact.name, contact.email, contact.context].filter(Boolean).join('\n')"
             :draggable="!ui.isMobile"
             @dragstart="startContactDrag($event, [{ email: contact.email, name: contact.name }])"
@@ -311,6 +356,13 @@ function openContact(email: string) {
       </EmptyState>
     </div>
     <AddContactDialog v-if="addingContact" @dismiss="addingContact = false" />
+    <PersonProfileSheet
+      v-if="profilePerson"
+      open
+      :person="profilePerson"
+      @dismiss="closeProfile"
+      @navigate="profilePerson = null"
+    />
   </section>
 </template>
 

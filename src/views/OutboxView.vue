@@ -6,6 +6,7 @@ import { useComposerStore } from '@/stores/composer';
 import { useOutboxStore } from '@/stores/outbox';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import { usePageListKeys } from '@/composables/usePageListKeys';
 import ListDetailLayout from '@/components/layout/ListDetailLayout.vue';
 import {
   OUTBOX_STATUS_ORDER,
@@ -264,12 +265,32 @@ async function cancel(item: BackendOutboxItem) {
     busy.value = next;
   }
 }
+
+const listRef = ref<HTMLElement | null>(null);
+// Enter edits what can be edited and shows the rest; Delete cancels
+// or dismisses it through the same path (and its confirmation) as the button.
+usePageListKeys({
+  container: listRef,
+  current: () => selectedId.value,
+  // On a phone a selected row covers the list; only Enter should do that.
+  onMove: (id) => { if (!ui.isSinglePane) selectedId.value = id; },
+  open: (id) => {
+    const item = outbox.items.find((candidate) => candidate.id === id);
+    if (!item) return;
+    if (outboxActionCanBeReopenedAsDraft(item.action_type, item.status)) void openAsDraft(item);
+    else selectedId.value = id;
+  },
+  remove: (id) => {
+    const item = outbox.items.find((candidate) => candidate.id === id);
+    if (item && canDiscard(item)) void cancel(item);
+  },
+});
 </script>
 
 <template>
   <ListDetailLayout :has-detail="!!selectedItem">
     <template #list>
-    <section class="outbox">
+    <section ref="listRef" class="outbox">
     <!-- Phone: the same large title as the mail lists, so the Outbox is one
          of them and the switcher is where it is everywhere else. -->
     <LargeTitleHeader
@@ -337,6 +358,8 @@ async function cancel(item: BackendOutboxItem) {
                 'row--active': item.id === selectedId,
               }"
               :aria-current="item.id === selectedId ? 'true' : undefined"
+              :data-page-row="item.id"
+              tabindex="-1"
               @click="selectedId = item.id"
             >
               <!-- The same lead as an inbox row: who it goes to, with the queue

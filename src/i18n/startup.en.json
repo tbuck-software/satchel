@@ -1145,6 +1145,10 @@
         "keywords": "file move folder topic label",
         "label": "File in a folder or topic"
       },
+      "followUp": {
+        "keywords": "follow up reminder nudge",
+        "label": "Set a follow-up"
+      },
       "forward": {
         "keywords": "forward",
         "label": "Forward"
@@ -1208,6 +1212,10 @@
       "print": {
         "keywords": "print paper pdf",
         "label": "Print conversation"
+      },
+      "priority": {
+        "keywords": "priority important urgent",
+        "label": "Mark as priority / remove priority"
       },
       "reply": {
         "keywords": "reply",

@@ -22,6 +22,10 @@ export interface ThreadReaderCommands {
   toggleTranslation: () => boolean;
   /** Whether the focused message can be translated right now. Read reactively. */
   readonly translationAvailable: boolean;
+  /** Opens the find bar over the conversation, or refocuses it when it is open; false when the reader is hidden. */
+  openFind: () => boolean;
+  /** Closes the find bar; false when it was not open. */
+  closeFind: () => boolean;
   print: (scope: ReaderMessageScope) => unknown;
   exportThread: (format: ReaderExportFormat) => unknown;
 }

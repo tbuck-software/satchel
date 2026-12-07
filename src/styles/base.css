@@ -122,3 +122,14 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Matches of find in conversation, painted by the Custom Highlight API (utils/readerFind.ts). */
+::highlight(satchel-find) {
+  background-color: var(--find-match-bg);
+  color: var(--find-match-fg);
+}
+
+::highlight(satchel-find-current) {
+  background-color: var(--find-current-bg);
+  color: var(--find-current-fg);
+}

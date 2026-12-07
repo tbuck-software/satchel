@@ -57,6 +57,8 @@ import { registerThreadMessageKeyboardNavigation } from '@/composables/useThread
 import { registerThreadReaderCommands } from '@/composables/useThreadReaderCommands';
 import { useToast } from '@/composables/useToast';
 import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
+import { useReaderFind } from '@/composables/useReaderFind';
+import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
@@ -292,6 +294,81 @@ const replyInReader = computed(() =>
 const replyFoot = ref<HTMLElement | null>(null);
 const readingColumn = ref<HTMLElement | null>(null);
 useReaderSelectAll({ root: readingColumn, focusedMessageId, enabled: () => !ui.modalOpen });
+
+/** Polls for something a reveal is waiting to mount; null once the wait runs out. */
+function untilFound<T>(get: () => T | null | undefined, timeout = 2000): Promise<T | null> {
+  const started = performance.now();
+  return new Promise((resolve) => {
+    const poll = () => {
+      const value = get();
+      if (value) resolve(value);
+      else if (performance.now() - started > timeout) resolve(null);
+      else requestAnimationFrame(poll);
+    };
+    poll();
+  });
+}
+
+/** Opens the message and its quoted history so a match inside it is on the page. */
+async function revealForFind(messageId: string) {
+  expandedThread.value = true;
+  setMessagesOpen([messageId], true);
+  // The focused message always keeps its renderer mounted.
+  focusedMessageId.value = messageId;
+  await nextTick();
+  const element = await untilFound(() => readingColumn.value
+    ?.querySelector<HTMLElement>(`[data-thread-message-id="${CSS.escape(messageId)}"]`));
+  if (!element) return;
+  element.scrollIntoView?.({ block: 'nearest' });
+  await untilFound(() => element.querySelector('[data-reader-body]'));
+  for (const details of element.querySelectorAll<HTMLDetailsElement>('details.quote-part')) details.open = true;
+}
+
+// Counted in the messages' own text, so folded and not yet mounted ones count too.
+const find = useReaderFind(readingColumn, {
+  async messages() {
+    const sent = messages.value.filter((message) => !message.isDraft);
+    let loaded: readonly Message[] = sent;
+    if (props.threadId) {
+      try {
+        loaded = await messagesStore.messagesForExport(props.threadId, sent.map((message) => message.id));
+      } catch {
+        // A body that will not load is searched as far as it got.
+      }
+    }
+    return loaded.map((message) => ({ id: message.id, html: message.bodyHtml, text: message.bodyText ?? '' }));
+  },
+  reveal: revealForFind,
+});
+watch(
+  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}`).join('|'),
+  () => find.refreshSource(),
+);
+const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);
+/** False while several threads are selected: the reader is hidden then and Cmd+F belongs to the palette. */
+function openFind(): boolean {
+  if (showSelectionSummary.value) return false;
+  find.open();
+  findBar.value?.focus();
+  // The bar mounts on the next tick; `focus` above only reaches one already there.
+  void nextTick(() => findBar.value?.focus());
+  return true;
+}
+function dismissFind() {
+  find.close();
+  // Back to the message the reader was on, so the next key lands in the conversation.
+  void nextTick(() => {
+    const column = readingColumn.value;
+    const target = column?.querySelector<HTMLElement>(`[data-thread-message-id="${CSS.escape(focusedMessageId.value)}"]`)
+      ?? column?.querySelector<HTMLElement>('[data-thread-message-id]');
+    target?.focus({ preventScroll: true });
+  });
+}
+function closeFind(): boolean {
+  if (!find.isOpen.value) return false;
+  dismissFind();
+  return true;
+}
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
 
@@ -654,6 +731,8 @@ const actionIds = computed(() => threadActionTargets(threadsStore.selectedThread
 const canDelete = computed(() => threadActions.canTrash(actionIds.value));
 const selectionCount = computed(() => threadsStore.selectedThreadIds?.length ?? 0);
 const showSelectionSummary = computed(() => selectionCount.value > 1 && !ui.isMobile);
+// The reader is hidden under a multi-selection, and another thread has other text: the search ends.
+watch([showSelectionSummary, () => props.threadId], () => find.close());
 const actionUnread = computed(() => actionIds.value.some(id => (threadsStore.find(id)?.unreadCount ?? 0) > 0));
 const actionPinned = computed(() => actionIds.value.every(id => threadsStore.find(id)?.isStarred));
 /** Done on mail that is done already does nothing; the toolbar offers the way back instead. */
@@ -895,6 +974,8 @@ onBeforeUnmount(registerThreadReaderCommands({
       : defaultFocusedMessageId();
     return messageCanTranslate(id);
   },
+  openFind,
+  closeFind,
   print: printThread,
   exportThread,
 }));
@@ -1136,6 +1217,19 @@ function showEntireThread() {
       <div class="mobile-top-meta">
         <span class="mobile-top-count">{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
       </div>
+    </div>
+
+    <div v-if="find.isOpen.value" class="thread-find-row">
+      <ThreadFindBar
+        ref="findBar"
+        v-model="find.query.value"
+        :count="find.count.value"
+        :index="find.index.value"
+        :capped="find.capped.value"
+        @next="find.next"
+        @prev="find.prev"
+        @close="dismissFind"
+      />
     </div>
 
     <!-- ═══ SCROLLABLE CONTENT ═══ -->
@@ -1389,6 +1483,13 @@ function showEntireThread() {
 /* The column's left edge is the content's side padding, or half of what is
    left beside 48rem once the pane is wider; the toolbar pads itself by
    --space-xl, so the frame adds the difference. */
+.thread-find-row {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding: var(--space-xs) var(--space-lg);
+}
+
 .thread-toolbar-frame {
   flex-shrink: 0;
   padding-inline: max(

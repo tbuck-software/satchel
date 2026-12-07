@@ -9,6 +9,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useThreadsStore } from '@/stores/threads';
 import { useConnectionStore } from '@/stores/connection';
 import { useDraftActions } from '@/composables/useDraftActions';
+import { usePageListKeys } from '@/composables/usePageListKeys';
 import AppButton from '@/components/ui/AppButton.vue';
 import CountBadge from '@/components/ui/CountBadge.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -170,12 +171,25 @@ function exactTime(value?: string | null): string {
 async function discardDraft(id: string) {
   await draftActions.discard(id);
 }
+
+const listRef = ref<HTMLElement | null>(null);
+// Same actions as the row's buttons: Enter edits, Delete discards with its undo.
+usePageListKeys({
+  container: listRef,
+  current: () => selectedId.value,
+  onMove: (id) => { if (!ui.isSinglePane) selectedId.value = id; },
+  open: (id) => {
+    const draft = drafts.sorted.find((candidate) => candidate.id === id);
+    if (draft && !draft.content_error) void composer.openDraft(id);
+  },
+  remove: (id) => void discardDraft(id),
+});
 </script>
 
 <template>
   <ListDetailLayout :has-detail="!!selectedDraft">
     <template #list>
-    <div class="drafts">
+    <div ref="listRef" class="drafts">
       <PaneHeader :title="$t('drafts.title')" :subtitle="subtitle" :count="drafts.sorted.length">
         <template #actions>
           <AppButton size="sm" variant="soft" @click="composer.openNew()">{{ $t('drafts.newMail') }}</AppButton>
@@ -224,6 +238,7 @@ async function discardDraft(id: string) {
               >
                 <CardButton
                   class="row__open"
+                  :data-page-row="draft.id"
                   @click="selectedId = draft.id"
                   @dblclick="!draft.content_error && composer.openDraft(draft.id)"
                 >

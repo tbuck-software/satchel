@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+vi.mock('@/composables/usePageListKeys', () => ({ usePageListKeys: vi.fn() }));
 import { defineComponent, nextTick, reactive } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

@@ -1511,3 +1511,25 @@ describe('insert my availability', () => {
   });
 });
 
+
+describe('composer-owned chords', () => {
+  it('opens the template picker on Cmd+Shift+T and keeps the event from the global handler', async () => {
+    const wrapper = render();
+    await flushPromises();
+    expect(wrapper.findComponent({ name: 'TemplatePicker' }).exists()).toBe(false);
+
+    const subject = wrapper.get('.compose-subject');
+    await subject.trigger('keydown', { key: 'T', metaKey: true, shiftKey: true });
+
+    expect(wrapper.findComponent({ name: 'TemplatePicker' }).exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('does not open the template picker on a plain Cmd+T', async () => {
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('.compose-subject').trigger('keydown', { key: 't', metaKey: true });
+    expect(wrapper.findComponent({ name: 'TemplatePicker' }).exists()).toBe(false);
+    wrapper.unmount();
+  });
+});

@@ -737,7 +737,13 @@ const baseMessages: Message[] = [
     from: { name: 'Engineering', email: 'eng@satchel.dev' },
     to: [{ name: 'Tom', email: 'tom@satchel.dev' }],
     subject: 'Team standup notes',
-    bodyText: 'Highlights: cache invalidation fix merged, release postponed by one day.',
+    // Long enough that two mentions of the fix sit screens apart (find in conversation).
+    bodyText: [
+      'Highlights: cache invalidation fix merged, release postponed by one day.',
+      ...Array.from({ length: 70 }, (_, index) => `Agenda item ${index + 1}: walk through the open pull requests and the on-call handover.`),
+      'Follow-up: the cache invalidation fix still needs a regression test.',
+      'On Mon, 5 Oct 2026, Ops <ops@satchel.dev> wrote:\n> delivery reference 48271\n> please confirm once it is out',
+    ].join('\n\n'),
     timestamp: new Date(Date.now() - 3 * 60 * 60_000).toISOString(),
     isRead: false,
     attachments: [],
@@ -752,7 +758,8 @@ const baseMessages: Message[] = [
     subject: 'Google AI Studio quota warning',
     bodyText: 'Your usage is approaching the daily quota for Gemini API calls.',
     bodyHtml: '<p>Your usage is approaching the daily quota for Gemini API calls.</p>'
-      + '<ul><li>Requests today: 1,840 of 2,000</li><li>Quota resets at midnight UTC</li></ul>',
+      + '<ul><li>Requests today: 1,840 of 2,000</li><li>Quota resets at midnight UTC</li></ul>'
+      + '<div class="gmail_quote"><div>On Mon, Ops wrote:</div><blockquote>ticket reference 77310 is still open</blockquote></div>',
     timestamp: new Date(Date.now() - 48 * 60_000).toISOString(),
     isRead: true,
     attachments: [],
@@ -850,6 +857,12 @@ baseMessages.push(...knownCorrespondents.flatMap(({ id, subject, sender, snippet
     attachments: [],
   },
 ]));
+
+// An earlier message with a remote image: the reader blocks it, and Find must not fetch it either.
+const trackedEarlier = baseMessages.find((message) => message.id === 'm-th-31-sent');
+if (trackedEarlier) {
+  trackedEarlier.bodyHtml = `<p>${trackedEarlier.bodyText}</p><img src="https://tracker.example.test/pixel.png" width="1" height="1" alt="">`;
+}
 
 const seededMessagesByThread = baseMessages.reduce<Record<string, Message[]>>((acc, message) => {
   const list = acc[message.threadId] ?? [];

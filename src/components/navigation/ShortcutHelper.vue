@@ -108,6 +108,7 @@ const fixedGroups = computed<ShortcutGroup[]>(() => {
   // Shift extends a bare letter binding; see `matchesRangeNavigation`.
   const shifted = (binding: string) => (binding ? `shift+${binding}` : '');
   const inReader = t('shortcuts.keys.inReader');
+  const letters = settings.singleKeyShortcuts;
   const items: ShortcutRow[] = [
     { keys: pair('arrowup', 'arrowdown'), description: t('shortcuts.helper.moveThroughMail') },
     {
@@ -116,6 +117,7 @@ const fixedGroups = computed<ShortcutGroup[]>(() => {
     },
     { keys: pair(next, prev), description: t('shortcuts.helper.moveThroughMessages'), scope: inReader },
     { keys: pair(shifted(next), shifted(prev)), description: t('shortcuts.helper.prevNextThread'), scope: inReader },
+    { keys: pair(next, prev), description: t('shortcuts.helper.moveThroughLists') },
     { keys: either('enter'), description: t('shortcuts.actions.openItem.label') },
     { keys: either('escape'), description: t('shortcuts.actions.leaveItem.label') },
     { keys: either('backspace', 'delete'), description: t('common.delete') },
@@ -132,13 +134,27 @@ const fixedGroups = computed<ShortcutGroup[]>(() => {
         { keys: either('mod+n'), description: t('shortcuts.helper.newMail') },
         { keys: either('mod+enter'), description: t('ui.send') },
         { keys: either('mod+shift+t'), description: t('shortcuts.helper.insertTemplate') },
+        { keys: either('mod+k'), description: t('shortcuts.helper.insertLink') },
+      ],
+    },
+    {
+      title: t('shortcuts.groups.calendar'),
+      items: [
+        // The letters follow the single-key switch; the arrows do not.
+        ...(letters ? [{ keys: either('t'), description: t('shortcuts.helper.calendarToday') }] : []),
+        { keys: pair('arrowleft', 'arrowright'), description: t('shortcuts.helper.calendarStep') },
+        ...(letters
+          ? [{ keys: [[bindingKeycaps('1'), bindingKeycaps('2'), bindingKeycaps('3')]], description: t('shortcuts.helper.calendarView') }]
+          : []),
       ],
     },
     {
       title: t('shortcuts.groups.search'),
       items: [
         { keys: either('/'), description: t('shortcuts.helper.searchList'), scope: t('shortcuts.keys.inMailList') },
-        { keys: either('mod+k', 'mod+f'), description: t('shortcuts.actions.openCommandPalette.label') },
+        { keys: either('mod+k'), description: t('shortcuts.actions.openCommandPalette.label'), scope: t('shortcuts.keys.outsideComposer') },
+        { keys: either('mod+f'), description: t('shortcuts.helper.findInMessage'), scope: inReader },
+        { keys: either('mod+f'), description: t('shortcuts.actions.openCommandPalette.label'), scope: t('shortcuts.keys.outsideReader') },
         { keys: either('mod+enter'), description: t('nav.omni.showAll') },
         { keys: either('tab'), description: t('shortcuts.helper.paletteGroups') },
       ],

@@ -89,6 +89,16 @@
         "failed": "Export failed: {error}",
         "filenameFallback": "Email"
       },
+      "find": {
+        "close": "Close find",
+        "label": "Find in this conversation",
+        "next": "Next match",
+        "none": "No matches",
+        "placeholder": "Find in conversation",
+        "position": "{current} of {total}",
+        "positionCapped": "{current} of {total}+",
+        "previous": "Previous match"
+      },
       "followUp": {
         "done": "Follow-up done",
         "due": "Follow-up due",
@@ -368,6 +378,16 @@
         "exported": "{filename} exportiert.",
         "failed": "Export fehlgeschlagen: {error}",
         "filenameFallback": "E-Mail"
+      },
+      "find": {
+        "close": "Suche schließen",
+        "label": "In dieser Unterhaltung suchen",
+        "next": "Nächster Treffer",
+        "none": "Keine Treffer",
+        "placeholder": "In Unterhaltung suchen",
+        "position": "{current} von {total}",
+        "positionCapped": "{current} von {total}+",
+        "previous": "Vorheriger Treffer"
       },
       "followUp": {
         "done": "Nachfassen erledigt",
