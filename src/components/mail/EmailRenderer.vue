@@ -111,9 +111,12 @@ const senderAccepted = computed(() => {
   if (imagePolicy.state.mode !== 'accepted') return false;
   const email = props.senderEmail?.trim().toLowerCase();
   if (!email) return false;
+  const domain = senderDomain(email);
+  // Same rule as the allow-list: a forged From must not inherit the verdict.
+  const authenticated = props.trustedDmarcPass || imagePolicy.state.unverifiedDomains.has(domain);
   return (
-    Boolean(settings.acceptedSenders[email]) ||
-    (props.trustedDmarcPass && Boolean(settings.acceptedDomains[senderDomain(email)]))
+    authenticated &&
+    (Boolean(settings.acceptedSenders[email]) || Boolean(settings.acceptedDomains[domain]))
   );
 });
 const imagesEffectivelyAllowed = computed(
