@@ -643,7 +643,7 @@ function removeQuotedHistory() {
   transaction.run();
 }
 
-defineExpose({ focusEditor, openLinkDialog, insertHtml, insertText, insertAttachmentImage, removeAttachmentImage, removeQuotedHistory });
+defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, removeAttachmentImage, removeQuotedHistory });
 </script>
 
 <template>
