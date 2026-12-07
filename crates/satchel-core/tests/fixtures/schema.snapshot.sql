@@ -30,6 +30,7 @@ index idx_mail_merge_recipients_job_status: CREATE INDEX idx_mail_merge_recipien
 index idx_mail_merge_recipients_queue: CREATE INDEX idx_mail_merge_recipients_queue ON mail_merge_recipients(queue_id) WHERE queue_id IS NOT NULL
 index idx_message_addresses_email_thread: CREATE INDEX idx_message_addresses_email_thread ON message_addresses(email, thread_id, message_id)
 index idx_messages_account: CREATE INDEX idx_messages_account ON messages(account_id)
+index idx_messages_account_date: CREATE INDEX idx_messages_account_date ON messages(account_id, date, id)
 index idx_messages_account_in_reply_to: CREATE INDEX idx_messages_account_in_reply_to ON messages(account_id, in_reply_to) WHERE in_reply_to IS NOT NULL
 index idx_messages_account_msgid: CREATE INDEX idx_messages_account_msgid ON messages(account_id, message_id_header)
 index idx_messages_account_remote: CREATE INDEX idx_messages_account_remote ON messages(account_id, remote_id)

@@ -357,6 +357,21 @@ const SUBJECT_FALLBACK_WINDOW_DAYS: i64 = 30;
 /// "Termin" and "Rechnung" are what unrelated senders happen to write.
 const SUBJECT_FALLBACK_MIN_LEN: usize = 12;
 
+/// Served by `idx_messages_account_date`; a test pins the plan.
+const SUBJECT_FALLBACK_SQL: &str = "SELECT thread_id, COALESCE(subject, ''), from_address,
+                COALESCE(to_addresses, '[]')
+         FROM messages
+         WHERE account_id = ? AND LOWER(TRIM(COALESCE(subject, ''))) LIKE '%' || ?
+           AND NULLIF(TRIM(thread_id), '') IS NOT NULL
+           AND date >= ? AND date <= ?
+           AND NOT EXISTS (
+             SELECT 1 FROM messages chat_messages
+             WHERE chat_messages.thread_id = messages.thread_id
+               AND chat_messages.chat_version IS NOT NULL
+           )
+         ORDER BY date DESC, id DESC
+         LIMIT 200";
+
 /// Last-resort IMAP grouping for servers or legacy rows without usable reply
 /// headers. It is deliberately conservative, and every one of the four
 /// conditions is load-bearing: the subject must be normalized-equal and long
@@ -407,28 +422,14 @@ pub async fn resolve_imap_subject_thread_connection(
         return Ok(None);
     };
 
-    let candidates = sqlx::query_as::<_, (String, String, String, String)>(
-        "SELECT thread_id, COALESCE(subject, ''), from_address,
-                COALESCE(to_addresses, '[]')
-         FROM messages
-         WHERE account_id = ? AND LOWER(TRIM(COALESCE(subject, ''))) LIKE '%' || ?
-           AND NULLIF(TRIM(thread_id), '') IS NOT NULL
-           AND date >= ? AND date <= ?
-           AND NOT EXISTS (
-             SELECT 1 FROM messages chat_messages
-             WHERE chat_messages.thread_id = messages.thread_id
-               AND chat_messages.chat_version IS NOT NULL
-           )
-         ORDER BY date DESC, id DESC
-         LIMIT 200",
-    )
-    .bind(account_id)
-    .bind(&subject)
-    .bind(&window.0)
-    .bind(&window.1)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|err| err.to_string())?;
+    let candidates = sqlx::query_as::<_, (String, String, String, String)>(SUBJECT_FALLBACK_SQL)
+        .bind(account_id)
+        .bind(&subject)
+        .bind(&window.0)
+        .bind(&window.1)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|err| err.to_string())?;
 
     for (thread_id, candidate_subject, from, to) in candidates {
         if normalized_reply_subject(&candidate_subject) != subject {
@@ -1565,5 +1566,29 @@ mod tests {
 
         let plain = synthetic_classification_headers(&envelope("m-1"), "INBOX");
         assert_eq!(plain, "INBOX");
+    }
+
+    #[tokio::test]
+    async fn the_subject_fallback_query_searches_the_date_window_without_sorting() {
+        use crate::sync::thread_resolution::SUBJECT_FALLBACK_SQL;
+        use sqlx::Row;
+        let pool = reply_merge_pool().await;
+        let plan: Vec<String> = sqlx::query(&format!("EXPLAIN QUERY PLAN {SUBJECT_FALLBACK_SQL}"))
+            .bind("a")
+            .bind("hello")
+            .bind("2026-01-01")
+            .bind("2026-02-01")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect();
+        let plan = plan.join("\n");
+        assert!(
+            plan.contains("idx_messages_account_date (account_id=? AND date>? AND date<?)"),
+            "{plan}"
+        );
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     }
 }
