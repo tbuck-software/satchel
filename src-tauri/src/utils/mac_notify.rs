@@ -32,7 +32,8 @@ use objc2_user_notifications::{
     UNMutableNotificationContent, UNNotification, UNNotificationAction,
     UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSound, UNTextInputNotificationAction, UNTextInputNotificationResponse,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -43,9 +44,13 @@ const CATEGORY_MAIL: &str = "satchel.mail";
 const ACTION_ARCHIVE: &str = "satchel.archive";
 const ACTION_TRASH: &str = "satchel.trash";
 const ACTION_READ: &str = "satchel.read";
+/// Text-input action: the reply typed into the banner.
+const ACTION_REPLY: &str = "satchel.reply";
 
 /// Key under which the thread id travels in the notification's `userInfo`.
 const USER_INFO_THREAD_ID: &str = "thread_id";
+/// The message the banner announces; a quick reply answers this one.
+const USER_INFO_MESSAGE_ID: &str = "message_id";
 
 /// Set once the delegate is installed. Delivery before that point would drop
 /// clicks on the floor, so [`deliver`] refuses to run until it is true.
@@ -166,8 +171,7 @@ pub fn init(app: AppHandle) {
 
 /// The quick actions shown on a mail notification.
 ///
-/// `Destructive` paints the delete action red; none of the three carry
-/// `Foreground`, so
+/// `Destructive` paints the delete action red; none carry `Foreground`, so
 /// acting on a mail never yanks the app in front of whatever the user is doing.
 fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
     let strings = crate::commands::ui_strings::current();
@@ -179,7 +183,16 @@ fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
         )
     };
 
+    let reply = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+        &NSString::from_str(ACTION_REPLY),
+        &NSString::from_str(&strings.notification_reply),
+        UNNotificationActionOptions::empty(),
+        &NSString::from_str(&strings.notification_reply_send),
+        &NSString::from_str(&strings.notification_reply_placeholder),
+    );
+
     let actions = NSArray::from_retained_slice(&[
+        reply.into_super(),
         action(
             ACTION_ARCHIVE,
             &strings.notification_archive,
@@ -387,8 +400,14 @@ pub async fn deliver(
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
 
-        let keys = [&*NSString::from_str(USER_INFO_THREAD_ID)];
-        let values = [&*NSString::from_str(thread_id)];
+        let keys = [
+            &*NSString::from_str(USER_INFO_THREAD_ID),
+            &*NSString::from_str(USER_INFO_MESSAGE_ID),
+        ];
+        let values = [
+            &*NSString::from_str(thread_id),
+            &*NSString::from_str(event_id),
+        ];
         let user_info: Retained<NSDictionary> = unsafe {
             Retained::cast_unchecked(NSDictionary::from_slices::<NSString>(&keys, &values))
         };
@@ -512,6 +531,14 @@ fn handle_response(response: &UNNotificationResponse) {
         return;
     };
 
+    let message_id = user_info
+        .objectForKey(&NSString::from_str(USER_INFO_MESSAGE_ID))
+        .and_then(|value| value.downcast::<NSString>().ok())
+        .map(|value| value.to_string());
+    let reply_text = response
+        .downcast_ref::<UNTextInputNotificationResponse>()
+        .map(|typed| typed.userText().to_string());
+
     let action = response.actionIdentifier().to_string();
     // SAFETY: reading framework string constants.
     let default_action =
@@ -521,6 +548,11 @@ fn handle_response(response: &UNNotificationResponse) {
         ACTION_ARCHIVE => run_thread_action(app.clone(), thread_id, ThreadAction::Archive),
         ACTION_TRASH => run_thread_action(app.clone(), thread_id, ThreadAction::Trash),
         ACTION_READ => run_thread_action(app.clone(), thread_id, ThreadAction::MarkRead),
+        ACTION_REPLY => {
+            if let (Some(message_id), Some(text)) = (message_id, reply_text) {
+                run_quick_reply(app.clone(), message_id, text);
+            }
+        }
         other if other == default_action => {
             crate::commands::tray::show_main(app);
             crate::commands::notification_navigation::focus_thread(app, thread_id);
@@ -599,6 +631,56 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
                     &strings
                         .notification_action_not_applied_message
                         .replace("{action}", &label),
+                );
+            }
+        }
+    });
+}
+
+/// Queue the typed reply through the outbox (undo window applies), then mark
+/// the thread read like any other quick action. Never sends directly.
+fn run_quick_reply(app: AppHandle, message_id: String, text: String) {
+    tauri::async_runtime::spawn(async move {
+        let pool = app.state::<sqlx::SqlitePool>();
+        let state = app.state::<crate::AppState>();
+        let result = crate::commands::notification_reply::queue_reply(
+            &app,
+            &pool,
+            &state,
+            &message_id,
+            &text,
+        )
+        .await;
+        match result {
+            Ok(thread_id) => {
+                let ids = vec![thread_id.clone()];
+                if let Err(err) = crate::commands::threads::set_threads_read(
+                    pool,
+                    state,
+                    crate::commands::threads::UpdateThreadsReadInput {
+                        thread_ids: ids,
+                        is_read: true,
+                    },
+                )
+                .await
+                {
+                    tracing::warn!(target: "notify", "quick reply: mark read failed: {err}");
+                }
+                dismiss_threads(vec![thread_id.clone()]);
+                let _ = app.emit(
+                    "thread:updated",
+                    serde_json::json!({ "thread_id": thread_id }),
+                );
+            }
+            Err(err) => {
+                tracing::error!(target: "notify", "quick reply failed: {err}");
+                let strings = crate::commands::ui_strings::current();
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_action_failed_title,
+                    &strings
+                        .notification_action_not_applied_message
+                        .replace("{action}", &strings.notification_reply),
                 );
             }
         }

@@ -120,6 +120,8 @@ function useNativeUiStrings(): void {
       notification_new_message: t('nativeUi.notifications.newMessage'),
       notification_syncing: t('nativeUi.notifications.syncing'),
       notification_reply: t('nativeUi.notifications.reply'),
+      notification_reply_send: t('nativeUi.notifications.replySend'),
+      notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
       notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
       notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
       notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),

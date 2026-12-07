@@ -36,6 +36,8 @@ fn english() -> UiStrings {
         notification_new_message: "New message".into(),
         notification_syncing: "Syncing content".into(),
         notification_reply: "Reply".into(),
+        notification_reply_send: "Send".into(),
+        notification_reply_placeholder: "Your reply".into(),
         notification_summary: "{count} new emails".into(),
         notification_background_sync_channel: "Background sync".into(),
         notification_background_sync_description: "Keeps the connection open for new email".into(),
@@ -92,6 +94,8 @@ fn german() -> UiStrings {
         notification_new_message: "Neue Nachricht".into(),
         notification_syncing: "Inhalte werden synchronisiert".into(),
         notification_reply: "Antworten".into(),
+        notification_reply_send: "Senden".into(),
+        notification_reply_placeholder: "Deine Antwort".into(),
         notification_summary: "{count} neue E-Mails".into(),
         notification_background_sync_channel: "Hintergrund-Synchronisierung".into(),
         notification_background_sync_description: "Hält die Verbindung für neue E-Mails offen"

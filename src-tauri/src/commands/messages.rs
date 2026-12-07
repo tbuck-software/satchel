@@ -2258,7 +2258,7 @@ fn first_non_empty_line(text: &str) -> Option<String> {
         .map(|line| line.to_string())
 }
 
-fn parse_address_json(raw: Option<String>) -> Vec<String> {
+pub(crate) fn parse_address_json(raw: Option<String>) -> Vec<String> {
     let Some(raw) = raw else {
         return vec![];
     };

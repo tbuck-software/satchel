@@ -43,6 +43,8 @@ pub struct UiStrings {
     pub notification_new_message: String,
     pub notification_syncing: String,
     pub notification_reply: String,
+    pub notification_reply_send: String,
+    pub notification_reply_placeholder: String,
     pub notification_summary: String,
     pub notification_background_sync_channel: String,
     pub notification_background_sync_description: String,
