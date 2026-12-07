@@ -205,6 +205,12 @@ editor.value = new Editor({
         emit('submit');
         return true;
       }
+      // Cmd/Ctrl+K is the link dialog here, not the command palette.
+      if (isLinkShortcut(event)) {
+        event.preventDefault();
+        openLinkDialog();
+        return true;
+      }
       if (isPlainPasteShortcut(event)) {
         // WebKit binds no paste to this chord, so there is no paste event to
         // strip; read the clipboard ourselves.
@@ -316,7 +322,7 @@ function toggle(action: () => void) {
 }
 
 function openLinkDialog() {
-  if (!editor.value) return;
+  if (!editor.value || props.disabled) return;
   const previous = editor.value.getAttributes('link').href;
   linkUrl.value = previous || 'https://';
   const { from, to } = editor.value.state.selection;
@@ -339,6 +345,10 @@ function applyLink() {
     editor.value.chain().focus().setLink({ href: url }).run();
   }
   showLinkDialog.value = false;
+}
+
+function isLinkShortcut(event: KeyboardEvent): boolean {
+  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k';
 }
 
 /** Cmd/Ctrl+Shift+V, and macOS's Option+Shift+Cmd+V ("Paste and Match Style"). */
@@ -637,7 +647,7 @@ function removeQuotedHistory() {
   transaction.run();
 }
 
-defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, removeAttachmentImage, removeQuotedHistory });
+defineExpose({ focusEditor, openLinkDialog, insertHtml, insertText, insertAttachmentImage, removeAttachmentImage, removeQuotedHistory });
 </script>
 
 <template>

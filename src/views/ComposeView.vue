@@ -1594,6 +1594,21 @@ function currentDraftState(): ComposerDraftState {
   };
 }
 
+/** Composer-owned chords; they run before the global handler and so keep Cmd+K off the palette. */
+function onComposerKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.altKey || !(event.metaKey || event.ctrlKey)) return;
+  const key = event.key.toLowerCase();
+  if (key === 't' && event.shiftKey) {
+    if (!supportsBackend) return;
+    event.preventDefault();
+    showTemplatePicker.value = true;
+  } else if (key === 'k' && !event.shiftKey) {
+    // The editor handles its own focus; from the other fields it is the body that gets the link.
+    event.preventDefault();
+    richEditorRef.value?.openLinkDialog();
+  }
+}
+
 function onTemplateApply(rendered: {
   subject?: string | null;
   body_text: string;
@@ -1705,6 +1720,7 @@ defineExpose({
     @dragover.capture="onComposerDragOver"
     @dragleave.capture="onComposerDragLeave"
     @drop.capture="onComposerDrop"
+    @keydown="onComposerKeydown"
   >
     <div v-if="threadEmlDrop.dropActive.value" class="compose-eml-drop" aria-hidden="true">
       <span>{{ $t('compose.emlDrop.hint') }}</span>
