@@ -1573,4 +1573,9 @@ mod compilation_cache_tests {
         .unwrap();
         assert_eq!(second.compilation_cache.as_ref().unwrap().cache_misses(), 1);
     }
+
+    #[test]
+    fn the_default_runtime_compiles_in_memory_only() {
+        assert!(PluginRuntime::default().compilation_cache.is_none());
+    }
 }
