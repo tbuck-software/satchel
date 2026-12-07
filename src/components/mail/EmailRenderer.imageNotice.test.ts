@@ -92,7 +92,7 @@ describe('EmailRenderer blocked-images notice', () => {
     allowSender?.click();
     await flushPromises();
 
-    expect(useImagePolicy().isAllowed('newsletter@metro.de')).toBe(true);
+    expect(useImagePolicy().isAllowed('newsletter@metro.de', true)).toBe(true);
     // The notice goes with the block, and the sheet with it.
     expect(wrapper.find('.image-guard').exists()).toBe(false);
     expect(document.body.querySelector('.image-choices')).toBeNull();

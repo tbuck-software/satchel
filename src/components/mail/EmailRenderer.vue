@@ -146,6 +146,8 @@ function showImagesOnce() {
 function trustSender() {
   if (!props.senderEmail) return;
   imagePolicy.allow(props.senderEmail);
+  // The allow only counts for authenticated mail; show this message anyway.
+  if (!props.trustedDmarcPass) showBlockedImages.value = true;
 }
 
 const senderDomainName = computed(() =>
