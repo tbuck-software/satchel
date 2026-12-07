@@ -24,6 +24,10 @@ import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import { useComposerStore } from '@/stores/composer';
 import { useI18n } from 'vue-i18n';
+import { useConfirm } from '@/composables/useConfirm';
+import { useToast } from '@/composables/useToast';
+import { usePageListKeys } from '@/composables/usePageListKeys';
+import { transportErrorLabel } from '@/utils/transportLabels';
 import { startContactDrag } from '@/utils/contactDrag';
 import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
 
@@ -43,6 +47,8 @@ const addressBook = useContactsStore();
 const settings = useSettingsStore();
 const ui = useUiStore();
 const composer = useComposerStore();
+const toast = useToast();
+const { ask } = useConfirm();
 const addingContact = ref(false);
 const search = ref('');
 
@@ -191,6 +197,26 @@ function openContact(email: string) {
   threads.openContact(email);
   void router.push({ name: 'inbox' });
 }
+
+/** Same confirmation and wording as the profile sheet; only a stored contact can go. */
+async function deleteContact(email: string) {
+  if (!addressBook.byEmail.has(email.trim().toLowerCase())) return;
+  const confirmed = await ask({
+    title: t('contacts.profile.deleteTitle'),
+    body: t('contacts.profile.deleteConfirm', { email }),
+    confirmLabel: t('common.delete'),
+    tone: 'danger',
+  });
+  if (!confirmed) return;
+  try {
+    await addressBook.remove(email);
+  } catch (error) {
+    toast.error(t('contacts.profile.deleteFailed', { error: transportErrorLabel(error) }));
+  }
+}
+
+const scrollRef = ref<HTMLElement | null>(null);
+usePageListKeys({ container: scrollRef, open: openContact, remove: (email) => void deleteContact(email) });
 </script>
 
 <template>
@@ -257,7 +283,7 @@ function openContact(email: string) {
     <div class="contact-search">
       <SearchInput id="contact-search" v-model="search" :label="t('contacts.search')" :placeholder="t('contacts.search')" />
     </div>
-    <div class="contacts-view__scroll">
+    <div ref="scrollRef" class="contacts-view__scroll">
       <div v-if="filteredCount" class="contact-list">
         <section v-for="group in contactGroups" :key="group.label" class="contact-group" :aria-label="group.label">
           <SectionHeading :label="group.label" />
@@ -265,6 +291,7 @@ function openContact(email: string) {
             v-for="contact in group.contacts"
             class="contact-row"
             :key="contact.email"
+            :data-page-row="contact.email"
             :title="[contact.name, contact.email, contact.context].filter(Boolean).join('\n')"
             :draggable="!ui.isMobile"
             @dragstart="startContactDrag($event, [{ email: contact.email, name: contact.name }])"
