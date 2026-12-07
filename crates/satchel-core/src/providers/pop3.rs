@@ -319,11 +319,17 @@ impl Pop3Provider {
         session
             .command(&format!("USER {}", cfg.username))
             .await
-            .map_err(|err| format!("pop3 USER failed: {err}"))?;
+            .map_err(|err| match err {
+                Pop3Error::AuthRejected => credentials_rejected_text(&err),
+                _ => format!("pop3 USER failed: {err}"),
+            })?;
         session
             .command(&format!("PASS {}", cfg.password))
             .await
-            .map_err(|err| format!("pop3 authentication failed: {err}"))?;
+            .map_err(|err| match err {
+                Pop3Error::AuthRejected => credentials_rejected_text(&err),
+                _ => format!("pop3 authentication failed: {err}"),
+            })?;
         Ok(session)
     }
 }
@@ -361,6 +367,10 @@ enum Pop3Error {
     InvalidCommand,
     #[error("pop3 server refused the command")]
     Refused,
+    /// RFC 3206 `-ERR [AUTH]`: the credentials are wrong. A bare `-ERR` is
+    /// ambiguous (a locked maildrop says the same) and stays `Refused`.
+    #[error("pop3 server rejected the credentials")]
+    AuthRejected,
     #[error("pop3 server temporarily refused the command")]
     TemporarilyRefused,
     #[error("pop3 server sent an unexpected status")]
@@ -379,6 +389,13 @@ enum Pop3Error {
     WriteTimeout,
     #[error("pop3 write failed: {0}")]
     Write(std::io::Error),
+}
+
+fn credentials_rejected_text(error: &Pop3Error) -> String {
+    format!(
+        "pop3 authentication failed {}: {error}",
+        crate::sync::errors::CREDENTIALS_REJECTED
+    )
 }
 
 fn contains_command_control(line: &str) -> bool {
@@ -449,10 +466,13 @@ impl Pop3Session {
             .filter(|word| !word.is_empty());
         match words.next() {
             Some(b"+OK") => Ok(()),
-            Some(b"-ERR") if words.next() == Some(b"[SYS/TEMP]") => {
-                Err(Pop3Error::TemporarilyRefused)
-            }
-            Some(b"-ERR") => Err(Pop3Error::Refused),
+            Some(b"-ERR") => match words.next() {
+                Some(code) if code.eq_ignore_ascii_case(b"[SYS/TEMP]") => {
+                    Err(Pop3Error::TemporarilyRefused)
+                }
+                Some(code) if code.eq_ignore_ascii_case(b"[AUTH]") => Err(Pop3Error::AuthRejected),
+                _ => Err(Pop3Error::Refused),
+            },
             _ => Err(Pop3Error::UnexpectedStatus),
         }
     }
@@ -987,6 +1007,32 @@ mod tests {
                 from_address: "me@example.test".to_owned(),
             },
         }
+    }
+
+    /// Only the RFC 3206 `[AUTH]` code says the password is wrong; a locked
+    /// maildrop or a bare `-ERR` must stay retryable.
+    #[tokio::test]
+    async fn only_an_auth_code_reads_as_a_credential_rejection() {
+        for (reply, expected) in [
+            ("-ERR [AUTH] invalid password", "AuthRejected"),
+            ("-ERR [IN-USE] mailbox locked", "Refused"),
+            ("-ERR bad login", "Refused"),
+            ("-ERR [SYS/TEMP] try later", "TemporarilyRefused"),
+        ] {
+            let (client, mut server) = tokio::io::duplex(256);
+            server
+                .write_all(format!("{reply}\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut session = Pop3Session::new(Box::new(client));
+            let error = session
+                .read_status(Instant::now() + Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert_eq!(format!("{error:?}"), expected, "{reply}");
+        }
+        let text = credentials_rejected_text(&Pop3Error::AuthRejected);
+        assert!(crate::sync::errors::is_credential_rejection(&text));
     }
 
     /// The password would otherwise go out as `PASS hunter2` on a port that
