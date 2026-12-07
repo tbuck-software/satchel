@@ -8,6 +8,27 @@ use std::time::Duration;
 #[error("public HTTPS request rejected")]
 pub struct PublicHttpError;
 
+/// Why a target was refused: it is not public, or its name did not resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PublicTargetError {
+    #[error("target is not a public address")]
+    Rejected,
+    #[error("target did not resolve")]
+    LookupFailed,
+}
+
+impl From<PublicHttpError> for PublicTargetError {
+    fn from(_: PublicHttpError) -> Self {
+        Self::Rejected
+    }
+}
+
+impl From<PublicTargetError> for PublicHttpError {
+    fn from(_: PublicTargetError) -> Self {
+        PublicHttpError
+    }
+}
+
 /// Scheme, port and literal host of a one-click POST target.
 ///
 /// Only https on its default port: plain http offers nothing to verify, and a
@@ -41,25 +62,25 @@ pub fn is_public_host(url: &Url) -> Result<(), PublicHttpError> {
 }
 
 pub async fn resolves_to_public_addresses_only(url: &Url) -> Result<(), PublicHttpError> {
-    public_addresses(url).await.map(|_| ())
+    public_addresses(url).await.map(|_| ()).map_err(Into::into)
 }
 
-async fn public_addresses(url: &Url) -> Result<Vec<std::net::SocketAddr>, PublicHttpError> {
+async fn public_addresses(url: &Url) -> Result<Vec<std::net::SocketAddr>, PublicTargetError> {
     is_public_host(url)?;
     let host = url
         .host_str()
-        .ok_or(PublicHttpError)?
+        .ok_or(PublicTargetError::Rejected)?
         .trim_matches(['[', ']']);
     let addresses: Vec<_> = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::lookup_host((host, url.port_or_known_default().unwrap_or(443))),
     )
     .await
-    .map_err(|_| PublicHttpError)?
-    .map_err(|_| PublicHttpError)?
+    .map_err(|_| PublicTargetError::LookupFailed)?
+    .map_err(|_| PublicTargetError::LookupFailed)?
     .collect();
     if addresses.is_empty() {
-        return Err(PublicHttpError);
+        return Err(PublicTargetError::LookupFailed);
     }
     ensure_all_public(&addresses)?;
     Ok(addresses)
@@ -86,12 +107,12 @@ pub async fn client(url: &Url, timeout: Duration) -> Result<reqwest::Client, Pub
 pub async fn public_feed_client(
     url: &Url,
     timeout: Duration,
-) -> Result<reqwest::Client, PublicHttpError> {
+) -> Result<reqwest::Client, PublicTargetError> {
     if !matches!(url.scheme(), "http" | "https") {
-        return Err(PublicHttpError);
+        return Err(PublicTargetError::Rejected);
     }
     let addresses = public_addresses(url).await?;
-    pinned_client(url, &addresses, timeout, false)
+    Ok(pinned_client(url, &addresses, timeout, false)?)
 }
 
 fn pinned_client(
@@ -236,6 +257,22 @@ mod tests {
         }
         let public: Vec<std::net::SocketAddr> = vec!["93.184.215.14:80".parse().unwrap()];
         assert!(ensure_all_public(&public).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_does_not_resolve_is_a_lookup_failure_not_a_rejection() {
+        let url = Url::parse("http://no-such-host.invalid/feed").unwrap();
+        assert_eq!(
+            public_feed_client(&url, Duration::from_secs(1)).await.err(),
+            Some(PublicTargetError::LookupFailed)
+        );
+        let private = Url::parse("http://10.0.0.1/feed").unwrap();
+        assert_eq!(
+            public_feed_client(&private, Duration::from_secs(1))
+                .await
+                .err(),
+            Some(PublicTargetError::Rejected)
+        );
     }
 
     #[test]
