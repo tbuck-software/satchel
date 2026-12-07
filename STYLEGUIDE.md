@@ -31,6 +31,11 @@ and fails on:
 | Transitions come from the motion tokens | a literal time in `transition:` or `transition-duration:` |
 | The focus ring stays on | `outline: none`, `outline: 0`, `outline-none` without a listed replacement |
 | Contrast | a rule that declares both its own background and a `--text-*` colour, measured against the resolved tokens in **both** themes: 4.5 : 1 for every text token, tertiary included. Primary, secondary, tertiary and accent text must also clear 4.5 : 1 on `--bg-base`, `--bg-list`, `--bg-surface`, `--bg-raised`, `--bg-overlay`, `--bg-hover`, `--bg-active` and `--bg-active-hover` |
+| Petrol text uses `--text-accent` | `color:` built from `--accent-primary`, `text-accent-primary`; the fill stays for backgrounds, borders and rings |
+| Icon buttons hold an icon | text such as `✕`, `×` or `→` typed into an `IconButton` instead of an `AppIcon` |
+| Custom properties exist | `var(--space-2)`: a token declared nowhere in `src/` |
+| Error text goes through `backendErrorLabel` | `String(err)`, `err.message`, `` `${err}` ``, `err instanceof Error ?` in components, stores, composables and utils; also scans those, not only the four directories above |
+| Scripted scrolls respect reduced motion | `behavior: 'smooth'` outside `scrollBehavior()` in `src/utils/scrollBehavior.ts` |
 
 The tree does not pass these rules yet. Today's breakage is frozen file by file
 in that test's `KNOWN_*` lists, each entry with a count and a reason, and each
