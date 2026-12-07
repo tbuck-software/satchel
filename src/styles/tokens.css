@@ -213,6 +213,11 @@
   --find-match-fg: var(--text-primary);
   --find-current-bg: var(--accent-primary);
   --find-current-fg: var(--text-on-accent);
+  /* In a mail frame the canvas is the sender's, so the pair is opaque and the same in both themes. */
+  --find-frame-match-bg: #fde68a;
+  --find-frame-match-fg: #1c1917;
+  --find-frame-current-bg: #fb923c;
+  --find-frame-current-fg: #1c1917;
 
   /* Legacy compatibility */
   --bg-primary: var(--bg-base);

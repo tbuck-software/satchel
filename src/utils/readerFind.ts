@@ -25,17 +25,23 @@ export interface FindResult {
 }
 
 export const MAX_HITS = 1000;
+/** Marks an expanded quoted part of a message, searched like its body. */
+export const READER_QUOTE_ATTRIBUTE = 'data-reader-quote';
 const HIGHLIGHT_ALL = 'satchel-find';
 const HIGHLIGHT_CURRENT = 'satchel-find-current';
 const FRAME_STYLE_ID = 'satchel-find-style';
 
-/** The marks' colours, resolved from the app's tokens: the frame has none of its own. */
+/**
+ * The marks' colours for a mail frame, from the app's tokens (the frame has none
+ * of its own). Opaque pairs that carry their own contrast, whatever the mail's
+ * canvas is: a translucent wash vanishes on white mail in the dark theme.
+ */
 function frameStyle(): string {
   const root = getComputedStyle(document.documentElement);
   const pick = (name: string, fallback: string) => root.getPropertyValue(name).trim() || fallback;
   return `
-::highlight(${HIGHLIGHT_ALL}) { background-color: ${pick('--find-match-bg', 'Mark')}; color: ${pick('--find-match-fg', 'MarkText')}; }
-::highlight(${HIGHLIGHT_CURRENT}) { background-color: ${pick('--find-current-bg', 'Highlight')}; color: ${pick('--find-current-fg', 'HighlightText')}; }
+::highlight(${HIGHLIGHT_ALL}) { background-color: ${pick('--find-frame-match-bg', 'Mark')}; color: ${pick('--find-frame-match-fg', 'MarkText')}; }
+::highlight(${HIGHLIGHT_CURRENT}) { background-color: ${pick('--find-frame-current-bg', 'Highlight')}; color: ${pick('--find-frame-current-fg', 'HighlightText')}; }
 `;
 }
 
@@ -51,7 +57,8 @@ interface TextRoot {
 /** Each message body's own text, plus the document of every mail frame in it. */
 function textRoots(container: ParentNode): TextRoot[] {
   const roots: TextRoot[] = [];
-  for (const body of container.querySelectorAll(`[${READER_BODY_ATTRIBUTE}]`)) {
+  // Quoted history sits beside its message's body, in reading order once expanded.
+  for (const body of container.querySelectorAll(`[${READER_BODY_ATTRIBUTE}], [${READER_QUOTE_ATTRIBUTE}]`)) {
     const messageId = body.closest<HTMLElement>('[data-thread-message-id]')?.dataset.threadMessageId ?? null;
     roots.push({ root: body, frame: null, messageId });
     for (const frame of body.querySelectorAll<HTMLIFrameElement>('iframe.satchel-email-document')) {
@@ -104,6 +111,8 @@ function collectText(root: Node, live = true): { text: string; segments: Segment
         if (SKIPPED.has(el.tagName) || el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') {
           return NodeFilter.FILTER_REJECT;
         }
+        // A parsed document has no layout; an inline `display: none` on any ancestor is all it can tell.
+        if (!live && (el as HTMLElement).style?.display?.startsWith('none')) return NodeFilter.FILTER_REJECT;
       }
       const parent = node.parentElement;
       return parent && !isShown(parent) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
@@ -198,7 +207,7 @@ function windowOf(hit: FindHit): Window | null {
 }
 
 /** Windows whose selection holds the current match because they cannot paint highlights. */
-const selecting = new WeakSet<Window>();
+const selecting = new WeakMap<Window, Range>();
 
 /** Removes the marks from every window `paintHits` touched. */
 export function clearHits(windows: Iterable<Window>) {
@@ -206,7 +215,17 @@ export function clearHits(windows: Iterable<Window>) {
     const api = highlightApi(win);
     api?.registry.delete(HIGHLIGHT_ALL);
     api?.registry.delete(HIGHLIGHT_CURRENT);
-    if (selecting.delete(win)) win.getSelection()?.removeAllRanges();
+    const installed = selecting.get(win);
+    if (installed) {
+      selecting.delete(win);
+      // Only if the selection is still the one Find made; the reader may have selected text since.
+      const selection = win.getSelection();
+      const held = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (held && (held === installed || (held.startContainer === installed.startContainer
+        && held.startOffset === installed.startOffset
+        && held.endContainer === installed.endContainer
+        && held.endOffset === installed.endOffset))) selection?.removeAllRanges();
+    }
   }
 }
 
@@ -256,7 +275,7 @@ export function paintHits(hits: readonly FindHit[], current: number, previous: I
     if (win && selection) {
       selection.removeAllRanges();
       selection.addRange(currentHit.range);
-      selecting.add(win);
+      selecting.set(win, currentHit.range);
       painted.add(win);
     }
   }

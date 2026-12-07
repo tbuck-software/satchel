@@ -131,3 +131,62 @@ test('finds text in a folded earlier message and unfolds it to show the match', 
   await expect(earlier).toHaveAttribute('aria-expanded', 'true');
   await expect(earlier.getByText('add the migration notes')).toBeVisible();
 });
+
+/** What every mail frame and the app document hold as find marks (or, without the API, selected). */
+async function markedTexts(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const read = (win: Window) => {
+      const registry = (win as unknown as { CSS?: { highlights?: Map<string, Iterable<Range>> } }).CSS?.highlights;
+      const all = registry?.get('satchel-find');
+      if (all) return Array.from(all, (range) => range.toString());
+      const selected = win.getSelection()?.toString() ?? '';
+      return selected ? [selected] : [];
+    };
+    const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe.satchel-email-document'))
+      .flatMap((frame) => (frame.contentWindow ? read(frame.contentWindow) : []));
+    return [...read(window), ...frames];
+  });
+}
+
+test('finds text in expanded plain-text quoted history and marks it there', async ({ page }) => {
+  await page.goto('/thread/th-3');
+  await expect(page.getByText('Agenda item 70', { exact: false })).toBeAttached();
+  const details = page.locator('details.quote-part');
+  await expect(details).not.toHaveAttribute('open', '');
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('delivery reference 48271');
+  await expect(bar(page).getByRole('status')).toHaveText('1 of 1');
+  await expect(details).toHaveAttribute('open', '');
+  await expect.poll(() => markedTexts(page)).toContain('delivery reference 48271');
+});
+
+test('finds text in expanded HTML quoted history inside its frame', async ({ page }) => {
+  await openQuotaThread(page);
+  const details = page.locator('details.quote-part');
+  await expect(details).not.toHaveAttribute('open', '');
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('ticket reference 77310');
+  await expect(bar(page).getByRole('status')).toHaveText('1 of 1');
+  await expect(details).toHaveAttribute('open', '');
+  await expect.poll(() => markedTexts(page)).toContain('ticket reference 77310');
+});
+
+test('reading a folded message for Find fetches no remote image', async ({ page }) => {
+  const remote: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).hostname === 'tracker.example.test') remote.push(request.url());
+  });
+  await page.goto('/thread/th-31');
+  await expect(page.locator('h1', { hasText: 'Floor plan for the new office' })).toBeVisible({ timeout: 15_000 });
+  const earlier = page.locator('[data-thread-message-id="m-th-31-sent"]');
+  await expect(earlier).toHaveAttribute('aria-expanded', 'false');
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('move to the window');
+  await expect(bar(page).getByRole('status')).toHaveText('1 of 1');
+  await expect(earlier).toHaveAttribute('aria-expanded', 'true');
+  await page.waitForTimeout(500);
+  expect(remote).toEqual([]);
+});

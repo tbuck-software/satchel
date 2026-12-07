@@ -63,6 +63,15 @@ describe('findInReader', () => {
     }
   });
 
+  it('searches an expanded quoted part beside its message body, in reading order', () => {
+    const root = reader(`<article data-thread-message-id="m1">
+      <div data-reader-body>invoice first</div>
+      <section><div data-reader-quote><p>> invoice quoted</p></div></section>
+    </article>`);
+    expect(texts(root, 'invoice')).toEqual(['invoice', 'invoice']);
+    expect(findInReader(root, 'quoted').hits.map((hit) => hit.messageId)).toEqual(['m1']);
+  });
+
   it('names the message each match belongs to', () => {
     const root = reader('<article data-thread-message-id="m1"><div data-reader-body>invoice</div></article><article data-thread-message-id="m2"><div data-reader-body>invoice</div></article>');
     expect(findInReader(root, 'invoice').hits.map((hit) => hit.messageId)).toEqual(['m1', 'm2']);
@@ -122,6 +131,8 @@ describe('countMatches', () => {
     expect(countMatches({ html: '<p>Hel<b>lo</b> world</p><style>.hello{}</style><p>hello</p>', text: '' }, 'hello')).toBe(2);
     expect(countMatches({ html: '<p style="display:none">hello</p><p>hello</p>', text: '' }, 'hello')).toBe(1);
     expect(countMatches({ text: 'one' }, ' ')).toBe(0);
+    // Hidden by an ancestor, not just by the element holding the text.
+    expect(countMatches({ html: '<div style="display:none"><p><b>hello</b></p></div><p>hello</p>', text: '' }, 'hello')).toBe(1);
   });
 });
 
@@ -140,6 +151,18 @@ describe('selection fallback', () => {
     document.getSelection()?.addRange(range);
     clearHits(new Set());
     expect(document.getSelection()?.rangeCount).toBe(1);
+  });
+
+  it('leaves a selection the reader made after Find alone', () => {
+    const root = reader('<div data-reader-body>one two one</div>');
+    const painted = paintHits(findInReader(root, 'one').hits, 0);
+    const own = document.createRange();
+    own.setStart(root.firstElementChild!.firstChild!, 4);
+    own.setEnd(root.firstElementChild!.firstChild!, 7);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(own);
+    clearHits(painted);
+    expect(document.getSelection()?.toString()).toBe('two');
   });
 
   it('drops the selection when the matches go away', () => {

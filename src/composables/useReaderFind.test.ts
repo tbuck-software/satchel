@@ -26,17 +26,24 @@ const settle = () => vi.waitFor(() => nextTick());
 
 describe('useReaderFind', () => {
   it('counts matches in folded messages that are not on the page', async () => {
+    const holder: { shown: ReturnType<typeof mountFind>['shown'] | null } = { shown: null };
     const source: FindSource = {
       messages: async () => [
         { id: 'old', text: 'invoice and invoice' },
         { id: 'new', text: 'the invoice' },
       ],
-      reveal: vi.fn(async () => {}),
+      // Unfolding it puts the text on the page, as the real reader does.
+      reveal: async (id) => {
+        holder.shown!.value = { ...holder.shown!.value, [id]: 'invoice and invoice' };
+        await nextTick();
+      },
     };
-    const { api } = mountFind(source, { new: 'the invoice' });
-    api.query.value = 'invoice';
-    api.open();
-    await vi.waitFor(() => expect(api.count.value).toBe(3));
+    const mounted = mountFind(source, { new: 'the invoice' });
+    holder.shown = mounted.shown;
+    mounted.api.query.value = 'invoice';
+    mounted.api.open();
+    await vi.waitFor(() => expect(mounted.api.count.value).toBe(3));
+    mounted.api.close();
   });
 
   it('unfolds the message holding the match it steps to, once', async () => {
@@ -72,5 +79,43 @@ describe('useReaderFind', () => {
     expect(api.index.value).toBe(1);
     api.close();
     expect(api.count.value).toBe(0);
+  });
+
+  it('drops matches that only the source held once the message is open', async () => {
+    // The source counts two, the page shows one: the other sits under a hidden rule.
+    const shown: { current: ReturnType<typeof mountFind>['shown'] | null } = { current: null };
+    const source: FindSource = {
+      messages: async () => [{ id: 'm', text: 'invoice invoice' }],
+      reveal: async (id) => {
+        shown.current!.value = { ...shown.current!.value, [id]: 'invoice' };
+        await nextTick();
+      },
+    };
+    const mounted = mountFind(source, {});
+    shown.current = mounted.shown;
+    mounted.api.query.value = 'invoice';
+    mounted.api.open();
+    await vi.waitFor(() => expect(mounted.api.count.value).toBe(1));
+    mounted.api.close();
+  });
+
+  it('loads the messages once at a time and reads again afterwards when asked meanwhile', async () => {
+    let calls = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const source: FindSource = {
+      messages: async () => { calls++; if (calls === 1) await gate; return [{ id: 'a', text: 'one' }]; },
+      reveal: async () => {},
+    };
+    const { api } = mountFind(source, { a: 'one' });
+    api.query.value = 'one';
+    api.open();
+    api.refreshSource();
+    api.refreshSource();
+    expect(calls).toBe(1);
+    release();
+    await vi.waitFor(() => expect(calls).toBe(2));
+    await vi.waitFor(() => expect(api.count.value).toBe(1));
+    api.close();
   });
 });

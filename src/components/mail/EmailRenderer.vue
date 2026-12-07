@@ -634,6 +634,7 @@ const hasPgpSegments = computed(() =>
             </header>
             <IsolatedEmailDocument
               v-if="part.html"
+              data-reader-quote
               :html="quoteIsolatedDocument(part)"
               :canvas-color="documentPalette?.canvas"
               :text-color="documentPalette?.ink"
@@ -646,6 +647,7 @@ const hasPgpSegments = computed(() =>
             />
             <SafeMarkdownBody
               v-else-if="hasMeaningfulMarkdown(part.text)"
+              data-reader-quote
               class="quote-message-body"
               :text="part.text"
               :allow-remote-images="imagesEffectivelyAllowed"
@@ -654,6 +656,7 @@ const hasPgpSegments = computed(() =>
             />
             <PlainTextLinks
               v-else
+              data-reader-quote
               class="quote-message-body"
               :text="part.text"
               @open-link="requestExternalLink"

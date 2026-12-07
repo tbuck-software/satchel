@@ -731,6 +731,8 @@ const actionIds = computed(() => threadActionTargets(threadsStore.selectedThread
 const canDelete = computed(() => threadActions.canTrash(actionIds.value));
 const selectionCount = computed(() => threadsStore.selectedThreadIds?.length ?? 0);
 const showSelectionSummary = computed(() => selectionCount.value > 1 && !ui.isMobile);
+// The reader is hidden under a multi-selection, and another thread has other text: the search ends.
+watch([showSelectionSummary, () => props.threadId], () => find.close());
 const actionUnread = computed(() => actionIds.value.some(id => (threadsStore.find(id)?.unreadCount ?? 0) > 0));
 const actionPinned = computed(() => actionIds.value.every(id => threadsStore.find(id)?.isStarred));
 /** Done on mail that is done already does nothing; the toolbar offers the way back instead. */

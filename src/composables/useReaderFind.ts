@@ -44,6 +44,11 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
   let run = 0;
   /** Messages already asked to unfold for the current match; a refresh must not ask again. */
   let revealed = new Set<string>();
+  /** Messages unfolded in full: what the page shows for them is their count, not their source's. */
+  let settled = new Set<string>();
+  let epoch = 0;
+  let inflight: Promise<void> | null = null;
+  let dirty = false;
 
   const count = computed(() => entries.value.length);
 
@@ -66,7 +71,9 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     const known = new Set<string | null>();
     for (const message of texts) {
       known.add(message.id);
-      const total = Math.max(countMatches(message, query.value), onScreen.get(message.id) ?? 0);
+      const shown = onScreen.get(message.id) ?? 0;
+      // Source text can hold what the page never shows (hidden by a stylesheet); once the message is open, trust the page.
+      const total = settled.has(message.id) ? shown : Math.max(countMatches(message, query.value), shown);
       for (let occurrence = 0; occurrence < total; occurrence++) {
         if (list.length >= MAX_HITS) { isCapped = true; break; }
         list.push({ messageId: message.id, occurrence });
@@ -104,7 +111,40 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     await source.reveal(entry.messageId);
     if (token !== run || !isOpen.value || !root.value) return;
     domHits = findInReader(root.value, query.value).hits;
+    settled.add(entry.messageId);
+    // Reconcile the count with what the opened message really shows.
+    const built = buildEntries();
+    entries.value = built.list;
+    capped.value = built.capped;
+    const kept = built.list.findIndex((candidate) => candidate.messageId === entry.messageId && candidate.occurrence === entry.occurrence);
+    index.value = kept >= 0 ? kept : Math.min(index.value, Math.max(0, built.list.length - 1));
     paint(true);
+    // The match may have been a phantom: the next one can need its own message opened.
+    void unfoldCurrent(token);
+  }
+
+  /** One load of the messages' text at a time; a request made meanwhile runs once more afterwards. */
+  async function loadTexts(force: boolean) {
+    if (!source) return;
+    if (inflight) {
+      if (force) dirty = true;
+      await inflight;
+      return;
+    }
+    if (texts && !force) return;
+    const mine = epoch;
+    inflight = (async () => {
+      do {
+        dirty = false;
+        try {
+          const loaded = await source.messages();
+          if (mine === epoch) texts = loaded;
+        } catch {
+          if (mine === epoch) texts = texts ?? [];
+        }
+      } while (dirty && mine === epoch);
+    })().finally(() => { inflight = null; });
+    await inflight;
   }
 
   /** `keepPlace` holds the current match across a refresh the user did not ask for. */
@@ -121,11 +161,7 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
       return;
     }
     if (source && (!texts || reload)) {
-      try {
-        texts = await source.messages();
-      } catch {
-        texts = texts ?? [];
-      }
+      await loadTexts(reload);
       if (token !== run || !isOpen.value) return;
     }
     domHits = findInReader(container, query.value).hits;
@@ -136,7 +172,10 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     const same = keepPlace && previous
       ? built.list.findIndex((entry) => entry.messageId === previous.messageId && entry.occurrence === previous.occurrence)
       : -1;
-    if (same < 0) revealed = new Set();
+    if (same < 0) {
+      revealed = new Set();
+      if (!keepPlace) settled = new Set();
+    }
     index.value = same >= 0 ? same : 0;
     paint(same < 0);
     void unfoldCurrent(token);
@@ -159,7 +198,9 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     index.value = 0;
     capped.value = false;
     texts = null;
+    epoch++;
     revealed = new Set();
+    settled = new Set();
     scrolledFor = '';
   }
 
