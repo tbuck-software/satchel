@@ -16,27 +16,27 @@ use sqlx::SqliteConnection;
 use super::data_repairs::{DataRepair, Prepared};
 use super::signed_attachments::HIDDEN_BESIDE_ROOT_SIGNATURE;
 
-/// SQL literals for what may end a `cid:` reference: quotes, `)`, `>`, whitespace.
-const CID_DELIMITERS: [&str; 7] = [
-    "''''", "'\"'", "')'", "'>'", "char(9)", "char(10)", "char(13)",
+/// SQL literals for what may end a `cid:` reference: quotes, `)`, `>` and
+/// ASCII whitespace. `src/utils/messageAttachments.ts` uses the same set.
+const CID_DELIMITERS: [&str; 8] = [
+    "''''", "'\"'", "')'", "'>'", "' '", "char(9)", "char(10)", "char(13)",
 ];
 
-/// `expr` with every delimiter turned into a space; applied to body and needle alike.
-fn cid_boundaries_blanked(expr: &str) -> String {
-    CID_DELIMITERS
-        .iter()
-        .fold(expr.to_string(), |sql, delimiter| {
-            format!("replace({sql}, {delimiter}, ' ')")
-        })
-}
-
 /// Whether the body shows `cid:<needle>` as a whole reference. `cid:part1`
-/// must not count as shown because `cid:part10` is; the sentinel space makes a
-/// reference at the very end of the body count.
+/// must not count as shown because `cid:part10` is. Body and needle are
+/// compared as they are (lower-cased); the appended newline stands for the end
+/// of the body, which also ends a reference. The plain `instr` first keeps
+/// the common miss to one pass over the body.
 fn body_references(needle: &str) -> String {
-    let body = cid_boundaries_blanked("lower(m.body_html)");
-    let needle = cid_boundaries_blanked(&format!("lower({needle})"));
-    format!("instr({body} || ' ', 'cid:' || {needle} || ' ') > 0")
+    let needle = format!("lower({needle})");
+    let ended = CID_DELIMITERS
+        .iter()
+        .map(|delimiter| {
+            format!("instr(lower(m.body_html) || char(10), 'cid:' || {needle} || {delimiter}) > 0")
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!("(instr(lower(m.body_html), 'cid:' || {needle}) > 0 AND ({ended}))")
 }
 
 /// Whether attachment row `a` of message `m` is listed as a file.
@@ -380,6 +380,7 @@ mod tests {
             ("space", "<img srcset=\"cid:ref 2x\">"),
             ("end", "cid:ref"),
             ("newline", "<img src=cid:ref\n>"),
+            ("tab", "<img src=cid:ref\t>"),
             ("upper", r#"<img src="CID:REF">"#),
         ] {
             message(&pool, id, Some(html), None).await;
@@ -387,15 +388,28 @@ mod tests {
         }
         let mut connection = pool.acquire().await.unwrap();
         for id in [
-            "prefix", "dq", "sq", "css", "space", "end", "newline", "upper",
+            "prefix", "dq", "sq", "css", "space", "end", "newline", "tab", "upper",
         ] {
             refresh(&mut connection, id).await.unwrap();
         }
         drop(connection);
         assert_eq!(flags(&pool, "prefix").await, (1, 1));
-        for id in ["dq", "sq", "css", "space", "end", "newline", "upper"] {
+        for id in ["dq", "sq", "css", "space", "end", "newline", "tab", "upper"] {
             assert_eq!(flags(&pool, id).await, (0, 0), "{id}");
         }
+
+        // Punctuation inside an id or the body is compared literally, never rewritten.
+        message(&pool, "blanked", Some(r#"<img src="cid:a)b">"#), None).await;
+        part(&pool, "blanked", "x.png", "image/png", Some("<a b>")).await;
+        message(&pool, "literal", Some(r#"<img src="cid:a)b">"#), None).await;
+        part(&pool, "literal", "x.png", "image/png", Some("<a)b>")).await;
+        let mut connection = pool.acquire().await.unwrap();
+        for id in ["blanked", "literal"] {
+            refresh(&mut connection, id).await.unwrap();
+        }
+        drop(connection);
+        assert_eq!(flags(&pool, "blanked").await, (1, 1));
+        assert_eq!(flags(&pool, "literal").await, (0, 0));
     }
 
     #[tokio::test]

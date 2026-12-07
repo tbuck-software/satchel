@@ -26,8 +26,8 @@ export function isSystemAttachment(attachment: MessageAttachment): boolean {
   );
 }
 
-/** What may end a `cid:` reference; the backend blanks the same set (`db::attachment_flag`). */
-const CID_END = /["'()>\s]/;
+/** What may end a `cid:` reference; the same set as `db::attachment_flag`. */
+const CID_END = /["')> \t\n\r]/;
 
 /** `cid:part1` is not shown by `cid:part10`: the reference has to end there. */
 function referencesCid(html: string, needle: string): boolean {

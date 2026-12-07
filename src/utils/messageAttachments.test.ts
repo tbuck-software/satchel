@@ -78,6 +78,15 @@ describe('listed attachments', () => {
     expect(listedAttachments({ attachments: [inline('ref', '<ref>')], bodyHtml })).toEqual([]);
   });
 
+  it('compares punctuation in an id literally', () => {
+    const message = {
+      attachments: [inline('a', '<a b>'), inline('b', '<a)b>')],
+      bodyHtml: '<img src="cid:a)b">',
+    };
+    // `a)b` is referenced; `a b` is not just because `)` ends a reference.
+    expect(listedAttachments(message).map((attachment) => attachment.id)).toEqual(['a']);
+  });
+
   it('does not take a longer cid for a filename reference', () => {
     const message = {
       attachments: [{ id: 'a', filename: 'photo.png', contentType: 'image/png', size: 1 }],
