@@ -700,7 +700,7 @@ function feedTargetAllowed(raw: string): boolean {
     if (!['http:', 'https:'].includes(url.protocol)) return false;
     const host = url.hostname;
     return !(host === 'localhost' || host.endsWith('.local')
-      || /^(127|10)\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)
+      || /^(127|10)\./.test(host) || host.startsWith('192.168.') || host.startsWith('169.254.')
       || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]');
   } catch {
     return false;
