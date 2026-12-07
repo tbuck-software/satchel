@@ -126,11 +126,14 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * Viewer 132 KiB since 2026-12-06: a copy out of the reader writes its own
  * clean text and HTML (`selectionClipboard`). `clipboardData` lives only for
  * the synchronous copy handler, so that code cannot load on demand;
- * 128.2 → 130.3 KiB. */
+ * 128.2 → 130.3 KiB.
+ * Main 221 and viewer 134 KiB since 2026-12-07: the dependency refresh grows
+ * vendor-psl (tldts' public suffix list, +3.4 KiB) and vendor-vue (+0.5 KiB);
+ * main 219.7 → 220.2, viewer 130.8 → 133.0 KiB. No application code moved. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 220 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'index.html': { entryGzip: 108 * 1024, initialGzip: 221 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
-  'viewer.html': { entryGzip: 5 * 1024, initialGzip: 132 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
+  'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
 
 /* The startup catalogue plus the reader's and palette's chunks, which load

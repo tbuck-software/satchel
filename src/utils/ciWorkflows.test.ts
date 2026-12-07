@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 /** The `pull_request.paths` globs of a workflow, in file order. */
 function triggerPaths(workflow: string): string[] {
   const block = /pull_request:\n\s+paths:\n((?:\s+(?:#.*|- '.*')\n)+)/.exec(workflow)?.[1] ?? "";
-  return [...block.matchAll(/- '(.*)'/g)].map((match) => match[1]);
+  return [...block.matchAll(/- '(.*)'/g)].map((match) => match[1] ?? "");
 }
 
 /** Enough of GitHub's glob for these filters: `**` crosses folders, `*` does not. */
