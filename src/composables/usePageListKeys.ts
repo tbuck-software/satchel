@@ -37,7 +37,13 @@ export function usePageListKeys(options: PageListKeysOptions) {
   const idOf = (el: HTMLElement) => el.getAttribute(PAGE_ROW_ATTR) ?? '';
   const rowOf = (target: EventTarget | null) =>
     (target as HTMLElement | null)?.closest?.<HTMLElement>(selector) ?? null;
-  const isBody = (target: EventTarget | null) => target === document.body || target === document.documentElement;
+  // Nothing interactive has focus: the body, or a plain container such as the main landmark.
+  const isBody = (target: EventTarget | null) => {
+    if (target === document.body || target === document.documentElement) return true;
+    return !(target as HTMLElement | null)?.closest?.(
+      'button, a, input, select, textarea, summary, [role], [tabindex], [contenteditable]'
+    );
+  };
   const bound = (event: KeyboardEvent, action: string) =>
     effectiveBindings(action, settings).some((binding) => matchesKeybinding(event, binding));
 
