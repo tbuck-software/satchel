@@ -46,6 +46,7 @@ crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, username, smtp;
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
     pub config: Option<Pop3RuntimeConfig>,
+    rejection: super::traits::CredentialRejection,
 }
 
 /// Whether this account wants its mail removed from the server once it is
@@ -215,6 +216,7 @@ impl Pop3Provider {
                     from_address,
                 },
             }),
+            rejection: Default::default(),
         })
     }
 
@@ -271,7 +273,18 @@ impl Pop3Provider {
         Ok(())
     }
 
+    /// The server said the credentials are wrong: remember it for this run.
+    fn rejected(&self, error: &Pop3Error) -> String {
+        let message = format!("pop3 authentication failed: {error}");
+        self.rejection.record(&message);
+        message
+    }
+
     async fn connect(&self) -> Result<Pop3Session, String> {
+        // A rejected login is not repeated within the run.
+        if let Some(message) = self.rejection.get() {
+            return Err(message);
+        }
         let cfg = self.cfg()?;
         if rejects_plaintext(cfg) {
             return Err(PLAINTEXT_REJECTED_KEY.to_string());
@@ -322,11 +335,17 @@ impl Pop3Provider {
         session
             .command(&format!("USER {}", cfg.username))
             .await
-            .map_err(|err| format!("pop3 USER failed: {err}"))?;
+            .map_err(|err| match err {
+                Pop3Error::AuthRejected => self.rejected(&err),
+                _ => format!("pop3 USER failed: {err}"),
+            })?;
         session
             .command(&format!("PASS {}", cfg.password))
             .await
-            .map_err(|err| format!("pop3 authentication failed: {err}"))?;
+            .map_err(|err| match err {
+                Pop3Error::AuthRejected => self.rejected(&err),
+                _ => format!("pop3 authentication failed: {err}"),
+            })?;
         Ok(session)
     }
 }
@@ -364,6 +383,10 @@ enum Pop3Error {
     InvalidCommand,
     #[error("pop3 server refused the command")]
     Refused,
+    /// RFC 3206 `-ERR [AUTH]`: the credentials are wrong. A bare `-ERR` is
+    /// ambiguous (a locked maildrop says the same) and stays `Refused`.
+    #[error("pop3 server rejected the credentials")]
+    AuthRejected,
     #[error("pop3 server temporarily refused the command")]
     TemporarilyRefused,
     #[error("pop3 server sent an unexpected status")]
@@ -452,10 +475,13 @@ impl Pop3Session {
             .filter(|word| !word.is_empty());
         match words.next() {
             Some(b"+OK") => Ok(()),
-            Some(b"-ERR") if words.next() == Some(b"[SYS/TEMP]") => {
-                Err(Pop3Error::TemporarilyRefused)
-            }
-            Some(b"-ERR") => Err(Pop3Error::Refused),
+            Some(b"-ERR") => match words.next() {
+                Some(code) if code.eq_ignore_ascii_case(b"[SYS/TEMP]") => {
+                    Err(Pop3Error::TemporarilyRefused)
+                }
+                Some(code) if code.eq_ignore_ascii_case(b"[AUTH]") => Err(Pop3Error::AuthRejected),
+                _ => Err(Pop3Error::Refused),
+            },
             _ => Err(Pop3Error::UnexpectedStatus),
         }
     }
@@ -792,6 +818,10 @@ impl Pop3Provider {
 
 #[async_trait]
 impl MailProvider for Pop3Provider {
+    fn credential_rejection(&self) -> Option<super::traits::CredentialRejection> {
+        Some(self.rejection.clone())
+    }
+
     async fn sync_folders(&self) -> crate::sync::errors::SyncResult<Vec<RemoteFolder>> {
         // POP3 has exactly one mailbox and no way to name it.
         Ok(vec![RemoteFolder {
@@ -992,12 +1022,41 @@ mod tests {
         }
     }
 
+    /// Only the RFC 3206 `[AUTH]` code says the password is wrong; a locked
+    /// maildrop or a bare `-ERR` must stay retryable.
+    #[tokio::test]
+    async fn only_an_auth_code_reads_as_a_credential_rejection() {
+        for (reply, expected) in [
+            ("-ERR [AUTH] invalid password", "AuthRejected"),
+            ("-ERR [IN-USE] mailbox locked", "Refused"),
+            ("-ERR bad login", "Refused"),
+            ("-ERR [SYS/TEMP] try later", "TemporarilyRefused"),
+        ] {
+            let (client, mut server) = tokio::io::duplex(256);
+            server
+                .write_all(format!("{reply}\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut session = Pop3Session::new(Box::new(client));
+            let error = session
+                .read_status(Instant::now() + Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert_eq!(format!("{error:?}"), expected, "{reply}");
+        }
+        let provider = Pop3Provider::default();
+        assert!(provider.rejection.get().is_none());
+        provider.rejected(&Pop3Error::AuthRejected);
+        assert!(provider.rejection.get().is_some());
+    }
+
     /// The password would otherwise go out as `PASS hunter2` on a port that
     /// has no way to upgrade the session.
     #[tokio::test]
     async fn port_110_without_explicit_plaintext_opt_in_is_rejected() {
         let provider = Pop3Provider {
             config: Some(runtime_config(110, true)),
+            ..Pop3Provider::default()
         };
 
         let error = match provider.connect().await {

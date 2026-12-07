@@ -493,8 +493,38 @@ pub enum MailEvent {
     FolderChanged(String),
 }
 
+/// Where a provider records that the server refused the account's
+/// credentials. Shared by every clone of the provider, so the sync run that
+/// built it can ask afterwards, and later logins of the same run can be
+/// skipped instead of repeating a rejected one.
+#[derive(Debug, Clone, Default)]
+pub struct CredentialRejection(std::sync::Arc<std::sync::Mutex<Option<String>>>);
+
+impl CredentialRejection {
+    pub fn record(&self, message: &str) {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot.get_or_insert_with(|| message.to_string());
+    }
+
+    /// The first rejection's message.
+    pub fn get(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 #[async_trait]
 pub trait MailProvider: Send + Sync {
+    /// Set once the server answered a login with a rejection of the
+    /// credentials. Providers without a password login keep `None`.
+    fn credential_rejection(&self) -> Option<CredentialRejection> {
+        None
+    }
     async fn sync_folders(&self) -> SyncResult<Vec<RemoteFolder>>;
     /// `sync_folders`, plus the mailbox quota read on the same connection, so
     /// the quota costs no login of its own. Only the folder list can fail the

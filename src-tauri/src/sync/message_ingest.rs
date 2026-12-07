@@ -2732,6 +2732,9 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             }
         });
+        let _http_fixture = crate::sync::mailbox_sync::PROVIDER_HTTP_FIXTURES
+            .lock()
+            .await;
         std::env::set_var("SATCHEL_GRAPH_API_BASE", format!("http://{address}"));
         let pool = ingest_pool().await;
         let mut message = envelope("inline");

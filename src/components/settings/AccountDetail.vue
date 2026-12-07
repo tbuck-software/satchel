@@ -262,7 +262,7 @@ async function syncImapNow() {
   }
   syncBusy.value = true;
   try {
-    const summary = await backendRunImapSync();
+    const summary = await backendRunImapSync({ manual: true });
     // Same numbers this pane prints, for the inbox that has no reply of its own.
     connection.applySyncSummary(summary);
     await Promise.all([threads.load(), mailboxes.load(), accounts.load()]);

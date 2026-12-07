@@ -2273,6 +2273,7 @@ async fn poll(pool: &SqlitePool, folders: FolderSelection) -> MailboxSyncSummary
             app: None,
             accounts: AccountSelection::One("account"),
             folders,
+            manual: false,
         },
     )
     .await

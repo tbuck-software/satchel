@@ -55,7 +55,7 @@ where
          WHERE account_id = ?
            AND action_type = 'remote_mutation'
            AND status IN ('pending', 'sending', 'scheduled', 'failed')
-           AND NOT (status = 'failed' AND COALESCE(last_error, '') IN (?, ?, ?, ?))",
+           AND NOT (status = 'failed' AND COALESCE(last_error, '') IN (?, ?, ?, ?, ?, ?))",
     )
     .bind(account_id)
     // These operations have stopped owning the optimistic projection. Partial
@@ -64,6 +64,10 @@ where
     .bind(super::errors::IMAP_MOVE_COPY_REFUSED)
     .bind(super::errors::IMAP_MOVE_COPY_NEEDS_REVIEW)
     .bind("backend.errors.imapDeleteRefused")
+    // A refused flag write left nothing on the server to wait for; the row
+    // stays for retry or discard, but the server's flags are the truth now.
+    .bind("backend.errors.imapFlagStoreRefused")
+    .bind("backend.errors.imapFolderAccessRefused")
     .fetch_all(executor)
     .await
     .map_err(|err| err.to_string())?;
@@ -1704,6 +1708,69 @@ mod tests {
                 .unwrap();
         assert_eq!(unread_count, 0);
         assert_eq!(snapshot_counts(&pool).await, (2, 2));
+    }
+
+    /// A flag write the server refused for good no longer owns its messages:
+    /// a changed flag and an expunged UID in the next snapshot both land, while
+    /// a row still in flight keeps protecting its refs.
+    #[tokio::test]
+    async fn a_permanently_refused_flag_write_releases_its_messages() {
+        use crate::providers::traits::MessageRef;
+        use crate::sync::queue::{QueuedAction, SyncQueue};
+
+        let pool = snapshot_pool(Some(111)).await;
+        let refs = ["1", "2", "3"]
+            .map(|uid| MessageRef {
+                remote_id: uid.into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: Some(111),
+            })
+            .to_vec();
+        let action = QueuedAction::new(
+            "account".into(),
+            crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+            serde_json::to_value(RemoteMutationPayload::Flags {
+                refs,
+                read: Some(true),
+                starred: None,
+                superseded: Vec::new(),
+            })
+            .unwrap(),
+        );
+        let id = action.id.clone();
+        SyncQueue::new().enqueue(&pool, action).await.unwrap();
+        let mut states = snapshot_states(&["1", "2"]);
+        states[0].is_read = Some(true);
+
+        // Still queued: every ref stays untouched.
+        let held =
+            reconcile_imap_folder_snapshot(&pool, "account", "folder", "INBOX", &states, Some(111))
+                .await
+                .unwrap();
+        assert!(held.flag_threads.is_empty() && held.relocated_threads.is_empty());
+
+        sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?")
+            .bind("backend.errors.imapFlagStoreRefused")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let changes =
+            reconcile_imap_folder_snapshot(&pool, "account", "folder", "INBOX", &states, Some(111))
+                .await
+                .unwrap();
+        assert_eq!(changes.flag_threads, HashSet::from(["thread-1".into()]));
+        assert_eq!(
+            changes.relocated_threads,
+            HashSet::from(["thread-3".into()])
+        );
+        // The failed row stays for retry or discard.
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 
     #[tokio::test]

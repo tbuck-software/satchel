@@ -115,6 +115,7 @@ fn idle_sync_request<'a>(
         app,
         accounts: AccountSelection::One(account_id),
         folders: FolderSelection::Inbox,
+        manual: false,
     }
 }
 
@@ -407,6 +408,19 @@ async fn run_account_loop(
             });
 
             loop {
+                // The poll after a failed IDLE parks a rejected login. Wait the
+                // park out, then restart on the reloaded config: this provider
+                // holds the rejected one.
+                let rejected = provider
+                    .credential_rejection()
+                    .is_some_and(|slot| slot.get().is_some());
+                if crate::sync::auth_park::is_parked(pool, &account.id).await {
+                    crate::sync::auth_park::wait_until_unparked(pool, &account.id).await;
+                    return Ok(());
+                }
+                if rejected {
+                    return Ok(());
+                }
                 match provider.idle("INBOX", on_event.clone()).await {
                     Ok(()) => return Ok(()),
                     Err(err) => {

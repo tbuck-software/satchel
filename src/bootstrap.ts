@@ -363,17 +363,20 @@ export function useAppBootstrap(): void {
     void mailRefreshRunner.run();
   }
 
-  function runImapSyncOnce(): ReturnType<typeof backendRunImapSync> {
-    if (imapSyncInFlight) return imapSyncInFlight;
-    imapSyncInFlight = backendRunImapSync().finally(() => {
-      imapSyncInFlight = null;
+  function runImapSyncOnce(manual = false): ReturnType<typeof backendRunImapSync> {
+    // A manual request must not ride on an automatic run already in flight:
+    // that one skipped rejected accounts.
+    if (imapSyncInFlight && !manual) return imapSyncInFlight;
+    const run: ReturnType<typeof backendRunImapSync> = backendRunImapSync({ manual }).finally(() => {
+      if (imapSyncInFlight === run) imapSyncInFlight = null;
     });
-    return imapSyncInFlight;
+    imapSyncInFlight = run;
+    return run;
   }
 
   async function retrySync() {
     try {
-      const summary = await runImapSyncOnce();
+      const summary = await runImapSyncOnce(true);
       connectionStore.applySyncSummary(summary);
       connectionStore.reportSyncFailures(summary.failures);
     } catch (err) {

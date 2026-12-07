@@ -181,7 +181,8 @@ export async function backendSyncGroupware(
 }
 
 
-export async function backendRunImapSync(): Promise<{
+/** `manual`: a person asked. Timers and resume leave it out, and an account whose server rejected its credentials is then not tried again. */
+export async function backendRunImapSync(options?: { manual?: boolean }): Promise<{
   accounts_synced: number;
   accounts_failed: number;
   folders_synced: number;
@@ -191,7 +192,7 @@ export async function backendRunImapSync(): Promise<{
   backfill_total_messages: number;
   failures: string[];
 }> {
-  return invoke('run_imap_sync');
+  return invoke('run_imap_sync', { manual: options?.manual ?? false });
 }
 
 

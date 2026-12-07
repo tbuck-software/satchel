@@ -19,7 +19,7 @@ export function useMailSync() {
     if (syncing.value || !connection.online) return;
     pending.value = true;
     try {
-      const summary = await backendRunImapSync();
+      const summary = await backendRunImapSync({ manual: true });
       connection.applySyncSummary(summary);
       // A manual sync may have read a fresh quota; the automatic path reloads too.
       void useAccountQuotaStore().load();
