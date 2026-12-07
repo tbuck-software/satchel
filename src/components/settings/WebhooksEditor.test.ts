@@ -9,6 +9,8 @@ const backend = vi.hoisted(() => ({
   backendErrorKey: vi.fn(() => null),
   backendDeleteWebhook: vi.fn(),
   backendListWebhooks: vi.fn(async (): Promise<unknown[]> => []),
+  backendListWebhookDeliveries: vi.fn(async (): Promise<unknown[]> => []),
+  backendTestWebhook: vi.fn(async () => undefined),
   backendUpsertWebhook: vi.fn(),
   translateBackendError: vi.fn(() => null),
 }));
@@ -20,6 +22,8 @@ const toast = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/backend', () => backend);
+vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ emailAccounts: [] }) }));
+vi.mock('@/services/clipboard', () => ({ writeClipboardText: vi.fn(async () => undefined) }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
 
 import WebhooksEditor from './WebhooksEditor.vue';
@@ -28,9 +32,18 @@ import WebhooksEditor from './WebhooksEditor.vue';
 function webhook(overrides: Partial<BackendWebhook> = {}): BackendWebhook {
   return {
     id: 'hook-1',
+    name: 'Home server',
     url: 'https://example.test/satchel',
     events_json: '["message.received","thread.updated"]',
     enabled: 1,
+    filter_json: '{}',
+    include_preview: 0,
+    has_secret: false,
+    last_delivery_at: null,
+    last_delivery_status: null,
+    last_error: null,
+    failed_count: 0,
+    pending_count: 0,
     created_at: '2026-08-01T10:00:00Z',
     updated_at: '2026-08-01T10:00:00Z',
     ...overrides,
@@ -46,7 +59,14 @@ async function renderWithWebhook(entry: BackendWebhook = webhook()) {
   return wrapper;
 }
 
-describe('webhooks in Accounts', () => {
+async function openEditor(wrapper: ReturnType<typeof mount>) {
+  await wrapper.find('.webhook-row .webhooks__actions button').trigger('click');
+  await vi.waitFor(() => {
+    expect(wrapper.find('form').exists()).toBe(true);
+  });
+}
+
+describe('webhooks settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     backend.backendDeleteWebhook.mockResolvedValue(undefined);
@@ -56,7 +76,7 @@ describe('webhooks in Accounts', () => {
   it('names the subscribed events instead of showing a JSON string', async () => {
     const wrapper = await renderWithWebhook();
 
-    expect(wrapper.find('.webhook-events').text()).toBe('message.received · thread.updated');
+    expect(wrapper.find('.webhook-events').text()).toContain('New message, Thread changed');
     expect(wrapper.find('.webhook-row').text()).not.toContain('["message.received"');
   });
 
@@ -64,14 +84,15 @@ describe('webhooks in Accounts', () => {
     const wrapper = await renderWithWebhook(webhook({ events_json: 'not json' }));
 
     expect(wrapper.find('.webhook-url').text()).toBe('https://example.test/satchel');
-    expect(wrapper.find('.webhook-events').text()).toBe('no events');
+    expect(wrapper.find('.webhook-events').text()).toContain('no events');
   });
 
   it('deletes nothing when the confirmation is declined', async () => {
     const confirmSpy = answerConfirms(false);
     const wrapper = await renderWithWebhook();
 
-    await wrapper.find('.webhook-row button').trigger('click');
+    await openEditor(wrapper);
+    await wrapper.findAll('.webhooks__form-actions button').find((b) => b.text() === 'Delete webhook')!.trigger('click');
 
     expect(backend.backendDeleteWebhook).not.toHaveBeenCalled();
     expect(wrapper.findAll('.webhook-row')).toHaveLength(1);
@@ -82,7 +103,8 @@ describe('webhooks in Accounts', () => {
     const confirmSpy = answerConfirms(true);
     const wrapper = await renderWithWebhook(webhook({ id: 'hook-7' }));
 
-    await wrapper.find('.webhook-row button').trigger('click');
+    await openEditor(wrapper);
+    await wrapper.findAll('.webhooks__form-actions button').find((b) => b.text() === 'Delete webhook')!.trigger('click');
     await vi.waitFor(() => {
       expect(backend.backendDeleteWebhook).toHaveBeenCalledTimes(1);
     });
@@ -97,7 +119,8 @@ describe('webhooks in Accounts', () => {
     backend.backendDeleteWebhook.mockRejectedValue(new Error('database is locked'));
     const wrapper = await renderWithWebhook();
 
-    await wrapper.find('.webhook-row button').trigger('click');
+    await openEditor(wrapper);
+    await wrapper.findAll('.webhooks__form-actions button').find((b) => b.text() === 'Delete webhook')!.trigger('click');
     await vi.waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith('Could not delete webhook: database is locked');
     });
@@ -109,7 +132,7 @@ describe('webhooks in Accounts', () => {
   it('switches a webhook off through the upsert', async () => {
     const wrapper = await renderWithWebhook();
 
-    await wrapper.find('.webhook-row input[type="checkbox"]').setValue(false);
+    await wrapper.find('.webhook-row .webhooks__actions input[type="checkbox"]').setValue(false);
     await vi.waitFor(() => {
       expect(backend.backendUpsertWebhook).toHaveBeenCalledTimes(1);
     });
@@ -122,18 +145,61 @@ describe('webhooks in Accounts', () => {
     });
   });
 
+  it('drops the secret only through the explicit remove action', async () => {
+    const wrapper = await renderWithWebhook(webhook({ has_secret: true }));
+    await openEditor(wrapper);
+
+    await wrapper.findAll('.webhooks__secret-actions button').find((b) => b.text() === 'Remove secret')!.trigger('click');
+    await wrapper.find('form').trigger('submit');
+    await vi.waitFor(() => {
+      expect(backend.backendUpsertWebhook).toHaveBeenCalledTimes(1);
+    });
+
+    const sent = backend.backendUpsertWebhook.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(sent.clearSecret).toBe(true);
+    expect(sent.secret).toBeUndefined();
+  });
+
+  it('keeps the stored secret when the form is saved untouched', async () => {
+    const wrapper = await renderWithWebhook(webhook({ has_secret: true }));
+    await openEditor(wrapper);
+
+    await wrapper.find('form').trigger('submit');
+    await vi.waitFor(() => {
+      expect(backend.backendUpsertWebhook).toHaveBeenCalledTimes(1);
+    });
+
+    const sent = backend.backendUpsertWebhook.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(sent.clearSecret).toBeUndefined();
+    expect(sent.secret).toBeUndefined();
+  });
+
+  it('leaves the text preview off for a new webhook', async () => {
+    const wrapper = await renderWithWebhook();
+    await wrapper.find('.setting-row--single button').trigger('click');
+    await wrapper.find('input[type="url"]').setValue('https://hooks.example.test/in');
+    await wrapper.find('form').trigger('submit');
+    await vi.waitFor(() => {
+      expect(backend.backendUpsertWebhook).toHaveBeenCalledTimes(1);
+    });
+
+    const sent = backend.backendUpsertWebhook.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(sent.includePreview).toBe(false);
+    expect(typeof sent.secret).toBe('string');
+  });
+
   it('puts the switch back when the backend refuses', async () => {
     backend.backendUpsertWebhook.mockRejectedValue(new Error('webhook store unavailable'));
     const wrapper = await renderWithWebhook();
 
-    await wrapper.find('.webhook-row input[type="checkbox"]').setValue(false);
+    await wrapper.find('.webhook-row .webhooks__actions input[type="checkbox"]').setValue(false);
     await vi.waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
         'Could not switch webhook: webhook store unavailable',
       );
     });
 
-    const toggle = wrapper.find('.webhook-row input[type="checkbox"]')
+    const toggle = wrapper.find('.webhook-row .webhooks__actions input[type="checkbox"]')
       .element as HTMLInputElement;
     expect(toggle.checked).toBe(true);
   });

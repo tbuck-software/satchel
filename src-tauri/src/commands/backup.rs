@@ -3471,10 +3471,14 @@ mod tests {
         satchel_core::db::webhooks::WebhookRepository::new(&pool)
             .upsert(satchel_core::db::webhooks::WebhookUpsertRequest {
                 id: Some("hook".into()),
+                name: None,
                 url: "https://hooks.example.test/in".into(),
                 events: vec![],
                 enabled: true,
                 secret: None,
+                clear_secret: false,
+                filter: None,
+                include_preview: None,
             })
             .await
             .unwrap();

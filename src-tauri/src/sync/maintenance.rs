@@ -401,10 +401,18 @@ fn calendar_reminder_body(reminder: &satchel_core::calendar::due::DueReminder) -
 pub fn spawn_webhook_worker(pool: SqlitePool) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
+        let mut ticks = 0_u32;
         loop {
             interval.tick().await;
             if let Err(err) = deliver_due_webhooks(&pool).await {
                 warn!(target: "satchel::maintenance", "webhook delivery failed: {err}");
+            }
+            // Hourly: old delivery history is not worth keeping.
+            ticks = ticks.wrapping_add(1);
+            if ticks % 240 == 1 {
+                let _ = crate::db::webhooks::WebhookRepository::new(&pool)
+                    .prune()
+                    .await;
             }
         }
     });
@@ -593,50 +601,89 @@ async fn deliver_due_webhooks(pool: &SqlitePool) -> Result<(), String> {
     deliver_due_webhooks_with(pool, WEBHOOK_TIMEOUT).await
 }
 
+/// One signed POST. The error is a stable code for the UI: `http <status>`,
+/// `timeout`, `connect` or `request` (reqwest's text can carry the URL).
+pub(crate) async fn send_webhook_request(
+    client: &reqwest::Client,
+    url: &str,
+    event_name: &str,
+    idempotency_key: &str,
+    payload_json: &str,
+    secret: Option<&str>,
+) -> Result<(), String> {
+    let mut request = client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("x-satchel-event", event_name)
+        .header("x-satchel-idempotency-key", idempotency_key)
+        .body(payload_json.to_string());
+    // Was `x-satchel-webhook-secret`, a bearer of the shared secret in the
+    // clear. Receivers have to verify the signature instead.
+    if let Some(secret) = secret.filter(|value| !value.trim().is_empty()) {
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = webhook_signature(secret, timestamp, payload_json);
+        request = request
+            .header("x-satchel-webhook-timestamp", timestamp.to_string())
+            .header("x-satchel-webhook-signature", format!("sha256={signature}"));
+    }
+    match request.send().await {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) => Err(format!("http {}", response.status().as_u16())),
+        Err(err) if err.is_timeout() => Err("timeout".into()),
+        Err(err) if err.is_connect() => Err("connect".into()),
+        Err(_) => Err("request".into()),
+    }
+}
+
+/// A "send test" request: the same client, headers and signature as a real
+/// delivery, once and without retries. The outcome lands in the history.
+pub(crate) async fn send_test_webhook(pool: &SqlitePool, webhook_id: &str) -> Result<(), String> {
+    let repository = crate::db::webhooks::WebhookRepository::new(pool);
+    let (url, secret) = repository
+        .target(webhook_id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "webhook not found".to_string())?;
+    let client = webhook_client(WEBHOOK_TIMEOUT)?;
+    let outcome = send_webhook_request(
+        &client,
+        &url,
+        "webhook.test",
+        &format!("webhook.test:{}", uuid::Uuid::new_v4()),
+        "{\"test\":true}",
+        secret.as_deref(),
+    )
+    .await;
+    repository
+        .record_test(webhook_id, outcome.as_ref().err().map(String::as_str))
+        .await
+        .map_err(|err| err.to_string())?;
+    outcome
+}
+
 async fn deliver_due_webhooks_with(pool: &SqlitePool, timeout: Duration) -> Result<(), String> {
     let repository = crate::db::webhooks::WebhookRepository::new(pool);
     let rows = repository.load_due().await.map_err(|err| err.to_string())?;
     let client = webhook_client(timeout)?;
     for delivery in rows {
-        let mut request = client
-            .post(&delivery.url)
-            .header("content-type", "application/json")
-            .header("x-satchel-event", &delivery.event_name)
-            .header("x-satchel-idempotency-key", &delivery.idempotency_key)
-            .body(delivery.payload_json.clone());
-        // Was `x-satchel-webhook-secret`, a bearer of the shared secret in the
-        // clear. Receivers have to verify the signature instead.
-        if let Some(secret) = delivery.secret.filter(|value| !value.trim().is_empty()) {
-            let timestamp = chrono::Utc::now().timestamp();
-            let signature = webhook_signature(&secret, timestamp, &delivery.payload_json);
-            request = request
-                .header("x-satchel-webhook-timestamp", timestamp.to_string())
-                .header("x-satchel-webhook-signature", format!("sha256={signature}"));
-        }
-        match request.send().await {
-            Ok(response) if response.status().is_success() => {
-                repository
-                    .mark_delivered(&delivery.id)
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Ok(response) => {
-                repository
-                    .schedule_retry(
-                        &delivery.id,
-                        delivery.attempt_count,
-                        &format!("http {}", response.status()),
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Err(err) => {
-                let detail = err.to_string();
-                repository
-                    .schedule_retry(&delivery.id, delivery.attempt_count, &detail)
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
+        let outcome = send_webhook_request(
+            &client,
+            &delivery.url,
+            &delivery.event_name,
+            &delivery.idempotency_key,
+            &delivery.payload_json,
+            delivery.secret.as_deref(),
+        )
+        .await;
+        match outcome {
+            Ok(()) => repository
+                .mark_delivered(&delivery.id)
+                .await
+                .map_err(|err| err.to_string())?,
+            Err(code) => repository
+                .schedule_retry(&delivery.id, delivery.attempt_count, &code)
+                .await
+                .map_err(|err| err.to_string())?,
         }
     }
     Ok(())
@@ -1734,6 +1781,6 @@ mod webhook_tests {
 
         let (status, _, error) = delivery_state(&pool).await;
         assert_eq!(status, "pending");
-        assert_eq!(error.as_deref(), Some("http 302 Found"));
+        assert_eq!(error.as_deref(), Some("http 302"));
     }
 }

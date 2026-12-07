@@ -3,7 +3,8 @@ use sqlx::SqlitePool;
 
 use crate::commands::error::{CommandError, CommandResult};
 use satchel_core::db::webhooks::{
-    WebhookError, WebhookRecord, WebhookRepository, WebhookUpsertRequest,
+    WebhookDeliveryRecord, WebhookError, WebhookFilter, WebhookRecord, WebhookRepository,
+    WebhookUpsertRequest, WEBHOOK_EVENTS,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -14,9 +15,21 @@ use satchel_core::db::webhooks::{
 )]
 pub struct WebhookDto {
     pub id: String,
+    pub name: String,
     pub url: String,
     pub events_json: String,
     pub enabled: i64,
+    pub filter_json: String,
+    pub include_preview: i64,
+    /// Whether a signing secret is stored. The secret itself never leaves the backend.
+    pub has_secret: bool,
+    pub last_delivery_at: Option<String>,
+    /// `delivered` or `failed`; `None` before the first attempt.
+    pub last_delivery_status: Option<String>,
+    /// A code: `http <status>`, `timeout`, `connect` or `request`.
+    pub last_error: Option<String>,
+    pub failed_count: i64,
+    pub pending_count: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -25,9 +38,48 @@ impl From<WebhookRecord> for WebhookDto {
     fn from(record: WebhookRecord) -> Self {
         Self {
             id: record.id,
+            name: record.name,
             url: record.url,
             events_json: record.events_json,
             enabled: record.enabled,
+            filter_json: record.filter_json,
+            include_preview: record.include_preview,
+            has_secret: record.has_secret != 0,
+            last_delivery_at: record.last_delivery_at,
+            last_delivery_status: record.last_delivery_status,
+            last_error: record.last_error,
+            failed_count: record.failed_count,
+            pending_count: record.pending_count,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/webhooks/")
+)]
+pub struct WebhookDeliveryDto {
+    pub id: String,
+    pub event_name: String,
+    pub status: String,
+    pub attempt_count: i64,
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<WebhookDeliveryRecord> for WebhookDeliveryDto {
+    fn from(record: WebhookDeliveryRecord) -> Self {
+        Self {
+            id: record.id,
+            event_name: record.event_name,
+            status: record.status,
+            attempt_count: record.attempt_count,
+            last_error: record.last_error,
             created_at: record.created_at,
             updated_at: record.updated_at,
         }
@@ -39,10 +91,22 @@ impl From<WebhookRecord> for WebhookDto {
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/webhooks/", optional_fields = nullable))]
 pub struct WebhookInput {
     pub id: Option<String>,
+    /// Without one the stored name stays.
+    #[serde(default)]
+    pub name: Option<String>,
     pub url: String,
     pub events: Vec<String>,
     pub enabled: bool,
+    /// Without one the stored secret stays.
     pub secret: Option<String>,
+    #[serde(default)]
+    pub clear_secret: bool,
+    /// Without one the stored filter stays.
+    #[serde(default)]
+    pub filter: Option<WebhookFilter>,
+    /// Without one the stored choice stays (off for a new webhook).
+    #[serde(default)]
+    pub include_preview: Option<bool>,
 }
 
 pub(crate) fn validate_webhook_url(url: &str) -> CommandResult<()> {
@@ -92,18 +156,66 @@ pub async fn upsert_webhook(
     input: WebhookInput,
 ) -> CommandResult<WebhookDto> {
     validate_webhook_url(&input.url)?;
+    if input
+        .events
+        .iter()
+        .any(|event| !WEBHOOK_EVENTS.contains(&event.as_str()))
+    {
+        return Err(CommandError::new("backend.errors.webhookEventInvalid"));
+    }
+    let invalid_name = input
+        .name
+        .as_deref()
+        .is_some_and(|name| name.chars().count() > 80 || name.chars().any(char::is_control));
+    if invalid_name {
+        return Err(CommandError::new("backend.errors.webhookNameInvalid"));
+    }
 
     WebhookRepository::new(pool.inner())
         .upsert(WebhookUpsertRequest {
             id: input.id,
+            name: input.name,
             url: input.url,
             events: input.events,
             enabled: input.enabled,
             secret: input.secret,
+            clear_secret: input.clear_secret,
+            filter: input.filter,
+            include_preview: input.include_preview,
         })
         .await
         .map(Into::into)
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn list_webhook_deliveries(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+    id: String,
+    limit: Option<i64>,
+) -> CommandResult<Vec<WebhookDeliveryDto>> {
+    WebhookRepository::new(pool.inner().as_ref())
+        .deliveries(&id, limit.unwrap_or(20))
+        .await
+        .map(|rows| rows.into_iter().map(Into::into).collect())
+        .map_err(Into::into)
+}
+
+/// Sends one signed test request and reports whether the endpoint accepted it.
+#[tauri::command]
+pub async fn test_webhook(pool: tauri::State<'_, SqlitePool>, id: String) -> CommandResult<()> {
+    crate::sync::maintenance::send_test_webhook(pool.inner(), &id)
+        .await
+        .map_err(|code| CommandError::new(webhook_test_error_key(&code)))
+}
+
+fn webhook_test_error_key(code: &str) -> &'static str {
+    match code {
+        "timeout" => "backend.errors.webhookTestTimeout",
+        "connect" => "backend.errors.webhookTestConnect",
+        c if c.starts_with("http ") => "backend.errors.webhookTestRejected",
+        _ => "backend.errors.webhookTestFailed",
+    }
 }
 
 #[tauri::command]
@@ -137,15 +249,24 @@ mod tests {
     fn serializable_webhook_dto_does_not_contain_a_secret() {
         let serialized = serde_json::to_value(WebhookDto {
             id: "wh-1".into(),
+            name: "hook".into(),
             url: "https://example.test/hook".into(),
-            events_json: "[\"message.created\"]".into(),
+            events_json: "[\"message.received\"]".into(),
             enabled: 1,
+            filter_json: "{}".into(),
+            include_preview: 0,
+            has_secret: true,
+            last_delivery_at: None,
+            last_delivery_status: None,
+            last_error: None,
+            failed_count: 0,
+            pending_count: 0,
             created_at: "2026-01-01".into(),
             updated_at: "2026-01-01".into(),
         })
         .expect("webhook DTO JSON");
 
-        assert!(!serialized.to_string().contains("secret"));
+        assert!(!serialized.to_string().contains("\"secret\""));
     }
 
     #[test]

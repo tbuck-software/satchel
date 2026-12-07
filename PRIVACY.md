@@ -46,6 +46,18 @@ their respective services when enabled or used. Plugin permissions and the
 service's own privacy practices apply. Update checks and downloads contact
 GitHub, whose servers receive normal request metadata such as your IP address.
 
+Feeds are fetched by Satchel itself, directly from the address you subscribed
+to; that server sees your IP address and the feed address. Feed notifications
+are off until you switch them on per feed.
+
+Webhooks are outbound only and sent only to addresses you add. A request is a
+JSON POST carrying event metadata: for a new message the event name, account,
+thread, sender name and address and subject, and the text preview only if you
+switch it on for that webhook; for thread changes only the thread ids. Message
+bodies, attachments, recipients and credentials are never sent. With a secret,
+requests carry an HMAC-SHA256 signature; the secret stays in the local database and is
+never shown again after it is created. Redirects are not followed.
+
 Pairing a push device on Android registers Satchel with Firebase Cloud Messaging.
 Google receives the installation identifier, network metadata, delivery time and
 an authenticated wake signal. The phone fetches the messages from the mail

@@ -84,10 +84,14 @@ fn request(
 ) -> WebhookUpsertRequest {
     WebhookUpsertRequest {
         id: id.map(str::to_owned),
+        name: None,
         url: url.to_owned(),
         events: events.into_iter().map(str::to_owned).collect(),
         enabled,
         secret: secret.map(str::to_owned),
+        clear_secret: false,
+        filter: None,
+        include_preview: None,
     }
 }
 
@@ -545,10 +549,14 @@ async fn an_upsert_without_a_secret_keeps_the_stored_one() {
     WebhookRepository::new(&pool)
         .upsert(WebhookUpsertRequest {
             id: Some("wh".into()),
+            name: None,
             url: "https://h.example/in".into(),
             events: vec![],
             enabled: true,
             secret: None,
+            clear_secret: false,
+            filter: None,
+            include_preview: None,
         })
         .await
         .unwrap();
