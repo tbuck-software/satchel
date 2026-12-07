@@ -39,7 +39,7 @@
         "flags": {
           "chats": {
             "title": "Chats mit Delta Chat",
-            "description": "Zeigt Mails aus Delta Chat als Chats: eine Chats-Liste unter dem Posteingang, Nachrichten als Sprechblasen und ein Antwortfeld, das sofort sendet. Die Mails bleiben in deinen Ordnern. Mit einem OpenPGP-Schlüssel für deine Adresse sind Antworten per Autocrypt Ende-zu-Ende-verschlüsselt."
+            "description": "Zeigt Mails aus Delta Chat als Chats: eine Chats-Liste unter der Inbox, Nachrichten als Sprechblasen und ein Antwortfeld, das sofort sendet. Die Mails bleiben in deinen Ordnern. Mit einem OpenPGP-Schlüssel für deine Adresse sind Antworten per Autocrypt Ende-zu-Ende-verschlüsselt."
           }
         }
       }

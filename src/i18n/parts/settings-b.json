@@ -360,7 +360,7 @@
         "never": "Nie",
         "undoOff": "Aus",
         "scopeAllShort": "Alle Mails",
-        "scopeInboxShort": "Nur Posteingang",
+        "scopeInboxShort": "Nur Inbox",
         "sendingDescription": "Wie neue Nachrichten geschrieben und versendet werden.",
         "sendingTitle": "Senden",
         "soundHint": "Bei einem neuen Hinweis einen Ton abspielen.",
@@ -405,7 +405,7 @@
         "discovering": "Gesendete Nachrichten werden geprüft…",
         "editTitle": "Signatur bearbeiten",
         "emptyList": "Noch keine Signatur für diesen Account.",
-        "foundIn": "In einem Thread gefunden | In {count} Threads gefunden",
+        "foundIn": "In einer Unterhaltung gefunden | In {count} Unterhaltungen gefunden",
         "identity": "Absenderidentität",
         "ignore": "Ignorieren",
         "imageReadError": "Bild konnte nicht gelesen werden.",
@@ -422,7 +422,7 @@
         "noSuggestions": "Keine wiederkehrende Signatur gefunden. Nach dem ersten vollständigen Abgleich lohnt ein neuer Versuch.",
         "saved": "Gespeichert.",
         "shortPlaceholder": "Viele Grüße …",
-        "shortVersion": "Kurze Version für weitere Nachrichten im Thread",
+        "shortVersion": "Kurze Version für weitere Nachrichten in der Unterhaltung",
         "suggestionDismissed": "Vorschlag ignoriert.",
         "suggestionLoaded": "Gefundene Signatur geladen. Bitte prüfen und speichern.",
         "suggestionName": "Signatur {email}",
@@ -433,7 +433,7 @@
         "title": "Signaturen",
         "undo": "Rückgängig",
         "useAsDefault": "Als Standard für diesen Account verwenden",
-        "usageInThread": "Verwendung innerhalb eines Threads"
+        "usageInThread": "Verwendung innerhalb einer Unterhaltung"
       },
       "smartFolders": {
         "editTitle": "Smart Folder bearbeiten",

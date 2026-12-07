@@ -142,9 +142,7 @@
       "bundleToInboxTitle": "Move every message back to the inbox and go back"
     },
     "newSenders": {
-      "allow": "Allow sender",
-      "allowDomain": "Allow all mail from {'@'}{domain}",
-      "backToInbox": "← Inbox",
+      "backToInbox": "Back to inbox",
       "block": "Block sender",
       "blockAndMoveConfirm": "Block {email} and move to abuse/spam?",
       "blockConfirm": "Block sender {email}? Existing and future messages are removed from the inbox and moved to abuse or spam.",
@@ -152,7 +150,6 @@
       "blockTitle": "Block this sender?",
       "bulk": {
         "acceptAll": "Allow all",
-        "acceptExisting": "Adopt {count} existing sender | Adopt {count} existing senders",
         "existingHint": "New senders will still be reviewed one at a time.",
         "existingTitle": "Adopt existing senders with one click",
         "manyHint": "Blocking stays a deliberate, individual decision.",
@@ -160,7 +157,6 @@
       },
       "domainAllowedToast": "All senders from {'@'}{domain} allowed",
       "empty": "Every new sender has been handled.",
-      "eyebrow": "Review",
       "title": "New senders"
     },
     "nativeUi": {
@@ -368,7 +364,7 @@
         "notifications": "Die Verarbeitung von Benachrichtigungen ist fehlgeschlagen",
         "outbox": "Der Postausgang konnte nicht geladen werden",
         "sync": "Der Mail-Abgleich ist fehlgeschlagen",
-        "threads": "Die Konversationen konnten nicht geladen werden",
+        "threads": "Die Unterhaltungen konnten nicht geladen werden",
         "topics": "Themen konnten nicht geladen werden",
         "unknown": "In Satchel hat etwas aufgehört zu funktionieren",
         "templates": "Deine Vorlagen konnten nicht geladen werden",
@@ -427,7 +423,7 @@
       "classifiedToast": "{count} Mail eingeordnet | {count} Mails eingeordnet",
       "classify": "Einordnen",
       "classifyAs": "Einordnen als",
-      "conversationCount": "{count} Konversation | {count} Konversationen",
+      "conversationCount": "{count} Unterhaltung | {count} Unterhaltungen",
       "filterStrip": "Liste filtern",
       "mailCount": "{count} Mail | {count} Mails",
       "markedReadToast": "{count} Mail gelesen | {count} Mails gelesen",
@@ -478,9 +474,7 @@
       "bundleToInboxTitle": "Alle Mails zurück in die Inbox legen und zurückgehen"
     },
     "newSenders": {
-      "allow": "Absender zulassen",
-      "allowDomain": "Alle Mails von {'@'}{domain} zulassen",
-      "backToInbox": "← Inbox",
+      "backToInbox": "Zurück in die Inbox",
       "block": "Absender blockieren",
       "blockAndMoveConfirm": "{email} blockieren und nach Abuse/Spam verschieben?",
       "blockConfirm": "Absender {email} blockieren? Bestehende und zukünftige Mails werden aus der Inbox entfernt und nach Abuse oder Spam verschoben.",
@@ -488,7 +482,6 @@
       "blockTitle": "Diesen Absender blockieren?",
       "bulk": {
         "acceptAll": "Alle zulassen",
-        "acceptExisting": "{count} bestehenden Absender übernehmen | {count} bestehende Absender übernehmen",
         "existingHint": "Künftige neue Absender werden weiterhin einzeln geprüft.",
         "existingTitle": "Bisherige Absender mit einem Klick übernehmen",
         "manyHint": "Blockieren bleibt weiterhin eine bewusste Einzelentscheidung.",
@@ -496,7 +489,6 @@
       },
       "domainAllowedToast": "Alle Absender von {'@'}{domain} zugelassen",
       "empty": "Alle neuen Absender wurden bearbeitet.",
-      "eyebrow": "Prüfen",
       "title": "Neue Absender"
     },
     "nativeUi": {
@@ -574,7 +566,7 @@
     "search": {
       "accountScope": "Konto: {account}",
       "detail": {
-        "description": "Wähle links ein Suchergebnis, um die Konversation hier zu lesen.",
+        "description": "Wähle links ein Suchergebnis, um die Unterhaltung hier zu lesen.",
         "title": "Kein Treffer ausgewählt"
       },
       "failed": "Suche fehlgeschlagen.",
