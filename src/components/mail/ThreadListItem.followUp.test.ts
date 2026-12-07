@@ -139,7 +139,7 @@ describe('scheduling a follow-up from the thread row', () => {
     await wrapper.get('article').trigger('contextmenu', { clientX: 20, clientY: 30 });
     await vi.waitFor(() => expect(document.body.querySelector('.context-menu')).not.toBeNull());
     const entry = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
-      .find((button) => button.textContent?.trim() === 'Snooze');
+      .find((button) => (button.querySelector('.menu-item__label') ?? button).textContent?.trim() === 'Snooze');
     expect(entry, 'the row context menu offers a snooze entry').toBeDefined();
     entry!.click();
     await nextTick();
