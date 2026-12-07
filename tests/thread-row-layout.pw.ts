@@ -1,5 +1,11 @@
 import { expect, test, type Page } from './mock-contract.fixture';
 
+// Mock thread ages are relative to now, so the rows in view (and whether one of
+// them has a truncated subject) would shift with the time of day the suite runs.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-07T12:00:00'));
+});
+
 test('keeps inbox columns aligned after resizing and hovering a row', async ({ page }) => {
   await page.goto('/');
   const rows = page.locator('.thread-row');
