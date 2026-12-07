@@ -62,6 +62,11 @@ function rawText(error: unknown): string {
   if (error === null || error === undefined) return '';
   if (error instanceof Error) return error.message.trim();
   if (typeof error === 'string') return error.trim();
+  if (typeof error === 'object') {
+    // A plain `{ message }` keeps its text; anything else is opaque, and "[object Object]" helps no one.
+    const message = (error as { message?: unknown }).message;
+    return typeof message === 'string' ? message.trim() : '';
+  }
   return String(error).trim();
 }
 
