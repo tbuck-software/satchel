@@ -307,6 +307,70 @@ pub fn spawn_task_reminder_worker(pool: SqlitePool, app: AppHandle) {
     });
 }
 
+/// Event reminders: a local notification, plus `calendar:reminder` for the
+/// window, whose toast opens the event (the notification plugin cannot report
+/// a click).
+pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match satchel_core::calendar::due::claim_due(&pool, chrono::Utc::now()).await {
+                Ok(due) => {
+                    for reminder in due {
+                        crate::commands::notifications::show_notification(
+                            &app,
+                            &reminder.title,
+                            &calendar_reminder_body(&reminder),
+                        );
+                        if let Err(err) = app.emit(
+                            "calendar:reminder",
+                            serde_json::json!({
+                                "event_id": reminder.event_id,
+                                "title": reminder.title,
+                                "starts_at": reminder.starts_at,
+                                "ends_at": reminder.ends_at,
+                                "all_day": reminder.all_day,
+                                "location": reminder.location,
+                                "minutes": reminder.minutes,
+                            }),
+                        ) {
+                            warn!(target: "satchel::maintenance", "calendar reminder event failed: {err}");
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(target: "satchel::maintenance", "calendar reminders failed: {err}")
+                }
+            }
+        }
+    });
+}
+
+/// The notification text: when the event is, and where.
+fn calendar_reminder_body(reminder: &satchel_core::calendar::due::DueReminder) -> String {
+    let when = if reminder.all_day {
+        reminder.starts_at.get(..10).unwrap_or_default().to_string()
+    } else {
+        chrono::DateTime::parse_from_rfc3339(&reminder.starts_at)
+            .map(|start| {
+                start
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    match reminder
+        .location
+        .as_deref()
+        .filter(|place| !place.is_empty())
+    {
+        Some(place) => format!("{when} · {place}"),
+        None => when,
+    }
+}
+
 pub fn spawn_webhook_worker(pool: SqlitePool) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(15));

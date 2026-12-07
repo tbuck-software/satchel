@@ -38,6 +38,18 @@ pub struct CalendarEventInput {
     pub attendees: Vec<String>,
     #[serde(default)]
     pub send_invites: bool,
+    /// Which occurrences of a series the change reaches.
+    #[serde(default)]
+    pub scope: satchel_core::calendar::RecurrenceScope,
+    /// Minutes before the start; absent leaves the reminders alone.
+    #[serde(default)]
+    pub reminders: Option<Vec<i64>>,
+    /// Makes a new (or single) event repeat.
+    #[serde(default)]
+    pub recurrence: Option<satchel_core::calendar::RecurrenceInput>,
+    /// IANA zone the editor works in.
+    #[serde(default)]
+    pub time_zone: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -189,8 +201,7 @@ pub async fn list_calendar_events(
     pool: tauri::State<'_, crate::db::ReadPool>,
     account_id: Option<String>,
 ) -> CommandResult<Vec<CalendarEventDto>> {
-    CalendarRepository::new(pool.inner().as_ref())
-        .list_events(account_id.as_deref())
+    satchel_core::calendar::list_events(pool.inner().as_ref(), account_id.as_deref())
         .await
         .map_err(Into::into)
 }
@@ -227,6 +238,10 @@ pub async fn create_calendar_event(
             all_day: input.all_day,
             attendees: input.attendees,
             send_invites: input.send_invites,
+            scope: input.scope,
+            reminders: input.reminders,
+            recurrence: input.recurrence,
+            time_zone: input.time_zone,
         },
     )
     .await
@@ -235,10 +250,29 @@ pub async fn create_calendar_event(
 
 #[tauri::command]
 pub async fn delete_calendar_event(
+    state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, SqlitePool>,
     id: String,
+    scope: Option<satchel_core::calendar::RecurrenceScope>,
 ) -> CommandResult<()> {
-    satchel_core::calendar::delete_event(pool.inner(), &id)
+    satchel_core::calendar::delete_event(
+        pool.inner(),
+        &state.queue,
+        &id,
+        scope.unwrap_or(satchel_core::calendar::RecurrenceScope::All),
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Answer an invitation of a provider calendar (Google) as the account itself.
+#[tauri::command]
+pub async fn respond_to_calendar_event(
+    pool: tauri::State<'_, SqlitePool>,
+    id: String,
+    response: String,
+) -> CommandResult<CalendarEventDto> {
+    satchel_core::calendar::respond_to_event(pool.inner(), &id, &response)
         .await
         .map_err(Into::into)
 }

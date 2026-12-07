@@ -401,6 +401,7 @@ pub fn run() {
             commands::server_rules::spawn_retry_worker(pool.clone());
             sync::maintenance::spawn_followup_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_task_reminder_worker(pool.clone(), app_handle.clone());
+            sync::maintenance::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_webhook_worker(pool.clone());
 
             // Bridge AppEvent -> Tauri events for the frontend.
@@ -830,6 +831,7 @@ pub fn run() {
             commands::calendar::list_calendar_sources,
             commands::calendar::create_calendar_event,
             commands::calendar::delete_calendar_event,
+            commands::calendar::respond_to_calendar_event,
             commands::calendar::sync_google_calendar,
             commands::calendar::sync_outlook_calendar,
             commands::availability::query_free_busy,
