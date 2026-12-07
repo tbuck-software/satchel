@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const script = fileURLToPath(new URL('./package-release-plugins.mjs', import.meta.url));
-const manifest = '[package]\nname = "satchel-plugin-calendar-sync"\nversion = "0.1.0"\n\n[package.metadata.satchel]\napi_version = "1.0"\ncapabilities = ["read_threads"]\ntrust = "local_unsigned"\n\n[lib]\ncrate-type = ["cdylib"]\n';
+const manifest = '[package]\nname = "satchel-plugin-pgp-support"\nversion = "0.1.0"\n\n[package.metadata.satchel]\napi_version = "1.0"\ncapabilities = ["read_threads"]\ntrust = "local_unsigned"\n\n[lib]\ncrate-type = ["cdylib"]\n';
 const component = Buffer.from([0, 97, 115, 109, 13, 0, 1, 0]);
 
 /** @param {(context: {root: string, key: { publicKey: import('node:crypto').KeyObject, privateKey: import('node:crypto').KeyObject }, execute: (value?: string) => Buffer}) => void} run */
@@ -16,10 +16,10 @@ function fixture(run) {
   const key = generateKeyPairSync('ed25519');
   const publicHex = key.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
   const pem = String(key.privateKey.export({ type: 'pkcs8', format: 'pem' }));
-  mkdirSync(join(root, 'plugins/calendar-sync/dist'), { recursive: true });
+  mkdirSync(join(root, 'plugins/pgp-support/dist'), { recursive: true });
   mkdirSync(join(root, 'src-tauri/src/plugins'), { recursive: true });
-  writeFileSync(join(root, 'plugins/calendar-sync/Cargo.toml'), manifest);
-  writeFileSync(join(root, 'plugins/calendar-sync/dist/component.wasm'), component);
+  writeFileSync(join(root, 'plugins/pgp-support/Cargo.toml'), manifest);
+  writeFileSync(join(root, 'plugins/pgp-support/dist/component.wasm'), component);
   writeFileSync(join(root, 'src-tauri/src/plugins/registry.rs'), `const SATCHEL_PLUGIN_TRUSTED_KEYS: &[&str] = &["${publicHex}"];`);
   const execute = (value = pem) => execFileSync(process.execPath, [script], {
     cwd: root,
@@ -32,7 +32,7 @@ function fixture(run) {
 describe('signed bundled release plugins', () => {
   it('signs the exact shipped component and keeps source manifests unchanged', () => fixture(({ root, key, execute }) => {
     execute();
-    const packaged = join(root, 'output/bundled-plugins/calendar-sync');
+    const packaged = join(root, 'output/bundled-plugins/pgp-support');
     const signedManifest = readFileSync(join(packaged, 'Cargo.toml'), 'utf8');
     const signature = /^signature = "ed25519:([a-f0-9]+)"$/m.exec(signedManifest)?.[1];
     if (!signature) throw new Error('Packaged plugin has no signature');
@@ -41,7 +41,16 @@ describe('signed bundled release plugins', () => {
     const bytes = readFileSync(join(packaged, 'dist/component.wasm'));
     expect(verify(null, bytes, key.publicKey, Buffer.from(signature, 'hex'))).toBe(true);
     expect(verify(null, Buffer.concat([bytes, Buffer.from('changed')]), key.publicKey, Buffer.from(signature, 'hex'))).toBe(false);
-    expect(readFileSync(join(root, 'plugins/calendar-sync/Cargo.toml'), 'utf8')).toBe(manifest);
+    expect(readFileSync(join(root, 'plugins/pgp-support/Cargo.toml'), 'utf8')).toBe(manifest);
+  }));
+
+  it('ships only the listed plugin, not development examples', () => fixture(({ root, execute }) => {
+    mkdirSync(join(root, 'plugins/github-integration/dist'), { recursive: true });
+    writeFileSync(join(root, 'plugins/github-integration/Cargo.toml'), manifest);
+    writeFileSync(join(root, 'plugins/github-integration/dist/component.wasm'), component);
+    execute();
+    expect(existsSync(join(root, 'output/bundled-plugins/pgp-support'))).toBe(true);
+    expect(existsSync(join(root, 'output/bundled-plugins/github-integration'))).toBe(false);
   }));
 
   it('refuses a missing key instead of shipping unsigned plugins', () => fixture(({ root, execute }) => {
@@ -56,7 +65,7 @@ describe('signed bundled release plugins', () => {
   }));
 
   it('refuses missing or invalid WASM components', () => fixture(({ root, execute }) => {
-    const artifact = join(root, 'plugins/calendar-sync/dist/component.wasm');
+    const artifact = join(root, 'plugins/pgp-support/dist/component.wasm');
     rmSync(artifact);
     expect(() => execute()).toThrow();
     writeFileSync(artifact, 'not a component');

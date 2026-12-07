@@ -6,7 +6,7 @@
 > **Status: historisch.** Dieses Dokument beschreibt die Planung der frühen
 > Build-out-Phase und ist nicht mehr der Stand des Codes.
 
-This file translates `docs/PLAN.md` into execution-ready work packages.
+This file translates `PLAN.md` into execution-ready work packages.
 
 ## 1. End-to-End User Flow
 

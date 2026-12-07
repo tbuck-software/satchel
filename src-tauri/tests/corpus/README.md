@@ -56,25 +56,4 @@ U+FFFD.
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml --test corpus
-cargo test --manifest-path src-tauri/Cargo.toml --test corpus -- --ignored
 ```
-
-## Zwei Tests sind `#[ignore]` — und zwar zu Recht
-
-`corpus_bodies_match_expected_content` und
-`corpus_bodies_have_no_replacement_characters` schlagen fehl. Sie beschreiben
-einen echten Fehler, keine zu strenge Erwartung:
-
-`commands::message_file::parse_message_bytes` legt
-`String::from_utf8_lossy` über die **gesamte** Nachricht, bevor irgendein
-Charset gelesen wird; `providers::imap::parse_message_body` tut dasselbe mit den
-Body-Bytes aus dem IMAP-Fetch. Jedes Byte über 0x7F wird damit zu U+FFFD,
-lange bevor `decode_bytes_with_charset` es sehen könnte — und dekodiert danach
-noch die UTF-8-Bytes des Ersatzzeichens als ISO-8859-1. Aus „für" wird „fï¿½r".
-
-Betroffen ist ausschließlich `Content-Transfer-Encoding: 8bit` (sowie `binary`
-und ein fehlender Header). Quoted-printable und Base64 überleben, weil sie auf
-der Leitung ASCII sind — deshalb ist der Fehler nie aufgefallen.
-
-Wer ihn behebt, nimmt die beiden `#[ignore]` wieder weg. Bis dahin bleiben die
-Zusagen stehen, statt abgeschwächt zu werden.

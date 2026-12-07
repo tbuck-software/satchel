@@ -21,14 +21,15 @@
     "plugins:build:debug": "node ./scripts/build-plugins.mjs",
     "ipc:generate": "node ./scripts/ipc-generate.mjs",
     "ipc:check": "node ./scripts/ipc-generate.mjs --check",
-    "check": "pnpm run ipc:check && pnpm run lint && pnpm run scripts:any:check && pnpm run i18n:check && pnpm exec vue-tsc -b && vitest run && node --test tooling/push-relay/worker.node.mjs && cargo test -p satchel -p satchel-core --quiet && pnpm run test:smoke && pnpm run test:csp && pnpm run test:i18n",
+    "check": "pnpm run ipc:check && pnpm run lint && pnpm run scripts:any:check && pnpm run i18n:check && pnpm exec vue-tsc -b && vitest run && node --test tooling/push-relay/worker.node.mjs && pnpm run plugins:build && SATCHEL_REQUIRE_PLUGIN_ARTIFACTS=1 cargo test -p satchel -p satchel-core -p satchel-ipc-manifest --quiet && pnpm run test:smoke && pnpm run test:csp && pnpm run test:i18n",
     "i18n:build": "node ./scripts/i18n-merge.mjs",
     "i18n:extract": "node ./scripts/i18n-extract.mjs",
     "i18n:check": "node ./scripts/i18n-merge.mjs --check && node ./scripts/i18n-extract.mjs --check",
     "preview": "vite preview",
     "test": "vitest run",
     "test:smoke": "playwright test --config tests/playwright.smoke.config.ts",
-    "test:csp": "pnpm run build && playwright test --config tests/playwright.csp.config.ts",
+    "test:csp": "pnpm run build && pnpm run test:csp:run",
+    "test:csp:run": "playwright test --config tests/playwright.csp.config.ts",
     "test:i18n": "VITE_SATCHEL_MOCK=1 vite build --outDir dist-mock && playwright test --config tests/playwright.i18n.config.ts",
     "fonts:vendor": "node ./scripts/vendor-fonts.mjs",
     "tauri:dev": "pnpm run plugins:build:debug && tauri dev --config src-tauri/tauri.dev.conf.json",
@@ -102,6 +103,9 @@
     "vue-tsc": "^3.3.14"
   },
   "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ],
     "overrides": {
       "minimatch@>=9.0.0 <11.0.8": "^11.0.8",
       "glob@>=9.0.0 <14.0.6": "^14.0.6",

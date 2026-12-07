@@ -43,10 +43,10 @@ jobs:
     outputs:
       build: ${{ steps.plan.outputs.build }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Prepare release version and source
@@ -56,7 +56,7 @@ jobs:
           RELEASE_CHANNEL: ${{ github.event.schedule == '14 6 * * 1' && 'stable' || inputs.channel || 'nightly' }}
           RELEASE_FORCE: ${{ inputs.force }}
         run: node scripts/prepare-release.mjs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.build == 'true'
         with:
           name: release-plan
@@ -68,58 +68,117 @@ jobs:
     if: needs.prepare.outputs.build == 'true'
     uses: ./.github/workflows/secret-scan.yml
 
-  verify:
+  # Advisories, licences and the release feature graph first: they take
+  # minutes, so a failure here stops the build jobs before they start.
+  audit:
     needs: [prepare, secrets]
     if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+          build-warnings: ''
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-audit
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-deny@0.20.2
+      - run: pnpm audit --audit-level=moderate
+      - run: python3 scripts/check-rust-audit-exceptions.py
+      - run: node scripts/check-release-features.mjs
+      - name: Audit Rust lockfiles
+        run: |
+          for lockfile in Cargo.lock fuzz/Cargo.lock; do
+            cargo audit --file "$lockfile"
+          done
+      - run: cargo deny --locked check licenses sources
+
+  # CI runs on every push to main. Its result on the exact source commit decides:
+  # success reuses it, failure or cancellation fails the release, a run still in
+  # progress is waited for, and only a commit CI never saw gets the full suite
+  # here (decision table in scripts/ci-status.mjs). CI compiles but does not
+  # test on Linux, so the Linux Rust tests always run here.
+  verify:
+    needs: [prepare, secrets, audit]
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Look up the CI result for this commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: node scripts/ci-status.mjs
       - name: Install Linux prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev gnupg
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
-      - uses: Swatinem/rust-cache@v2
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium webkit
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.20.2
-      - run: pnpm run plugins:build
+      # With CI reused, only the Rust tests CI does not run on Linux remain.
+      - name: Build plugin components
+        if: steps.ci.outputs.reuse == 'true'
+        run: node scripts/build-plugins.mjs --release
+      - name: Linux Rust tests
+        if: steps.ci.outputs.reuse == 'true'
+        env:
+          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
+        run: cargo test -p satchel -p satchel-core -p satchel-ipc-manifest
+      # CI never saw this commit: everything it enforces, minus the macOS/Windows jobs
+      # the release build covers.
+      - name: Install dependencies
+        if: steps.ci.outputs.reuse != 'true'
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright browsers
+        if: steps.ci.outputs.reuse != 'true'
+        run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Check migration history since the last stable release
+        if: steps.ci.outputs.reuse != 'true'
+        run: |
+          base=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -v -- '-' | head -n 1)
+          node scripts/check-migrations.mjs "${base:-origin/main}"
       - name: Check the complete source before packaging
+        if: steps.ci.outputs.reuse != 'true'
         env:
           SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
         run: |
-          node scripts/check-release-features.mjs
           make check
-          pnpm audit --audit-level=moderate
-          python3 scripts/check-rust-audit-exceptions.py
-          for lockfile in Cargo.lock fuzz/Cargo.lock; do
-            cargo audit --file "$lockfile"
-          done
-          cargo deny --locked check licenses sources
+          pnpm run bundle:check
           cargo fmt --all --check
-          cargo clippy -p satchel -p satchel-core --all-targets -- -D warnings
+          cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 
   # Builds run beside verify instead of after it; publish still needs both,
   # so nothing unverified ships. A failed verify costs build minutes, not
   # twenty minutes of every release.
   build:
-    needs: [prepare, secrets]
+    needs: [prepare, secrets, audit]
     if: needs.prepare.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -140,15 +199,15 @@ jobs:
             runner: windows-latest
             bundles: nsis
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-plan
           path: output
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -174,12 +233,12 @@ jobs:
           if [ "$(uname -m)" = arm64 ] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
             sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
           fi
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
           target: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-${{ matrix.target }}
       - run: pnpm install --frozen-lockfile
@@ -319,7 +378,7 @@ jobs:
             "$verify_dir/dmg/$app_name/Contents/MacOS/satchel" --verify-plugin-packages "$verify_dir/dmg/$app_name/Contents/Resources/plugins"
           fi
       - run: node scripts/collect-release.mjs ${{ matrix.target }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.target }}
           path: output/release-artifacts/${{ matrix.target }}/
@@ -334,22 +393,22 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-plan
           path: output
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: desktop-*
           merge-multiple: true
           path: output/release-assets
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: node scripts/build-release-installer.mjs
       - name: Publish only the complete verified release

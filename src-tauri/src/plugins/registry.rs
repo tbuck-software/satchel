@@ -209,12 +209,8 @@ impl PluginRegistry {
     /// Check the shipped resource directory, rather than a developer's source tree.
     pub fn verify_release_packages(root: &Path) -> Result<Vec<String>, String> {
         let plugins = Self::discover_from_dir_with(root, false, true)?.list();
-        let expected = [
-            "satchel-plugin-auto-unsubscribe",
-            "satchel-plugin-calendar-sync",
-            "satchel-plugin-github-integration",
-            "satchel-plugin-pgp",
-        ];
+        // Keep in step with scripts/release-plugins.mjs.
+        let expected = ["satchel-plugin-pgp"];
         for id in expected {
             let plugin = plugins
                 .iter()
@@ -602,6 +598,9 @@ mod tests {
         super::verify_plugin_signature(path, signature).0
     }
 
+    /// Tests that set `SATCHEL_PLUGIN_TRUSTED_KEYS` must not overlap.
+    static TRUSTED_KEYS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn write_component(content: &[u8]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join("component.wasm"), content).expect("write artifact");
@@ -694,6 +693,7 @@ mod tests {
 
     #[test]
     fn tampered_artifact_fails_ed25519_verification() {
+        let _guard = TRUSTED_KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let rng = ring::rand::SystemRandom::new();
         let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("generate key");
         let key_pair =
@@ -733,6 +733,7 @@ mod tests {
 
     #[test]
     fn untrusted_signing_key_is_rejected() {
+        let _guard = TRUSTED_KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let rng = ring::rand::SystemRandom::new();
         let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("generate key");
         let key_pair =
@@ -889,27 +890,75 @@ mod tests {
     #[test]
     fn release_packaging_rejects_unsigned_builtin_plugins_even_in_debug_builds() {
         let root = tempfile::tempdir().expect("plugin packages");
-        for name in [
-            "auto-unsubscribe",
-            "calendar-sync",
-            "github-integration",
-            "pgp",
+        let folder = root.path().join("pgp");
+        fs::create_dir_all(folder.join("dist")).expect("plugin folder");
+        fs::write(folder.join("dist/component.wasm"), b"component").expect("component");
+        fs::write(
+            folder.join("Cargo.toml"),
+            "[package]\nname = \"satchel-plugin-pgp\"\nversion = \"0.1.0\"\n\n\
+             [package.metadata.satchel]\ntrust = \"local_unsigned\"\n",
+        )
+        .expect("manifest");
+        let error =
+            PluginRegistry::verify_release_packages(root.path()).expect_err("unsigned release");
+        assert!(error.contains("is unsigned"), "{error}");
+    }
+
+    #[test]
+    fn release_packaging_rejects_an_extra_plugin_beside_a_valid_pgp_package() {
+        // Trusted keys from the environment apply to debug builds only.
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let _guard = TRUSTED_KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("generate key");
+        let key_pair =
+            ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key pair");
+        let root = tempfile::tempdir().expect("plugin packages");
+        let component = b"component";
+        let signature = hex_encode(key_pair.sign(component).as_ref());
+        for (folder, package) in [
+            ("pgp", "satchel-plugin-pgp"),
+            ("github-integration", "satchel-plugin-github-integration"),
         ] {
-            let folder = root.path().join(name);
-            fs::create_dir_all(folder.join("dist")).expect("plugin folder");
-            fs::write(folder.join("dist/component.wasm"), b"component").expect("component");
+            let dir = root.path().join(folder);
+            fs::create_dir_all(dir.join("dist")).expect("plugin folder");
+            fs::write(dir.join("dist/component.wasm"), component).expect("component");
             fs::write(
-                folder.join("Cargo.toml"),
+                dir.join("Cargo.toml"),
                 format!(
-                    "[package]\nname = \"satchel-plugin-{name}\"\nversion = \"0.1.0\"\n\n\
-                     [package.metadata.satchel]\ntrust = \"local_unsigned\"\n"
+                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n\n\
+                     [package.metadata.satchel]\ntrust = \"verified\"\n\
+                     signature = \"ed25519:{signature}\"\n"
                 ),
             )
             .expect("manifest");
         }
-        let error =
-            PluginRegistry::verify_release_packages(root.path()).expect_err("unsigned release");
-        assert!(error.contains("is unsigned"), "{error}");
+
+        std::env::set_var(
+            "SATCHEL_PLUGIN_TRUSTED_KEYS",
+            hex_encode(key_pair.public_key().as_ref()),
+        );
+        let result = PluginRegistry::verify_release_packages(root.path());
+        std::env::remove_var("SATCHEL_PLUGIN_TRUSTED_KEYS");
+
+        assert_eq!(
+            result.expect_err("an example plugin must not ship"),
+            "Unexpected plugin in release package"
+        );
+        // The same fixture without the extra plugin passes: the error is about the extra one.
+        fs::remove_dir_all(root.path().join("github-integration")).expect("remove extra");
+        std::env::set_var(
+            "SATCHEL_PLUGIN_TRUSTED_KEYS",
+            hex_encode(key_pair.public_key().as_ref()),
+        );
+        let result = PluginRegistry::verify_release_packages(root.path());
+        std::env::remove_var("SATCHEL_PLUGIN_TRUSTED_KEYS");
+        assert_eq!(
+            result.expect("pgp alone is valid"),
+            vec!["satchel-plugin-pgp"]
+        );
     }
 
     #[test]

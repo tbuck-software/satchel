@@ -67,8 +67,7 @@ the stable database to experimental migrations.
 
 A successful clean stable install records a local annotated `v<version>` tag.
 Reinstalling that commit is allowed; another commit needs a version bump rather
-than moving the tag. Override installs are unversioned. Before a release, update
-`CHANGELOG.md` and keep the versions in `package.json`, `src-tauri/Cargo.toml`,
+than moving the tag. Override installs are unversioned. Before a release, keep the versions in `package.json`, `src-tauri/Cargo.toml`,
 and `src-tauri/tauri.conf.json` aligned, then regenerate the lockfiles. Push the
 release tag explicitly after reviewing the installed build.
 
@@ -184,6 +183,10 @@ secret `SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY` must match the public key pinned in
 `scripts/package-release-plugins.mjs` signs them into `output/bundled-plugins`;
 the unsigned development manifests never enter the release bundle. Local
 packaging can use `SATCHEL_PLUGIN_SIGNING_KEY` pointing to the private PEM file.
+Only the plugins listed in `scripts/release-plugins.mjs` (today `pgp-support`)
+are signed and bundled; the other folders under `plugins/` are development
+examples and never ship. The same list drives the Tauri resource config and the
+host's expected set in `PluginRegistry::verify_release_packages`.
 Each native release binary checks these packages with
 `--verify-plugin-packages <directory>`, which rejects unsigned components even
 in debug builds. macOS repeats that check on the app, the extracted updater
@@ -357,6 +360,53 @@ provide its public installed-app credential in
 Generated dependency notices, font notices, the project license, and bundled
 WASM components are included as app resources. Each release includes its
 updater manifest, signatures, standalone installers, and SHA-256 checksums.
+
+## Changelog
+
+`CHANGELOG.md` has one section per published stable release, newest first, and
+an `Unreleased` section on top. Add user-facing changes to `Unreleased` in the
+pull request that makes them. When a stable release is published, rename
+`Unreleased` to `<version> - <date>` (the date of the GitHub release) in the
+next commit to `main` and open a fresh empty `Unreleased`. Nightlies are not
+listed. The workflow does not edit the file itself: it has no push access to
+`main`, by design.
+
+## OAuth provider setup
+
+This is configuration guidance, not task status.
+
+### Google desktop
+
+1. In Google Auth Platform, create an OAuth client of type **Desktop app**.
+   A Web application client is unsuitable for the distributed native app.
+2. Enable the Gmail, People and Calendar APIs used by Satchel in that project.
+3. Download the desktop client JSON and store it in the GitHub repository secret
+   `SATCHEL_GMAIL_DESKTOP_CLIENT_CONFIG`. The release workflow rejects web clients.
+4. For local builds, set `SATCHEL_GMAIL_CLIENT_ID` and
+   `SATCHEL_GMAIL_DESKTOP_CLIENT_SECRET` in an untracked `.env`.
+5. Leave the desktop redirect URI unset. Satchel uses an ephemeral loopback
+   listener and PKCE S256.
+6. Configure consent-screen branding for Satchel and complete Google's required
+   scope verification separately. Publishing source or binaries does not remove
+   the unverified-app screen. In Testing mode, Google refresh tokens for these
+   scopes expire after seven days.
+
+Google's desktop `client_secret` is public installed-app metadata, as described
+in [Google's OAuth overview](https://developers.google.com/identity/protocols/oauth2/#installed).
+It is still needed by registrations that require it for code exchange and refresh.
+PKCE does not make it universally optional. Confidential web-client secrets must
+never be embedded in Satchel.
+
+The app bundle identifier `de.tbuck.satchel` is separate from the OAuth client ID.
+Replacing an OAuth client requires reconnecting affected accounts in Satchel;
+refresh tokens cannot be transferred to a different client ID.
+
+### Microsoft desktop
+
+Register a public native client in Microsoft Entra and configure its loopback
+redirect. Set `SATCHEL_OUTLOOK_CLIENT_ID` and, only when required by the
+registration, `SATCHEL_OUTLOOK_REDIRECT_URI`. Release builds do not embed Outlook
+client secrets.
 
 ## Vendored dependencies
 

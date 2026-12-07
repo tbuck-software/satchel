@@ -9,13 +9,26 @@ on:
       - 'rust-toolchain.toml'
       - 'crates/satchel-core/**'
       - 'src-tauri/**'
-      - 'src/**'
-      - 'scripts/**'
+      # The web build is covered by CI; only mobile-specific frontend code
+      # and scripts need a simulator build.
+      - 'src/mobile/**'
+      - 'src/main.ts'
+      - 'src/bootstrap.ts'
+      - 'src/utils/mobileOAuth*'
+      - 'src/utils/mobileConfig*'
+      - 'src/services/backend.ts'
+      - 'src/services/backend/system.ts'
+      - 'src/utils/iosBackgroundIntegration*'
+      - 'src/services/backend.runtime*'
+      - 'scripts/apply-ios-integration.mjs'
+      - 'scripts/verify-ios-hook-exports*'
       - 'tests/ios-notification-routing/**'
       - 'tests/ios-integration-generator.node.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.github/workflows/ios.yml'
+  schedule:
+    - cron: "50 2 * * *"
   push:
     tags:
       - "v*"
@@ -36,22 +49,22 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9.15.9
           run_install: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
       - name: Install Rust with the iOS simulator target
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''

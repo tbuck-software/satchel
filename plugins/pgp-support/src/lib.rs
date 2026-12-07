@@ -93,10 +93,8 @@ fn extract_clearsigned_content(text: &str) -> Option<String> {
 
     let body_start = if let Some(pos) = after_start.find("\n\n") {
         pos + 2
-    } else if let Some(pos) = after_start.find("\r\n\r\n") {
-        pos + 4
     } else {
-        return None;
+        after_start.find("\r\n\r\n")? + 4
     };
 
     let content_and_sig = &after_start[body_start..];

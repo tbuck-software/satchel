@@ -1,0 +1,52 @@
+name: Playwright setup
+description: Isolated browser cache, browser install and free ports for the Playwright suites.
+inputs:
+  browsers:
+    description: Space-separated browsers to install
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Isolate Playwright browser cache
+      # Other jobs on this runner may install a different Playwright version.
+      # Set this for all later steps so their cleanup cannot remove our browsers.
+      shell: bash
+      run: echo "PLAYWRIGHT_BROWSERS_PATH=${RUNNER_TEMP}/satchel-playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+    - name: Install Playwright browsers
+      # WebKit as well where the mail renderer runs: the app ships on WKWebView,
+      # where listeners inside the scriptless sandboxed mail frame never fire.
+      shell: bash
+      env:
+        PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/satchel-playwright-${{ github.run_id }}-${{ github.run_attempt }}
+        BROWSERS: ${{ inputs.browsers }}
+      run: pnpm exec playwright install --with-deps $BROWSERS
+
+    - name: Choose isolated Playwright ports
+      shell: bash
+      run: |
+        node <<'NODE'
+        const fs = require('node:fs');
+        const net = require('node:net');
+        const servers = [];
+        const reserve = () => new Promise((resolve, reject) => {
+          const server = net.createServer();
+          server.once('error', reject);
+          server.listen(0, '127.0.0.1', () => resolve(server));
+        });
+        (async () => {
+          try {
+            servers.push(await reserve());
+            servers.push(await reserve());
+            servers.push(await reserve());
+            const [smoke, csp, i18n] = servers.map((server) => server.address().port);
+            fs.appendFileSync(process.env.GITHUB_ENV,
+              `SATCHEL_SMOKE_PORT=${smoke}\nSATCHEL_CSP_PORT=${csp}\nSATCHEL_I18N_PORT=${i18n}\n`);
+          } finally {
+            await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+          }
+        })().catch((error) => {
+          console.error(error);
+          process.exitCode = 1;
+        });
+        NODE
