@@ -1346,7 +1346,7 @@
     "addressBookSettings": "Adressbuch-Einstellungen",
     "connectAddressBook": "Adressbuch verbinden",
     "emptyDescription": "Kontakte entstehen aus E-Mail-Korrespondenz und Adressbuch-Synchronisierung.",
-    "emptyPinnedDescription": "Pinne eine Person in ihren Kontaktdetails für den schnellen Zugriff hier.",
+    "emptyPinnedDescription": "Hefte eine Person in ihren Kontaktdetails für den schnellen Zugriff hier.",
     "loadFailed": "Das Adressbuch konnte nicht geladen werden.",
     "meta": {
       "addressBook": "Adressbuch",
@@ -1395,7 +1395,7 @@
         "title": "Häufig kontaktiert"
       },
       "pinned": {
-        "empty": "Noch keine Kontakte angepinnt.",
+        "empty": "Noch keine Kontakte angeheftet.",
         "subtitle": "Deine Kontakte für den schnellen Zugriff",
         "title": "Angeheftet"
       }
@@ -2135,9 +2135,9 @@
     "commandPalette": "Suche & Befehle",
     "composeMessage": "Neue Nachricht schreiben",
     "composeNewWindow": "Neue E-Mail (Shift+Klick für eigenes Fenster)",
-    "contactLabel": "{name}, {count} Unterhaltungen",
+    "contactLabel": "{name}, eine Unterhaltung | {name}, {count} Unterhaltungen",
     "contactPinned": "Angeheftet",
-    "contactSummary": "{name} <{email}> · {count} Unterhaltungen",
+    "contactSummary": "{name} <{email}> · eine Unterhaltung | {name} <{email}> · {count} Unterhaltungen",
     "contacts": "Kontakte",
     "feedsAndSources": "Feeds & Quellen",
     "folderBrowser": {

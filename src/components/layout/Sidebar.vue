@@ -220,8 +220,8 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
               'group/contact relative grid h-[34px] min-w-0 grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-sm px-2.5 text-left transition-colors hover:bg-hover',
               isHighlightedContact(contact) ? 'bg-hover' : ''
             ]"
-            :title="$t('nav.contactSummary', { name: contact.name, email: contact.email, count: contact.threadCount })"
-            :aria-label="$t('nav.contactLabel', { name: contact.name, count: contact.threadCount })"
+            :title="$t('nav.contactSummary', { name: contact.name, email: contact.email, count: contact.threadCount }, contact.threadCount)"
+            :aria-label="$t('nav.contactLabel', { name: contact.name, count: contact.threadCount }, contact.threadCount)"
             @click="openContact(contact)"
           >
             <span class="relative shrink-0">

@@ -595,7 +595,7 @@
         "pinned": {
           "title": "Angeheftet",
           "subtitle": "Deine Kontakte für den schnellen Zugriff",
-          "empty": "Noch keine Kontakte angepinnt."
+          "empty": "Noch keine Kontakte angeheftet."
         }
       },
       "loadFailed": "Das Adressbuch konnte nicht geladen werden.",
@@ -628,7 +628,7 @@
       "addressBookSettings": "Adressbuch-Einstellungen",
       "connectAddressBook": "Adressbuch verbinden",
       "emptyDescription": "Kontakte entstehen aus E-Mail-Korrespondenz und Adressbuch-Synchronisierung.",
-      "emptyPinnedDescription": "Pinne eine Person in ihren Kontaktdetails für den schnellen Zugriff hier.",
+      "emptyPinnedDescription": "Hefte eine Person in ihren Kontaktdetails für den schnellen Zugriff hier.",
       "add": {
         "title": "Kontakt hinzufügen",
         "email": "E-Mail-Adresse",

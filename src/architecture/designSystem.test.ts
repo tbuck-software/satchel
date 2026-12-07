@@ -439,7 +439,7 @@ function productionSources(root: string): string[] {
   return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
     const path = join(root, entry.name);
     if (entry.isDirectory()) return productionSources(path);
-    if (!entry.isFile() || !['.ts', '.tsx', '.vue'].includes(extname(entry.name))) return [];
+    if (!entry.isFile() || !['.ts', '.tsx', '.vue', '.css'].includes(extname(entry.name))) return [];
     if (/\.(?:test|spec)\.[^.]+$/.test(entry.name)) return [];
     return [path];
   });
@@ -463,6 +463,9 @@ function stripScriptComments(text: string): string {
 }
 
 function parseSource(content: string, path: string): ParsedSource {
+  if (extname(path) === '.css') {
+    return { path, template: null, styles: [{ content, lineOffset: 0 }], scripts: [] };
+  }
   if (extname(path) !== '.vue') {
     return { path, template: null, styles: [], scripts: [{ content, lineOffset: 0 }] };
   }
@@ -1006,8 +1009,19 @@ function glyphIconButtonsIn(source: ParsedSource): Omit<Violation, 'file'>[] {
 
 // `var(--name)` without a fallback. Tailwind's own `--tw-*` are generated.
 const TOKEN_REFERENCE = /var\(\s*(--[\w-]+)\s*\)/g;
-const TOKEN_DEFINITION = /(?:^|[\s;{'"`])(--[\w-]+)['"`]?\s*:/g;
-const TOKEN_SET_PROPERTY = /['"`](--[\w-]+)['"`]/g;
+// A declaration (`--x:` in CSS, `'--x':` as a style-object key) or a real
+// write (`setProperty('--x', …)`). A bare quoted name, as in
+// `getPropertyValue('--typo')`, defines nothing.
+const TOKEN_DEFINITION = /(?:^|[\s;{,'"`])(--[\w-]+)['"`]?\s*:/g;
+// `setProperty('--x', …)` and a `['--x', value]` pair handed to such a writer.
+const TOKEN_SET_PROPERTY = /(?:\.setProperty\(|\[)\s*['"`](--[\w-]+)['"`]\s*,/g;
+
+function tokensDeclaredIn(content: string): string[] {
+  return [
+    ...[...content.matchAll(TOKEN_DEFINITION)].map((match) => String(match[1])),
+    ...[...content.matchAll(TOKEN_SET_PROPERTY)].map((match) => String(match[1])),
+  ];
+}
 
 function declaredTokens(): Set<string> {
   const declared = new Set<string>();
@@ -1016,9 +1030,7 @@ function declaredTokens(): Set<string> {
       const path = join(root, entry.name);
       if (entry.isDirectory()) read(path);
       else if (/\.(?:vue|css|ts)$/.test(entry.name) && !/\.(?:test|spec)\./.test(entry.name)) {
-        const content = readFileSync(path, 'utf8');
-        for (const match of content.matchAll(TOKEN_DEFINITION)) declared.add(String(match[1]));
-        for (const match of content.matchAll(TOKEN_SET_PROPERTY)) declared.add(String(match[1]));
+        for (const name of tokensDeclaredIn(readFileSync(path, 'utf8'))) declared.add(name);
       }
     }
   };
@@ -1047,13 +1059,29 @@ function undefinedTokensIn(source: ParsedSource, declared = DECLARED_TOKENS): Om
 
 // An error variable turned into text by hand. Names are the ones a catch
 // clause or a rejected promise gets here.
+const ERROR_NAMES = 'err|error|e|cause|reason|failure|caught';
 const ERROR_TEXT_EXPRESSION = new RegExp([
-  '(?<![.\\w])(?:err|error|cause|reason|failure|caught)\\.message\\b',
+  `(?<![.\\w])(?:${ERROR_NAMES})\\.message\\b`,
   '\\(\\s*\\w+\\s+as\\s+Error\\s*\\)\\.message\\b',
-  '(?<![.\\w])String\\(\\s*(?:err|error|cause|reason|failure|caught)\\s*\\)',
+  `(?<![.\\w])String\\(\\s*(?:${ERROR_NAMES})\\s*\\)`,
   '\\$\\{\\s*(?:err|error|cause)\\s*\\}',
-  '\\binstanceof\\s+Error\\s*\\?',
 ].join('|'), 'g');
+// The text only matters where a reader sees it: a toast, a translated
+// message, an interpolation, or a status/error field. Logging and control
+// flow (`console.warn(err.message)`, `err instanceof Error ? retry(err) : …`)
+// are not it.
+const DISPLAY_SINK = /\btoast\w*\b|(?<![.\w])\$?t\(|\{\{|\b\w*(?:status|error|message|label|notice|banner|detail|text)\w*(?:\.value)?\s*=(?!=)/i;
+
+function reachesDisplay(block: Block, index: number): boolean {
+  const lines = block.content.slice(0, index).split('\n');
+  const rest = block.content.slice(index).split('\n')[0] ?? '';
+  const own = `${lines.at(-1) ?? ''}${rest}`;
+  if (/\bconsole\./.test(own)) return false;
+  // A multi-line call: the sink may open one or two lines above.
+  const window = [...lines.slice(-3, -1), own].join('\n');
+  if (/\bconsole\./.test(lines.slice(-3, -1).join('\n')) && !DISPLAY_SINK.test(own)) return false;
+  return DISPLAY_SINK.test(window);
+}
 
 function errorTextIn(source: ParsedSource): Omit<Violation, 'file'>[] {
   if (ERROR_TEXT_HOMES.has(repoPath(source.path))) return [];
@@ -1061,11 +1089,14 @@ function errorTextIn(source: ParsedSource): Omit<Violation, 'file'>[] {
     ...(source.template ? [{ ...source.template, content: stripHtmlComments(source.template.content) }] : []),
     ...source.scripts.map((block) => ({ ...block, content: stripScriptComments(block.content) })),
   ];
-  return blocks.flatMap((block) => matchesIn(block, ERROR_TEXT_EXPRESSION, (match) => ({
-    rule: 'error-text' as const,
-    detail: `error turned into text by hand: ${match[0]}`,
-    fix: 'use backendErrorLabel(err) from @/utils/backendErrorLabels — it translates backend keys',
-  })));
+  return blocks.flatMap((block) => matchesIn(block, ERROR_TEXT_EXPRESSION, (match) => {
+    if (!reachesDisplay(block, match.index ?? 0)) return null;
+    return {
+      rule: 'error-text' as const,
+      detail: `error turned into text by hand: ${match[0]}`,
+      fix: 'use backendErrorLabel(err) from @/utils/backendErrorLabels — it translates backend keys',
+    };
+  }));
 }
 
 const SCANS: Record<Rule, (source: ParsedSource) => Omit<Violation, 'file'>[]> = {
@@ -1110,7 +1141,8 @@ const ERROR_TEXT_ROOTS = [
 ];
 
 function sourcesUnder(roots: string[]): string[] {
-  return roots.flatMap((root) => (statSync(root).isDirectory() ? productionSources(root) : [root]));
+  return roots.flatMap((root) => (statSync(root).isDirectory() ? productionSources(root) : [root]))
+    .filter((path) => extname(path) !== '.css');
 }
 
 /*
@@ -1124,7 +1156,10 @@ function allViolations(): Violation[] {
   const scan = (path: string, scanned: Rule[]) => {
     const content = readFileSync(path, 'utf8');
     const source = parseSource(content, path);
-    return scanned.flatMap((rule) => violationsIn(source, rule, content));
+    // Component-owned stylesheets are held to the accent rule only; the other
+    // rules' budgets were counted on SFCs.
+    const applicable = extname(path) === '.css' ? scanned.filter((rule) => rule === 'accent-text') : scanned;
+    return applicable.flatMap((rule) => violationsIn(source, rule, content));
   };
   return [
     ...GUARDED_ROOTS.flatMap(productionSources).flatMap((path) => scan(path, rules)),
@@ -1427,6 +1462,13 @@ describe('design system: petrol text uses --text-accent', () => {
     expect(violationsInSource(source, path, 'accent-text').map((entry) => entry.line))
       .toEqual([7, 8, 2, 2, 3]);
   });
+
+  it('reads standalone component stylesheets too', () => {
+    const path = join(SOURCE_ROOT, 'components', 'settings', 'example.css');
+    const source = '.ok { color: var(--text-accent); }\n.bad { color: var(--accent-primary); }\n';
+
+    expect(violationsInSource(source, path, 'accent-text').map((entry) => entry.line)).toEqual([2]);
+  });
 });
 
 describe('design system: error text goes through backendErrorLabel', () => {
@@ -1448,7 +1490,22 @@ describe('design system: error text goes through backendErrorLabel', () => {
     ].join('\n');
 
     expect(violationsInSource(source, path, 'error-text').map((entry) => entry.line))
-      .toEqual([3, 4, 4, 5, 6]);
+      .toEqual([3, 4, 5, 6]);
+  });
+
+  it('leaves logging and control flow alone, and catches a bare e', () => {
+    const path = join(SOURCE_ROOT, 'views', 'Example.vue');
+    const source = [
+      '<script setup lang="ts">',
+      'try { run(); } catch (err) {',
+      '  console.warn(err.message);',
+      '  err instanceof Error ? retry(err) : abort();',
+      '}',
+      'try { run(); } catch (e) { toast.error(String(e)); }',
+      '</script>',
+    ].join('\n');
+
+    expect(violationsInSource(source, path, 'error-text').map((entry) => entry.line)).toEqual([6]);
   });
 });
 
@@ -1475,6 +1532,19 @@ describe('design system: an IconButton holds an icon, not a glyph', () => {
 
 describe('design system: custom properties exist', () => {
   guardTheList('undefined-token', KNOWN_UNDEFINED_TOKENS, MAX_KNOWN_UNDEFINED_TOKENS);
+
+  it('collects declarations and setProperty writes, not any quoted name', () => {
+    const content = [
+      '.a { --decl: 1px; }',
+      "const style = { '--keyed': '2px' };",
+      "el.style.setProperty('--written', '3px');",
+      "const pair = [['--paired', '4px']];",
+      "const read = getComputedStyle(el).getPropertyValue('--typo');",
+      "const label = '--also-not-a-token';",
+    ].join('\n');
+
+    expect(tokensDeclaredIn(content).sort()).toEqual(['--decl', '--keyed', '--paired', '--written']);
+  });
 
   it('reports an unknown token and leaves declared ones, fallbacks and Tailwind internals alone', () => {
     const path = join(SOURCE_ROOT, 'views', 'Example.vue');

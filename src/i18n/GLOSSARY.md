@@ -9,7 +9,7 @@ One German term per concept. The sidebar and the command palette set it
 | conversation, thread | Unterhaltung | Konversation, Thread | Most common today (`commands.printConversation`); "Thread" is a developer word. |
 | pin, unpin | anheften, lösen | anpinnen, angepinnt | `commands.pin`; "Angeheftet" for the state. |
 | Set aside | Beiseitelegen, Beiseitegelegt | Aside | The folder is "Beiseitegelegt" in the UI; "Aside" is only the server-side folder name and appears in brackets at most. |
-| Snooze | Auf Wiedervorlage | | `nav.snooze.title`. |
+| Snooze | Auf Wiedervorlage | | `nav.omni.groups.reminder`. |
 | Done | Erledigt | | `nav.folders.done`. |
 
 Catalogue values that are meant to be identical in both languages (API names,
