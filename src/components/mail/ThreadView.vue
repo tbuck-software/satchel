@@ -43,7 +43,6 @@ import ThreadReplyBar from './ThreadReplyBar.vue';
 import TopicChip from '@/components/topics/TopicChip.vue';
 import TopicMembershipState from '@/components/topics/TopicMembershipState.vue';
 import { useRouter } from 'vue-router';
-import SnoozePicker from '@/components/navigation/SnoozePicker.vue';
 import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { isOwnEmail } from '@/utils/mailIdentity';
@@ -102,7 +101,6 @@ const prompt = usePrompt();
 const confirmDialog = useConfirm();
 const { d, locale, t } = useI18n();
 const expandedThread = ref(false);
-const snoozePickerOpen = ref(false);
 const printActive = ref(false);
 const printSubject = ref('');
 const printMessages = ref<Message[]>([]);
@@ -662,7 +660,6 @@ const actionPinned = computed(() => actionIds.value.every(id => threadsStore.fin
 const actionDone = computed(() => (selectionCount.value
   ? threadActions.allDone(actionIds.value)
   : thread.value?.workflowState === 'done'));
-const snoozeTargetIds = ref<string[]>([]);
 
 function archiveThread() {
   const current = thread.value;
@@ -704,8 +701,7 @@ async function deleteThread() {
 }
 
 function snoozeThread() {
-  snoozeTargetIds.value = [...actionIds.value];
-  snoozePickerOpen.value = true;
+  ui.openReminder(actionIds.value);
 }
 
 function openFilePicker() {
@@ -720,12 +716,6 @@ function openTopic(topicId: string) {
 function removeFromTopic(topicId: string) {
   if (!thread.value) return;
   void threadActions.removeFromTopic([thread.value.id], topicId);
-}
-
-function applySnooze(date: string) {
-  if (!thread.value) return;
-  snoozePickerOpen.value = false;
-  void threadActions.snoozeAt(snoozeTargetIds.value, date);
 }
 
 // Tags are not offered here: topics are the collections in the UI, tags stay
@@ -756,7 +746,7 @@ async function organizeThread(kind: 'assignee' | 'sharing') {
     }
     toast.success(t('thread.organize.saved'));
   } catch (error) {
-    toast.error(t('thread.organize.saveFailed', { error: String(error) }));
+    toast.error(t('thread.organize.saveFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -850,7 +840,7 @@ async function blockSender(scope: 'address' | 'domain' = 'address') {
       ? t('thread.block.domainBlocked', { domain })
       : t('thread.block.senderBlocked', { address: sender }));
   } catch (err) {
-    toast.error(t('thread.block.failed', { error: err instanceof Error ? err.message : String(err) }));
+    toast.error(t('thread.block.failed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -1008,7 +998,7 @@ async function copyMarkdown(scope: 'latest' | 'conversation') {
       ? t('thread.export.copiedLatest')
       : t('thread.export.copiedConversation'));
   } catch (error) {
-    toast.error(t('thread.export.copyFailed', { error: error instanceof Error ? error.message : String(error) }));
+    toast.error(t('thread.export.copyFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -1046,7 +1036,7 @@ async function saveAllAttachments() {
       toast.error(t('thread.attachments.saveFailedAll'));
     }
   } catch (error) {
-    toast.error(t('thread.attachments.saveFailed', { error: String(error) }));
+    toast.error(t('thread.attachments.saveFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -1343,12 +1333,6 @@ function showEntireThread() {
       @toggle-pin="void togglePin()"
       @set-aside="void toggleAside()"
       @delete="void deleteThread()"
-    />
-
-    <SnoozePicker
-      :open="snoozePickerOpen"
-      @choose="applySnooze"
-      @close="snoozePickerOpen = false"
     />
   </section>
 

@@ -156,7 +156,9 @@ const groups = computed<OmniGroup[]>(() => {
 
   if (ui.omniMode === 'reminder') {
     add(
-      ui.omniTargetThreadIds.length > 1
+      ui.omniReminderChoice
+        ? ui.omniReminderChoice.title
+        : ui.omniTargetThreadIds.length > 1
         ? t('nav.omni.groups.reminderForMany', { count: ui.omniTargetThreadIds.length })
         : t('nav.omni.groups.reminder'),
       reminderSuggestions(reminderQuery.value).map((reminder) => ({
@@ -384,13 +386,15 @@ function activate(item: OmniItem) {
       close();
       void router.push({ name: 'inbox' });
       break;
-    case 'reminder':
-      void threadActions.snoozeAt(
-        [...ui.omniTargetThreadIds],
-        item.reminder.date.toISOString(),
-      );
+    case 'reminder': {
+      const choice = ui.omniReminderChoice;
+      const targets = [...ui.omniTargetThreadIds];
+      const isoDate = item.reminder.date.toISOString();
       close();
+      if (choice) choice.onChoose(isoDate);
+      else void threadActions.snoozeAt(targets, isoDate);
       break;
+    }
     case 'footer':
       showAll();
       break;

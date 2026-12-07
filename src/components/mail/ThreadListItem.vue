@@ -18,6 +18,7 @@ import { useMessageLinks } from '@/composables/useMessageLinks';
 import { useToast } from '@/composables/useToast';
 import { useRowSwipe } from '@/composables/useRowSwipe';
 import { useThreadsStore } from '@/stores/threads';
+import { useUiStore } from '@/stores/ui';
 import { useTopicsStore } from '@/stores/topics';
 import { useAccountsStore } from '@/stores/accounts';
 import { useFollowUpsStore } from '@/stores/followUps';
@@ -27,7 +28,6 @@ import type { AnchorBox } from '@/utils/popoverPlacement';
 import { startThreadDrag } from '@/utils/appDrag';
 import { offersNotSpam } from '@/utils/threadList';
 
-const SnoozePicker = defineAsyncComponent(() => import('@/components/navigation/SnoozePicker.vue'));
 // Both menus mount on first use (see `contextMenuMounted`), so neither is
 // loaded with the list.
 // Resolve the items before mounting the menu, which measures and focuses them.
@@ -69,8 +69,7 @@ const topicsStore = useTopicsStore();
 const accounts = useAccountsStore();
 const followUps = useFollowUpsStore();
 const toast = useToast();
-const waitingPickerOpen = ref(false);
-const followUpPickerOpen = ref(false);
+const ui = useUiStore();
 const contextMenuOpen = ref(false);
 const contextMenuAnchor = ref<AnchorBox | null>(null);
 const senderMenuAnchor = ref<AnchorBox | null>(null);
@@ -379,8 +378,18 @@ async function cancelFollowUp() {
   await followUps.cancel(props.thread.id);
 }
 
+/** Both pickers are the palette's reminder step: one set of presets, one date parser. */
+function pickFollowUp() {
+  closeContextMenu();
+  ui.openReminder([], { title: followUp.value ? t('thread.followUp.change') : t('thread.followUp.set'), onChoose: (date) => void applyFollowUp(date) });
+}
+
+function pickSnooze() {
+  closeContextMenu();
+  ui.openReminder(actionThreadIds());
+}
+
 async function applyFollowUp(date: string) {
-  followUpPickerOpen.value = false;
   try {
     await followUps.schedule(props.thread.id, date);
     toast.success(t('thread.followUp.scheduled', {
@@ -395,15 +404,10 @@ async function applyFollowUp(date: string) {
 function quickAction(action: 'snooze' | 'done', event: MouseEvent) {
   event.stopPropagation();
   if (action === 'snooze') {
-    waitingPickerOpen.value = true;
+    pickSnooze();
     return;
   }
   void markDone();
-}
-
-function applyWaiting(date: string) {
-  waitingPickerOpen.value = false;
-  void threadActions.snoozeAt(actionThreadIds(), date);
 }
 
 function onDragStart(event: DragEvent) {
@@ -586,18 +590,6 @@ function onDragStart(event: DragEvent) {
         <ThreadListQuickActions :done="isDone" @action="quickAction" />
       </ListRowMeta>
     </div>
-    <SnoozePicker
-      v-if="waitingPickerOpen"
-      :open="waitingPickerOpen"
-      @choose="applyWaiting"
-      @close="waitingPickerOpen = false"
-    />
-    <SnoozePicker
-      v-if="followUpPickerOpen"
-      :open="followUpPickerOpen"
-      @choose="applyFollowUp"
-      @close="followUpPickerOpen = false"
-    />
     </div>
   </article>
   <ContextMenu
@@ -616,7 +608,7 @@ function onDragStart(event: DragEvent) {
       <MenuItem
         icon="clock"
         :label="$t('thread.actions.snooze')"
-        @select="waitingPickerOpen = true; closeContextMenu()"
+        @select="pickSnooze"
       />
       <MenuItem
         :icon="props.thread.workflowState === 'aside' ? 'inbox' : 'aside'"
@@ -636,7 +628,7 @@ function onDragStart(event: DragEvent) {
       <MenuItem
         icon="bell"
         :label="followUp ? $t('thread.followUp.change') : $t('thread.followUp.set')"
-        @select="followUpPickerOpen = true; closeContextMenu()"
+        @select="pickFollowUp"
       />
       <MenuItem v-if="followUp" icon="check" :label="$t('thread.followUp.done')" @select="cancelFollowUp" />
       <MenuItem v-if="showNotSpam" icon="inbox" :label="$t('thread.actions.notSpam')" @select="markNotSpam" />

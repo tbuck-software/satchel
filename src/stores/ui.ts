@@ -31,11 +31,19 @@ export function layoutModeForWidth(width: number, sidebarWidth = 240, threadList
   };
 }
 
+/** A date picked in the palette's reminder step, handed to `onChoose` as an ISO string. */
+export interface OmniReminderChoice {
+  title: string;
+  onChoose: (isoDate: string) => void;
+}
+
 export const useUiStore = defineStore('ui', () => {
   const inputMode = ref<InputMode>('normal');
   const omniOpen = ref(false);
   const omniMode = ref<'default' | 'reminder'>('default');
   const omniTargetThreadIds = ref<string[]>([]);
+  /** Set when the reminder step picks a date for something other than a snooze. */
+  const omniReminderChoice = ref<OmniReminderChoice | null>(null);
   const keySequenceHint = ref('');
   const shortcutsOpen = ref(false);
   const settingsOpen = ref(false);
@@ -96,15 +104,17 @@ export const useUiStore = defineStore('ui', () => {
   function openOmni() {
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
+    omniReminderChoice.value = null;
     omniOpen.value = true;
     inputMode.value = 'insert';
   }
 
-  function openReminder(threadIds: string[]) {
+  function openReminder(threadIds: string[], choice: OmniReminderChoice | null = null) {
     const ids = Array.from(new Set(threadIds)).filter(Boolean);
-    if (ids.length === 0) return;
+    if (ids.length === 0 && !choice) return;
     omniMode.value = 'reminder';
     omniTargetThreadIds.value = ids;
+    omniReminderChoice.value = choice;
     omniOpen.value = true;
     inputMode.value = 'insert';
   }
@@ -113,6 +123,7 @@ export const useUiStore = defineStore('ui', () => {
     if (!omniOpen.value || omniMode.value === 'default') return false;
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
+    omniReminderChoice.value = null;
     return true;
   }
 
@@ -128,6 +139,7 @@ export const useUiStore = defineStore('ui', () => {
     omniOpen.value = false;
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
+    omniReminderChoice.value = null;
     inputMode.value = 'normal';
   }
 
@@ -331,6 +343,7 @@ export const useUiStore = defineStore('ui', () => {
     omniOpen,
     omniMode,
     omniTargetThreadIds,
+    omniReminderChoice,
     keySequenceHint,
     shortcutsOpen,
     settingsOpen,
