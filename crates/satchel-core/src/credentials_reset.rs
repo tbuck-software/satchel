@@ -26,25 +26,45 @@ pub struct CredentialsResetReport {
 
 /// Replaces the lost master key. Refuses unless the key is lost: a keychain
 /// that is merely locked or unreachable must not lead to data being wiped.
+///
+/// The key lock is held from the re-check to the end: another process may have
+/// created or restored a key meanwhile, and then there is nothing to reset.
 pub async fn reset_stored_credentials(
     pool: &SqlitePool,
     profile_dir: &Path,
 ) -> Result<CredentialsResetReport, String> {
-    match crypto::load_or_create_master_key(profile_dir) {
-        Ok(_) => return Err(NOT_NEEDED.into()),
+    let dir = profile_dir.to_path_buf();
+    let lock = tokio::task::spawn_blocking(move || crypto::lock_profile_keys(&dir))
+        .await
+        .map_err(|err| err.to_string())??;
+    let dir = profile_dir.to_path_buf();
+    let state = tokio::task::spawn_blocking(move || crypto::load_master_key_locked(&dir))
+        .await
+        .map_err(|err| err.to_string())?;
+    match state {
+        Ok(key) => {
+            // Found under the lock: adopt it, the profile is not locked after all.
+            crypto::install_master_key(key);
+            return Err(NOT_NEEDED.into());
+        }
         Err(error) if error == CREDENTIAL_KEY_MISSING => {}
         Err(_) => return Err(KEY_UNAVAILABLE.into()),
     }
-    reset_with_new_key(pool, profile_dir).await
+    let result = reset_locked(pool, profile_dir).await;
+    drop(lock);
+    result
 }
 
 /// The key is stored first: if the transaction then fails, the old fingerprint
 /// no longer matches it, the profile stays locked, and the reset can be repeated.
-pub async fn reset_with_new_key(
+async fn reset_locked(
     pool: &SqlitePool,
     profile_dir: &Path,
 ) -> Result<CredentialsResetReport, String> {
-    let key = crypto::mint_replacement_master_key(profile_dir)?;
+    let dir = profile_dir.to_path_buf();
+    let key = tokio::task::spawn_blocking(move || crypto::mint_replacement_master_key(&dir))
+        .await
+        .map_err(|err| err.to_string())??;
     let report = clear_secrets(pool, &key).await?;
     crypto::install_master_key(key);
     Ok(report)
@@ -93,16 +113,32 @@ pub async fn clear_secrets(
     .await
     .map_err(sql)?
     .rows_affected();
-    // The certificate stays; only its private half was sealed.
-    report.smime_keys = sqlx::query(&format!(
-        "UPDATE smime_certificates SET pem_private_key_encrypted = NULL, has_passphrase = 0
-         WHERE {}",
-        sealed("pem_private_key_encrypted")
+    // The certificate stays as a public one, so importing the private key again
+    // is not mistaken for a duplicate. An existing public copy wins the merge.
+    let sealed_key = sealed("pem_private_key_encrypted");
+    report.smime_keys = sqlx::query_scalar::<_, i64>(&format!(
+        "SELECT COUNT(*) FROM smime_certificates WHERE {sealed_key}"
+    ))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(sql)? as u64;
+    sqlx::query(&format!(
+        "DELETE FROM smime_certificates
+         WHERE ({sealed_key}) AND EXISTS (
+             SELECT 1 FROM smime_certificates AS p
+             WHERE p.fingerprint = smime_certificates.fingerprint AND p.cert_type = 'public')"
     ))
     .execute(&mut *tx)
     .await
-    .map_err(sql)?
-    .rows_affected();
+    .map_err(sql)?;
+    sqlx::query(&format!(
+        "UPDATE smime_certificates
+         SET cert_type = 'public', pem_private_key_encrypted = NULL, has_passphrase = 0
+         WHERE {sealed_key}"
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(sql)?;
     for (table, column) in [
         ("oauth_flow_sessions", "encrypted_code_verifier"),
         ("translation_engine_keys", "encrypted_api_key"),
@@ -183,13 +219,27 @@ mod tests {
             .await
             .unwrap();
 
+        // A second private certificate whose public copy is already stored.
+        for (id, kind, key) in [("c2", "private", true), ("c2-pub", "public", false)] {
+            sqlx::query(
+                "INSERT INTO smime_certificates (id, label, cert_type, fingerprint, pem_certificate, pem_private_key_encrypted, has_passphrase, created_at, updated_at)
+                 VALUES (?, 'Cert 2', ?, 'dd', 'PEM2', ?, 0, '', '')",
+            )
+            .bind(id)
+            .bind(kind)
+            .bind(key.then(|| seal("pem_private_key_encrypted", "")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
         let report = clear_secrets(&pool, &new).await.unwrap();
         assert_eq!(
             report,
             CredentialsResetReport {
                 accounts: 1,
                 pgp_keys: 1,
-                smime_keys: 1,
+                smime_keys: 2,
                 other_secrets: 1
             }
         );
@@ -204,9 +254,40 @@ mod tests {
             "{}"
         );
         assert!(crypto::decrypt_with_key(&config, &old, context("config", "a")).is_err());
+        // Both are public now (the duplicate merged), and the private key can come back.
+        let types: Vec<(String, String)> = sqlx::query_as(
+            "SELECT fingerprint, cert_type FROM smime_certificates ORDER BY fingerprint",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            types,
+            vec![
+                ("dd".to_string(), "public".to_string()),
+                ("ee".to_string(), "public".to_string())
+            ]
+        );
+        let imported = crate::db::smime::SmimeCertificateRepository::new(&pool)
+            .insert(crate::db::smime::SmimeCertificateInsert {
+                label: Some("Cert".into()),
+                trust_origin: crate::db::smime::SmimeTrustOrigin::Manual,
+                fingerprint: "ee".into(),
+                subject_email: None,
+                subject_cn: None,
+                issuer_cn: None,
+                not_before: None,
+                not_after: None,
+                pem_certificate: "PEM".into(),
+                pem_private_key_encrypted: Some("sealed".into()),
+                has_passphrase: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.unwrap().cert_type, "private");
         for (table, expected) in [
             ("folders", 1),
-            ("smime_certificates", 1),
+            ("smime_certificates", 3),
             ("pgp_keys", 0),
             ("translation_engine_keys", 0),
         ] {
