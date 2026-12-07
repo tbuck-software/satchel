@@ -68,11 +68,13 @@ jobs:
     if: needs.prepare.outputs.build == 'true'
     uses: ./.github/workflows/secret-scan.yml
 
-  verify:
+  # Advisories, licences and the release feature graph first: they take
+  # minutes, so a failure here stops the build jobs before they start.
+  audit:
     needs: [prepare, secrets]
     if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,44 +84,95 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - name: Install Linux prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev gnupg
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache: false
           build-warnings: ''
-      - uses: Swatinem/rust-cache@v2
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium webkit
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.20.2
-      - run: pnpm run plugins:build
-      - name: Check the complete source before packaging
-        env:
-          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
+      - run: pnpm audit --audit-level=moderate
+      - run: python3 scripts/check-rust-audit-exceptions.py
+      - run: node scripts/check-release-features.mjs
+      - name: Audit Rust lockfiles
         run: |
-          node scripts/check-release-features.mjs
-          make check
-          pnpm audit --audit-level=moderate
-          python3 scripts/check-rust-audit-exceptions.py
           for lockfile in Cargo.lock fuzz/Cargo.lock; do
             cargo audit --file "$lockfile"
           done
-          cargo deny --locked check licenses sources
+      - run: cargo deny --locked check licenses sources
+
+  # The full suite already ran in CI on this commit (every push to main). Reuse
+  # that result; run the suite here only when CI has no successful push run on
+  # the exact source commit (still running, failed, or skipped).
+  verify:
+    needs: [prepare, secrets, audit]
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Look up the CI result for this commit
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          passed=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&event=push&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          if [ "${passed:-0}" -gt 0 ]; then
+            echo "CI already passed on $SOURCE_SHA; skipping the repeated suite."
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful CI push run on $SOURCE_SHA; running the full suite."
+            echo 'passed=false' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.ci.outputs.passed != 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: steps.ci.outputs.passed != 'true'
+        uses: pnpm/action-setup@v6
+      - if: steps.ci.outputs.passed != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install Linux prerequisites
+        if: steps.ci.outputs.passed != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev gnupg
+      - if: steps.ci.outputs.passed != 'true'
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+          build-warnings: ''
+      - if: steps.ci.outputs.passed != 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.ci.outputs.passed != 'true'
+        run: pnpm exec playwright install --with-deps chromium webkit
+      - if: steps.ci.outputs.passed != 'true'
+        run: pnpm run plugins:build
+      - name: Check the complete source before packaging
+        if: steps.ci.outputs.passed != 'true'
+        env:
+          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
+        run: |
+          make check
           cargo fmt --all --check
-          cargo clippy -p satchel -p satchel-core --all-targets -- -D warnings
+          cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 
   # Builds run beside verify instead of after it; publish still needs both,
   # so nothing unverified ships. A failed verify costs build minutes, not
   # twenty minutes of every release.
   build:
-    needs: [prepare, secrets]
+    needs: [prepare, secrets, audit]
     if: needs.prepare.outputs.build == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
