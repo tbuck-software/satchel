@@ -685,7 +685,7 @@ export function useAppBootstrap(): void {
                   toast.success(t('app.mail.sendCancelled'));
                 } catch (err) {
                   toast.error(t('app.mail.cancelFailed', {
-                    error: err instanceof Error ? err.message : String(err),
+                    error: backendErrorLabel(err),
                   }), queuedDraftNeedsOutbox(err) ? {
                     action: {
                       label: t('nav.folders.outbox'),
@@ -918,7 +918,7 @@ export function useAppBootstrap(): void {
             );
           } catch (err) {
             toast.error(t('app.ics.importFailed', {
-              error: err instanceof Error ? err.message : String(err),
+              error: backendErrorLabel(err),
             }));
           }
         };
@@ -1110,7 +1110,7 @@ export function useAppBootstrap(): void {
           } catch (err) {
             toast.error(t('app.ics.fileFailed', {
               name: file.name,
-              error: err instanceof Error ? err.message : String(err),
+              error: backendErrorLabel(err),
             }));
           }
         }

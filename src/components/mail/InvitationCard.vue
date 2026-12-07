@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
@@ -131,7 +132,7 @@ async function respond(response: 'accepted' | 'declined' | 'tentative') {
   try {
     await invitesStore.respond(props.invite.id, response);
   } catch (err) {
-    responseError.value = err instanceof Error ? err.message : String(err);
+    responseError.value = backendErrorLabel(err);
   } finally {
     responding.value = null;
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -33,7 +34,7 @@ async function renderOutputs() {
         return {
           pluginId: plugin.id,
           text: '',
-          error: (error as Error).message ?? String(error),
+          error: backendErrorLabel(error),
         };
       }
     }),

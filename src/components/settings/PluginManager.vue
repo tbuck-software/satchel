@@ -183,7 +183,7 @@ async function toggleCapability(plugin: PluginView, capability: string) {
     if (plugin.id === pgpPluginId) await messages.reloadPgpMessages();
   } catch (error) {
     statusText.value = t('settings.plugins.permissionUpdateFailed', {
-      error: (error as Error).message ?? String(error),
+      error: backendErrorLabel(error),
     });
   }
 }
@@ -195,7 +195,7 @@ async function setPluginEnabled(plugin: PluginView, enabled: boolean) {
     if (plugin.id === pgpPluginId) await messages.reloadPgpMessages();
   } catch (error) {
     statusText.value = t('settings.plugins.enableFailed', {
-      error: (error as Error).message ?? String(error),
+      error: backendErrorLabel(error),
     });
   }
 }
@@ -231,7 +231,7 @@ async function loadKeys() {
   } catch (error) {
     keys.value = [];
     statusText.value = t('settings.pgp.keysLoadFailed', {
-      error: (error as Error).message ?? String(error),
+      error: backendErrorLabel(error),
     });
   } finally {
     loadingKeys.value = false;
@@ -311,7 +311,7 @@ async function verifyImportPassphrase(auto = false): Promise<boolean> {
     setImportValidation('ok', t('settings.pgp.passphraseVerified', result.matching_keys));
     return true;
   } catch (error) {
-    const message = (error as Error).message ?? String(error);
+    const message = backendErrorLabel(error);
     setImportValidation('error', t('settings.pgp.passphraseCheckFailed', { error: message }));
     return false;
   } finally {
@@ -359,7 +359,7 @@ async function importBundle(rawBundle: string, labelPrefix?: string) {
     }
   } catch (error) {
     statusText.value = t('settings.pgp.importFailed', {
-      error: (error as Error).message ?? String(error),
+      error: backendErrorLabel(error),
     });
   } finally {
     importingBundle.value = false;
@@ -472,7 +472,7 @@ async function generateKey() {
     statusText.value = t('settings.pgp.keyGenerated', { fingerprint: generated.fingerprint });
   } catch (error) {
     statusText.value = t('settings.pgp.keyGenerationFailed', {
-      error: (error as Error).message ?? String(error),
+      error: backendErrorLabel(error),
     });
   } finally {
     generatingKey.value = false;
@@ -547,7 +547,7 @@ async function unlockSingleKey(key: BackendPgpKey, passphrase?: string): Promise
     unlockPassphrase.value = '';
     return true;
   } catch (error) {
-    const message = (error as Error).message ?? String(error);
+    const message = backendErrorLabel(error);
     statusText.value = t('settings.pgp.unlockFailed', { error: message });
     if (
       !passphrase
@@ -1466,7 +1466,7 @@ onMounted(() => {
 
 .status {
   margin: 0;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-xs);
   font-family: var(--font-mono);
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onMounted, ref } from 'vue';
 import { writeClipboardText } from '@/services/clipboard';
 import { Bell, CircleCheck, LockOpen } from 'lucide';
@@ -167,7 +168,7 @@ async function load() {
     overview.value = await backendDiagnosticsOverview();
     now.value = Date.now();
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   } finally {
     loading.value = false;
   }

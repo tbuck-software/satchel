@@ -1025,7 +1025,7 @@ onMounted(async () => {
       else await initializeThreadContext();
     } catch (err) {
       const text = translateBackendError(err)
-        ?? outboxErrorLabel(err instanceof Error ? err.message : String(err));
+        ?? outboxErrorLabel(backendErrorLabel(err));
       status.value = { tone: 'error', text };
       // A popout has no mailbox to route into; the message names the place.
       toast.error(text, queuedDraftNeedsOutbox(err) && !isPopout() ? {
@@ -1201,7 +1201,7 @@ async function undoFromPopout() {
   } catch (err) {
     undoing.value = false;
     toast.error(t('app.mail.cancelFailed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     }));
   }
 }
@@ -1388,7 +1388,7 @@ async function send() {
     } else if (!recordDraftConflict(err)) {
       // The draft stays put and the window stays open: this is the one outcome
       // the user must not be able to mistake for progress.
-      const raw = err instanceof Error ? err.message : String(err);
+      const raw = backendErrorLabel(err);
       const cause = outboxErrorLabel(raw) || t('errors.backendUnknown');
       const text = t('compose.status.sendFailed', { error: cause });
       // A command error arrives already translated; what Rust actually hit
@@ -1519,7 +1519,7 @@ async function startMailMerge(delaySeconds: number, count: number) {
     if (isPopout()) await closePopout();
     else await router.push({ name: 'outbox' });
   } catch (err) {
-    if (!committed) mergeError.value = translateBackendError(err) ?? (err instanceof Error ? err.message : String(err));
+    if (!committed) mergeError.value = backendErrorLabel(err);
     else console.warn('post-merge navigation failed', err);
   } finally {
     if (!committed) resumeDraftPersistence();
@@ -2472,7 +2472,7 @@ textarea:focus {
 .schedule-info {
   margin: 0;
   font-size: var(--font-size-sm);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .footer-actions {
@@ -2559,7 +2559,7 @@ textarea:focus {
   border: 1px solid var(--accent-primary);
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-surface));
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-sm);
   font-weight: 600;
   box-shadow: var(--shadow-lg);
@@ -2577,7 +2577,7 @@ textarea:focus {
   border: 1px dashed var(--accent-primary);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-base));
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-sm);
   font-weight: 600;
   pointer-events: none;

@@ -14,6 +14,7 @@ import {
 } from '@/services/backend';
 import { useConnectionStore } from '@/stores/connection';
 import { isSyncAction } from '@/utils/outboxState';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
  * The queue events that make the outbox reload.
@@ -68,7 +69,7 @@ export const useOutboxStore = defineStore('outbox', () => {
       // Never rethrows: callers are click handlers and `start()`, and the
       // rejection used to vanish into `Promise.allSettled` at bootstrap.
       // `items` stays untouched — a failed list says nothing about the queue.
-      error.value = err instanceof Error ? err.message : String(err);
+      error.value = backendErrorLabel(err);
       connectionStore.reportBackendError('outbox', err);
     } finally {
       if (requestId === loadRequestId) loading.value = false;

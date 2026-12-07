@@ -3,13 +3,14 @@ import { t } from '@/i18n/runtime';
 import type { BackendDraft } from '@/services/backend';
 import { useDraftsStore } from '@/stores/drafts';
 import { useToast } from '@/composables/useToast';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /** Matches the undo window the thread actions use. */
 const UNDO_TIMEOUT_MS = 9000;
 const UNDO_SNAPSHOT_BUDGET_MS = 400;
 
 function reason(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return backendErrorLabel(err);
 }
 
 /**

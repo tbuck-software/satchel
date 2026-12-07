@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ChevronLeft, Maximize2, Minimize2, SquareArrowOutUpRight, X } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
@@ -336,7 +337,7 @@ async function openInOwnWindow() {
     composer.close();
   } catch (error) {
     popoutError.value = t('compose.window.popOutFailed', {
-      error: error instanceof Error ? error.message : String(error),
+      error: backendErrorLabel(error),
     });
   } finally {
     closeBusy.value = false;

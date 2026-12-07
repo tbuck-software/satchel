@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppIcon from '@/components/ui/AppIcon.vue';
+import { X } from 'lucide';
 import AppButton from '@/components/ui/AppButton.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import IconButton from '@/components/ui/IconButton.vue';
@@ -119,7 +121,7 @@ async function openInViewer() {
     await attachmentActions.openMessageFile(path);
     emit('close');
   } catch (err) {
-    toast.error(t('mail.attachment.openMessageFailed', { error: String(err) }));
+    toast.error(t('mail.attachment.openMessageFailed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -182,7 +184,7 @@ useDismissable(() => true, () => emit('close'));
             <AppButton v-if="data" class="ghost" @click="saveAs" variant="ghost" size="sm">
               {{ $t('mail.attachment.saveEllipsis') }}
             </AppButton>
-            <IconButton :title="$t('common.close')" class="close" @click="emit('close')">×</IconButton>
+            <IconButton :title="$t('common.close')" class="close" @click="emit('close')"><AppIcon size="sm" :icon="X" /></IconButton>
           </div>
         </header>
         <div class="content">

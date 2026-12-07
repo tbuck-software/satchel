@@ -10,6 +10,7 @@ import {
   backendPreviewMailMerge,
 } from '@/services/backend/mailMerge';
 import type { BackendMergeJob, BackendMergeJobAction, BackendMergeJobDetail } from '@/types/mailMerge';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /** How often the panel looks while a job sends; events say when a copy settles. */
 export const MAIL_MERGE_POLL_MS = 5000;
@@ -46,7 +47,7 @@ export const useMailMergeStore = defineStore('mailMerge', () => {
       }
     } catch (err) {
       if (request !== loadRequest) return;
-      error.value = err instanceof Error ? err.message : String(err);
+      error.value = backendErrorLabel(err);
     }
   }
 

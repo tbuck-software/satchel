@@ -9,7 +9,6 @@ const backend = vi.hoisted(() => ({
   backendEnableServerRules: vi.fn(),
   backendDisableServerRules: vi.fn(),
   backendSetServerRulesEndpoint: vi.fn(),
-  translateBackendError: vi.fn((_error: unknown): string | null => null),
 }));
 const confirm = vi.hoisted(() => ({ ask: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
@@ -58,7 +57,6 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  backend.translateBackendError.mockReturnValue(null);
 });
 
 it('turns server rules on without taking over another script', async () => {
@@ -143,15 +141,13 @@ it('saves a manual server address', async () => {
 });
 
 it('shows a stored push error as text', async () => {
-  backend.translateBackendError.mockImplementation((error: unknown) =>
-    (error as { key?: string }).key === 'backend.errors.serverRules.authFailed' ? 'Password refused.' : null);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [account({ enabled: true, last_error: 'backend.errors.serverRules.authFailed' })],
     rules: [],
   });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
-  expect(wrapper.text()).toContain('Password refused.');
+  expect(wrapper.text()).toContain("The filter server refused the account's password.");
 });
 
 it('signs in to a server on another domain only after the person accepts it', async () => {

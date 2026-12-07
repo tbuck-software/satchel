@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { computed, onMounted, ref } from 'vue';
 import { Check } from 'lucide';
@@ -9,7 +10,6 @@ import GoogleConnections from '@/components/settings/GoogleConnections.vue';
 import AvailabilitySettings from '@/components/settings/AvailabilitySettings.vue';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useInvitesStore } from '@/stores/invites';
-import { translateBackendError } from '@/services/backend';
 import {
   calendarSourceKey,
   collectSources,
@@ -26,7 +26,7 @@ const syncing = ref(false);
 const syncMessage = ref('');
 
 function localizedBackendError(error: unknown): string {
-  return translateBackendError(error) ?? (error instanceof Error ? error.message : String(error));
+  return backendErrorLabel(error);
 }
 
 const sources = computed(() => {

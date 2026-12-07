@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 /**
  * Translation: the engine, its API key, the language mail goes into, which
  * accounts may be sent, what is sent, and the log of what was (ADR 0016).
@@ -57,7 +58,7 @@ const openEntries = ref(new Map<number, string>());
 let languagesRefreshed = false;
 
 function fail(error: unknown) {
-  toast.error(error instanceof Error ? error.message : String(error));
+  toast.error(backendErrorLabel(error));
 }
 
 /**

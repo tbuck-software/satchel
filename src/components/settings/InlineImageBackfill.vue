@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -6,7 +7,6 @@ import {
   backendStartInlineImageBackfill,
   backendStopInlineImageBackfill,
   backendCommandsAvailable,
-  translateBackendError,
   type BackendInlineCacheProgress,
   type BackendInlineCacheStatus,
 } from '@/services/backend';
@@ -71,7 +71,7 @@ async function stop() {
 
 /** Rust names its failures by message key; a provider's own wording stays as it is. */
 function errorText(err: unknown): string {
-  return translateBackendError(err) ?? (err instanceof Error ? err.message : String(err));
+  return backendErrorLabel(err);
 }
 
 const lastError = computed(() => {

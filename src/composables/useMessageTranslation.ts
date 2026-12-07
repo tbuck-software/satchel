@@ -10,6 +10,7 @@ import { useTranslationStore } from '@/stores/translation';
 import { useUiStore } from '@/stores/ui';
 import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /** What the person can fix in the Translation settings. */
 const SETTINGS_ERRORS = new Set([
@@ -146,7 +147,7 @@ export function useMessageTranslation(
       translation.value = result;
       showing.value = true;
     } catch (error) {
-      report(backendErrorKey(error), error instanceof Error ? error.message : String(error));
+      report(backendErrorKey(error), backendErrorLabel(error));
     } finally {
       busy.value = false;
     }

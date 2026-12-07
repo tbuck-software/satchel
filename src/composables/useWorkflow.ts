@@ -11,6 +11,7 @@ import {
 } from '@/services/backend';
 import { recordFrontendDiagnostic } from '@/utils/diagnostics';
 import { t } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
  * How long a checked-off row animates out before it is removed from the list.
@@ -197,7 +198,7 @@ export function useWorkflow() {
         snooze_until: snoozeUntil ?? null,
       }));
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = backendErrorLabel(err);
       recordFrontendDiagnostic(
         'workflow.transition_failed',
         `threads=${targets.length} to=${to} error=${message}`,

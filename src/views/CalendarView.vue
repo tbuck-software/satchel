@@ -244,7 +244,7 @@ async function respond(item: CalendarItem, response: 'accepted' | 'declined' | '
     selected.value = null;
     toast.success(labels[response]);
   } catch (err) {
-    toast.error(t('calendar.toast.rsvpFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.rsvpFailed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -254,7 +254,7 @@ async function respondUndated(inviteId: string, response: 'accepted' | 'declined
     await invites.respond(inviteId, response);
     toast.success(t('calendar.toast.rsvpSent'));
   } catch (err) {
-    toast.error(t('calendar.toast.rsvpFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.rsvpFailed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -280,7 +280,7 @@ async function removeItem(item: CalendarItem) {
     toast.success(t('calendar.toast.eventDeleted'));
   } catch (err) {
     await reloadAfterRemoteConflict(err);
-    toast.error(t('calendar.toast.deleteFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.deleteFailed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -352,7 +352,7 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
     return true;
   } catch (err) {
     await reloadAfterRemoteConflict(err);
-    toast.error(t('calendar.toast.saveFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.saveFailed', { error: backendErrorLabel(err) }));
     return false;
   } finally {
     saving.value = false;
@@ -365,7 +365,7 @@ async function importIcsFile(file: File) {
     const invite = await invites.importIcs({ raw, sourceFilename: file.name });
     toast.success(t('calendar.toast.imported', { name: invite.summary || invite.uid }));
   } catch (err) {
-    toast.error(t('calendar.toast.importFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.importFailed', { error: backendErrorLabel(err) }));
   }
 }
 

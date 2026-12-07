@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { Plus } from 'lucide';
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -68,7 +69,7 @@ async function createSource() {
     status.value = t("settings.sources.created");
     formOpen.value = false;
   } catch (error) {
-    status.value = String(error);
+    status.value = backendErrorLabel(error);
   } finally {
     busy.value = false;
   }
@@ -85,7 +86,7 @@ async function removeSource(id: string) {
     await backendDeleteSource(id);
     await Promise.all([load(), accounts.load(), threads.load()]);
   } catch (error) {
-    status.value = String(error);
+    status.value = backendErrorLabel(error);
   }
 }
 
@@ -96,7 +97,7 @@ async function pollSource(id: string) {
     status.value = t("settings.sources.polled", { count: imported }, imported);
     await Promise.all([accounts.load(), threads.load()]);
   } catch (error) {
-    status.value = String(error);
+    status.value = backendErrorLabel(error);
   } finally {
     busy.value = false;
   }
@@ -125,7 +126,7 @@ async function importOpmlFile(event: Event) {
           skipped: result.skipped,
         });
   } catch (error) {
-    status.value = String(error);
+    status.value = backendErrorLabel(error);
   } finally {
     busy.value = false;
     input.value = "";

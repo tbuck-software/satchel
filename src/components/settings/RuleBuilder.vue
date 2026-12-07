@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowRight, Minus, Workflow } from 'lucide';
 import { useI18n } from 'vue-i18n';
@@ -24,7 +25,6 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
-import { translateBackendError } from '@/utils/backendErrors';
 
 type ConditionField = 'from_contains' | 'to_contains' | 'subject_contains' | 'body_contains';
 type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'add_tag' | 'mark_read'
@@ -176,7 +176,7 @@ async function load() {
     rules.value = await backendListRules();
     mailboxes.value = (await backendListMailboxes()) ?? [];
   } catch (err) {
-    error.value = t('settings.rules.loadFailed', { error: String(err) });
+    error.value = t('settings.rules.loadFailed', { error: backendErrorLabel(err) });
   } finally {
     loading.value = false;
   }
@@ -305,7 +305,7 @@ async function resumeForwarding(rule: BackendRule) {
     notice.value = t('settings.ruleActions.forwardResumed');
     await load();
   } catch (err) {
-    error.value = t('settings.rules.saveFailed', { error: translateBackendError(err) ?? String(err) });
+    error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
   }
 }
 
@@ -447,7 +447,7 @@ async function save() {
     await load();
     refreshPlacementsSoon();
   } catch (err) {
-    error.value = t('settings.rules.saveFailed', { error: translateBackendError(err) ?? String(err) });
+    error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
   } finally {
     saving.value = false;
   }
@@ -480,7 +480,7 @@ async function runNow() {
       : t('settings.rules.noRuleMatched');
     await threads.load();
   } catch (err) {
-    error.value = t('settings.rules.runFailed', { error: String(err) });
+    error.value = t('settings.rules.runFailed', { error: backendErrorLabel(err) });
   }
 }
 
@@ -497,7 +497,7 @@ async function runVisible() {
     notice.value = t('settings.rules.appliedCount', applied.length);
     await threads.load();
   } catch (err) {
-    error.value = t('settings.rules.runFailed', { error: String(err) });
+    error.value = t('settings.rules.runFailed', { error: backendErrorLabel(err) });
   }
 }
 
@@ -738,7 +738,7 @@ input, select { border: 1px solid var(--border-color-muted); border-radius: var(
 .status.placement { text-transform: none; }
 .status.broken { text-transform: none; color: var(--accent-red); background: color-mix(in srgb, var(--accent-red) 12%, transparent); }
 .rule-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 0; color: var(--accent-amber); font-size: var(--font-size-xs); }
-.status.placement.server { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
+.status.placement.server { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
 .rule-flow-preview { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 3px; }
 .flow-kicker { padding: 3px 7px; border-radius: var(--radius-full); font-size: var(--font-size-2xs); font-weight: var(--weight-bold); letter-spacing: .035em; text-transform: uppercase; }
 .flow-kicker.condition { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }

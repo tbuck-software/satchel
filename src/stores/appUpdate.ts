@@ -11,6 +11,7 @@ import {
 } from '@/services/backend';
 import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 export type AppUpdateStatus = 'hidden' | 'available' | 'downloading' | 'ready' | 'failed';
 
@@ -60,7 +61,7 @@ export const useAppUpdateStore = defineStore('appUpdate', () => {
         preferencesLoaded.value = true;
         checkError.value = null;
       } catch (reason) {
-        checkError.value = reason instanceof Error ? reason.message : String(reason);
+        checkError.value = backendErrorLabel(reason);
       }
     })().finally(() => { preferencesRequest = null; });
     return preferencesRequest;
@@ -79,7 +80,7 @@ export const useAppUpdateStore = defineStore('appUpdate', () => {
       void checkForUpdates();
       return true;
     } catch (reason) {
-      checkError.value = reason instanceof Error ? reason.message : String(reason);
+      checkError.value = backendErrorLabel(reason);
       return false;
     } finally {
       changingChannel.value = false;
@@ -104,7 +105,7 @@ export const useAppUpdateStore = defineStore('appUpdate', () => {
         await downloadUpdate();
       }
     } catch (reason) {
-      checkError.value = reason instanceof Error ? reason.message : String(reason);
+      checkError.value = backendErrorLabel(reason);
     } finally {
       checking.value = false;
     }
@@ -176,7 +177,7 @@ export const useAppUpdateStore = defineStore('appUpdate', () => {
       }
     } catch (reason) {
       if (offer === activeOffer) {
-        error.value = reason instanceof Error ? reason.message : String(reason);
+        error.value = backendErrorLabel(reason);
         failedAction.value = 'download';
         status.value = 'failed';
         showFailure(downloadUpdate);
@@ -206,7 +207,7 @@ export const useAppUpdateStore = defineStore('appUpdate', () => {
       await offer.restart();
       return true;
     } catch (reason) {
-      error.value = reason instanceof Error ? reason.message : String(reason);
+      error.value = backendErrorLabel(reason);
       failedAction.value = 'restart';
       status.value = 'failed';
       showFailure(restartToUpdate);
