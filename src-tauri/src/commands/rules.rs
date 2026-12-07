@@ -816,7 +816,14 @@ pub(crate) fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
             validate_plain_value(value.trim(), 500, key)?;
         }
     }
-    if input.actions.is_empty() || input.actions.len() > 20 {
+    // Retired kinds (ADR 0024) are dropped, and a rule left without any action
+    // stays as an inert rule; one that never had an action is still refused.
+    let before = input.actions.len();
+    input
+        .actions
+        .retain(|action| !satchel_core::rules::is_removed_action(action));
+    let retired = input.actions.len() != before;
+    if (input.actions.is_empty() && !retired) || input.actions.len() > 20 {
         return Err("rule requires between 1 and 20 actions".to_string());
     }
     for action in &mut input.actions {
@@ -1245,6 +1252,28 @@ mod tests {
             0,
             "nothing writes tags any more"
         );
+    }
+
+    #[test]
+    fn validation_drops_retired_actions_and_keeps_a_tag_only_rule_inert() {
+        let input = |actions: &[&str]| super::UpsertRuleInput {
+            id: None,
+            name: "Old".into(),
+            description: None,
+            trigger_type: "on_receive".into(),
+            trigger_config: serde_json::json!({"from_contains": "x"}),
+            actions: actions.iter().map(|a| a.to_string()).collect(),
+            is_active: false,
+            priority: 0,
+            account_id: None,
+        };
+        let mut mixed = input(&["add_tag:billing", "forward:a@example.test"]);
+        super::validate_rule(&mut mixed).unwrap();
+        assert_eq!(mixed.actions, vec!["forward:a@example.test"]);
+        let mut only = input(&["add_tag:billing"]);
+        super::validate_rule(&mut only).unwrap();
+        assert!(only.actions.is_empty());
+        assert!(super::validate_rule(&mut input(&[])).is_err());
     }
 
     #[tokio::test]

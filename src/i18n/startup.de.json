@@ -233,6 +233,7 @@
       "inlineBackfillAlreadyRunning": "Der Abgleich der Inline-Bilder läuft bereits.",
       "logsFolderUnavailable": "Der Log-Ordner konnte nicht geöffnet werden.",
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
+      "mailMergeHeld": "Angehalten: Serienmail wurde entfernt. Verwirf diese Nachricht.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",

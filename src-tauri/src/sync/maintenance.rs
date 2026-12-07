@@ -565,7 +565,7 @@ async fn prune_then_clean_trash(pool: &SqlitePool) -> Result<u64, String> {
 async fn prune_translation_records(pool: &SqlitePool) {
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
     match sqlx::query("DELETE FROM outbound_request_log WHERE created_at < ?")
-        .bind(cutoff)
+        .bind(&cutoff)
         .execute(pool)
         .await
     {
@@ -598,6 +598,26 @@ async fn prune_translation_records(pool: &SqlitePool) {
         Err(err) => warn!(
             target: "satchel::maintenance",
             error = %err, "translation pruning skipped"
+        ),
+    }
+    // Mail merge was removed too; finished jobs (recipients cascade) still expire.
+    match sqlx::query(
+        "DELETE FROM mail_merge_jobs
+         WHERE status IN ('completed', 'cancelled')
+           AND COALESCE(finished_at, updated_at) < ?",
+    )
+    .bind(&cutoff)
+    .execute(pool)
+    .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
+            target: "satchel::maintenance",
+            removed = done.rows_affected(), "expired finished mail merge jobs"
+        ),
+        Ok(_) => {}
+        Err(err) => warn!(
+            target: "satchel::maintenance",
+            error = %err, "mail merge expiry skipped"
         ),
     }
 }
@@ -967,6 +987,55 @@ mod body_window_tests {
             .await
             .unwrap();
         assert_eq!(left, 0, "the log was pruned before the trash pass failed");
+    }
+
+    #[tokio::test]
+    async fn finished_mail_merge_jobs_expire_after_thirty_days_with_their_recipients() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let old = (chrono::Utc::now() - chrono::Duration::days(31)).to_rfc3339();
+        let recent = chrono::Utc::now().to_rfc3339();
+        for (id, status, at) in [
+            ("old-done", "completed", &old),
+            ("old-paused", "paused", &old),
+            ("new-done", "completed", &recent),
+        ] {
+            sqlx::query(
+                "INSERT INTO mail_merge_jobs (id, account_id, status, subject, template, delay_seconds, created_at, updated_at, finished_at)
+                 VALUES (?, 'acc', ?, '', '', 1, ?, ?, ?)",
+            )
+            .bind(id).bind(status).bind(at).bind(at).bind(at)
+            .execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO mail_merge_recipients (id, job_id, position, email, fields, status, message_id_header, updated_at)
+                 VALUES (?, ?, 0, 'a@b.c', '{}', 'sent', '<x@y>', ?)",
+            )
+            .bind(format!("r-{id}")).bind(id).bind(at)
+            .execute(&pool).await.unwrap();
+        }
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::prune_translation_records(&pool).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM mail_merge_jobs ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, ["new-done", "old-paused"]);
+        let recipients: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mail_merge_recipients")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(recipients, 2);
     }
 
     #[tokio::test]

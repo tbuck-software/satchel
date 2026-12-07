@@ -3114,6 +3114,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn platform_import_drops_a_retired_tag_action_and_still_holds_the_forward() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let export = export_with(vec![(
+            "rules",
+            vec![
+                rule_row(
+                    "mixed",
+                    r#"["add_tag:billing","forward:someone@elsewhere.test"]"#,
+                ),
+                rule_row("tag-only", r#"["add_tag:billing"]"#),
+            ],
+        )]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!((outcome.skipped, outcome.held_back), (0, 1));
+        let stored: (String, i64) =
+            sqlx::query_as("SELECT actions, is_active FROM rules WHERE id = 'mixed'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            (r#"["forward:someone@elsewhere.test"]"#.to_string(), 0)
+        );
+        let inert: String = sqlx::query_scalar("SELECT actions FROM rules WHERE id = 'tag-only'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(inert, "[]");
+    }
+
+    #[tokio::test]
     async fn platform_import_skips_rows_that_fail_the_ui_validators() {
         let pool = migrated_pool().await;
         seed_account_with_children(&pool).await;

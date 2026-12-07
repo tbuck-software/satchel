@@ -202,6 +202,7 @@ async function retry(item: BackendOutboxItem) {
 
 function canRetry(item: BackendOutboxItem): boolean {
   return item.last_error !== 'backend.errors.imapMoveCopyNeedsReview'
+    && item.last_error !== 'backend.errors.mailMergeHeld'
     && outboxActionCanBeRetried(item.action_type, item.status, item.submission_started_at);
 }
 

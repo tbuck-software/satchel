@@ -1016,7 +1016,8 @@ impl SyncQueue {
     /// the same durable worker but are implementation details, not outgoing mail.
     pub async fn list_mail_outbox(&self, pool: &SqlitePool) -> Result<Vec<QueuedAction>, String> {
         let rows: Vec<QueueRow> = sqlx::query_as::<_, QueueRow>(
-            "SELECT id, account_id, action_type, payload, status, retry_count, created_at, updated_at, last_error, next_retry_at, scheduled_for,
+            "SELECT id, account_id, action_type, payload, status, retry_count, created_at, updated_at, CASE WHEN EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)
+                         THEN 'backend.errors.mailMergeHeld' ELSE last_error END AS last_error, next_retry_at, scheduled_for,
                     submission_started_at, rate_limit_rounds,
                     (SELECT error FROM restored_queue_failures WHERE queue_id = sync_queue.id) AS pre_restore_error
              FROM sync_queue
@@ -1109,7 +1110,8 @@ impl SyncQueue {
                  updated_at = ?, updated_at_ms = ?
              WHERE id = ? AND action_type = ?
                AND (status IN ('failed', 'pending', 'scheduled')
-                    OR (status = 'delivery_unknown' AND submission_started_at IS NULL))",
+                    OR (status = 'delivery_unknown' AND submission_started_at IS NULL))
+               AND NOT EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)",
         )
         .bind(&now)
         .bind(now_ms)
@@ -1587,6 +1589,38 @@ mod tests {
         assert_eq!(status_of(&pool, &untouched.id).await, "pending");
         assert!(queue.requeue_mail(&pool, &started.id).await.is_err());
         assert_eq!(status_of(&pool, &started.id).await, "delivery_unknown");
+    }
+
+    #[tokio::test]
+    async fn a_held_mail_merge_copy_is_listed_as_held_and_cannot_be_requeued() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let copy = QueuedAction::new("acc-1".into(), ACTION_SEND_MESSAGE, json!({}));
+        queue.enqueue(&pool, copy.clone()).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO mail_merge_jobs (id, account_id, status, subject, template, delay_seconds, created_at, updated_at) VALUES ('job-1', 'acc-1', 'paused', '', '', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO mail_merge_recipients (id, job_id, position, email, fields, status, queue_id, message_id_header, updated_at) VALUES ('r-1', 'job-1', 0, 'a@b.c', '{}', 'queued', ?, '<x@y>', '2026-01-01T00:00:00Z')",
+        )
+        .bind(&copy.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(queue.requeue_mail(&pool, &copy.id).await.is_err());
+        let listed = queue.list_mail_outbox(&pool).await.unwrap();
+        assert_eq!(
+            listed[0].last_error.as_deref(),
+            Some("backend.errors.mailMergeHeld")
+        );
     }
 
     #[tokio::test]

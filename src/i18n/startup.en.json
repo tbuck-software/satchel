@@ -233,6 +233,7 @@
       "inlineBackfillAlreadyRunning": "The inline image backfill is already running.",
       "logsFolderUnavailable": "The logs folder could not be opened.",
       "mailActionFailed": "The mail action could not be saved. Please try again.",
+      "mailMergeHeld": "Held: mail merge was removed. Discard this message.",
       "mailMoveInterrupted": "The move was interrupted before it finished. Try again.",
       "mailMovePending": "Server move pending or failed. Check the Outbox.",
       "mailUndoUnavailable": "This action can no longer be undone.",

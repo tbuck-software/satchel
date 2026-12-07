@@ -158,8 +158,10 @@ const unusedCondition = computed(() => conditionFields.find((field) =>
   !conditions.value.some((condition) => condition.field === field)));
 const uniqueConditions = computed(() =>
   new Set(conditions.value.map((condition) => condition.field)).size === conditions.value.length);
+const keepsNoAction = ref(false);
 const canSave = computed(() =>
   uniqueConditions.value
+  && (actions.value.length > 0 || keepsNoAction.value)
   && name.value.trim().length > 0
   && conditions.value.some((condition) => condition.value.trim().length > 0)
   && actions.value.every(actionReady)
@@ -256,7 +258,9 @@ function actionBadge(index: number): RuleBadge | null {
   if (!serverRulesOn.value || !editingId.value) return null;
   const saved = rules.value.find((rule) => rule.id === editingId.value);
   const action = actions.value[index];
-  if (!saved || !action || saved.actions[index] !== serializeAction(action)) return null;
+  // Same sequence the backend places: retired kinds are skipped there.
+  const savedActions = saved?.actions.filter((entry) => !RETIRED_ACTION.test(entry));
+  if (!saved || !action || savedActions?.[index] !== serializeAction(action)) return null;
   const placement = serverRules.value?.rules.find((entry) => entry.rule_id === saved.id);
   const entry = placement?.actions[index];
   if (!entry) return null;
@@ -314,7 +318,7 @@ function ruleInput(rule: BackendRule) {
     description: rule.description,
     trigger_type: rule.trigger_type,
     trigger_config: rule.trigger_config,
-    actions: rule.actions,
+    actions: rule.actions.filter((action) => !RETIRED_ACTION.test(action)),
     is_active: rule.is_active,
     priority: rule.priority,
     account_id: rule.account_id,
@@ -322,6 +326,7 @@ function ruleInput(rule: BackendRule) {
 }
 
 function resetEditor() {
+  keepsNoAction.value = false;
   editingId.value = null;
   name.value = '';
   description.value = '';
@@ -361,12 +366,17 @@ function editRule(rule: BackendRule) {
     .map((field) => ({ field, value: String(rule.trigger_config[field]) }));
   if (conditions.value.length === 0) conditions.value = [{ field: 'from_contains', value: '' }];
   actions.value = parseActions(rule.actions);
-  if (actions.value.length === 0) actions.value = [draft('set_category', 'updates')];
+  // A rule whose only action was retired stays without one until the user picks.
+  keepsNoAction.value = actions.value.length === 0 && rule.actions.length > 0;
+  if (actions.value.length === 0 && !keepsNoAction.value) actions.value = [draft('set_category', 'updates')];
   editorOpen.value = true;
   notice.value = '';
 }
 
 /** A stored action the editor offers; kinds it no longer knows (a removed tag action) are null. */
+/** Kinds that no longer exist (ADR 0024); the backend skips them the same way. */
+const RETIRED_ACTION = /^\s*add_tag:/;
+
 function parseAction(action: string): ActionDraft | null {
   if (action === 'mark_read' || action === 'star') return draft(action);
   const [kind, ...rest] = action.split(':');
@@ -569,7 +579,7 @@ onMounted(() => {
             <span class="flow-copy">{{ ruleSummary(rule) }}</span>
             <AppIcon class="flow-arrow" :icon="ArrowRight" />
             <span class="flow-kicker action">{{ $t('settings.rules.then') }}</span>
-            <span class="flow-copy">{{ parseActions(rule.actions).map(actionSummary).join(' · ') }}</span>
+            <span class="flow-copy">{{ parseActions(rule.actions).map(actionSummary).join(' · ') || $t('settings.rules.noAction') }}</span>
           </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
@@ -628,6 +638,7 @@ onMounted(() => {
 
       <fieldset>
         <legend>{{ $t('settings.rules.actionsLegend') }}</legend>
+        <p v-if="actions.length === 0" class="field-hint" data-testid="rule-no-action">{{ $t('settings.rules.noAction') }}</p>
         <div v-for="(action, index) in actions" :key="index" class="flow-row">
           <select :value="action.kind" @change="changeActionKind(action, $event)">
             <option v-for="(label, kind) in actionLabels" :key="kind" :value="kind">{{ label }}</option>

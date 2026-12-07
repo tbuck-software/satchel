@@ -86,7 +86,7 @@ function warningText(warning: BackendSearchWarning): string {
 /**
  * Full-text search over every stored message, backed by SQLite FTS5.
  *
- * The operator syntax (`from:`, `to:`, `cc:`, `subject:`, `in:`, `tag:`,
+ * The operator syntax (`from:`, `to:`, `cc:`, `subject:`, `in:`,
  * `has:attachment`, `is:unread`, `is:starred`, `before:`, `after:`, `-term`
  * for exclusion) is parsed
  * exclusively in `commands/messages.rs::parse_search_query`. There used to be a

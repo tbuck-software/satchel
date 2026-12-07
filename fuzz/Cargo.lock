@@ -3724,7 +3724,6 @@ dependencies = [
  "futures",
  "http-body",
  "icalendar",
- "idna",
  "jni",
  "keyring",
  "keyring-core",
@@ -3761,7 +3760,6 @@ dependencies = [
  "uuid",
  "webpki-root-certs",
  "webpki-roots 1.0.12",
- "whatlang",
  "windows-sys 0.61.2",
 ]
 
@@ -5050,15 +5048,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
-]
-
-[[package]]
-name = "whatlang"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5e8f38b596e2a359b755342473520a99421e43658548c79489ee221b728c107"
-dependencies = [
- "hashbrown 0.15.5",
 ]
 
 [[package]]

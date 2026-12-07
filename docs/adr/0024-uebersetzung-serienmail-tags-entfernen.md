@@ -66,8 +66,9 @@ und 0016 für Funktion 7. Die übrigen KI-Entscheidungen aus 0016 bleiben.
 - **Alte Regeln mit `add_tag` brechen nicht.** Der gespeicherte Eintrag bleibt,
   wird aber von Ausführung, Sieve-Kompilierung und Prüfung übersprungen;
   der Regel-Editor zeigt ihn nicht und speichert die Regel ohne ihn. Eine Regel,
-  die nur aus `add_tag` bestand, wird dadurch nicht mehr als „nur lokal"
-  eingestuft.
+  die nur aus `add_tag` bestand, bleibt ohne Aktion bestehen: Sie ist
+  `Local(Invalid)`, erzeugt kein Sieve und tut nichts, bis der Nutzer eine
+  Aktion wählt.
 - **`tag:` in der Suche** ist kein Operator mehr, sondern ein gewöhnlicher
   Suchbegriff. Das Feld `tags` im Thread-Datensatz bleibt, schreibgeschützt,
   mit den alten Namen.
