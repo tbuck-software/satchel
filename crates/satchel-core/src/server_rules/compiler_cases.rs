@@ -133,7 +133,6 @@ fn satchel_only_actions_stay_local_whole() {
         ("set_state:done", "set_state"),
         ("set_priority:2", "set_priority"),
         ("set_category:updates", "set_category"),
-        ("add_tag:billing", "add_tag"),
     ] {
         assert_eq!(
             compile_rule(
@@ -742,5 +741,17 @@ fn the_target_with_a_plus_tag_counts_as_the_target() {
     assert!(
         odd.contains(r#"address :all :matches ["from", "reply-to"] "a\\*b+*@example.test""#),
         "a literal * in the address stays literal: {odd}"
+    );
+}
+
+#[test]
+fn a_legacy_tag_action_is_ignored() {
+    let config = serde_json::json!({"from_contains": "x"});
+    assert_eq!(
+        compile_rule(
+            &rule(config.clone(), &["mark_read", "add_tag:billing"]),
+            &all_extensions()
+        ),
+        compile_rule(&rule(config, &["mark_read"]), &all_extensions())
     );
 }

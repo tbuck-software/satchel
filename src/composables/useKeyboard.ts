@@ -543,10 +543,6 @@ export function useKeyboard() {
       return true;
     }
 
-    if (matches(event, 'translateMessage')) {
-      return activeThreadReaderCommands()?.toggleTranslation() ?? false;
-    }
-
     if (matches(event, 'createTask')) {
       const id = currentThreadId();
       if (!id) return false;

@@ -27,7 +27,7 @@ import IconButton from '@/components/ui/IconButton.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 
 type ConditionField = 'from_contains' | 'to_contains' | 'subject_contains' | 'body_contains';
-type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'add_tag' | 'mark_read'
+type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'mark_read'
   | 'star' | 'move_to_folder' | 'forward';
 
 interface ConditionDraft { field: ConditionField; value: string }
@@ -63,7 +63,6 @@ const actionKinds: ActionKind[] = [
   'set_state',
   'set_priority',
   'set_category',
-  'add_tag',
   'mark_read',
   'star',
   'move_to_folder',
@@ -81,7 +80,6 @@ const actionLabels = computed<Record<ActionKind, string>>(() => ({
   set_state: t('settings.rules.actions.setState'),
   set_priority: t('settings.rules.actions.setPriority'),
   set_category: t('settings.rules.actions.setCategory'),
-  add_tag: t('settings.rules.actions.addTag'),
   mark_read: t('settings.rules.actions.markRead'),
   star: t('settings.ruleActions.kinds.star'),
   move_to_folder: t('settings.ruleActions.kinds.moveToFolder'),
@@ -280,7 +278,7 @@ function brokenReason(rule: BackendRule): string {
   if (rule.account_id && !emailAccounts.value.some((account) => account.id === rule.account_id)) {
     return t('settings.ruleActions.accountMissing');
   }
-  const missing = rule.actions.map(parseAction).some((action) =>
+  const missing = parseActions(rule.actions).some((action) =>
     action.kind === 'move_to_folder' && !mailboxes.value.some((mailbox) => mailbox.id === action.value));
   return missing ? t('settings.ruleActions.folderMissing') : '';
 }
@@ -362,19 +360,24 @@ function editRule(rule: BackendRule) {
     .filter((field) => typeof rule.trigger_config[field] === 'string')
     .map((field) => ({ field, value: String(rule.trigger_config[field]) }));
   if (conditions.value.length === 0) conditions.value = [{ field: 'from_contains', value: '' }];
-  actions.value = rule.actions.map(parseAction);
+  actions.value = parseActions(rule.actions);
   if (actions.value.length === 0) actions.value = [draft('set_category', 'updates')];
   editorOpen.value = true;
   notice.value = '';
 }
 
-function parseAction(action: string): ActionDraft {
+/** A stored action the editor offers; kinds it no longer knows (a removed tag action) are null. */
+function parseAction(action: string): ActionDraft | null {
   if (action === 'mark_read' || action === 'star') return draft(action);
   const [kind, ...rest] = action.split(':');
   const value = rest.join(':');
   if (kind === 'forward_no_copy') return draft('forward', value, false);
   if (kind && actionKinds.includes(kind as ActionKind)) return draft(kind as ActionKind, value);
-  return draft('add_tag', action);
+  return null;
+}
+
+function parseActions(stored: string[]): ActionDraft[] {
+  return stored.map(parseAction).filter((action): action is ActionDraft => action !== null);
 }
 
 function serializeAction(action: ActionDraft): string {
@@ -566,7 +569,7 @@ onMounted(() => {
             <span class="flow-copy">{{ ruleSummary(rule) }}</span>
             <AppIcon class="flow-arrow" :icon="ArrowRight" />
             <span class="flow-kicker action">{{ $t('settings.rules.then') }}</span>
-            <span class="flow-copy">{{ rule.actions.map(parseAction).map(actionSummary).join(' · ') }}</span>
+            <span class="flow-copy">{{ parseActions(rule.actions).map(actionSummary).join(' · ') }}</span>
           </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
@@ -632,7 +635,6 @@ onMounted(() => {
           <select v-if="action.kind === 'set_state'" v-model="action.value"><option value="inbox">{{ $t('settings.rules.states.inbox') }}</option><option value="todo">{{ $t('settings.rules.states.todo') }}</option><option value="waiting">{{ $t('settings.rules.states.waiting') }}</option><option value="aside">{{ $t('settings.rules.states.aside') }}</option><option value="done">{{ $t('settings.rules.states.done') }}</option></select>
           <select v-else-if="action.kind === 'set_priority'" v-model="action.value"><option value="0">{{ $t('common.none') }}</option><option value="1">{{ $t('settings.rules.priorities.low') }}</option><option value="2">{{ $t('settings.rules.priorities.medium') }}</option><option value="3">{{ $t('settings.rules.priorities.high') }}</option></select>
           <select v-else-if="action.kind === 'set_category'" v-model="action.value"><option value="personal">{{ $t('settings.rules.categories.personal') }}</option><option value="updates">{{ $t('settings.rules.categories.updates') }}</option><option value="promotions">{{ $t('settings.rules.categories.promotions') }}</option><option value="social">{{ $t('settings.rules.categories.social') }}</option><option value="none">{{ $t('common.none') }}</option></select>
-          <input v-else-if="action.kind === 'add_tag'" v-model="action.value" maxlength="80" :placeholder="$t('settings.rules.tagPlaceholder')" />
           <template v-else-if="action.kind === 'move_to_folder'">
             <select
               v-if="ruleAccount && folderOptions.length > 0"

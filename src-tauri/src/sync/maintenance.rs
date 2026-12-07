@@ -365,18 +365,6 @@ async fn run_once(
                 error = %err, "reply-thread merge skipped"
             ),
         }
-        // Finished mail merge jobs keep their message and list for 30 days.
-        match satchel_core::mail_merge::job::delete_expired_jobs(pool, chrono::Utc::now()).await {
-            Ok(removed) if removed > 0 => info!(
-                target: "satchel::maintenance",
-                removed, "removed finished mail merge jobs"
-            ),
-            Ok(_) => {}
-            Err(err) => info!(
-                target: "satchel::maintenance",
-                error = %err, "mail merge cleanup skipped"
-            ),
-        }
         match TopicRepository::new(pool).cleanup_orphaned_items().await {
             Ok(removed) if removed > 0 => info!(
                 target: "satchel::maintenance",
@@ -572,12 +560,18 @@ async fn prune_then_clean_trash(pool: &SqlitePool) -> Result<u64, String> {
     trash_cleanup(pool).await
 }
 
+/// DeepL translation was removed (ADR 0024); its leftovers are still pruned,
+/// so the 30-day promise for what once left the device keeps holding.
 async fn prune_translation_records(pool: &SqlitePool) {
-    let repo = satchel_core::db::translation::TranslationRepository::new(pool);
-    match repo.prune_request_log(chrono::Utc::now()).await {
-        Ok(removed) if removed > 0 => info!(
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    match sqlx::query("DELETE FROM outbound_request_log WHERE created_at < ?")
+        .bind(cutoff)
+        .execute(pool)
+        .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
             target: "satchel::maintenance",
-            removed, "pruned outbound request log"
+            removed = done.rows_affected(), "pruned outbound request log"
         ),
         Ok(_) => {}
         Err(err) => warn!(
@@ -585,10 +579,20 @@ async fn prune_translation_records(pool: &SqlitePool) {
             error = %err, "outbound request log pruning skipped"
         ),
     }
-    match repo.prune_unreachable_translations().await {
-        Ok(removed) if removed > 0 => info!(
+    match sqlx::query(
+        "DELETE FROM message_translations
+         WHERE NOT EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.id = message_translations.message_id
+               AND (NULLIF(m.body_text, '') IS NOT NULL OR NULLIF(m.body_html, '') IS NOT NULL)
+         )",
+    )
+    .execute(pool)
+    .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
             target: "satchel::maintenance",
-            removed, "removed translations without a body"
+            removed = done.rows_affected(), "removed translations without a body"
         ),
         Ok(_) => {}
         Err(err) => warn!(

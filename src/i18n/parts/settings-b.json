@@ -180,7 +180,6 @@
         "syntaxFrom": "from:",
         "syntaxHasAttachment": "has:attachment",
         "syntaxIn": "in:",
-        "syntaxTag": "tag:",
         "title": "Smart folders (saved searches)",
         "validation": "Name and search query are required.",
         "loadFailed": "Could not load smart folders. Try again."
@@ -451,7 +450,6 @@
         "syntaxFrom": "from:",
         "syntaxHasAttachment": "has:attachment",
         "syntaxIn": "in:",
-        "syntaxTag": "tag:",
         "title": "Smart Folders (gespeicherte Suchen)",
         "validation": "Name und Suchanfrage sind Pflicht.",
         "loadFailed": "Intelligente Ordner konnten nicht geladen werden. Bitte erneut versuchen."

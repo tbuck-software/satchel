@@ -17,7 +17,6 @@ import { useDraftActions } from '@/composables/useDraftActions';
 import { useThreadReply } from '@/composables/useThreadReply';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { useSenderSweep } from '@/composables/useSenderSweep';
-import { messageCanTranslate, toggleMessageTranslation } from '@/composables/useMessageTranslation';
 import { useTaskEditor } from '@/composables/useTaskEditor';
 import { useMessageLinks } from '@/composables/useMessageLinks';
 import { useAttachmentActions } from '@/composables/useAttachmentActions';
@@ -888,13 +887,6 @@ onBeforeUnmount(registerThreadReaderCommands({
   markSpam,
   blockSender,
   sweepSender,
-  toggleTranslation: () => toggleMessageTranslation(ensureFocusedMessage()),
-  get translationAvailable() {
-    const id = messageTargets.value.some((message) => message.id === focusedMessageId.value)
-      ? focusedMessageId.value
-      : defaultFocusedMessageId();
-    return messageCanTranslate(id);
-  },
   print: printThread,
   exportThread,
 }));

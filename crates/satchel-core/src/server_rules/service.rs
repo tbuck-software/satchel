@@ -981,6 +981,7 @@ pub fn placements(
                 serde_json::from_str::<Vec<String>>(&rule.actions)
                     .unwrap_or_default()
                     .into_iter()
+                    .filter(|action| !crate::rules::is_removed_action(action))
                     .map(|action| {
                         let alone = RuleSpec {
                             actions: serde_json::json!([action]).to_string(),
@@ -1283,7 +1284,8 @@ mod tests {
             name: "Mixed".into(),
             trigger_type: "on_receive".into(),
             trigger_config: r#"{"from_contains":"x"}"#.into(),
-            actions: r#"["star","move_to_folder:f-1","forward:a@example.test","add_tag:x"]"#.into(),
+            actions: r#"["star","move_to_folder:f-1","forward:a@example.test","set_state:done"]"#
+                .into(),
             account_id: account.map(String::from),
         }
     }
@@ -1316,7 +1318,7 @@ mod tests {
                 ActionPlacement::Local(copy.clone()),
                 ActionPlacement::Local(copy.clone()),
                 ActionPlacement::Local(copy.clone()),
-                ActionPlacement::Local(LocalReason::Action("add_tag".into())),
+                ActionPlacement::Local(LocalReason::Action("set_state".into())),
             ]
         );
         assert_eq!(placement.local_reason, Some(copy));

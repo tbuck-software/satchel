@@ -7,6 +7,9 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 pub const ACTION_SEND_MESSAGE: &str = "send_message";
 /// Draft uploads share the durable queue and the manual retry for sync actions.
 pub const ACTION_SYNC_DRAFT: &str = "sync_draft";
+/// Outbox ids of copies from the removed mail merge (ADR 0024).
+const MAIL_MERGE_QUEUE_ID_PREFIX: &str = "mail-merge-";
+
 /// A rule's forward of one message: fetch the original, check it may be
 /// forwarded, queue the send. Scheduled like a send, ahead of the account's
 /// other mutations: it reads the message where it is, before a rule's move
@@ -794,15 +797,14 @@ impl SyncQueue {
     /// ambiguous deliveries stay terminal. The status/error guard prevents a
     /// concurrent manual retry or edit from being overwritten.
     ///
-    /// Mail merge copies are left out: their job comes back paused after a
-    /// restart, and its Retry failed is how they go again.
+    /// Copies of a removed mail merge job (ADR 0024) are left out: nothing resumes them.
     pub async fn requeue_failed_transient(&self, pool: &SqlitePool) -> Result<u64, String> {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT id, last_error FROM sync_queue WHERE status = 'failed' AND last_error IS NOT NULL
                AND substr(id, 1, length(?)) <> ?"
         )
-        .bind(crate::mail_merge::job::QUEUE_ID_PREFIX)
-        .bind(crate::mail_merge::job::QUEUE_ID_PREFIX)
+        .bind(MAIL_MERGE_QUEUE_ID_PREFIX)
+        .bind(MAIL_MERGE_QUEUE_ID_PREFIX)
         .fetch_all(pool).await.map_err(|err| err.to_string())?;
         let mut changed = 0;
         for (id, error) in rows {

@@ -124,7 +124,6 @@ async function remove(id: string) {
         {{ $t('settings.smartFolders.hintMiddle') }}
         <code>{{ $t('settings.smartFolders.syntaxFrom') }}</code>,
         <code>{{ $t('settings.smartFolders.syntaxIn') }}</code>,
-        <code>{{ $t('settings.smartFolders.syntaxTag') }}</code>,
         <code>{{ $t('settings.smartFolders.syntaxHasAttachment') }}</code
         >{{ $t('settings.smartFolders.hintTail') }}
       </p>

@@ -27,7 +27,6 @@ pub mod followups;
 pub mod groupware;
 pub mod inline_cache;
 pub mod labs;
-pub mod mail_merge;
 pub mod mailboxes;
 pub mod message_body;
 pub mod message_file;
@@ -69,7 +68,6 @@ pub mod thread_actions;
 pub mod threads;
 pub mod tls_exceptions;
 pub mod topics;
-pub mod translation;
 #[cfg(desktop)]
 pub mod tray;
 #[cfg(mobile)]

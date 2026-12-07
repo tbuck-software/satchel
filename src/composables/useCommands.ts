@@ -148,15 +148,6 @@ export function useCommands(): { commands: ComputedRef<OmniCommand[]> } {
     const reader = activeThreadReaderCommands();
     if (!reader?.threadId || reader.threadId !== currentId()) return [];
     return [
-      ...(reader.translationAvailable ? [{
-        id: 'thread:translate',
-        icon: 'translate' as const,
-        title: t('commands.translateMessage'),
-        context: 'mail' as const,
-        shortcut: hint('translateMessage'),
-        keywords: t('shortcuts.actions.translateMessage.keywords'),
-        run: () => reader.toggleTranslation(),
-      }] : []),
       {
         id: 'thread:block-address',
         icon: 'block',
@@ -325,14 +316,6 @@ export function useCommands(): { commands: ComputedRef<OmniCommand[]> } {
       shortcut: hint('compose'),
       keywords: t('commands.keywords.compose'),
       run: () => composer.openNew(),
-    },
-    {
-      id: 'compose:mail-merge',
-      icon: 'merge',
-      title: t('mailMerge.command'),
-      context: 'app',
-      keywords: t('mailMerge.commandKeywords'),
-      run: () => composer.openMailMerge(),
     },
     ...(targetIds().length > 0 ? [
       {

@@ -162,7 +162,6 @@
         "addCondition": "Add condition",
         "removeCondition": "Remove condition",
         "actionsLegend": "Actions",
-        "tagPlaceholder": "Tag",
         "noExtraInput": "Nothing else to set",
         "addAction": "Add action",
         "removeAction": "Remove action",
@@ -190,7 +189,6 @@
           "setState": "Set status on this device",
           "setPriority": "Set priority",
           "setCategory": "Set category",
-          "addTag": "Add tag",
           "markRead": "Mark as read"
         },
         "states": {
@@ -540,7 +538,6 @@
         "addCondition": "Bedingung hinzufügen",
         "removeCondition": "Bedingung entfernen",
         "actionsLegend": "Aktionen",
-        "tagPlaceholder": "Tag",
         "noExtraInput": "Keine weitere Angabe",
         "addAction": "Aktion hinzufügen",
         "removeAction": "Aktion entfernen",
@@ -568,7 +565,6 @@
           "setState": "Status auf diesem Gerät setzen",
           "setPriority": "Priorität setzen",
           "setCategory": "Kategorie setzen",
-          "addTag": "Tag hinzufügen",
           "markRead": "Als gelesen markieren"
         },
         "states": {

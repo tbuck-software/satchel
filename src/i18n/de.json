@@ -361,23 +361,6 @@
       "inlineBackfillAlreadyRunning": "Der Abgleich der Inline-Bilder läuft bereits.",
       "logsFolderUnavailable": "Der Log-Ordner konnte nicht geöffnet werden.",
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
-      "mailMergeCsvEmpty": "Die Datei ist leer.",
-      "mailMergeCsvNoRows": "Die Datei hat eine Kopfzeile, aber keine Adressen.",
-      "mailMergeCsvTooLarge": "Die Datei ist größer als 5 MB. Das ist keine Adressliste.",
-      "mailMergeCsvTooManyColumns": "Die Datei hat mehr als {limit} Spalten. Das ist keine Adressliste.",
-      "mailMergeCsvUnreadable": "Die Datei konnte nicht gelesen werden.",
-      "mailMergeCsvUnterminatedQuote": "Ein Anführungszeichen in Zeile {line} wird nie geschlossen.",
-      "mailMergeDelayInvalid": "Wähle zwischen 1 und 3600 Sekunden Abstand.",
-      "mailMergeInvalidState": "Das geht bei dieser Serienmail gerade nicht. Vielleicht hat sie sich inzwischen geändert.",
-      "mailMergeJobNotFound": "Diese Serienmail gibt es nicht mehr.",
-      "mailMergeMissingKeys": "Adressen ohne Schlüssel: {count} ({addresses}). Es wurde nichts gesendet.",
-      "mailMergeMissingValues": "Ein Platzhalter hatte für diese Adresse keinen Wert.",
-      "mailMergeNoRecipients": "Keine Zeile der Liste lässt sich senden.",
-      "mailMergePersistenceFailed": "Die Serienmail konnte nicht gespeichert werden.",
-      "mailMergeRemovedFromOutbox": "Vor dem Senden aus dem Postausgang entfernt.",
-      "mailMergeReplyNotAllowed": "Eine Serienmail ist eine neue Nachricht und kann keine Unterhaltung beantworten oder weiterleiten.",
-      "mailMergeSmimeSigningUnavailable": "Das S/MIME-Signaturzertifikat ist gesperrt oder fehlt. Entsperre es und starte erneut.",
-      "mailMergeTooManyRecipients": "Eine Serienmail sendet höchstens {limit} Nachrichten. Teile die Liste.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
@@ -587,28 +570,6 @@
       "topicPersistenceFailed": "Das Thema konnte nicht gespeichert werden. Bitte versuche es erneut.",
       "topicStatusInvalid": "Der Themenstatus ist ungültig.",
       "transferSignIn": "Melde dich auf diesem Gerät bei diesem Konto an.",
-      "translation": {
-        "consentRequired": "Mails dieses Kontos dürfen noch nicht zur Übersetzung gesendet werden.",
-        "credentialsUnavailable": "Der Schlüsselbund ist gesperrt, der API-Schlüssel kann nicht gelesen oder gespeichert werden.",
-        "encrypted": "Verschlüsselte Mails werden nicht zur Übersetzung gesendet.",
-        "engineUnknown": "Unbekannte Übersetzungs-Engine.",
-        "freePlanNotForMail": "Kostenlose DeepL-API-Schlüssel taugen nicht für Mails: DeepL verbietet über die kostenlose API personenbezogene Daten, und jede Mail enthält welche. Für Übersetzungen braucht es einen Pro-Schlüssel.",
-        "invalidKey": "DeepL hat den API-Schlüssel nicht angenommen. Prüfe ihn unter Einstellungen → Übersetzung.",
-        "invalidResponse": "Die Antwort von DeepL konnte nicht gelesen werden.",
-        "keyMalformed": "Das sieht nicht nach einem API-Schlüssel aus. Füge den Schlüssel ohne Leerzeichen und Zeilenumbrüche ein.",
-        "keyMissing": "Für die Übersetzungs-Engine ist kein API-Schlüssel gespeichert.",
-        "messageNotFound": "Diese Nachricht ist auf diesem Gerät nicht gespeichert.",
-        "network": "DeepL konnte nicht erreicht werden. Prüfe die Verbindung.",
-        "notConfigured": "Übersetzung ist nicht eingerichtet. Wähle eine Engine unter Einstellungen → Übersetzung.",
-        "nothingToTranslate": "Diese Nachricht hat keinen Text zum Übersetzen.",
-        "persistenceFailed": "Die Übersetzung konnte auf diesem Gerät nicht gespeichert werden.",
-        "quotaExceeded": "Das DeepL-Zeichenkontingent ist für diesen Abrechnungszeitraum aufgebraucht.",
-        "rateLimited": "DeepL bekommt gerade zu viele Anfragen. Versuche es in einer Minute erneut.",
-        "rejected": "DeepL hat die Anfrage abgelehnt.",
-        "tooLarge": "Diese Nachricht ist zu lang, um sie in einem Stück zu übersetzen.",
-        "unavailable": "DeepL ist gerade nicht erreichbar. Versuche es später erneut.",
-        "unsupportedLanguage": "Die Übersetzungs-Engine übersetzt nicht in diese Sprache."
-      },
       "trayDestinationInvalid": "Dieses Tray-Ziel ist nicht verfügbar.",
       "trayMessageNotFound": "Diese E-Mail ist nicht mehr verfügbar.",
       "trayThreadInvalid": "Diese Tray-E-Mail-Referenz ist ungültig.",
@@ -993,7 +954,6 @@
     "syncFailedCause": "Synchronisierung fehlgeschlagen: {cause}",
     "syncMail": "E-Mails synchronisieren",
     "toggleTheme": "Design wechseln (hell/dunkel)",
-    "translateMessage": "Nachricht übersetzen oder Original anzeigen",
     "trashMany": "{count} E-Mails löschen",
     "undo": "Rückgängig: {label}",
     "waiting": "Auf Antwort warten"
@@ -1945,132 +1905,6 @@
       "text": "Text",
       "textTitle": "Reiner Text"
     }
-  },
-  "mailMerge": {
-    "bar": {
-      "change": "Liste ändern",
-      "insertField": "Feld einfügen",
-      "insertFieldHint": "Fügt das Feld dort ein, wo der Cursor zuletzt stand, im Betreff oder in der Nachricht",
-      "recipients": "eine Person aus {source} | {count} Personen aus {source}",
-      "stop": "Serienmail beenden",
-      "title": "Serienmail"
-    },
-    "command": "Serienmail …",
-    "commandKeywords": "serienmail serienbrief seriendruck mail merge personalisiert csv liste",
-    "confirm": {
-      "body": "Von {address} ({account}), eine Nachricht je Person, jede nur an diese Person adressiert.",
-      "detail": "Die Nachrichten gehen einzeln über den Postausgang raus. Dort kannst du den Rest anhalten oder abbrechen.",
-      "send": "Senden",
-      "title": "Eine persönliche Nachricht senden? | {count} persönliche Nachrichten senden?"
-    },
-    "contactsAction": "Serienmail an einen Kontakt … | Serienmail an {count} Kontakte …",
-    "jobs": {
-      "cancel": "Rest abbrechen",
-      "cancelConfirm": {
-        "body": "Es ist nichts mehr zu senden. | Die verbleibende Nachricht wird nicht gesendet. | Die verbleibenden {count} Nachrichten werden nicht gesendet. Bereits gesendete bleiben gesendet.",
-        "title": "Diese Serienmail abbrechen?"
-      },
-      "cancelledCount": "einer nicht gesendet | {count} nicht gesendet",
-      "failed": "einer fehlgeschlagen | {count} fehlgeschlagen",
-      "hideRecipients": "Adressen ausblenden",
-      "loadFailed": "Die Serienmail-Aufträge konnten nicht geladen werden.",
-      "next": "Nächste Nachricht um {time}",
-      "noSource": "Liste",
-      "pause": "Anhalten",
-      "progressLabel": "Fortschritt von {subject}",
-      "remove": "Entfernen",
-      "resume": "Fortsetzen",
-      "retry": "Fehlgeschlagene erneut senden | {count} fehlgeschlagene erneut senden",
-      "row": {
-        "cancelled": "Nicht gesendet",
-        "failed": "Fehlgeschlagen",
-        "pending": "Wartet",
-        "queued": "Im Postausgang",
-        "sent": "Gesendet",
-        "unknown": "Zustellung unbestätigt"
-      },
-      "sent": "{count} von {total} gesendet",
-      "showRecipients": "Adressen zeigen",
-      "status": {
-        "cancelled": "Abgebrochen",
-        "completed": "Fertig",
-        "paused": "Angehalten",
-        "pausedAccountFailures": "Angehalten: eine andere Serienmail dieses Kontos ist wiederholt gescheitert",
-        "pausedFailures": "Nach wiederholten Fehlern angehalten",
-        "pausedRestart": "Beim Neustart von Satchel angehalten",
-        "running": "Wird gesendet"
-      },
-      "title": "Serienmail",
-      "unknown": "einer unbestätigt | {count} unbestätigt"
-    },
-    "menuItem": "Serienmail …",
-    "notForReplies": "Eine Serienmail geht nur als neue Nachricht, nicht als Antwort oder Weiterleitung.",
-    "review": {
-      "delay": "Abstand zwischen den Nachrichten",
-      "delayHint": "Langsamer verhindert, dass der Anbieter das Konto sperrt; Gmail und Microsoft sind streng.",
-      "delayInvalid": "Wähle zwischen 1 und 3600 Sekunden.",
-      "duration": "Geht sofort raus. | Dauert etwa eine Minute. | Dauert etwa {minutes} Minuten.",
-      "encrypted": "Jede Nachricht wird für die jeweilige Person verschlüsselt. Vor der ersten werden alle Schlüssel der Liste und dein eigener geprüft; fehlt später ein Schlüssel, scheitert diese Nachricht und geht nicht unverschlüsselt raus.",
-      "issue": {
-        "duplicate": "Die Adresse steht schon in einer früheren Zeile",
-        "invalidEmail": "Keine gültige E-Mail-Adresse",
-        "missing": "Kein Wert für {fields}"
-      },
-      "line": "Zeile {line}",
-      "next": "Nächste Person",
-      "noAddress": "Keine Adresse",
-      "overLimit": "{count} Adressen sind mehr, als ein Auftrag senden darf ({limit}).",
-      "overLimitDetail": "Teile die Liste in Teile mit höchstens {limit} Zeilen und sende jeden als eigene Serienmail.",
-      "position": "{index} von {total}",
-      "previewLabel": "Vorschau",
-      "previous": "Vorherige Person",
-      "rowSkipped": "Diese Zeile wird übersprungen",
-      "seconds": "Sekunden",
-      "skipped": "Eine Zeile wird übersprungen | {count} Zeilen werden übersprungen",
-      "start": "Eine Nachricht von {address} senden | {count} Nachrichten von {address} senden",
-      "summary": "Eine von {total} Zeilen aus {source} wird gesendet. | {count} von {total} Zeilen aus {source} werden gesendet.",
-      "title": "Serienmail prüfen",
-      "unknownFields": "Kein Feld der Liste heißt {fields}.",
-      "unknownFieldsDetail": "Felder der Liste: {fields}. Zeilen ohne Ersatzwert dafür werden übersprungen."
-    },
-    "reviewAndSend": "Prüfen und senden …",
-    "source": {
-      "apply": "Eine Person übernehmen | {count} Personen übernehmen",
-      "chooseFile": "CSV-Datei wählen …",
-      "chooseOther": "Andere Datei wählen …",
-      "contacts": "Kontakte",
-      "contactsLabel": "ein Kontakt | {count} Kontakte",
-      "csv": "CSV-Datei",
-      "csvHint": "Die erste Zeile benennt die Felder. Komma oder Semikolon, UTF-8 oder Windows-1252, so wie Excel und LibreOffice speichern.",
-      "delimiter": {
-        "comma": "kommagetrennt",
-        "semicolon": "semikolongetrennt",
-        "tab": "tabulatorgetrennt"
-      },
-      "emailColumn": "Spalte mit der E-Mail-Adresse",
-      "emailColumnPick": "Spalte wählen",
-      "emailColumnRequired": "Wähle die Spalte mit den E-Mail-Adressen.",
-      "encoding": {
-        "utf16": "UTF-16",
-        "utf8": "UTF-8",
-        "utf8Bom": "UTF-8 (BOM)",
-        "windows1252": "Windows-1252"
-      },
-      "fields": "Felder: {fields}",
-      "kindLabel": "Woher die Liste kommt",
-      "lead": "Jede Person auf der Liste bekommt eine eigene Nachricht, nur an sie adressiert. Felder aus der Liste füllen die Platzhalter in Betreff und Text.",
-      "noContacts": "Noch keine Kontakte",
-      "rows": "Eine Zeile | {count} Zeilen",
-      "searchContacts": "Kontakte durchsuchen",
-      "sectionLabel": "{section} (ein Kontakt) | {section} ({count} Kontakte)",
-      "selectAll": "Den angezeigten auswählen | Alle {count} angezeigten auswählen",
-      "selectNone": "Auswahl aufheben",
-      "title": "Serienmail",
-      "truncated": "Die Datei hat mehr Zeilen. Gelesen wurden nur die ersten {count}.",
-      "windows1252Hint": "Die Datei wurde als Windows-1252 gelesen. Sehen Umlaute falsch aus, speichere sie als „CSV UTF-8“ und wähle sie erneut."
-    },
-    "started": "Serienmail gestartet: eine Nachricht ist unterwegs. | Serienmail gestartet: {count} Nachrichten gehen nacheinander raus.",
-    "viewProgress": "Fortschritt ansehen"
   },
   "nativeUi": {
     "composeWindowTitle": "Neue Nachricht — Satchel",
@@ -3390,7 +3224,6 @@
     },
     "rules": {
       "actions": {
-        "addTag": "Tag hinzufügen",
         "markRead": "Als gelesen markieren",
         "setCategory": "Kategorie setzen",
         "setPriority": "Priorität setzen",
@@ -3468,7 +3301,6 @@
       "summaryAnd": " und ",
       "summaryCondition": "{label} „{value}“",
       "summaryOr": " oder ",
-      "tagPlaceholder": "Tag",
       "then": "Dann",
       "title": "Automatische Regeln",
       "valuePlaceholder": "Suchwert",
@@ -3625,10 +3457,6 @@
         "description": "Wiederverwendbare E-Mail-Texte",
         "label": "Vorlagen"
       },
-      "translation": {
-        "description": "DeepL-Schlüssel, Zielsprache und was gesendet wird",
-        "label": "Übersetzung"
-      },
       "tray": {
         "description": "Menüleisten- und Tray-Verhalten",
         "label": "System-Tray"
@@ -3754,7 +3582,6 @@
       "syntaxFrom": "from:",
       "syntaxHasAttachment": "has:attachment",
       "syntaxIn": "in:",
-      "syntaxTag": "tag:",
       "title": "Smart Folders (gespeicherte Suchen)",
       "validation": "Name und Suchanfrage sind Pflicht."
     },
@@ -3931,59 +3758,6 @@
       "vim": "Vim-Navigation",
       "vimHint": "Mit j/k navigieren und Nachrichten per Tastatur bearbeiten."
     },
-    "translation": {
-      "consentAria": "Übersetzung für {account} erlauben",
-      "consentHint": "Für jedes Konto aus, bis du es einschaltest. Gilt nur für dieses Gerät.",
-      "consentTitle": "Konten, die übersetzt werden dürfen",
-      "engineAria": "Übersetzungs-Engine",
-      "engineDeepl": "DeepL",
-      "engineHint": "DeepL läuft auf den Servern von DeepL. Es ist nie eine lokale Engine.",
-      "engineLabel": "Engine",
-      "engineOff": "Aus",
-      "keyEncrypted": "Verschlüsselt gespeichert und Teil von Sicherungen; Satchel zeigt ihn nie wieder an. Ausschalten behält den Schlüssel, „Schlüssel entfernen“ löscht ihn.",
-      "keyHint": "Aus deinem DeepL-Konto unter API-Schlüssel. Satchel braucht einen DeepL-API-Pro-Schlüssel; Schlüssel mit :fx sind DeepL API Free (auch DeepL API Developer) und taugen nicht für Mails.",
-      "keyLabel": "DeepL-API-Schlüssel",
-      "keyPlaceholder": "API-Schlüssel einfügen",
-      "keyRemovedToast": "API-Schlüssel entfernt",
-      "keySaved": "Schlüssel auf diesem Gerät gespeichert ({plan})",
-      "keySavedToast": "API-Schlüssel gespeichert",
-      "logClear": "Protokoll leeren",
-      "logClearConfirm": "Anfrage-Protokoll leeren?",
-      "logClearConfirmBody": "Die Einträge werden von diesem Gerät gelöscht. Übersetzungen bleiben gespeichert.",
-      "logEmpty": "Es wurde nichts gesendet.",
-      "logEntry": "{provider} · {units}",
-      "logHideText": "Gesendeten Text ausblenden",
-      "logHint": "Jede Anfrage, die dieses Gerät in den letzten 30 Tagen verlassen hat.",
-      "logKeepText": "Gesendeten Text aufbewahren",
-      "logKeepTextHint": "Standardmäßig aus. Ausschalten löscht auch den bereits aufbewahrten Text.",
-      "logOk": "Übersetzt",
-      "logShowText": "Gesendeten Text zeigen",
-      "logTitle": "Anfrage-Protokoll",
-      "logUnits": "{count} Zeichen",
-      "noAccounts": "Noch keine Mail-Konten.",
-      "planFree": "DeepL API Free",
-      "planPro": "DeepL API Pro",
-      "purpose": "Übersetze Mails mit DeepL in deine Sprache. Gesendet wird erst, wenn du eine Nachricht aus einem freigegebenen Konto übersetzt.",
-      "removeKey": "Schlüssel entfernen",
-      "replaceKey": "Schlüssel ersetzen",
-      "saveKey": "Schlüssel speichern",
-      "sentBody": "Übersetzen schickt den Inhalt an DeepL: Text und Formatierung. Links und Adressen, die mit http(s)://, //, www. oder mailto: beginnen, hält Satchel zurück, so wie es sie erkennt, überall in HTML- und Text-Mails, und setzt sie hier wieder ein; ein über Zeilen umbrochener Link einer Text-Mail kann teilweise mitgehen. Hostnamen ohne diese Anfänge und E-Mail-Adressen im Text gehen als Text mit. Absender, Empfänger, Betreff, Anhänge und verschlüsselte Mails gehen nie mit.",
-      "sentCache": "Jede Übersetzung wird auf diesem Gerät gespeichert. Wer die Nachricht erneut öffnet, sendet nichts.",
-      "sentTerms": "Laut Bedingungen (deepl.com/pro-license, 3.1.2, 3.3.2) und Datenschutzerklärung (deepl.com/privacy, Abschnitt 4) von DeepL, Stand November 2026.",
-      "sentTitle": "Was wird gesendet?",
-      "targetFollowUi": "App-Sprache ({language})",
-      "targetHint": "Mails, die schon in dieser Sprache sind, bekommen keinen Übersetzen-Knopf.",
-      "targetLabel": "Übersetzen in",
-      "termsFree": "DeepL verbietet personenbezogene Daten über die kostenlose API und darf Gesendetes behalten. Satchel schickt mit einem kostenlosen Schlüssel keine Mails; „Testen“ zeigt trotzdem Tarif und Kontingent.",
-      "termsPro": "Mit einem Pro-Schlüssel behält DeepL den Text nur für die Übersetzung und nutzt ihn nicht zur Verbesserung des Dienstes; bei einem Fehler bis zu 72 Stunden.",
-      "test": "Testen",
-      "testHint": "Prüft den Schlüssel mit einer Anfrage und zeigt das verbleibende Kontingent.",
-      "testing": "Wird getestet …",
-      "title": "Übersetzung",
-      "usage": "{used} von {limit} Zeichen in diesem Abrechnungszeitraum verbraucht",
-      "usageMeter": "Verbrauchte DeepL-Zeichen",
-      "usageUnlimited": "{used} Zeichen in diesem Abrechnungszeitraum verbraucht, kein Limit gesetzt"
-    },
     "tray": {
       "autostart": "Satchel beim Login automatisch starten",
       "hint": "Wenn Satchel im Hintergrund läuft, kann es per IMAP-IDLE neue Mails sofort empfangen und Benachrichtigungen anzeigen — selbst wenn das Fenster geschlossen ist.",
@@ -4155,10 +3929,6 @@
       "toggleSelection": {
         "keywords": "select toggle auswählen",
         "label": "Auswahl umschalten"
-      },
-      "translateMessage": {
-        "keywords": "übersetzen übersetzung deepl sprache original translate",
-        "label": "Nachricht übersetzen"
       },
       "trash": {
         "keywords": "delete trash löschen",
@@ -4803,22 +4573,6 @@
     "signIn": "Für {email} anmelden",
     "skipped": "Ein Konto war bereits auf diesem Gerät eingerichtet. | {count} Konten waren bereits auf diesem Gerät eingerichtet.",
     "submit": "Übertragen"
-  },
-  "translation": {
-    "consent": {
-      "body": "Satchel schickt den Inhalt dieser Nachricht an DeepL ({plan}): Text und Formatierung. Links und Adressen, die mit http(s)://, //, www. oder mailto: beginnen, hält Satchel zurück, so wie es sie erkennt; ein über Zeilen umbrochener Link einer Text-Mail kann teilweise mitgehen. Hostnamen ohne diese Anfänge und E-Mail-Adressen im Text gehen als Text mit. Absender, Empfänger, Betreff und Anhänge bleiben hier. Gilt für alle Mails von {account} auf diesem Gerät.",
-      "confirm": "Erlauben und übersetzen",
-      "detail": "Du kannst das unter Einstellungen → Übersetzung zurücknehmen. Dort zeigt das Anfrage-Protokoll, was gesendet wurde.",
-      "title": "Diese Nachricht an DeepL senden?"
-    },
-    "reader": {
-      "openSettings": "Einstellungen",
-      "showOriginal": "Original anzeigen",
-      "translate": "Übersetzen",
-      "translated": "Übersetzt",
-      "translatedFrom": "Übersetzt aus: {language}",
-      "translating": "Wird übersetzt …"
-    }
   },
   "tray": {
     "actionFailed": "Aktion fehlgeschlagen: {detail}",

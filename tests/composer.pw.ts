@@ -432,7 +432,7 @@ test('phone composer options stay reachable above the keyboard on a short screen
   await expect(panel).toHaveCSS('overflow-y', 'auto');
   await expect(panel.locator('.panel-row').first()).toBeInViewport();
   await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await expect(panel.getByTestId('compose-mail-merge')).toBeInViewport();
+  await expect(panel.locator('.panel-row').last()).toBeInViewport();
 });
 
 test('drag, resize, maximize and reopen keep the composer inside the window', async ({ page }) => {
@@ -517,7 +517,7 @@ test('desktop composer options scroll within a short tiled window', async ({ pag
   const windowBounds = (await composer.boundingBox())!;
   expect(bounds.x + bounds.width).toBeLessThanOrEqual(windowBounds.x + windowBounds.width);
   await panel.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await expect(panel.getByTestId('compose-mail-merge')).toBeInViewport();
+  await expect(panel.locator('.panel-row').last()).toBeInViewport();
 });
 
 test('desktop popout opens one standalone editor without claiming the browser blocked it', async ({ page }) => {

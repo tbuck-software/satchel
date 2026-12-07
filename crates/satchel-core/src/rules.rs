@@ -34,7 +34,6 @@ pub enum RuleAction {
     SetState(String),
     SetPriority(i64),
     SetCategory(String),
-    AddTag(String),
     MarkRead,
     Star,
     /// A folder (local id) of the rule's account.
@@ -67,7 +66,6 @@ impl RuleAction {
             "set_state" => Self::SetState(value.to_string()),
             "set_priority" => Self::SetPriority(value.parse().ok()?),
             "set_category" => Self::SetCategory(value.to_string()),
-            "add_tag" => Self::AddTag(value.to_string()),
             KIND_MOVE if !value.trim().is_empty() => Self::MoveToFolder(value.trim().to_string()),
             KIND_FORWARD => Self::Forward {
                 to: value.trim().to_string(),
@@ -87,7 +85,6 @@ impl RuleAction {
             Self::SetState(_) => "set_state",
             Self::SetPriority(_) => "set_priority",
             Self::SetCategory(_) => "set_category",
-            Self::AddTag(_) => "add_tag",
             Self::MarkRead => "mark_read",
             Self::Star => KIND_STAR,
             Self::MoveToFolder(_) => KIND_MOVE,
@@ -101,10 +98,23 @@ impl RuleAction {
     }
 }
 
-/// Parse a stored action list; `None` if any entry is unknown.
+/// Whether a stored action belongs to a kind that no longer exists (ADR 0024).
+/// Old rules keep these entries; every reader skips them.
+pub fn is_removed_action(action: &str) -> bool {
+    action
+        .trim()
+        .split_once(':')
+        .is_some_and(|(kind, _)| REMOVED_KINDS.contains(&kind))
+}
+
+const REMOVED_KINDS: [&str; 1] = ["add_tag"];
+
+/// Parse a stored action list, skipping removed kinds; `None` if any other
+/// entry is unknown.
 pub fn parse_actions(actions: &[String]) -> Option<Vec<RuleAction>> {
     actions
         .iter()
+        .filter(|action| !is_removed_action(action))
         .map(|action| RuleAction::parse(action))
         .collect()
 }
@@ -377,6 +387,29 @@ pub async fn prune_forward_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_legacy_tag_action_is_skipped_not_fatal() {
+        let stored = vec![
+            "add_tag:billing".to_string(),
+            "mark_read".to_string(),
+            "forward:a@example.test".to_string(),
+        ];
+        assert!(is_removed_action("add_tag:billing"));
+        assert!(!is_removed_action("mark_read"));
+        assert_eq!(RuleAction::parse("add_tag:billing"), None);
+        assert_eq!(
+            parse_actions(&stored),
+            Some(vec![
+                RuleAction::MarkRead,
+                RuleAction::Forward {
+                    to: "a@example.test".into(),
+                    keep_copy: true
+                },
+            ])
+        );
+        assert_eq!(parse_actions(&["bogus:1".to_string()]), None);
+    }
 
     #[test]
     fn actions_round_trip_through_their_stored_form() {

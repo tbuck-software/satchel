@@ -156,9 +156,6 @@ mod secret_debug_tests {
             printed::<crate::commands::sync::TestImapConnectionInput>(
                 json!({"email": "a@b.test", "config": {"password": secret}}),
             ),
-            printed::<crate::commands::translation::SetTranslationApiKeyInput>(
-                json!({"engine": "deepl", "api_key": secret}),
-            ),
         ];
         for output in outputs {
             assert!(!output.contains(secret), "{output}");

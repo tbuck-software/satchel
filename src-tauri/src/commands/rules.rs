@@ -401,6 +401,10 @@ async fn run_rules_for_thread_tx(
         }
         let actions = serde_json::from_str::<Vec<String>>(&row.actions).unwrap_or_default();
         for action in actions {
+            // Rules stored before ADR 0024 may still carry a tag action.
+            if satchel_core::rules::is_removed_action(&action) {
+                continue;
+            }
             match RuleAction::parse(&action) {
                 Some(RuleAction::MoveToFolder(folder_id)) => {
                     if chosen_move.is_some() {
@@ -908,8 +912,6 @@ fn validate_action(action: &str) -> Result<(), String> {
             category,
             "personal" | "updates" | "promotions" | "social" | "none"
         )
-    } else if let Some(tag) = action.strip_prefix("add_tag:") {
-        !tag.trim().is_empty() && tag.chars().count() <= 80 && !tag.chars().any(char::is_control)
     } else {
         match RuleAction::parse(action) {
             Some(RuleAction::MarkRead | RuleAction::Star) => true,
@@ -1067,34 +1069,6 @@ async fn apply_action(
         .await?;
         return Ok(());
     }
-    if let Some(tag) = action.strip_prefix("add_tag:") {
-        let tag = tag.trim().to_lowercase();
-        let tag_id = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM tags WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1",
-        )
-        .bind(&tag)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?
-        .unwrap_or_else(|| format!("tag-{}", uuid::Uuid::new_v4()));
-        sqlx::query(
-            "INSERT INTO tags (id, name, is_system, sort_order) VALUES (?, ?, 0, 0) ON CONFLICT(id) DO NOTHING",
-        )
-        .bind(&tag_id)
-        .bind(&tag)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
-        sqlx::query(
-            "INSERT INTO thread_tags (thread_id, tag_id) VALUES (?, ?) ON CONFLICT(thread_id, tag_id) DO NOTHING",
-        )
-        .bind(thread_id)
-        .bind(tag_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
-        return Ok(());
-    }
     Err(format!("unsupported rule action: {action}"))
 }
 
@@ -1105,7 +1079,7 @@ mod tests {
     use sqlx::SqlitePool;
 
     const CONFIG: &str = r#"{"from_contains":"billing@"}"#;
-    const ACTIONS: &str = r#"["add_tag:billing"]"#;
+    const ACTIONS: &str = r#"["set_priority:2"]"#;
 
     /// One IMAP account, one rule, one newly received inbox message waiting
     /// for the ingest rules, and the account's server running that rule.
@@ -1166,11 +1140,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 1);
-        let tagged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM thread_tags")
+        let priority: i64 = sqlx::query_scalar("SELECT priority FROM threads WHERE id = 'th'")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(tagged, 1);
+        assert_eq!(priority, 2);
     }
 
     /// One IMAP account with an Inbox message from billing@ that waits for
@@ -1257,6 +1231,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count(&pool, FORWARDS).await, 1, "keyed by Message-ID");
+    }
+
+    #[tokio::test]
+    async fn a_stored_legacy_tag_action_is_skipped_and_the_rest_runs() {
+        let pool = seeded(&[("old", r#"["add_tag:billing", "star"]"#, None)]).await;
+        let applied = super::run_rules_for_thread_inner(&pool, "th")
+            .await
+            .unwrap();
+        assert_eq!(applied, vec!["Rule old: star".to_string()]);
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM thread_tags").await,
+            0,
+            "nothing writes tags any more"
+        );
     }
 
     #[tokio::test]
@@ -1817,9 +1805,11 @@ mod tests {
     #[test]
     fn actions_reject_unknown_or_unsafe_values() {
         assert!(validate_action("set_state:done").is_ok());
-        assert!(validate_action("add_tag:rechnung").is_ok());
         assert!(validate_action("set_priority:9").is_err());
-        assert!(validate_action("add_tag:bad\nvalue").is_err());
+        assert!(
+            validate_action("add_tag:rechnung").is_err(),
+            "removed in ADR 0024"
+        );
         assert!(validate_action("shell:rm").is_err());
         assert!(validate_action("star").is_ok());
         assert!(validate_action("move_to_folder:folder-1").is_ok());

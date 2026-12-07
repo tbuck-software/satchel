@@ -9,7 +9,6 @@ use crate::db::threads::{
     SmartInboxBucketRecord, SmartInboxPreviewRecord, SmartInboxSummaryRecord,
     ThreadCursor as CoreThreadCursor, ThreadError, ThreadListRequest,
     ThreadOrganizationUpdateRequest, ThreadPageRecord, ThreadRecord, ThreadRepository,
-    ThreadTagSetRequest,
 };
 use crate::workflow::states::WorkflowState;
 use crate::AppState;
@@ -264,15 +263,6 @@ impl From<UpdateThreadOrganizationInput> for ThreadOrganizationUpdateRequest {
     }
 }
 
-impl From<SetThreadTagsInput> for ThreadTagSetRequest {
-    fn from(input: SetThreadTagsInput) -> Self {
-        Self {
-            thread_ids: input.thread_ids,
-            tags: input.tags,
-        }
-    }
-}
-
 impl From<ThreadError> for CommandError {
     fn from(error: ThreadError) -> Self {
         match error {
@@ -333,14 +323,6 @@ pub struct UpdateThreadOrganizationInput {
     pub assignee: Option<String>,
     #[serde(default)]
     pub shared_with: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/threads/", optional_fields = nullable))]
-pub struct SetThreadTagsInput {
-    pub thread_ids: Vec<String>,
-    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -449,17 +431,6 @@ pub async fn update_thread_organization(
 ) -> CommandResult<()> {
     ThreadRepository::new(pool.inner())
         .update_organization(input.into())
-        .await?;
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn set_thread_tags(
-    pool: tauri::State<'_, SqlitePool>,
-    input: SetThreadTagsInput,
-) -> CommandResult<()> {
-    ThreadRepository::new(pool.inner())
-        .set_tags(input.into())
         .await?;
     Ok(())
 }
