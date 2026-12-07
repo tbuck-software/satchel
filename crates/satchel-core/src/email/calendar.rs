@@ -1034,7 +1034,10 @@ mod tests {
     #[test]
     fn multibyte_text_in_dates_and_rules_is_rejected_not_sliced() {
         // Each of these used to cut a char in half and panic.
-        for value in ["2026\u{fffd}\u{fffd}\u{fffd}1013T100000Z", "2026\u{e9}\u{e9}\u{e9}"] {
+        for value in [
+            "2026\u{fffd}\u{fffd}\u{fffd}1013T100000Z",
+            "2026\u{e9}\u{e9}\u{e9}",
+        ] {
             assert_eq!(normalize_ics_dt(value, None, false), None);
             assert_eq!(normalize_ics_dt(value, None, true), None);
         }
