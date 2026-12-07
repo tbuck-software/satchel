@@ -35,8 +35,11 @@ export function usePageListKeys(options: PageListKeysOptions) {
 
   const selector = `[${PAGE_ROW_ATTR}]`;
   const idOf = (el: HTMLElement) => el.getAttribute(PAGE_ROW_ATTR) ?? '';
-  const rowOf = (target: EventTarget | null) =>
-    (target as HTMLElement | null)?.closest?.<HTMLElement>(selector) ?? null;
+  // Only the row itself: a button inside it keeps its own keys.
+  const rowOf = (target: EventTarget | null) => {
+    const el = target as HTMLElement | null;
+    return el?.hasAttribute?.(PAGE_ROW_ATTR) ? el : null;
+  };
   // Nothing interactive has focus: the body, or a plain container such as the main landmark.
   const isBody = (target: EventTarget | null) => {
     if (target === document.body || target === document.documentElement) return true;
@@ -76,6 +79,9 @@ export function usePageListKeys(options: PageListKeysOptions) {
 
   function onKeydown(event: KeyboardEvent) {
     if (pageKeyBlocked(event)) return;
+    const box = options.container.value;
+    // A list hidden behind the detail pane (narrow layouts) is not on screen to drive.
+    if (!box || box.checkVisibility?.() === false) return;
     const row = rowOf(event.target);
     const onBody = isBody(event.target);
     if (!row && !onBody) return;
@@ -85,19 +91,19 @@ export function usePageListKeys(options: PageListKeysOptions) {
     let handled = true;
     if (event.key === 'ArrowDown' || bound(event, 'nextThread')) move(list, row, 1);
     else if (event.key === 'ArrowUp' || bound(event, 'prevThread')) move(list, row, -1);
-    else {
-      const index = indexOfCurrent(list, row);
-      const id = index >= 0 ? idOf(list[index]!) : '';
-      if (!id) return;
-      if ((event.key === 'Enter' || bound(event, 'openItem')) && (event.target === row || onBody)) {
-        options.open?.(id);
-      } else if (bound(event, 'trash') || event.key === 'Delete' || event.key === 'Backspace') {
-        // A preselected row is not a decision: deleting needs a row the keys put there.
-        if (!options.remove || (!row && !cursor)) return;
-        lastIndex = index;
+    else if (event.key === 'Enter' || bound(event, 'openItem')) {
+      // Acts on the row that has focus, never on one the view merely previews.
+      if (!row?.isConnected) return;
+      if (!event.repeat) options.open?.(idOf(row));
+    } else if (bound(event, 'trash') || event.key === 'Delete' || event.key === 'Backspace') {
+      if (!row?.isConnected || !options.remove) return;
+      if (!event.repeat) {
+        lastIndex = list.indexOf(row);
+        const id = idOf(row);
+        if (cursor === id) cursor = '';
         options.remove(id);
-      } else handled = false;
-    }
+      }
+    } else handled = false;
     if (handled) {
       event.preventDefault();
       event.stopPropagation();

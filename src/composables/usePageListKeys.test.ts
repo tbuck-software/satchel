@@ -97,6 +97,9 @@ describe('usePageListKeys', () => {
     mountList('a');
     press('Delete');
     expect(calls.remove).not.toHaveBeenCalled();
+    press('j');
+    press('Delete');
+    expect(calls.remove).not.toHaveBeenCalled();
 
     const row = document.getElementById('row-b')!;
     row.focus();
@@ -104,6 +107,48 @@ describe('usePageListKeys', () => {
     press('Backspace', row);
     press('#', row, { shiftKey: true });
     expect(calls.remove.mock.calls).toEqual([['b'], ['b'], ['b']]);
+  });
+
+  it('never deletes a row after the first Delete took the focused one away', () => {
+    mountList();
+    const row = document.getElementById('row-b')!;
+    row.focus();
+    press('Delete', row);
+    row.remove();
+    // Focus fell to the body; a second Delete has no row of its own to act on.
+    press('Delete');
+    press('Delete', document.getElementById('row-a')!.parentElement!);
+    expect(calls.remove.mock.calls).toEqual([['b']]);
+  });
+
+  it('ignores key repeat for Delete and Enter', () => {
+    mountList();
+    const row = document.getElementById('row-b')!;
+    row.focus();
+    press('Delete', row, { repeat: true });
+    press('Enter', row, { repeat: true });
+    expect(calls.remove).not.toHaveBeenCalled();
+    expect(calls.open).not.toHaveBeenCalled();
+  });
+
+  it('leaves the keys of a button nested in a row to that button', () => {
+    mountList();
+    const row = document.getElementById('row-b')!;
+    const inner = document.createElement('button');
+    row.append(inner);
+    inner.focus();
+    expect(press('Delete', inner).defaultPrevented).toBe(false);
+    expect(press('j', inner).defaultPrevented).toBe(false);
+    expect(calls.remove).not.toHaveBeenCalled();
+    expect(calls.move).not.toHaveBeenCalled();
+  });
+
+  it('is silent while its list is hidden', () => {
+    mountList();
+    const box = document.getElementById('row-a')!.parentElement as HTMLElement & { checkVisibility?: () => boolean };
+    box.checkVisibility = () => false;
+    press('j');
+    expect(calls.move).not.toHaveBeenCalled();
   });
 
   it('lets the next row take the cursor after a delete', () => {

@@ -26,6 +26,8 @@ import { useComposerStore } from '@/stores/composer';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import PersonProfileSheet from '@/components/contacts/PersonProfileSheet.vue';
+import type { Participant } from '@/types/mail';
 import { usePageListKeys } from '@/composables/usePageListKeys';
 import { transportErrorLabel } from '@/utils/transportLabels';
 import { startContactDrag } from '@/utils/contactDrag';
@@ -216,7 +218,13 @@ async function deleteContact(email: string) {
 }
 
 const scrollRef = ref<HTMLElement | null>(null);
-usePageListKeys({ container: scrollRef, open: openContact, remove: (email) => void deleteContact(email) });
+const profilePerson = ref<Participant | null>(null);
+/** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
+function openProfile(email: string) {
+  const contact = contactGroups.value.flatMap((group) => group.contacts).find((item) => item.email === email);
+  profilePerson.value = { name: contact?.name ?? '', email };
+}
+usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => void deleteContact(email) });
 </script>
 
 <template>
@@ -338,6 +346,13 @@ usePageListKeys({ container: scrollRef, open: openContact, remove: (email) => vo
       </EmptyState>
     </div>
     <AddContactDialog v-if="addingContact" @dismiss="addingContact = false" />
+    <PersonProfileSheet
+      v-if="profilePerson"
+      open
+      :person="profilePerson"
+      @dismiss="profilePerson = null"
+      @navigate="profilePerson = null"
+    />
   </section>
 </template>
 

@@ -41,10 +41,19 @@ test('Outbox: j and k move the selection, Delete cancels a queued item', async (
   await expect(rows.nth(1)).toBeFocused();
   await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
 
+  const before = await rows.count();
+  expect(before).toBeGreaterThan(1);
   const queued = page.locator('li[data-page-row]').filter({ hasText: 'Angebot Websiterelaunch' });
   await queued.focus();
   await page.keyboard.press('Delete');
   await expect(queued).toHaveCount(0);
+  await expect(rows).toHaveCount(before - 1);
+
+  // The row that took the focus is gone: another Delete has no row of its own to act on.
+  await page.keyboard.press('Delete');
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(400);
+  await expect(rows).toHaveCount(before - 1);
 });
 
 test('Contacts: j and k move through the rows and Delete asks before removing a stored contact', async ({ page }) => {
@@ -62,6 +71,15 @@ test('Contacts: j and k move through the rows and Delete asks before removing a 
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press('j');
   await expect(rows.first()).toBeFocused();
+  await stored.focus();
+  // Enter opens the person's profile on this page, not an inbox filtered to them.
+  await page.keyboard.press('Enter');
+  const profile = page.getByRole('dialog').filter({ hasText: 'keyboard@example.test' });
+  await expect(profile.first()).toBeVisible();
+  await expect(page).toHaveURL(/\/contacts/);
+  await page.keyboard.press('Escape');
+  await expect(profile).toHaveCount(0);
+
   await stored.focus();
   await page.keyboard.press('Delete');
   const confirm = page.getByRole('alertdialog').or(page.getByRole('dialog', { name: 'Delete this contact?' }));
