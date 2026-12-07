@@ -269,6 +269,10 @@
         "keywords": "drucken print pdf",
         "label": "Unterhaltung drucken"
       },
+      "priority": {
+        "keywords": "priority priorität wichtig dringend",
+        "label": "Als Priorität markieren / Priorität entfernen"
+      },
       "reply": {
         "keywords": "reply antwort",
         "label": "Antworten"

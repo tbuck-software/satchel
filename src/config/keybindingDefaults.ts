@@ -69,6 +69,7 @@ export const KEYBINDING_SPECS: readonly KeybindingSpec[] = [
   { action: 'toggleRead', defaultBinding: 'u', context: 'mail' },
   { action: 'trash', defaultBinding: '#', context: 'mail' },
   { action: 'pin', defaultBinding: '*', context: 'mail' },
+  { action: 'priority', defaultBinding: 'P', context: 'mail' },
   { action: 'fileTo', defaultBinding: 'v', context: 'mail' },
   { action: 'addToTopic', defaultBinding: 't', context: 'mail', aliasOf: 'fileTo' },
   { action: 'copyLink', defaultBinding: 'y', context: 'mail' },

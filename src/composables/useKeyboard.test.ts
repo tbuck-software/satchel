@@ -34,6 +34,7 @@ const harness = vi.hoisted(() => ({
     waitForReply: vi.fn(),
     moveToInbox: vi.fn(),
     togglePinned: vi.fn(),
+    togglePriority: vi.fn(),
   },
   composer: { isOpen: false, openNew: vi.fn(), openReply: vi.fn(), openForward: vi.fn() },
   openView: vi.fn(),
@@ -142,6 +143,17 @@ describe('single-key shortcut switch', () => {
   });
 
   /** `e` is the second Done key; a binding saved for it keeps its id. */
+  it('toggles priority on Shift+P, and not at all with the switch off', () => {
+    mountKeyboard();
+    press('P', { shiftKey: true });
+    expect(harness.actions.togglePriority).toHaveBeenCalledWith('thread-1');
+
+    harness.actions.togglePriority.mockClear();
+    harness.settings.singleKeyShortcuts = false;
+    press('P', { shiftKey: true });
+    expect(harness.actions.togglePriority).not.toHaveBeenCalled();
+  });
+
   it('marks done from either Done key, including a rebound second key', () => {
     harness.settings.keybindings = { archive: 'y' };
     mountKeyboard();

@@ -358,6 +358,10 @@
           "keywords": "pin star",
           "label": "Pin / unpin"
         },
+        "priority": {
+          "keywords": "priority important urgent",
+          "label": "Mark as priority / remove priority"
+        },
         "prevThread": {
           "keywords": "previous up back",
           "label": "Previous item"
@@ -454,6 +458,7 @@
       "editBindings": "Edit shortcuts",
       "footerHint": "shows actions for the focused email right in the command palette.",
       "groups": {
+        "calendar": "Calendar",
         "compose": "Compose",
         "more": "Fixed combinations",
         "navigation": "Navigation",
@@ -461,9 +466,15 @@
         "triage": "Triage"
       },
       "helper": {
+        "calendarStep": "Previous / next period",
+        "calendarToday": "Jump to today",
+        "calendarView": "Month, week or day view",
+        "findInMessage": "Find in the open message",
+        "insertLink": "Insert a link",
         "insertTemplate": "Insert a template",
         "searchList": "Search the mail list",
         "moveThroughMail": "Move through mail and folders",
+        "moveThroughLists": "Move through Drafts, Outbox and contacts",
         "moveThroughMessages": "Move through messages and drafts",
         "newMail": "New email",
         "paletteGroups": "Jump between result groups",
@@ -471,6 +482,8 @@
         "selectRange": "Select a range"
       },
       "keys": {
+        "outsideComposer": "outside the composer",
+        "outsideReader": "outside the reader",
         "inReader": "in the reader",
         "inMailList": "above a mail list",
         "or": "or"
@@ -852,6 +865,10 @@
           "keywords": "pin star anheften",
           "label": "Anheften / lösen"
         },
+        "priority": {
+          "keywords": "priority priorität wichtig dringend",
+          "label": "Als Priorität markieren / Priorität entfernen"
+        },
         "prevThread": {
           "keywords": "previous up zurück",
           "label": "Vorheriger Eintrag"
@@ -948,6 +965,7 @@
       "editBindings": "Kürzel bearbeiten",
       "footerHint": "zeigt Aktionen für die fokussierte E-Mail direkt in der Befehlspalette.",
       "groups": {
+        "calendar": "Kalender",
         "compose": "Verfassen",
         "more": "Feste Kombinationen",
         "navigation": "Navigation",
@@ -955,9 +973,15 @@
         "triage": "Triage"
       },
       "helper": {
+        "calendarStep": "Voriger / nächster Zeitraum",
+        "calendarToday": "Zu heute springen",
+        "calendarView": "Monats-, Wochen- oder Tagesansicht",
+        "findInMessage": "In der geöffneten Nachricht suchen",
+        "insertLink": "Link einfügen",
         "insertTemplate": "Vorlage einfügen",
         "searchList": "Mailliste durchsuchen",
         "moveThroughMail": "Durch Mails und Ordner bewegen",
+        "moveThroughLists": "Durch Entwürfe, Postausgang und Kontakte bewegen",
         "moveThroughMessages": "Durch Nachrichten und Entwürfe bewegen",
         "newMail": "Neue Mail",
         "paletteGroups": "Zwischen Ergebnisgruppen springen",
@@ -965,6 +989,8 @@
         "selectRange": "Bereich auswählen"
       },
       "keys": {
+        "outsideComposer": "außerhalb des Verfassens",
+        "outsideReader": "außerhalb des Readers",
         "inReader": "im Reader",
         "inMailList": "über einer Mailliste",
         "or": "oder"

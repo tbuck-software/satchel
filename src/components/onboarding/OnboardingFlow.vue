@@ -330,6 +330,12 @@ function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
 }
 
+/** A step swap would drop focus onto the dialog; put it on the new step instead. */
+function focusStep(panel: Element) {
+  const field = panel.querySelector<HTMLElement>('[autofocus]');
+  (field ?? panel.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
+}
+
 function cancelAccountSetup() {
   if (!isAccountSetup.value || busy.value) return;
   password.value = '';
@@ -779,7 +785,8 @@ function finish() {
 
           <ol class="step-list" :aria-label="$t('onboarding.stepsLabel')">
             <li v-for="(item, index) in flowSteps" :key="item.label"
-                :class="{ active: step === item.step, done: currentFlowIndex > index }">
+                :class="{ active: step === item.step, done: currentFlowIndex > index }"
+                :aria-current="step === item.step ? 'step' : undefined">
               <span class="step-index">
                 <AppIcon v-if="currentFlowIndex > index" size="sm" :icon="Check" />
                 <template v-else>{{ index + 1 }}</template>
@@ -797,12 +804,12 @@ function finish() {
         <section class="wizard-content">
           <div class="progress-track"><div class="progress-fill" :style="{ width: `${progressPercent}%` }" /></div>
 
-          <Transition name="step" mode="out-in">
+          <Transition name="step" mode="out-in" @after-enter="focusStep">
             <div v-if="step === 1 && receiving" key="transfer" class="panel">
               <AccountTransfer receive @close="receiving = false" @imported="finishTransfer" />
             </div>
             <div v-else-if="step === 1" key="identity" class="panel account-panel">
-              <h2>{{ $t('onboarding.account.heading') }}</h2>
+              <h2 tabindex="-1">{{ $t('onboarding.account.heading') }}</h2>
               <AppButton class="setup-transfer-link" variant="link" @click="receiving = true">{{ $t('transfer.receiveOther') }}</AppButton>
 
               <form class="identity-form" @submit.prevent="startConnection">
@@ -853,7 +860,7 @@ function finish() {
             </div>
 
             <div v-else-if="step === 2" key="discovery" class="panel discovery-panel">
-              <h2>{{ busy ? $t('onboarding.connection.checking', { domain: emailDomain || $t('onboarding.connection.fallbackDomain') }) : failedRequiredServices.length ? $t('onboarding.connection.missing') : $t('onboarding.connection.ready') }}</h2>
+              <h2 tabindex="-1">{{ busy ? $t('onboarding.connection.checking', { domain: emailDomain || $t('onboarding.connection.fallbackDomain') }) : failedRequiredServices.length ? $t('onboarding.connection.missing') : $t('onboarding.connection.ready') }}</h2>
               <p v-if="resuming" class="panel-copy">{{ $t('onboarding.connection.resuming') }}</p>
               <p v-if="!busy && failedRequiredServices.length" class="panel-copy">
                 {{ $t('onboarding.connection.missingCopy') }}
@@ -949,7 +956,7 @@ function finish() {
             </div>
 
             <div v-else-if="step === 3" key="preferences" class="panel preferences-panel">
-              <h2>{{ $t('onboarding.preferences.heading') }}</h2>
+              <h2 tabindex="-1">{{ $t('onboarding.preferences.heading') }}</h2>
               <p class="panel-copy">{{ $t('onboarding.preferences.copy') }}</p>
 
               <div class="preference-section">
@@ -977,7 +984,7 @@ function finish() {
 
             <div v-else key="ready" class="panel ready-panel">
               <div class="ready-seal"><span><AppIcon size="lg" :icon="Check" /></span></div>
-              <h2>{{ connectedEmail ? $t('onboarding.ready.accountTitle') : $t('onboarding.ready.title') }}</h2>
+              <h2 tabindex="-1">{{ connectedEmail ? $t('onboarding.ready.accountTitle') : $t('onboarding.ready.title') }}</h2>
               <p class="panel-copy">{{ connectedEmail ? $t('onboarding.ready.accountCopy') : $t('onboarding.ready.copy') }}</p>
 
               <div v-if="connectedEmail" class="completion-card">

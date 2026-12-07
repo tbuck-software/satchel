@@ -269,6 +269,10 @@
         "keywords": "print paper pdf",
         "label": "Print conversation"
       },
+      "priority": {
+        "keywords": "priority important urgent",
+        "label": "Mark as priority / remove priority"
+      },
       "reply": {
         "keywords": "reply",
         "label": "Reply"
