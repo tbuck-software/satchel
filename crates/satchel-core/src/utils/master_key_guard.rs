@@ -111,6 +111,15 @@ impl Evidence {
             })
     }
 
+    /// Whether `key` is the recorded one or opens any collected ciphertext.
+    pub fn is_usable_by(&self, key: &[u8; 32]) -> bool {
+        self.check.as_deref() == Some(key_check_value(key).as_str())
+            || self.samples.iter().any(|sample| {
+                crypto::decrypt_with_key(&sample.value, key, context(sample.column, &sample.row_id))
+                    .is_ok()
+            })
+    }
+
     /// Nothing is sealed, so a new key cannot orphan anything.
     fn is_unsealed(&self) -> bool {
         self.check.is_none() && self.samples.is_empty()
@@ -135,6 +144,18 @@ const SAMPLES_PER_COLUMN: usize = 5;
 
 /// Reads the fingerprint and a few ciphertexts per protected column.
 pub async fn evidence_of(conn: &mut SqliteConnection) -> Result<Evidence, sqlx::Error> {
+    evidence_limited(conn, SAMPLES_PER_COLUMN as i64).await
+}
+
+/// Every ciphertext, for the rare decision that destroys data.
+pub async fn evidence_full(conn: &mut SqliteConnection) -> Result<Evidence, sqlx::Error> {
+    evidence_limited(conn, -1).await
+}
+
+async fn evidence_limited(
+    conn: &mut SqliteConnection,
+    limit: i64,
+) -> Result<Evidence, sqlx::Error> {
     let mut evidence = Evidence::default();
     let has_settings: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'",
@@ -161,7 +182,7 @@ pub async fn evidence_of(conn: &mut SqliteConnection) -> Result<Evidence, sqlx::
         }
         let rows = sqlx::query(&format!(
             "SELECT CAST({id_column} AS TEXT), {column} FROM {table}
-             WHERE {column} LIKE 'enc:v1:%' OR {column} LIKE 'enc:v2:%' LIMIT {SAMPLES_PER_COLUMN}"
+             WHERE {column} LIKE 'enc:v1:%' OR {column} LIKE 'enc:v2:%' LIMIT {limit}"
         ))
         .fetch_all(&mut *conn)
         .await?;

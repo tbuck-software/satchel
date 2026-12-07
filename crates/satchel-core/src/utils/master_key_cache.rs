@@ -46,6 +46,14 @@ impl MasterKeyCache {
         }
     }
 
+    /// The cached key, if one is loaded.
+    pub(super) fn peek(&self) -> Option<[u8; 32]> {
+        match *self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            State::Ready(key) => Some(key),
+            _ => None,
+        }
+    }
+
     /// Drops a cached key so the next use loads, and authenticates, it again.
     pub(super) fn forget(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

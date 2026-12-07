@@ -50,9 +50,37 @@ pub async fn reset_stored_credentials(
         Err(error) if error == CREDENTIAL_KEY_MISSING => {}
         Err(_) => return Err(KEY_UNAVAILABLE.into()),
     }
+    // The startup probe samples a few rows. Before anything is destroyed, every
+    // key we can find is tried against every ciphertext.
+    let dir = profile_dir.to_path_buf();
+    let (mut candidates, read_error) =
+        tokio::task::spawn_blocking(move || crypto::stored_candidate_keys(&dir))
+            .await
+            .map_err(|err| err.to_string())?;
+    candidates.extend(crypto::peek_master_key());
+    ensure_no_key_opens_anything(pool, &candidates).await?;
+    if read_error.is_some() {
+        // A store that cannot be read may hold the key: inconclusive.
+        return Err(KEY_UNAVAILABLE.into());
+    }
     let result = reset_locked(pool, profile_dir).await;
     drop(lock);
     result
+}
+
+/// Refuses unless every row stays unreadable for every candidate.
+async fn ensure_no_key_opens_anything(
+    pool: &SqlitePool,
+    candidates: &[[u8; 32]],
+) -> Result<(), String> {
+    let mut conn = pool.acquire().await.map_err(|err| err.to_string())?;
+    let evidence = master_key_guard::evidence_full(&mut conn)
+        .await
+        .map_err(|err| err.to_string())?;
+    if candidates.iter().any(|key| evidence.is_usable_by(key)) {
+        return Err(NOT_NEEDED.into());
+    }
+    Ok(())
 }
 
 /// The key is stored first: if the transaction then fails, the old fingerprint
@@ -321,5 +349,36 @@ mod tests {
                 .unwrap_err(),
             NOT_NEEDED
         );
+    }
+
+    #[tokio::test]
+    async fn a_candidate_that_opens_any_row_refuses_the_reset() {
+        let pool = pool().await;
+        let (unreadable, usable) = ([1_u8; 32], [2_u8; 32]);
+        // A legacy profile (no fingerprint): five configs nobody can open, a sixth that opens.
+        for index in 0..6 {
+            let id = format!("a{index}");
+            let key = if index == 5 { &usable } else { &unreadable };
+            sqlx::query(
+                "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+                 VALUES (?, 'A', ?, 'imap', ?, 'ref', '', '')",
+            )
+            .bind(&id)
+            .bind(format!("{id}@example.test"))
+            .bind(crypto::encrypt_aead_with_key("{}", key, context("config", &id)).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // The key that sealed the five is gone; the sixth's key is still stored somewhere.
+        assert_eq!(
+            ensure_no_key_opens_anything(&pool, &[[9; 32], usable])
+                .await
+                .unwrap_err(),
+            NOT_NEEDED
+        );
+        assert!(ensure_no_key_opens_anything(&pool, &[[9; 32]])
+            .await
+            .is_ok());
     }
 }
