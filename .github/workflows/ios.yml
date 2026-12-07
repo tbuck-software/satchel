@@ -9,13 +9,20 @@ on:
       - 'rust-toolchain.toml'
       - 'crates/satchel-core/**'
       - 'src-tauri/**'
-      - 'src/**'
-      - 'scripts/**'
+      # The web build is covered by CI; only mobile-specific frontend code
+      # and scripts need a simulator build.
+      - 'src/mobile/**'
+      - 'src/utils/iosBackgroundIntegration*'
+      - 'src/services/backend.runtime*'
+      - 'scripts/apply-ios-integration.mjs'
+      - 'scripts/verify-ios-hook-exports*'
       - 'tests/ios-notification-routing/**'
       - 'tests/ios-integration-generator.node.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.github/workflows/ios.yml'
+  schedule:
+    - cron: "50 2 * * *"
   push:
     tags:
       - "v*"

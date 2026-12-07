@@ -9,8 +9,12 @@ on:
       - 'rust-toolchain.toml'
       - 'crates/satchel-core/**'
       - 'src-tauri/**'
-      - 'src/**'
-      - 'scripts/**'
+      # The web build is covered by CI; only mobile-specific frontend code
+      # and scripts need a device build.
+      - 'src/mobile/**'
+      - 'scripts/android-*.mjs'
+      - 'scripts/dev-android.mjs'
+      - 'scripts/install-android.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.github/workflows/android.yml'
