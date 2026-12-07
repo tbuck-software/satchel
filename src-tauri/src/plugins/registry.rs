@@ -209,12 +209,8 @@ impl PluginRegistry {
     /// Check the shipped resource directory, rather than a developer's source tree.
     pub fn verify_release_packages(root: &Path) -> Result<Vec<String>, String> {
         let plugins = Self::discover_from_dir_with(root, false, true)?.list();
-        let expected = [
-            "satchel-plugin-auto-unsubscribe",
-            "satchel-plugin-calendar-sync",
-            "satchel-plugin-github-integration",
-            "satchel-plugin-pgp",
-        ];
+        // Keep in step with scripts/release-plugins.mjs.
+        let expected = ["satchel-plugin-pgp"];
         for id in expected {
             let plugin = plugins
                 .iter()
@@ -889,12 +885,7 @@ mod tests {
     #[test]
     fn release_packaging_rejects_unsigned_builtin_plugins_even_in_debug_builds() {
         let root = tempfile::tempdir().expect("plugin packages");
-        for name in [
-            "auto-unsubscribe",
-            "calendar-sync",
-            "github-integration",
-            "pgp",
-        ] {
+        for name in ["pgp"] {
             let folder = root.path().join(name);
             fs::create_dir_all(folder.join("dist")).expect("plugin folder");
             fs::write(folder.join("dist/component.wasm"), b"component").expect("component");
@@ -910,6 +901,19 @@ mod tests {
         let error =
             PluginRegistry::verify_release_packages(root.path()).expect_err("unsigned release");
         assert!(error.contains("is unsigned"), "{error}");
+    }
+
+    #[test]
+    fn release_packaging_rejects_example_plugins() {
+        let root = tempfile::tempdir().expect("plugin packages");
+        let folder = root.path().join("github-integration");
+        fs::create_dir_all(&folder).expect("plugin folder");
+        fs::write(
+            folder.join("Cargo.toml"),
+            "[package]\nname = \"satchel-plugin-github-integration\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("manifest");
+        assert!(PluginRegistry::verify_release_packages(root.path()).is_err());
     }
 
     #[test]

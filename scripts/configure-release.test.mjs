@@ -13,7 +13,7 @@ describe('release preparation on native checkouts', () => {
       it(`prepares ${channel} with ${newline === '\n' ? 'LF' : 'CRLF'} files`, () => {
         const root = mkdtempSync(join(tmpdir(), 'satchel-configure-release-'));
         try {
-          for (const folder of ['src-tauri', 'output', 'plugins/example']) {
+          for (const folder of ['src-tauri', 'output', 'plugins/pgp-support', 'plugins/github-integration']) {
             mkdirSync(join(root, folder), { recursive: true });
           }
           const version = channel === 'stable' ? '0.1.1' : '0.1.1-nightly.42';
@@ -31,9 +31,10 @@ describe('release preparation on native checkouts', () => {
           expect(readFileSync(join(root, 'Cargo.lock'), 'utf8')).toBe(`[[package]]${newline}name = "satchel"${newline}version = "${version}"${newline}`);
           const config = JSON.parse(readFileSync(join(root, 'output/release-config.json'), 'utf8'));
           expect(config.version).toBe(version);
-          expect(config.bundle.resources['../output/bundled-plugins/example/dist/component.wasm']).toBe('plugins/example/dist/component.wasm');
-          expect(config.bundle.resources['../output/bundled-plugins/example/Cargo.toml']).toBe('plugins/example/Cargo.toml');
+          expect(config.bundle.resources['../output/bundled-plugins/pgp-support/dist/component.wasm']).toBe('plugins/pgp-support/dist/component.wasm');
+          expect(config.bundle.resources['../output/bundled-plugins/pgp-support/Cargo.toml']).toBe('plugins/pgp-support/Cargo.toml');
           expect(Object.keys(config.bundle.resources).some(path => path.startsWith('../plugins/'))).toBe(false);
+          expect(Object.keys(config.bundle.resources).some(path => path.includes('github-integration'))).toBe(false);
           expect(config.productName).toBe('Satchel');
           expect(config.identifier).toBe('de.tbuck.satchel');
           expect(config.app).toBeUndefined();
