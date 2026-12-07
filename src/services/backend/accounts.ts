@@ -225,12 +225,15 @@ export async function backendStartOauthFlow(payload: {
   accountId: string;
   provider: 'gmail' | 'outlook';
   purpose?: 'mail' | 'contacts' | 'calendar';
+  /** The setup wizard created this account just for the sign-in. */
+  createdAccount?: boolean;
 }): Promise<BackendOauthStartResult> {
   return invoke('start_oauth_flow', {
     input: {
       account_id: payload.accountId,
       provider: payload.provider,
       purpose: payload.purpose ?? null,
+      created_account: payload.createdAccount ?? null,
     },
   });
 }

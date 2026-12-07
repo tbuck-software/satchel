@@ -4544,6 +4544,15 @@ export default {
                         "kind": "value"
                     }
                 },
+                "created_account": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "provider": {
                     "required": true,
                     "shape": {

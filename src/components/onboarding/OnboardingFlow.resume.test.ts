@@ -45,7 +45,6 @@ vi.mock('@/stores/ui', () => ({
 }));
 
 import OnboardingFlow from './OnboardingFlow.vue';
-import { oauthFlowOrigin } from '@/persistence/oauthFlows';
 
 /** Let the mounted component's own promise chain settle. */
 async function settle() {
@@ -54,7 +53,6 @@ async function settle() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.localStorage.clear();
   // The poll loop waits between attempts; real timers would either hang the
   // test or, if made instant, spin into the next one.
   vi.useFakeTimers();
@@ -144,12 +142,12 @@ describe('onboarding after a process death during authorization', () => {
 
   it('does not leave the half-connected account behind when the flow ended badly', async () => {
     // This setup created the account before the process died.
-    oauthFlowOrigin.remember('flow-1');
     backend.backendListOpenOauthFlows.mockResolvedValue([
       {
         state: 'flow-1',
         account_id: 'pending-account',
         provider: 'gmail',
+        created_account: true,
         created_at: new Date().toISOString(),
         expires_at: new Date(Date.now() + 600_000).toISOString(),
       },

@@ -34,6 +34,8 @@ pub struct StartOAuthInput {
     pub account_id: String,
     pub provider: String,
     pub purpose: Option<String>,
+    /// The setup wizard created this account for the sign-in.
+    pub created_account: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +81,7 @@ pub struct OpenOAuthFlow {
     pub provider: String,
     pub created_at: String,
     pub expires_at: String,
+    pub created_account: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +126,7 @@ impl From<OAuthFlowStatus> for OpenOAuthFlow {
             provider: status.provider,
             created_at: status.created_at.to_rfc3339(),
             expires_at: status.expires_at.to_rfc3339(),
+            created_account: status.created_account,
         }
     }
 }
@@ -229,6 +233,7 @@ pub async fn start_oauth_flow(
             expires_at,
             redirect_uri,
             authorization_context: Some(authorization_context),
+            created_account: input.created_account.unwrap_or(false),
         })
         .await
         .map_err(oauth_flow_command_error)?;

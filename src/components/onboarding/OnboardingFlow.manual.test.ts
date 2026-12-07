@@ -49,7 +49,6 @@ vi.mock('@/stores/ui', () => ({
   useUiStore: () => ({ accountSetupOpen: false, closeAccountSetup: vi.fn() }),
 }));
 
-import { oauthFlowOrigin } from '@/persistence/oauthFlows';
 import OnboardingFlow from './OnboardingFlow.vue';
 
 /** Let the mounted component's own promise chain settle. */
@@ -63,11 +62,11 @@ const OPEN_FLOW = {
   provider: 'gmail',
   created_at: new Date().toISOString(),
   expires_at: new Date(Date.now() + 600_000).toISOString(),
+  created_account: false,
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.localStorage.clear();
   vi.useFakeTimers();
   accounts.load.mockResolvedValue(undefined);
   backend.backendListOpenOauthFlows.mockResolvedValue([]);
@@ -81,8 +80,8 @@ afterEach(() => {
 });
 
 /** Run a resumed flow into its two-minute timeout. */
-async function timeOutAResumedFlow() {
-  backend.backendListOpenOauthFlows.mockResolvedValue([OPEN_FLOW]);
+async function timeOutAResumedFlow(createdAccount = false) {
+  backend.backendListOpenOauthFlows.mockResolvedValue([{ ...OPEN_FLOW, created_account: createdAccount }]);
   const wrapper = mount(OnboardingFlow);
   await settle();
   await vi.advanceTimersByTimeAsync(130_000);
@@ -160,9 +159,8 @@ describe('finishing an OAuth sign-in by hand', () => {
   });
 
   it('reports a refused pair and clears the half-connected account', async () => {
-    oauthFlowOrigin.remember('flow-1');
     backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
-    const wrapper = await timeOutAResumedFlow();
+    const wrapper = await timeOutAResumedFlow(true);
 
     const inputs = wrapper.findAll('.manual-card input');
     await inputs[1]!.setValue('wrong');

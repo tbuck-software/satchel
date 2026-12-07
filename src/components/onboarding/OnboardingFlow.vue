@@ -31,7 +31,6 @@ import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { openOAuthAuthorizationUrl } from '@/utils/mobileOAuth';
-import { oauthFlowOrigin } from '@/persistence/oauthFlows';
 import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels';
 import { useI18n } from 'vue-i18n';
 
@@ -454,9 +453,12 @@ async function connectOAuth() {
   let flowState = '';
   let connectedAccountId = account.id;
   try {
-    const flow = await backendStartOauthFlow({ accountId: account.id, provider: selectedProvider });
+    const flow = await backendStartOauthFlow({
+      accountId: account.id,
+      provider: selectedProvider,
+      createdAccount: true,
+    });
     flowState = flow.state;
-    oauthFlowOrigin.remember(flow.state);
     // The backend opens the browser itself and reports whether it managed to.
     // That answer used to be ignored: when nothing opened — which is exactly
     // what a phone does, where the Rust-side opener has no desktop session to
@@ -475,11 +477,9 @@ async function connectOAuth() {
       return;
     }
     await backendDeactivateAccount(account.id).catch(() => undefined);
-    if (flowState) oauthFlowOrigin.forget(flowState);
     await accounts.load();
     throw error;
   }
-  oauthFlowOrigin.forget(flowState);
   await finishOAuthAccount(connectedAccountId, true);
 }
 
@@ -528,7 +528,6 @@ async function completeOauthManually() {
       ? await waitForOAuth(state)
       : result.result?.account_id;
     manualOauth.value = null;
-    oauthFlowOrigin.forget(pending.state);
     await finishOAuthAccount(connectedAccountId ?? pending.accountId, pending.seedSignature);
   } catch (error) {
     await abandonManualOauth();
@@ -544,7 +543,6 @@ async function abandonManualOauth() {
   if (!pending) return;
   // Only an account this setup created is its to deactivate.
   if (pending.created) await backendDeactivateAccount(pending.accountId).catch(() => undefined);
-  oauthFlowOrigin.forget(pending.state);
   await accounts.load();
   step.value = 1;
 }
@@ -559,7 +557,8 @@ async function abandonManualOauth() {
  */
 async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
   resumedFlow.value = flow;
-  const created = oauthFlowOrigin.createdAccount(flow.state);
+  // The backend recorded, with the flow, whether the wizard created the account.
+  const created = flow.created_account;
   providerOverride.value = flow.provider === 'outlook' ? 'outlook' : 'gmail';
   await accounts.load();
   const account = accounts.accounts.find((entry) => entry.id === flow.account_id);
@@ -572,7 +571,6 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
   busy.value = true;
   try {
     const connectedAccountId = await waitForOAuth(flow.state);
-    oauthFlowOrigin.forget(flow.state);
     await accounts.load();
     accounts.setActiveAccount(connectedAccountId ?? flow.account_id);
     connectedEmail.value = normalizedEmail.value;
@@ -591,7 +589,6 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
     // The same cleanup the live flow does in its catch branch, but only for an
     // account this setup created: a reauth of an existing mailbox keeps it.
     if (created) await backendDeactivateAccount(flow.account_id).catch(() => undefined);
-    oauthFlowOrigin.forget(flow.state);
     await accounts.load();
     showError(error);
     step.value = 1;
