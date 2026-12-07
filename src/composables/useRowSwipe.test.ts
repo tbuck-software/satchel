@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { mount } from '@vue/test-utils';
+import { defineComponent } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SWIPE_LONG_COMMIT_OFFSET_PX,
@@ -18,7 +21,13 @@ function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y
 
 function setup(options: Partial<Parameters<typeof useRowSwipe>[0]> = {}) {
   const onCommit = vi.fn();
-  const swipe = useRowSwipe({ actionLabel: (action) => action ?? '', onCommit, ...options });
+  let swipe!: ReturnType<typeof useRowSwipe>;
+  mount(defineComponent({
+    setup() {
+      swipe = useRowSwipe({ actionLabel: (action) => action ?? '', onCommit, ...options });
+      return () => null;
+    },
+  }));
   return { swipe, onCommit };
 }
 
