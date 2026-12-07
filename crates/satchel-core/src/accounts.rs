@@ -270,7 +270,7 @@ mod credential_tests {
         let cipher = aes_gcm::Aes256Gcm::new_from_slice(&[7_u8; 32]).unwrap();
         let nonce = [3_u8; 12];
         let sealed = cipher
-            .encrypt(aes_gcm::Nonce::from_slice(&nonce), plain.as_bytes())
+            .encrypt(&aes_gcm::Nonce::from(nonce), plain.as_bytes())
             .unwrap();
         let engine = base64::engine::general_purpose::STANDARD;
         format!("enc:v1:{}:{}", engine.encode(nonce), engine.encode(sealed))

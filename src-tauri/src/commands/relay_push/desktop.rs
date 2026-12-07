@@ -97,11 +97,7 @@ impl Desktop {
             .ok_or_else(failed)?
             .to_owned();
         let secret = result["sender"].as_str().ok_or_else(failed)?.to_owned();
-        let name: String = whoami::devicename()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(50)
-            .collect();
+        let name = crate::utils::device_name();
         let dns = ServiceDaemon::new().map_err(|_| failed())?;
         let info = ServiceInfo::new(
             SERVICE,

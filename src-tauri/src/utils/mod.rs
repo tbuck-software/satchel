@@ -23,3 +23,19 @@ pub fn profile_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
         .map_err(|err| err.to_string())
 }
 pub mod navigation;
+
+/// Device name advertised to peers (mDNS, push links): control characters
+/// stripped, 50 characters at most. whoami can fail, so fall back to the
+/// hostname and then a fixed label rather than failing the feature.
+#[cfg(desktop)]
+pub fn device_name() -> String {
+    let raw = whoami::devicename()
+        .or_else(|_| whoami::hostname())
+        .unwrap_or_default();
+    let name: String = raw.chars().filter(|c| !c.is_control()).take(50).collect();
+    if name.trim().is_empty() {
+        "Satchel".to_owned()
+    } else {
+        name
+    }
+}
