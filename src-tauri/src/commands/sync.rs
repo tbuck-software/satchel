@@ -20,13 +20,14 @@ pub struct SyncSummaryDto {
     pub failures: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/sync/", optional_fields = nullable))]
 pub struct TestImapConnectionInput {
     pub email: String,
     pub config: serde_json::Value,
 }
+satchel_core::impl_redacted_debug!(TestImapConnectionInput { email; secret: config });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

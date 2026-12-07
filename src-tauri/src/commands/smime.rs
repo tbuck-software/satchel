@@ -47,7 +47,7 @@ pub struct AddSmimeCertificateInput {
     pub pem: String,
     pub passphrase: Option<String>,
 }
-satchel_core::impl_redacted_debug!(AddSmimeCertificateInput { label, pem; secret: passphrase });
+satchel_core::impl_redacted_debug!(AddSmimeCertificateInput { label; secret: pem, passphrase });
 
 #[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

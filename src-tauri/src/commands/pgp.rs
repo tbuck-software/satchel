@@ -193,13 +193,14 @@ struct PgpKeySecretRow {
     armored_key: String,
     passphrase: Option<String>,
 }
-satchel_core::impl_redacted_debug!(PgpKeySecretRow { id, key_type, armored_key; secret: passphrase });
+satchel_core::impl_redacted_debug!(PgpKeySecretRow { id, key_type; secret: armored_key, passphrase });
 
-#[derive(Debug, FromRow)]
+#[derive(FromRow)]
 struct PgpKeyMaterialRow {
     id: String,
     armored_key: String,
 }
+satchel_core::impl_redacted_debug!(PgpKeyMaterialRow { id; secret: armored_key });
 
 #[derive(FromRow)]
 struct LegacyPgpKeyRow {
@@ -207,15 +208,16 @@ struct LegacyPgpKeyRow {
     armored_key: String,
     passphrase: Option<String>,
 }
-satchel_core::impl_redacted_debug!(LegacyPgpKeyRow { id, armored_key; secret: passphrase });
+satchel_core::impl_redacted_debug!(LegacyPgpKeyRow { id; secret: armored_key, passphrase });
 
-#[derive(Debug, FromRow)]
+#[derive(FromRow)]
 struct PgpFingerprintRow {
     id: String,
     key_type: String,
     fingerprint: String,
     armored_key: String,
 }
+satchel_core::impl_redacted_debug!(PgpFingerprintRow { id, key_type, fingerprint; secret: armored_key });
 
 #[derive(FromRow)]
 struct PgpStoredKeyRow {
@@ -226,7 +228,7 @@ struct PgpStoredKeyRow {
     passphrase: Option<String>,
     created_at: String,
 }
-satchel_core::impl_redacted_debug!(PgpStoredKeyRow { id, label, key_type, armored_key, created_at; secret: passphrase });
+satchel_core::impl_redacted_debug!(PgpStoredKeyRow { id, label, key_type, created_at; secret: armored_key, passphrase });
 
 #[tauri::command]
 pub async fn list_pgp_keys(

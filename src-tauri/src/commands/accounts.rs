@@ -59,7 +59,7 @@ impl From<AccountSummary> for AccountDto {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/accounts/", optional_fields = nullable))]
 pub struct NewAccount {
@@ -72,6 +72,7 @@ pub struct NewAccount {
     pub provider: String,
     pub config: Option<serde_json::Value>,
 }
+satchel_core::impl_redacted_debug!(NewAccount { display_name, label, email, provider; secret: config });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

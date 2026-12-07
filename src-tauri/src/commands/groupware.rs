@@ -148,6 +148,14 @@ mod secret_debug_tests {
             printed::<crate::commands::smime::ImportSmimePkcs12Input>(
                 json!({"p12_base64": secret, "passphrase": secret}),
             ),
+            printed::<crate::commands::smime::AddSmimeCertificateInput>(json!({"pem": secret})),
+            printed::<crate::commands::accounts::NewAccount>(
+                json!({"display_name": "n", "email": "a@b.test", "provider": "imap",
+                       "config": {"password": secret}}),
+            ),
+            printed::<crate::commands::sync::TestImapConnectionInput>(
+                json!({"email": "a@b.test", "config": {"password": secret}}),
+            ),
             printed::<crate::commands::translation::SetTranslationApiKeyInput>(
                 json!({"engine": "deepl", "api_key": secret}),
             ),
