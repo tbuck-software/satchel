@@ -38,8 +38,8 @@ The patched release exists: `rsa` 0.10.0 (2026-11-08) moves to `crypto-bigint`
 not reachable from here. `rsa` 0.10 needs `digest` 0.11, `signature` 3 and
 `rand_core` 0.10, while `pgp` 0.21.1 (the latest release, 2026-11-11) still
 requires `rsa` ^0.9.10 together with `digest` 0.10 and `signature` 2, and
-upstream main is unchanged (rpgp issue 573, "Adopt RustCrypto new releases",
-is open). Moving to `pgp` 0.21 (Dependabot PR 161) therefore does not clear the
+upstream main is unchanged (rpgp pull request 573, "Adopt RustCrypto new
+releases", is open). Moving to `pgp` 0.21 (Dependabot PR 161) therefore does not clear the
 advisory; only a `pgp` release built on the new RustCrypto generation does.
 Removing `rsa` would remove RSA OpenPGP support, and a patched fork of `pgp`
 would take on maintenance for a path the analysis below rates as low risk.
@@ -52,6 +52,8 @@ Where `rsa` private-key operations run, checked on 2026-12-07:
   v1.5 session-key decryption).
 - `RpgpEngine::sign_detached` (`src-tauri/src/sync/outbox.rs`) for outgoing
   mail signed with an RSA key.
+- Self-certifications made with an RSA primary key: generating an RSA key and
+  changing its expiry (`sign_certification` in `utils/pgp_engine.rs`).
 - Nothing else. S/MIME uses OpenSSL, the PGP sync plugin does not decrypt,
   and verification, encryption and public-key import use public values only.
 
@@ -60,17 +62,22 @@ padding-validity oracle for each. Here the sender cannot observe decryption:
 nothing is decrypted without an unlocked key and a message being displayed,
 the outcome is shown only on the user's screen, and no code path sends the
 result or its timing back to the sender. A person who replies by hand leaks at
-human speed and low volume. An attacker on
-the same machine can time the process, but could read the unlocked key from
-memory instead. Signing involves no attacker-chosen input. Satchel's default
+human speed and low volume. Signing and self-certification involve no
+attacker-chosen input. A local observer who can time the process is not ruled
+out; this analysis does not claim it is. Satchel's default
 key type is Ed25519/Curve25519, so the affected path is limited to imported or
 explicitly selected RSA keys. The risk is accepted and judged low.
 
 `.cargo/audit.toml` ignores `RUSTSEC-2023-0071`. The audit workflow fails
 after 2027-03-31 UTC while the exception remains (extended from 2026-12-31;
 the deadline is enforced in `scripts/check-rust-audit-exceptions.py`). Review
-earlier when `pgp` publishes a release on `rsa` 0.10 or issue 573 closes, then
-bump `pgp`, remove the exception and rerun the OpenPGP interoperability tests.
+earlier when `pgp` publishes a release on `rsa` 0.10 or rpgp pull request 573 merges, then
+bump `pgp`, remove the exception only when both lockfile scans (root and `fuzz/`)
+pass without it, and rerun the OpenPGP interoperability tests.
+`rsa` 0.9 also appears in both lockfiles through `sqlx-mysql` 0.8.6, a
+dependency of `sqlx`/`sqlx-macros-core` that no sqlx feature of ours enables
+(Satchel uses SQLite only) but that Cargo still records; no feature flag
+removes it, so the lockfile scan keeps reporting `rsa` until sqlx drops it.
 The weekly workflow still reports other advisories.
 
 ## Temporary exception: RUSTSEC-2026-0387
@@ -119,7 +126,8 @@ exclude local timing/cache observations, nor does it prove that an observer of
 outgoing messages cannot obtain useful aggregate timing information. No
 end-to-end exploitability assessment has established these paths safe.
 
-The patched release is `crypto-bigint` 0.7.6 or later. As of 2026-12-07, even
+The patched release is `crypto-bigint` 0.7.9 or later (0.7.6 first carried the
+fix, but 0.7.6 to 0.7.8 were yanked). As of 2026-12-07, even
 `pgp` 0.21.1 still requires `elliptic-curve` ^0.13, whose `crypto-bigint`
 requirement cannot select 0.7.6. A `pgp` version bump alone cannot fix the graph,
 and forcing a semver-incompatible arithmetic crate is not a safe substitution.

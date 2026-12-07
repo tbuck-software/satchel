@@ -336,15 +336,22 @@ pub fn run() {
                     }
                 }
 
-                if let Ok(imported) = sync::calendar_backfill::backfill_calendar_invites_from_attachments(
-                    &startup_maintenance_pool,
-                    0,
-                )
+                // Own task: a panic on one bad invite must not stop the repair worker below.
+                let backfill_pool = startup_maintenance_pool.clone();
+                match tauri::async_runtime::spawn(async move {
+                    sync::calendar_backfill::backfill_calendar_invites_from_attachments(
+                        &backfill_pool,
+                        0,
+                    )
+                    .await
+                })
                 .await
                 {
-                    if imported > 0 {
+                    Ok(Ok(imported)) if imported > 0 => {
                         tracing::info!(imported, "imported calendar invite attachments");
                     }
+                    Err(error) => tracing::error!(%error, "calendar invite backfill aborted"),
+                    _ => {}
                 }
                 sync::maintenance::spawn_data_repair_worker(startup_maintenance_pool, startup_maintenance_app);
             });

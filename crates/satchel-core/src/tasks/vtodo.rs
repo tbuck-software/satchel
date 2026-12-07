@@ -6,9 +6,12 @@
 //! properties Satchel has no field for (CATEGORIES, RELATED-TO, EMAIL alarms,
 //! …) pass through unchanged. RRULE is read so a repeating task can advance
 //! instead of ending its series (`super::recurrence`).
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
-use crate::email::calendar::{local_to_utc, normalize_ics_dt, normalize_tzid};
+use crate::calendar::content_lines::{
+    unfold_lines_skipping_blank as unfold, value_separator as separator,
+};
+use crate::email::calendar::{local_to_utc, normalize_ics_dt, normalize_tzid, parse_ics_duration};
 use crate::tasks::recurrence::{ZONE_FLOATING, ZONE_UTC};
 
 /// The fields of a task that live in its iCalendar resource.
@@ -72,29 +75,6 @@ impl Line {
                 .then(|| value.trim().trim_matches('"'))
         })
     }
-}
-
-/// The value separator; quoted parameters may contain colons.
-fn separator(line: &str) -> Option<usize> {
-    let mut quoted = false;
-    line.char_indices().find_map(|(index, ch)| {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        (ch == ':' && !quoted).then_some(index)
-    })
-}
-
-fn unfold(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in raw.replace("\r\n", "\n").split('\n') {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !out.is_empty() {
-            out.last_mut().expect("checked").push_str(&line[1..]);
-        } else if !line.is_empty() {
-            out.push(line.to_string());
-        }
-    }
-    out
 }
 
 /// Fold to 75 octets per RFC 5545 §3.1, never inside a UTF-8 sequence.
@@ -274,42 +254,6 @@ fn date_line(name: &str, value: &str, form: &Form) -> Option<String> {
     Some(format!("{name}:{}", instant.format("%Y%m%dT%H%M%SZ")))
 }
 
-/// `[+-]P[nW][nD][T[nH][nM][nS]]` (RFC 5545 §3.3.6).
-fn parse_duration(value: &str) -> Option<Duration> {
-    let value = value.trim();
-    let (negative, rest) = match value.as_bytes().first()? {
-        b'-' => (true, &value[1..]),
-        b'+' => (false, &value[1..]),
-        _ => (false, value),
-    };
-    let rest = rest.strip_prefix('P').or_else(|| rest.strip_prefix('p'))?;
-    let mut total = Duration::zero();
-    let mut number = String::new();
-    let mut in_time = false;
-    for ch in rest.chars() {
-        match ch.to_ascii_uppercase() {
-            'T' => in_time = true,
-            digit if digit.is_ascii_digit() => number.push(digit),
-            unit => {
-                let amount: i64 = number.parse().ok()?;
-                number.clear();
-                total += match (unit, in_time) {
-                    ('W', false) => Duration::weeks(amount),
-                    ('D', false) => Duration::days(amount),
-                    ('H', true) => Duration::hours(amount),
-                    ('M', true) => Duration::minutes(amount),
-                    ('S', true) => Duration::seconds(amount),
-                    _ => return None,
-                };
-            }
-        }
-    }
-    if !number.is_empty() {
-        return None;
-    }
-    Some(if negative { -total } else { total })
-}
-
 /// The parts of the first VTODO: its own lines and its VALARM blocks.
 struct Todo {
     /// Index of `END:VTODO` in the unfolded lines.
@@ -403,7 +347,7 @@ fn reminder_from_alarms(
             }
             continue;
         }
-        let Some(offset) = parse_duration(&trigger.value) else {
+        let Some(offset) = parse_ics_duration(&trigger.value) else {
             continue;
         };
         // RELATED=START counts from DTSTART; a task without one is anchored
@@ -412,8 +356,12 @@ fn reminder_from_alarms(
             .param("RELATED")
             .is_some_and(|value| value.eq_ignore_ascii_case("END"));
         let anchor = if related_end { due } else { start.or(due) };
-        if let Some(base) = anchor.and_then(due_instant) {
-            return Some(format_utc(base + offset));
+        // An offset that overflows is this alarm's problem; the next may be fine.
+        if let Some(at) = anchor
+            .and_then(due_instant)
+            .and_then(|base| base.checked_add_signed(offset))
+        {
+            return Some(format_utc(at));
         }
     }
     None
@@ -760,6 +708,7 @@ pub fn due_sort_key(due: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     const NEXTCLOUD: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Nextcloud Tasks v0.16\r\nBEGIN:VTODO\r\nUID:abc-123\r\nCREATED:20261101T090000Z\r\nLAST-MODIFIED:20261101T090000Z\r\nDTSTAMP:20261101T090000Z\r\nSUMMARY:Send the report\\, finally\r\nDESCRIPTION:Line one\\nLine two\r\nDUE;TZID=Europe/Berlin:20261110T170000\r\nPRIORITY:1\r\nCATEGORIES:Work\r\nRRULE:FREQ=WEEKLY\r\nSTATUS:NEEDS-ACTION\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT30M\r\nDESCRIPTION:Default\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
 
@@ -774,6 +723,21 @@ mod tests {
         assert_eq!(task.reminder_at.as_deref(), Some("2026-11-10T15:30:00Z"));
         assert_eq!(task.priority, 1);
         assert_eq!(task.completed_at, None);
+    }
+
+    #[test]
+    fn a_relative_alarm_that_overflows_the_due_date_is_ignored() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:o\r\nSUMMARY:x\r\nDUE:99991231T230000Z\r\nBEGIN:VALARM\r\nTRIGGER:PT9223372036854775S\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        assert_eq!(parse(raw).unwrap().reminder_at, None);
+        // A second, valid alarm still sets the reminder.
+        let two = raw.replace(
+            "END:VALARM\r\nEND:VTODO",
+            "END:VALARM\r\nBEGIN:VALARM\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VTODO",
+        );
+        assert_eq!(
+            parse(&two).unwrap().reminder_at.as_deref(),
+            Some("9999-12-31T22:30:00Z")
+        );
     }
 
     #[test]
@@ -1017,10 +981,10 @@ mod tests {
 
     #[test]
     fn parses_durations() {
-        assert_eq!(parse_duration("-PT15M"), Some(Duration::minutes(-15)));
-        assert_eq!(parse_duration("P1DT2H"), Some(Duration::hours(26)));
-        assert_eq!(parse_duration("P2W"), Some(Duration::weeks(2)));
-        assert_eq!(parse_duration("PT"), Some(Duration::zero()));
-        assert_eq!(parse_duration("P5"), None);
+        assert_eq!(parse_ics_duration("-PT15M"), Some(Duration::minutes(-15)));
+        assert_eq!(parse_ics_duration("P1DT2H"), Some(Duration::hours(26)));
+        assert_eq!(parse_ics_duration("P2W"), Some(Duration::weeks(2)));
+        assert_eq!(parse_ics_duration("PT"), Some(Duration::zero()));
+        assert_eq!(parse_ics_duration("P5"), None);
     }
 }

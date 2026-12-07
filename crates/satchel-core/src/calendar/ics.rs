@@ -7,6 +7,8 @@ use crate::db::calendar::CalendarEventRecord;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use std::collections::BTreeMap;
 
+use super::content_lines::value_separator as separator;
+
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 fn unsupported() -> SaveError {
     SaveError::Validation(UNSUPPORTED)
@@ -14,17 +16,6 @@ fn unsupported() -> SaveError {
 
 fn unfolded(line: &str) -> String {
     line.replace("\r\n ", "").replace("\r\n\t", "")
-}
-
-fn separator(line: &str) -> Option<usize> {
-    // Quoted parameters may contain colons.
-    let mut quoted = false;
-    line.char_indices().find_map(|(index, ch)| {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        (ch == ':' && !quoted).then_some(index)
-    })
 }
 
 fn property(line: &str) -> (String, String) {

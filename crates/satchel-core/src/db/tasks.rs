@@ -1580,6 +1580,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completing_a_task_whose_next_occurrence_is_out_of_range_ends_the_series() {
+        let pool = pool().await;
+        let repo = TaskRepository::new(&pool);
+        repo.ensure_default_list().await.unwrap();
+        for (rule, due) in [
+            ("FREQ=DAILY;INTERVAL=4294967295", "2026-11-06"),
+            ("FREQ=WEEKLY;INTERVAL=4294967295", "2026-11-06"),
+            ("FREQ=MONTHLY;INTERVAL=4294967295", "2026-11-06"),
+        ] {
+            let mut fields = write("Far future");
+            fields.due_at = Some(due.into());
+            let task = repo
+                .create(DEFAULT_LOCAL_LIST_ID, &fields, None, None)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE tasks SET rrule = ?, recurrence = 'simple' WHERE id = ?")
+                .bind(rule)
+                .bind(&task.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let done = repo
+                .set_completed(&task.id, Some("2026-11-06T12:00:00Z"))
+                .await
+                .unwrap();
+            assert_eq!(
+                done.completed_at.as_deref(),
+                Some("2026-11-06T12:00:00Z"),
+                "{rule}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_complex_series_completes_as_asked() {
         let pool = pool().await;
         let repo = TaskRepository::new(&pool);

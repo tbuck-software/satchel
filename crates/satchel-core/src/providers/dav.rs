@@ -6,6 +6,7 @@ use reqwest::{header, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use crate::calendar::content_lines::{split_header_parts, split_header_value, unfold_lines};
 use crate::db::contacts::ContactRepository;
 use crate::email::calendar::parse_ics_duration;
 
@@ -1068,10 +1069,10 @@ fn parse_free_busy_periods(ics: &str) -> Vec<crate::calendar::availability::Busy
     };
     let mut busy = Vec::new();
     for line in unfold_lines(ics) {
-        let Some((name, value)) = line.split_once(':') else {
+        let Some((name, value)) = split_header_value(&line) else {
             continue;
         };
-        let mut parts = name.split(';');
+        let mut parts = split_header_parts(name).into_iter();
         if !parts
             .next()
             .is_some_and(|property| property.trim().eq_ignore_ascii_case("FREEBUSY"))
@@ -1096,8 +1097,9 @@ fn parse_free_busy_periods(ics: &str) -> Vec<crate::calendar::availability::Busy
             let Some(start) = parse_time(from) else {
                 continue;
             };
-            let end =
-                parse_time(until).or_else(|| parse_ics_duration(until).map(|span| start + span));
+            let end = parse_time(until).or_else(|| {
+                parse_ics_duration(until).and_then(|span| start.checked_add_signed(span))
+            });
             if let Some(end) = end.filter(|end| *end > start) {
                 busy.push(crate::calendar::availability::Busy {
                     start,
@@ -1327,18 +1329,6 @@ fn sanitize_path_component(value: &str) -> String {
         .collect()
 }
 
-fn unfold_lines(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in raw.replace("\r\n", "\n").lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !out.is_empty() {
-            out.last_mut().unwrap().push_str(&line[1..]);
-        } else {
-            out.push(line.trim_end_matches('\r').to_string());
-        }
-    }
-    out
-}
-
 fn as_caldav_resource(raw: &str) -> String {
     let mut output = unfold_lines(raw)
         .into_iter()
@@ -1475,6 +1465,31 @@ END:VCALENDAR&#13;
                 ("14:00".into(), "14:30".into(), false),
                 ("15:00".into(), "16:00".into(), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_quoted_free_busy_parameter_with_a_colon_does_not_drop_the_period() {
+        let reply = "BEGIN:VFREEBUSY\r\nFREEBUSY;X-NOTE=\"a: b\";FBTYPE=BUSY-TENTATIVE:20261201T100000Z/PT1H\r\nEND:VFREEBUSY\r\n";
+        let busy = parse_free_busy_periods(reply);
+        assert_eq!(busy.len(), 1);
+        assert!(busy[0].tentative);
+        assert_eq!(busy[0].end - busy[0].start, chrono::Duration::hours(1));
+    }
+
+    #[test]
+    fn a_free_busy_duration_past_chrono_s_range_is_skipped() {
+        let reply = "BEGIN:VFREEBUSY\r\nFREEBUSY:20261201T100000Z/PT9223372036854775S,20261201T120000Z/PT1H\r\nEND:VFREEBUSY\r\n";
+        let busy = parse_free_busy_periods(reply);
+        assert_eq!(busy.len(), 1);
+    }
+
+    #[test]
+    fn caldav_write_back_never_glues_an_indented_line_after_a_blank_one_onto_the_property() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Title\r\n\r\n indented\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            as_caldav_resource(raw),
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Title\r\nindented\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
     }
 
