@@ -1,6 +1,7 @@
 //! Replays every crash the fuzz targets once found (`fuzz/regressions/`).
 
 use satchel_core::email::calendar::{extract_ics_block, parse_invite};
+use satchel_core::email::sanitizer::{sanitize_email_html, sanitizer_invariant_violation};
 use std::path::PathBuf;
 
 fn inputs(target: &str) -> Vec<(PathBuf, Vec<u8>)> {
@@ -40,13 +41,16 @@ fn ics_crashes_no_longer_panic() {
 /// browser does not (only tab, LF and CR vanish inside a URL), so the plain
 /// sanitizer may keep it as a relative reference. Neither is a script URL.
 #[test]
-fn control_character_inside_the_scheme_is_not_a_script_url() {
-    for (_, bytes) in inputs("sanitizer") {
+fn sanitizer_crashes_no_longer_trip_the_fuzz_invariants() {
+    for (path, bytes) in inputs("sanitizer") {
         let input = String::from_utf8_lossy(&bytes);
-        let email = satchel_core::email::sanitizer::sanitize_email_html(&input);
+        assert_eq!(
+            sanitizer_invariant_violation(&input),
+            None,
+            "{}",
+            path.display()
+        );
+        let email = sanitize_email_html(&input);
         assert!(!email.contains("href"), "{email:?}");
-        let plain = satchel_core::email::sanitizer::sanitize_html(&input);
-        assert!(!plain.contains("href=\"javascript:"), "{plain:?}");
-        assert!(!plain.contains("<script"), "{plain:?}");
     }
 }

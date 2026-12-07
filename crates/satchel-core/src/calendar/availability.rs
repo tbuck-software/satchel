@@ -583,7 +583,7 @@ fn block(starts_at: &str, ends_at: &str, all_day: bool, zone: Tz, tentative: boo
         let end = NaiveDate::parse_from_str(ends_at.get(..10)?, "%Y-%m-%d")
             .ok()
             .filter(|end| *end > start)
-            .unwrap_or(start + Duration::days(1));
+            .or_else(|| start.checked_add_signed(Duration::days(1)))?;
         (
             to_utc(zone, wall_clock(start, 0), false),
             to_utc(zone, wall_clock(end, 0), false),

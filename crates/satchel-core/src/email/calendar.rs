@@ -3,7 +3,9 @@
 //! to surface invites as native RSVP cards instead of raw text.
 
 use super::text::strip_html_tags;
-use crate::calendar::content_lines::unfold_lines;
+use crate::calendar::content_lines::{
+    split_header_parts, split_header_value, unfold_lines, within_parse_limits,
+};
 use icalendar::{Calendar, CalendarComponent, Component, EventLike};
 
 const ICS_BEGIN: &str = "BEGIN:VCALENDAR";
@@ -97,6 +99,9 @@ impl ParsedInvite {
 }
 
 pub fn parse_invite(raw_ics: &str) -> Option<ParsedInvite> {
+    if !within_parse_limits(raw_ics) {
+        return None;
+    }
     let calendar = raw_ics.parse::<Calendar>().ok()?;
 
     let method = extract_method_from_raw(raw_ics);
@@ -177,6 +182,9 @@ pub fn build_invite_reply_ics(
     account_name: Option<&str>,
     partstat: &str,
 ) -> Result<String, String> {
+    if !within_parse_limits(&invite.raw_ics) {
+        return Err("stored ICS is too deeply nested".to_string());
+    }
     let calendar = invite
         .raw_ics
         .parse::<Calendar>()
@@ -223,11 +231,10 @@ pub fn build_invite_reply_ics(
     if invite.recurrence_id.is_some() {
         let recurrence_line = find_property_line(raw_event, "RECURRENCE-ID")
             .ok_or_else(|| "recurring instance has no RECURRENCE-ID property".to_string())?;
-        let (header, value) = recurrence_line
-            .split_once(':')
+        let (header, value) = split_header_value(recurrence_line)
             .ok_or_else(|| "invalid RECURRENCE-ID property".to_string())?;
         let mut property = icalendar::Property::new("RECURRENCE-ID", value.trim());
-        for parameter in header.split(';').skip(1) {
+        for parameter in split_header_parts(header).into_iter().skip(1) {
             if let Some((key, value)) = parameter.split_once('=') {
                 property.append_parameter((key.trim(), value.trim()));
             }
@@ -286,11 +293,11 @@ fn parse_organizer_from_raw(raw_ics: &str) -> (Option<String>, Option<String>) {
             continue;
         }
         // Split into "ORGANIZER[;params]" and "value"
-        let Some((header, value)) = trimmed.split_once(':') else {
+        let Some((header, value)) = split_header_value(trimmed) else {
             continue;
         };
         let mut name: Option<String> = None;
-        for param in header.split(';').skip(1) {
+        for param in split_header_parts(header).into_iter().skip(1) {
             if let Some(rest) = param.trim().strip_prefix("CN=") {
                 let cleaned = rest.trim_matches('"').to_string();
                 if !cleaned.is_empty() {
@@ -338,13 +345,16 @@ fn find_dt_property<'a>(unfolded: &'a str, name: &str) -> Option<IcsDateTime<'a>
         if !matches!(after, Some(';') | Some(':')) {
             continue;
         }
-        let (header, value) = trimmed.split_once(':')?;
-        let tzid = header.split(';').skip(1).find_map(|param| {
-            let param = param.trim();
-            let (key, val) = param.split_once('=')?;
-            key.eq_ignore_ascii_case("TZID")
-                .then(|| val.trim_matches('"'))
-        });
+        let (header, value) = split_header_value(trimmed)?;
+        let tzid = split_header_parts(header)
+            .into_iter()
+            .skip(1)
+            .find_map(|param| {
+                let param = param.trim();
+                let (key, val) = param.split_once('=')?;
+                key.eq_ignore_ascii_case("TZID")
+                    .then(|| val.trim_matches('"'))
+            });
         return Some(IcsDateTime {
             tzid,
             value: value.trim(),
@@ -473,7 +483,7 @@ fn resolve_in_zone(
         chrono::LocalResult::Ambiguous(earlier, _) => Some(earlier.with_timezone(&chrono::Utc)),
         chrono::LocalResult::None => {
             // Skipped hour: shift forward until the clock exists again.
-            let shifted = naive + chrono::Duration::hours(1);
+            let shifted = naive.checked_add_signed(chrono::Duration::hours(1))?;
             zone.from_local_datetime(&shifted)
                 .earliest()
                 .map(|dt| dt.with_timezone(&chrono::Utc))
@@ -597,14 +607,17 @@ fn exdates(event: &str) -> Excluded {
         if !upper.starts_with("EXDATE") || !matches!(upper.as_bytes().get(6), Some(b';' | b':')) {
             continue;
         }
-        let Some((header, values)) = trimmed.split_once(':') else {
+        let Some((header, values)) = split_header_value(trimmed) else {
             continue;
         };
-        let tzid = header.split(';').skip(1).find_map(|param| {
-            let (key, value) = param.trim().split_once('=')?;
-            key.eq_ignore_ascii_case("TZID")
-                .then(|| value.trim_matches('"'))
-        });
+        let tzid = split_header_parts(header)
+            .into_iter()
+            .skip(1)
+            .find_map(|param| {
+                let (key, value) = param.trim().split_once('=')?;
+                key.eq_ignore_ascii_case("TZID")
+                    .then(|| value.trim_matches('"'))
+            });
         for value in values.split(',') {
             excluded.add(value, tzid);
         }
@@ -612,38 +625,45 @@ fn exdates(event: &str) -> Excluded {
     excluded
 }
 
-/// An RFC 5545 DURATION (`PT1H30M`, `P1D`, `P1W`, `-PT15M`).
+/// An RFC 5545 DURATION (`PT1H30M`, `P1D`, `P1W`, `-PT15M`). A value that does
+/// not fit chrono's range is rejected, not wrapped or panicked on.
 pub(crate) fn parse_ics_duration(value: &str) -> Option<chrono::Duration> {
     let value = value.trim();
     let (negative, value) = match value.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, value.strip_prefix('+').unwrap_or(value)),
     };
-    let rest = value.strip_prefix('P')?;
+    let rest = value.strip_prefix(['P', 'p'])?;
     let mut total = chrono::Duration::zero();
     let mut number = String::new();
     let mut in_time = false;
     for ch in rest.chars() {
-        match ch {
+        match ch.to_ascii_uppercase() {
             'T' => in_time = true,
-            '0'..='9' => number.push(ch),
+            digit if digit.is_ascii_digit() => number.push(digit),
             unit => {
                 let amount: i64 = number.parse().ok()?;
                 number.clear();
-                total += match (unit, in_time) {
-                    ('W', false) => chrono::Duration::weeks(amount),
-                    ('D', false) => chrono::Duration::days(amount),
-                    ('H', true) => chrono::Duration::hours(amount),
-                    ('M', true) => chrono::Duration::minutes(amount),
-                    ('S', true) => chrono::Duration::seconds(amount),
+                let part = match (unit, in_time) {
+                    ('W', false) => chrono::Duration::try_weeks(amount),
+                    ('D', false) => chrono::Duration::try_days(amount),
+                    ('H', true) => chrono::Duration::try_hours(amount),
+                    ('M', true) => chrono::Duration::try_minutes(amount),
+                    ('S', true) => chrono::Duration::try_seconds(amount),
                     _ => return None,
-                };
+                }?;
+                total = total.checked_add(&part)?;
             }
         }
     }
-    number
-        .is_empty()
-        .then_some(if negative { -total } else { total })
+    if !number.is_empty() {
+        return None;
+    }
+    if negative {
+        chrono::Duration::zero().checked_sub(&total)
+    } else {
+        Some(total)
+    }
 }
 
 /// Expand the common RFC 5545 recurrence forms used by CalDAV into upcoming
@@ -729,8 +749,13 @@ pub fn recurrence_occurrences(
         let Some(start_utc) = recurrence_to_utc(naive, &start, block_all_day) else {
             continue;
         };
-        let end_utc =
-            recurrence_to_utc(naive + span, &start, block_all_day).unwrap_or(start_utc + span);
+        let Some(end_utc) = naive
+            .checked_add_signed(span)
+            .and_then(|end| recurrence_to_utc(end, &start, block_all_day))
+            .or_else(|| start_utc.checked_add_signed(span))
+        else {
+            continue;
+        };
         if end_utc >= after {
             overrides.push(RecurrenceOccurrence {
                 starts_at: format_utc(start_utc),
@@ -809,11 +834,20 @@ pub fn recurrence_occurrences(
     }
 
     let anchor_date = anchor.date();
-    let scan_end = after.date_naive() + Duration::days(730);
+    let scan_end = after
+        .date_naive()
+        .checked_add_signed(Duration::days(730))
+        .unwrap_or(chrono::NaiveDate::MAX);
     let mut date = anchor_date;
     let mut matched = 0_usize;
     let mut occurrences = Vec::new();
+    let mut scanned = 0_u32;
     while date <= scan_end {
+        // A DTSTART centuries back would otherwise cost a time-zone lookup per day.
+        scanned += 1;
+        if scanned > MAX_SCANNED_DAYS {
+            return None;
+        }
         let days = (date - anchor_date).num_days();
         let months = (date.year() - anchor_date.year()) as i64 * 12 + date.month() as i64
             - anchor_date.month() as i64;
@@ -890,9 +924,13 @@ pub fn recurrence_occurrences(
                     date = next;
                     continue;
                 }
-                let end_candidate = candidate + duration;
-                let end = recurrence_to_utc(end_candidate, &start_prop, all_day)
-                    .unwrap_or(start + duration);
+                let Some(end) = candidate
+                    .checked_add_signed(duration)
+                    .and_then(|end| recurrence_to_utc(end, &start_prop, all_day))
+                    .or_else(|| start.checked_add_signed(duration))
+                else {
+                    break;
+                };
                 if end >= after {
                     occurrences.push(RecurrenceOccurrence {
                         starts_at: start_text,
@@ -915,6 +953,9 @@ pub fn recurrence_occurrences(
     occurrences.truncate(limit);
     Some(occurrences)
 }
+
+/// Days a recurrence expansion may walk from DTSTART (about 550 years).
+const MAX_SCANNED_DAYS: u32 = 200_000;
 
 /// The last day a series may run, from its UNTIL.
 #[derive(Clone, Copy)]
@@ -1035,6 +1076,90 @@ mod tests {
         assert_eq!(parse_by_day("1\u{e9}"), None);
         assert_eq!(parse_by_day("\u{e9}MO"), None);
         assert_eq!(parse_by_day("-1fr"), Some((Some(-1), chrono::Weekday::Fri)));
+    }
+
+    #[test]
+    fn a_by_day_cut_inside_a_multibyte_char_is_rejected() {
+        // len() - 2 lands inside the two-byte character.
+        assert_eq!(parse_by_day("\u{e9}1"), None);
+        assert_eq!(parse_by_day("1\u{e9}1"), None);
+    }
+
+    #[test]
+    fn nesting_beyond_the_limit_is_refused_before_the_recursive_parser() {
+        let wrap = |depth: usize| {
+            let inner = SAMPLE_ICS
+                .replace("BEGIN:VCALENDAR\r\n", "")
+                .replace("END:VCALENDAR\r\n", "");
+            format!(
+                "BEGIN:VCALENDAR\r\n{}{inner}{}END:VCALENDAR\r\n",
+                "BEGIN:X-N\r\n".repeat(depth),
+                "END:X-N\r\n".repeat(depth)
+            )
+        };
+        // The limit itself is pinned in content_lines; this checks it guards the parser.
+        assert!(parse_invite(SAMPLE_ICS).is_some());
+        let first_refused = crate::calendar::content_lines::MAX_COMPONENT_DEPTH - 1;
+        assert!(parse_invite(&wrap(first_refused)).is_none());
+        // Deep enough to overflow the stack of the parser if it were reached.
+        assert!(parse_invite(&wrap(200_000)).is_none());
+    }
+
+    #[test]
+    fn a_quoted_organizer_name_with_a_colon_keeps_the_address() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:q\r\nORGANIZER;CN=\"Support: Europe; EMEA\":mailto:help@example.com\r\nDTSTART:20260315T143000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let parsed = parse_invite(ics).expect("parses");
+        assert_eq!(parsed.organizer_email.as_deref(), Some("help@example.com"));
+        assert_eq!(
+            parsed.organizer_name.as_deref(),
+            Some("Support: Europe; EMEA")
+        );
+    }
+
+    #[test]
+    fn durations_stop_at_chrono_s_range_on_both_sides() {
+        // i64::MAX milliseconds is the largest span chrono holds.
+        assert!(parse_ics_duration("PT9223372036854775S").is_some());
+        assert_eq!(parse_ics_duration("PT9223372036854776S"), None);
+        assert_eq!(parse_ics_duration("P9223372036854775807D"), None);
+        assert_eq!(parse_ics_duration("P9223372036854775807W"), None);
+        // Each part fits, their sum does not.
+        assert_eq!(parse_ics_duration("PT9223372036854775S1S"), None);
+        assert!(parse_ics_duration("-PT9223372036854775S").is_some());
+        assert_eq!(parse_ics_duration("-PT9223372036854775S1S"), None);
+        assert_eq!(
+            parse_ics_duration("pt15m"),
+            Some(chrono::Duration::minutes(15))
+        );
+    }
+
+    #[test]
+    fn a_huge_duration_or_a_date_at_the_end_of_time_does_not_panic_recurrence() {
+        let ics = |start: &str, extra: &str| {
+            format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:r\r\nDTSTART:{start}\r\n{extra}RRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        };
+        let after = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        // Overflows when added to the start: dropped, not a panic.
+        let huge = ics("20261201T100000Z", "DURATION:PT9223372036854775S\r\n");
+        let _ = upcoming_recurrence_occurrences(&huge, after, 5);
+        let last_day = ics("99991231T230000Z", "DURATION:PT9223372036854775S\r\n");
+        let late = chrono::DateTime::parse_from_rfc3339("9999-12-30T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        let _ = upcoming_recurrence_occurrences(&last_day, late, 5);
+        let near_end = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+        let _ = upcoming_recurrence_occurrences(&last_day, near_end, 5);
+    }
+
+    #[test]
+    fn a_series_anchored_centuries_back_is_not_walked_day_by_day() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:old\r\nDTSTART:14000101T100000Z\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let after = chrono::DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z")
+            .unwrap()
+            .to_utc();
+        assert!(upcoming_recurrence_occurrences(ics, after, 5).is_empty());
     }
 
     #[test]

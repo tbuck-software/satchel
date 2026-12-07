@@ -1096,8 +1096,9 @@ fn parse_free_busy_periods(ics: &str) -> Vec<crate::calendar::availability::Busy
             let Some(start) = parse_time(from) else {
                 continue;
             };
-            let end =
-                parse_time(until).or_else(|| parse_ics_duration(until).map(|span| start + span));
+            let end = parse_time(until).or_else(|| {
+                parse_ics_duration(until).and_then(|span| start.checked_add_signed(span))
+            });
             if let Some(end) = end.filter(|end| *end > start) {
                 busy.push(crate::calendar::availability::Busy {
                     start,
@@ -1463,6 +1464,22 @@ END:VCALENDAR&#13;
                 ("14:00".into(), "14:30".into(), false),
                 ("15:00".into(), "16:00".into(), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_free_busy_duration_past_chrono_s_range_is_skipped() {
+        let reply = "BEGIN:VFREEBUSY\r\nFREEBUSY:20261201T100000Z/PT9223372036854775S,20261201T120000Z/PT1H\r\nEND:VFREEBUSY\r\n";
+        let busy = parse_free_busy_periods(reply);
+        assert_eq!(busy.len(), 1);
+    }
+
+    #[test]
+    fn caldav_write_back_never_glues_an_indented_line_after_a_blank_one_onto_the_property() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Title\r\n\r\n indented\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            as_caldav_resource(raw),
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Title\r\nindented\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
     }
 

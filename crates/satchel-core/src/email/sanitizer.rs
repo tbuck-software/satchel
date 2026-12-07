@@ -972,6 +972,80 @@ pub fn sanitize_html(input: &str) -> String {
         .to_string()
 }
 
+/// What URL parsing leaves of an attribute value (WHATWG URL): leading and
+/// trailing C0 controls and spaces are trimmed, tab, LF and CR are removed
+/// everywhere. Other controls stay, so `javas\x17cript:` is not a script URL.
+fn url_text(value: &str) -> String {
+    value
+        .trim_matches(|c: char| c <= '\u{20}')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
+/// The first rule the sanitizers' output breaks for `input`, if any. Shared by
+/// the fuzz target and the regression replay so both judge the same way.
+#[doc(hidden)]
+pub fn sanitizer_invariant_violation(input: &str) -> Option<String> {
+    let email = sanitize_email_html(input);
+    [
+        sanitize_html(input),
+        sanitize_stored_email_html(&email),
+        email,
+    ]
+    .iter()
+    .find_map(|output| output_violation(output))
+}
+
+fn output_violation(output: &str) -> Option<String> {
+    let any = scraper::Selector::parse("*").expect("selector");
+    let style = scraper::Selector::parse("style").expect("selector");
+    let is_script_url = |url: &str| {
+        url_text(url)
+            .to_ascii_lowercase()
+            .starts_with("javascript:")
+    };
+    // Reparsing catches markup reopened by CSS cleanup after </style>.
+    let document = scraper::Html::parse_document(output);
+    for element in document.select(&any) {
+        if matches!(
+            element.value().name(),
+            "script" | "link" | "meta" | "iframe" | "object" | "embed"
+        ) {
+            return Some(format!("executable element in {output:?}"));
+        }
+        for (name, value) in element.value().attrs() {
+            if name.to_ascii_lowercase().starts_with("on") {
+                return Some(format!("event attribute {name} in {output:?}"));
+            }
+            if name == "srcset"
+                && value.split(',').any(|candidate| {
+                    is_script_url(candidate.split_ascii_whitespace().next().unwrap_or(""))
+                })
+            {
+                return Some(format!("script URL in srcset of {output:?}"));
+            }
+            if matches!(
+                name,
+                "href" | "src" | "action" | "formaction" | "xlink:href"
+            ) && is_script_url(value)
+            {
+                return Some(format!("script URL in {name} of {output:?}"));
+            }
+        }
+    }
+    for element in document.select(&style) {
+        if element
+            .inner_html()
+            .to_ascii_lowercase()
+            .contains("</style>")
+        {
+            return Some(format!("style text reopens markup in {output:?}"));
+        }
+    }
+    None
+}
+
 pub fn sanitize_email_html(input: &str) -> String {
     sanitize_email_html_inner(input, false)
 }
@@ -1031,6 +1105,39 @@ pub async fn sanitize_optional_email_html(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_fuzz_invariant_judges_urls_the_way_url_parsing_does() {
+        use super::output_violation;
+        // Tab, LF and CR vanish inside a URL, and C0 controls and spaces are trimmed at its ends.
+        for url in [
+            "java\tscript:x",
+            "java\nscript:x",
+            "\u{1} javascript:x",
+            "javascript:x",
+        ] {
+            assert!(
+                output_violation(&format!("<a href=\"{url}\">x</a>")).is_some(),
+                "{url:?}"
+            );
+        }
+        // A srcset candidate ends at whitespace, so only a whole URL counts.
+        for url in ["javascript:x", "JavaScript:x"] {
+            assert!(
+                output_violation(&format!("<img srcset=\"https://a/b 1x, {url} 2x\">")).is_some(),
+                "srcset {url:?}"
+            );
+        }
+        // Any other control character stays inside, so there is no scheme.
+        assert_eq!(
+            output_violation("<a href=\"javas\u{17}cript:x\">x</a>"),
+            None
+        );
+        assert_eq!(
+            output_violation("<img srcset=\"javas\u{17}cript:x 1x\">"),
+            None
+        );
+    }
+
     use super::{sanitize_email_html, sanitize_html, SOURCE_BODY_MARKER_ATTRIBUTE};
 
     #[test]
