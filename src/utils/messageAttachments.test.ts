@@ -59,6 +59,33 @@ describe('listed attachments', () => {
     expect(listedAttachments(message)).toEqual([]);
   });
 
+  it('does not take cid:part10 for a reference to cid:part1', () => {
+    const message = {
+      attachments: [inline('part1', '<part1>'), inline('part10', '<part10>')],
+      bodyHtml: '<img src="cid:part10">',
+    };
+    expect(listedAttachments(message).map((attachment) => attachment.id)).toEqual(['part1']);
+  });
+
+  it.each([
+    '<img src="cid:ref">',
+    "<img src='cid:ref'>",
+    '<td style="background:url(cid:ref)">',
+    '<img srcset="cid:ref 2x">',
+    '<img src=cid:ref\n>',
+    'cid:ref',
+  ])('still counts %s as a reference', (bodyHtml) => {
+    expect(listedAttachments({ attachments: [inline('ref', '<ref>')], bodyHtml })).toEqual([]);
+  });
+
+  it('does not take a longer cid for a filename reference', () => {
+    const message = {
+      attachments: [{ id: 'a', filename: 'photo.png', contentType: 'image/png', size: 1 }],
+      bodyHtml: '<img src="cid:photo.png.bak">',
+    };
+    expect(listedAttachments(message)).toHaveLength(1);
+  });
+
   it('keeps signatures and invites out of the list', () => {
     const parts = [
       { id: 'pgp', filename: 'signature.asc', contentType: 'application/pgp-signature', size: 1 },

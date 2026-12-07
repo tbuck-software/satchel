@@ -220,6 +220,7 @@ pub fn registered_repairs() -> &'static [DataRepair] {
         OUTLOOK_CALENDAR_RESYNC,
         super::sent_copies::SENT_LOCAL_COPIES,
         super::attachment_flag::LISTED_ATTACHMENT_FLAGS,
+        super::attachment_flag::ATTACHMENT_CID_BOUNDARY_FLAGS,
     ]
 }
 

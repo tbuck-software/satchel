@@ -16,8 +16,35 @@ use sqlx::SqliteConnection;
 use super::data_repairs::{DataRepair, Prepared};
 use super::signed_attachments::HIDDEN_BESIDE_ROOT_SIGNATURE;
 
+/// SQL literals for what may end a `cid:` reference: quotes, `)`, `>`, whitespace.
+const CID_DELIMITERS: [&str; 7] = [
+    "''''", "'\"'", "')'", "'>'", "char(9)", "char(10)", "char(13)",
+];
+
+/// `expr` with every delimiter turned into a space; applied to body and needle alike.
+fn cid_boundaries_blanked(expr: &str) -> String {
+    CID_DELIMITERS
+        .iter()
+        .fold(expr.to_string(), |sql, delimiter| {
+            format!("replace({sql}, {delimiter}, ' ')")
+        })
+}
+
+/// Whether the body shows `cid:<needle>` as a whole reference. `cid:part1`
+/// must not count as shown because `cid:part10` is; the sentinel space makes a
+/// reference at the very end of the body count.
+fn body_references(needle: &str) -> String {
+    let body = cid_boundaries_blanked("lower(m.body_html)");
+    let needle = cid_boundaries_blanked(&format!("lower({needle})"));
+    format!("instr({body} || ' ', 'cid:' || {needle} || ' ') > 0")
+}
+
 /// Whether attachment row `a` of message `m` is listed as a file.
-const LISTED_PART: &str = "(COALESCE(a.content_type, '') NOT LIKE 'application/pgp-signature%'
+fn listed_part() -> String {
+    let by_content_id = body_references("TRIM(a.content_id, '<> ')");
+    let by_filename = body_references("a.filename");
+    format!(
+        "(COALESCE(a.content_type, '') NOT LIKE 'application/pgp-signature%'
       AND COALESCE(a.content_type, '') NOT LIKE '%pkcs7-signature%'
       AND COALESCE(a.filename, '') NOT LIKE '%.p7s'
       AND COALESCE(a.content_type, '') NOT LIKE 'text/calendar%'
@@ -28,21 +55,22 @@ const LISTED_PART: &str = "(COALESCE(a.content_type, '') NOT LIKE 'application/p
               THEN COALESCE(a.is_inline, 0) = 1
                    AND TRIM(COALESCE(a.content_id, ''), '<> ') != ''
           WHEN m.body_html IS NULL THEN 0
-          ELSE (TRIM(COALESCE(a.content_id, ''), '<> ') != ''
-                AND instr(lower(m.body_html), 'cid:' || lower(TRIM(a.content_id, '<> '))) > 0)
-            OR (COALESCE(a.filename, '') != ''
-                AND instr(lower(m.body_html), 'cid:' || lower(a.filename)) > 0)
-      END)";
+          ELSE (TRIM(COALESCE(a.content_id, ''), '<> ') != '' AND {by_content_id})
+            OR (COALESCE(a.filename, '') != '' AND {by_filename})
+      END)"
+    )
+}
 
 /// Sets the flag of every message matching `filter` that has attachment rows.
 /// A message without rows keeps its flag: the provider listed no parts.
 fn update_message_flags(filter: &str) -> String {
+    let listed_part = listed_part();
     format!(
         "UPDATE messages SET has_attachments = (
              SELECT EXISTS(SELECT 1 FROM attachments a
                            WHERE a.message_id = m.id
                              AND NOT {HIDDEN_BESIDE_ROOT_SIGNATURE}
-                             AND {LISTED_PART})
+                             AND {listed_part})
              FROM messages m WHERE m.id = messages.id)
          WHERE {filter} AND EXISTS(SELECT 1 FROM attachments WHERE message_id = messages.id)"
     )
@@ -76,6 +104,13 @@ pub async fn refresh(
 /// Flags written while every stored part counted, inline logos included.
 pub const LISTED_ATTACHMENT_FLAGS: DataRepair = DataRepair {
     name: "listed_attachment_flags",
+    block: listed_attachment_flags_block,
+    prepare: None,
+};
+
+/// Flags written while `cid:part1` counted as shown by `cid:part10`.
+pub const ATTACHMENT_CID_BOUNDARY_FLAGS: DataRepair = DataRepair {
+    name: "attachment_cid_boundary_flags",
     block: listed_attachment_flags_block,
     prepare: None,
 };
@@ -322,5 +357,66 @@ mod tests {
             .unwrap();
         assert_flags(&pool).await;
         assert!(!is_pending(&pool, &LISTED_ATTACHMENT_FLAGS).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_cid_is_shown_only_by_a_whole_reference() {
+        let pool = pool().await;
+        // Only `cid:part10` is referenced; `part1` and a filename prefix are not.
+        message(
+            &pool,
+            "prefix",
+            Some(r#"<img src="cid:part10"><img src='cid:photo.png.bak'>"#),
+            None,
+        )
+        .await;
+        part(&pool, "prefix", "part1.png", "image/png", Some("<part1>")).await;
+        part(&pool, "prefix", "photo.png", "image/png", None).await;
+        // Every delimiter still ends a reference, and so does the body's end.
+        for (id, html) in [
+            ("dq", r#"<img src="cid:ref">"#),
+            ("sq", "<img src='cid:ref'>"),
+            ("css", "<div style=\"background:url(cid:ref)\">"),
+            ("space", "<img srcset=\"cid:ref 2x\">"),
+            ("end", "cid:ref"),
+            ("newline", "<img src=cid:ref\n>"),
+            ("upper", r#"<img src="CID:REF">"#),
+        ] {
+            message(&pool, id, Some(html), None).await;
+            part(&pool, id, "x.png", "image/png", Some("<ref>")).await;
+        }
+        let mut connection = pool.acquire().await.unwrap();
+        for id in [
+            "prefix", "dq", "sq", "css", "space", "end", "newline", "upper",
+        ] {
+            refresh(&mut connection, id).await.unwrap();
+        }
+        drop(connection);
+        assert_eq!(flags(&pool, "prefix").await, (1, 1));
+        for id in ["dq", "sq", "css", "space", "end", "newline", "upper"] {
+            assert_eq!(flags(&pool, id).await, (0, 0), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_boundary_repair_is_pending_and_recomputes() {
+        let pool = pool().await;
+        assert!(is_pending(&pool, &ATTACHMENT_CID_BOUNDARY_FLAGS)
+            .await
+            .unwrap());
+        message(&pool, "m", Some(r#"<img src="cid:part10">"#), None).await;
+        part(&pool, "m", "part1.png", "image/png", Some("<part1>")).await;
+        sqlx::query("UPDATE messages SET has_attachments = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE threads SET has_attachments = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_repair(&pool, &ATTACHMENT_CID_BOUNDARY_FLAGS, 2, None, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(flags(&pool, "m").await, (1, 1));
     }
 }
