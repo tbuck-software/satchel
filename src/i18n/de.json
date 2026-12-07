@@ -2775,6 +2775,8 @@
       "nothingToPrune": "Nichts zu löschen.",
       "platformExported": "Exportiert: {rows} Plattform-Datensätze aus {tables} Tabellen → {path}",
       "platformHint": "Konten, Signaturen, Vorlagen, Regeln, Kontakte und Kalender – alles außer den Mails.",
+      "platformImportHeldBack": "{count} Weiterleitungsregel, Webhook oder Plugin-Berechtigung wurde ausgeschaltet importiert; prüfen und einschalten, wenn du ihr vertraust. | {count} Weiterleitungsregeln, Webhooks oder Plugin-Berechtigungen wurden ausgeschaltet importiert; prüfen und einschalten, wenn du ihnen vertraust.",
+      "platformImportSkipped": "{count} Datensatz hat die Prüfung nicht bestanden und wurde übersprungen. | {count} Datensätze haben die Prüfung nicht bestanden und wurden übersprungen.",
       "platformImported": "Importiert: {rows} Plattform-Datensätze aus {tables} Tabellen.",
       "platformLabel": "Einstellungen & Daten",
       "pruneBackups": "Ältere löschen",

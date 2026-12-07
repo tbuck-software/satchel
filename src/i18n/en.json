@@ -2775,6 +2775,8 @@
       "nothingToPrune": "Nothing to delete.",
       "platformExported": "Exported: {rows} platform records from {tables} tables → {path}",
       "platformHint": "Accounts, signatures, templates, rules, contacts and calendar — everything but the mail.",
+      "platformImportHeldBack": "{count} forward rule, webhook or plugin permission was imported switched off; review and turn it on if you trust it. | {count} forward rules, webhooks or plugin permissions were imported switched off; review and turn them on if you trust them.",
+      "platformImportSkipped": "{count} record failed validation and was skipped. | {count} records failed validation and were skipped.",
       "platformImported": "Imported: {rows} platform records from {tables} tables.",
       "platformLabel": "Settings & data",
       "pruneBackups": "Delete older backups",

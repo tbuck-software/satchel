@@ -45,7 +45,7 @@ pub struct WebhookInput {
     pub secret: Option<String>,
 }
 
-fn validate_webhook_url(url: &str) -> CommandResult<()> {
+pub(crate) fn validate_webhook_url(url: &str) -> CommandResult<()> {
     let valid = reqwest::Url::parse(url).is_ok_and(|url| match url.scheme() {
         "https" => true,
         "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1")),

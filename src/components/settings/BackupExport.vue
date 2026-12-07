@@ -447,10 +447,17 @@ async function importPlatformNow() {
       return;
     }
     const result = await backendImportPlatformData({ path: selected });
-    status.value = t('settings.backup.platformImported', {
-      rows: result.row_count,
-      tables: result.table_count,
-    });
+    status.value = [
+      t('settings.backup.platformImported', { rows: result.row_count, tables: result.table_count }),
+      result.held_back_count > 0
+        ? t('settings.backup.platformImportHeldBack', { count: result.held_back_count }, result.held_back_count)
+        : '',
+      result.skipped_count > 0
+        ? t('settings.backup.platformImportSkipped', { count: result.skipped_count }, result.skipped_count)
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
   } catch (err) {
     reportError(err);
   } finally {
