@@ -28,6 +28,8 @@ const READY: &str = "satchel.restore-ready.json";
 const APPLYING: &str = "satchel.restore-applying.json";
 const PREVIOUS_STAGING: &str = ".satchel.restore-previous";
 const DATABASE: &str = "satchel.db";
+/// Prefix of the directory that keeps the profile a restore displaced.
+const REPLACED_PREFIX: &str = "satchel.db.replaced-";
 const APPLY_INCOMING_CUTOFF: &str = include_str!("backup/apply_incoming_cutoff.sql");
 const PROFILE_FILES: &[&str] = &[
     DATABASE,
@@ -182,6 +184,45 @@ pub fn restore_pending(profile: &Path) -> bool {
 /// An incomplete swap must be recovered before any live connections open.
 pub fn recovery_in_progress(profile: &Path) -> bool {
     profile.join(APPLYING).exists()
+}
+
+/// Removes displaced profiles older than `max_age`, always keeping the newest.
+/// Skipped while a restore is recovering: its manifest may still name one.
+pub fn prune_replaced_profiles(
+    profile: &Path,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+) -> usize {
+    if recovery_in_progress(profile) {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(profile) else {
+        return 0;
+    };
+    let mut copies: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(REPLACED_PREFIX)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    copies.sort_by_key(|copy| std::cmp::Reverse(copy.0));
+    let mut removed = 0;
+    for (modified, path) in copies.into_iter().skip(1) {
+        if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+            match fs::remove_dir_all(&path) {
+                Ok(()) => removed += 1,
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not remove an old displaced profile")
+                }
+            }
+        }
+    }
+    removed
 }
 
 pub fn cancel_restore(profile: &Path) -> Result<(), String> {
@@ -556,7 +597,7 @@ async fn recover_interrupted_apply(profile: &Path) -> Result<bool, String> {
             .previous
             .as_deref()
             .ok_or("missing restore recovery path")?;
-        if !previous.starts_with("satchel.db.replaced-") || previous.contains(['/', '\\']) {
+        if !previous.starts_with(REPLACED_PREFIX) || previous.contains(['/', '\\']) {
             return Err("invalid restore recovery path".into());
         }
         for name in PROFILE_FILES {
@@ -652,7 +693,12 @@ pub async fn apply_pending_restore(
     if manifest.key_hash.is_some() && current_key.map(key_hash) != manifest.key_hash {
         return Err("backend.errors.restoreActiveKeyChanged".into());
     }
-    let previous = format!("satchel.db.replaced-{}", uuid::Uuid::new_v4());
+    // UTC timestamp first so the copies sort by age; the suffix keeps names unique.
+    let previous = format!(
+        "{REPLACED_PREFIX}{}-{}",
+        chrono::Utc::now().format("%Y%m%dT%H%M%SZ"),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
     let backup = profile.join(&previous);
     stage_previous_profile(profile, &backup)?;
     manifest.previous = Some(previous);
@@ -830,7 +876,7 @@ mod tests {
                     entry
                         .file_name()
                         .to_string_lossy()
-                        .starts_with("satchel.db.replaced-")
+                        .starts_with(REPLACED_PREFIX)
                 })
                 .map(|entry| entry.path())
                 .collect::<Vec<_>>()
@@ -857,6 +903,13 @@ mod tests {
             b"live database"
         );
         assert!(!displaced[0].join("satchel.db-wal").exists());
+        // `satchel.db.replaced-<UTC timestamp>-<suffix>`
+        let name = displaced[0].file_name().unwrap().to_string_lossy();
+        let stamp = name.strip_prefix(REPLACED_PREFIX).unwrap();
+        assert!(
+            chrono::NaiveDateTime::parse_from_str(&stamp[..16], "%Y%m%dT%H%M%SZ").is_ok(),
+            "{name}"
+        );
         assert!(!staging.exists());
         assert!(!restore_pending(&profile));
     }
@@ -1650,5 +1703,46 @@ mod tests {
         assert!(apply_pending_restore(profile, None).await.is_err());
         assert_eq!(fs::read(live).unwrap(), b"unverified live database");
         assert!(recovery_in_progress(profile));
+    }
+
+    #[test]
+    fn old_displaced_profiles_are_pruned_but_the_newest_stays() {
+        use std::time::{Duration, SystemTime};
+        let profile = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            fs::create_dir(profile.path().join(format!("{REPLACED_PREFIX}{name}"))).unwrap();
+        }
+        fs::create_dir(profile.path().join("unrelated")).unwrap();
+        fs::write(profile.path().join(format!("{REPLACED_PREFIX}file")), b"x").unwrap();
+        let month = Duration::from_secs(30 * 24 * 3600);
+
+        assert_eq!(
+            prune_replaced_profiles(profile.path(), SystemTime::now(), month),
+            0
+        );
+
+        let later = SystemTime::now() + month + Duration::from_secs(3600);
+        fs::write(profile.path().join(APPLYING), b"{}").unwrap();
+        assert_eq!(prune_replaced_profiles(profile.path(), later, month), 0);
+        fs::remove_file(profile.path().join(APPLYING)).unwrap();
+
+        assert_eq!(prune_replaced_profiles(profile.path(), later, month), 2);
+        let left = fs::read_dir(profile.path())
+            .unwrap()
+            .filter(|entry| {
+                let entry = entry.as_ref().unwrap();
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(REPLACED_PREFIX)
+                    && entry.file_type().unwrap().is_dir()
+            })
+            .count();
+        assert_eq!(left, 1);
+        assert!(profile.path().join("unrelated").is_dir());
+        assert!(profile
+            .path()
+            .join(format!("{REPLACED_PREFIX}file"))
+            .is_file());
     }
 }

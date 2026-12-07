@@ -366,7 +366,9 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   die Datei landet als `satchel.db.restore-pending` neben der DB und wird beim
   nächsten Start vor dem Öffnen des Pools eingesetzt
   (`db::apply_pending_restore`); die verdrängte DB bleibt als
-  `satchel.db.replaced-<Zeit>` liegen.
+  `satchel.db.replaced-<UTC-Zeitstempel>-<Suffix>` liegen. Beim Start räumt
+  `backup::prune_replaced_profiles` Kopien auf, die älter als 30 Tage sind
+  (die neueste bleibt).
 
 ## Architekturentscheidungen
 
