@@ -218,7 +218,7 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
             v-for="contact in frequentContacts"
             :key="contact.email"
             :class="[
-              'group/contact relative h-[34px] min-w-0 rounded-sm transition-colors hover:bg-hover',
+              'group/contact contact-row relative min-w-0 rounded-sm transition-colors hover:bg-hover',
               isHighlightedContact(contact) ? 'bg-hover' : ''
             ]"
           >
@@ -403,18 +403,39 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
   scrollbar-gutter: stable;
 }
 
+.contact-row {
+  height: 34px;
+}
+
+/* The pin is a 44px target on touch; the row has to hold it without overlap. */
+@media (pointer: coarse) {
+  .contact-row {
+    height: 44px;
+  }
+}
+
+/* Inert while hidden: a tap on the empty end of the row opens the contact. */
 .contact-pin {
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
-.group\/contact:hover .contact-pin,
 .contact-pin:focus-visible {
   opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .group\/contact:hover .contact-pin {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .contact-pin--pinned {
   opacity: 1;
+  pointer-events: auto;
   color: var(--accent-amber);
 }
 

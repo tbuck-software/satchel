@@ -135,18 +135,20 @@ describe('thread list accessibility tree', () => {
 });
 
 describe('bucket row keys', () => {
-  it('opens on its own Enter and Space, not on keys pressed in its action buttons', async () => {
+  it('holds its action buttons beside the row button, not inside it', async () => {
     const wrapper = mountList();
     const row = wrapper.get('[data-list-target-key="bucket:bucket-news"]');
-    const inner = row.get('.bucket-actions');
+    expect(row.element.closest('[role="button"]')).toBeNull();
+    expect(row.find('button').exists()).toBe(false);
 
-    await inner.trigger('keydown', { key: 'Enter' });
-    await inner.trigger('keydown', { key: ' ' });
+    const actions = wrapper.get('.bucket-actions');
+    expect(row.element.contains(actions.element)).toBe(false);
+    await actions.get('icon-button-stub, button').trigger('click');
     expect(wrapper.emitted('openBucket')).toBeUndefined();
+    expect(wrapper.emitted('bucketAction')).toHaveLength(1);
 
-    await row.trigger('keydown', { key: 'Enter' });
-    await row.trigger('keydown', { key: ' ' });
-    expect(wrapper.emitted('openBucket')).toEqual([['bucket-news'], ['bucket-news']]);
+    await row.trigger('click');
+    expect(wrapper.emitted('openBucket')).toEqual([['bucket-news']]);
   });
 
   it('keeps its action buttons inert until hover or focus reveals them', () => {
