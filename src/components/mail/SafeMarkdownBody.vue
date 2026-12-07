@@ -181,7 +181,7 @@ function closeImagePreview() {
   overflow-wrap: anywhere;
   word-break: break-word;
   border-radius: 2px;
-  color: color-mix(in srgb, var(--accent-primary) 82%, var(--text-primary));
+  color: var(--text-accent);
   text-decoration: underline;
   text-decoration-color: transparent;
   text-underline-offset: 0.18em;
@@ -190,13 +190,13 @@ function closeImagePreview() {
 
 .safe-markdown :deep(.md-link:hover),
 .safe-markdown :deep(.md-link:focus-visible) {
-  color: var(--accent-primary);
+  color: color-mix(in srgb, var(--text-accent) 80%, var(--text-primary));
   text-decoration-color: currentColor;
 }
 
 .safe-markdown :deep(.md-link:active) {
   background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
-  color: color-mix(in srgb, var(--accent-primary) 72%, white);
+  color: color-mix(in srgb, var(--text-accent) 70%, var(--text-primary));
 }
 
 .safe-markdown :deep(.md-link:focus-visible) {

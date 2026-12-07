@@ -429,7 +429,7 @@ describe('OutboxView', () => {
     rejectCancel(new Error('offline'));
     await flushPromises();
 
-    expect(harness.toast.error).toHaveBeenCalledWith('Could not discard it: Error: offline');
+    expect(harness.toast.error).toHaveBeenCalledWith('Could not discard it: offline');
     expect(discardButton.attributes('disabled')).toBeUndefined();
   });
 

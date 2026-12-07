@@ -11,6 +11,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useMailEvents } from '@/composables/useMailEvents';
 import { splitHighlight, type HighlightSegment } from '@/utils/highlight';
 import { t } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 export interface SearchResult {
   messageId: string;
@@ -261,7 +262,7 @@ export function useSearch(options?: {
       if (id !== requestId) return;
       results.value = [];
       warnings.value = [];
-      errorText.value = err instanceof Error ? err.message : t('search.failed');
+      errorText.value = backendErrorLabel(err, t('search.failed'));
     } finally {
       if (id === requestId) {
         endLoading();
@@ -341,7 +342,7 @@ export function useSearch(options?: {
       cursor = response.next_cursor ?? null;
       hasMore.value = response.has_more && cursor !== null;
     } catch (error) {
-      if (id === requestId) errorText.value = error instanceof Error ? error.message : t('search.failed');
+      if (id === requestId) errorText.value = backendErrorLabel(error, t('search.failed'));
     } finally {
       if (id === requestId) loadingMore.value = false;
     }

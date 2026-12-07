@@ -90,7 +90,7 @@ window.__setSatchelRenderFidelityPayload = async (nextPayload: RenderFidelityPay
   width: fit-content;
   border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
   padding: 3px 8px;
   font-size: var(--font-size-sm);
   font-weight: var(--weight-strong);

@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { scrollBehavior } from '@/utils/scrollBehavior';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { writeClipboardText } from '@/services/clipboard';
 import { useConnectionStore } from '@/stores/connection';
 import { useAccountsStore } from '@/stores/accounts';
 import CardButton from '@/components/ui/CardButton.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { Check, ChevronUp, Circle, Clock, Copy, Download, Layers, Pencil, Plus, Trash2 } from 'lucide';
+import { Check, ChevronUp, Circle, Clock, Copy, Download, Layers, Pencil, Plus, Trash2, X } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { saveAttachmentWithDialog } from '@/utils/saveAttachment';
 import { useThreadReply } from '@/composables/useThreadReply';
@@ -23,7 +25,7 @@ import EmptyState from '@/components/ui/EmptyState.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import SkeletonRow from '@/components/ui/SkeletonRow.vue';
-import SnoozePicker from '@/components/navigation/SnoozePicker.vue';
+import { useUiStore } from '@/stores/ui';
 import TopicFeedItem from '@/components/topics/TopicFeedItem.vue';
 
 const accounts = useAccountsStore();
@@ -166,7 +168,7 @@ function onScroll() {
 }
 
 function scrollToTop() {
-  scrollEl.value?.scrollTo({ top: 0, behavior: 'smooth' });
+  scrollEl.value?.scrollTo({ top: 0, behavior: scrollBehavior() });
 }
 
 function scrollToBottom() {
@@ -214,7 +216,7 @@ async function onFilesPicked(event: Event) {
         : t('topics.toast.filesAdded', { count: files.length }),
     );
   } catch (error) {
-    toast.error(t('topics.toast.fileSaveFailed', { error: String(error) }));
+    toast.error(t('topics.toast.fileSaveFailed', { error: backendErrorLabel(error) }));
   } finally {
     uploadingFiles.value = false;
   }
@@ -225,7 +227,7 @@ async function downloadTopicFile(file: TopicFile) {
     const data = await topics.downloadFile(file.id);
     await saveAttachmentWithDialog(data.filename || file.filename, data.data_base64);
   } catch (error) {
-    toast.error(t('topics.toast.fileSaveFailed', { error: String(error) }));
+    toast.error(t('topics.toast.fileSaveFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -505,7 +507,11 @@ function replyToThread(threadId: string) {
 }
 
 // ── Wiedervorlage: a follow-up date, like snoozing a thread ────────────────
-const duePickerOpen = ref(false);
+const ui = useUiStore();
+
+function pickDueDate() {
+  ui.openReminder([], { title: t('topics.detail.dueAdd'), onChoose: (date) => void setDueDate(date) });
+}
 
 const dueLabel = computed(() => {
   const value = topic.value?.due_date;
@@ -528,7 +534,6 @@ const isDue = computed(() => {
 
 async function setDueDate(value: string | null) {
   if (!topic.value) return;
-  duePickerOpen.value = false;
   try {
     await topics.upsert({ ...topic.value, due_date: value });
     toast.success(value ? t('topics.toast.dueSet') : t('topics.toast.dueCleared'));
@@ -644,13 +649,11 @@ async function copyAsMarkdown() {
             <IconButton
               size="md"
               :tone="isDue ? 'warning' : 'default'"
-              :active="duePickerOpen"
               :title="topic.due_date ? $t('topics.detail.dueSet', { date: dueLabel }) : $t('topics.detail.dueAdd')"
-              @click="duePickerOpen = !duePickerOpen"
+              @click="pickDueDate"
             >
               <AppIcon :icon="Clock" />
             </IconButton>
-            <SnoozePicker :open="duePickerOpen" @choose="setDueDate($event)" @close="duePickerOpen = false" />
           </span>
           <IconButton size="md" :title="$t('topics.detail.copyMarkdown')" @click="void copyAsMarkdown()">
             <AppIcon :icon="Copy" />
@@ -678,7 +681,7 @@ async function copyAsMarkdown() {
           <span v-if="topic.due_date" class="due-chip" :class="{ 'due-chip--due': isDue }">
             <AppIcon size="sm" :icon="Clock" />
             {{ dueLabel }}
-            <IconButton class="due-chip__clear" :title="$t('topics.detail.dueClear')" @click="void setDueDate(null)">×</IconButton>
+            <IconButton class="due-chip__clear" :title="$t('topics.detail.dueClear')" @click="void setDueDate(null)"><AppIcon size="sm" :icon="X" /></IconButton>
           </span>
           <div v-if="participants.length > 1" class="participants" role="group" :aria-label="$t('topics.detail.participants')">
             <CardButton
@@ -1085,7 +1088,7 @@ async function copyAsMarkdown() {
   padding: 2px 8px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-xs);
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
@@ -45,7 +46,7 @@ async function importPem() {
     panel.value = null;
   } catch (err) {
     status.value = t('settings.smime.importFailed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     });
   }
 }
@@ -77,7 +78,7 @@ async function importPkcs12(event: Event) {
     panel.value = null;
   } catch (err) {
     status.value = t('settings.smime.pkcs12ImportFailed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     });
   } finally {
     input.value = '';
@@ -99,7 +100,7 @@ async function generateSelfSigned() {
     panel.value = null;
   } catch (err) {
     status.value = t('settings.smime.generateFailed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     });
   } finally {
     generating.value = false;
@@ -122,7 +123,7 @@ async function unlock(cert: BackendSmimeCert) {
     status.value = t('settings.smime.unlockedStatus');
   } catch (err) {
     status.value = t('settings.smime.unlockFailed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     });
   }
 }

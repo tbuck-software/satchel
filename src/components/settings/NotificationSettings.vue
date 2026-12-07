@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -141,7 +142,7 @@ async function save() {
     status.value = t('settings.notifications.saved');
   } catch (err) {
     saveFailed.value = true;
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 </script>

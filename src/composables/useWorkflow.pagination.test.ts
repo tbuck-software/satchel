@@ -338,6 +338,21 @@ describe('useWorkflow concurrent-transition convergence', () => {
     ]);
   });
 
+  it('turns a message key in the failed array into text, keeping the key for grouping', async () => {
+    const threads = useThreadsStore();
+    const workflow = useWorkflow();
+    await threads.load();
+    transitionThreads.mockImplementation(async (input) => failAll('backend.errors.mailMovePending')(input) as never);
+
+    const pending = workflow.transitionMany(['t0'], 'done', 'manual', undefined, { refresh: false });
+    await vi.advanceTimersByTimeAsync(THREAD_LEAVE_MS);
+    await pending;
+
+    const toast = useToast().state.toasts[0]!;
+    expect(toast.groupKey).toBe('workflow-error:done:backend.errors.mailMovePending');
+    expect(toast.message).not.toContain('backend.errors');
+  });
+
   it('rolls the whole batch back when the round trip itself fails', async () => {
     const threads = useThreadsStore();
     const workflow = useWorkflow();

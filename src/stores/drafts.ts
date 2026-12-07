@@ -37,7 +37,7 @@ export const useDraftsStore = defineStore('drafts', () => {
     if (!backendCommandsAvailable()) return;
     const errorRevision = saveErrorRevision;
     await loader.load(backendListDrafts, (rows) => { items.value = rows; }, (err) => {
-      if (errorRevision === saveErrorRevision) lastError.value = err instanceof Error ? err.message : String(err);
+      if (errorRevision === saveErrorRevision) lastError.value = backendErrorLabel(err);
       connectionStore.reportBackendError('drafts', err);
     }, () => {
       if (errorRevision === saveErrorRevision) lastError.value = null;
@@ -59,7 +59,7 @@ export const useDraftsStore = defineStore('drafts', () => {
         return draft;
       } catch (err) {
         saveErrorRevision++;
-        lastError.value = err instanceof Error ? err.message : String(err);
+        lastError.value = backendErrorLabel(err);
         throw err;
       }
     });

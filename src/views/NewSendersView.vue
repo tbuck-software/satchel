@@ -1,7 +1,13 @@
 <script setup lang="ts">
+import { Ban, Check, ChevronLeft, Globe } from 'lucide';
+import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
+import CountBadge from '@/components/ui/CountBadge.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
 import IconButton from '@/components/ui/IconButton.vue';
+import PaneHeader from '@/components/ui/PaneHeader.vue';
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { registerListKeyboardNavigation } from '@/composables/useListKeyboardNavigation';
@@ -98,76 +104,80 @@ async function block(sender: NewSenderGroup) {
 
 <template>
   <section class="new-senders-view">
-    <header>
-      <AppButton @click="router.push({ name: 'inbox' })" variant="ghost" size="sm">{{ $t('newSenders.backToInbox') }}</AppButton>
-      <div>
-        <p>{{ $t('newSenders.eyebrow') }}</p>
-        <h2>{{ $t('newSenders.title') }}</h2>
-      </div>
-      <span>{{ threads.newSenderStack?.count ?? 0 }}</span>
-    </header>
+    <PaneHeader :title="$t('newSenders.title')" :count="threads.newSenderStack?.count ?? 0">
+      <template #leading>
+        <IconButton size="sm" :title="$t('newSenders.backToInbox')" @click="router.push({ name: 'inbox' })">
+          <AppIcon size="sm" :icon="ChevronLeft" />
+        </IconButton>
+      </template>
+    </PaneHeader>
 
-    <div v-if="threads.newSenderStack?.senders.length" class="bulk-actions">
-      <div>
-        <strong v-if="!settings.senderReviewStartedAt">{{ $t('newSenders.bulk.existingTitle') }}</strong>
-        <strong v-else>{{ $t('newSenders.bulk.manyTitle') }}</strong>
-        <span v-if="!settings.senderReviewStartedAt">{{ $t('newSenders.bulk.existingHint') }}</span>
-        <span v-else>{{ $t('newSenders.bulk.manyHint') }}</span>
-      </div>
-      <AppButton v-if="!settings.senderReviewStartedAt" class="primary" @click="acceptExisting" variant="primary" size="sm">
-        {{ $t('newSenders.bulk.acceptExisting', threads.newSenderStack.count) }}
-      </AppButton>
-      <AppButton v-else class="primary" @click="acceptAll" variant="primary" size="sm">{{ $t('newSenders.bulk.acceptAll') }}</AppButton>
-    </div>
+    <div class="new-senders-view__body">
+      <AppBanner
+        v-if="threads.newSenderStack?.senders.length"
+        variant="card"
+        tone="info"
+        :title="!settings.senderReviewStartedAt ? $t('newSenders.bulk.existingTitle') : $t('newSenders.bulk.manyTitle')"
+        :detail="!settings.senderReviewStartedAt ? $t('newSenders.bulk.existingHint') : $t('newSenders.bulk.manyHint')"
+      >
+        <template #actions>
+          <AppButton v-if="!settings.senderReviewStartedAt" @click="acceptExisting" variant="primary" size="sm">
+            {{ $t('thread.newSenders.acceptExisting', threads.newSenderStack.count) }}
+          </AppButton>
+          <AppButton v-else @click="acceptAll" variant="primary" size="sm">{{ $t('newSenders.bulk.acceptAll') }}</AppButton>
+        </template>
+      </AppBanner>
 
-    <div v-if="senders.length" ref="listRef" class="sender-list">
-      <article v-for="(sender, index) in senders" :key="sender.id">
-        <Avatar :name="sender.senderName" :email="sender.senderEmail" :size="42" />
-        <CardButton class="sender-copy" @focus="focusIndex = index" @click="openSender(sender)">
-          <strong>{{ sender.senderName }}</strong>
-          <span>{{ sender.senderEmail }}</span>
-          <span v-if="sender.spoofingText" class="spoofing">{{ sender.spoofingText }}</span>
-          <span v-else>{{ sender.subject || sender.previewText }}</span>
-        </CardButton>
-        <span v-if="sender.count > 1" class="count">{{ sender.count }}</span>
-        <div class="actions">
-          <IconButton class="accept" :title="$t('newSenders.allow')" @click="accept(sender)">✓</IconButton>
-          <IconButton
-            v-if="allowableDomain(sender)"
-            class="domain"
-            :title="$t('newSenders.allowDomain', { domain: allowableDomain(sender) })"
-            @click="acceptDomain(allowableDomain(sender))"
-          >@</IconButton>
-          <IconButton :title="$t('newSenders.block')" @click="block(sender)">×</IconButton>
-        </div>
-      </article>
+      <div v-if="senders.length" ref="listRef" class="new-senders-view__list">
+        <article v-for="(sender, index) in senders" :key="sender.id" class="sender-row">
+          <Avatar :name="sender.senderName" :email="sender.senderEmail" :size="36" />
+          <CardButton class="sender-copy" @focus="focusIndex = index" @click="openSender(sender)">
+            <strong class="sender-copy__name">
+              {{ sender.senderName }}
+              <CountBadge v-if="sender.count > 1" :value="sender.count" />
+            </strong>
+            <span>{{ sender.senderEmail }}</span>
+            <span v-if="sender.spoofingText" class="spoofing">{{ sender.spoofingText }}</span>
+            <span v-else>{{ sender.subject || sender.previewText }}</span>
+          </CardButton>
+          <div class="sender-row__actions">
+            <AppButton :title="$t('thread.newSenders.allowTitle')" @click="accept(sender)" variant="secondary" size="sm">
+              <template #icon><AppIcon :icon="Check" size="sm" /></template>
+              {{ $t('thread.newSenders.allow') }}
+            </AppButton>
+            <IconButton
+              v-if="allowableDomain(sender)"
+              :title="$t('thread.newSenders.allowDomainTitle', { domain: allowableDomain(sender) })"
+              @click="acceptDomain(allowableDomain(sender))"
+            >
+              <AppIcon size="sm" :icon="Globe" />
+            </IconButton>
+            <AppButton :title="$t('thread.actions.blockSender')" @click="block(sender)" variant="secondary" size="sm">
+              <template #icon><AppIcon :icon="Ban" size="sm" /></template>
+              {{ $t('common.block') }}
+            </AppButton>
+          </div>
+        </article>
+      </div>
+      <EmptyState v-else :title="$t('newSenders.empty')" />
     </div>
-    <p v-else class="empty">{{ $t('newSenders.empty') }}</p>
   </section>
 </template>
 
 <style scoped>
-.new-senders-view { height:100%; overflow:auto; padding:28px; color:var(--text-primary); }
-header { max-width:760px; margin:0 auto 20px; display:grid; grid-template-columns:auto 1fr auto; gap:16px; align-items:center; }
-header button { border:0; background:transparent; color:var(--accent-primary); cursor:pointer; }
-header p { margin:0 0 3px; color:var(--accent-primary); font-size: var(--font-size-2xs); font-weight: var(--weight-bold); letter-spacing:.1em; text-transform:uppercase; }
-h2 { margin:0; font-size:26px; }
-header > span { min-width:34px; padding:5px 9px; border-radius: var(--radius-full); background:var(--bg-raised); text-align:center; font-weight: var(--weight-bold); }
-.sender-list { max-width:760px; margin:0 auto; display:grid; gap:6px; }
-.bulk-actions { max-width:760px; margin:0 auto 16px; display:flex; align-items:center; justify-content:space-between; gap:18px; padding:14px 16px; border:1px solid color-mix(in srgb,var(--accent-primary) 32%,var(--border-color-muted)); border-radius: var(--radius-md); background:color-mix(in srgb,var(--accent-primary) 10%,var(--bg-surface)); }
-.bulk-actions div { min-width:0; display:grid; gap:3px; }
-.bulk-actions span { color:var(--text-tertiary); font-size: var(--font-size-xs); }
-.bulk-actions button { flex:none; border:0; border-radius: var(--radius-sm); padding:9px 12px; background:var(--accent-primary); color: var(--text-on-accent); font:inherit; font-size: var(--font-size-xs); font-weight: var(--weight-bold); cursor:pointer; }
-article { display:grid; grid-template-columns:42px minmax(0,1fr) auto auto; gap:12px; align-items:center; padding:12px 14px; border:1px solid var(--border-color-muted); border-radius: var(--radius-md); background:var(--bg-surface); }
-.sender-copy { min-width:0; display:grid; gap:2px; border:0; background:transparent; color:inherit; text-align:left; cursor:pointer; }
-.sender-copy strong,.sender-copy span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.sender-copy span { color:var(--text-tertiary); font-size: var(--font-size-xs); }
-.sender-copy span.spoofing { color:var(--accent-red); }
-.count { color:var(--text-tertiary); font-size: var(--font-size-xs); }
-.actions { display:flex; gap:6px; }
-.actions button { width:34px; height:34px; border:0; border-radius:50%; background:var(--bg-overlay); color:var(--text-secondary); cursor:pointer; font-size:18px; }
-.actions .accept { background:var(--accent-primary); color: var(--text-on-accent); }
-.actions .domain { font-size: var(--font-size-lg); color:var(--accent-primary); background:color-mix(in srgb, var(--accent-primary) 12%, var(--bg-overlay)); }
-.empty { margin:80px auto; text-align:center; color:var(--text-tertiary); }
-@media (max-width: 620px) { .bulk-actions { align-items:stretch; flex-direction:column; } .bulk-actions button { width:100%; } }
+.new-senders-view { display: flex; height: 100%; flex-direction: column; overflow: hidden; color: var(--text-primary); }
+.new-senders-view__body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-xl); }
+.new-senders-view__body > * { max-width: 760px; margin-inline: auto; }
+.new-senders-view__list { display: grid; gap: var(--space-1-5); margin-top: var(--space-md); }
+.sender-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: var(--space-md); align-items: center; padding: var(--space-md) var(--space-3-5); border: 1px solid var(--border-color-muted); border-radius: var(--radius-md); background: var(--bg-surface); }
+.sender-copy { min-width: 0; display: grid; gap: var(--space-2xs); text-align: left; }
+.sender-copy__name { display: flex; align-items: center; gap: var(--space-1-5); min-width: 0; }
+.sender-copy > strong, .sender-copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sender-copy > span { color: var(--text-tertiary); font-size: var(--font-size-xs); }
+.sender-copy > span.spoofing { color: var(--accent-red-soft); }
+.sender-row__actions { display: flex; align-items: center; gap: var(--space-1-5); }
+@media (max-width: 620px) {
+  .sender-row { grid-template-columns: 36px minmax(0, 1fr); }
+  .sender-row__actions { grid-column: 1 / -1; justify-content: flex-end; }
+}
 </style>

@@ -19,6 +19,7 @@ import type { createThreadActionQueue } from './threadActionQueue';
 import type { StateSnapshot } from './useThreadActions';
 import type { WorkflowState } from '@/types/workflow';
 import { t, tc } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
  * Threads per request, the backend's `SWEEP_BATCH`. A sweep of thousands of
@@ -70,7 +71,7 @@ export async function runSenderSweep(ctx: SenderSweepContext, input: SenderSweep
       older_than_days: null,
     });
   } catch (error) {
-    ctx.toast.error(error instanceof Error ? error.message : t('sweep.result.failed'));
+    ctx.toast.error(backendErrorLabel(error, t('sweep.result.failed')));
     return 0;
   }
   if (targets.length === 0) {
@@ -126,7 +127,7 @@ function trashSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): Pro
         receipts.push(await ctx.threads.trashThreads(batch));
       } catch (error) {
         // The batches before this one stand; their Undo follows below.
-        ctx.toast.error(error instanceof Error ? error.message : t('thread.result.trashFailed'));
+        ctx.toast.error(backendErrorLabel(error, t('thread.result.trashFailed')));
         break;
       }
     }
@@ -157,7 +158,7 @@ function trashSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): Pro
             await ctx.refreshLists();
             return true;
           } catch (err) {
-            ctx.toast.error(err instanceof Error ? err.message : t('thread.result.restoreFailed'));
+            ctx.toast.error(backendErrorLabel(err, t('thread.result.restoreFailed')));
             await ctx.refreshLists();
             return false;
           }

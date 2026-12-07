@@ -193,7 +193,7 @@ async function retry(item: BackendOutboxItem) {
     await outbox.retry(item.id);
     toast.success(t('outbox.retried'));
   } catch (err) {
-    toast.error(t('outbox.retryFailed', { error: String(err) }));
+    toast.error(t('outbox.retryFailed', { error: backendErrorLabel(err) }));
   } finally {
     const next = new Set(busy.value);
     next.delete(item.id);
@@ -257,7 +257,7 @@ async function cancel(item: BackendOutboxItem) {
     await outbox.cancel(item.id);
     toast.info(t(isDeliveryWarning(item) ? 'outbox.dismissed' : 'outbox.cancelled'));
   } catch (err) {
-    toast.error(t('outbox.cancelFailed', { error: String(err) }));
+    toast.error(t('outbox.cancelFailed', { error: backendErrorLabel(err) }));
   } finally {
     const next = new Set(busy.value);
     next.delete(item.id);

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppIcon from '@/components/ui/AppIcon.vue';
+import { X } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
 import { writeClipboardText } from '@/services/clipboard';
 import { useDismissable } from '@/composables/useDismissable';
@@ -164,7 +166,7 @@ useDismissable(() => props.open, () => emit('close'));
               <span v-if="subject" class="subject">{{ subject }}</span>
             </div>
             <span v-if="sizeLabel" class="size">{{ sizeLabel }}</span>
-            <IconButton class="close" :title="$t('common.close')" @click="emit('close')">✕</IconButton>
+            <IconButton class="close" :title="$t('common.close')" @click="emit('close')"><AppIcon size="sm" :icon="X" /></IconButton>
           </header>
 
           <nav v-if="!loading && !errorText" class="tabs" role="tablist">

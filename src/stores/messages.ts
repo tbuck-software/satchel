@@ -931,7 +931,7 @@ export const useMessagesStore = defineStore('messages', () => {
       if (threadLoadVersions.get(threadId) !== version) {
         return;
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const message = backendErrorLabel(error);
       const failedIds = new Set(messageIds);
       const current = messagesByThread.value[threadId] ?? [];
       messagesByThread.value = {
@@ -1179,7 +1179,7 @@ export const useMessagesStore = defineStore('messages', () => {
       }
     } catch (error) {
       rowsByMessage = null;
-      listingError = error instanceof Error ? error.message : String(error);
+      listingError = backendErrorLabel(error);
     }
 
     try {

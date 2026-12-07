@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -30,7 +31,7 @@ async function toggleQuit(value: boolean) {
     await backendSetQuitOnClose(value);
     status.value = t('settings.tray.updated');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 
@@ -40,7 +41,7 @@ async function toggleStartMinimized(value: boolean) {
     await backendSetStartMinimized(value);
     status.value = t('settings.tray.updated');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 
@@ -50,7 +51,7 @@ async function toggleAutostart(value: boolean) {
     await backendSetAutostart(value);
     status.value = t('settings.tray.updated');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 </script>

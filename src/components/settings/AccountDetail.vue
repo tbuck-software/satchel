@@ -671,7 +671,7 @@ async function removeAccount() {
 }
 
 .account-detail__busy {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .account-detail__error {

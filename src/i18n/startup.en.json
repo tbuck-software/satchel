@@ -863,9 +863,9 @@
     "commandPalette": "Search & commands",
     "composeMessage": "Write a new message",
     "composeNewWindow": "New email (Shift-click for a separate window)",
-    "contactLabel": "{name}, {count} conversations",
+    "contactLabel": "{name}, one conversation | {name}, {count} conversations",
     "contactPinned": "Pinned",
-    "contactSummary": "{name} <{email}> · {count} conversations",
+    "contactSummary": "{name} <{email}> · one conversation | {name} <{email}> · {count} conversations",
     "contacts": "Contacts",
     "feedsAndSources": "Feeds & sources",
     "folders": {

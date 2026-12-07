@@ -1270,7 +1270,7 @@ function acceptExistingSenders() {
 
 .category-tab.active .count {
   background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 

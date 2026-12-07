@@ -147,7 +147,7 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
 .menu-item__state {
   width: 14px;
   height: 14px;
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .menu-item__state--chevron {

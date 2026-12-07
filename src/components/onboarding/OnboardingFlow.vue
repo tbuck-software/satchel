@@ -3,7 +3,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { Check, Lock, X } from 'lucide';
+import { ArrowRight, Check, Lock, RotateCw, X } from 'lucide';
 import { useSettingsStore } from '@/stores/settings';
 import { useAccountsStore } from '@/stores/accounts';
 import { useContactsStore } from '@/stores/contacts';
@@ -846,7 +846,7 @@ function finish() {
                   <AppButton v-if="isAccountSetup" class="text-action" @click="cancelAccountSetup" variant="ghost" size="sm">{{ $t('common.cancel') }}</AppButton>
                   <AppButton v-if="!isAccountSetup" class="text-action" @click="skipAccount" variant="ghost" size="sm">{{ $t('onboarding.account.later') }}</AppButton>
                   <AppButton type="submit" class="primary-action" :disabled="!canStart || busy" variant="primary" size="sm">
-                    {{ usesPassword ? $t('onboarding.account.connectAuto') : $t('onboarding.account.signInSecurely') }} <span>→</span>
+                    {{ usesPassword ? $t('onboarding.account.connectAuto') : $t('onboarding.account.signInSecurely') }} <AppIcon size="sm" :icon="ArrowRight" />
                   </AppButton>
                 </div>
               </form>
@@ -938,7 +938,7 @@ function finish() {
                     >
                       {{ testBusy ? $t('onboarding.connection.testing') : $t('onboarding.connection.test') }}
                     </AppButton>
-                    <AppButton class="primary-action compact" :disabled="testBusy" @click="runDiscovery(true)" variant="primary" size="sm">{{ $t('onboarding.connection.recheck') }} <span>↻</span></AppButton>
+                    <AppButton class="primary-action compact" :disabled="testBusy" @click="runDiscovery(true)" variant="primary" size="sm">{{ $t('onboarding.connection.recheck') }} <AppIcon size="sm" :icon="RotateCw" /></AppButton>
                   </span>
                 </div>
                 <AppButton v-if="pendingReceiveOnly" :disabled="testBusy" variant="secondary" size="sm" @click="continueReceiveOnly()">
@@ -972,21 +972,21 @@ function finish() {
                 />
               </div>
 
-              <div class="actions-row end"><AppButton class="primary-action" @click="next" variant="primary" size="sm">{{ $t('common.next') }} <span>→</span></AppButton></div>
+              <div class="actions-row end"><AppButton class="primary-action" @click="next" variant="primary" size="sm">{{ $t('common.next') }} <AppIcon size="sm" :icon="ArrowRight" /></AppButton></div>
             </div>
 
             <div v-else key="ready" class="panel ready-panel">
-              <div class="ready-seal"><span>✓</span></div>
+              <div class="ready-seal"><span><AppIcon size="lg" :icon="Check" /></span></div>
               <h2>{{ connectedEmail ? $t('onboarding.ready.accountTitle') : $t('onboarding.ready.title') }}</h2>
               <p class="panel-copy">{{ connectedEmail ? $t('onboarding.ready.accountCopy') : $t('onboarding.ready.copy') }}</p>
 
               <div v-if="connectedEmail" class="completion-card">
                 <div class="completion-account"><span>{{ connectedEmail.charAt(0).toUpperCase() }}</span><div><strong>{{ connectedEmail }}</strong><small>{{ completionSummary }}</small></div></div>
-                <div v-if="connectedServices.length > 0" class="completion-checks"><span v-for="service in connectedServices" :key="service.kind">✓ {{ service.label }}</span></div>
+                <div v-if="connectedServices.length > 0" class="completion-checks"><span v-for="service in connectedServices" :key="service.kind"><AppIcon size="sm" :icon="Check" /> {{ service.label }}</span></div>
               </div>
 
               <div class="ready-actions">
-                <AppButton class="primary-action launch" @click="finish" variant="primary" size="sm">{{ isAccountSetup ? $t('onboarding.ready.toAccounts') : $t('onboarding.ready.openSatchel') }} <span>→</span></AppButton>
+                <AppButton class="primary-action launch" @click="finish" variant="primary" size="sm">{{ isAccountSetup ? $t('onboarding.ready.toAccounts') : $t('onboarding.ready.openSatchel') }} <AppIcon size="sm" :icon="ArrowRight" /></AppButton>
                 <AppButton v-if="hasTauri && !isAccountSetup" class="text-action" :disabled="contacts.avatarSyncRunning" @click="importContactPhotos" variant="ghost" size="sm">
                   {{ contacts.avatarSyncRunning ? $t('onboarding.ready.importingPhotos') : $t('onboarding.ready.importPhotos') }}
                 </AppButton>
@@ -1015,13 +1015,13 @@ function finish() {
 }
 
 .account-setup-shell {
-  background: color-mix(in srgb, rgb(5 10 18) 74%, transparent);
+  background: var(--bg-backdrop);
   backdrop-filter: blur(12px) saturate(.86);
 }
 
 .account-setup-shell .wizard-frame {
   min-height: min(620px, calc(100vh - 72px));
-  box-shadow: 0 42px 120px rgb(0 0 0 / .5), inset 0 1px rgb(255 255 255 / .04);
+  box-shadow: var(--shadow-lg), inset 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 
 .backdrop-grid {
@@ -1048,7 +1048,7 @@ function finish() {
   border: 1px solid color-mix(in srgb, var(--border-color) 82%, var(--accent-primary));
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
-  box-shadow: 0 36px 100px rgb(0 0 0 / .32), inset 0 1px rgb(255 255 255 / .035);
+  box-shadow: var(--shadow-lg), inset 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
   backdrop-filter: blur(24px);
 }
 
@@ -1081,8 +1081,8 @@ function finish() {
 }
 
 .brand-mark { display: flex; align-items: center; gap: 11px; font-weight: var(--weight-bold); letter-spacing: -.02em; }
-.brand-glyph { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px 9px 9px 3px; color: var(--text-on-accent); background: linear-gradient(145deg, var(--accent-primary), color-mix(in srgb, var(--accent-primary) 55%, var(--accent-cyan))); box-shadow: 0 7px 22px color-mix(in srgb, var(--accent-primary) 28%, transparent); }
-.brand-word { font-size: 16px; }
+.brand-glyph { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-sm) var(--radius-sm) var(--radius-sm) var(--radius-xs); color: var(--text-on-accent); background: linear-gradient(145deg, var(--accent-primary), color-mix(in srgb, var(--accent-primary) 55%, var(--accent-cyan))); box-shadow: 0 7px 22px color-mix(in srgb, var(--accent-primary) 28%, transparent); }
+.brand-word { font-size: var(--font-size-xl); }
 
 .step-list { display: grid; gap: 0; margin: 72px 0 0; padding: 0; list-style: none; }
 .step-list li { position: relative; display: flex; align-items: center; gap: 12px; min-height: 52px; color: var(--text-tertiary); font-size: var(--font-size-sm); transition: color var(--duration-slow) var(--ease-out); }
@@ -1091,22 +1091,21 @@ function finish() {
 .step-list li.active { color: var(--text-primary); font-weight: var(--weight-semibold); }
 .step-list li.done { color: var(--text-secondary); }
 .step-index { position: relative; z-index: 1; display: grid; place-items: center; width: 29px; height: 29px; flex: 0 0 29px; border: 1px solid var(--border-color); border-radius: 50%; background: var(--bg-raised); color: var(--text-tertiary); font-size: var(--font-size-2xs); }
-.active .step-index { border-color: var(--accent-primary); color: var(--accent-primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-primary) 10%, transparent); }
-.done .step-index { border-color: color-mix(in srgb, var(--accent-primary) 60%, transparent); color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-raised)); }
+.active .step-index { border-color: var(--accent-primary); color: var(--text-accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-primary) 10%, transparent); }
+.done .step-index { border-color: color-mix(in srgb, var(--accent-primary) 60%, transparent); color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-raised)); }
 
 .privacy-note { display: flex; gap: 9px; margin-top: auto; color: var(--text-tertiary); font-size: var(--font-size-3xs); line-height: 1.45; }
 .privacy-note svg { flex: 0 0 auto; margin-top: 1px; color: var(--accent-green); }
 
 .wizard-content { position: relative; display: grid; min-width: 0; padding: 68px 74px 54px; }
 .progress-track { position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--border-color-muted); }
-.progress-fill { height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--accent-primary), var(--accent-cyan)); transition: width var(--duration-slow) var(--ease-out); }
+.progress-fill { height: 100%; border-radius: var(--radius-full); background: linear-gradient(90deg, var(--accent-primary), var(--accent-cyan)); transition: width var(--duration-slow) var(--ease-out); }
 .panel { align-self: center; width: 100%; max-width: 570px; margin: auto; }
-h2 { margin: 0; color: var(--text-primary); font-size: 25px; font-weight: var(--weight-strong); letter-spacing: -.03em; line-height: 1.2; }
+h2 { margin: 0; color: var(--text-primary); font-size: var(--font-size-2xl); font-weight: var(--weight-strong); letter-spacing: -.03em; line-height: 1.2; }
 .panel-copy { max-width: 510px; margin: 9px 0 24px; color: var(--text-secondary); font-size: var(--font-size-sm); line-height: 1.6; }
 
 button, input { font-family: inherit; }
 button { color: inherit; }
-.primary-action span { font-size: 16px; font-weight: var(--weight-regular); }
 
 /* The panel copy used to carry this gap; the headline now sits on the form. */
 .identity-form { display: grid; gap: 15px; margin-top: 24px; }
@@ -1135,7 +1134,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .service-map.scanning::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--accent-primary) 8%, transparent), transparent 65%); transform: translateX(-100%); animation: scan 2s infinite; }
 @keyframes scan { to { transform: translateX(100%); } }
 .service-origin { position: relative; z-index: 1; display: grid; justify-items: center; gap: 8px; }
-.service-origin > span { display: grid; place-items: center; width: 54px; height: 54px; border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--border-color)); border-radius: 17px 17px 17px 6px; color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 9%, var(--bg-base)); font-size: 21px; font-weight: var(--weight-strong); }
+.service-origin > span { display: grid; place-items: center; width: 54px; height: 54px; border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--border-color)); border-radius: var(--radius-md) var(--radius-md) var(--radius-md) var(--radius-xs); color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 9%, var(--bg-base)); font-size: var(--font-size-2xl); font-weight: var(--weight-strong); }
 .service-origin small { max-width: 100px; overflow: hidden; color: var(--text-tertiary); text-overflow: ellipsis; font-size: var(--font-size-3xs); white-space: nowrap; }
 .service-line { position: absolute; left: 100px; top: 50%; width: 78px; height: 1px; background: linear-gradient(90deg, var(--accent-primary), var(--border-color)); }
 .service-list { display: grid; gap: 7px; }
@@ -1145,7 +1144,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .needs_input .service-state { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, transparent); }
 .not_found { opacity: .62; }
 .not_found .service-state { color: var(--text-tertiary); background: var(--bg-overlay); }
-.checking .service-state { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); }
+.checking .service-state { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); }
 .service-name { display: grid; gap: 2px; min-width: 0; }
 .service-name strong { font-size: var(--font-size-3xs); font-weight: var(--weight-semibold); }
 .service-name small { max-width: 275px; overflow: hidden; color: var(--text-tertiary); text-overflow: ellipsis; font-size: var(--font-size-3xs); white-space: nowrap; }
@@ -1176,12 +1175,12 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .theme-preview { position: relative; display: block; height: 48px; overflow: hidden; border-radius: var(--radius-xs); }
 /* Both swatches show at once in the theme picker, so neither may follow the
    active theme — hard-coded on purpose, not a missing token. */
-.theme-preview.dark { background: #141922; border: 1px solid #293140; }
-.theme-preview.light { background: #f2f3f5; border: 1px solid #d9dce2; }
-.theme-preview::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 26%; background: color-mix(in srgb, var(--accent-primary) 12%, #11151d); }
-.theme-preview.light::before { background: #e3e6eb; }
-.theme-preview i { position: relative; display: block; width: 48%; height: 3px; margin: 9px 0 0 38%; border-radius: 3px; background: #536073; }
-.theme-preview.light i { background: #b3b7bf; }
+.theme-preview.dark { background: var(--preview-dark-bg); border: 1px solid var(--preview-dark-edge); }
+.theme-preview.light { background: var(--preview-light-bg); border: 1px solid var(--preview-light-edge); }
+.theme-preview::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 26%; background: color-mix(in srgb, var(--accent-primary) 12%, var(--preview-dark-rail)); }
+.theme-preview.light::before { background: var(--preview-light-rail); }
+.theme-preview i { position: relative; display: block; width: 48%; height: 3px; margin: 9px 0 0 38%; border-radius: var(--radius-full); background: var(--preview-dark-ink); }
+.theme-preview.light i { background: var(--preview-light-ink); }
 .theme-preview i:nth-child(2) { width: 33%; }
 .preference-toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; margin-top: 16px; padding: 16px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-raised); text-align: left; }
 .preference-toggle > span:first-child { display: grid; gap: 5px; }
@@ -1191,16 +1190,16 @@ kbd { padding: 1px 4px; border: 1px solid var(--border-color); border-radius: va
 
 .ready-panel { text-align: center; }
 .ready-seal { display: grid; place-items: center; width: 72px; height: 72px; margin: 0 auto 22px; border: 1px solid color-mix(in srgb, var(--accent-green) 34%, transparent); border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent-green) 15%, transparent), transparent 70%); box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent-green) 4%, transparent); }
-.ready-seal span { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 11%, transparent); font-size: 18px; }
+.ready-seal span { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 11%, transparent); }
 .ready-panel .panel-copy { margin-right: auto; margin-left: auto; }
 .completion-card { margin: 27px auto 24px; padding: 15px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-raised); text-align: left; }
 .completion-account { display: flex; align-items: center; gap: 11px; }
-.completion-account > span { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 10px 10px 10px 4px; color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); font-weight: var(--weight-bold); }
+.completion-account > span { display: grid; place-items: center; width: 35px; height: 35px; border-radius: var(--radius-sm) var(--radius-sm) var(--radius-sm) var(--radius-xs); color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); font-weight: var(--weight-bold); }
 .completion-account > div { display: grid; gap: 3px; }
 .completion-account strong { font-size: var(--font-size-2xs); }
 .completion-account small { color: var(--text-tertiary); font-size: var(--font-size-3xs); }
 .completion-checks { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border-color-muted); }
-.completion-checks span { color: var(--accent-green); font-size: var(--font-size-3xs); }
+.completion-checks span { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--accent-green); font-size: var(--font-size-3xs); }
 .ready-actions { display: grid; justify-items: center; gap: 10px; }
 .ready-actions small { color: var(--text-tertiary); font-size: var(--font-size-3xs); }
 .launch { min-width: 170px; }

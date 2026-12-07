@@ -11,6 +11,7 @@ import {
 } from '@/services/backend';
 import { recordFrontendDiagnostic } from '@/utils/diagnostics';
 import { t } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
  * How long a checked-off row animates out before it is removed from the list.
@@ -52,8 +53,10 @@ function stateLabel(state: WorkflowState): string {
   return t(STATE_LABEL_KEYS[state]);
 }
 
-function workflowFailureMessage(count: number, state: WorkflowState, detail: string): string {
+function workflowFailureMessage(count: number, state: WorkflowState, rawDetail: string): string {
   const label = stateLabel(state);
+  // The batch response carries message keys; grouping stays on the raw value.
+  const detail = backendErrorLabel(rawDetail);
   if (count === 1) return t('thread.workflow.failedOne', { label, detail });
   return t('thread.workflow.failedMany', { count, label, detail });
 }
@@ -197,7 +200,7 @@ export function useWorkflow() {
         snooze_until: snoozeUntil ?? null,
       }));
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = backendErrorLabel(err);
       recordFrontendDiagnostic(
         'workflow.transition_failed',
         `threads=${targets.length} to=${to} error=${message}`,

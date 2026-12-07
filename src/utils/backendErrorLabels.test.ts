@@ -19,6 +19,12 @@ describe('backendErrorSourceLabel', () => {
 });
 
 describe('backendErrorLabel', () => {
+  it('keeps the message of a plain object and falls back for an opaque one', () => {
+    expect(backendErrorLabel({ message: 'disk full' }, 'Could not save')).toBe('disk full');
+    expect(backendErrorLabel({ code: 7 }, 'Could not save')).toBe('Could not save');
+    expect(backendErrorLabel({ code: 7 })).toBe(backendErrorLabel(undefined));
+  });
+
   it('translates the structured error the commands answer with', () => {
     const error = new Error('{"key":"backend.errors.unexpected"}');
 

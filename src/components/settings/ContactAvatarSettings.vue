@@ -299,7 +299,7 @@ async function clearAvatar(contact: BackendContact, locked: boolean) {
 <style scoped>
 .third-party-setting {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-sm);
 }
 
 section {
@@ -356,7 +356,7 @@ h3 {
   padding: 14px;
   border: 1px solid var(--border-color-muted);
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  background: var(--bg-raised);
 }
 
 .permission-note strong {
@@ -379,7 +379,7 @@ h3 {
   height: 32px;
   border-radius: var(--radius-sm);
   background: var(--bg-active);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .toolbar {
@@ -461,7 +461,7 @@ h3 {
 }
 
 .source--locked {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .url-row {

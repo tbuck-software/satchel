@@ -151,7 +151,7 @@ function confirm() {
   margin-bottom: 12px;
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: 21px;
   font-weight: var(--weight-bold);
 }
@@ -163,7 +163,7 @@ function confirm() {
 
 .link-prompt-kicker {
   margin: 0 0 4px;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-2xs);
   font-weight: var(--weight-bold);
   letter-spacing: 0.08em;

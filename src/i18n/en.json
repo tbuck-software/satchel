@@ -2139,9 +2139,9 @@
     "commandPalette": "Search & commands",
     "composeMessage": "Write a new message",
     "composeNewWindow": "New email (Shift-click for a separate window)",
-    "contactLabel": "{name}, {count} conversations",
+    "contactLabel": "{name}, one conversation | {name}, {count} conversations",
     "contactPinned": "Pinned",
-    "contactSummary": "{name} <{email}> · {count} conversations",
+    "contactSummary": "{name} <{email}> · one conversation | {name} <{email}> · {count} conversations",
     "contacts": "Contacts",
     "feedsAndSources": "Feeds & sources",
     "folderBrowser": {
@@ -2219,26 +2219,13 @@
     "pinContact": "Pin contact",
     "pinContactNamed": "Pin {name}",
     "smartFolders": "Smart folders",
-    "snooze": {
-      "manual": "Custom",
-      "nextMonth": "Next month",
-      "nextWeek": "Next week",
-      "pastDate": "Pick a time in the future.",
-      "recent": "Recently used",
-      "title": "Snooze",
-      "today14": "Today 14:00",
-      "tomorrow14": "Tomorrow 14:00",
-      "tomorrow8": "Tomorrow 08:00"
-    },
     "tasks": "Tasks",
     "toggleSection": "Toggle {name}",
     "unpinContact": "Unpin contact",
     "unpinContactNamed": "Unpin {name}"
   },
   "newSenders": {
-    "allow": "Allow sender",
-    "allowDomain": "Allow all mail from {'@'}{domain}",
-    "backToInbox": "← Inbox",
+    "backToInbox": "Back to inbox",
     "block": "Block sender",
     "blockAndMoveConfirm": "Block {email} and move to abuse/spam?",
     "blockConfirm": "Block sender {email}? Existing and future messages are removed from the inbox and moved to abuse or spam.",
@@ -2246,7 +2233,6 @@
     "blockTitle": "Block this sender?",
     "bulk": {
       "acceptAll": "Allow all",
-      "acceptExisting": "Adopt {count} existing sender | Adopt {count} existing senders",
       "existingHint": "New senders will still be reviewed one at a time.",
       "existingTitle": "Adopt existing senders with one click",
       "manyHint": "Blocking stays a deliberate, individual decision.",
@@ -2254,7 +2240,6 @@
     },
     "domainAllowedToast": "All senders from {'@'}{domain} allowed",
     "empty": "Every new sender has been handled.",
-    "eyebrow": "Review",
     "title": "New senders"
   },
   "notifications": {

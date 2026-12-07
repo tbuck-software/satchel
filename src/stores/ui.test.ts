@@ -141,3 +141,38 @@ describe('layout persistence', () => {
     }
   });
 });
+
+describe('the reminder step of the palette', () => {
+  it('opens for threads, and for a date that is not a snooze', () => {
+    const ui = useUiStore();
+    ui.openReminder(['a', 'b', 'a']);
+
+    expect(ui.omniMode).toBe('reminder');
+    expect(ui.omniTargetThreadIds).toEqual(['a', 'b']);
+    expect(ui.omniReminderChoice).toBeNull();
+
+    const onChoose = vi.fn();
+    ui.closeOmni();
+    ui.openReminder([], { title: 'Due', onChoose });
+    expect(ui.omniOpen).toBe(true);
+    expect(ui.omniReminderChoice?.title).toBe('Due');
+
+    ui.closeOmni();
+    expect(ui.omniReminderChoice).toBeNull();
+  });
+
+  it('stays closed when it has neither threads nor a handler', () => {
+    const ui = useUiStore();
+    ui.openReminder([]);
+
+    expect(ui.omniOpen).toBe(false);
+  });
+
+  it('forgets a custom handler when the palette opens plainly', () => {
+    const ui = useUiStore();
+    ui.openReminder([], { title: 'Due', onChoose: vi.fn() });
+    ui.openOmni();
+
+    expect(ui.omniReminderChoice).toBeNull();
+  });
+});

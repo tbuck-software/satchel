@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Mail } from 'lucide';
@@ -19,7 +20,6 @@ import {
   type BackendMessageFilePreview,
 } from '@/services/backend/system';
 import { saveAttachmentWithDialog } from '@/utils/saveAttachment';
-import { translateBackendError } from '@/utils/backendErrors';
 import { formatBytes } from '@/utils/formatBytes';
 
 const { locale, t } = useI18n();
@@ -55,7 +55,7 @@ const filePath = filePathFromLocation();
 
 /** Commands answer with a `backend.errors.*` key; anything else is shown bare. */
 function errorText(err: unknown): string {
-  return translateBackendError(err) ?? (err instanceof Error ? err.message : String(err));
+  return backendErrorLabel(err);
 }
 
 /** Inline parts the renderer resolves `cid:` references against. */

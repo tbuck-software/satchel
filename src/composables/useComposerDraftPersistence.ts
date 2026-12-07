@@ -9,6 +9,7 @@ import { backendErrorKey, translateBackendError } from '@/utils/backendErrors';
 import { createCoalescingRunner } from '@/utils/coalescingRunner';
 import { composerDraftInputSnapshot, hasMeaningfulComposerContent } from '@/utils/composerDraftState';
 import { deferredChangeTracker } from '@/utils/deferredChangeTracker';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 export type ComposerStatusTone = 'info' | 'success' | 'warning' | 'error';
 
@@ -211,7 +212,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
         saveError.value = {
           kind: 'failed',
           message: translateBackendError(error)
-            ?? (error instanceof Error ? error.message : String(error)),
+            ?? (backendErrorLabel(error)),
         };
       }
       return { id: null, remoteError: null, error: saveError.value };

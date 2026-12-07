@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
@@ -8,7 +9,6 @@ import {
   backendEnableServerRules,
   backendGetServerRulesOverview,
   backendSetServerRulesEndpoint,
-  translateBackendError,
   type BackendServerRulesAccount,
   type BackendServerRulesChoice,
   type BackendServerRulesOverview,
@@ -38,7 +38,7 @@ const rows = computed(() => (overview.value?.accounts ?? [])
   .filter((state) => !props.accountId || state.account_id === props.accountId));
 
 function errorText(error: unknown): string {
-  return translateBackendError(error) ?? (error instanceof Error ? error.message : String(error));
+  return backendErrorLabel(error);
 }
 
 async function load() {
@@ -340,7 +340,7 @@ defineExpose({ load });
   text-transform: uppercase;
 }
 .badge--active { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
-.badge--available { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
+.badge--available { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
 .badge--attention { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); }
 .endpoint { display: grid; grid-template-columns: minmax(0, 1fr) 7rem auto; align-items: end; gap: var(--space-sm); }
 .endpoint__actions { grid-column: 1 / -1; justify-content: flex-end; }

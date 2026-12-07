@@ -49,7 +49,7 @@ function interaction(event: MouseEvent, href: string, label: string): LinkIntera
 <style scoped>
 .plain-text-link {
   border-radius: 2px;
-  color: color-mix(in srgb, var(--accent-primary) 82%, var(--text-primary));
+  color: var(--text-accent);
   cursor: pointer;
   text-decoration-line: underline;
   text-decoration-color: transparent;
@@ -60,7 +60,7 @@ function interaction(event: MouseEvent, href: string, label: string): LinkIntera
 }
 
 .plain-text-link:hover {
-  color: var(--accent-primary);
+  color: color-mix(in srgb, var(--text-accent) 80%, var(--text-primary));
   text-decoration-color: currentColor;
 }
 
@@ -72,7 +72,7 @@ function interaction(event: MouseEvent, href: string, label: string): LinkIntera
 
 .plain-text-link:active {
   background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
-  color: color-mix(in srgb, var(--accent-primary) 72%, white);
+  color: color-mix(in srgb, var(--text-accent) 70%, var(--text-primary));
 }
 
 .plain-text-link[data-risky] {

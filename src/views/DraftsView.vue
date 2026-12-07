@@ -530,7 +530,7 @@ async function discardDraft(id: string) {
 }
 
 .row__time--scheduled {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .row__subject-line,
@@ -650,7 +650,7 @@ async function discardDraft(id: string) {
 }
 
 .preview__line--scheduled {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .preview__actions {

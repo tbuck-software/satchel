@@ -62,6 +62,11 @@ function rawText(error: unknown): string {
   if (error === null || error === undefined) return '';
   if (error instanceof Error) return error.message.trim();
   if (typeof error === 'string') return error.trim();
+  if (typeof error === 'object') {
+    // A plain `{ message }` keeps its text; anything else is opaque, and "[object Object]" helps no one.
+    const message = (error as { message?: unknown }).message;
+    return typeof message === 'string' ? message.trim() : '';
+  }
   return String(error).trim();
 }
 
@@ -72,8 +77,8 @@ function rawText(error: unknown): string {
  * translated here. UX-11 replaces the raw fallback with `transportErrorLabel()`
  * for auth, TLS and DNS failures; the call sites do not change.
  */
-export function backendErrorLabel(error?: unknown): string {
+export function backendErrorLabel(error?: unknown, fallback?: string): string {
   const translated = translateBackendError(error);
   if (translated) return translated;
-  return rawText(error) || t('errors.backendUnknown');
+  return rawText(error) || fallback || t('errors.backendUnknown');
 }

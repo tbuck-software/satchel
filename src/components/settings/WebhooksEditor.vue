@@ -105,7 +105,7 @@ async function add() {
     cancel();
     await load();
   } catch (error) {
-    toast.error(t('settings.plugins.webhookSaveFailed', { error: (error as Error).message ?? String(error) }));
+    toast.error(t('settings.plugins.webhookSaveFailed', { error: backendErrorLabel(error) }));
   }
 }
 

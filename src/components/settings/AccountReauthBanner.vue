@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
@@ -21,7 +22,7 @@ async function reauth(accountId: string) {
     toast.success(t('settings.accounts.reauth.success'));
   } catch (err) {
     toast.error(t('settings.accounts.reauth.failed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     }));
   } finally {
     const next = new Set(busy.value);

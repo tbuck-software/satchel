@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -71,7 +72,7 @@ async function confirmCreate(accountId: string) {
     creatingFor.value = null;
     newFolderName.value = '';
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : String(err));
+    toast.error(backendErrorLabel(err));
   } finally {
     busy.value = false;
   }
@@ -91,7 +92,7 @@ async function confirmRename(folderId: string) {
     toast.success(t('nav.folderBrowser.renamed'));
     renamingId.value = null;
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : String(err));
+    toast.error(backendErrorLabel(err));
   } finally {
     busy.value = false;
   }
@@ -110,7 +111,7 @@ async function removeFolder(folderId: string, label: string) {
     await mailboxes.deleteFolder(folderId);
     toast.success(t('nav.folderBrowser.deleted', { name: label }));
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : String(err));
+    toast.error(backendErrorLabel(err));
   } finally {
     busy.value = false;
   }

@@ -921,7 +921,7 @@ const hasPgpSegments = computed(() =>
 }
 
 .pgp-segment.encrypted .pgp-segment-header {
-  color: color-mix(in srgb, var(--accent-primary) 75%, white);
+  color: color-mix(in srgb, var(--text-accent) 80%, var(--text-primary));
   border-bottom-color: color-mix(in srgb, var(--accent-primary) 25%, var(--border-color));
 }
 

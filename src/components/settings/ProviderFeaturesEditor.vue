@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
@@ -51,7 +52,7 @@ async function loadCached() {
   try {
     labels.value = await backendListProviderLabels(accountId.value);
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 
@@ -63,7 +64,7 @@ async function refresh() {
     labels.value = await backendRefreshProviderLabels(accountId.value);
     status.value = t('settings.providerFeatures.refreshed', { count: labels.value.length });
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }
@@ -84,7 +85,7 @@ async function create() {
     color.value = '';
     status.value = t('settings.providerFeatures.created');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }

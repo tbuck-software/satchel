@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onMounted, ref, watch } from 'vue';
 import { TriangleAlert } from 'lucide';
 import { useI18n } from 'vue-i18n';
@@ -94,7 +95,7 @@ watch(accountId, async (id) => {
       onlyContacts.value = false;
     }
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 });
 
@@ -114,7 +115,7 @@ async function save() {
     });
     status.value = t('settings.vacation.saved');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   } finally {
     saving.value = false;
   }

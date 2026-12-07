@@ -83,7 +83,7 @@ function openSource(event: MouseEvent) {
   text-transform: uppercase;
 }
 .kind {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
 }
 .level {
@@ -102,7 +102,7 @@ function openSource(event: MouseEvent) {
   color: var(--text-secondary);
 }
 a {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: none;
 }
 pre {

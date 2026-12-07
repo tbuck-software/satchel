@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
@@ -121,7 +122,7 @@ function formatDuration(seconds: number): string {
 
 /** An import or export failure is worth more than a grey line of text. */
 function reportError(err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = backendErrorLabel(err);
   errorStatus.value = message;
   status.value = '';
   toast.error(message);
@@ -171,7 +172,7 @@ async function loadCredentialsStatus() {
   try {
     credentials.value = await backendCredentialsStatus();
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   }
 }
 
@@ -217,7 +218,7 @@ async function createBackupNow(document = false) {
     acknowledgeUnprotectedKey.value = false;
     if (!document) await refreshBackups();
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }
@@ -232,7 +233,7 @@ async function showBackups() {
     await refreshBackups();
     if (backups.value.length === 0) backupStatus.value = t('settings.backup.noBackups');
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }
@@ -248,7 +249,7 @@ async function restoreBackupFile() {
     });
     if (path) await restoreBackup(path, t('settings.backup.backupDocument'), true);
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }
@@ -274,7 +275,7 @@ async function restoreBackup(path: string, name: string, document = false) {
     });
     await loadCredentialsStatus();
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }
@@ -287,7 +288,7 @@ async function cancelRestore() {
     backupStatus.value = t('settings.backup.restoreCancelled');
     await loadCredentialsStatus();
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }
@@ -309,7 +310,7 @@ async function pruneOldBackups() {
       : t('settings.backup.pruned', { count: removed.length });
     await refreshBackups();
   } catch (err) {
-    backupStatus.value = err instanceof Error ? err.message : String(err);
+    backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
   }

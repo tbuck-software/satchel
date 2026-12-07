@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppIcon from '@/components/ui/AppIcon.vue';
+import { X } from 'lucide';
 import { useDismissable } from '@/composables/useDismissable';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
@@ -249,7 +251,7 @@ useDismissable(() => props.draft !== null, () => emit('close'));
                  its navigation bar, as in iOS Calendar, clear of the keyboard. -->
             <AppButton class="event-editor__bar-action" variant="ghost" size="sm" @click="emit('close')">{{ $t('common.cancel') }}</AppButton>
             <h2 id="event-editor-title">{{ isEdit ? $t('calendar.editor.editTitle') : $t('calendar.editor.newTitle') }}</h2>
-            <IconButton class="event-editor__close" size="sm" :title="$t('common.close')" @click="emit('close')">✕</IconButton>
+            <IconButton class="event-editor__close" size="sm" :title="$t('common.close')" @click="emit('close')"><AppIcon size="sm" :icon="X" /></IconButton>
             <AppButton class="event-editor__bar-action" variant="primary" size="sm" :disabled="saving" @click="submit">
               {{ saving ? $t('common.saving') : isEdit ? $t('common.save') : $t('calendar.editor.add') }}
             </AppButton>

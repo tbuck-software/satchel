@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ChevronRight } from 'lucide';
@@ -6,7 +7,6 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useMessagesStore } from '@/stores/messages';
 import { useToast } from '@/composables/useToast';
-import { translateBackendError } from '@/utils/backendErrors';
 
 /**
  * Collapsible view of the conversation being answered, at the bottom of the
@@ -43,7 +43,7 @@ async function toggle() {
   } catch (error) {
     console.warn('thread context load failed', error);
     toast.error(t('compose.context.loadFailed', {
-      error: translateBackendError(error) ?? (error instanceof Error ? error.message : String(error)),
+      error: backendErrorLabel(error),
     }));
   } finally {
     loading.value = false;

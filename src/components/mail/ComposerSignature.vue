@@ -355,7 +355,7 @@ useDismissable(
   padding: 1px 6px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-3xs);
   font-weight: var(--weight-semibold);
 }

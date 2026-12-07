@@ -308,7 +308,7 @@ kbd {
 .context-cell { color: var(--text-tertiary); font-size: var(--font-size-xs); }
 .status-cell { justify-self: start; }
 .status { color: var(--text-tertiary); font-size: var(--font-size-3xs); font-weight: var(--weight-strong); }
-.status--custom { color: var(--accent-primary); }
+.status--custom { color: var(--text-accent); }
 .status--warning { color: var(--accent-orange); }
 
 .empty-state { margin: 0; padding: 42px 16px; color: var(--text-tertiary); text-align: center; }

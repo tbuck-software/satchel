@@ -38,6 +38,7 @@ const UNDO_TIMEOUT_MS = 9000;
 
 export type { SenderSweepAction, SenderSweepInput } from './senderSweepActions';
 import type { SenderSweepInput } from './senderSweepActions';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 function workflowResultMessage(count: number, state: WorkflowState, fallback: string): string {
   switch (state) {
@@ -417,7 +418,7 @@ export function useThreadActions() {
       } catch (error) {
         // No optimistic row change to roll back on command failure.
         toast.error(t('thread.move.failed', {
-          error: error instanceof Error ? error.message : String(error),
+          error: backendErrorLabel(error),
         }));
       }
     });
@@ -453,7 +454,7 @@ export function useThreadActions() {
         receipt = await file(threadIds);
       } catch (err) {
         // Nothing was filed; the store already put the rows back.
-        toast.error(err instanceof Error ? err.message : messages.failed);
+        toast.error(backendErrorLabel(err, messages.failed));
         refreshListsInBackground();
         return;
       }
@@ -495,7 +496,7 @@ export function useThreadActions() {
               revealInBackground(receipt.undo_thread_ids);
               return true;
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : t('thread.result.restoreFailed'));
+              toast.error(backendErrorLabel(err, t('thread.result.restoreFailed')));
               return false;
             }
           }),
@@ -548,7 +549,7 @@ export function useThreadActions() {
       try {
         receipt = await threads.markThreadsNotSpam(ids);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : t('thread.result.notSpamFailed'));
+        toast.error(backendErrorLabel(err, t('thread.result.notSpamFailed')));
         return;
       }
       const moved = receipt.moved_thread_ids.length;
@@ -571,7 +572,7 @@ export function useThreadActions() {
               refreshListsInBackground();
               return true;
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : t('thread.result.notSpamUndoFailed'));
+              toast.error(backendErrorLabel(err, t('thread.result.notSpamUndoFailed')));
               return false;
             }
           }),
@@ -610,7 +611,7 @@ export function useThreadActions() {
     try {
       added = await topics.addItemsToTopic(topicId, 'thread', threadIds);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('thread.result.addToTopicFailed'));
+      toast.error(backendErrorLabel(err, t('thread.result.addToTopicFailed')));
       return;
     }
     // Undo unlinks only what this action linked; earlier members stay.
@@ -643,7 +644,7 @@ export function useThreadActions() {
     const failures = results.filter((result) => result.status === 'rejected');
     if (failures.length > 0 && removed.length === 0) {
       const error = failures[0]!.reason;
-      toast.error(error instanceof Error ? error.message : t('thread.result.removeFromTopicFailed'));
+      toast.error(backendErrorLabel(error, t('thread.result.removeFromTopicFailed')));
       return;
     }
     const notify = failures.length > 0 ? toast.warning : toast.success;
@@ -713,9 +714,7 @@ export function useThreadActions() {
       await operation();
       return true;
     } catch (error) {
-      toast.error(error instanceof Error
-        ? error.message
-        : fallbackMessage ?? t('backend.errors.mailActionFailed'));
+      toast.error(backendErrorLabel(error, fallbackMessage ?? t('backend.errors.mailActionFailed')));
       return false;
     }
   }

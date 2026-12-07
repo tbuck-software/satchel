@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { mount } from '@vue/test-utils';
 import { useToast } from '@/composables/useToast';
+import { useUiStore } from '@/stores/ui';
 
 const backend = vi.hoisted(() => ({
   backendUpsertFollowUp: vi.fn(),
@@ -38,11 +39,12 @@ import ThreadListItem from './ThreadListItem.vue';
 
 const DUE = '2026-10-01T08:00:00.000Z';
 
-/** Stands in for the async SnoozePicker: one button that picks a date. */
-const PickerStub = {
-  emits: ['choose', 'close'],
-  template: `<button data-test="pick" @click="$emit('choose', '${DUE}')">pick</button>`,
-};
+/** The row asks the palette's reminder step for a date; this answers it. */
+function pickDate() {
+  const choice = useUiStore().omniReminderChoice;
+  expect(choice, 'the row opens the palette reminder step').not.toBeNull();
+  choice!.onChoose(DUE);
+}
 
 const thread = {
   id: 'thread-1',
@@ -66,7 +68,6 @@ function mountRow() {
   return mount(ThreadListItem, {
     attachTo: document.body,
     props: { thread, active: false, selected: false, selectionMode: false },
-    global: { stubs: { SnoozePicker: PickerStub } },
   });
 }
 
@@ -104,7 +105,7 @@ describe('scheduling a follow-up from the thread row', () => {
     });
 
     const wrapper = await openFollowUpPicker();
-    await wrapper.get('[data-test="pick"]').trigger('click');
+    pickDate();
     await vi.waitFor(() => expect(backend.backendUpsertFollowUp).toHaveBeenCalledTimes(1));
 
     expect(backend.backendUpsertFollowUp).toHaveBeenCalledWith({
@@ -123,13 +124,31 @@ describe('scheduling a follow-up from the thread row', () => {
     backend.backendUpsertFollowUp.mockRejectedValue(new Error('database is locked'));
 
     const wrapper = await openFollowUpPicker();
-    await wrapper.get('[data-test="pick"]').trigger('click');
+    pickDate();
 
     await vi.waitFor(() => {
       const toast = useToast().state.toasts[0];
       expect(toast?.tone).toBe('error');
       expect(toast?.message).toContain('database is locked');
     });
+    wrapper.unmount();
+  });
+
+  it('opens the palette in reminder mode for the snooze entry', async () => {
+    const wrapper = mountRow();
+    await wrapper.get('article').trigger('contextmenu', { clientX: 20, clientY: 30 });
+    await vi.waitFor(() => expect(document.body.querySelector('.context-menu')).not.toBeNull());
+    const entry = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
+      .find((button) => button.textContent?.trim() === 'Snooze');
+    expect(entry, 'the row context menu offers a snooze entry').toBeDefined();
+    entry!.click();
+    await nextTick();
+
+    const ui = useUiStore();
+    expect(ui.omniOpen).toBe(true);
+    expect(ui.omniMode).toBe('reminder');
+    expect(ui.omniTargetThreadIds).toEqual(['thread-1']);
+    expect(ui.omniReminderChoice).toBeNull();
     wrapper.unmount();
   });
 

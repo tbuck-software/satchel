@@ -21,6 +21,7 @@
     }
   },
   "errors": {
+    "backendUnknown": "Unknown backend error",
     "inlineImageUnavailable": "Image unavailable"
   },
   "mail": {

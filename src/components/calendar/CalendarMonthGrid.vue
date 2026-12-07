@@ -321,7 +321,7 @@ function createOn(day: Date, event: MouseEvent) {
 }
 
 .day--today .day__num {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-weight: var(--weight-bold);
 }
 

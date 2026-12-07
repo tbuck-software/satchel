@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -61,7 +62,7 @@ async function load() {
     status.value = await backendGetSpamFilterStatus();
     error.value = '';
   } catch (err) {
-    error.value = err instanceof Error ? err.message : String(err);
+    error.value = backendErrorLabel(err);
   }
 }
 
@@ -76,7 +77,7 @@ async function setMode(value: string) {
     error.value = '';
   } catch (err) {
     status.value = previous;
-    error.value = err instanceof Error ? err.message : String(err);
+    error.value = backendErrorLabel(err);
   }
 }
 </script>

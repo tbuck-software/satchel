@@ -106,7 +106,7 @@ withDefaults(
 }
 
 .banner--info .banner__icon {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .banner__copy {
