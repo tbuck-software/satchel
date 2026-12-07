@@ -7,8 +7,8 @@ use tauri::AppHandle;
 
 use crate::sync::imap_workflow_target::{
     present_imap_sources_without_generation, present_imap_workflow_sources,
-    reconcile_exact_imap_workflow_target, snapshot_exact_imap_target_ids,
-    snapshot_imap_source_generations, validate_imap_source_generations,
+    reconcile_exact_imap_workflow_target, snapshot_imap_source_generations,
+    snapshot_imap_target_before, validate_imap_source_generations, TargetBefore,
 };
 use crate::sync::remote_mutations::{execute_remote_mutation, RemoteMutationPayload};
 use crate::sync::thread_resolution::refresh_provider_thread_projection;
@@ -56,6 +56,7 @@ pub(crate) async fn execute_queued_remote_mutation(
             provider_move_completed,
             target_remote_ids_before,
             target_uidvalidity_before,
+            target_uidnext_before,
             projection_completed,
             ..
         } => Some((
@@ -66,7 +67,7 @@ pub(crate) async fn execute_queued_remote_mutation(
             provider_move_started,
             source_uidvalidity_before,
             provider_move_completed,
-            target_remote_ids_before,
+            TargetBefore::from_payload(target_remote_ids_before, target_uidnext_before),
             target_uidvalidity_before,
             projection_completed,
         )),
@@ -89,7 +90,7 @@ pub(crate) async fn execute_queued_remote_mutation(
             // Empty target metadata prevents the workflow-only target
             // reconciliation from running while retaining the same
             // crash-safe provider half and IMAP source reconciliation.
-            Some(Vec::new()),
+            Some(TargetBefore::Ids(Vec::new())),
             Some(0),
             true,
         )),
@@ -125,13 +126,20 @@ pub(crate) async fn execute_queued_remote_mutation(
                 .is_some_and(|provider| provider.eq_ignore_ascii_case("imap"))
         {
             let (snapshot, uidvalidity) =
-                snapshot_exact_imap_target_ids(pool, &action.account_id, target_remote_folder_id)
+                snapshot_imap_target_before(pool, &action.account_id, target_remote_folder_id)
                     .await?;
-            set_workflow_payload_field(
-                &mut execution_payload,
-                "target_remote_ids_before",
-                serde_json::to_value(&snapshot).map_err(|err| err.to_string())?,
-            )?;
+            match &snapshot {
+                TargetBefore::UidNext(uid_next) => set_workflow_payload_field(
+                    &mut execution_payload,
+                    "target_uidnext_before",
+                    (*uid_next).into(),
+                )?,
+                TargetBefore::Ids(ids) => set_workflow_payload_field(
+                    &mut execution_payload,
+                    "target_remote_ids_before",
+                    serde_json::to_value(ids).map_err(|err| err.to_string())?,
+                )?,
+            }
             set_workflow_payload_field(
                 &mut execution_payload,
                 "target_uidvalidity_before",
@@ -327,9 +335,9 @@ pub(crate) async fn execute_queued_remote_mutation(
             .as_deref()
             .is_some_and(|provider| provider.eq_ignore_ascii_case("imap"))
         {
-            let legacy_empty_snapshot = Vec::new();
-            let target_remote_ids_before = match target_remote_ids_before.as_deref() {
-                Some(ids) => ids,
+            let legacy_empty_snapshot = TargetBefore::Ids(Vec::new());
+            let target_before = match target_remote_ids_before.as_ref() {
+                Some(before) => before,
                 None if was_completed => &legacy_empty_snapshot,
                 None => {
                     return Err("IMAP workflow move has no pre-move target UID snapshot".into());
@@ -344,7 +352,7 @@ pub(crate) async fn execute_queued_remote_mutation(
                 &refs,
                 &target_folder_type,
                 &target_remote_folder_id,
-                target_remote_ids_before,
+                target_before,
                 // A legacy row may have reached provider completion before
                 // UIDVALIDITY was persisted. Generation zero forces the safe,
                 // unambiguous identity-reconciliation path without resubmitting.
@@ -664,6 +672,7 @@ mod tests {
             provider_move_completed: false,
             target_remote_ids_before: None,
             target_uidvalidity_before: None,
+            target_uidnext_before: None,
             projection_completed: false,
         })
         .expect("payload");

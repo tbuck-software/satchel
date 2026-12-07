@@ -71,6 +71,11 @@ pub enum RemoteMutationPayload {
         /// UIDVALIDITY generation of the pre-move IMAP target snapshot.
         #[serde(default)]
         target_uidvalidity_before: Option<u32>,
+        /// UIDNEXT of the IMAP target before this move: every UID at or above
+        /// it is new. Replaces the full UID list for rows queued from now on;
+        /// rows that carry `target_remote_ids_before` keep the set difference.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_uidnext_before: Option<u32>,
         /// Set atomically with deleting the old local source copies. A retry
         /// after a crash or queue-delete failure can then safely no-op.
         #[serde(default)]
@@ -231,6 +236,7 @@ impl PreparedWorkflowMove {
             provider_move_completed: false,
             target_remote_ids_before: None,
             target_uidvalidity_before: None,
+            target_uidnext_before: None,
             projection_completed: false,
         })
         .map_err(|err| err.to_string())?;
@@ -1179,6 +1185,7 @@ mod tests {
             provider_move_completed: false,
             target_remote_ids_before: None,
             target_uidvalidity_before: None,
+            target_uidnext_before: None,
             projection_completed: false,
         })
         .expect("workflow payload");

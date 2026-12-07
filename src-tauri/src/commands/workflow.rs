@@ -714,6 +714,7 @@ mod tests {
             provider_move_completed: true,
             target_remote_ids_before: Some(Vec::new()),
             target_uidvalidity_before: Some(1),
+            target_uidnext_before: None,
             projection_completed: false,
         })
         .expect("payload");

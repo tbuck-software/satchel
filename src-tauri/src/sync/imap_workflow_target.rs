@@ -29,11 +29,29 @@ use super::message_ingest::upsert_provider_message;
 use super::thread_resolution::refresh_provider_thread_projection;
 use super::workflow_executor::set_workflow_payload_field;
 
-pub(crate) async fn snapshot_exact_imap_target_ids(
+/// What the target folder held before a move, as persisted in the queue row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetBefore {
+    /// Every UID at or above this value is new. Constant-size.
+    UidNext(u32),
+    /// Full UID list: rows queued before UIDNEXT was recorded, and servers
+    /// that give no UIDNEXT.
+    Ids(Vec<String>),
+}
+
+impl TargetBefore {
+    pub(crate) fn from_payload(ids: Option<Vec<String>>, uid_next: Option<u32>) -> Option<Self> {
+        uid_next.map(Self::UidNext).or(ids.map(Self::Ids))
+    }
+}
+
+/// Record the target folder's state before a move: a UIDNEXT read costs one
+/// SELECT; the full UID snapshot is the fallback for servers without one.
+pub(crate) async fn snapshot_imap_target_before(
     pool: &SqlitePool,
     account_id: &str,
     target_remote_folder_id: &str,
-) -> crate::sync::errors::SyncResult<(Vec<String>, u32)> {
+) -> crate::sync::errors::SyncResult<(TargetBefore, u32)> {
     let (email, encrypted_config): (String, String) = sqlx::query_as(
         "SELECT email, config FROM accounts
          WHERE id = ? AND provider = 'imap' AND is_active = 1 LIMIT 1",
@@ -45,6 +63,9 @@ pub(crate) async fn snapshot_exact_imap_target_ids(
     let config = crate::commands::accounts::decrypt_account_config(account_id, &encrypted_config)?;
     let provider =
         provider_for_account("imap", &config, &email, stored_body_window_days(pool).await)?;
+    if let Some(cursor) = provider.folder_uid_cursor(target_remote_folder_id).await? {
+        return Ok((TargetBefore::UidNext(cursor.uid_next), cursor.uidvalidity));
+    }
     let snapshot = provider
         .sync_message_state_snapshot(target_remote_folder_id)
         .await?
@@ -59,7 +80,7 @@ pub(crate) async fn snapshot_exact_imap_target_ids(
         .collect::<Vec<_>>();
     ids.sort();
     ids.dedup();
-    Ok((ids, uidvalidity))
+    Ok((TargetBefore::Ids(ids), uidvalidity))
 }
 
 /// Return only source refs that still exist after an interrupted IMAP MOVE.
@@ -272,7 +293,7 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
     refs: &[MessageRef],
     target_folder_type: &str,
     target_remote_folder_id: &str,
-    target_remote_ids_before: &[String],
+    target_before: &TargetBefore,
     target_uidvalidity_before: u32,
     source_uidvalidity_before: &HashMap<String, u32>,
     action_id: &str,
@@ -299,16 +320,39 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
 
     // No regular account filter is involved here: Done must fetch Archive even
     // when the user's ordinary IMAP mode intentionally syncs only Inbox/Aside.
-    let initial_target_snapshot = provider
-        .sync_message_state_snapshot(target_remote_folder_id)
-        .await?
-        .ok_or_else(|| "IMAP target folder did not provide a UID snapshot".to_string())?;
-    let current_target_uidvalidity =
-        initial_target_snapshot.remote_uidvalidity.ok_or_else(|| {
-            "IMAP target folder did not provide UIDVALIDITY for reconciliation".to_string()
-        })?;
+    // `known_new_ids` is the proof of what the move added; `None` across a
+    // generation change. `target_snapshot` stays `None` on the UIDNEXT path,
+    // where nothing reads the whole folder.
+    let mut target_snapshot = None;
+    let (current_target_uidvalidity, known_new_ids) = match target_before {
+        TargetBefore::UidNext(uid_next) => {
+            let (validity, ids) = provider
+                .uids_from(target_remote_folder_id, *uid_next)
+                .await?
+                .ok_or_else(|| "IMAP target folder did not provide new UIDs".to_string())?;
+            let ids = (validity == target_uidvalidity_before).then(|| ids.into_iter().collect());
+            (validity, ids)
+        }
+        TargetBefore::Ids(before_ids) => {
+            let snapshot = provider
+                .sync_message_state_snapshot(target_remote_folder_id)
+                .await?
+                .ok_or_else(|| "IMAP target folder did not provide a UID snapshot".to_string())?;
+            let validity = snapshot.remote_uidvalidity.ok_or_else(|| {
+                "IMAP target folder did not provide UIDVALIDITY for reconciliation".to_string()
+            })?;
+            let ids = proven_new_imap_target_ids(
+                target_uidvalidity_before,
+                validity,
+                before_ids,
+                &snapshot.states,
+            );
+            target_snapshot = Some(snapshot);
+            (validity, ids)
+        }
+    };
     let generation_changed = current_target_uidvalidity != target_uidvalidity_before;
-    let (complete_batch, target_snapshot) = if generation_changed {
+    let complete_batch = if generation_changed {
         let provider_for_fetch = Arc::clone(&provider);
         let folder_for_fetch = target_remote_folder_id.to_string();
         let complete_batch = fetch_complete_imap_target(move |checkpoint| {
@@ -324,16 +368,11 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
         if final_snapshot.remote_uidvalidity != Some(current_target_uidvalidity) {
             return Err("IMAP target generation changed during its full rebuild".into());
         }
-        (complete_batch, final_snapshot)
+        target_snapshot = Some(final_snapshot);
+        complete_batch
     } else {
-        let new_remote_ids = proven_new_imap_target_ids(
-            target_uidvalidity_before,
-            current_target_uidvalidity,
-            target_remote_ids_before,
-            &initial_target_snapshot.states,
-        );
-        let batch = fetch_new_imap_target_messages(
-            new_remote_ids,
+        fetch_new_imap_target_messages(
+            known_new_ids.clone(),
             current_target_uidvalidity,
             |remote_ids| {
                 let provider = Arc::clone(&provider);
@@ -354,8 +393,7 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
                 }
             },
         )
-        .await?;
-        (batch, initial_target_snapshot)
+        .await?
     };
     let reset_threads = validate_generation_then_reset_imap_target(
         pool,
@@ -395,22 +433,22 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
         .await
         .map_err(|err| err.to_string())?;
 
-    let states = target_snapshot.states;
-    let new_target_remote_ids = proven_new_imap_target_ids(
-        target_uidvalidity_before,
-        current_target_uidvalidity,
-        target_remote_ids_before,
-        &states,
-    );
-    let snapshot_changes = reconcile_imap_folder_snapshot(
-        pool,
-        account_id,
-        &local_folder_id,
-        target_remote_folder_id,
-        &states,
-        Some(current_target_uidvalidity),
-    )
-    .await?;
+    let new_target_remote_ids = known_new_ids;
+    let snapshot_changes = match target_snapshot {
+        Some(snapshot) => {
+            reconcile_imap_folder_snapshot(
+                pool,
+                account_id,
+                &local_folder_id,
+                target_remote_folder_id,
+                &snapshot.states,
+                Some(current_target_uidvalidity),
+            )
+            .await?
+        }
+        // The regular folder sync reconciles flags and removals later.
+        None => Default::default(),
+    };
     for affected_thread_id in &reset_threads {
         refresh_provider_thread_projection(pool, affected_thread_id).await?;
     }
@@ -1128,6 +1166,35 @@ mod tests {
             None,
             "the same numeric UIDs cannot be compared across generations"
         );
+    }
+
+    #[test]
+    fn target_before_prefers_uidnext_and_reads_rows_queued_with_a_uid_list() {
+        use super::TargetBefore;
+        assert_eq!(
+            TargetBefore::from_payload(Some(vec!["1".into()]), Some(9)),
+            Some(TargetBefore::UidNext(9))
+        );
+        assert_eq!(
+            TargetBefore::from_payload(Some(vec!["1".into()]), None),
+            Some(TargetBefore::Ids(vec!["1".into()]))
+        );
+        assert_eq!(TargetBefore::from_payload(None, None), None);
+        let old: crate::sync::remote_mutations::RemoteMutationPayload =
+            serde_json::from_value(serde_json::json!({
+                "kind": "workflow_move", "workflow_thread_id": "t",
+                "source_folder_type": "inbox", "target_folder_type": "archive",
+                "refs": [], "target_remote_folder_id": "Archive",
+                "target_remote_ids_before": ["5"], "target_uidvalidity_before": 3
+            }))
+            .expect("pre-UIDNEXT payload still decodes");
+        assert!(matches!(
+            old,
+            crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMove {
+                target_uidnext_before: None,
+                ..
+            }
+        ));
     }
 
     #[test]

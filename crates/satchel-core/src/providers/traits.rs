@@ -33,6 +33,33 @@ pub struct RemoteMessageState {
     pub workflow_marker: Option<WorkflowMarker>,
 }
 
+/// A folder's UIDVALIDITY and UIDNEXT, as read by SELECT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderUidCursor {
+    pub uidvalidity: u32,
+    pub uid_next: u32,
+}
+
+/// The last folder state whose flags were fully reconciled, for providers
+/// that can report only what changed since (IMAP CONDSTORE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagBaseline {
+    pub uidvalidity: u32,
+    pub modseq: u64,
+}
+
+/// A folder snapshot and what it says about the next one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagSnapshot {
+    pub snapshot: RemoteMessageStateSnapshot,
+    /// The folder's HIGHESTMODSEQ before the read: the baseline for the next
+    /// incremental one. `None` without CONDSTORE.
+    pub highest_modseq: Option<u64>,
+    /// Flags were read only for messages changed since the baseline; the
+    /// other states carry presence alone.
+    pub incremental: bool,
+}
+
 /// A presence/flag snapshot plus the identity generation in which its remote
 /// ids are meaningful. IMAP supplies UIDVALIDITY; providers with globally
 /// stable ids leave it empty.
@@ -40,6 +67,7 @@ pub struct RemoteMessageState {
 pub struct RemoteMessageStateSnapshot {
     pub states: Vec<RemoteMessageState>,
     pub remote_uidvalidity: Option<u32>,
+
     /// Whether the folder lets Satchel create its own keywords
     /// (`PERMANENTFLAGS` with `\*`). `None` for providers without keywords.
     #[serde(default)]
@@ -657,6 +685,36 @@ pub trait MailProvider: Send + Sync {
         _folder: &str,
     ) -> SyncResult<Option<RemoteMessageStateSnapshot>> {
         Ok(None)
+    }
+    /// The folder's UIDVALIDITY and UIDNEXT, read without listing messages.
+    /// `None`: the provider has no such cursor (or the server omitted UIDNEXT).
+    async fn folder_uid_cursor(&self, _folder: &str) -> SyncResult<Option<FolderUidCursor>> {
+        Ok(None)
+    }
+    /// UIDs at or above `uid_next` in `folder`, with the generation they were
+    /// read under. `None`: the provider cannot answer this cheaply.
+    async fn uids_from(
+        &self,
+        _folder: &str,
+        _uid_next: u32,
+    ) -> SyncResult<Option<(u32, Vec<String>)>> {
+        Ok(None)
+    }
+    /// `sync_message_state_snapshot`, reading flags only for what changed
+    /// since `baseline` when the server can say so. Presence stays complete.
+    async fn sync_message_state_snapshot_since(
+        &self,
+        folder: &str,
+        _baseline: Option<FlagBaseline>,
+    ) -> SyncResult<Option<FlagSnapshot>> {
+        Ok(self
+            .sync_message_state_snapshot(folder)
+            .await?
+            .map(|snapshot| FlagSnapshot {
+                snapshot,
+                highest_modseq: None,
+                incremental: false,
+            }))
     }
     /// Resolve an account-wide ID absent from a folder snapshot. `None` is
     /// proof of global deletion, never a transient failure or label removal.

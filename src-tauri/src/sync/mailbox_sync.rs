@@ -265,6 +265,69 @@ struct ImapSyncState {
     /// SELECT, so their snapshot can never apply; each run's reset covers them.
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     volatile_generations: HashSet<String>,
+    /// Per folder: HIGHESTMODSEQ of the last completed snapshot, so the next
+    /// one reads flags only for what changed (CONDSTORE).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    flag_baselines: HashMap<String, FlagBaselineState>,
+}
+
+/// How long incremental snapshots may follow one another before a full one
+/// re-reads every flag, as a safety net against a server that misreports
+/// modseqs.
+const FULL_FLAG_SYNC_HOURS: i64 = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+struct FlagBaselineState {
+    uidvalidity: u32,
+    modseq: u64,
+    /// When flags were last read in full (RFC 3339).
+    full_at: String,
+}
+
+impl ImapSyncState {
+    /// The baseline an incremental snapshot of `folder` may start from; none
+    /// once the last full read is older than [`FULL_FLAG_SYNC_HOURS`].
+    fn flag_baseline(
+        &self,
+        folder: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<crate::providers::traits::FlagBaseline> {
+        let known = self.flag_baselines.get(folder)?;
+        let full_at = chrono::DateTime::parse_from_rfc3339(&known.full_at).ok()?;
+        (now.signed_duration_since(full_at) < chrono::Duration::hours(FULL_FLAG_SYNC_HOURS))
+            .then_some(crate::providers::traits::FlagBaseline {
+                uidvalidity: known.uidvalidity,
+                modseq: known.modseq,
+            })
+    }
+
+    /// Record a completed snapshot. Without a modseq (server lacks CONDSTORE)
+    /// nothing is kept.
+    fn record_flag_baseline(
+        &mut self,
+        folder: &str,
+        uidvalidity: Option<u32>,
+        modseq: Option<u64>,
+        incremental: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        let (Some(uidvalidity), Some(modseq)) = (uidvalidity, modseq) else {
+            self.flag_baselines.remove(folder);
+            return;
+        };
+        let full_at = match self.flag_baselines.get(folder) {
+            Some(previous) if incremental => previous.full_at.clone(),
+            _ => now.to_rfc3339(),
+        };
+        self.flag_baselines.insert(
+            folder.to_string(),
+            FlagBaselineState {
+                uidvalidity,
+                modseq,
+                full_at,
+            },
+        );
+    }
 }
 
 /// The failed resolutions of one owed ID.
@@ -321,6 +384,8 @@ impl ImapSyncState {
             .retain(|folder, _| retained.contains(folder));
         self.volatile_generations
             .retain(|folder| retained.contains(folder));
+        self.flag_baselines
+            .retain(|folder, _| retained.contains(folder));
     }
 
     /// Stop snapshotting a folder whose generation changes within a run, and
@@ -332,6 +397,7 @@ impl ImapSyncState {
         self.resolved_snapshot_copies.remove(folder);
         self.snapshot_failures.remove(folder);
         self.unreported_holds.remove(folder);
+        self.flag_baselines.remove(folder);
         self.volatile_generations.insert(folder.to_string())
     }
 
@@ -450,13 +516,22 @@ async fn reconcile_folder_snapshot(
     // Durable before any network or ingest work. Listing IDs is not completion.
     state.pending_snapshots.insert(remote_folder_id.to_string());
     persist_sync_cursors(pool, account_id, state, queue, None).await?;
-    let Some(snapshot) = provider
-        .sync_message_state_snapshot(remote_folder_id)
+    let now = chrono::Utc::now();
+    let Some(flag_snapshot) = provider
+        .sync_message_state_snapshot_since(
+            remote_folder_id,
+            state.flag_baseline(remote_folder_id, now),
+        )
         .await
         .map_err(|error| error.to_string())?
     else {
         return Ok(SnapshotProgress::default());
     };
+    let crate::providers::traits::FlagSnapshot {
+        snapshot,
+        highest_modseq,
+        incremental,
+    } = flag_snapshot;
     let (progress, skipped_stale_generation) =
         if context.account.provider.eq_ignore_ascii_case("gmail") {
             (
@@ -531,6 +606,13 @@ async fn reconcile_folder_snapshot(
         );
         completed.pending_snapshots.remove(remote_folder_id);
         completed.resolved_snapshot_copies.remove(remote_folder_id);
+        completed.record_flag_baseline(
+            remote_folder_id,
+            snapshot.remote_uidvalidity,
+            highest_modseq,
+            incremental,
+            now,
+        );
         if let Some(owed) = completed.snapshot_resolutions.get(remote_folder_id) {
             tracing::info!(
                 account_id,
@@ -958,6 +1040,7 @@ async fn reset_imap_folder(
         .map_err(|error| error.to_string())?;
     state.cursors.remove(remote_id);
     state.folder_snapshot_at.remove(remote_id);
+    state.flag_baselines.remove(remote_id);
     sqlx::query("UPDATE accounts SET sync_state = ?, updated_at = ? WHERE id = ?")
         .bind(serde_json::to_string(state).map_err(|error| error.to_string())?)
         .bind(now)
