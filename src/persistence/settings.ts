@@ -113,6 +113,18 @@ const keybindingsSlot = createPersistedSlot<Record<string, string>>(
           defaults[action] = binding.trim();
         }
       }
+      // An action added after the user saved their bindings must not take a key they already use.
+      const saved = (action: string) => {
+        const value = parsed[action];
+        return typeof value === 'string' ? value.trim() : '';
+      };
+      const claimed = new Set(
+        Object.keys(defaults).filter((action) => saved(action)).map((action) => defaults[action]),
+      );
+      for (const action of Object.keys(defaults)) {
+        if (action in parsed || !claimed.has(defaults[action]!)) continue;
+        defaults[action] = '';
+      }
       return defaults;
     },
     encode: (value) => JSON.stringify(value),
