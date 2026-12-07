@@ -8,6 +8,7 @@
 //! instead of ending its series (`super::recurrence`).
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 
+use crate::calendar::content_lines::{unfold_lines as unfold, value_separator as separator};
 use crate::email::calendar::{local_to_utc, normalize_ics_dt, normalize_tzid};
 use crate::tasks::recurrence::{ZONE_FLOATING, ZONE_UTC};
 
@@ -72,29 +73,6 @@ impl Line {
                 .then(|| value.trim().trim_matches('"'))
         })
     }
-}
-
-/// The value separator; quoted parameters may contain colons.
-fn separator(line: &str) -> Option<usize> {
-    let mut quoted = false;
-    line.char_indices().find_map(|(index, ch)| {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        (ch == ':' && !quoted).then_some(index)
-    })
-}
-
-fn unfold(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in raw.replace("\r\n", "\n").split('\n') {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !out.is_empty() {
-            out.last_mut().expect("checked").push_str(&line[1..]);
-        } else if !line.is_empty() {
-            out.push(line.to_string());
-        }
-    }
-    out
 }
 
 /// Fold to 75 octets per RFC 5545 §3.1, never inside a UTF-8 sequence.

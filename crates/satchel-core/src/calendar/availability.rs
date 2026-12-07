@@ -8,6 +8,7 @@
 //! change; a start that falls into a spring-forward gap moves to the first
 //! minute that exists, and an end inside a repeated hour takes the later one.
 
+use super::content_lines::unfold_lines;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use sqlx::{FromRow, SqlitePool};
@@ -260,15 +261,7 @@ fn gaps(
 /// or cancellation is theirs alone, not the series'. A lone override (as the
 /// expander hands one over) is its own main VEVENT.
 fn event_lines(raw: &str) -> Vec<String> {
-    let mut unfolded: Vec<String> = Vec::new();
-    for line in raw.lines() {
-        let line = line.trim_end_matches('\r');
-        if (line.starts_with(' ') || line.starts_with('\t')) && !unfolded.is_empty() {
-            unfolded.last_mut().expect("checked").push_str(&line[1..]);
-        } else {
-            unfolded.push(line.to_string());
-        }
-    }
+    let unfolded = unfold_lines(raw);
     let mut events: Vec<Vec<String>> = Vec::new();
     let mut current: Option<Vec<String>> = None;
     let mut nested = 0_usize;

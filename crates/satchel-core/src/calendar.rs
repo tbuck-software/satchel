@@ -9,6 +9,7 @@ use crate::sync::queue::{QueuedAction, SyncQueue};
 use sqlx::SqlitePool;
 
 pub mod availability;
+pub(crate) mod content_lines;
 pub mod free_busy;
 mod ics;
 mod outlook;

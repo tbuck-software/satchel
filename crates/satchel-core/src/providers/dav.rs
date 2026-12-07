@@ -6,6 +6,7 @@ use reqwest::{header, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use crate::calendar::content_lines::unfold_lines;
 use crate::db::contacts::ContactRepository;
 use crate::email::calendar::parse_ics_duration;
 
@@ -1324,18 +1325,6 @@ fn sanitize_path_component(value: &str) -> String {
             }
         })
         .collect()
-}
-
-fn unfold_lines(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in raw.replace("\r\n", "\n").lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !out.is_empty() {
-            out.last_mut().unwrap().push_str(&line[1..]);
-        } else {
-            out.push(line.trim_end_matches('\r').to_string());
-        }
-    }
-    out
 }
 
 fn as_caldav_resource(raw: &str) -> String {

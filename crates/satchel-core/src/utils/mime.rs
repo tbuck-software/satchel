@@ -2,6 +2,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use encoding_rs::{Encoding, UTF_8};
 
+use super::hex::hex_digit;
+
 const WINDOWS_1252: &str = "windows-1252";
 
 /// How the items in an address list are represented when they reach the
@@ -150,10 +152,9 @@ pub fn decode_quoted_printable_bytes(input: &[u8]) -> Vec<u8> {
                 continue;
             }
             if index + 2 < input.len() {
-                if let (Some(high), Some(low)) = (
-                    quoted_printable_hex(input[index + 1]),
-                    quoted_printable_hex(input[index + 2]),
-                ) {
+                if let (Some(high), Some(low)) =
+                    (hex_digit(input[index + 1]), hex_digit(input[index + 2]))
+                {
                     out.push((high << 4) | low);
                     index += 3;
                     continue;
@@ -165,15 +166,6 @@ pub fn decode_quoted_printable_bytes(input: &[u8]) -> Vec<u8> {
         index += 1;
     }
     out
-}
-
-fn quoted_printable_hex(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
 }
 
 pub fn decode_bytes_with_charset(bytes: &[u8], charset: &str) -> String {
@@ -344,7 +336,7 @@ fn percent_decode_to_bytes(value: &str) -> Vec<u8> {
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
             if let (Some(high), Some(low)) =
-                (from_hex(bytes[index + 1]), from_hex(bytes[index + 2]))
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
             {
                 out.push((high << 4) | low);
                 index += 3;
@@ -673,8 +665,8 @@ fn decode_rfc2047_q(input: &str) -> Option<Vec<u8>> {
                 if index + 2 >= bytes.len() {
                     return None;
                 }
-                let high = from_hex(bytes[index + 1])?;
-                let low = from_hex(bytes[index + 2])?;
+                let high = hex_digit(bytes[index + 1])?;
+                let low = hex_digit(bytes[index + 2])?;
                 output.push((high << 4) | low);
                 index += 3;
             }
@@ -686,15 +678,6 @@ fn decode_rfc2047_q(input: &str) -> Option<Vec<u8>> {
     }
 
     Some(output)
-}
-
-fn from_hex(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn looks_like_generic_sender_name(name: &str, email: &str) -> bool {

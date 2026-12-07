@@ -3,6 +3,7 @@
 //! to surface invites as native RSVP cards instead of raw text.
 
 use super::text::strip_html_tags;
+use crate::calendar::content_lines::unfold_lines;
 use icalendar::{Calendar, CalendarComponent, Component, EventLike};
 
 const ICS_BEGIN: &str = "BEGIN:VCALENDAR";
@@ -369,18 +370,7 @@ fn first_event_block(unfolded: &str) -> &str {
 }
 
 fn unfold_ics(raw: &str) -> String {
-    let mut unfolded = String::with_capacity(raw.len());
-    for line in raw.lines() {
-        if line.starts_with(' ') || line.starts_with('\t') {
-            unfolded.push_str(&line[1..]);
-        } else {
-            if !unfolded.is_empty() {
-                unfolded.push('\n');
-            }
-            unfolded.push_str(line);
-        }
-    }
-    unfolded
+    unfold_lines(raw).join("\n")
 }
 
 fn parse_event_times(raw_ics: &str) -> (Option<String>, Option<String>, bool) {
