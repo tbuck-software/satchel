@@ -1351,7 +1351,9 @@
       "recentMail": "Recent conversations",
       "saveNote": "Save note",
       "savingNote": "Saving…",
-      "unpin": "Unpin"
+      "unpin": "Unpin",
+      "unvip": "Remove VIP",
+      "vip": "Mark as VIP"
     },
     "search": "Search contacts",
     "sections": {
@@ -1803,7 +1805,8 @@
       "newsletter": "Newsletter",
       "notifications": "Notifications",
       "personal": "Personal",
-      "showAllMail": "Show all mail"
+      "showAllMail": "Show all mail",
+      "vipSender": "VIP sender"
     },
     "smime": {
       "certLocked": "S/MIME certificate locked",
@@ -1945,6 +1948,8 @@
       "noSubject": "(no subject)",
       "read": "Mark as read",
       "reply": "Reply",
+      "replyPlaceholder": "Your reply",
+      "replySend": "Send",
       "sendFailed": "Email could not be sent",
       "summary": "{count} new emails",
       "syncFailed": "Remote sync failed",
@@ -2798,6 +2803,7 @@
           "filter_muted_thread": "Thread muted",
           "filter_no_date": "No readable date",
           "filter_not_inbox": "Not in inbox",
+          "filter_not_vip": "Not a VIP sender",
           "filter_own_sent": "Own message",
           "filter_spam_moved": "Moved to Spam by the spam filter",
           "filter_too_old": "Older than the last sync",
@@ -3012,6 +3018,14 @@
       "unknownTime": "Time unknown"
     },
     "notifications": {
+      "accountDefault": "Default",
+      "accountOff": "Off",
+      "accountOn": "On",
+      "accountScopeLabel": "Notices for {account}",
+      "accountSoundLabel": "Sound for {account}",
+      "accountSoundTitle": "Sound",
+      "accountsHint": "Change the defaults above for a single account.",
+      "accountsTitle": "Per account",
       "bodyWindowHint": "Older mail keeps sender, subject and date; its text reloads when opened and leaves full-text search.",
       "bodyWindowLabel": "Keep mail content",
       "dataDescription": "Retention and local housekeeping.",
@@ -3033,6 +3047,7 @@
       "scopeInbox": "Personal inbox only",
       "scopeInboxShort": "Inbox only",
       "scopeLabel": "Scope",
+      "scopeVipShort": "VIP only",
       "seconds": "sec",
       "secondsShort": "{n} s",
       "sendingDescription": "How new messages are written and sent.",
@@ -3044,7 +3059,14 @@
       "trashLabel": "Empty trash automatically",
       "undoHint": "Time to undo before a message really goes out.",
       "undoLabel": "Delay sending",
-      "undoOff": "Off"
+      "undoOff": "Off",
+      "vipAdd": "Add",
+      "vipEmpty": "No VIP senders yet. Mark one from the sender menu of a message.",
+      "vipHint": "Their mail notifies wherever the scope is set to VIP only.",
+      "vipInvalid": "Enter a full email address.",
+      "vipPlaceholder": "Add an address",
+      "vipRemove": "Remove",
+      "vipTitle": "VIP senders"
     },
     "overview": {
       "subtitle": "What would you like to change?"

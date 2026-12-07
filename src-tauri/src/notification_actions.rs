@@ -332,15 +332,6 @@ async fn execute_background_mail_sync_inner(
     let dismiss_event_ids =
         crate::commands::notifications::stale_mail_notification_ids(&pool, active_event_ids)
             .await?;
-    let sound = read_background_notification_setting(&pool, "notifications.sound")
-        .await?
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
-        .unwrap_or(true);
     // A settings read failure must not hold notification claims until expiry.
     let rows = crate::commands::notifications::pending_headless_mail_notifications(&pool).await?;
     let notifications = rows
@@ -356,7 +347,7 @@ async fn execute_background_mail_sync_inner(
                 .unwrap_or(notification.from_address),
             subject: notification.subject,
             preview: notification.preview,
-            sound,
+            sound: notification.sound,
         })
         .collect();
     let (retry, error) = match sync_result {

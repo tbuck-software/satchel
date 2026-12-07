@@ -22,7 +22,9 @@ import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import BottomSheet from '@/components/ui/BottomSheet.vue';
 import { useI18n } from 'vue-i18n';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { useConfirm } from '@/composables/useConfirm';
+import { useVipSender } from '@/composables/useVipSender';
 
 const props = defineProps<{
   open: boolean;
@@ -82,6 +84,14 @@ const accountNames = computed(() => {
     .filter((account) => ids.has(account.id))
     .map((account) => account.displayName || account.email);
 });
+const vip = useVipSender(normalizedEmail);
+async function toggleVip() {
+  try {
+    await vip.toggle();
+  } catch (err) {
+    toast.error(backendErrorLabel(err));
+  }
+}
 const pinned = computed(() => settings.pinnedContacts.includes(normalizedEmail.value));
 
 watch(
@@ -188,6 +198,9 @@ async function blockPerson() {
           <AppButton variant="ghost" @click="void copyAddress()">{{ $t('contacts.profile.copyAddress') }}</AppButton>
           <AppButton variant="ghost" @click="settings.togglePinnedContact(props.person.email)">
             {{ pinned ? $t('contacts.profile.unpin') : $t('contacts.profile.pin') }}
+          </AppButton>
+          <AppButton variant="ghost" @click="void toggleVip()">
+            {{ vip.isVip.value ? $t('contacts.profile.unvip') : $t('contacts.profile.vip') }}
           </AppButton>
           <AppButton variant="danger" @click="void blockPerson()">{{ $t('common.block') }}</AppButton>
           <AppButton v-if="contact" variant="danger" @click="void deletePerson()">

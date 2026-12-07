@@ -1321,13 +1321,16 @@ function mockFreeSlots(input: BackendFreeSlotsInput) {
 let appUpdateChannel: 'stable' | 'nightly' = 'stable';
 let notificationPreferences = {
   enabled: true,
-  scope: 'inbox' as 'all' | 'inbox' | 'off',
+  scope: 'inbox' as 'all' | 'inbox' | 'vip' | 'off',
   sound: true,
   undo_send_seconds: 5,
   trash_auto_delete_days: 30,
   send_read_receipts: false,
   body_window_days: 0,
 };
+
+const notificationOverrides = new Map<string, { subject_id: string; enabled: boolean | null; scope: string | null; sound: boolean | null }>();
+const vipSenders = new Set<string>();
 
 /** Expired-certificate exceptions granted in this session. */
 const certificateExceptions: Array<{ account_id: string; host: string; fingerprint: string; expires_at: string; created_at: string }> = [];
@@ -1506,6 +1509,22 @@ const handlers: Record<string, Handler> = {
   set_notification_preferences: ({ preferences }) => {
     notificationPreferences = { ...(preferences as typeof notificationPreferences) };
     return { ...notificationPreferences };
+  },
+  get_notification_overrides: () => [...notificationOverrides.values()],
+  set_notification_override: ({ value }) => {
+    const next = value as { subject_id: string; enabled: boolean | null; scope: string | null; sound: boolean | null };
+    // Like the backend, an override that inherits everything is not kept.
+    if (next.enabled === null && next.scope === null && next.sound === null) notificationOverrides.delete(next.subject_id);
+    else notificationOverrides.set(next.subject_id, { ...next });
+    return null;
+  },
+  list_vip_senders: () => [...vipSenders].sort(),
+  set_vip_sender: ({ email, isVip }) => {
+    const address = String(email).trim().toLowerCase();
+    if (!address.includes('@')) throw new Error('vip sender address is invalid');
+    if (isVip) vipSenders.add(address);
+    else vipSenders.delete(address);
+    return null;
   },
   set_background_sync: () => null,
   tray_snapshot: mockTraySnapshot,

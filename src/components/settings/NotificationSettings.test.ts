@@ -10,12 +10,17 @@ const backend = vi.hoisted(() => ({
   backendGetNotificationPreferences: vi.fn(),
   backendSetNotificationPreferences: vi.fn(),
   backendSetBackgroundSync: vi.fn(),
+  backendGetNotificationOverrides: vi.fn(),
+  backendSetNotificationOverride: vi.fn(),
+  backendListVipSenders: vi.fn(),
+  backendSetVipSender: vi.fn(),
   backendCommandsAvailable: vi.fn(() => true),
   backendSupportsNativeCommands: vi.fn(() => true),
 }));
 vi.mock('@/services/backend', () => backend);
 
 import NotificationSettings from './NotificationSettings.vue';
+import { useAccountsStore } from '@/stores/accounts';
 
 const PREFS = {
   enabled: false,
@@ -34,6 +39,10 @@ beforeEach(() => {
   // A fixed reply made the switch snap back to the old value after saving.
   backend.backendSetNotificationPreferences.mockImplementation(async (next) => ({ ...next }));
   backend.backendSetBackgroundSync.mockResolvedValue(undefined);
+  backend.backendGetNotificationOverrides.mockResolvedValue([]);
+  backend.backendSetNotificationOverride.mockResolvedValue(undefined);
+  backend.backendListVipSenders.mockResolvedValue([]);
+  backend.backendSetVipSender.mockResolvedValue(undefined);
 });
 
 async function mountSettings() {
@@ -123,5 +132,109 @@ describe('the switch itself', () => {
 
     await flip(wrapper);
     expect(backend.backendSetBackgroundSync).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe('per-account overrides', () => {
+  function seedAccounts() {
+    backend.backendGetNotificationPreferences.mockResolvedValue({ ...PREFS, enabled: true });
+    useAccountsStore().accounts = [
+      { id: 'a1', displayName: 'Work', email: 'me@work.example', provider: 'imap', kind: 'email', color: '#000' },
+      { id: 'a2', displayName: 'Home', email: 'me@home.example', provider: 'imap', kind: 'email', color: '#000' },
+    ];
+  }
+
+  const scopeButton = (wrapper: ReturnType<typeof mount>, account: string, label: string) =>
+    wrapper
+      .find(`[aria-label="Notices for ${account}"]`)
+      .findAll('button')
+      .find((button) => button.text() === label)!;
+
+  it('lists each account and stores a VIP-only scope for just that account', async () => {
+    seedAccounts();
+    const wrapper = await mountSettings();
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="notification-accounts"]').text()).toContain('me@home.example');
+
+    await scopeButton(wrapper, 'Work', 'VIP only').trigger('click');
+    await flushPromises();
+
+    expect(backend.backendSetNotificationOverride).toHaveBeenCalledWith({
+      subject_id: 'a1', enabled: null, scope: 'vip', sound: null,
+    });
+    expect(backend.backendSetNotificationOverride).toHaveBeenCalledTimes(1);
+  });
+
+  it('None mutes the account and Default inherits again', async () => {
+    seedAccounts();
+    backend.backendGetNotificationOverrides.mockResolvedValue([
+      { subject_id: 'a2', enabled: false, scope: null, sound: true },
+    ]);
+    const wrapper = await mountSettings();
+    await flushPromises();
+
+    const muted = wrapper.find('[aria-label="Notices for Home"] .segmented__option--active');
+    expect(muted.text()).toBe('None');
+
+    await scopeButton(wrapper, 'Home', 'Default').trigger('click');
+    await flushPromises();
+
+    expect(backend.backendSetNotificationOverride).toHaveBeenLastCalledWith({
+      subject_id: 'a2', enabled: null, scope: null, sound: true,
+    });
+  });
+
+  it('sets the sound for one account and leaves its scope alone', async () => {
+    seedAccounts();
+    backend.backendGetNotificationOverrides.mockResolvedValue([
+      { subject_id: 'a1', enabled: null, scope: 'inbox', sound: null },
+    ]);
+    const wrapper = await mountSettings();
+    await flushPromises();
+
+    await wrapper
+      .find('[aria-label="Sound for Work"]')
+      .findAll('button')
+      .find((button) => button.text() === 'Off')!
+      .trigger('click');
+    await flushPromises();
+
+    expect(backend.backendSetNotificationOverride).toHaveBeenLastCalledWith({
+      subject_id: 'a1', enabled: null, scope: 'inbox', sound: false,
+    });
+  });
+});
+
+describe('VIP senders', () => {
+  it('adds and removes an address', async () => {
+    backend.backendListVipSenders.mockResolvedValue(['boss@example.com']);
+    const wrapper = await mountSettings();
+    await flushPromises();
+
+    const list = wrapper.find('[data-testid="vip-senders"]');
+    expect(list.text()).toContain('boss@example.com');
+
+    await list.find('input').setValue('Anna@Example.com');
+    await list.find('form').trigger('submit');
+    await flushPromises();
+    expect(backend.backendSetVipSender).toHaveBeenCalledWith('Anna@Example.com', true);
+
+    await list
+      .findAll('button')
+      .find((button) => button.text() === 'Remove')!
+      .trigger('click');
+    await flushPromises();
+    expect(backend.backendSetVipSender).toHaveBeenLastCalledWith('boss@example.com', false);
+  });
+
+  it('refuses something that is not an address', async () => {
+    const wrapper = await mountSettings();
+    const list = wrapper.find('[data-testid="vip-senders"]');
+    await list.find('input').setValue('boss');
+    await list.find('form').trigger('submit');
+    await flushPromises();
+    expect(backend.backendSetVipSender).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain('Enter a full email address.');
   });
 });

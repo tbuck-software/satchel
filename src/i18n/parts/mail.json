@@ -234,6 +234,7 @@
       },
       "senderFiling": {
         "alwaysPrioritize": "Always prioritise",
+        "vipSender": "VIP sender",
         "newsletter": "Newsletter",
         "notifications": "Notifications",
         "personal": "Personal",
@@ -610,6 +611,7 @@
       },
       "senderFiling": {
         "alwaysPrioritize": "Immer priorisieren",
+        "vipSender": "VIP-Absender",
         "newsletter": "Newsletter",
         "notifications": "Benachrichtigungen",
         "personal": "Persönlich",

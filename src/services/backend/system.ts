@@ -1,6 +1,7 @@
 import type { VacationDto as WireVacationDto } from './generated/app/commands/vacation/VacationDto';
 import type { OptionalWireFields } from './wireTypes';
 import type { NotificationPreferences as WireNotificationPreferences } from './generated/app/commands/notifications/NotificationPreferences';
+import type { NotificationOverride as WireNotificationOverride } from './generated/core/db/notification_settings/NotificationOverride';
 import type { UiStrings as WireUiStrings } from './generated/app/commands/ui_strings/UiStrings';
 import type { BlockedSenderDto as WireBlockedSenderDto } from './generated/app/commands/blocked_senders/BlockedSenderDto';
 import type { SmartFolderDto as WireSmartFolderDto } from './generated/app/commands/smart_folders/SmartFolderDto';
@@ -18,6 +19,8 @@ import type { PendingMobileNotification as WirePendingMobileNotification } from 
 import { invoke } from './core';
 
 export type BackendNotificationPreferences = WireNotificationPreferences;
+
+export type BackendNotificationOverride = WireNotificationOverride;
 
 export type BackendUiStrings = WireUiStrings;
 
@@ -178,6 +181,28 @@ export async function backendSetNotificationPreferences(
   preferences: BackendNotificationPreferences,
 ): Promise<BackendNotificationPreferences> {
   return invoke<BackendNotificationPreferences>('set_notification_preferences', { preferences });
+}
+
+
+/** Per-account overrides of the notification defaults; null fields inherit. */
+export async function backendGetNotificationOverrides(): Promise<BackendNotificationOverride[]> {
+  return invoke<BackendNotificationOverride[]>('get_notification_overrides');
+}
+
+
+export async function backendSetNotificationOverride(value: BackendNotificationOverride): Promise<void> {
+  return invoke<void>('set_notification_override', { value });
+}
+
+
+/** Lower-cased addresses whose mail always notifies, whatever the scope. */
+export async function backendListVipSenders(): Promise<string[]> {
+  return invoke<string[]>('list_vip_senders');
+}
+
+
+export async function backendSetVipSender(email: string, isVip: boolean): Promise<void> {
+  return invoke<void>('set_vip_sender', { email, isVip });
 }
 
 

@@ -18,6 +18,8 @@ const SECTION_KEYS: Record<SettingsSection, readonly string[]> = {
     'settings.notifications.enabled',
     'settings.notifications.scope',
     'settings.notifications.sound',
+    'settings.notifications.account',
+    'settings.notifications.vip',
     'settings.notifications.permission',
     'settings.mobileSync',
   ],

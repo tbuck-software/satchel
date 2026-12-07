@@ -77,8 +77,10 @@ use sqlx::SqlitePool;
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
+pub use satchel_core::db::notification_settings::NotifyVerdict;
+
 use crate::{
-    commands::error::CommandResult,
+    commands::error::{CommandError, CommandResult},
     events::bus::{AppEvent, EventBus},
     utils::mime::decode_html_entities,
 };
@@ -98,6 +100,9 @@ pub struct PendingMailNotification {
     pub from_address: String,
     pub subject: String,
     pub preview: String,
+    /// Resolved for this account and sender: the account's override first,
+    /// then the global setting.
+    pub sound: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +114,7 @@ pub struct PendingMailNotification {
 pub struct NotificationPreferences {
     /// Master toggle.
     pub enabled: bool,
-    /// "all" | "inbox" | "off"
+    /// "all" | "inbox" | "vip" | "off". Accounts inherit it and may override it.
     pub scope: String,
     pub sound: bool,
     /// Number of seconds the user has to undo a send before the network call fires.
@@ -171,6 +176,8 @@ pub mod reason {
     pub const FILTER_ALREADY_READ: &str = "filter_already_read";
     pub const FILTER_MUTED_THREAD: &str = "filter_muted_thread";
     pub const FILTER_MUTED_SENDER: &str = "filter_muted_sender";
+    /// The account (or the global default) notifies for VIP senders only.
+    pub const FILTER_NOT_VIP: &str = "filter_not_vip";
     /// The local spam filter moved the message to Spam. A message it only
     /// marked still notifies: a false positive must stay visible.
     pub const FILTER_SPAM_MOVED: &str = "filter_spam_moved";
@@ -281,6 +288,27 @@ fn mac_permission_denied() -> String {
 /// `<reason_code>: <detail>` — the one format the Diagnose pane parses.
 pub fn reason_note(code: &str, detail: impl std::fmt::Display) -> String {
     format!("{code}: {detail}")
+}
+
+/// The verdict for one mail: global master, the account's override, VIP.
+///
+/// Shared by the claim, the event bridge (a setting can change in between) and
+/// the Android worker, so all three agree.
+pub async fn resolve_mail_notification(
+    pool: &SqlitePool,
+    account_id: &str,
+    from_address: &str,
+) -> NotifyVerdict {
+    use satchel_core::db::notification_settings as policy;
+    let prefs = load_preferences(pool).await;
+    let global = policy::GlobalNotifyPrefs {
+        enabled: prefs.enabled,
+        scope: policy::NotifyScope::parse(&prefs.scope).unwrap_or(policy::NotifyScope::Inbox),
+        sound: prefs.sound,
+    };
+    let subject = policy::load_override(pool, account_id).await.ok().flatten();
+    let vip = policy::is_vip(pool, from_address).await.unwrap_or(false);
+    policy::resolve(&global, subject.as_ref(), vip)
 }
 
 /// What actually happened when a mail notification was handed to the OS.
@@ -910,19 +938,22 @@ async fn claim_mail_notifications(
     .await
     .map_err(|error| format!("load pending mail notifications: {error}"))?;
 
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                event_id,
-                thread_id,
-                account_id,
-                account_label,
-                from_name,
-                from_address,
-                subject,
-                preview,
-            )| PendingMailNotification {
+    // Per-account and VIP policy depends on data the SQL rules above do not
+    // see, so it is decided here, row by row, on the rows just claimed.
+    let mut pending = Vec::with_capacity(rows.len());
+    for (
+        event_id,
+        thread_id,
+        account_id,
+        account_label,
+        from_name,
+        from_address,
+        subject,
+        preview,
+    ) in rows
+    {
+        match resolve_mail_notification(pool, &account_id, &from_address).await {
+            NotifyVerdict::Notify { sound } => pending.push(PendingMailNotification {
                 event_id,
                 thread_id,
                 account_id,
@@ -931,9 +962,15 @@ async fn claim_mail_notifications(
                 from_address,
                 subject: subject.unwrap_or_default(),
                 preview: preview.unwrap_or_default(),
-            },
-        )
-        .collect())
+                sound,
+            }),
+            NotifyVerdict::Suppress { code, detail } => {
+                mark_mail_notification_suppressed(pool, &event_id, &reason_note(code, detail))
+                    .await?;
+            }
+        }
+    }
+    Ok(pending)
 }
 
 /// Reconcile the OS's active message alerts against the latest local mailbox
@@ -1231,6 +1268,42 @@ pub async fn set_notification_preferences(
     )
     .await?;
     Ok(preferences)
+}
+
+/// Overrides per account (or other notification subject); NULL fields inherit.
+#[tauri::command]
+pub async fn get_notification_overrides(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+) -> CommandResult<Vec<satchel_core::db::notification_settings::NotificationOverride>> {
+    satchel_core::db::notification_settings::list_overrides(pool.inner().as_ref())
+        .await
+        .map_err(CommandError::unexpected)
+}
+
+#[tauri::command]
+pub async fn set_notification_override(
+    pool: tauri::State<'_, SqlitePool>,
+    value: satchel_core::db::notification_settings::NotificationOverride,
+) -> CommandResult<()> {
+    Ok(satchel_core::db::notification_settings::save_override(pool.inner(), &value).await?)
+}
+
+#[tauri::command]
+pub async fn list_vip_senders(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+) -> CommandResult<Vec<String>> {
+    satchel_core::db::notification_settings::list_vips(pool.inner().as_ref())
+        .await
+        .map_err(CommandError::unexpected)
+}
+
+#[tauri::command]
+pub async fn set_vip_sender(
+    pool: tauri::State<'_, SqlitePool>,
+    email: String,
+    is_vip: bool,
+) -> CommandResult<()> {
+    Ok(satchel_core::db::notification_settings::set_vip(pool.inner(), &email, is_vip).await?)
 }
 
 pub async fn load_preferences(pool: &SqlitePool) -> NotificationPreferences {
@@ -2098,6 +2171,57 @@ mod tests {
             outbox(&pool, "m").await.unwrap().1.as_deref(),
             Some("setting_disabled: notifications.scope=off")
         );
+    }
+
+    #[tokio::test]
+    async fn a_muted_account_is_dismissed_with_its_own_note() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "m", &fresh()).await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, enabled, updated_at)
+             VALUES ('account', 0, '')",
+        )
+        .await;
+        assert!(pending_mail_notifications(&pool, None)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            outbox(&pool, "m").await.unwrap().1.as_deref(),
+            Some("setting_disabled: account.enabled")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vip_only_account_lets_only_vips_through_with_its_own_sound() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "stranger", &fresh()).await;
+        insert_message_with(
+            &pool,
+            "vip",
+            &fresh(),
+            "inbox",
+            "boss@example.com",
+            (0, 0, 0),
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, scope, sound, updated_at)
+             VALUES ('account', 'vip', 0, '')",
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO vip_senders (sender_email, created_at) VALUES ('boss@example.com', '')",
+        )
+        .await;
+        let pending = pending_mail_notifications(&pool, None).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].event_id, "vip");
+        assert!(!pending[0].sound, "the account's sound override applies");
+        assert_eq!(reason_of(&pool, "stranger").await, reason::FILTER_NOT_VIP);
     }
 
     #[tokio::test]

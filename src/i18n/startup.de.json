@@ -796,6 +796,8 @@
       "noSubject": "(ohne Betreff)",
       "read": "Gelesen",
       "reply": "Antworten",
+      "replyPlaceholder": "Deine Antwort",
+      "replySend": "Senden",
       "sendFailed": "Mail konnte nicht gesendet werden",
       "summary": "{count} neue E-Mails",
       "syncFailed": "Remote-Abgleich fehlgeschlagen",
