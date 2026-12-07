@@ -69,6 +69,19 @@ fn capability_permissions(name: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// `mobileFileBridge.ts` stages Android content URIs in the cache; desktop
+/// windows never do, so they get no scope there.
+#[test]
+fn only_the_mobile_capability_may_write_the_transfer_cache() {
+    for name in ["default", "compose", "message-viewer", "tray-popover"] {
+        assert!(
+            !read(&format!("capabilities/{name}.json")).contains("satchel-transfer"),
+            "{name} grants the mobile transfer cache"
+        );
+    }
+    assert!(read("capabilities/mobile.json").contains("satchel-transfer"));
+}
+
 #[test]
 fn the_app_declares_an_acl_manifest() {
     let path = crate_root().join("gen/schemas/acl-manifests.json");
