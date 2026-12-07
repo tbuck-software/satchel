@@ -32,7 +32,7 @@ use super::traits::{
 /// POP3 exposes exactly one mailbox and has no name for it.
 pub const POP3_FOLDER: &str = "INBOX";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pop3RuntimeConfig {
     pub host: String,
     pub port: u16,
@@ -41,6 +41,7 @@ pub struct Pop3RuntimeConfig {
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
 }
+crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, username, smtp; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
@@ -90,7 +91,7 @@ impl Pop3CursorState {
     }
 }
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default)]
 struct FlatPop3Config {
     host: Option<String>,
     port: Option<u16>,
@@ -99,8 +100,9 @@ struct FlatPop3Config {
     password: Option<String>,
     leave_on_server: Option<bool>,
 }
+crate::impl_redacted_debug!(FlatPop3Config { host, port, tls, username, leave_on_server; secret: password });
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default)]
 struct FlatSmtpConfig {
     host: Option<String>,
     port: Option<u16>,
@@ -110,6 +112,7 @@ struct FlatSmtpConfig {
     from: Option<String>,
     from_address: Option<String>,
 }
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, username, from, from_address; secret: password });
 
 #[derive(Debug, Deserialize, Default)]
 struct NestedPop3Config {

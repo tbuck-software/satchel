@@ -86,7 +86,7 @@ pub struct SaveTranslationSettingsInput {
     pub log_sent_text: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
     feature = "ipc-types",
@@ -98,6 +98,7 @@ pub struct SetTranslationApiKeyInput {
     #[serde(default)]
     pub api_key: Option<String>,
 }
+satchel_core::impl_redacted_debug!(SetTranslationApiKeyInput { engine; secret: api_key });
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

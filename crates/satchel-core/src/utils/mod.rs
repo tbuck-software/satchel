@@ -9,6 +9,7 @@ pub mod oauth;
 pub mod pgp_engine;
 pub mod platform_tls;
 pub mod public_http;
+pub mod redact;
 pub mod smime_engine;
 mod smime_trust;
 

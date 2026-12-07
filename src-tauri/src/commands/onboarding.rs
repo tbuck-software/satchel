@@ -16,7 +16,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(12);
 /// Short on purpose: the answer only preselects a sign-in method while typing.
 const MX_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/onboarding/", optional_fields = nullable))]
 pub struct DiscoverAccountInput {
@@ -34,6 +34,7 @@ pub struct DiscoverAccountInput {
     #[serde(default)]
     pub smtp: Option<ServerOverride>,
 }
+satchel_core::impl_redacted_debug!(DiscoverAccountInput { email, protocol, username, imap, pop3, smtp; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

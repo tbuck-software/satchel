@@ -88,7 +88,7 @@ pub struct PgpKeyDto {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/pgp/", optional_fields = nullable))]
 pub struct ImportPgpKeysInput {
@@ -96,6 +96,7 @@ pub struct ImportPgpKeysInput {
     pub armored_bundle: String,
     pub passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(ImportPgpKeysInput { label_prefix; secret: armored_bundle, passphrase });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -116,7 +117,7 @@ pub struct ImportPgpKeyFailure {
     pub key: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/pgp/", optional_fields = nullable))]
 pub struct GeneratePgpKeyInput {
@@ -127,6 +128,7 @@ pub struct GeneratePgpKeyInput {
     pub algorithm: Option<String>,
     pub expires_in: Option<String>,
 }
+satchel_core::impl_redacted_debug!(GeneratePgpKeyInput { name, email, label, algorithm, expires_in; secret: passphrase });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -137,13 +139,14 @@ pub struct GeneratePgpKeyResult {
     pub fingerprint: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/pgp/", optional_fields = nullable))]
 pub struct ValidatePgpBundlePassphraseInput {
     pub armored_bundle: String,
     pub passphrase: String,
 }
+satchel_core::impl_redacted_debug!(ValidatePgpBundlePassphraseInput { ; secret: armored_bundle, passphrase });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -154,13 +157,14 @@ pub struct ValidatePgpBundlePassphraseResult {
     pub failing_keys: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/pgp/", optional_fields = nullable))]
 pub struct UnlockPgpKeysInput {
     pub key_id: Option<String>,
     pub passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(UnlockPgpKeysInput { key_id; secret: passphrase });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -182,13 +186,14 @@ struct PgpKeyRow {
     updated_at: String,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(FromRow)]
 struct PgpKeySecretRow {
     id: String,
     key_type: String,
     armored_key: String,
     passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(PgpKeySecretRow { id, key_type, armored_key; secret: passphrase });
 
 #[derive(Debug, FromRow)]
 struct PgpKeyMaterialRow {
@@ -196,12 +201,13 @@ struct PgpKeyMaterialRow {
     armored_key: String,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(FromRow)]
 struct LegacyPgpKeyRow {
     id: String,
     armored_key: String,
     passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(LegacyPgpKeyRow { id, armored_key; secret: passphrase });
 
 #[derive(Debug, FromRow)]
 struct PgpFingerprintRow {
@@ -211,7 +217,7 @@ struct PgpFingerprintRow {
     armored_key: String,
 }
 
-#[derive(Debug, FromRow)]
+#[derive(FromRow)]
 struct PgpStoredKeyRow {
     id: String,
     label: String,
@@ -220,6 +226,7 @@ struct PgpStoredKeyRow {
     passphrase: Option<String>,
     created_at: String,
 }
+satchel_core::impl_redacted_debug!(PgpStoredKeyRow { id, label, key_type, armored_key, created_at; secret: passphrase });
 
 #[tauri::command]
 pub async fn list_pgp_keys(
