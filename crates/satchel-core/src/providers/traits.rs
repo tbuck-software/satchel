@@ -1,10 +1,17 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::sync::errors::SyncResult;
+use crate::sync::errors::{SyncError, SyncResult};
 pub use crate::workflow::remote_marker::WorkflowMarker;
 
 pub use postroom::SourceCheckpoint as SyncCheckpoint;
+
+/// A rule as the provider holds it, in the provider's own JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteRule {
+    pub id: String,
+    pub body: serde_json::Value,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteFolder {
@@ -876,6 +883,35 @@ pub trait MailProvider: Send + Sync {
     /// not tell a replaced draft from a deleted one. `Err` when unknown.
     async fn remote_draft_exists(&self, _remote_draft_id: &str) -> SyncResult<bool> {
         Err("provider cannot look up drafts by id".into())
+    }
+
+    /// The rules the provider runs on the account's mail while Satchel is
+    /// closed (Gmail filters, Outlook inbox rules), in the provider's own
+    /// JSON. Providers without such rules keep this default.
+    async fn list_server_rules(&self) -> SyncResult<Vec<RemoteRule>> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// Create one rule from the provider's own JSON; returns its id.
+    async fn create_server_rule(&self, _body: &serde_json::Value) -> SyncResult<String> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// Delete a rule. A rule that is already gone is not an error.
+    async fn delete_server_rule(&self, _remote_id: &str) -> SyncResult<()> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// Addresses a rule may forward to without further consent (Gmail: the
+    /// verified forwarding addresses). `None`: the provider does not limit it.
+    async fn verified_forward_addresses(&self) -> SyncResult<Option<Vec<String>>> {
+        Ok(None)
     }
 
     /// Start a long-lived IDLE loop on the given folder. Returns the join-handle's

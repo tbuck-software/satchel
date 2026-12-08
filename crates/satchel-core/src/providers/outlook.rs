@@ -1343,6 +1343,97 @@ impl MailProvider for OutlookProvider {
         batch::run(&self.client, &token, "delete_messages", &operations).await
     }
 
+    async fn list_server_rules(
+        &self,
+    ) -> crate::sync::errors::SyncResult<Vec<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let mut rules = Vec::new();
+        let mut url = Some(format!(
+            "{}/me/mailFolders/inbox/messageRules",
+            graph_api_base()
+        ));
+        // Pages are bounded: a mailbox holds a few hundred rules at most.
+        for _ in 0..20 {
+            let Some(next) = url.take() else { break };
+            let response = self
+                .client
+                .get(&next)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|err| format!("outlook rules list failed: {err}"))?;
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(crate::server_rules::remote::failure(
+                    "outlook",
+                    "rules list",
+                    status.as_u16(),
+                    &text,
+                ));
+            }
+            url = crate::server_rules::remote::graph::parse_rules(&text, &mut rules)?;
+        }
+        Ok(rules)
+    }
+
+    async fn create_server_rule(
+        &self,
+        body: &serde_json::Value,
+    ) -> crate::sync::errors::SyncResult<String> {
+        let token = self.access_token().await?;
+        let response = self
+            .client
+            .post(format!(
+                "{}/me/mailFolders/inbox/messageRules",
+                graph_api_base()
+            ))
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| format!("outlook rule create failed: {err}"))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "outlook",
+                "rule create",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value["id"].as_str().map(str::to_string))
+            .ok_or_else(|| "outlook rule create returned no id".into())
+    }
+
+    async fn delete_server_rule(&self, remote_id: &str) -> crate::sync::errors::SyncResult<()> {
+        let token = self.access_token().await?;
+        let response = self
+            .client
+            .delete(format!(
+                "{}/me/mailFolders/inbox/messageRules/{remote_id}",
+                graph_api_base()
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| format!("outlook rule delete failed: {err}"))?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let text = response.text().await.unwrap_or_default();
+        Err(crate::server_rules::remote::failure(
+            "outlook",
+            "rule delete",
+            status.as_u16(),
+            &text,
+        ))
+    }
+
     async fn create_folder(&self, path: &str) -> crate::sync::errors::SyncResult<()> {
         let name = path.trim();
         if name.is_empty() {

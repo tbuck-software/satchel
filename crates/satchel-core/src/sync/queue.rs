@@ -16,6 +16,10 @@ const MAIL_MERGE_QUEUE_ID_PREFIX: &str = "mail-merge-";
 /// queued after it changes its folder-scoped UID; and while it waits for a
 /// retry it does not hold up the account's other actions.
 pub const ACTION_RULE_FORWARD: &str = "rule_forward";
+/// Brings an API account's server-side rules (Gmail filters, Outlook inbox
+/// rules) to what the person asked for. Queued like a rule forward: a retry
+/// waiting for its backoff does not hold up the account's mail actions.
+pub const ACTION_SERVER_RULES_SYNC: &str = "server_rules_sync";
 /// Identifies outgoing work held when a copied profile was prepared.
 pub const OUTGOING_SEND_HELD_ERROR_KEY: &str = "backend.errors.outgoingSendHeldAfterRestore";
 /// A copied Sent message can be filed only by retrying that individual row.
@@ -203,7 +207,7 @@ impl SyncQueue {
             "WITH heads AS (
                 SELECT *, ROW_NUMBER() OVER (
                     PARTITION BY account_id ORDER BY
-                    CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 ELSE 1 END,
+                    CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 WHEN 'server_rules_sync' THEN 0 ELSE 1 END,
                     rowid
                 ) AS position
                 FROM sync_queue
@@ -212,7 +216,7 @@ impl SyncQueue {
                   AND NOT EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)
                   AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id = sync_queue.account_id AND is_active = 0)
                   AND NOT EXISTS (SELECT 1 FROM sync_queue_dependencies d JOIN sync_queue predecessor ON predecessor.id = d.depends_on WHERE d.action_id = sync_queue.id)
-                  AND (action_type NOT IN ('send_message', 'rule_forward') OR
+                  AND (action_type NOT IN ('send_message', 'rule_forward', 'server_rules_sync') OR
                        (next_retry_at IS NULL OR next_retry_at <= ?)
                        AND (scheduled_for IS NULL OR scheduled_for <= ?))
              ) SELECT id, account_id, action_type, payload, status, retry_count,
@@ -221,7 +225,7 @@ impl SyncQueue {
                FROM heads WHERE position = 1
                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
                  AND (scheduled_for IS NULL OR scheduled_for <= ?)
-               ORDER BY CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 ELSE 1 END, created_at",
+               ORDER BY CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 WHEN 'server_rules_sync' THEN 0 ELSE 1 END, created_at",
         )
         .bind(notification_lease_cutoff_ms())
         .bind(&now)
