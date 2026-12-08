@@ -66,12 +66,15 @@ fn datetime_value(
                 .then_some(value.trim_matches('"'))
         });
         if let Some(tzid) = tzid {
-            // Embedded definitions can differ from the system database even
-            // when they use an IANA name. Preserve them without reinterpreting.
-            if lines.iter().any(|line| {
-                let (key, value) = property(line);
-                key == "BEGIN" && value == "VTIMEZONE"
-            }) {
+            // A foreign definition can differ from the tz database even under an
+            // IANA name; only ones we generated are safe to reinterpret.
+            if lines
+                .iter()
+                .any(|line| property(line).0 == "BEGIN" && property(line).1 == "VTIMEZONE")
+                && !lines
+                    .iter()
+                    .any(|line| property(line).0 == super::vtimezone::GENERATED_MARK)
+            {
                 return Err(unsupported());
             }
             let zone: chrono_tz::Tz = tzid.parse().map_err(|_| unsupported())?;

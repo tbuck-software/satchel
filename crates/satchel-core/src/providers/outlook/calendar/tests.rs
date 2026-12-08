@@ -1438,7 +1438,7 @@ async fn the_editor_creates_edits_and_deletes_through_graph() {
         &pool,
         &crate::sync::queue::SyncQueue::new(),
         &created.id,
-        crate::calendar::RecurrenceScope::All,
+        Some(crate::calendar::RecurrenceScope::All),
     )
     .await
     .unwrap();
@@ -1516,7 +1516,7 @@ async fn events_one_may_not_change_are_refused_before_graph_is_asked() {
                 &pool,
                 &crate::sync::queue::SyncQueue::new(),
                 &id,
-                crate::calendar::RecurrenceScope::All,
+                Some(crate::calendar::RecurrenceScope::All),
             )
             .await,
             Err(crate::calendar::SaveError::Validation(
@@ -1720,7 +1720,7 @@ async fn a_server_refusal_leaves_the_local_event_as_it_was() {
         &pool,
         &crate::sync::queue::SyncQueue::new(),
         &created.id,
-        crate::calendar::RecurrenceScope::All,
+        Some(crate::calendar::RecurrenceScope::All),
     )
     .await
     .is_err());
@@ -2064,7 +2064,7 @@ async fn deleting_every_occurrence_deletes_the_series_master() {
         &pool,
         &crate::sync::queue::SyncQueue::new(),
         &id,
-        crate::calendar::RecurrenceScope::All,
+        Some(crate::calendar::RecurrenceScope::All),
     )
     .await
     .unwrap();
@@ -2091,7 +2091,7 @@ async fn deleting_one_occurrence_deletes_only_that_occurrence() {
         &pool,
         &crate::sync::queue::SyncQueue::new(),
         &id,
-        crate::calendar::RecurrenceScope::This,
+        Some(crate::calendar::RecurrenceScope::This),
     )
     .await
     .unwrap();

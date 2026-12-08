@@ -446,7 +446,13 @@ async fn deletion_conflict_leaves_the_local_event_available_for_sync() {
     let (server, request) = dav_server(412).await;
     remote_event(&pool, &server).await;
     assert!(matches!(
-        delete_event(&pool, &SyncQueue::new(), "event", RecurrenceScope::All).await,
+        delete_event(
+            &pool,
+            &SyncQueue::new(),
+            "event",
+            Some(RecurrenceScope::All)
+        )
+        .await,
         Err(SaveError::Remote(_))
     ));
     let request = request.await.unwrap();
@@ -1039,7 +1045,7 @@ async fn one_occurrence_can_be_changed_or_dropped_without_touching_the_others() 
         ["Standup", "Moved", "Standup", "Standup"]
     );
 
-    delete_event(&pool, &queue, &after[2].id, RecurrenceScope::This)
+    delete_event(&pool, &queue, &after[2].id, Some(RecurrenceScope::This))
         .await
         .unwrap();
     assert_eq!(listed(&pool).await.len(), 3);
@@ -1073,11 +1079,16 @@ async fn this_and_the_following_split_the_series_and_keep_the_count() {
     assert!(rules.iter().any(|raw| raw.contains("COUNT=3")));
 
     // Dropping the tail of the new series leaves the old one alone.
-    delete_event(&pool, &queue, &after[2].id, RecurrenceScope::Following)
-        .await
-        .unwrap();
+    delete_event(
+        &pool,
+        &queue,
+        &after[2].id,
+        Some(RecurrenceScope::Following),
+    )
+    .await
+    .unwrap();
     assert_eq!(listed(&pool).await.len(), 2);
-    delete_event(&pool, &queue, &after[0].id, RecurrenceScope::All)
+    delete_event(&pool, &queue, &after[0].id, Some(RecurrenceScope::All))
         .await
         .unwrap();
     assert_eq!(listed(&pool).await.len(), 1);
@@ -1148,5 +1159,43 @@ async fn reminders_and_rules_are_checked_before_anything_is_written() {
             Err(SaveError::Validation(_))
         ));
     }
+    assert!(listed(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_omitted_scope_never_deletes_a_whole_series() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
+    let events = listed(&pool).await;
+    // A legacy call on one occurrence stays on that occurrence.
+    delete_event(&pool, &queue, &events[1].id, None)
+        .await
+        .unwrap();
+    assert_eq!(listed(&pool).await.len(), 3);
+    // The master's own id needs an explicit All.
+    let master: String = sqlx::query_scalar("SELECT id FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        delete_event(&pool, &queue, &master, None).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarScopeRequired"
+        ))
+    ));
+    // A mangled occurrence suffix is refused, not read as "the series".
+    for id in [format!("{master}#occ:garbage"), format!("{master}#occ:")] {
+        assert!(matches!(
+            delete_event(&pool, &queue, &id, Some(RecurrenceScope::All)).await,
+            Err(SaveError::Validation(
+                "backend.errors.calendarOccurrenceInvalid"
+            ))
+        ));
+    }
+    assert_eq!(listed(&pool).await.len(), 3);
+    delete_event(&pool, &queue, &master, Some(RecurrenceScope::All))
+        .await
+        .unwrap();
     assert!(listed(&pool).await.is_empty());
 }

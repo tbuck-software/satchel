@@ -481,6 +481,22 @@ impl<'a> CalendarRepository<'a> {
         }
     }
 
+    /// The edit state of the event with this iCalendar UID, if the mirror has it.
+    pub async fn event_edit_state_by_uid(
+        &self,
+        account_id: &str,
+        uid: &str,
+    ) -> Result<Option<CalendarEventEditState>, CalendarError> {
+        sqlx::query_as::<_, CalendarEventEditState>(
+            "SELECT * FROM calendar_events WHERE account_id = ? AND uid = ? ORDER BY id LIMIT 1",
+        )
+        .bind(account_id)
+        .bind(uid)
+        .fetch_optional(self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
     /// Recheck the snapshot after provider I/O, while holding the writer lock.
     pub async fn require_event_version(
         &self,

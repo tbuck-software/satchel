@@ -316,15 +316,15 @@ fn is_end_part(part: &str) -> bool {
 pub const OCCURRENCE_SEPARATOR: &str = "#occ:";
 
 /// `<row id>#occ:<original start>` as `(row id, original start)`.
-pub fn split_occurrence_id(id: &str) -> (&str, Option<DateTime<Utc>>) {
+///
+/// A suffix that is not a timestamp is refused: reading it as "no occurrence"
+/// would turn a one-occurrence change into one on the whole series.
+pub fn split_occurrence_id(id: &str) -> Result<(&str, Option<DateTime<Utc>>), &'static str> {
     match id.split_once(OCCURRENCE_SEPARATOR) {
-        Some((row, at)) => (
-            row,
-            DateTime::parse_from_rfc3339(at)
-                .ok()
-                .map(|at| at.with_timezone(&Utc)),
-        ),
-        None => (id, None),
+        Some((row, at)) => DateTime::parse_from_rfc3339(at)
+            .map(|at| (row, Some(at.with_timezone(&Utc))))
+            .map_err(|_| "backend.errors.calendarOccurrenceInvalid"),
+        None => Ok((id, None)),
     }
 }
 
@@ -463,11 +463,13 @@ mod tests {
     #[test]
     fn occurrence_ids_round_trip() {
         let id = occurrence_id("row", "2026-03-28T10:00:00Z");
-        let (row, at) = split_occurrence_id(&id);
+        let (row, at) = split_occurrence_id(&id).unwrap();
         assert_eq!(row, "row");
         assert_eq!(at.unwrap().to_rfc3339(), "2026-03-28T10:00:00+00:00");
-        assert_eq!(split_occurrence_id("plain"), ("plain", None));
-        assert_eq!(split_occurrence_id("row#occ:garbage").1, None);
+        assert_eq!(split_occurrence_id("plain"), Ok(("plain", None)));
+        // A malformed suffix must not read as "the whole series".
+        assert!(split_occurrence_id("row#occ:garbage").is_err());
+        assert!(split_occurrence_id("row#occ:").is_err());
     }
 
     #[test]

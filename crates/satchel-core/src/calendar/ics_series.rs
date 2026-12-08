@@ -176,13 +176,8 @@ impl Resource {
                     .then(|| value.trim_matches('"').to_string())
             });
         if let Some(tzid) = tzid {
-            // Embedded definitions can differ from the system database.
-            if self.lines.iter().any(|line| {
-                let (name, value) = property(line);
-                name == "BEGIN" && value == "VTIMEZONE"
-            }) {
-                return Err(unsupported());
-            }
+            // The TZID names a zone of the tz database; a VTIMEZONE that
+            // redefines it travels with the resource untouched.
             let zone: Tz = normalize_tzid(&tzid).parse().map_err(|_| unsupported())?;
             return Ok(Spelling::Zone(zone, tzid));
         }
@@ -262,30 +257,6 @@ impl Resource {
 
     fn text(&self) -> String {
         format!("{}\r\n", self.lines.join("\r\n"))
-    }
-
-    /// The master's VALARM blocks as they are written.
-    fn master_alarm_lines(&self) -> Vec<String> {
-        let unfolded_lines: Vec<String> = self.lines.iter().map(|line| unfolded(line)).collect();
-        reminders::master_alarm_ranges(&unfolded_lines)
-            .into_iter()
-            .flat_map(|(from, to)| self.lines[from..=to].to_vec())
-            .collect()
-    }
-
-    /// ORGANIZER and ATTENDEE lines, which an override repeats.
-    fn participant_lines(&self) -> Vec<String> {
-        self.master()
-            .fields
-            .iter()
-            .filter(|&&index| {
-                matches!(
-                    property(&self.lines[index]).0.as_str(),
-                    "ORGANIZER" | "ATTENDEE"
-                )
-            })
-            .map(|&index| self.lines[index].clone())
-            .collect()
     }
 
     fn override_sequence(&self, wanted: &str) -> u32 {
@@ -369,7 +340,125 @@ pub(super) struct OccurrenceFields<'a> {
     pub reminders: Option<&'a [i64]>,
 }
 
-/// Replace one occurrence with an override VEVENT of its own.
+/// `(index, NAME)` of the properties a VEVENT block has itself, not of its children.
+fn top_level(block: &[String]) -> Vec<(usize, String)> {
+    let mut depth = 0usize;
+    let mut found = Vec::new();
+    for (index, line) in block.iter().enumerate() {
+        let (name, _) = property(line);
+        match name.as_str() {
+            "BEGIN" => depth += 1,
+            "END" => depth = depth.saturating_sub(1),
+            _ if depth == 1 => found.push((index, name)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Replace, remove or add one property of a VEVENT block, leaving the rest as it is.
+fn set_prop(block: &mut Vec<String>, name: &str, line: Option<String>) {
+    let found = top_level(block).into_iter().find(|(_, own)| own == name);
+    match (found, line) {
+        (Some((index, _)), Some(line)) => block[index] = line,
+        (Some((index, _)), None) => {
+            block.remove(index);
+        }
+        (None, Some(line)) => {
+            // Before the first child component, or the closing END.
+            let mut depth = 0usize;
+            let mut at = block.len() - 1;
+            for (index, own) in block.iter().enumerate() {
+                let (kind, _) = property(own);
+                if kind == "BEGIN" {
+                    if depth == 1 {
+                        at = index;
+                        break;
+                    }
+                    depth += 1;
+                } else if kind == "END" {
+                    depth = depth.saturating_sub(1);
+                }
+            }
+            block.insert(at, line);
+        }
+        (None, None) => {}
+    }
+}
+
+/// Drop the VALARMs a reminder editor manages (relative display/audio
+/// triggers) from a VEVENT block; custom alarms stay.
+fn strip_managed_alarms(block: &mut Vec<String>) {
+    let unfolded_lines: Vec<String> = block.iter().map(|line| unfolded(line)).collect();
+    let mut ranges = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    for (index, line) in unfolded_lines.iter().enumerate() {
+        let (name, value) = property(line);
+        match name.as_str() {
+            "BEGIN" => {
+                if depth == 1 && value == "VALARM" {
+                    start = Some(index);
+                }
+                depth += 1;
+            }
+            "END" => {
+                depth = depth.saturating_sub(1);
+                if depth == 1 && value == "VALARM" {
+                    if let Some(from) = start.take() {
+                        if reminders::alarm_minutes(&unfolded_lines[from..=index]).is_some() {
+                            ranges.push((from, index));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for (from, to) in ranges.into_iter().rev() {
+        block.drain(from..=to);
+    }
+}
+
+impl Resource {
+    /// The master VEVENT as a template for an override: everything it says
+    /// (attachments, categories, participants, alarms) except what makes it
+    /// the series.
+    fn override_template(&self, at: DateTime<Utc>, spelling: &Spelling) -> Vec<String> {
+        const SERIES_ONLY: [&str; 9] = [
+            "RRULE", "RDATE", "EXRULE", "EXDATE", "SEQUENCE", "DTSTAMP", "DTSTART", "DTEND",
+            "DURATION",
+        ];
+        let span = self.master();
+        let mut depth = 0usize;
+        let mut block = Vec::new();
+        for line in &self.lines[span.begin..=span.end] {
+            let (name, _) = property(line);
+            match name.as_str() {
+                "BEGIN" => {
+                    depth += 1;
+                    block.push(line.clone());
+                }
+                "END" => {
+                    depth = depth.saturating_sub(1);
+                    block.push(line.clone());
+                }
+                _ if depth == 1 && SERIES_ONLY.contains(&name.as_str()) => {}
+                _ => block.push(line.clone()),
+            }
+        }
+        set_prop(
+            &mut block,
+            "RECURRENCE-ID",
+            Some(spelling.line("RECURRENCE-ID", at)),
+        );
+        block
+    }
+}
+
+/// Replace one occurrence with an override VEVENT of its own. An existing
+/// override is patched in place, so what the form does not edit (attachments,
+/// the attendees' answers, custom alarms) stays.
 pub(super) fn override_occurrence(
     raw: &str,
     uid: &str,
@@ -380,41 +469,70 @@ pub(super) fn override_occurrence(
     let spelling = resource.spelling()?;
     let wanted = key(at);
     let sequence = resource.override_sequence(&wanted);
-    resource.remove_overrides(|replaces| replaces == wanted)?;
+    let existing = resource
+        .events
+        .iter()
+        .find(|span| span.replaces.as_deref() == Some(wanted.as_str()))
+        .cloned();
     // A date can only be spelled as a date; a time keeps the series' zone.
     let own = match (&spelling, fields.all_day) {
         (_, true) => Spelling::Date,
         (Spelling::Date, false) => Spelling::Utc,
         (other, false) => other.clone(),
     };
-    let mut block = vec![
-        "BEGIN:VEVENT".to_string(),
-        format!("UID:{uid}"),
-        format!("DTSTAMP:{}", Utc::now().format("%Y%m%dT%H%M%SZ")),
-        spelling.line("RECURRENCE-ID", at),
-        own.line("DTSTART", fields.starts_at),
-        own.line("DTEND", fields.ends_at),
-        format!("SUMMARY:{}", super::escape_ics(fields.title)),
-    ];
-    if let Some(description) = fields.description.filter(|text| !text.trim().is_empty()) {
-        block.push(format!("DESCRIPTION:{}", super::escape_ics(description)));
+    let mut block = match &existing {
+        Some(span) => resource.lines[span.begin..=span.end].to_vec(),
+        None => resource.override_template(at, &spelling),
+    };
+    set_prop(&mut block, "UID", Some(format!("UID:{uid}")));
+    set_prop(
+        &mut block,
+        "DTSTAMP",
+        Some(format!("DTSTAMP:{}", Utc::now().format("%Y%m%dT%H%M%SZ"))),
+    );
+    set_prop(
+        &mut block,
+        "DTSTART",
+        Some(own.line("DTSTART", fields.starts_at)),
+    );
+    set_prop(&mut block, "DTEND", Some(own.line("DTEND", fields.ends_at)));
+    set_prop(&mut block, "DURATION", None);
+    set_prop(
+        &mut block,
+        "SUMMARY",
+        Some(format!("SUMMARY:{}", super::escape_ics(fields.title))),
+    );
+    for (name, value) in [
+        ("DESCRIPTION", fields.description),
+        ("LOCATION", fields.location),
+    ] {
+        set_prop(
+            &mut block,
+            name,
+            value
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| format!("{name}:{}", super::escape_ics(text))),
+        );
     }
-    if let Some(location) = fields.location.filter(|text| !text.trim().is_empty()) {
-        block.push(format!("LOCATION:{}", super::escape_ics(location)));
+    set_prop(&mut block, "SEQUENCE", Some(format!("SEQUENCE:{sequence}")));
+    if let Some(minutes) = fields.reminders {
+        strip_managed_alarms(&mut block);
+        let end = block.len() - 1;
+        block.splice(end..end, reminders::valarm_lines(minutes, fields.title));
     }
-    block.push(format!("SEQUENCE:{sequence}"));
-    block.extend(resource.participant_lines());
-    match fields.reminders {
-        Some(minutes) => block.extend(reminders::valarm_lines(minutes, fields.title)),
-        None => block.extend(resource.master_alarm_lines()),
+    match existing {
+        Some(span) => {
+            resource.lines.splice(span.begin..=span.end, block);
+        }
+        None => {
+            let closing = resource
+                .lines
+                .iter()
+                .rposition(|line| property(line) == ("END".to_string(), "VCALENDAR".to_string()))
+                .ok_or_else(unsupported)?;
+            resource.lines.splice(closing..closing, block);
+        }
     }
-    block.push("END:VEVENT".to_string());
-    let closing = resource
-        .lines
-        .iter()
-        .rposition(|line| property(line) == ("END".to_string(), "VCALENDAR".to_string()))
-        .ok_or_else(unsupported)?;
-    resource.lines.splice(closing..closing, block);
     resource.reindex()?;
     Ok(resource.text())
 }
@@ -520,6 +638,156 @@ pub(super) fn continued_rule(raw: &str, uid: &str, at: DateTime<Utc>) -> Result<
         })
         .collect::<Vec<_>>()
         .join(";"))
+}
+
+impl Resource {
+    /// The instant of a master date property (`DTEND`, ...), when it has one.
+    fn instant_of(&self, name: &str) -> Option<DateTime<Utc>> {
+        let (_, header, value) = self.field(name)?;
+        let tzid = split_header_parts(&header)
+            .into_iter()
+            .skip(1)
+            .find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                key.eq_ignore_ascii_case("TZID")
+                    .then(|| value.trim_matches('"').to_string())
+            });
+        let text = crate::email::calendar::normalize_ics_dt(
+            value.trim(),
+            tzid.as_deref(),
+            value.trim().len() == 8,
+        )?;
+        DateTime::parse_from_rfc3339(&text)
+            .ok()
+            .map(|at| at.with_timezone(&Utc))
+    }
+
+    /// Keep, of every master EXDATE, the dates `keep` accepts (by key).
+    fn retain_exdates(&mut self, keep: impl Fn(&str) -> bool) -> Result<(), SaveError> {
+        let indices: Vec<usize> = self
+            .master()
+            .fields
+            .iter()
+            .copied()
+            .filter(|&index| property(&self.lines[index]).0 == "EXDATE")
+            .collect();
+        for index in indices.into_iter().rev() {
+            let line = unfolded(&self.lines[index]);
+            let (header, value) = split_header_value(&line).ok_or_else(unsupported)?;
+            let tzid = split_header_parts(header)
+                .into_iter()
+                .skip(1)
+                .find_map(|part| {
+                    let (key, value) = part.split_once('=')?;
+                    key.eq_ignore_ascii_case("TZID")
+                        .then(|| value.trim_matches('"').to_string())
+                });
+            let kept: Vec<&str> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|date| {
+                    crate::email::calendar::normalize_ics_dt(date, tzid.as_deref(), date.len() == 8)
+                        .is_none_or(|text| {
+                            DateTime::parse_from_rfc3339(&text)
+                                .map(|at| keep(&key(at.with_timezone(&Utc))))
+                                .unwrap_or(true)
+                        })
+                })
+                .collect();
+            if kept.is_empty() {
+                self.lines.remove(index);
+            } else {
+                self.lines[index] = format!("{header}:{}", kept.join(","));
+            }
+        }
+        self.reindex()
+    }
+}
+
+/// Refuse a series the account does not organize: an attendee's copy is not
+/// theirs to reschedule, and a server would not schedule the change.
+pub(super) fn require_organizer(raw: &str, uid: &str, email: &str) -> Result<(), SaveError> {
+    let resource = Resource::parse(raw, uid)?;
+    for &index in &resource.master().fields {
+        let line = unfolded(&resource.lines[index]);
+        let (name, value) = property(&line);
+        if name == "ORGANIZER"
+            && !value
+                .to_ascii_lowercase()
+                .strip_prefix("mailto:")
+                .is_some_and(|address| address.eq_ignore_ascii_case(email))
+        {
+            return Err(unsupported());
+        }
+    }
+    Ok(())
+}
+
+/// A series cut in two at an occurrence.
+pub(super) struct Split {
+    /// The original, ended before the occurrence.
+    pub ended: String,
+    /// The rest under `new_uid`: dates, exceptions, guests and alarms carried over.
+    pub continuation: String,
+}
+
+/// Cut the series before `at`. Exceptions and left-out dates go to the half
+/// they belong to; everything else the resource says is carried over as it is.
+pub(super) fn split_at(
+    raw: &str,
+    uid: &str,
+    new_uid: &str,
+    at: DateTime<Utc>,
+) -> Result<Split, SaveError> {
+    let wanted = key(at);
+    let check = Resource::parse(raw, uid)?;
+    if check
+        .master()
+        .fields
+        .iter()
+        .any(|&index| matches!(property(&check.lines[index]).0.as_str(), "RDATE" | "EXRULE"))
+    {
+        return Err(unsupported());
+    }
+    let rule = continued_rule(raw, uid, at)?;
+    let ended_text = end_series_before(raw, uid, at)?;
+    let mut ended = Resource::parse(&ended_text, uid)?;
+    ended.retain_exdates(|date| date < wanted.as_str())?;
+
+    let mut next = Resource::parse(raw, uid)?;
+    let spelling = next.spelling()?;
+    let first = next.first_start().ok_or_else(unsupported)?;
+    let last = next.instant_of("DTEND");
+    next.remove_overrides(|replaces| replaces < wanted.as_str())?;
+    next.retain_exdates(|date| date >= wanted.as_str())?;
+    // The new master starts at the occurrence and keeps the length.
+    if at != first {
+        next.set("DTSTART", Some(spelling.line("DTSTART", at)))?;
+        if let Some(last) = last {
+            next.set("DTEND", Some(spelling.line("DTEND", at + (last - first))))?;
+        }
+    }
+    next.set("RRULE", Some(format!("RRULE:{rule}")))?;
+    let spans: Vec<Vec<usize>> = next.events.iter().map(|span| span.fields.clone()).collect();
+    for fields in spans {
+        if let Some(&index) = fields
+            .iter()
+            .find(|&&index| property(&next.lines[index]).0 == "UID")
+        {
+            next.lines[index] = format!("UID:{new_uid}");
+        }
+    }
+    next.uid = new_uid.to_string();
+    next.reindex()?;
+    next.set("SEQUENCE", Some("SEQUENCE:0".to_string()))?;
+    next.set(
+        "DTSTAMP",
+        Some(format!("DTSTAMP:{}", Utc::now().format("%Y%m%dT%H%M%SZ"))),
+    )?;
+    Ok(Split {
+        ended: ended.text(),
+        continuation: next.text(),
+    })
 }
 
 /// How the series' times are written, for a new series that follows it.
@@ -709,12 +977,16 @@ mod tests {
     }
 
     #[test]
-    fn a_series_that_cannot_be_followed_is_refused() {
+    fn a_series_with_an_embedded_zone_is_editable_and_others_are_refused() {
         let embedded = SERIES.replace(
             "BEGIN:VEVENT",
-            "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT",
+            "BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\nX-SATCHEL-GENERATED:1\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT",
         );
-        assert!(exclude_occurrence(&embedded, "series", at("2026-04-01T07:00:00Z")).is_err());
+        assert!(exclude_occurrence(&embedded, "series", at("2026-04-01T07:00:00Z")).is_ok());
+        let unknown = SERIES.replace("TZID=Europe/Berlin", "TZID=Nowhere/Land");
+        if unknown != SERIES {
+            assert!(exclude_occurrence(&unknown, "series", at("2026-04-01T07:00:00Z")).is_err());
+        }
         assert!(exclude_occurrence(SERIES, "other", at("2026-04-01T07:00:00Z")).is_err());
         let no_rule = SERIES.replace("RRULE:FREQ=DAILY;COUNT=10\r\n", "");
         assert!(end_series_before(&no_rule, "series", at("2026-04-01T07:00:00Z")).is_err());

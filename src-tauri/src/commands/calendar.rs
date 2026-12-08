@@ -255,14 +255,9 @@ pub async fn delete_calendar_event(
     id: String,
     scope: Option<satchel_core::calendar::RecurrenceScope>,
 ) -> CommandResult<()> {
-    satchel_core::calendar::delete_event(
-        pool.inner(),
-        &state.queue,
-        &id,
-        scope.unwrap_or(satchel_core::calendar::RecurrenceScope::All),
-    )
-    .await
-    .map_err(Into::into)
+    satchel_core::calendar::delete_event(pool.inner(), &state.queue, &id, scope)
+        .await
+        .map_err(Into::into)
 }
 
 /// Answer an invitation of a provider calendar (Google) as the account itself.

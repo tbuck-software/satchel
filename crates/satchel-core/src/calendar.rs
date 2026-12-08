@@ -21,6 +21,7 @@ mod ics_series;
 mod outlook;
 pub mod reminders;
 pub mod series;
+pub(crate) mod vtimezone;
 
 pub use series::{RecurrenceInput, RecurrenceScope};
 
@@ -185,7 +186,7 @@ pub async fn save_event(
 
     let (row_id, occurrence) = match input.id.as_deref() {
         Some(id) => {
-            let (row, at) = series::split_occurrence_id(id);
+            let (row, at) = series::split_occurrence_id(id).map_err(SaveError::Validation)?;
             (row.to_string(), at)
         }
         None => (format!("cal-{}", uuid::Uuid::new_v4()), None),
@@ -314,6 +315,7 @@ pub async fn save_event(
                 title: title.to_string(),
                 description: input.description.clone(),
             }),
+            collection: None,
         },
     )
     .await
@@ -333,26 +335,17 @@ pub(crate) struct Put<'a> {
     pub row: &'a Row<'a>,
     /// Mailed only when the resource stays local: a CalDAV server schedules itself.
     pub invite: Option<Invite>,
+    /// A new resource goes into this collection; `None` picks the first one.
+    pub collection: Option<&'a str>,
 }
 
-/// Write a resource to the account's CalDAV server (or keep it local), then
-/// mirror it. The remote write comes first; see [`save_event`].
-pub(crate) async fn put_resource(
-    pool: &SqlitePool,
-    queue: &SyncQueue,
+/// The CalDAV write of one resource; `None` when the account has no CalDAV
+/// service and the resource stays local.
+pub(crate) async fn remote_put(
     account: &CalendarAccountConnection,
-    put: Put<'_>,
-) -> Result<CalendarEventRecord, SaveError> {
-    let Put {
-        id,
-        uid,
-        existing,
-        ics,
-        row,
-        invite,
-    } = put;
-    let repository = CalendarRepository::new(pool);
-    let existing_remote = existing.filter(|row| row.event.source == "caldav");
+    put: &Put<'_>,
+) -> Result<Option<crate::providers::dav::RemoteCalendarWrite>, SaveError> {
+    let existing_remote = put.existing.filter(|row| row.event.source == "caldav");
     if existing_remote.is_some_and(|row| {
         row.remote_href
             .as_deref()
@@ -368,10 +361,11 @@ pub(crate) async fn put_resource(
     }
     let remote = crate::providers::dav::put_calendar_event(
         &account.config,
-        uid,
-        ics,
+        put.uid,
+        put.ics,
         existing_remote.and_then(|row| row.remote_href.as_deref()),
         existing_remote.and_then(|row| row.remote_etag.as_deref()),
+        put.collection,
     )
     .await
     .map_err(|error| {
@@ -383,90 +377,123 @@ pub(crate) async fn put_resource(
             "backend.errors.calendarRemoteUnavailable",
         ));
     }
-    let source = if remote.is_some() { "caldav" } else { "local" };
-    let invitation = match invite.filter(|_| remote.is_none()) {
-        Some(invite) => Some(
-            build_invitation(Invitation {
-                account_id: account.id.clone(),
-                attendees: invite.attendees,
-                title: invite.title,
-                description: invite.description,
-                ics: invitation_ics(ics),
-            })
-            .map_err(SaveError::Invitation)?,
-        ),
-        None => None,
-    };
-    let reminders_json = reminders::to_json(&reminders::parse_valarms(ics));
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|error| {
-        if remote.is_some() {
-            SaveError::RemoteCommittedLocalFailed(error.into())
-        } else {
-            SaveError::Calendar(error.into())
-        }
-    })?;
-    let result: Result<CalendarEventRecord, CalendarError> = async {
-        if let Some(existing) = existing {
-            repository
-                .require_event_version(&mut transaction, existing)
-                .await?;
-        }
-        let event = repository
-            .upsert_event_in_transaction(
-                &mut transaction,
-                CalendarEventWrite {
-                    id,
-                    account_id: &account.id,
-                    uid,
-                    title: row.title,
-                    description: row.description,
-                    location: row.location,
-                    starts_at: &row.starts_at,
-                    ends_at: &row.ends_at,
-                    all_day: row.all_day,
-                    attendees_json: &row.attendees_json,
-                    source,
-                    remote_href: remote.as_ref().map(|value| value.href.as_str()),
-                    remote_etag: remote.as_ref().and_then(|value| value.etag.as_deref()),
-                    collection_href: remote.as_ref().map(|value| value.collection_href.as_str()),
-                    raw_ics: Some(ics),
-                    flags: crate::db::calendar::EventFlags {
-                        transparent: availability::ics_transparent(ics),
-                        ..Default::default()
-                    },
-                    reminders_json: Some(&reminders_json),
-                    response_status: None,
-                },
-            )
-            .await?;
+    Ok(remote)
+}
 
-        if let Some(action) = invitation.as_ref() {
-            queue
-                .enqueue_in_transaction(&mut transaction, action)
-                .await
-                .map_err(|error| CalendarError::Persistence(sqlx::Error::Protocol(error)))?;
-        }
-        Ok(event)
+/// Write a resource to the account's CalDAV server (or keep it local), then
+/// mirror it. The remote write comes first; see [`save_event`].
+pub(crate) async fn put_resource(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    account: &CalendarAccountConnection,
+    put: Put<'_>,
+) -> Result<CalendarEventRecord, SaveError> {
+    let remote = remote_put(account, &put).await?;
+    let mut rows = mirror_puts(pool, queue, account, vec![(put, remote)]).await?;
+    Ok(rows.remove(0))
+}
+
+/// Mirror already-written resources in one transaction: a split of a local
+/// series never leaves one half behind.
+pub(crate) async fn mirror_puts(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    account: &CalendarAccountConnection,
+    writes: Vec<(Put<'_>, Option<crate::providers::dav::RemoteCalendarWrite>)>,
+) -> Result<Vec<CalendarEventRecord>, SaveError> {
+    let repository = CalendarRepository::new(pool);
+    let committed_remote = writes.iter().any(|(_, remote)| remote.is_some());
+    let mut prepared = Vec::new();
+    for (put, remote) in writes {
+        let invitation = match put.invite.as_ref().filter(|_| remote.is_none()) {
+            Some(invite) => Some(
+                build_invitation(Invitation {
+                    account_id: account.id.clone(),
+                    attendees: invite.attendees.clone(),
+                    title: invite.title.clone(),
+                    description: invite.description.clone(),
+                    ics: invitation_ics(put.ics),
+                })
+                .map_err(SaveError::Invitation)?,
+            ),
+            None => None,
+        };
+        prepared.push((put, remote, invitation));
     }
-    .await;
-    let event = result.map_err(|error| {
-        if remote.is_some() {
+    let local_error = |error: CalendarError| {
+        if committed_remote {
             SaveError::RemoteCommittedLocalFailed(error)
         } else {
             SaveError::Calendar(error)
         }
-    })?;
-    transaction.commit().await.map_err(|error| {
-        if remote.is_some() {
-            SaveError::RemoteCommittedLocalFailed(error.into())
-        } else {
-            SaveError::Calendar(error.into())
+    };
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| local_error(error.into()))?;
+    let result: Result<Vec<CalendarEventRecord>, CalendarError> = async {
+        let mut events = Vec::new();
+        for (put, remote, invitation) in &prepared {
+            if let Some(existing) = put.existing {
+                repository
+                    .require_event_version(&mut transaction, existing)
+                    .await?;
+            }
+            let reminders_json = reminders::to_json(&reminders::parse_valarms(put.ics));
+            let source = if remote.is_some() { "caldav" } else { "local" };
+            let event = repository
+                .upsert_event_in_transaction(
+                    &mut transaction,
+                    CalendarEventWrite {
+                        id: put.id,
+                        account_id: &account.id,
+                        uid: put.uid,
+                        title: put.row.title,
+                        description: put.row.description,
+                        location: put.row.location,
+                        starts_at: &put.row.starts_at,
+                        ends_at: &put.row.ends_at,
+                        all_day: put.row.all_day,
+                        attendees_json: &put.row.attendees_json,
+                        source,
+                        remote_href: remote.as_ref().map(|value| value.href.as_str()),
+                        remote_etag: remote.as_ref().and_then(|value| value.etag.as_deref()),
+                        collection_href: remote
+                            .as_ref()
+                            .map(|value| value.collection_href.as_str()),
+                        raw_ics: Some(put.ics),
+                        flags: crate::db::calendar::EventFlags {
+                            transparent: availability::ics_transparent(put.ics),
+                            ..Default::default()
+                        },
+                        reminders_json: Some(&reminders_json),
+                        response_status: None,
+                    },
+                )
+                .await?;
+            if let Some(action) = invitation.as_ref() {
+                queue
+                    .enqueue_in_transaction(&mut transaction, action)
+                    .await
+                    .map_err(|error| CalendarError::Persistence(sqlx::Error::Protocol(error)))?;
+            }
+            events.push(event);
         }
-    })?;
-    if invitation.is_some() {
+        Ok(events)
+    }
+    .await;
+    let events = result.map_err(local_error)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| local_error(error.into()))?;
+    if prepared
+        .iter()
+        .any(|(_, _, invitation)| invitation.is_some())
+    {
         queue.wake_worker();
     }
-    Ok(event)
+    Ok(events)
 }
 
 /// Delete remotely first; a failed DAV precondition leaves the local event intact.
@@ -475,9 +502,9 @@ pub async fn delete_event(
     pool: &SqlitePool,
     queue: &SyncQueue,
     id: &str,
-    scope: RecurrenceScope,
+    scope: Option<RecurrenceScope>,
 ) -> Result<(), SaveError> {
-    let (row_id, occurrence) = series::split_occurrence_id(id);
+    let (row_id, occurrence) = series::split_occurrence_id(id).map_err(SaveError::Validation)?;
     let repository = CalendarRepository::new(pool);
     let remote = repository
         .event_sync_state_by_id(row_id)
@@ -488,8 +515,15 @@ pub async fn delete_event(
         .await?
         .ok_or(CalendarError::EventNotFound)?;
     match remote.source.as_str() {
-        "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,
-        "google" => return google::delete(pool, &remote, &edit, scope).await,
+        // Provider rows are single instances: an omitted scope stays on this one.
+        "outlook" => {
+            let scope = scope.unwrap_or(RecurrenceScope::This);
+            return outlook::delete(pool, &remote, &edit, scope).await;
+        }
+        "google" => {
+            let scope = scope.unwrap_or(RecurrenceScope::This);
+            return google::delete(pool, &remote, &edit, scope).await;
+        }
         _ => {}
     }
     if remote.source == "caldav" || remote.source == "local" {
@@ -498,6 +532,16 @@ pub async fn delete_event(
                 let account = AccountRepository::new(pool)
                     .calendar_connection(&remote.account_id)
                     .await?;
+                // Deleting a master takes an explicit All; legacy calls stay on one occurrence.
+                let scope = match (scope, occurrence) {
+                    (Some(scope), _) => scope,
+                    (None, Some(_)) => RecurrenceScope::This,
+                    (None, None) => {
+                        return Err(SaveError::Validation(
+                            "backend.errors.calendarScopeRequired",
+                        ))
+                    }
+                };
                 let done =
                     caldav_series::delete(pool, queue, &account, &edit, raw, occurrence, scope)
                         .await?;
@@ -635,7 +679,7 @@ pub async fn respond_to_event(
     id: &str,
     response: &str,
 ) -> Result<CalendarEventRecord, SaveError> {
-    let (row_id, _) = series::split_occurrence_id(id);
+    let (row_id, _) = series::split_occurrence_id(id).map_err(SaveError::Validation)?;
     let repository = CalendarRepository::new(pool);
     let remote = repository
         .event_sync_state_by_id(row_id)
@@ -768,6 +812,15 @@ pub(crate) fn build_request_ics(
     ics.push_str("PRODID:-//Satchel//EN\r\n");
     ics.push_str("VERSION:2.0\r\n");
     ics.push_str("METHOD:REQUEST\r\n");
+    if series.rrule.is_some() && !all_day && series.zone != chrono_tz::UTC {
+        // The zone's rules travel with the series, so every client reads the same wall clock.
+        use chrono::Datelike;
+        let year = starts_at.with_timezone(&series.zone).year();
+        for line in vtimezone::vtimezone_lines(series.zone, series.zone.name(), year) {
+            ics.push_str(&line);
+            ics.push_str("\r\n");
+        }
+    }
     ics.push_str("BEGIN:VEVENT\r\n");
     ics.push_str(&format!("UID:{}\r\n", escape_ics(uid)));
     ics.push_str(&format!("DTSTAMP:{dtstamp}\r\n"));

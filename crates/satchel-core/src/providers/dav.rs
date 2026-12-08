@@ -644,6 +644,7 @@ pub async fn put_calendar_event(
     raw_ics: &str,
     existing_href: Option<&str>,
     existing_etag: Option<&str>,
+    new_collection: Option<&str>,
 ) -> Result<Option<RemoteCalendarWrite>, String> {
     let Some(config) = parse_groupware_config(config_json).caldav else {
         return Ok(None);
@@ -653,6 +654,18 @@ pub async fn put_calendar_event(
         let server = Url::parse(&config.server).map_err(|err| err.to_string())?;
         let url = resolve_dav_href(&server, existing_href)?;
         let collection = url.join("./").map_err(|err| err.to_string())?;
+        (url, collection.to_string())
+    } else if let Some(collection) = new_collection {
+        // A continuation lands next to the resource it came from, never in
+        // whichever calendar the server lists first.
+        let server = Url::parse(&config.server).map_err(|err| err.to_string())?;
+        let mut collection = resolve_dav_href(&server, collection)?;
+        if !collection.path().ends_with('/') {
+            let path = format!("{}/", collection.path());
+            collection.set_path(&path);
+        }
+        let filename = format!("{}.ics", sanitize_path_component(uid));
+        let url = collection.join(&filename).map_err(|err| err.to_string())?;
         (url, collection.to_string())
     } else {
         let collections = discover_collections(&client, &config, DavKind::Calendar).await?;
