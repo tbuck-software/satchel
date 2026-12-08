@@ -183,10 +183,9 @@ profiles. With manual signing, each App ID needs its own profile, and the export
 options must list both under `provisioningProfiles`. A profile without the App
 Group builds but leaves Satchel unable to see anything shared with it.
 
-iOS gives a share extension no supported way to open its app. The extension asks
-the application object in its responder chain to open `satchel://share`; if iOS
-refuses, it says the content is saved and Satchel picks it up when next opened.
-Review this before an App Store submission.
+iOS gives a share extension no supported way to open its app, so Satchel does
+not try: the extension confirms that the content is saved and asks the user to
+open Satchel, which picks it up on launch, resume or focus.
 
 ## Scheduled desktop releases
 

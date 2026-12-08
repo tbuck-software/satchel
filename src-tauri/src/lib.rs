@@ -1038,17 +1038,6 @@ pub fn run() {
                     }
                 }
             }
-            // The Share Extension opens Satchel after staging; on iPad it can do
-            // that while Satchel stays visible, so no resume would follow.
-            #[cfg(target_os = "ios")]
-            if let tauri::RunEvent::Opened { urls } = &event {
-                if urls
-                    .iter()
-                    .any(|url| commands::share_target::is_share_url(url.as_str()))
-                {
-                    let _ = app.emit("mobile:share-ready", ());
-                }
-            }
             // Coming back from the background is the moment a phone has to
             // catch up: nothing was fetched while the process was suspended,
             // and the frontend re-syncs when it hears this.

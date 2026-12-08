@@ -7,12 +7,19 @@ import UniformTypeIdentifiers
 ///
 ///     share-inbox/<token>/0, 1, …    staged files
 ///     share-inbox/<token>/share.json written last: its presence publishes the share
+///     share-inbox/claimed-<token>/   the share the app is reading: never evicted
+///     share-inbox/evicted-<token>/   being removed
 ///     share-inbox/dropped-<token>    an evicted share the app has not reported yet
+///
+/// The app and the extension are separate processes. Both take a queued share by
+/// renaming its directory, so whoever renames first owns it and the other moves on.
 enum ShareStaging {
     static let appGroup = "group.de.tbuck.satchel"
     static let directory = "share-inbox"
     static let metadata = "share.json"
     static let droppedPrefix = "dropped-"
+    static let claimedPrefix = "claimed-"
+    static let evictedPrefix = "evicted-"
 }
 
 /// Mirrors `ShareLimits` on Android and `src/utils/attachmentLimits.ts`.
@@ -21,9 +28,12 @@ enum ShareLimits {
     static let maxTotalBytes = 20_000_000
     static let maxFiles = 50
     static let maxQueued = 5
-    static let maxTextCharacters = 200_000
-    static let maxSubjectCharacters = 998
-    static let maxNameCharacters = 120
+    // Text lengths are UTF-16 units, as on Android: a "character" has no size bound.
+    static let maxTextLength = 200_000
+    static let maxSubjectLength = 998
+    static let maxNameLength = 120
+    /// The reader's limit for `share.json`; the lengths above stay well inside it.
+    static let maxMetadataBytes = 4 * 1024 * 1024
     /// Age at which a share that was never published counts as abandoned.
     static let staleAfter: TimeInterval = 24 * 60 * 60
 }
@@ -53,6 +63,22 @@ struct StagedShare: Codable {
     let omitted: Int
 }
 
+/// A share is either cancelled or committed, never both. Main queue only.
+struct ShareCommitment {
+    private(set) var cancelled = false
+    private(set) var committed = false
+
+    mutating func cancel() -> Bool {
+        if !committed { cancelled = true }
+        return cancelled
+    }
+
+    mutating func commit() -> Bool {
+        if !cancelled { committed = true }
+        return committed
+    }
+}
+
 /// One share being assembled. Not thread-safe: the caller adds items one at a time.
 final class ShareDraft {
     let token = UUID().uuidString.lowercased()
@@ -65,6 +91,8 @@ final class ShareDraft {
     private var used = 0
     private var slots = 0
     private var omitted = 0
+    /// Test hook: runs between choosing a share to evict and taking it.
+    var willEvict: ((URL) -> Void)?
 
     init(container: URL) throws {
         inbox = container.appendingPathComponent(ShareStaging.directory, isDirectory: true)
@@ -93,6 +121,10 @@ final class ShareDraft {
     }
 
     func reject(name: String?, reason: String = "readFailed") {
+        guard rejected.count < ShareLimits.maxFiles else {
+            omitted += 1
+            return
+        }
         rejected.append(RejectedFile(name: Self.fileName(name), reason: reason, usedBytes: used))
     }
 
@@ -147,10 +179,9 @@ final class ShareDraft {
             note = ""
         }
         var seen = Set<String>()
-        let body = String(([note] + texts + links)
+        let body = Self.clip(([note] + texts + links)
             .filter { !$0.isEmpty && seen.insert($0).inserted }
-            .joined(separator: "\n")
-            .prefix(ShareLimits.maxTextCharacters))
+            .joined(separator: "\n"), to: ShareLimits.maxTextLength)
         if files.isEmpty, rejected.isEmpty, omitted == 0, body.isEmpty, subject == nil {
             discard()
             return false
@@ -166,7 +197,7 @@ final class ShareDraft {
         )
         try JSONEncoder().encode(share)
             .write(to: folder.appendingPathComponent(ShareStaging.metadata), options: .atomic)
-        Self.evict(in: inbox, keeping: token)
+        evict()
         return true
     }
 
@@ -177,10 +208,10 @@ final class ShareDraft {
             .trimmingCharacters(in: .whitespaces)
         name = String(name.drop(while: { $0 == "." }))
         if name.isEmpty { name = "attachment" }
-        if name.count > ShareLimits.maxNameCharacters {
+        if name.utf16.count > ShareLimits.maxNameLength {
             let suffix = (name as NSString).pathExtension
-            let kept = !suffix.isEmpty && suffix.count < 12 ? ".\(suffix)" : ""
-            name = String(name.prefix(ShareLimits.maxNameCharacters - kept.count)) + kept
+            let kept = !suffix.isEmpty && suffix.utf16.count < 12 ? ".\(suffix)" : ""
+            name = clip(name, to: ShareLimits.maxNameLength - kept.utf16.count) + kept
         }
         return name
     }
@@ -188,7 +219,20 @@ final class ShareDraft {
     private static func singleLine(_ value: String?) -> String? {
         let line = (value ?? "").split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
-        return line.isEmpty ? nil : String(line.prefix(ShareLimits.maxSubjectCharacters))
+        return line.isEmpty ? nil : clip(line, to: ShareLimits.maxSubjectLength)
+    }
+
+    /// At most `limit` UTF-16 units, never splitting a code point.
+    private static func clip(_ value: String, to limit: Int) -> String {
+        guard value.utf16.count > limit else { return value }
+        var kept = String.UnicodeScalarView()
+        var length = 0
+        for scalar in value.unicodeScalars {
+            length += scalar.utf16.count
+            if length > limit { break }
+            kept.append(scalar)
+        }
+        return String(kept)
     }
 
     /// Bytes copied, or `nil` when the file is longer than `limit`.
@@ -218,31 +262,35 @@ final class ShareDraft {
         return try? JSONDecoder().decode(StagedShare.self, from: data)
     }
 
-    private static func evict(in inbox: URL, keeping token: String) {
-        let queued = contents(of: inbox)
-            .compactMap { folder in published(folder).map { (folder: folder, share: $0) } }
-            .filter { $0.share.token != token }
-            .sorted { ($0.share.createdAt, $0.share.token) < ($1.share.createdAt, $1.share.token) }
-        let excess = queued.count + 1 - ShareLimits.maxQueued
-        guard excess > 0 else { return }
+    private func evict() {
         let manager = FileManager.default
-        for old in queued.prefix(excess) {
-            // Drops it had not reported yet move back to the inbox.
-            for marker in contents(of: old.folder) where marker.lastPathComponent.hasPrefix(ShareStaging.droppedPrefix) {
-                try? manager.moveItem(at: marker, to: inbox.appendingPathComponent(marker.lastPathComponent))
-            }
-            guard (try? manager.removeItem(at: old.folder)) != nil else { continue }
-            let marker = inbox.appendingPathComponent(ShareStaging.droppedPrefix + old.folder.lastPathComponent)
+        let queued = Self.contents(of: inbox)
+            .filter { !$0.lastPathComponent.hasPrefix(ShareStaging.evictedPrefix) }
+            .compactMap { folder in Self.published(folder).map { (folder: folder, share: $0) } }
+            .filter { $0.share.token != token }
+        var excess = queued.count + 1 - ShareLimits.maxQueued
+        let evictable = queued
+            .filter { !$0.folder.lastPathComponent.hasPrefix(ShareStaging.claimedPrefix) }
+            .sorted { ($0.share.createdAt, $0.share.token) < ($1.share.createdAt, $1.share.token) }
+        for old in evictable where excess > 0 {
+            willEvict?(old.folder)
+            let doomed = inbox.appendingPathComponent(ShareStaging.evictedPrefix + old.share.token)
+            // Fails when the app claimed it meanwhile: the next oldest goes instead.
+            guard rename(old.folder.path, doomed.path) == 0 else { continue }
+            try? manager.removeItem(at: doomed)
+            let marker = inbox.appendingPathComponent(ShareStaging.droppedPrefix + old.share.token)
             _ = manager.createFile(atPath: marker.path, contents: nil)
+            excess -= 1
         }
     }
 
-    /// Half-written shares of an extension that died. Published ones wait for the app.
+    /// Leftovers of an extension that died. Published shares wait for the app.
     private static func sweepAbandoned(in inbox: URL, now: Date = Date()) {
         for folder in contents(of: inbox) where !folder.lastPathComponent.hasPrefix(ShareStaging.droppedPrefix) {
             let modified = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            let evicted = folder.lastPathComponent.hasPrefix(ShareStaging.evictedPrefix)
             guard let modified, now.timeIntervalSince(modified) > ShareLimits.staleAfter,
-                  published(folder) == nil else { continue }
+                  evicted || published(folder) == nil else { continue }
             try? FileManager.default.removeItem(at: folder)
         }
     }

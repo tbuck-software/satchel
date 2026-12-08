@@ -95,7 +95,7 @@ jobs:
 
       - name: Exercise the Share Extension's staging
         run: |
-          swiftc src-tauri/ios/ShareExtension/ShareStaging.swift tests/ios-share-staging/main.swift -o "$RUNNER_TEMP/satchel-share-staging"
+          swiftc src-tauri/ios/ShareExtension/ShareStaging.swift src-tauri/ios/ShareExtension/ShareCollector.swift tests/ios-share-staging/main.swift -o "$RUNNER_TEMP/satchel-share-staging"
           "$RUNNER_TEMP/satchel-share-staging" tests/ios-share-staging/share.json
 
       - name: Build for the Apple Silicon iOS simulator through Tauri

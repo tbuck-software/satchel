@@ -184,7 +184,7 @@ if (!project.includes(`PRODUCT_BUNDLE_IDENTIFIER: ${expectedBundleId}`)) {
   fail(`unexpected bundle identifier; expected ${expectedBundleId}`);
 }
 project = withUrlTypes(project, schemes);
-for (const file of ["ShareViewController.swift", "ShareStaging.swift"]) {
+for (const file of ["ShareViewController.swift", "ShareCollector.swift", "ShareStaging.swift"]) {
   readRequired(join(shareSources, file));
 }
 if (!readRequired(join(shareSources, "ShareStaging.swift")).includes(`"${appGroup}"`))

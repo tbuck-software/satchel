@@ -32,7 +32,9 @@ const MAX_TOTAL_BYTES: u64 = 20_000_000;
 const INBOX_DIRECTORY: &str = "share-inbox";
 
 /// The iOS queue: one directory per share under the App Group's inbox, published
-/// by its `share.json` (written by `ShareStaging.swift`).
+/// by its `share.json` (written by `ShareStaging.swift`). The extension evicts
+/// concurrently, so a share is renamed to `claimed-<token>` before it is read:
+/// whoever renames first owns it, and no lock outlives a suspended process.
 #[cfg(any(target_os = "ios", test))]
 mod app_group {
     use std::io::{self, Read as _};
@@ -46,6 +48,8 @@ mod app_group {
     pub(super) const APP_GROUP: &str = "group.de.tbuck.satchel";
     const METADATA: &str = "share.json";
     const DROPPED_PREFIX: &str = "dropped-";
+    pub(super) const CLAIMED_PREFIX: &str = "claimed-";
+    /// Must match `ShareLimits.maxMetadataBytes`.
     const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
     #[derive(Deserialize)]
@@ -77,18 +81,58 @@ mod app_group {
         }
     }
 
-    /// The oldest published share, left in place.
-    pub(super) fn peek(root: &Path) -> io::Result<Option<NativeShare>> {
-        let entries = names(root)?;
-        let head = entries
+    /// The oldest published share under `prefix`.
+    fn oldest<'a>(
+        root: &Path,
+        entries: &'a [String],
+        prefix: &str,
+    ) -> Option<(&'a str, NativeShare)> {
+        entries
             .iter()
-            .filter(|name| is_token(name))
-            .filter_map(|name| Some((name, published(&root.join(name))?)))
-            .min_by_key(|(name, entry)| (entry.created_at, *name));
-        let Some((token, Published { mut share, .. })) = head else {
-            return Ok(None);
-        };
-        let directory = root.join(token);
+            .filter_map(|name| {
+                let token = name.strip_prefix(prefix).filter(|token| is_token(token))?;
+                Some((token, published(&root.join(name))?))
+            })
+            .min_by_key(|(token, entry)| (entry.created_at, *token))
+            .map(|(token, entry)| (token, entry.share))
+    }
+
+    /// The share at the head, claimed and left in place until acknowledged.
+    pub(super) fn peek(root: &Path) -> io::Result<Option<NativeShare>> {
+        peek_with(root, |_| {})
+    }
+
+    /// `before_claim` runs between choosing a share and taking it (tests).
+    pub(super) fn peek_with(
+        root: &Path,
+        mut before_claim: impl FnMut(&Path),
+    ) -> io::Result<Option<NativeShare>> {
+        loop {
+            let entries = names(root)?;
+            if let Some((token, share)) = oldest(root, &entries, CLAIMED_PREFIX) {
+                return hand_over(root, &entries, token, share).map(Some);
+            }
+            let Some((token, share)) = oldest(root, &entries, "") else {
+                return Ok(None);
+            };
+            let queued = root.join(token);
+            before_claim(&queued);
+            match std::fs::rename(&queued, root.join(format!("{CLAIMED_PREFIX}{token}"))) {
+                Ok(()) => return hand_over(root, &entries, token, share).map(Some),
+                // Evicted first: take the next one.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn hand_over(
+        root: &Path,
+        entries: &[String],
+        token: &str,
+        mut share: NativeShare,
+    ) -> io::Result<NativeShare> {
+        let directory = root.join(format!("{CLAIMED_PREFIX}{token}"));
         // Eviction reports move into the head, so acknowledging it drops exactly
         // those that were handed over.
         for marker in entries
@@ -107,8 +151,8 @@ mod app_group {
             file.path = directory.join(name).to_string_lossy().into_owned();
         }
         share.pending = true;
-        share.token = Some(token.clone());
-        Ok(Some(share))
+        share.token = Some(token.to_owned());
+        Ok(share)
     }
 
     /// Unknown or repeated tokens are a success.
@@ -116,7 +160,7 @@ mod app_group {
         if !is_token(token) {
             return Ok(());
         }
-        match std::fs::remove_dir_all(root.join(token)) {
+        match std::fs::remove_dir_all(root.join(format!("{CLAIMED_PREFIX}{token}"))) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
@@ -134,12 +178,6 @@ mod app_group {
         }
         path.map(|path| std::path::PathBuf::from(path.to_string()).join(super::INBOX_DIRECTORY))
     }
-}
-
-/// The URL the iOS Share Extension opens once it has staged a share.
-#[cfg(any(target_os = "ios", test))]
-pub(crate) fn is_share_url(url: &str) -> bool {
-    url.trim_end_matches('/') == "satchel://share"
 }
 
 #[cfg(target_os = "android")]
@@ -543,6 +581,64 @@ mod tests {
             .map(|native| load(root, native, &ReadGrants::default()))
     }
 
+    fn claimed(root: &Path, token: &str) -> PathBuf {
+        root.join(format!("{}{token}", app_group::CLAIMED_PREFIX))
+    }
+
+    /// What the extension may remove: shares nobody has claimed.
+    fn evict(root: &Path, token: &str) {
+        let _ = std::fs::rename(root.join(token), root.join(format!("evicted-{token}")));
+    }
+
+    #[test]
+    fn a_sixth_share_arriving_during_a_peek_cannot_remove_what_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        publish(&root, FIRST, 1);
+        publish(&root, SECOND, 2);
+        let native = app_group::peek(&root).unwrap().unwrap();
+        // Paused between peek and load; the extension evicts all it can reach.
+        evict(&root, FIRST);
+        evict(&root, SECOND);
+        let shared = load(&root, native, &ReadGrants::default());
+        assert_eq!(shared.token, FIRST);
+        assert_eq!(shared.attachments[0].content_base64, "YWJj");
+        assert_eq!(peek(&root).unwrap().token, FIRST);
+    }
+
+    #[test]
+    fn an_eviction_that_wins_the_claim_hands_over_the_next_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        publish(&root, FIRST, 1);
+        publish(&root, SECOND, 2);
+        let native = app_group::peek_with(&root, |queued| {
+            if queued.ends_with(FIRST) {
+                evict(&root, FIRST);
+            }
+        });
+        let native = native.unwrap().unwrap();
+        assert_eq!(native.token.as_deref(), Some(SECOND));
+    }
+
+    #[test]
+    fn the_widest_share_the_extension_writes_is_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        let directory = publish(&root, FIRST, 1);
+        let mut json: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        // 200,000 UTF-16 units of the longest JSON escape, and 50 full names.
+        json["text"] = "\u{1}".repeat(200_000).into();
+        json["subject"] = "\u{1}".repeat(998).into();
+        json["rejected"] = vec![
+            serde_json::json!({ "name": "\u{1}".repeat(120), "reason": "readFailed", "usedBytes": 0 });
+            50
+        ]
+        .into();
+        std::fs::write(directory.join("share.json"), json.to_string()).unwrap();
+        assert_eq!(peek(&root).unwrap().text.unwrap().len(), 200_000);
+    }
+
     #[test]
     fn app_group_shares_are_peeked_in_order_until_acknowledged() {
         let dir = tempfile::tempdir().unwrap();
@@ -564,7 +660,7 @@ mod tests {
 
         app_group::acknowledge(&root, SECOND).unwrap();
         app_group::acknowledge(&root, SECOND).unwrap();
-        assert!(!root.join(SECOND).exists());
+        assert!(!root.join(SECOND).exists() && !claimed(&root, SECOND).exists());
         assert_eq!(peek(&root).unwrap().token, FIRST);
     }
 
@@ -598,18 +694,20 @@ mod tests {
         for token in ["..", "", "../satchel.db"] {
             app_group::acknowledge(&root, token).unwrap();
         }
-        assert!(secret.exists() && directory.exists());
+        assert!(secret.exists() && !directory.exists() && claimed(&root, FIRST).exists());
     }
 
     #[test]
-    fn the_share_url_and_app_group_match_the_extension() {
-        assert!(is_share_url("satchel://share") && is_share_url("satchel://share/"));
-        assert!(!is_share_url("satchel://message/share"));
+    fn the_inbox_names_and_limits_match_the_extension() {
         let staging = include_str!("../../ios/ShareExtension/ShareStaging.swift");
-        assert!(staging.contains(&format!("\"{}\"", app_group::APP_GROUP)));
-        assert!(staging.contains(&format!("\"{INBOX_DIRECTORY}\"")));
-        let controller = include_str!("../../ios/ShareExtension/ShareViewController.swift");
-        assert!(controller.contains("\"satchel://share\""));
+        for name in [
+            app_group::APP_GROUP,
+            INBOX_DIRECTORY,
+            app_group::CLAIMED_PREFIX,
+        ] {
+            assert!(staging.contains(&format!("\"{name}\"")), "{name}");
+        }
+        assert!(staging.contains("maxMetadataBytes = 4 * 1024 * 1024"));
     }
 
     #[test]

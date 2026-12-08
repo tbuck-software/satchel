@@ -1,27 +1,23 @@
 import UIKit
-import UniformTypeIdentifiers
 
 /// "Satchel" in the share sheet: stages what was shared into the App Group
-/// container, then brings Satchel to the front.
+/// container for Satchel to pick up. iOS gives a share extension no supported
+/// way to open its app, so the sheet ends with a request to open it.
 @objc(SatchelShareViewController)
 final class ShareViewController: UIViewController {
-    private static let hostURL = URL(string: "satchel://share")!
-    private static let plainTextTypes = [
-        UTType.text, .plainText, .utf8PlainText, .utf16PlainText,
-    ].map(\.identifier)
-
     private let label = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let button = UIButton(type: .system)
-    private var staged = false
-    private var cancelled = false
+    private var commitment = ShareCommitment()
+    /// `nil` while staging, then whether the share was saved.
+    private var saved: Bool?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         buildView()
         guard let container = FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: ShareStaging.appGroup) else {
-            return fail()
+            return finished(saved: false)
         }
         let items = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -32,133 +28,43 @@ final class ShareViewController: UIViewController {
     private func stage(_ items: [NSExtensionItem], into container: URL) {
         do {
             let draft = try ShareDraft(container: container)
+            let collector = ShareCollector(draft: draft)
             for provider in items.flatMap({ $0.attachments ?? [] }) {
-                if DispatchQueue.main.sync(execute: { cancelled }) { break }
-                collect(provider, into: draft)
+                if DispatchQueue.main.sync(execute: { commitment.cancelled }) { break }
+                collector.collect(provider)
             }
-            if DispatchQueue.main.sync(execute: { cancelled }) { return draft.discard() }
+            guard DispatchQueue.main.sync(execute: { beginPublishing() }) else { return draft.discard() }
             let published = try draft.publish(
                 title: items.lazy.compactMap { $0.attributedTitle?.string }.first,
                 contentText: items.lazy.compactMap { $0.attributedContentText?.string }.first
             )
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if published { self.handOff() } else { self.fail() }
-            }
+            DispatchQueue.main.async { [weak self] in self?.finished(saved: published) }
         } catch {
-            DispatchQueue.main.async { [weak self] in self?.fail() }
+            DispatchQueue.main.async { [weak self] in self?.finished(saved: false) }
         }
     }
 
-    /// Loads one attachment, blocking the staging queue until it is in the draft.
-    private func collect(_ provider: NSItemProvider, into draft: ShareDraft) {
-        let types = provider.registeredTypeIdentifiers
-        let fileType = types.first { identifier in
-            guard let type = UTType(identifier) else { return false }
-            return type.conforms(to: .data) && !type.conforms(to: .url)
-                && !Self.plainTextTypes.contains(identifier)
-        }
-        let isFile = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-        let isMedia = fileType.flatMap { UTType($0) }.map { type in
-            [UTType.image, .audiovisualContent, .pdf].contains { type.conforms(to: $0) }
-        } ?? false
-
-        if !isFile && !isMedia {
-            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                return load(provider, UTType.url) { item in
-                    guard let url = Self.url(from: item) else { return draft.reject(name: provider.suggestedName) }
-                    if !url.isFileURL { return draft.addLink(url) }
-                    if draft.takeSlot() { Self.addScoped(url, provider, to: draft) }
-                }
-            }
-            // Selected text has no file name; a shared text file has one.
-            let named = !((provider.suggestedName ?? "") as NSString).pathExtension.isEmpty
-            if !named && provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-                return load(provider, UTType.plainText) { item in
-                    if let text = Self.text(from: item) { draft.addText(text) }
-                }
-            }
-        }
-
-        guard draft.takeSlot() else { return }
-        guard let type = fileType ?? types.first(where: { UTType($0)?.conforms(to: .plainText) == true }) else {
-            guard isFile else { return draft.reject(name: provider.suggestedName) }
-            return load(provider, UTType.fileURL) { item in
-                guard let url = Self.url(from: item) else { return draft.reject(name: provider.suggestedName) }
-                Self.addScoped(url, provider, to: draft)
-            }
-        }
-        let done = DispatchSemaphore(value: 0)
-        _ = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
-            // The file is gone once this closure returns.
-            if let url {
-                draft.addFile(at: url, suggestedName: provider.suggestedName, typeIdentifier: type)
-            } else {
-                draft.reject(name: provider.suggestedName)
-            }
-            done.signal()
-        }
-        done.wait()
+    /// From here on the share is written, so Cancel goes away first.
+    private func beginPublishing() -> Bool {
+        guard commitment.commit() else { return false }
+        button.isEnabled = false
+        isModalInPresentation = true
+        return true
     }
 
-    private func load(_ provider: NSItemProvider, _ type: UTType, _ use: @escaping (NSSecureCoding?) -> Void) {
-        let done = DispatchSemaphore(value: 0)
-        provider.loadItem(forTypeIdentifier: type.identifier, options: nil) { item, _ in
-            use(item)
-            done.signal()
-        }
-        done.wait()
-    }
-
-    private static func addScoped(_ url: URL, _ provider: NSItemProvider, to draft: ShareDraft) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        draft.addFile(at: url, suggestedName: provider.suggestedName, typeIdentifier: nil)
-    }
-
-    private static func url(from item: NSSecureCoding?) -> URL? {
-        if let url = item as? URL { return url }
-        if let data = item as? Data { return URL(dataRepresentation: data, relativeTo: nil) }
-        return (item as? String).flatMap { URL(string: $0) }
-    }
-
-    private static func text(from item: NSSecureCoding?) -> String? {
-        if let text = item as? String { return text }
-        if let text = item as? NSAttributedString { return text.string }
-        if let data = item as? Data { return String(data: data, encoding: .utf8) }
-        return (item as? URL)?.absoluteString
-    }
-
-    /// iOS offers a share extension no supported way to open its app, so this
-    /// asks the application object up the responder chain. When that is refused
-    /// the share waits in the inbox until Satchel is next opened.
-    private func handOff() {
-        staged = true
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let application = current as? UIApplication {
-                application.open(Self.hostURL, options: [:]) { [weak self] opened in
-                    if opened { self?.finish() } else { self?.show("share.saved", action: "share.done") }
-                }
-                return
-            }
-            responder = current.next
-        }
-        show("share.saved", action: "share.done")
-    }
-
-    private func fail() {
-        show("share.failed", action: "share.close")
-    }
-
-    private func finish() {
-        extensionContext?.completeRequest(returningItems: nil)
+    private func finished(saved: Bool) {
+        self.saved = saved
+        button.isEnabled = true
+        isModalInPresentation = false
+        show(saved ? "share.saved" : "share.failed", action: saved ? "share.done" : "share.close")
     }
 
     @objc private func buttonTapped() {
-        if staged { return finish() }
-        cancelled = true
-        extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+        if saved == true {
+            extensionContext?.completeRequest(returningItems: nil)
+        } else if saved == false || commitment.cancel() {
+            extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
+        }
     }
 
     private func show(_ message: String, action: String) {
