@@ -824,6 +824,12 @@ baseMessages.push(...knownCorrespondents.flatMap(({ id, subject, sender, snippet
   },
 ]));
 
+// A file on a message that opens folded: Find has to list it without opening the message.
+const foldedWithFile = baseMessages.find((message) => message.id === 'm-th-30-sent');
+if (foldedWithFile) {
+  foldedWithFile.attachments = [{ id: 'a-30', filename: 'upgrade-checklist.txt', contentType: 'text/plain', size: 412 }];
+}
+
 // An earlier message with a remote image: the reader blocks it, and Find must not fetch it either.
 const trackedEarlier = baseMessages.find((message) => message.id === 'm-th-31-sent');
 if (trackedEarlier) {

@@ -98,7 +98,9 @@
         "placeholder": "Find in conversation",
         "position": "{current} of {total}",
         "positionCapped": "{current} of {total}+",
-        "previous": "Previous match"
+        "previous": "Previous match",
+        "searchLarger": "Search {count} larger attachment too | Search {count} larger attachments too",
+        "searchingLarger": "Searching {count} larger attachment… | Searching {count} larger attachments…"
       },
       "followUp": {
         "done": "Follow-up done",
@@ -390,7 +392,9 @@
         "placeholder": "In Unterhaltung suchen",
         "position": "{current} von {total}",
         "positionCapped": "{current} von {total}+",
-        "previous": "Vorheriger Treffer"
+        "previous": "Vorheriger Treffer",
+        "searchLarger": "Auch {count} größeren Anhang durchsuchen | Auch {count} größere Anhänge durchsuchen",
+        "searchingLarger": "{count} größerer Anhang wird durchsucht… | {count} größere Anhänge werden durchsucht…"
       },
       "followUp": {
         "done": "Nachfassen erledigt",

@@ -6,6 +6,8 @@ export interface FindAttachment {
   name: string;
   /** Reads the file's text; absent when only the name is searched. */
   read?: () => Promise<string>;
+  /** A large download: read only when the user asks. */
+  onRequest?: boolean;
 }
 
 /** What a message's source says, independent of whether it is mounted. */
@@ -37,6 +39,9 @@ function sameEntry(a: Entry, b: Entry): boolean {
   return a.messageId === b.messageId && a.occurrence === b.occurrence && a.attachment?.id === b.attachment?.id;
 }
 
+/** How long the query has to rest before files are read. */
+const READ_AFTER_MS = 400;
+
 /**
  * Find-in-conversation state for one reader. `root` holds the message bodies.
  *
@@ -65,8 +70,13 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
   let epoch = 0;
   let inflight: Promise<void> | null = null;
   let dirty = false;
-  /** Attachment texts by id for this search session; '' while loading or after a failure. */
+  /** Attachment texts by id until `forgetFiles`, so each file is read once; '' while loading or after a failure. */
   let fileTexts = new Map<string, string>();
+  let requested = new Set<string>();
+  let settling: ReturnType<typeof setTimeout> | null = null;
+  /** Large files not yet asked for, and asked-for ones not yet searched. */
+  const largerWaiting = ref(0);
+  const largerPending = ref(0);
   let markedCard: Element | null = null;
 
   const count = computed(() => entries.value.length);
@@ -101,29 +111,66 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
       || countMatches({ text: fileTexts.get(file.id) ?? '' }, query.value) > 0;
   }
 
-  let reading = false;
+  let reading: string | null = null;
 
-  /** Reads attachment texts one at a time, after the first results are up. */
+  function files(): FindAttachment[] {
+    return (texts ?? []).flatMap((message) => message.attachments ?? []);
+  }
+
+  function countLarger() {
+    const large = files().filter((file) => file.read && file.onRequest);
+    largerWaiting.value = large.filter((file) => !requested.has(file.id) && !fileTexts.has(file.id)).length;
+    largerPending.value = large.filter((file) => requested.has(file.id) && (!fileTexts.has(file.id) || reading === file.id)).length;
+  }
+
+  /** Reads attachment texts one at a time, marking matches as they arrive. */
   async function readAttachments() {
-    if (reading) return;
-    reading = true;
+    if (reading !== null) return;
     try {
-      for (;;) {
-        const file = (texts ?? []).flatMap((message) => message.attachments ?? [])
-          .find((candidate) => candidate.read && !fileTexts.has(candidate.id));
+      while (query.value.trim()) {
+        const file = files().find((candidate) => candidate.read && !fileTexts.has(candidate.id)
+          && (!candidate.onRequest || requested.has(candidate.id)));
         if (!file) return;
         const session = fileTexts;
+        reading = file.id;
         session.set(file.id, '');
+        countLarger();
         try {
           session.set(file.id, await file.read!());
         } catch {
-          // Offline or gone: the name is still searched.
+          // Offline or gone: the name is still searched. A file asked for is offered again.
+          if (file.onRequest) {
+            session.delete(file.id);
+            requested.delete(file.id);
+          }
         }
-        if (session === fileTexts && countMatches({ text: session.get(file.id)! }, query.value) > 0) scheduleRefresh();
+        reading = null;
+        countLarger();
+        if (session === fileTexts && countMatches({ text: session.get(file.id) ?? '' }, query.value) > 0) scheduleRefresh();
       }
     } finally {
-      reading = false;
+      reading = null;
     }
+  }
+
+  function readWhenSettled() {
+    if (settling !== null) clearTimeout(settling);
+    settling = setTimeout(() => {
+      settling = null;
+      if (isOpen.value) void readAttachments();
+    }, READ_AFTER_MS);
+  }
+
+  function searchLarger() {
+    for (const file of files()) if (file.onRequest) requested.add(file.id);
+    countLarger();
+    void readAttachments();
+  }
+
+  /** Another conversation: its files are read afresh. */
+  function forgetFiles() {
+    fileTexts = new Map();
+    requested = new Set();
   }
 
   /** Per message the larger of what its source holds and what is on screen, so every mark can be stepped to. */
@@ -256,8 +303,9 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     }
     index.value = same >= 0 ? same : 0;
     paint(same < 0);
+    countLarger();
     void unfoldCurrent(token);
-    void readAttachments();
+    if (settling === null) void readAttachments();
   }
 
   function scheduleRefresh() {
@@ -281,7 +329,10 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     revealed = new Set();
     settled = new Set();
     scrolledFor = '';
-    fileTexts = new Map();
+    if (settling !== null) clearTimeout(settling);
+    settling = null;
+    largerWaiting.value = 0;
+    largerPending.value = 0;
     markCard(null);
   }
 
@@ -329,8 +380,14 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     if (isOpen.value) void search(true, true);
   }
 
-  watch(query, () => void search());
+  watch(query, () => {
+    if (isOpen.value) readWhenSettled();
+    void search();
+  });
   onBeforeUnmount(close);
 
-  return { isOpen, query, count, index, capped, attachmentName, open, close, next: () => step(1), prev: () => step(-1), refreshSource };
+  return {
+    isOpen, query, count, index, capped, attachmentName, open, close, next: () => step(1), prev: () => step(-1), refreshSource,
+    largerWaiting, largerPending, searchLarger, forgetFiles,
+  };
 }

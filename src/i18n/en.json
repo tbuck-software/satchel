@@ -4727,7 +4727,9 @@
       "placeholder": "Find in conversation",
       "position": "{current} of {total}",
       "positionCapped": "{current} of {total}+",
-      "previous": "Previous match"
+      "previous": "Previous match",
+      "searchLarger": "Search {count} larger attachment too | Search {count} larger attachments too",
+      "searchingLarger": "Searching {count} larger attachment… | Searching {count} larger attachments…"
     },
     "followUp": {
       "change": "Change follow-up…",

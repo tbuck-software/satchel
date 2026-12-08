@@ -59,7 +59,7 @@ import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
 import { useReaderFind } from '@/composables/useReaderFind';
 import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
 import { attachmentBytes } from '@/utils/attachmentBytes';
-import { isSearchableTextAttachment } from '@/utils/attachmentText';
+import { findReading } from '@/utils/attachmentText';
 import { shownAttachments } from '@/utils/messageAttachments';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
@@ -343,15 +343,20 @@ const find = useReaderFind(readingColumn, {
         // A body that will not load is searched as far as it got.
       }
     }
-    return loaded.map((message) => ({
+    // Folded messages have not listed their files yet.
+    return (await messagesStore.withListedAttachments(loaded)).map((message) => ({
       id: message.id,
       html: message.bodyHtml,
       text: message.bodyText ?? '',
-      attachments: shownAttachments(message).map((attachment) => ({
-        id: attachment.id,
-        name: attachment.filename,
-        read: isSearchableTextAttachment(attachment) ? () => attachmentText(attachment.id) : undefined,
-      })),
+      attachments: shownAttachments(message).map((attachment) => {
+        const reading = findReading(attachment);
+        return {
+          id: attachment.id,
+          name: attachment.filename,
+          read: reading ? () => attachmentText(attachment.id) : undefined,
+          onRequest: reading === 'onRequest',
+        };
+      }),
     }));
   },
   reveal: revealForFind,
@@ -751,6 +756,7 @@ const selectionCount = computed(() => threadsStore.selectedThreadIds?.length ?? 
 const showSelectionSummary = computed(() => selectionCount.value > 1 && !ui.isMobile);
 // The reader is hidden under a multi-selection, and another thread has other text: the search ends.
 watch([showSelectionSummary, () => props.threadId], () => find.close());
+watch(() => props.threadId, () => find.forgetFiles());
 const actionUnread = computed(() => actionIds.value.some(id => (threadsStore.find(id)?.unreadCount ?? 0) > 0));
 const actionPinned = computed(() => actionIds.value.every(id => threadsStore.find(id)?.isStarred));
 /** Done on mail that is done already does nothing; the toolbar offers the way back instead. */
@@ -1238,6 +1244,9 @@ function showEntireThread() {
         :index="find.index.value"
         :capped="find.capped.value"
         :attachment-name="find.attachmentName.value"
+        :larger-waiting="find.largerWaiting.value"
+        :larger-pending="find.largerPending.value"
+        @search-larger="find.searchLarger"
         @next="find.next"
         @prev="find.prev"
         @close="dismissFind"

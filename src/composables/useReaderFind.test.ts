@@ -168,4 +168,72 @@ describe('useReaderFind', () => {
     expect(api.attachmentName.value).toBe('log.txt');
     api.close();
   });
+
+  it('reads files once the query rests, and once per conversation', async () => {
+    const read = vi.fn(async () => 'needle in a file');
+    const source: FindSource = {
+      messages: async () => [{ id: 'm', text: '', attachments: [{ id: 'f', name: 'log.txt', read }] }],
+      reveal: async () => {},
+    };
+    const { api } = mountFind(source, { m: '' });
+    api.open();
+    vi.useFakeTimers();
+    try {
+      for (const typed of ['n', 'ne', 'nee']) {
+        api.query.value = typed;
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      expect(read).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(api.count.value).toBe(1);
+
+      api.close();
+      api.open();
+      api.query.value = 'needle';
+      await vi.advanceTimersByTimeAsync(600);
+      expect(api.count.value).toBe(1);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      api.close();
+      api.forgetFiles();
+      api.open();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(read).toHaveBeenCalledTimes(2);
+      api.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('downloads large files only on request and finds a match far into one', async () => {
+    const far = vi.fn(async () => `${'x'.repeat(1_500_000)} needle`);
+    const gone = vi.fn(async (): Promise<string> => { throw new Error('offline'); });
+    const source: FindSource = {
+      messages: async () => [{
+        id: 'm',
+        text: '',
+        attachments: [
+          { id: 'far', name: 'big.log', read: far, onRequest: true },
+          { id: 'gone', name: 'other.log', read: gone, onRequest: true },
+        ],
+      }],
+      reveal: async () => {},
+    };
+    const { api } = mountFind(source, { m: '' });
+    api.open();
+    api.query.value = 'needle';
+    await vi.waitFor(() => expect(api.largerWaiting.value).toBe(2));
+    // Past the settle delay: typing alone fetches nothing this large.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(far).not.toHaveBeenCalled();
+    expect(api.count.value).toBe(0);
+
+    api.searchLarger();
+    await vi.waitFor(() => expect(api.count.value).toBe(1));
+    expect(api.attachmentName.value).toBe('big.log');
+    // The one that failed is offered again.
+    await vi.waitFor(() => expect(api.largerPending.value).toBe(0));
+    expect(api.largerWaiting.value).toBe(1);
+    api.close();
+  });
 });

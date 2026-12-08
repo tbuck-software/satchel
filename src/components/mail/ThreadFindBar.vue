@@ -2,6 +2,7 @@
 import { computed, nextTick, ref } from 'vue';
 import { ChevronDown, ChevronUp, X } from 'lucide';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 import { useI18n } from 'vue-i18n';
@@ -16,12 +17,17 @@ const props = defineProps<{
   capped: boolean;
   /** The file holding the current match, when it is in an attachment. */
   attachmentName?: string | null;
+  /** Large attachments whose text is searched only on request. */
+  largerWaiting?: number;
+  /** Requested ones still being searched. */
+  largerPending?: number;
 }>();
 const emit = defineEmits<{
   'update:modelValue': [value: string];
   next: [];
   prev: [];
   close: [];
+  searchLarger: [];
 }>();
 
 const { t } = useI18n();
@@ -91,6 +97,16 @@ defineExpose({ focus });
       <AppIcon :icon="X" size="sm" />
     </IconButton>
     <p class="thread-find__where" aria-live="polite" data-thread-find-where v-text="where" />
+    <template v-if="props.modelValue.trim()">
+      <p v-if="props.largerPending" class="thread-find__larger thread-find__larger--busy" aria-live="polite">
+        {{ t('thread.find.searchingLarger', { count: props.largerPending }, props.largerPending) }}
+      </p>
+      <div v-else-if="props.largerWaiting" class="thread-find__larger">
+        <AppButton variant="ghost" size="sm" @click="emit('searchLarger')">
+          {{ t('thread.find.searchLarger', { count: props.largerWaiting }, props.largerWaiting) }}
+        </AppButton>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -125,6 +141,17 @@ defineExpose({ focus });
 
 .thread-find__where:not(:empty) {
   padding: var(--space-2xs) var(--space-sm) 0;
+}
+
+.thread-find__larger {
+  flex-basis: 100%;
+  padding-top: var(--space-2xs);
+}
+
+.thread-find__larger--busy {
+  padding-inline: var(--space-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
 }
 
 .thread-find__status {
