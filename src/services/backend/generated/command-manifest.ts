@@ -955,6 +955,17 @@ export default {
                 }
             }
         },
+        "export_opml": {
+            "kind": "object",
+            "fields": {
+                "path": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "export_pgp_public_key": {
             "kind": "object",
             "fields": {
@@ -1715,6 +1726,26 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "list_webhook_deliveries": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "limit": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "list_webhooks": {
             "kind": "object",
             "fields": {}
@@ -1983,6 +2014,17 @@ export default {
             "kind": "object",
             "fields": {
                 "sourceId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "preview_feed": {
+            "kind": "object",
+            "fields": {
+                "url": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -3120,6 +3162,17 @@ export default {
                 }
             }
         },
+        "test_webhook": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "thread_eml_attachments": {
             "kind": "object",
             "fields": {
@@ -3347,6 +3400,18 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "update_source": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::sources::UpdateSourceInput"
                     }
                 }
             }
@@ -5648,6 +5713,12 @@ export default {
         "app::commands::sources::ImportOpmlInput": {
             "kind": "object",
             "fields": {
+                "deliver_to_inbox": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notify": {
                     "required": false,
                     "shape": {
@@ -5664,6 +5735,71 @@ export default {
                     "required": false,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::sources::UpdateSourceInput": {
+            "kind": "object",
+            "fields": {
+                "color": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "deliver_to_inbox": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "name": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "notify": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "paused": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "poll_minutes": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -6881,6 +7017,12 @@ export default {
         "app::commands::webhooks::WebhookInput": {
             "kind": "object",
             "fields": {
+                "clear_secret": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "enabled": {
                     "required": true,
                     "shape": {
@@ -6896,7 +7038,35 @@ export default {
                         }
                     }
                 },
+                "filter": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "ref",
+                            "name": "core::db::webhooks::WebhookFilter"
+                        }
+                    }
+                },
                 "id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "include_preview": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "name": {
                     "required": false,
                     "shape": {
                         "kind": "optional",
@@ -7413,6 +7583,38 @@ export default {
                     "required": false,
                     "shape": {
                         "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
+        "core::db::webhooks::WebhookFilter": {
+            "kind": "object",
+            "fields": {
+                "account_ids": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "folders": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "senders": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
                         "item": {
                             "kind": "value"
                         }
