@@ -431,6 +431,7 @@
       "smimeRecipientCertificateAmbiguous": "Für folgende Adresse liegen mehrere gleichrangige S/MIME-Zertifikate vor: {recipients}. Lösche das veraltete und sende erneut.",
       "smimeRecipientCertificateMissing": "Für folgende Adresse wurde kein S/MIME-Zertifikat gefunden: {recipients}",
       "smimeRemainingEncryption": "Die S/MIME-Nachricht enthält eine weitere verschlüsselte Ebene, die nicht geöffnet werden konnte.",
+      "smimeSigningCertNotForSender": "Das S/MIME-Signaturzertifikat nennt die Absenderadresse nicht. Wähle ein anderes Zertifikat oder sende unsigniert.",
       "smimeUndecodedPart": "Der entschlüsselte S/MIME-Inhalt enthält einen Teil, den Satchel nicht anzeigen kann.",
       "smimeVerificationFailed": "Die S/MIME-Signatur konnte nicht überprüft werden.",
       "snapshotMessagesHeld": "{count} Nachrichten in {folder} konnten für {account} nicht vom Server aktualisiert werden und bleiben vorerst, wo sie sind. Satchel versucht es in einem Tag erneut.",

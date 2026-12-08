@@ -99,21 +99,29 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
   /** PGP and S/MIME selections are mutually exclusive. */
   const cryptoMethod = ref<ComposerCryptoMethod>('none');
 
-  const signingCertId = computed(() => smimeSigningCert.value?.id);
-  watchSettled(signingCertId, senderPending, undefined, (certId) => {
-    if (smimeSignCertId.value && smimeSignCertId.value !== certId) {
-      smimeSignCertId.value = null;
+  /** Whether the chosen certificate is known to name the current From. */
+  const smimeSigner = computed<'none' | 'pending' | 'confirmed' | 'foreign'>(() => {
+    const certId = smimeSignCertId.value;
+    if (!certId) return 'none';
+    if (!smimeStore.loaded || !options.fromAddress.value.trim() || senderPending.value) {
+      return 'pending';
     }
+    return smimeStore.privateCertSpeaksFor(certId, fromIdentity.value) ? 'confirmed' : 'foreign';
+  });
+  watch(smimeSigner, (signer) => {
+    if (signer === 'foreign') smimeSignCertId.value = null;
   });
 
-  // Unreadable keys keep a restored signing choice; Send waits (`signingUnreadable`).
+  // Unreadable keys keep a restored signing choice; Send waits (`signingBlocked`).
   watch([pgpSigningKey, () => pgpStore.unreadable], ([key, unreadable]) => {
     if (!unreadable && pgpSignKeyId.value && pgpSignKeyId.value !== key?.id) {
       pgpSignKeyId.value = null;
     }
   });
-  const signingUnreadable = computed(
-    () => cryptoMethod.value === 'pgp' && Boolean(pgpSignKeyId.value) && pgpStore.unreadable,
+  /** A chosen signature that cannot be vouched for yet holds Send back. */
+  const signingBlocked = computed(
+    () => (cryptoMethod.value === 'pgp' && Boolean(pgpSignKeyId.value) && pgpStore.unreadable)
+      || (cryptoMethod.value === 'smime' && !['none', 'confirmed'].includes(smimeSigner.value)),
   );
 
   watchSettled(canSmimeEncrypt, recipientsPending, false, (canEncrypt) => {
@@ -190,7 +198,9 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
   const cryptoHint = computed(() => {
     const parts: string[] = [];
     if (cryptoMethod.value === 'smime') {
-      if (!smimeSigningCert.value) {
+      if (smimeSigner.value === 'pending') {
+        parts.push(options.t('compose.crypto.smimeSignerPending'));
+      } else if (!smimeSigningCert.value) {
         parts.push(options.t('compose.crypto.noSmimeCertificate'));
       }
       if (!canSmimeEncrypt.value) {
@@ -250,6 +260,6 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     cryptoSign,
     cryptoEncrypt,
     cryptoHint,
-    signingUnreadable,
+    signingBlocked,
   };
 }

@@ -595,6 +595,7 @@
       "smimeRecipientCertificateAmbiguous": "Für folgende Adresse liegen mehrere gleichrangige S/MIME-Zertifikate vor: {recipients}. Lösche das veraltete und sende erneut.",
       "smimeRecipientCertificateMissing": "Für folgende Adresse wurde kein S/MIME-Zertifikat gefunden: {recipients}",
       "smimeRemainingEncryption": "Die S/MIME-Nachricht enthält eine weitere verschlüsselte Ebene, die nicht geöffnet werden konnte.",
+      "smimeSigningCertNotForSender": "Das S/MIME-Signaturzertifikat nennt die Absenderadresse nicht. Wähle ein anderes Zertifikat oder sende unsigniert.",
       "smimeUndecodedPart": "Der entschlüsselte S/MIME-Inhalt enthält einen Teil, den Satchel nicht anzeigen kann.",
       "smimeVerificationFailed": "Die S/MIME-Signatur konnte nicht überprüft werden.",
       "snapshotMessagesHeld": "{count} Nachrichten in {folder} konnten für {account} nicht vom Server aktualisiert werden und bleiben vorerst, wo sie sind. Satchel versucht es in einem Tag erneut.",
@@ -1203,7 +1204,8 @@
       "pgpKeyLocked": "Der Signaturschlüssel für diese Absenderadresse ist gesperrt. Entsperre ihn unter Einstellungen → Verschlüsselung.",
       "pgpPreferenceUnknown": "Die PGP-Schlüssel oder die Wahl des Signaturschlüssels konnten nicht gelesen werden, daher wird nicht signiert. Wiederhole oben die Einrichtung der Sicherheit.",
       "pgpUnavailable": "Die ausgewählte PGP-Engine ist nicht verfügbar.",
-      "sign": "Signieren"
+      "sign": "Signieren",
+      "smimeSignerPending": "Senden wartet, bis das Signaturzertifikat für diesen Absender bestätigt ist."
     },
     "discardDraft": "Entwurf verwerfen",
     "draft": {

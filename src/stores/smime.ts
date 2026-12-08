@@ -13,6 +13,8 @@ import {
 export const useSmimeStore = defineStore('smime', () => {
   const certs = ref<BackendSmimeCert[]>([]);
   const loading = ref(false);
+  /** False until the certificates have been read once. */
+  const loaded = ref(false);
 
   const privateCerts = computed(() => certs.value.filter((cert) => cert.cert_type === 'private'));
   const publicCerts = computed(() => certs.value.filter((cert) => cert.cert_type === 'public'));
@@ -21,6 +23,7 @@ export const useSmimeStore = defineStore('smime', () => {
     loading.value = true;
     try {
       certs.value = await backendListSmimeCerts();
+      loaded.value = true;
     } finally {
       loading.value = false;
     }
@@ -64,9 +67,17 @@ export const useSmimeStore = defineStore('smime', () => {
     return identity ? privateCerts.value.find((cert) => cert.mailboxes.includes(identity)) : undefined;
   }
 
+  function privateCertSpeaksFor(certId: string, identity: string | undefined): boolean {
+    return Boolean(identity) && privateCerts.value.some(
+      (cert) => cert.id === certId && cert.mailboxes.includes(identity as string),
+    );
+  }
+
   return {
     certs,
     loading,
+    loaded,
+    privateCertSpeaksFor,
     privateCerts,
     publicCerts,
     load,

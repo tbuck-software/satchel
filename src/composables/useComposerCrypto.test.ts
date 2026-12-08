@@ -66,6 +66,7 @@ function createHarness(): Harness {
   const bcc = ref<string[]>([]);
   const fromAddress = ref(sender);
   // The backend reports these identities; the composable only compares strings.
+  useSmimeStore().loaded = true;
   const pgp = usePgpStore();
   pgp.senderIdentities = { [sender]: sender, 'other@example.com': 'other@example.com' };
   pgp.recipientIdentities = { [recipient]: recipient, 'bob@example.com': 'bob@example.com' };
@@ -195,6 +196,7 @@ describe('useComposerCrypto', () => {
     const smime = useSmimeStore();
     const pgp = usePgpStore();
     const { policy, to, fromAddress } = createHarness();
+    smime.loaded = false;
     pgp.senderIdentities = {};
     pgp.recipientIdentities = {};
     policy.cryptoMethod.value = 'smime';
@@ -214,14 +216,54 @@ describe('useComposerCrypto', () => {
       certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender, mailboxes: [sender] }),
       certificate(),
     ];
+    expect(policy.signingBlocked.value).toBe(true);
+    smime.loaded = true;
     await nextTick();
     expect(policy.smimeSignCertId.value).toBe('sender-cert');
     expect(policy.smimeEncrypt.value).toBe(true);
+    expect(policy.signingBlocked.value).toBe(false);
 
     // A sender that resolves later without a certificate drops the signature.
     fromAddress.value = 'new@example.com';
     await nextTick();
     pgp.recipientIdentities = { ...pgp.recipientIdentities, 'new@example.com': 'new@example.com' };
+    await nextTick();
+    expect(policy.smimeSignCertId.value).toBeNull();
+  });
+
+  it('holds Send while a new sender is looked up, then drops the old signature', async () => {
+    const smime = useSmimeStore();
+    const pgp = usePgpStore();
+    smime.certs = [certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender, mailboxes: [sender] })];
+    const { policy, fromAddress } = createHarness();
+    policy.cryptoMethod.value = 'smime';
+    await nextTick();
+    policy.cryptoSign.value = true;
+    expect(policy.signingBlocked.value).toBe(false);
+
+    // Blocked in the same tick as the change, before any watcher has run.
+    fromAddress.value = 'new@example.com';
+    expect(policy.signingBlocked.value).toBe(true);
+    await nextTick();
+    expect(policy.smimeSignCertId.value).toBe('sender-cert');
+    expect(policy.signingBlocked.value).toBe(true);
+    expect(policy.cryptoHint.value).toContain('compose.crypto.smimeSignerPending');
+
+    pgp.recipientIdentities = { ...pgp.recipientIdentities, 'new@example.com': 'new@example.com' };
+    await nextTick();
+    expect(policy.smimeSignCertId.value).toBeNull();
+    expect(policy.signingBlocked.value).toBe(false);
+  });
+
+  it('drops a restored certificate that does not name the sender', async () => {
+    const smime = useSmimeStore();
+    smime.certs = [certificate({ id: 'foreign-cert', cert_type: 'private', mailboxes: [recipient] })];
+    const { policy } = createHarness();
+    policy.cryptoMethod.value = 'smime';
+    await nextTick();
+
+    policy.smimeSignCertId.value = 'foreign-cert'; // as a restored draft sets it
+    expect(policy.signingBlocked.value).toBe(true);
     await nextTick();
     expect(policy.smimeSignCertId.value).toBeNull();
   });
@@ -354,16 +396,16 @@ describe('useComposerCrypto', () => {
     policy.pgpSignKeyId.value = 'key-1'; // as a restored draft sets it
     await nextTick();
     expect(policy.pgpSignKeyId.value).toBe('key-1');
-    expect(policy.signingUnreadable.value).toBe(true);
+    expect(policy.signingBlocked.value).toBe(true);
 
     pgp.keysFailed = false;
     await nextTick();
     expect(policy.pgpSignKeyId.value).toBe('key-1');
-    expect(policy.signingUnreadable.value).toBe(false);
+    expect(policy.signingBlocked.value).toBe(false);
 
     // Turning signing off also lifts the block.
     pgp.keysFailed = true;
     policy.pgpSignKeyId.value = null;
-    expect(policy.signingUnreadable.value).toBe(false);
+    expect(policy.signingBlocked.value).toBe(false);
   });
 });

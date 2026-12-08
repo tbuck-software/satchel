@@ -431,6 +431,7 @@
       "smimeRecipientCertificateAmbiguous": "Several equally trusted S/MIME certificates exist for: {recipients}. Delete the outdated one, then send again.",
       "smimeRecipientCertificateMissing": "No S/MIME certificate was found for: {recipients}",
       "smimeRemainingEncryption": "The S/MIME message contains another encrypted layer that could not be opened.",
+      "smimeSigningCertNotForSender": "The S/MIME signing certificate does not name the sender address. Choose another certificate or send unsigned.",
       "smimeUndecodedPart": "The decrypted S/MIME content contains a part that Satchel cannot show.",
       "smimeVerificationFailed": "The S/MIME signature could not be verified.",
       "snapshotMessagesHeld": "{count} messages in {folder} could not be updated from the server for {account} and stay where they are for now. Satchel tries again in a day.",
