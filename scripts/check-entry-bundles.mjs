@@ -129,9 +129,12 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * 128.2 → 130.3 KiB.
  * Main 221 and viewer 134 KiB since 2026-12-07: the dependency refresh grows
  * vendor-psl (tldts' public suffix list, +3.4 KiB) and vendor-vue (+0.5 KiB);
- * main 219.7 → 220.2, viewer 130.8 → 133.0 KiB. No application code moved. */
+ * main 219.7 → 220.2, viewer 130.8 → 133.0 KiB. No application code moved.
+ * Main 222 KiB since 2026-12-08: the thread store keeps list reads from
+ * publishing rows a local write changed meanwhile (per-row generations,
+ * fetch ordering, Undo restore retry); 220.6 → 221.8 KiB. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 221 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'index.html': { entryGzip: 108 * 1024, initialGzip: 222 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
   'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
