@@ -37,10 +37,18 @@ OAuth verifiers under the destination's active key. It does not replace the OS
 keychain key of the destination profile. Backup export includes the active key even
 when the installation has no fallback key file. Automatic macOS install/import
 backups keep a separate Keychain snapshot and record its account in
-`master-key.keychain`. Restore reads that snapshot without changing the active
-key. These backups require the original Mac's Keychain; portable backups use a
+`master-key.keychain`. Restore reads that snapshot like any other backup key.
+These backups require the original Mac's Keychain; portable backups use a
 passphrase-wrapped `pgp-master-key-v1` export. Existing plaintext keys remain a
 file fallback for automatic backups if Keychain is unavailable.
+
+The one exception is a destination whose key is lost. After the user confirms,
+the backup's key must open every credential in the backup (expired sign-in
+sessions and the keys of the removed translation feature are dropped instead).
+It waits in the keychain as `<profile account>:restore-pending`, never in a file,
+and becomes the profile key just before the database swap. A key that works again
+in the meantime is not replaced. Whatever the install or a credentials reset
+overwrites is first copied to `<account>:previous-<fingerprint>` and left there.
 
 A prepared restore consists of `satchel.db.restore-pending` and
 `satchel.restore-ready.json`. The manifest records the database hash and, when

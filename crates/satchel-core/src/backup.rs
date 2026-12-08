@@ -2,7 +2,8 @@
 //!
 //! Only a fully validated database is published. Secrets are rewrapped under
 //! the destination profile's key before publication, so restoring one profile
-//! never replaces a shared operating-system key used by another profile.
+//! never replaces a shared operating-system key used by another profile. Only
+//! a profile whose key is lost takes over the backup's key, with the swap.
 
 use std::{
     fs::{self, File},
@@ -20,7 +21,7 @@ use sqlx::{
 use crate::{
     db::{MASTER_KEY_FILES, RESTORE_PENDING_SUFFIX},
     utils::{
-        crypto,
+        crypto::{self, KeyEntries},
         master_key_guard::{self, context, ProtectedColumn, PROTECTED_COLUMNS},
     },
 };
@@ -76,6 +77,10 @@ struct RestoreManifest {
     replay_protection: ReplayProtection,
     #[serde(default)]
     activation_cutoff: Option<String>,
+    /// The key behind `key_hash` waits in the keychain and becomes the
+    /// profile's with the swap.
+    #[serde(default)]
+    install_key: bool,
 }
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -252,10 +257,22 @@ pub fn prune_replaced_profiles(
     removed
 }
 
+/// Drops the keychain copy a superseded or cancelled staging left behind.
+fn discard_staged_key(profile: &Path, entries: &dyn KeyEntries) {
+    if read_manifest(&profile.join(READY)).is_ok_and(|manifest| manifest.install_key) {
+        crypto::discard_restore_key(entries, profile);
+    }
+}
+
 pub fn cancel_restore(profile: &Path) -> Result<(), String> {
+    cancel_restore_with(profile, &crypto::OsKeyEntries)
+}
+
+pub fn cancel_restore_with(profile: &Path, entries: &dyn KeyEntries) -> Result<(), String> {
     if profile.join(APPLYING).exists() {
         return Err("backend.errors.restoreRecoveryInProgress".into());
     }
+    discard_staged_key(profile, entries);
     for name in [
         READY.to_string(),
         format!("{DATABASE}{RESTORE_PENDING_SUFFIX}"),
@@ -317,8 +334,20 @@ async fn rewrap_secrets(
                 .chain(source_keys.iter())
                 .find_map(|key| {
                     crypto::decrypt_with_key(&value, key, context(column, &row_id)).ok()
-                })
-                .ok_or("backend.errors.restoreKeyMismatch")?;
+                });
+            let Some(plain) = plain else {
+                // An expired sign-in or a removed feature's key must not block
+                // the restore of a whole mailbox.
+                if !matches!(table, "oauth_flow_sessions" | "translation_engine_keys") {
+                    return Err("backend.errors.restoreKeyMismatch".into());
+                }
+                sqlx::query(&format!("DELETE FROM {table} WHERE rowid = ?"))
+                    .bind(rowid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                continue;
+            };
             let encrypted =
                 crypto::encrypt_aead_with_key(&plain, target, context(column, &row_id))?;
             sqlx::query(&format!("UPDATE {table} SET {column} = ? WHERE rowid = ?"))
@@ -344,11 +373,62 @@ async fn rewrap_secrets(
     Ok(protected)
 }
 
+/// The key the restored database is sealed under.
+#[derive(Clone, Copy)]
+enum Seal<'a> {
+    /// The profile's working key, or `None` while it cannot be read.
+    Active(Option<&'a [u8; 32]>),
+    /// The profile's key is lost: the backup's own takes over.
+    Adopt(&'a dyn KeyEntries),
+}
+
+/// Stages a restore re-sealed under the profile's working key.
 pub async fn stage_restore(
     profile: &Path,
     source: &Path,
     source_keys: &[[u8; 32]],
     target_key: Option<&[u8; 32]>,
+) -> Result<(), String> {
+    stage(profile, source, source_keys, Seal::Active(target_key)).await
+}
+
+/// Stages a restore for a profile whose key is lost. The key out of
+/// `source_keys` that opens the backup waits in the keychain and becomes the
+/// profile's when the database is swapped; nothing live changes before that.
+pub async fn stage_restore_adopting_key(
+    profile: &Path,
+    source: &Path,
+    source_keys: &[[u8; 32]],
+    entries: &dyn KeyEntries,
+) -> Result<(), String> {
+    stage(profile, source, source_keys, Seal::Adopt(entries)).await
+}
+
+/// The carried key that opens the backup, or `None` if it holds no secrets.
+async fn adoptable_key(
+    pool: &SqlitePool,
+    source_keys: &[[u8; 32]],
+) -> Result<Option<[u8; 32]>, String> {
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    let evidence = master_key_guard::evidence_full(&mut conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    if evidence.samples.is_empty() {
+        return Ok(None);
+    }
+    source_keys
+        .iter()
+        .find(|key| evidence.is_usable_by(key))
+        .copied()
+        .map(Some)
+        .ok_or_else(|| "backend.errors.restoreKeyMismatch".to_string())
+}
+
+async fn stage(
+    profile: &Path,
+    source: &Path,
+    source_keys: &[[u8; 32]],
+    seal: Seal<'_>,
 ) -> Result<(), String> {
     fs::create_dir_all(profile).map_err(|e| e.to_string())?;
     if profile.join(APPLYING).exists() {
@@ -439,23 +519,34 @@ pub async fn stage_restore(
         {
             return Err("backend.errors.restoreSearchIndexInvalid".into());
         }
-        rewrap_secrets(&pool, source_keys, target_key).await
+        let target_key = match seal {
+            Seal::Active(key) => key.copied(),
+            Seal::Adopt(_) => adoptable_key(&pool, source_keys).await?,
+        };
+        let protected = rewrap_secrets(&pool, source_keys, target_key.as_ref()).await?;
+        Ok((protected, target_key))
     }
     .await;
     pool.close().await;
-    let protected = result?;
+    let (protected, target_key) = result?;
     temporary.as_file().sync_all().map_err(|e| e.to_string())?;
     let manifest = RestoreManifest {
         database_hash: file_hash(temporary.path())?,
         key_hash: if protected {
-            target_key.map(key_hash)
+            target_key.as_ref().map(key_hash)
         } else {
             None
         },
         previous: None,
         replay_protection: ReplayProtection::Prepared,
         activation_cutoff: None,
+        install_key: matches!(seal, Seal::Adopt(_)) && target_key.is_some(),
     };
+    match (seal, &target_key) {
+        (Seal::Adopt(entries), Some(key)) => crypto::stage_restore_key(entries, profile, key)?,
+        (Seal::Adopt(entries), None) => discard_staged_key(profile, entries),
+        (Seal::Active(_), _) => discard_staged_key(profile, &crypto::OsKeyEntries),
+    }
     temporary
         .persist(profile.join(format!("{DATABASE}{RESTORE_PENDING_SUFFIX}")))
         .map_err(|e| e.to_string())?;
@@ -600,7 +691,10 @@ fn stage_previous_profile(profile: &Path, backup: &Path) -> Result<(), String> {
 
 /// Finish an installed restore or recover the previous profile if the atomic
 /// replacement did not happen. Rollback restores the previous WAL with its DB.
-async fn recover_interrupted_apply(profile: &Path) -> Result<bool, String> {
+async fn recover_interrupted_apply(
+    profile: &Path,
+    entries: &dyn KeyEntries,
+) -> Result<bool, String> {
     let path = profile.join(APPLYING);
     if !path.exists() {
         return Ok(false);
@@ -676,6 +770,9 @@ async fn recover_interrupted_apply(profile: &Path) -> Result<bool, String> {
             result
         };
         result.map_err(|e| e.to_string())?;
+        if manifest.install_key {
+            crypto::discard_restore_key(entries, profile);
+        }
         if profile.join(READY).exists() {
             fs::remove_file(profile.join(READY)).map_err(|e| e.to_string())?;
         }
@@ -686,10 +783,38 @@ async fn recover_interrupted_apply(profile: &Path) -> Result<bool, String> {
     Ok(installed)
 }
 
+/// Makes the staged backup key the profile's. It runs before the swap: a
+/// keychain failure then leaves the live database in place and retries later.
+fn install_staged_key(
+    profile: &Path,
+    manifest: &RestoreManifest,
+    current_key: Option<&[u8; 32]>,
+    entries: &dyn KeyEntries,
+) -> Result<(), String> {
+    // Staged because the key was lost; one that works again is never replaced.
+    // The staged key itself reads as current after an interrupted apply.
+    if current_key.is_some() && current_key.map(key_hash) != manifest.key_hash {
+        return Err("backend.errors.restoreActiveKeyChanged".into());
+    }
+    let key = crypto::staged_restore_key(entries, profile)?
+        .filter(|key| Some(key_hash(key)) == manifest.key_hash)
+        .ok_or("backend.errors.restoreStagingChanged")?;
+    let _lock = crypto::lock_profile_keys(profile)?;
+    crypto::replace_profile_key(entries, profile, &key)
+}
+
 /// Called before opening the live database; staged credentials use the active key.
 pub async fn apply_pending_restore(
     profile: &Path,
     current_key: Option<&[u8; 32]>,
+) -> Result<bool, String> {
+    apply_pending_restore_with(profile, current_key, &crypto::OsKeyEntries).await
+}
+
+pub async fn apply_pending_restore_with(
+    profile: &Path,
+    current_key: Option<&[u8; 32]>,
+    entries: &dyn KeyEntries,
 ) -> Result<bool, String> {
     if !restore_pending(profile) {
         return Ok(false);
@@ -700,7 +825,7 @@ pub async fn apply_pending_restore(
         tracing::warn!("staged restore deferred: the database is open in another process");
         return Ok(false);
     };
-    if recover_interrupted_apply(profile).await? {
+    if recover_interrupted_apply(profile, entries).await? {
         return Ok(true);
     }
     let ready = profile.join(READY);
@@ -714,7 +839,9 @@ pub async fn apply_pending_restore(
     {
         return Err("backend.errors.restoreStagingChanged".into());
     }
-    if manifest.key_hash.is_some() && current_key.map(key_hash) != manifest.key_hash {
+    if manifest.install_key {
+        install_staged_key(profile, &manifest, current_key, entries)?;
+    } else if manifest.key_hash.is_some() && current_key.map(key_hash) != manifest.key_hash {
         return Err("backend.errors.restoreActiveKeyChanged".into());
     }
     // UTC timestamp first so the copies sort by age; the suffix keeps names unique.
@@ -746,12 +873,14 @@ pub async fn apply_pending_restore(
     }
     fs::rename(&pending, profile.join(DATABASE)).map_err(|e| e.to_string())?;
     sync_directory(profile)?;
-    recover_interrupted_apply(profile).await
+    recover_interrupted_apply(profile, entries).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crypto::memory::MemoryEntries;
+    use std::sync::atomic::Ordering;
 
     #[tokio::test]
     async fn daily_first_open_applies_its_cutoff_once() {
@@ -850,6 +979,225 @@ mod tests {
                 .unwrap();
         }
         pool.close().await;
+    }
+
+    const LOST_KEY: [u8; 32] = [1; 32];
+    const BACKUP_KEY: [u8; 32] = [2; 32];
+    const STALE_KEY: [u8; 32] = [4; 32];
+
+    /// A profile whose key is lost (its entry holds an unrelated one) and a
+    /// backup that brings its own key.
+    async fn locked_profile(
+        directory: &Path,
+    ) -> (std::path::PathBuf, std::path::PathBuf, MemoryEntries) {
+        let profile = directory.join("profile");
+        let source = directory.join("backup.db");
+        fs::create_dir_all(&profile).unwrap();
+        backup_file(&profile.join(DATABASE), &LOST_KEY).await;
+        backup_file(&source, &BACKUP_KEY).await;
+        let entries = MemoryEntries::default();
+        entries
+            .write(&crypto::profile_account(&profile), &STALE_KEY)
+            .unwrap();
+        (profile, source, entries)
+    }
+
+    fn profile_key(entries: &MemoryEntries, profile: &Path) -> Option<[u8; 32]> {
+        entries.read(&crypto::profile_account(profile)).unwrap()
+    }
+
+    async fn execute_on(database: &Path, statement: &str, value: String) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(database))
+            .await
+            .unwrap();
+        sqlx::query(statement)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    async fn stored_config(database: &Path) -> String {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(database)
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+        let config = sqlx::query_scalar("SELECT config FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        config
+    }
+
+    #[tokio::test]
+    async fn a_locked_profile_takes_over_the_backup_key_with_the_swap() {
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, source, entries) = locked_profile(directory.path()).await;
+        let before = file_hash(&profile.join(DATABASE)).unwrap();
+
+        stage_restore_adopting_key(&profile, &source, &[BACKUP_KEY], &entries)
+            .await
+            .unwrap();
+        // Nothing live changes while staging, and no key file is written.
+        assert_eq!(file_hash(&profile.join(DATABASE)).unwrap(), before);
+        assert_eq!(profile_key(&entries, &profile), Some(STALE_KEY));
+        assert_eq!(
+            crypto::staged_restore_key(&entries, &profile).unwrap(),
+            Some(BACKUP_KEY)
+        );
+        assert!(MASTER_KEY_FILES
+            .iter()
+            .all(|name| !profile.join(name).exists()));
+
+        assert!(apply_pending_restore_with(&profile, None, &entries)
+            .await
+            .unwrap());
+        assert_eq!(profile_key(&entries, &profile), Some(BACKUP_KEY));
+        assert_eq!(
+            crypto::staged_restore_key(&entries, &profile).unwrap(),
+            None
+        );
+        assert!(entries
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, key)| name.contains(":previous-") && *key == STALE_KEY));
+        let config = stored_config(&profile.join(DATABASE)).await;
+        assert!(crypto::decrypt_with_key(&config, &BACKUP_KEY, test_context("config")).is_ok());
+        let db = profile.join(DATABASE);
+        let evidence = tokio::task::spawn_blocking(move || master_key_guard::probe_database(&db))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(evidence.authenticates(&BACKUP_KEY));
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_adopting_restore_drops_the_staged_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, source, entries) = locked_profile(directory.path()).await;
+        stage_restore_adopting_key(&profile, &source, &[BACKUP_KEY], &entries)
+            .await
+            .unwrap();
+
+        cancel_restore_with(&profile, &entries).unwrap();
+
+        assert!(!restore_pending(&profile));
+        assert_eq!(
+            crypto::staged_restore_key(&entries, &profile).unwrap(),
+            None
+        );
+        assert_eq!(profile_key(&entries, &profile), Some(STALE_KEY));
+    }
+
+    #[tokio::test]
+    async fn a_backup_key_that_does_not_open_the_backup_stages_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, source, entries) = locked_profile(directory.path()).await;
+        for keys in [vec![], vec![[9; 32]]] {
+            assert_eq!(
+                stage_restore_adopting_key(&profile, &source, &keys, &entries)
+                    .await
+                    .unwrap_err(),
+                "backend.errors.restoreKeyMismatch"
+            );
+        }
+        // One account sealed with a different key is enough to refuse.
+        let foreign =
+            crypto::encrypt_aead_with_key("{}", &[9; 32], test_context("config")).unwrap();
+        execute_on(&source, "UPDATE accounts SET config = ?", foreign).await;
+        assert!(
+            stage_restore_adopting_key(&profile, &source, &[BACKUP_KEY], &entries)
+                .await
+                .is_err()
+        );
+        assert!(!restore_pending(&profile));
+        assert_eq!(entries.entries.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_adopting_restore_never_replaces_a_key_that_works_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, source, entries) = locked_profile(directory.path()).await;
+        stage_restore_adopting_key(&profile, &source, &[BACKUP_KEY], &entries)
+            .await
+            .unwrap();
+        let before = file_hash(&profile.join(DATABASE)).unwrap();
+
+        assert_eq!(
+            apply_pending_restore_with(&profile, Some(&LOST_KEY), &entries)
+                .await
+                .unwrap_err(),
+            "backend.errors.restoreActiveKeyChanged"
+        );
+
+        assert_eq!(file_hash(&profile.join(DATABASE)).unwrap(), before);
+        assert_eq!(profile_key(&entries, &profile), Some(STALE_KEY));
+    }
+
+    #[tokio::test]
+    async fn a_locked_keychain_keeps_the_live_database_until_a_later_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, source, entries) = locked_profile(directory.path()).await;
+        stage_restore_adopting_key(&profile, &source, &[BACKUP_KEY], &entries)
+            .await
+            .unwrap();
+        let before = file_hash(&profile.join(DATABASE)).unwrap();
+        entries.read_only.store(true, Ordering::SeqCst);
+
+        assert!(apply_pending_restore_with(&profile, None, &entries)
+            .await
+            .is_err());
+        assert_eq!(file_hash(&profile.join(DATABASE)).unwrap(), before);
+        assert!(!recovery_in_progress(&profile));
+
+        // Had the key been installed without the swap, the next start would see
+        // it as current and still finish.
+        entries.read_only.store(false, Ordering::SeqCst);
+        assert!(
+            apply_pending_restore_with(&profile, Some(&BACKUP_KEY), &entries)
+                .await
+                .unwrap()
+        );
+        assert_eq!(profile_key(&entries, &profile), Some(BACKUP_KEY));
+    }
+
+    #[tokio::test]
+    async fn unreadable_sign_in_leftovers_do_not_block_a_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let source = directory.path().join("backup.db");
+        backup_file(&source, &BACKUP_KEY).await;
+        for (table, column) in [
+            ("oauth_flow_sessions", "encrypted_code_verifier"),
+            ("translation_engine_keys", "encrypted_api_key"),
+        ] {
+            let foreign =
+                crypto::encrypt_aead_with_key("x", &[9; 32], test_context(column)).unwrap();
+            execute_on(
+                &source,
+                &format!("UPDATE {table} SET {column} = ?"),
+                foreign,
+            )
+            .await;
+        }
+
+        stage_restore(&profile, &source, &[BACKUP_KEY], Some(&[3; 32]))
+            .await
+            .unwrap();
+        assert!(apply_pending_restore(&profile, Some(&[3; 32]))
+            .await
+            .unwrap());
     }
 
     #[tokio::test]
@@ -1593,6 +1941,7 @@ mod tests {
         )
         .unwrap();
         let manifest = RestoreManifest {
+            install_key: false,
             database_hash: file_hash(&profile.join(DATABASE)).unwrap(),
             key_hash: None,
             previous: Some(previous.into()),
@@ -1600,7 +1949,9 @@ mod tests {
             activation_cutoff: None,
         };
         write_manifest(&profile.join(APPLYING), &manifest).unwrap();
-        recover_interrupted_apply(profile).await.unwrap();
+        recover_interrupted_apply(profile, &MemoryEntries::default())
+            .await
+            .unwrap();
         assert_eq!(
             fs::read(profile.join("satchel.db-wal")).unwrap(),
             b"committed newer pages"
@@ -1615,6 +1966,7 @@ mod tests {
         older_backup_file(&profile.join(DATABASE)).await;
         fs::write(profile.join("satchel.db-wal"), b"stale pages").unwrap();
         let manifest = RestoreManifest {
+            install_key: false,
             database_hash: file_hash(&profile.join(DATABASE)).unwrap(),
             key_hash: None,
             previous: Some("satchel.db.replaced-test".into()),
@@ -1623,7 +1975,9 @@ mod tests {
         };
         write_manifest(&profile.join(READY), &manifest).unwrap();
         write_manifest(&profile.join(APPLYING), &manifest).unwrap();
-        recover_interrupted_apply(profile).await.unwrap();
+        recover_interrupted_apply(profile, &MemoryEntries::default())
+            .await
+            .unwrap();
         assert_eq!(
             assert_older_work_held(&profile.join(DATABASE)).await,
             "2026-01-01T01:00:00Z"
@@ -1805,6 +2159,7 @@ mod tests {
         let live = profile.join(DATABASE);
         older_backup_file(&live).await;
         let manifest = RestoreManifest {
+            install_key: false,
             database_hash: file_hash(&live).unwrap(),
             key_hash: None,
             previous: Some("satchel.db.replaced-test".into()),
@@ -1844,6 +2199,7 @@ mod tests {
         write_manifest(
             &profile.join(APPLYING),
             &RestoreManifest {
+                install_key: false,
                 database_hash: "expected hash".into(),
                 key_hash: None,
                 previous: Some(previous.into()),

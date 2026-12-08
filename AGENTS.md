@@ -385,6 +385,12 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   `satchel.db.replaced-<UTC-Zeitstempel>-<Suffix>` liegen. Beim Start räumt
   `backup::prune_replaced_profiles` Kopien auf, die älter als 30 Tage sind
   (die neueste bleibt).
+- Restore versiegelt die Zugangsdaten der Sicherung mit dem Schlüssel des
+  Profils. Nur wenn dieser **verloren** ist, übernimmt das Profil nach
+  Rückfrage den Schlüssel der Sicherung: Er wartet im Schlüsselbund (nie in
+  einer Datei) und wird unmittelbar vor dem Tausch der DB installiert. Kein
+  Pfad überschreibt einen Schlüsselbund-Eintrag, ohne den alten als
+  `…:previous-<Fingerprint>` aufzuheben (`crypto::replace_profile_key`).
 
 ## Architekturentscheidungen
 

@@ -2381,7 +2381,8 @@ async fn list_backups_in(dir: String) -> CommandResult<Vec<BackupEntry>> {
 /// place before the pool opens.
 ///
 /// A backup whose master key is wrapped needs its passphrase; without it, or
-/// with a wrong one, nothing is staged.
+/// with a wrong one, nothing is staged. A profile whose own key is lost takes
+/// over the backup's key, which `adopt_backup_key` has to confirm.
 #[tauri::command]
 pub async fn restore_backup(
     app: tauri::AppHandle,
@@ -2389,9 +2390,11 @@ pub async fn restore_backup(
     path: String,
     passphrase: Option<String>,
     document: Option<bool>,
+    adopt_backup_key: Option<bool>,
 ) -> CommandResult<RestoreStaged> {
     // Before anything is opened, extracted or unwrapped.
-    let current_key = live_profile_key(&app)?;
+    let live = live_profile_key(&app)?;
+    let adopt = adopt_backup_key == Some(true);
     if document == Some(true) {
         let (file, _access) = state.read_grants.open_file(&app, &path).await?;
         let file = file.into_std().await;
@@ -2413,7 +2416,8 @@ pub async fn restore_backup(
             &db,
             path,
             passphrase.as_deref(),
-            current_key,
+            live,
+            adopt,
         )
         .await;
     }
@@ -2442,25 +2446,65 @@ pub async fn restore_backup(
         &db,
         source,
         passphrase.as_deref(),
-        current_key,
+        live,
+        adopt,
     )
     .await
 }
 
-/// Message key: restore is refused while the profile's credential key is lost.
-const PROFILE_LOCKED: &str = "backend.errors.restoreProfileLocked";
+/// Message keys asking the user to confirm taking over a backup's key.
+const ADOPT_KEY_REQUIRED: &str = "backend.errors.restoreAdoptKeyRequired";
+const ADOPT_PLAIN_KEY_REQUIRED: &str = "backend.errors.restoreAdoptPlainKeyRequired";
 
-/// The profile's live key. A lost key refuses the restore here: nothing could
-/// re-seal the backup's secrets, but a reset gives the profile a live key and
-/// the restore then re-seals them. Unavailable (`None`) is not lost.
-fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<Option<[u8; 32]>> {
+#[derive(Clone, Copy)]
+enum LiveKey {
+    Available([u8; 32]),
+    /// Locked or unreachable; the stored key may well still be there.
+    Unavailable,
+    /// Gone: only the backup's own key can keep its secrets readable.
+    Lost,
+}
+
+fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<LiveKey> {
     let profile = profile_dir(app)?;
-    match crate::utils::crypto::load_or_create_master_key(&profile) {
-        Ok(key) => Ok(Some(key)),
-        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => {
-            Err(PROFILE_LOCKED.to_string().into())
+    Ok(
+        match crate::utils::crypto::load_or_create_master_key(&profile) {
+            Ok(key) => LiveKey::Available(key),
+            Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => LiveKey::Lost,
+            Err(_) => LiveKey::Unavailable,
+        },
+    )
+}
+
+/// Re-seals under the live key, or hands a locked profile the backup's key
+/// once the user has agreed to that.
+async fn stage_with_live_key(
+    profile: &Path,
+    candidate: &Path,
+    db: &Path,
+    keys: &[[u8; 32]],
+    live: LiveKey,
+    adopt: bool,
+    entries: &dyn crate::utils::crypto::KeyEntries,
+) -> Result<(), String> {
+    match live {
+        LiveKey::Available(key) => {
+            satchel_core::backup::stage_restore(profile, db, keys, Some(&key)).await
         }
-        Err(_) => Ok(None),
+        LiveKey::Unavailable => satchel_core::backup::stage_restore(profile, db, keys, None).await,
+        LiveKey::Lost => {
+            if !adopt && !keys.is_empty() {
+                return Err(
+                    if crate::utils::crypto::backup_master_key_is_plaintext(candidate) {
+                        ADOPT_PLAIN_KEY_REQUIRED
+                    } else {
+                        ADOPT_KEY_REQUIRED
+                    }
+                    .into(),
+                );
+            }
+            satchel_core::backup::stage_restore_adopting_key(profile, db, keys, entries).await
+        }
     }
 }
 
@@ -2470,7 +2514,8 @@ async fn stage_backup(
     db: &Path,
     source: String,
     passphrase: Option<&str>,
-    current_key: Option<[u8; 32]>,
+    live: LiveKey,
+    adopt: bool,
 ) -> CommandResult<RestoreStaged> {
     // Refuse a corrupt backup before it can displace a working database.
     let facts = inspect_database(db).await?;
@@ -2484,7 +2529,16 @@ async fn stage_backup(
         candidate,
         passphrase.filter(|value| !value.is_empty()),
     )?;
-    satchel_core::backup::stage_restore(&profile, db, &keys, current_key.as_ref()).await?;
+    stage_with_live_key(
+        &profile,
+        candidate,
+        db,
+        &keys,
+        live,
+        adopt,
+        &crate::utils::crypto::OsKeyEntries,
+    )
+    .await?;
     let master_key_files = keys.len();
 
     Ok(RestoreStaged {
@@ -4183,6 +4237,82 @@ mod tests {
         assert!(satchel_core::backup::restore_pending(
             destination_profile.path()
         ));
+        pool.close().await;
+    }
+
+    #[derive(Default)]
+    struct MemoryEntries(std::sync::Mutex<std::collections::HashMap<String, [u8; 32]>>);
+
+    impl crate::utils::crypto::KeyEntries for MemoryEntries {
+        fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
+            Ok(self.0.lock().unwrap().get(account).copied())
+        }
+        fn write(&self, account: &str, key: &[u8; 32]) -> Result<(), String> {
+            self.0.lock().unwrap().insert(account.into(), *key);
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_locked_profile_stages_the_backup_key_only_with_consent() {
+        let (_profile, pool) = backup_source_pool().await;
+        seed_account_with_children(&pool).await;
+        let config = crate::utils::crypto::encrypt_aead_with_key(
+            "{}",
+            &[7; 32],
+            crate::utils::crypto::SecretContext::account_config("account"),
+        )
+        .unwrap();
+        sqlx::query("UPDATE accounts SET config = ?")
+            .bind(config)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let source_profile = tempfile::tempdir().unwrap();
+        let passphrase = "synthetic backup passphrase";
+        for (index, passphrase, required) in [
+            (0, Some(passphrase), super::ADOPT_KEY_REQUIRED),
+            (1, None, super::ADOPT_PLAIN_KEY_REQUIRED),
+        ] {
+            let entry = create_backup_in(&pool, root.path(), backup_time(index), |dest| {
+                copy_master_keys(source_profile.path(), dest, passphrase)
+            })
+            .await
+            .unwrap();
+            let backup = Path::new(&entry.path);
+            let keys = crate::utils::crypto::backup_master_keys(backup, passphrase).unwrap();
+            let profile = tempfile::tempdir().unwrap();
+            let entries = MemoryEntries::default();
+            let database = backup.join("satchel.db");
+            let stage = |adopt| {
+                super::stage_with_live_key(
+                    profile.path(),
+                    backup,
+                    &database,
+                    &keys,
+                    super::LiveKey::Lost,
+                    adopt,
+                    &entries,
+                )
+            };
+            assert_eq!(stage(false).await.unwrap_err(), required);
+            assert!(!satchel_core::backup::restore_pending(profile.path()));
+            assert!(entries.0.lock().unwrap().is_empty());
+
+            stage(true).await.unwrap();
+            assert!(satchel_core::backup::restore_pending(profile.path()));
+            assert!(entries
+                .0
+                .lock()
+                .unwrap()
+                .values()
+                .any(|key| *key == [7; 32]));
+        }
         pool.close().await;
     }
 

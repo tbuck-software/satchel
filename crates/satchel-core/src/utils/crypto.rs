@@ -309,6 +309,14 @@ fn unwrap_master_key(value: &str, passphrase: Option<&str>) -> Result<[u8; 32], 
     decode_key_material(decoded.trim())
 }
 
+/// Whether a backup directory holds a master key anyone can read.
+pub fn backup_master_key_is_plaintext(directory: &Path) -> bool {
+    crate::db::MASTER_KEY_FILES.iter().any(|name| {
+        std::fs::read_to_string(directory.join(name))
+            .is_ok_and(|value| !value.trim_start().starts_with(WRAPPED_KEY_PREFIX))
+    })
+}
+
 /// Whether a backup directory carries a passphrase-wrapped master key.
 pub fn backup_master_key_is_wrapped(directory: &Path) -> bool {
     crate::db::MASTER_KEY_FILES.iter().any(|name| {
@@ -699,24 +707,9 @@ fn store_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
     if cfg!(any(test, feature = "test-support")) {
         return Ok(());
     }
-    #[cfg(mobile)]
-    {
-        let _ = profile_dir;
-        initialize_mobile_keyring()?;
-        keyring_core::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-            .and_then(|entry| entry.set_secret(key))
-            .map_err(|err| err.to_string())?;
-    }
+    replace_profile_key(&OsKeyEntries, profile_dir, key)?;
     #[cfg(desktop)]
     {
-        let account = profile_keyring_account(profile_dir);
-        store_keychain_account(&account, key)?;
-        verify_keychain_key(key, load_keychain_account(&account))?;
-        if let Some(alias) =
-            canonical_keyring_account(profile_dir).filter(|alias| *alias != account)
-        {
-            let _ = store_keychain_account(&alias, key);
-        }
         // A fallback file would win over the keychain on the next start.
         let stale = master_key_file_path(profile_dir);
         if stale.exists() {
@@ -726,6 +719,181 @@ fn store_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Keychain entries by account name, injectable so tests never touch the OS store.
+pub trait KeyEntries: Send + Sync {
+    fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String>;
+    fn write(&self, account: &str, key: &[u8; 32]) -> Result<(), String>;
+    fn delete(&self, account: &str) -> Result<(), String>;
+}
+
+/// The operating system's credential store.
+pub struct OsKeyEntries;
+
+#[cfg(desktop)]
+impl KeyEntries for OsKeyEntries {
+    fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
+        load_keychain_account(account)
+    }
+
+    fn write(&self, account: &str, key: &[u8; 32]) -> Result<(), String> {
+        store_keychain_account(account, key)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(|err| err.to_string())?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+#[cfg(mobile)]
+impl KeyEntries for OsKeyEntries {
+    fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
+        initialize_mobile_keyring()?;
+        match keyring_core::Entry::new(KEYRING_SERVICE, account)
+            .and_then(|entry| entry.get_secret())
+        {
+            Ok(bytes) => decode_raw_key_material(&bytes).map(Some),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn write(&self, account: &str, key: &[u8; 32]) -> Result<(), String> {
+        initialize_mobile_keyring()?;
+        keyring_core::Entry::new(KEYRING_SERVICE, account)
+            .and_then(|entry| entry.set_secret(key))
+            .map_err(|err| err.to_string())
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        initialize_mobile_keyring()?;
+        match keyring_core::Entry::new(KEYRING_SERVICE, account)
+            .and_then(|entry| entry.delete_credential())
+        {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+/// The account holding this profile's master key.
+pub(crate) fn profile_account(profile_dir: &Path) -> String {
+    #[cfg(desktop)]
+    {
+        profile_keyring_account(profile_dir)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = profile_dir;
+        KEYRING_ACCOUNT.to_string()
+    }
+}
+
+fn write_verified(entries: &dyn KeyEntries, account: &str, key: &[u8; 32]) -> Result<(), String> {
+    entries.write(account, key)?;
+    if entries.read(account)? != Some(*key) {
+        return Err("keychain master key read-back did not match".to_string());
+    }
+    Ok(())
+}
+
+/// Writes `key` to `account`, first copying a different key found there to an
+/// entry of its own. An entry that cannot be read is never overwritten.
+fn replace_entry(entries: &dyn KeyEntries, account: &str, key: &[u8; 32]) -> Result<(), String> {
+    if let Some(old) = entries.read(account)?.filter(|old| old != key) {
+        let check = master_key_guard::key_check_value(&old);
+        write_verified(
+            entries,
+            &format!("{account}:previous-{}", &check[..16]),
+            &old,
+        )?;
+    }
+    write_verified(entries, account, key)
+}
+
+/// Makes `key` this profile's stored key; what it displaces stays retrievable.
+/// Call with [`lock_profile_keys`] held.
+pub fn replace_profile_key(
+    entries: &dyn KeyEntries,
+    profile_dir: &Path,
+    key: &[u8; 32],
+) -> Result<(), String> {
+    let account = profile_account(profile_dir);
+    replace_entry(entries, &account, key)?;
+    #[cfg(desktop)]
+    if let Some(alias) = canonical_keyring_account(profile_dir).filter(|alias| *alias != account) {
+        if let Err(err) = replace_entry(entries, &alias, key) {
+            tracing::warn!(%err, "keychain alias not updated");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod memory {
+    use std::{collections::HashMap, sync::Mutex};
+
+    /// A stand-in for the OS store. `broken` makes one account unreadable and
+    /// `read_only` refuses every write.
+    #[derive(Default)]
+    pub(crate) struct MemoryEntries {
+        pub(crate) entries: Mutex<HashMap<String, [u8; 32]>>,
+        pub(crate) broken: Mutex<Option<String>>,
+        pub(crate) read_only: std::sync::atomic::AtomicBool,
+    }
+
+    impl super::KeyEntries for MemoryEntries {
+        fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
+            if self.broken.lock().unwrap().as_deref() == Some(account) {
+                return Err("unreadable".into());
+            }
+            Ok(self.entries.lock().unwrap().get(account).copied())
+        }
+
+        fn write(&self, account: &str, key: &[u8; 32]) -> Result<(), String> {
+            if self.read_only.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("keychain locked".into());
+            }
+            self.entries.lock().unwrap().insert(account.into(), *key);
+            Ok(())
+        }
+
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.entries.lock().unwrap().remove(account);
+            Ok(())
+        }
+    }
+}
+
+/// Where a staged restore keeps the backup's key until the database is swapped.
+fn restore_key_account(profile_dir: &Path) -> String {
+    format!("{}:restore-pending", profile_account(profile_dir))
+}
+
+pub fn stage_restore_key(
+    entries: &dyn KeyEntries,
+    profile_dir: &Path,
+    key: &[u8; 32],
+) -> Result<(), String> {
+    write_verified(entries, &restore_key_account(profile_dir), key)
+}
+
+pub fn staged_restore_key(
+    entries: &dyn KeyEntries,
+    profile_dir: &Path,
+) -> Result<Option<[u8; 32]>, String> {
+    entries.read(&restore_key_account(profile_dir))
+}
+
+pub fn discard_restore_key(entries: &dyn KeyEntries, profile_dir: &Path) {
+    if let Err(err) = entries.delete(&restore_key_account(profile_dir)) {
+        tracing::warn!(%err, "staged restore key not removed from the keychain");
+    }
 }
 
 /// Makes `key` the process's master key after a reset. Only takes effect while
@@ -1391,6 +1559,40 @@ mod wrapped_export_tests {
             backup_master_keys(dir.path(), Some("backup passphrase")).unwrap(),
             vec![key]
         );
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod replace_key_tests {
+    use super::{memory::MemoryEntries, profile_account, replace_profile_key, KeyEntries};
+
+    #[test]
+    fn replacing_a_profile_key_keeps_the_displaced_one_and_skips_unreadable_entries() {
+        let profile = tempfile::tempdir().unwrap();
+        let account = profile_account(profile.path());
+        let entries = MemoryEntries::default();
+        entries.write(&account, &[1; 32]).unwrap();
+
+        replace_profile_key(&entries, profile.path(), &[2; 32]).unwrap();
+        replace_profile_key(&entries, profile.path(), &[3; 32]).unwrap();
+        // Repeating a replacement adds nothing and loses nothing.
+        replace_profile_key(&entries, profile.path(), &[3; 32]).unwrap();
+
+        assert_eq!(entries.read(&account).unwrap(), Some([3; 32]));
+        let prefix = format!("{account}:previous-");
+        let kept: Vec<_> = entries
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name.starts_with(&prefix))
+            .map(|(_, key)| *key)
+            .collect();
+        assert!(kept.contains(&[1; 32]) && kept.contains(&[2; 32]));
+
+        *entries.broken.lock().unwrap() = Some(account.clone());
+        assert!(replace_profile_key(&entries, profile.path(), &[4; 32]).is_err());
+        assert_eq!(entries.entries.lock().unwrap()[&account], [3; 32]);
     }
 }
 

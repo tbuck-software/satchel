@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorKey } from '@/utils/backendErrors';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -266,9 +267,8 @@ async function restoreBackup(path: string, name: string, document = false) {
   busy.value = true;
   backupStatus.value = '';
   try {
-    const staged = document
-      ? await backendRestoreBackup(path, restorePassphrase.value, true)
-      : await backendRestoreBackup(path, restorePassphrase.value);
+    const staged = await stageRestore(path, document);
+    if (!staged) return;
     backupStatus.value = t('settings.backup.restoreStaged', {
       messages: staged.message_count,
       accounts: staged.account_count,
@@ -278,6 +278,27 @@ async function restoreBackup(path: string, name: string, document = false) {
     backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
+  }
+}
+
+/** Asks again before a locked profile takes over the backup's key. */
+async function stageRestore(path: string, document: boolean) {
+  try {
+    return document
+      ? await backendRestoreBackup(path, restorePassphrase.value, true)
+      : await backendRestoreBackup(path, restorePassphrase.value);
+  } catch (err) {
+    const key = backendErrorKey(err);
+    if (key !== 'backend.errors.restoreAdoptKeyRequired'
+      && key !== 'backend.errors.restoreAdoptPlainKeyRequired') throw err;
+    const ok = await ask({
+      title: t('settings.backup.adoptKeyTitle'),
+      body: backendErrorLabel(err),
+      confirmLabel: t('settings.backup.adoptKeyAction'),
+      tone: 'danger',
+    });
+    if (!ok) return null;
+    return backendRestoreBackup(path, restorePassphrase.value, document, true);
   }
 }
 
