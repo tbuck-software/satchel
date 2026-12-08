@@ -82,7 +82,6 @@ describe('the profile of a person with a card', () => {
     expect(body).toContain('Pat Doe');
     expect(body).toContain('Google Contacts');
     expect(body).toContain('every address, phone number and detail');
-    expect(body).toContain('Google cannot check a contact before deleting it');
     await vi.waitFor(() => expect(backend.backendDeleteContactCard).toHaveBeenCalledWith('card-x'));
     await vi.waitFor(() => expect(wrapper.emitted('dismiss')).toBeTruthy());
     wrapper.unmount();

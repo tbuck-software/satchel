@@ -1511,7 +1511,6 @@
       "deleteCardLocal": "Delete {name} with every address, phone number and detail from this device? The mail stays.",
       "deleteConfirm": "Delete the stored contact for {email}? Notes and the pinned avatar go with it. The mail stays.",
       "deleteFailed": "The contact could not be deleted: {error}",
-      "deleteGoogleCaveat": "Google cannot check a contact before deleting it, so a change made on another device a moment ago may be lost.",
       "deleteNeedsPermission": "Satchel needs your permission to change the contacts of {email} first.",
       "deleteTitle": "Delete this contact?",
       "edit": "Edit details",

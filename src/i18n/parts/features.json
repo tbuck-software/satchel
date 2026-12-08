@@ -259,7 +259,6 @@
         "edit": "Edit details",
         "deleteCardConfirm": "Delete {name} with every address, phone number and detail? The whole contact is also deleted from {provider}. The mail stays.",
         "deleteCardLocal": "Delete {name} with every address, phone number and detail from this device? The mail stays.",
-        "deleteGoogleCaveat": "Google cannot check a contact before deleting it, so a change made on another device a moment ago may be lost.",
         "deleteNeedsPermission": "Satchel needs your permission to change the contacts of {email} first.",
         "allowAndDelete": "Allow and delete"
       },
@@ -877,7 +876,6 @@
         "edit": "Details bearbeiten",
         "deleteCardConfirm": "{name} mit allen Adressen, Telefonnummern und Angaben löschen? Der ganze Kontakt wird auch bei {provider} gelöscht. Die E-Mails bleiben.",
         "deleteCardLocal": "{name} mit allen Adressen, Telefonnummern und Angaben von diesem Gerät löschen? Die E-Mails bleiben.",
-        "deleteGoogleCaveat": "Google kann einen Kontakt vor dem Löschen nicht prüfen. Eine Änderung von einem anderen Gerät aus den letzten Augenblicken kann deshalb verloren gehen.",
         "deleteNeedsPermission": "Satchel braucht zuerst deine Erlaubnis, die Kontakte von {email} zu ändern.",
         "allowAndDelete": "Erlauben und löschen"
       },
