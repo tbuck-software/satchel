@@ -769,6 +769,14 @@ pub trait MailProvider: Send + Sync {
     ) -> SyncResult<Option<MessageEnvelope>> {
         Err("provider does not support global snapshot resolution".into())
     }
+    /// Current read and star state of account-wide ids; one that is gone is
+    /// left out.
+    async fn fetch_flag_states_by_id(
+        &self,
+        _remote_ids: &[String],
+    ) -> SyncResult<Vec<RemoteFlagUpdate>> {
+        Err("provider does not support global flag lookup".into())
+    }
     /// Exactly these messages of `folder`, with the folder's generation in
     /// `remote_uidvalidity`. `None`: the provider cannot address single
     /// messages, and the caller falls back to a folder sync.

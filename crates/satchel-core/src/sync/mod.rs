@@ -5,6 +5,7 @@ mod draft_delete_cases;
 pub mod errors;
 pub mod flag_intents;
 pub mod flag_reads;
+pub mod flag_rechecks;
 pub mod folder_reconcile;
 pub mod provider_identity;
 pub mod queue;

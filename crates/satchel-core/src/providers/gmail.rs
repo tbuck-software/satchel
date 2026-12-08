@@ -2388,6 +2388,30 @@ impl MailProvider for GmailProvider {
         Ok(message)
     }
 
+    async fn fetch_flag_states_by_id(
+        &self,
+        remote_ids: &[String],
+    ) -> crate::sync::errors::SyncResult<Vec<RemoteFlagUpdate>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let (mut states, need_full) = self.fetch_flag_states(&client, &token, remote_ids).await?;
+        // A minimal reply without labels is confirmed by a full fetch.
+        let items = need_full
+            .into_iter()
+            .map(|id| GmailMessageListItem { id })
+            .collect();
+        let (messages, _, _) = self
+            .fetch_message_details(&client, &token, &self.account_key(&token), items)
+            .await?;
+        states.extend(messages.into_iter().map(|message| RemoteFlagUpdate {
+            remote_id: message.remote_id,
+            is_read: message.is_read,
+            is_starred: message.is_starred,
+            resume_cursor: None,
+        }));
+        Ok(states)
+    }
+
     async fn sync_message_state_snapshot(
         &self,
         folder: &str,

@@ -2457,6 +2457,65 @@ async fn gmail_held_snapshot_id_is_retried_by_an_ordinary_poll_once_released() {
     task.abort();
 }
 
+/// A local change that races a flag-only update used to rewind the history
+/// cursor to that record on every run. The id now waits on its own.
+#[tokio::test]
+async fn gmail_held_back_flags_are_rechecked_without_rewinding_history() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, requests, task) = server(|line, _| {
+        if line.contains("/history") && line.contains("startHistoryId=100") {
+            return (
+                "200 OK",
+                json!({"historyId":"200","history":[{"id":"150","labelsAdded":[
+                    {"message":{"id":"A"},"labelIds":["STARRED"]}]}]})
+                .to_string(),
+            );
+        }
+        quiet_gmail(line).unwrap_or_else(|| {
+            (
+                "200 OK",
+                labelled_response(requested_id(line), &["INBOX", "STARRED"]),
+            )
+        })
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    gmail_account(&pool).await;
+    assert_eq!(ingest(&pool, delivery("A")).await.ingested, 1);
+    let touch = |at: &'static str| {
+        sqlx::query("UPDATE messages SET updated_at = ? WHERE remote_id = 'A'")
+            .bind(at)
+            .execute(&pool)
+    };
+    let starred = || {
+        sqlx::query_scalar::<_, i64>("SELECT is_starred FROM messages WHERE remote_id = 'A'")
+            .fetch_one(&pool)
+    };
+    let waiting = || {
+        sqlx::query_scalar::<_, String>("SELECT remote_id FROM gmail_flag_rechecks")
+            .fetch_all(&pool)
+    };
+
+    // Changed locally after the fetch began.
+    touch("2999-01-01T00:00:00+00:00").await.unwrap();
+    poll(&pool, FolderSelection::Inbox).await;
+    let cursor: serde_json::Value =
+        serde_json::from_str(&persisted_state(&pool).await.cursors["INBOX"]).unwrap();
+    assert_eq!(cursor["history_id"], "200");
+    assert_eq!(starred().await.unwrap(), 0);
+    assert_eq!(waiting().await.unwrap(), ["A"]);
+
+    touch("2026-01-01T00:00:00+00:00").await.unwrap();
+    requests.lock().unwrap().clear();
+    poll(&pool, FolderSelection::Inbox).await;
+    assert_eq!(fetched_ids(&requests), ["A"]);
+    assert_eq!(starred().await.unwrap(), 1);
+    assert!(waiting().await.unwrap().is_empty());
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+    task.abort();
+}
+
 /// Move every recorded failure of an owed ID back by `by`.
 async fn age_snapshot_failures(pool: &SqlitePool, by: chrono::Duration) {
     let mut state = persisted_state(pool).await;
