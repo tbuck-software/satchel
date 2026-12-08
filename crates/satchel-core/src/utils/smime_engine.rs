@@ -614,22 +614,13 @@ pub fn certificate_rfc822_identities(pem_certificate: &str) -> Vec<String> {
     identities
 }
 
-/// An rfc822Name is a bare addr-spec: no display name or comment is read out
-/// of it, so a crafted name cannot pose as the address inside it.
-pub fn name_mailbox(name: &str) -> Option<String> {
-    if name.contains(['<', '>', '(', ')']) {
-        return None;
-    }
-    crate::utils::mailbox::normalized_mailbox(name)
-}
-
 /// [`certificate_rfc822_identities`] in the normal form recipients and senders
 /// are compared in.
 pub fn certificate_mailboxes(pem_certificate: &str) -> Vec<String> {
     let mut mailboxes: Vec<String> = Vec::new();
     for mailbox in certificate_rfc822_identities(pem_certificate)
         .iter()
-        .filter_map(|name| name_mailbox(name))
+        .filter_map(|name| crate::utils::mailbox::bare_mailbox(name))
     {
         if !mailboxes.contains(&mailbox) {
             mailboxes.push(mailbox);
@@ -2494,7 +2485,12 @@ mod tests {
             &ca,
             "Board",
             "Board@Firma.test",
-            &["chair@xn--bcher-kva.example", "x <victim@bank.test>"],
+            &[
+                "chair@xn--bcher-kva.example",
+                "x <victim@bank.test>",
+                "victim@bank.test is not mine",
+                "victim@bank.test ",
+            ],
         );
         assert_eq!(
             certificate_mailboxes(&leaf.cert_pem),
@@ -2512,8 +2508,8 @@ mod tests {
                 label: None,
                 trust_origin: SmimeTrustOrigin::Manual,
                 fingerprint: "AA".into(),
-                // Only the first address is kept as the display one.
-                subject_email: Some("Board@Firma.test".into()),
+                // Display text only: it never makes the certificate match.
+                subject_email: Some("victim@bank.test".into()),
                 subject_cn: None,
                 issuer_cn: None,
                 not_before: None,

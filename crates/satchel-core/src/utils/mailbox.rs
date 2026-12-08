@@ -46,6 +46,21 @@ pub fn normalized_mailbox(raw: &str) -> Option<String> {
     Mailbox::parse(raw).map(|mailbox| mailbox.to_string())
 }
 
+/// [`normalized_mailbox`] for a value that has to be one addr-spec and nothing
+/// else, such as a certificate's rfc822Name: the header grammar would read an
+/// address out of the words around it.
+pub fn bare_mailbox(raw: &str) -> Option<String> {
+    let bare = raw.matches('@').count() == 1
+        && !raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || "<>()[]\\,;:\"".contains(c));
+    if bare {
+        normalized_mailbox(raw)
+    } else {
+        None
+    }
+}
+
 /// Whether two values name the same mailbox. Unparseable values match nothing.
 pub fn same_mailbox(left: &str, right: &str) -> bool {
     match (Mailbox::parse(left), Mailbox::parse(right)) {

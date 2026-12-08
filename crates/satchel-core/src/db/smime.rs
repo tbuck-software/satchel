@@ -3,21 +3,7 @@
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
 use thiserror::Error;
 
-use crate::utils::{
-    mailbox::normalized_mailbox,
-    smime_engine::{certificate_mailboxes, name_mailbox},
-};
-
-/// Every mailbox a stored certificate speaks for, normalized.
-fn mailboxes_of(pem_certificate: &str, subject_email: Option<&str>) -> Vec<String> {
-    let mut mailboxes = certificate_mailboxes(pem_certificate);
-    if let Some(subject) = subject_email.and_then(name_mailbox) {
-        if !mailboxes.contains(&subject) {
-            mailboxes.push(subject);
-        }
-    }
-    mailboxes
-}
+use crate::utils::{mailbox::normalized_mailbox, smime_engine::certificate_mailboxes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmimeCertificateMetadataRecord {
@@ -122,7 +108,7 @@ struct StoredSmimeCertificateMetadata {
 impl From<StoredSmimeCertificateMetadata> for SmimeCertificateMetadataRecord {
     fn from(row: StoredSmimeCertificateMetadata) -> Self {
         Self {
-            mailboxes: mailboxes_of(&row.pem_certificate, row.subject_email.as_deref()),
+            mailboxes: certificate_mailboxes(&row.pem_certificate),
             id: row.id,
             label: row.label,
             cert_type: row.cert_type,
@@ -256,7 +242,7 @@ impl<'a> SmimeCertificateRepository<'a> {
         }
 
         Ok(Some(SmimeCertificateMetadataRecord {
-            mailboxes: mailboxes_of(&input.pem_certificate, input.subject_email.as_deref()),
+            mailboxes: certificate_mailboxes(&input.pem_certificate),
             id,
             label,
             cert_type: cert_type.to_owned(),
@@ -313,10 +299,7 @@ impl<'a> SmimeCertificateRepository<'a> {
             .fetch_all(self.pool)
             .await?
             .into_iter()
-            .map(|row| {
-                let mailboxes = mailboxes_of(&row.pem_certificate, row.subject_email.as_deref());
-                (mailboxes, row)
-            })
+            .map(|row| (certificate_mailboxes(&row.pem_certificate), row))
             .collect();
         for email in emails {
             if email.trim().is_empty() {
@@ -476,6 +459,21 @@ mod tests {
         }
     }
 
+    /// A throwaway certificate that really names `email`.
+    fn certificate_for(email: &str) -> String {
+        crate::utils::smime_engine::generate_keypair(
+            &crate::utils::smime_engine::GenerateSmimeRequest {
+                name: "Certificate Owner",
+                email,
+                passphrase: None,
+            },
+        )
+        .expect("generate certificate")
+        .pem_certificate
+        .trim()
+        .to_owned()
+    }
+
     #[tokio::test]
     async fn insert_deduplicates_by_fingerprint_and_type_and_derives_labels() {
         let pool = pool().await;
@@ -534,19 +532,20 @@ mod tests {
         let pool = pool().await;
         let repo = SmimeCertificateRepository::new(&pool);
         let mut private = certificate("PRIVATE", Some("person@example.test"));
-        private.pem_certificate = "private-pem".to_owned();
+        private.pem_certificate = certificate_for("person@example.test");
         private.pem_private_key_encrypted = Some("encrypted-private-key".to_owned());
         repo.insert(private).await.expect("insert private");
 
+        let manual_pem = certificate_for("person@example.test");
         let mut public = certificate("PUBLIC", Some("Person@Example.test"));
-        public.pem_certificate = "manual-public-pem".to_owned();
+        public.pem_certificate = manual_pem.clone();
         let manual_public = repo
             .insert(public)
             .await
             .expect("insert public")
             .expect("new public");
         let mut auto_public = certificate("NEWER-PUBLIC", Some("Person@Example.test"));
-        auto_public.pem_certificate = "auto-public-pem".to_owned();
+        auto_public.pem_certificate = certificate_for("person@example.test");
         auto_public.trust_origin = SmimeTrustOrigin::Auto;
         let auto_public = repo
             .insert(auto_public)
@@ -577,7 +576,7 @@ mod tests {
         assert_eq!(resolved.len(), 2);
         assert!(resolved
             .iter()
-            .all(|certificate| certificate.pem_certificate == "manual-public-pem"));
+            .all(|certificate| certificate.pem_certificate.trim() == manual_pem));
         assert!(resolved
             .iter()
             .all(|certificate| certificate.subject_email == "Person@Example.test"));
@@ -610,7 +609,7 @@ mod tests {
         let repo = SmimeCertificateRepository::new(&pool);
         for fingerprint in ["FIRST", "SECOND"] {
             let mut public = certificate(fingerprint, Some("person@example.test"));
-            public.pem_certificate = format!("{fingerprint}-pem");
+            public.pem_certificate = certificate_for("person@example.test");
             repo.insert(public).await.expect("insert public");
         }
 
