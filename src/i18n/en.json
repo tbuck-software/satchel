@@ -1948,6 +1948,8 @@
       "noSubject": "(no subject)",
       "read": "Mark as read",
       "reply": "Reply",
+      "replyDraftMessage": "The reply could not be sent from the notification. It is in your drafts.",
+      "replyDraftTitle": "Reply saved as draft",
       "replyPlaceholder": "Your reply",
       "replySend": "Send",
       "sendFailed": "Email could not be sent",
@@ -2809,6 +2811,7 @@
           "filter_too_old": "Older than the last sync",
           "not_bundled_fallback": "Shown without an app bundle (click has no effect)",
           "permission_denied": "Permission denied",
+          "policy_unavailable": "Notification settings unreadable",
           "setting_disabled": "Notifications disabled"
         },
         "reasons24h": "Reasons in the last 24 hours",

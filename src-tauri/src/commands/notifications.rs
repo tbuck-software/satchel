@@ -192,6 +192,9 @@ pub mod reason {
     pub const FILTER_TOO_OLD: &str = "filter_too_old";
     pub const FILTER_BEFORE_SESSION: &str = "filter_before_session";
     pub const DISPATCH_TIMEOUT: &str = "dispatch_timeout";
+    /// The notification policy could not be read; the row waits and is
+    /// dismissed with this reason after [`POLICY_RETENTION_HOURS`].
+    pub const POLICY_UNAVAILABLE: &str = "policy_unavailable";
     pub const DISPATCH_ERROR: &str = "dispatch_error";
     pub const PERMISSION_DENIED: &str = "permission_denied";
     pub const NOT_BUNDLED_FALLBACK: &str = "not_bundled_fallback";
@@ -295,6 +298,20 @@ pub fn reason_note(code: &str, detail: impl std::fmt::Display) -> String {
     format!("{code}: {detail}")
 }
 
+/// Sound and the banner note for an event published outside the claim. An
+/// unreadable policy declines the banner; the event itself still goes out.
+pub async fn banner_verdict(
+    pool: &SqlitePool,
+    account_id: &str,
+    from_address: &str,
+) -> (bool, Option<String>) {
+    match resolve_mail_notification(pool, account_id, from_address).await {
+        Ok(NotifyVerdict::Notify { sound }) => (sound, None),
+        Ok(NotifyVerdict::Suppress { code, detail }) => (false, Some(reason_note(code, detail))),
+        Err(error) => (false, Some(reason_note(reason::POLICY_UNAVAILABLE, error))),
+    }
+}
+
 /// The verdict for one mail: global master, the account's override, VIP.
 ///
 /// A failed read is an error: the caller keeps the row retryable instead of
@@ -306,7 +323,7 @@ pub async fn resolve_mail_notification(
 ) -> Result<NotifyVerdict, String> {
     let snapshot = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
         .await
-        .map_err(|error| format!("load notification policy: {error}"))?;
+        .map_err(|error| format!("{POLICY_ERROR_PREFIX}: {error}"))?;
     Ok(snapshot.verdict(account_id, from_address))
 }
 
@@ -512,16 +529,10 @@ pub async fn show_mail_notification(
         #[cfg(target_os = "macos")]
         let fallback_reason: Option<String> = {
             use crate::utils::mac_notify::NativeDelivery;
-            // Only an email account can be answered; feed and webhook alerts
-            // have synthetic senders. An unreadable kind errs on no Reply.
-            let can_reply =
-                sqlx::query_scalar::<_, String>("SELECT kind FROM accounts WHERE id = ?")
-                    .bind(account_id)
-                    .fetch_optional(pool.inner())
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|kind| kind == "email");
+            // Chosen now, from what the message is: text input only where a
+            // direct reply is safe (see `notification_reply::banner_reply`).
+            let reply =
+                crate::commands::notification_reply::banner_reply(pool.inner(), event_id).await;
             match crate::utils::mac_notify::deliver(
                 event_id,
                 &sender,
@@ -530,7 +541,7 @@ pub async fn show_mail_notification(
                 account_id,
                 account_label,
                 sound,
-                can_reply,
+                reply,
             )
             .await?
             {
@@ -578,47 +589,6 @@ pub async fn show_mail_notification(
     }
 }
 
-/// The SQL twins of `notification_settings::scope_all_sql` and of the quiet
-/// folders migration 0251's trigger skips, as literals for `concat!`.
-macro_rules! scope_all_sql {
-    ($account:literal) => {
-        concat!(
-            "COALESCE((SELECT scope FROM notification_overrides WHERE subject_id = ",
-            $account,
-            "), (SELECT LOWER(TRIM(value)) FROM app_settings WHERE key = 'notifications.scope'), 'inbox') = 'all'"
-        )
-    };
-}
-
-macro_rules! quiet_folder_sql {
-    ($folder:literal) => {
-        concat!(
-            "NOT (LOWER(COALESCE(",
-            $folder,
-            ".folder_type, '')) IN
-                   ('trash', 'spam', 'junk', 'drafts', 'sent', 'archive', 'outbox')
-                  OR LOWER(",
-            $folder,
-            ".name) LIKE '%trash%' OR LOWER(",
-            $folder,
-            ".name) LIKE '%deleted%'
-                  OR LOWER(",
-            $folder,
-            ".name) LIKE '%spam%' OR LOWER(",
-            $folder,
-            ".name) LIKE '%junk%'
-                  OR LOWER(",
-            $folder,
-            ".name) LIKE '%sent%' OR LOWER(",
-            $folder,
-            ".name) LIKE '%draft%'
-                  OR LOWER(",
-            $folder,
-            ".name) LIKE '%archiv%')"
-        )
-    };
-}
-
 /// One reason the dispatcher can dismiss a claimed-but-not-yet-shown row.
 ///
 /// `detail` and `predicate` are SQL fragments evaluated per row. Keeping the
@@ -653,23 +623,10 @@ const DISMISSAL_RULES: &[DismissalRule<'static>] = &[
         detail: "(SELECT COALESCE(NULLIF(f.folder_type, ''), f.full_path, m.folder_id)
                   FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
                   WHERE m.id = notification_outbox.message_id)",
-        // Scope "all" also takes mail filed straight into another folder; see
-        // migration 0251 for the trigger's twin of this condition.
-        predicate: concat!(
-            "NOT EXISTS (SELECT 1 FROM messages m
-                         JOIN folders f ON f.id = m.folder_id
-                         WHERE m.id = notification_outbox.message_id
-                           AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')
-             AND NOT EXISTS (SELECT 1 FROM messages m
-                             JOIN folders f ON f.id = m.folder_id
-                             JOIN accounts a ON a.id = m.account_id
-                             WHERE m.id = notification_outbox.message_id
-                               AND a.provider <> 'gmail' AND ",
-            scope_all_sql!("m.account_id"),
-            " AND ",
-            quiet_folder_sql!("f"),
-            ")"
-        ),
+        predicate: "NOT EXISTS (SELECT 1 FROM messages m
+                                JOIN folders f ON f.id = m.folder_id
+                                WHERE m.id = notification_outbox.message_id
+                                  AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')",
     },
     DismissalRule {
         code: reason::FILTER_OWN_SENT,
@@ -764,6 +721,62 @@ async fn dismiss_with_reason(
     Ok(affected)
 }
 
+/// How long rows may wait for an unreadable notification policy.
+pub const POLICY_RETENTION_HOURS: i64 = 24;
+
+/// Prefix of the note a claim leaves on rows it handed back because the
+/// policy could not be read; the timestamp after it is when that started.
+const POLICY_ERROR_PREFIX: &str = "load notification policy";
+const POLICY_SINCE_PREFIX: &str = "policy_unavailable: since ";
+
+/// Rows that have waited longer than the retention for a readable policy are
+/// dismissed instead of piling up behind a database that stays broken.
+async fn expire_policy_backlog(pool: &SqlitePool, now: &str) -> Result<u64, String> {
+    sqlx::query(
+        "UPDATE notification_outbox
+         SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
+             delivered_at = ?, last_error = ?
+         WHERE state = 'pending'
+           AND last_error LIKE ? || '%'
+           AND julianday(substr(last_error, ?, 20)) < julianday('now', ?)",
+    )
+    .bind(now)
+    .bind(reason_note(
+        reason::POLICY_UNAVAILABLE,
+        format!("unreadable for more than {POLICY_RETENTION_HOURS} hours"),
+    ))
+    .bind(POLICY_SINCE_PREFIX)
+    .bind(POLICY_SINCE_PREFIX.len() as i64 + 1)
+    .bind(format!("-{POLICY_RETENTION_HOURS} hours"))
+    .execute(pool)
+    .await
+    .map(|done| done.rows_affected())
+    .map_err(|error| format!("expire unreadable-policy notifications: {error}"))
+}
+
+/// Hand claimed rows back after a failed policy read. The first failure stamps
+/// the row; later ones keep that stamp, which is what the retention counts from.
+async fn release_for_policy_failure(pool: &SqlitePool, dispatch_token: &str, error: &str) {
+    let note = reason_note(
+        reason::POLICY_UNAVAILABLE,
+        format!(
+            "since {}; {error}",
+            notification_cutoff_at(chrono::Utc::now())
+        ),
+    );
+    let _ = sqlx::query(
+        "UPDATE notification_outbox
+         SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL,
+             last_error = CASE WHEN last_error LIKE ? || '%' THEN last_error ELSE ? END
+         WHERE state = 'dispatching' AND dispatch_token = ?",
+    )
+    .bind(POLICY_SINCE_PREFIX)
+    .bind(note)
+    .bind(dispatch_token)
+    .execute(pool)
+    .await;
+}
+
 /// Bound the outbox. Runs only on a full pass — a per-message call happens once
 /// per ingested message, and a backfill would turn this into a quadratic scan.
 async fn trim_notification_outbox(pool: &SqlitePool) {
@@ -854,6 +867,7 @@ async fn claim_mail_notifications(
     if message_id.is_none() {
         trim_notification_outbox(pool).await;
     }
+    expire_policy_backlog(pool, &now).await?;
     let preferences = load_preferences(pool).await;
     if !preferences.enabled || preferences.scope.eq_ignore_ascii_case("off") {
         let detail = if preferences.enabled {
@@ -989,14 +1003,18 @@ async fn claim_mail_notifications(
     match load_claimed(pool, &dispatch_token).await {
         Ok(rows) => Ok(rows),
         Err(error) => {
-            let _ = sqlx::query(
-                "UPDATE notification_outbox
-                 SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL
-                 WHERE state = 'dispatching' AND dispatch_token = ?",
-            )
-            .bind(&dispatch_token)
-            .execute(pool)
-            .await;
+            if error.starts_with(POLICY_ERROR_PREFIX) {
+                release_for_policy_failure(pool, &dispatch_token, &error).await;
+            } else {
+                let _ = sqlx::query(
+                    "UPDATE notification_outbox
+                     SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL
+                     WHERE state = 'dispatching' AND dispatch_token = ?",
+                )
+                .bind(&dispatch_token)
+                .execute(pool)
+                .await;
+            }
             Err(error)
         }
     }
@@ -1039,7 +1057,7 @@ async fn load_claimed(
 
     let policy = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
         .await
-        .map_err(|error| format!("load notification policy: {error}"))?;
+        .map_err(|error| format!("{POLICY_ERROR_PREFIX}: {error}"))?;
     Ok(rows
         .into_iter()
         .map(
@@ -1087,7 +1105,7 @@ pub(crate) async fn stale_mail_notification_ids(
     let mut stale = Vec::new();
     for batch in active_ids.chunks(500) {
         let ids = serde_json::to_string(batch).map_err(|error| error.to_string())?;
-        let mut batch = sqlx::query_scalar::<_, String>(concat!(
+        let mut batch = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT ids.value
              FROM json_each(?) ids
              LEFT JOIN messages m ON m.id = ids.value
@@ -1099,13 +1117,8 @@ pub(crate) async fn stale_mail_notification_ids(
                 OR a.is_active = 0
                 OR m.is_read <> 0
                 OR t.workflow_state = 'done'
-                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox'
-                    AND NOT (a.provider <> 'gmail' AND f.id IS NOT NULL AND ",
-            scope_all_sql!("m.account_id"),
-            " AND ",
-            quiet_folder_sql!("f"),
-            "))"
-        ))
+                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox')",
+        )
         .bind(ids)
         .fetch_all(pool)
         .await
@@ -1131,6 +1144,8 @@ pub async fn publish_pending_mail_notifications(
             subject: notification.subject,
             preview: notification.preview,
             thread_id: notification.thread_id,
+            sound: notification.sound,
+            declined: notification.suppressed,
         });
     }
     Ok(count)
@@ -2374,123 +2389,55 @@ mod tests {
             .is_err());
     }
 
-    async fn folder(pool: &SqlitePool, id: &str, name: &str, folder_type: &str) {
-        let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
-            "INSERT INTO folders
-             (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
-             VALUES (?, 'account', ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(id)
-        .bind(name)
-        .bind(name)
-        .bind(folder_type)
-        .bind(name)
-        .bind(&now)
-        .bind(&now)
-        .execute(pool)
-        .await
-        .expect("folder");
-    }
-
-    /// Mail a server rule files straight into another folder: "all" notifies,
-    /// "inbox only" does not, and trash/spam/sent stay quiet under both.
+    /// A policy that stays unreadable must not build an unbounded backlog: rows
+    /// wait, keep the time of the first failure, and are dismissed after the
+    /// retention. Pruning of old rows keeps working meanwhile.
     #[tokio::test]
-    async fn scope_all_reaches_mail_filed_outside_the_inbox() {
-        for (scope, expect_pending) in [("all", true), ("inbox", false)] {
-            let pool = notification_pool(Some(&fresh())).await;
-            exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
-            folder(&pool, "projects", "Projects", "user").await;
-            folder(&pool, "junk", "Junk", "spam").await;
-            setting(&pool, "notifications.scope", scope).await;
-            insert_message_with(&pool, "filed", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
-            insert_message_with(&pool, "junked", &fresh(), "junk", "a@b.c", (0, 0, 0)).await;
-            let state = |id| outbox(&pool, id);
-            assert_eq!(
-                state("filed").await.unwrap().0 == "pending",
-                expect_pending,
-                "{scope}: ingestion"
-            );
-            assert_eq!(
-                state("junked").await.unwrap().0,
-                "dismissed",
-                "{scope}: spam"
-            );
-
-            let claimed = pending_mail_notifications(&pool, None).await.unwrap();
-            assert_eq!(claimed.len(), usize::from(expect_pending), "{scope}: claim");
-            if !expect_pending {
-                assert_eq!(reason_of(&pool, "filed").await, reason::FILTER_NOT_INBOX);
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn an_account_override_decides_scope_all_not_the_global_default() {
+    async fn a_persistently_unreadable_policy_expires_its_backlog() {
         let pool = notification_pool(Some(&fresh())).await;
-        exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
-        folder(&pool, "projects", "Projects", "user").await;
+        insert_message(&pool, "m", &fresh()).await;
+        exec(&pool, "DROP TABLE vip_senders").await;
         exec(
             &pool,
-            "INSERT INTO notification_overrides (subject_id, scope, updated_at)
-             VALUES ('account', 'all', '')",
+            "INSERT INTO notification_outbox (message_id, state, created_at, delivered_at)
+             VALUES ('ancient', 'delivered', datetime('now', '-30 days'), datetime('now', '-30 days'))",
         )
         .await;
-        insert_message_with(&pool, "filed", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
-        assert_eq!(outbox(&pool, "filed").await.unwrap().0, "pending");
-        // The scope changing before delivery is honoured at the claim too.
-        exec(&pool, "DELETE FROM notification_overrides").await;
-        assert!(pending_mail_notifications(&pool, None)
-            .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(reason_of(&pool, "filed").await, reason::FILTER_NOT_INBOX);
-    }
 
-    #[tokio::test]
-    async fn gmail_label_copies_are_not_a_second_arrival() {
-        let pool = notification_pool(Some(&fresh())).await;
-        exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
-        folder(&pool, "projects", "Projects", "user").await;
-        folder(&pool, "other", "Other", "user").await;
-        setting(&pool, "notifications.scope", "all").await;
-        insert_message_with(&pool, "first", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
-        exec(
-            &pool,
-            "UPDATE messages SET message_id_header = '<x@y>' WHERE id = 'first'",
-        )
-        .await;
-        insert_message_with(&pool, "copy", &fresh(), "other", "a@b.c", (0, 0, 0)).await;
-        exec(
-            &pool,
-            "UPDATE messages SET message_id_header = '<x@y>' WHERE id = 'copy'",
-        )
-        .await;
-        assert_eq!(outbox(&pool, "first").await.unwrap().0, "pending");
-        // The copy was inserted before its header was set, so the trigger saw
-        // none; the claim-time rule still lets it through, which is why the
-        // dedupe lives on the header at ingestion only.
-        exec(&pool, "UPDATE accounts SET provider = 'gmail'").await;
-        insert_message_with(&pool, "label", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
-        assert_eq!(reason_of(&pool, "label").await, reason::FILTER_NOT_INBOX);
-    }
-
-    #[tokio::test]
-    async fn active_banners_follow_the_effective_scope() {
-        let pool = notification_pool(Some(&fresh())).await;
-        exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
-        folder(&pool, "projects", "Projects", "user").await;
-        insert_message_with(&pool, "filed", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
-        let ids = ["filed".to_string()];
-        assert_eq!(
-            stale_mail_notification_ids(&pool, &ids).await.unwrap(),
-            ["filed"]
+        assert!(pending_mail_notifications(&pool, None).await.is_err());
+        let (state, note) = outbox(&pool, "m").await.unwrap();
+        assert_eq!(state, "pending");
+        let first = note.unwrap();
+        assert!(first.starts_with("policy_unavailable: since "), "{first}");
+        assert!(
+            outbox(&pool, "ancient").await.is_none(),
+            "pruning still runs"
         );
-        setting(&pool, "notifications.scope", "all").await;
-        assert!(stale_mail_notification_ids(&pool, &ids)
-            .await
-            .unwrap()
-            .is_empty());
+
+        // The second failure keeps the first stamp.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert!(pending_mail_notifications(&pool, None).await.is_err());
+        assert_eq!(outbox(&pool, "m").await.unwrap().1.unwrap(), first);
+
+        // Past the retention the row is dismissed and the claim no longer fails.
+        let old = notification_cutoff_at(chrono::Utc::now() - chrono::TimeDelta::hours(25));
+        exec(
+            &pool,
+            &format!(
+                "UPDATE notification_outbox SET last_error = 'policy_unavailable: since {old}; x'
+                 WHERE message_id = 'm'"
+            ),
+        )
+        .await;
+        let claimed = pending_mail_notifications(&pool, None).await;
+        let (state, note) = outbox(&pool, "m").await.unwrap();
+        assert_eq!(state, "dismissed");
+        assert_eq!(
+            reason_of(&pool, "m").await,
+            reason::POLICY_UNAVAILABLE,
+            "{note:?}"
+        );
+        assert!(claimed.is_ok(), "nothing is left to claim");
     }
 
     #[tokio::test]

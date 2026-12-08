@@ -49,7 +49,7 @@ pub struct NotificationOverride {
     pub subject_id: String,
     /// `None` inherits the global switch; `Some(false)` mutes the subject.
     pub enabled: Option<bool>,
-    /// "all" | "inbox" | "vip" | "off"; `None` inherits.
+    /// "inbox" | "vip" | "off"; `None` inherits. There is no per-account "all".
     pub scope: Option<String>,
     pub sound: Option<bool>,
 }
@@ -175,17 +175,6 @@ impl PolicySnapshot {
     }
 }
 
-/// SQL: the scope in force for the account in `account_expr` is "all". The
-/// expression must be a trusted column name. Ingestion, the dispatcher and
-/// the active-banner reconciliation share this, so they cannot disagree.
-pub fn scope_all_sql(account_expr: &str) -> String {
-    format!(
-        "COALESCE((SELECT scope FROM notification_overrides WHERE subject_id = {account_expr}),
-                  (SELECT LOWER(TRIM(value)) FROM app_settings WHERE key = 'notifications.scope'),
-                  'inbox') = 'all'"
-    )
-}
-
 pub fn normalize_email(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
@@ -241,6 +230,7 @@ pub async fn save_override(pool: &SqlitePool, value: &NotificationOverride) -> R
     let scope = match value.scope.as_deref() {
         Some(raw) => Some(
             NotifyScope::parse(raw)
+                .filter(|scope| *scope != NotifyScope::All)
                 .map(|_| raw.trim().to_ascii_lowercase())
                 .ok_or_else(|| format!("unknown notification scope: {raw}"))?,
         ),
@@ -340,7 +330,7 @@ mod tests {
 
     #[test]
     fn global_master_wins_over_any_override() {
-        let always = over(Some(true), Some("all"), Some(true));
+        let always = over(Some(true), Some("inbox"), Some(true));
         for vip in [false, true] {
             assert_eq!(
                 suppressed(&resolve(
@@ -381,8 +371,6 @@ mod tests {
         let g = global(true, NotifyScope::Inbox, true);
         // (account scope, is_vip) -> notifies
         for (scope, vip, expected) in [
-            ("all", false, true),
-            ("all", true, true),
             ("inbox", false, true),
             ("inbox", true, true),
             ("vip", false, false),
@@ -484,12 +472,12 @@ mod tests {
         .await
         .unwrap();
         set_vip(&pool, "boss@example.com", true).await.unwrap();
-        save_override(&pool, &over(None, Some("all"), None))
+        save_override(&pool, &over(None, Some("inbox"), None))
             .await
             .unwrap();
         let snapshot = PolicySnapshot::load(&pool).await.unwrap();
         assert_eq!(snapshot.global.scope, NotifyScope::Vip);
-        // Account "a" widens to all; any other account keeps the VIP default.
+        // Account "a" widens to inbox; any other account keeps the VIP default.
         assert!(matches!(
             snapshot.verdict("a", "x@y.z"),
             NotifyVerdict::Notify { .. }
@@ -502,6 +490,17 @@ mod tests {
             snapshot.verdict("b", " BOSS@example.com"),
             NotifyVerdict::Notify { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn an_account_cannot_be_overridden_to_all() {
+        let pool = pool().await;
+        assert!(save_override(&pool, &over(None, Some("all"), None))
+            .await
+            .is_err());
+        assert!(save_override(&pool, &over(None, Some("vip"), None))
+            .await
+            .is_ok());
     }
 
     #[tokio::test]

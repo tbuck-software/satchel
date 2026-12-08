@@ -84,7 +84,8 @@ const accountNames = computed(() => {
     .filter((account) => ids.has(account.id))
     .map((account) => account.displayName || account.email);
 });
-const vip = useVipSender(normalizedEmail);
+// The original address: the composable applies the same ASCII rule as the backend.
+const vip = useVipSender(computed(() => props.person.email));
 async function toggleVip() {
   try {
     await vip.toggle();

@@ -1948,6 +1948,8 @@
       "noSubject": "(ohne Betreff)",
       "read": "Gelesen",
       "reply": "Antworten",
+      "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Sie liegt in deinen Entwürfen.",
+      "replyDraftTitle": "Antwort als Entwurf gespeichert",
       "replyPlaceholder": "Deine Antwort",
       "replySend": "Senden",
       "sendFailed": "Mail konnte nicht gesendet werden",
@@ -2809,6 +2811,7 @@
           "filter_too_old": "Älter als der letzte Sync",
           "not_bundled_fallback": "Ohne App-Bundle angezeigt (Klick wirkungslos)",
           "permission_denied": "Berechtigung verweigert",
+          "policy_unavailable": "Benachrichtigungseinstellungen nicht lesbar",
           "setting_disabled": "Benachrichtigungen ausgeschaltet"
         },
         "reasons24h": "Gründe der letzten 24 Stunden",

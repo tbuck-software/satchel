@@ -6,7 +6,7 @@ export type NotificationOverride = {
      */
     enabled: boolean | null;
     /**
-     * "all" | "inbox" | "vip" | "off"; `None` inherits.
+     * "inbox" | "vip" | "off"; `None` inherits. There is no per-account "all".
      */
     scope: string | null;
     sound: boolean | null;

@@ -39,7 +39,8 @@ const threadsStore = useThreadsStore();
 const actions = useThreadActions();
 
 const normalizedEmail = computed(() => props.email.trim().toLowerCase());
-const vip = useVipSender(normalizedEmail);
+// The original address: the composable applies the same ASCII rule as the backend.
+const vip = useVipSender(computed(() => props.email));
 const isPriority = ref(false);
 const category = ref<ThreadCategory | null>(null);
 

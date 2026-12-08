@@ -32,6 +32,8 @@ export type UiStrings = {
     notification_reply_send: string;
     notification_reply_subject_fallback: string;
     notification_reply_placeholder: string;
+    notification_reply_draft_title: string;
+    notification_reply_draft_message: string;
     notification_summary: string;
     notification_background_sync_channel: string;
     notification_background_sync_description: string;

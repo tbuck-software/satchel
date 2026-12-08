@@ -37,7 +37,6 @@ onMounted(async () => {
 
 const scopeOptions = computed(() => [
   { value: 'default', label: t('settings.notifications.accountDefault') },
-  { value: 'all', label: t('settings.notifications.scopeAllShort') },
   { value: 'inbox', label: t('settings.notifications.scopeInboxShort') },
   { value: 'vip', label: t('settings.notifications.scopeVipShort') },
   { value: 'off', label: t('common.none') },

@@ -1,14 +1,17 @@
 //! Quick reply typed into a mail notification (macOS `UNTextInputNotificationAction`).
 //!
-//! The reply goes through `send_message_inner` in composer mode, so it is
-//! queued in the outbox with the undo-send window and the identity's
-//! signature like any other send. It is never sent directly. Whatever the
-//! banner cannot decide for the user (a chat, a mailing-list or unresolved
-//! reply target) is handed to the app with the typed text instead.
+//! The text-input Reply is only offered when the banner can send it safely
+//! (see [`banner_reply`]); every other banner gets a Reply that opens the
+//! composer, without text. The reply goes through `send_message_inner` in
+//! composer mode, so it is queued in the outbox with the undo-send window and
+//! the identity's signature like any other send. It is never sent directly.
+//! Typed text never travels through an app event: when the send cannot go out
+//! after all, it is saved as a reply draft.
 
 // Only the macOS delegate calls this; Linux builds it for the tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use satchel_core::drafts::DraftInput;
 use sqlx::SqlitePool;
 use tauri::AppHandle;
 
@@ -25,30 +28,75 @@ pub(crate) struct ReplyBinding {
     pub account_id: Option<String>,
 }
 
-#[derive(Debug)]
-pub(crate) enum ReplyPlan {
-    Send {
-        account_id: String,
-        input: Box<OutgoingMessageInput>,
-    },
-    /// Not sendable from a banner; the app opens with the text.
-    OpenApp {
-        thread_id: String,
-        text: String,
-        chat: bool,
-    },
+/// What a banner's Reply button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BannerReply {
+    /// Text input in the banner; the reply is queued through the outbox.
+    Direct,
+    /// Opens the reply composer (the chat composer for a chat thread).
+    Composer,
+    /// No Reply: the sender cannot be answered (feeds, webhooks).
+    Unavailable,
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum ReplyOutcome {
-    Queued {
-        thread_id: String,
-    },
-    OpenApp {
-        thread_id: String,
-        text: String,
-        chat: bool,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListStatus {
+    List,
+    NotList,
+    /// Not established; a direct reply must not assume it is a person.
+    Unknown,
+}
+
+/// Whether a message came through a mailing list.
+///
+/// Interim rule: `raw_headers` is NULL for normally synced mail, so most mail
+/// is `Unknown` here and only gets the composer's Reply. To be rewired to the
+/// ingest-time `messages.list_id` column.
+pub(crate) async fn message_list_status(
+    pool: &SqlitePool,
+    message_id: &str,
+) -> Result<ListStatus, String> {
+    let (unsubscribe, headers): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT list_unsubscribe, raw_headers FROM messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| format!("load list status: {error}"))?
+            .ok_or_else(|| "message is gone".to_string())?;
+    let has_list_id = headers.as_deref().is_some_and(|headers| {
+        headers.lines().any(|line| {
+            line.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("list-id:")
+        })
+    });
+    Ok(
+        if has_list_id || unsubscribe.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            ListStatus::List
+        } else if headers.is_some() {
+            ListStatus::NotList
+        } else {
+            ListStatus::Unknown
+        },
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Safety {
+    NotEmail,
+    Chat,
+    /// Email, but not answerable straight from a banner.
+    Unsafe,
+    Safe,
+}
+
+struct Resolved {
+    account_id: String,
+    thread_id: String,
+    subject: String,
+    /// The composer's default target, when there is a real one.
+    target: Option<String>,
+    safety: Safety,
 }
 
 #[derive(sqlx::FromRow)]
@@ -58,7 +106,6 @@ struct TargetRow {
     subject: Option<String>,
     from_address: String,
     reply_to: Option<String>,
-    is_list: bool,
 }
 
 /// Every address the user owns, across all accounts and aliases.
@@ -72,15 +119,100 @@ async fn own_addresses(pool: &SqlitePool) -> Result<Vec<String>, String> {
     .map_err(|error| format!("load own addresses: {error}"))
 }
 
+/// The address providers store when a message had no usable From
+/// (`unknown@imap.local`, `unknown@gmail.local`, ...).
+fn is_placeholder(address: &str) -> bool {
+    let address = address.trim().to_ascii_lowercase();
+    address
+        .split_once('@')
+        .is_some_and(|(local, domain)| local == "unknown" && domain.ends_with(".local"))
+}
+
 /// The composer's default reply target (`preferredExternalReplyAddress`):
 /// Reply-To, else From, skipping anything the user owns.
-fn pick_target(reply_to: Option<&str>, from: &str, own: &[String]) -> Option<(String, bool)> {
+fn pick_target(reply_to: Option<&str>, from: &str, own: &[String]) -> Option<String> {
     let owned = |address: &str| own.iter().any(|o| o == &address.trim().to_lowercase());
-    [(reply_to.unwrap_or(""), true), (from, false)]
+    [reply_to.unwrap_or(""), from]
         .into_iter()
-        .map(|(address, from_reply_to)| (address.trim(), from_reply_to))
-        .find(|(address, _)| !address.is_empty() && !owned(address))
-        .map(|(address, from_reply_to)| (address.to_string(), from_reply_to))
+        .map(str::trim)
+        .find(|address| !address.is_empty() && !owned(address))
+        .map(str::to_string)
+}
+
+async fn resolve(pool: &SqlitePool, message_id: &str) -> Result<Resolved, String> {
+    let row = sqlx::query_as::<_, TargetRow>(
+        "SELECT account_id, thread_id, subject, from_address, reply_to
+         FROM messages WHERE id = ? LIMIT 1",
+    )
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("load reply target: {error}"))?
+    .ok_or_else(|| "reply target message is gone".to_string())?;
+    let thread_id = row.thread_id.clone().unwrap_or_default();
+    let resolved = |target: Option<String>, safety: Safety| Resolved {
+        account_id: row.account_id.clone(),
+        thread_id: thread_id.clone(),
+        subject: row.subject.clone().unwrap_or_default(),
+        target,
+        safety,
+    };
+
+    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM accounts WHERE id = ?")
+        .bind(&row.account_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| format!("load account kind: {error}"))?;
+    if kind.as_deref() != Some("email") {
+        return Ok(resolved(None, Safety::NotEmail));
+    }
+    // A chat reply needs the recipient, encryption and signing checks, and
+    // possibly a confirmation; the banner shows none of them.
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("reply connection: {error}"))?;
+    let chat = satchel_core::db::chats::holds_chat(&mut conn, &thread_id)
+        .await
+        .map_err(|error| format!("chat lookup: {error}"))?;
+    drop(conn);
+    if chat {
+        return Ok(resolved(None, Safety::Chat));
+    }
+
+    let own = own_addresses(pool).await?;
+    let reply_to = parse_address_json(row.reply_to.clone()).into_iter().next();
+    let target = pick_target(reply_to.as_deref(), &row.from_address, &own)
+        .filter(|address| !is_placeholder(address));
+    let safe = target.is_some()
+        && !is_placeholder(&row.from_address)
+        && message_list_status(pool, message_id).await? == ListStatus::NotList;
+    Ok(resolved(
+        target,
+        if safe { Safety::Safe } else { Safety::Unsafe },
+    ))
+}
+
+/// Chosen when the banner is posted: text input only where a direct reply is
+/// safe. An unreadable message gets the composer, never the text field.
+pub(crate) async fn banner_reply(pool: &SqlitePool, message_id: &str) -> BannerReply {
+    match resolve(pool, message_id).await {
+        Ok(resolved) => match resolved.safety {
+            Safety::Safe => BannerReply::Direct,
+            Safety::NotEmail => BannerReply::Unavailable,
+            Safety::Chat | Safety::Unsafe => BannerReply::Composer,
+        },
+        Err(_) => BannerReply::Composer,
+    }
+}
+
+/// A reply ready to go: the send, when it is still safe, and the draft that
+/// keeps the text when it is not.
+#[derive(Debug)]
+pub(crate) struct ReplyPlan {
+    pub account_id: String,
+    pub send: Option<Box<OutgoingMessageInput>>,
+    pub draft: Box<DraftInput>,
 }
 
 pub(crate) async fn plan_reply(
@@ -93,120 +225,103 @@ pub(crate) async fn plan_reply(
     if body.is_empty() {
         return Err("reply is empty".into());
     }
-    let row = sqlx::query_as::<_, TargetRow>(
-        "SELECT account_id, thread_id, subject, from_address, reply_to,
-                (COALESCE(list_unsubscribe, '') <> ''
-                 OR LOWER(COALESCE(raw_headers, '')) LIKE '%' || char(10) || 'list-id:%'
-                 OR LOWER(COALESCE(raw_headers, '')) LIKE 'list-id:%') AS is_list
-         FROM messages WHERE id = ? LIMIT 1",
-    )
-    .bind(&binding.message_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load reply target: {error}"))?
-    .ok_or_else(|| "reply target message is gone".to_string())?;
-    let thread_id = row.thread_id.clone().unwrap_or_default();
+    let resolved = resolve(pool, &binding.message_id).await?;
     // The banner names message, thread and account; all three must still agree.
-    if thread_id != binding.thread_id
+    if resolved.thread_id != binding.thread_id
         || binding
             .account_id
             .as_deref()
-            .is_some_and(|account| account != row.account_id)
+            .is_some_and(|account| account != resolved.account_id)
     {
         return Err("notification does not match its message".into());
     }
-    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM accounts WHERE id = ?")
-        .bind(&row.account_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| format!("load account kind: {error}"))?;
-    if kind.as_deref() != Some("email") {
+    if resolved.safety == Safety::NotEmail {
         return Err("only email accounts can be replied to".into());
     }
-
-    let open_app = |chat: bool| ReplyPlan::OpenApp {
-        thread_id: thread_id.clone(),
-        text: body.clone(),
-        chat,
-    };
-    // A chat reply needs the recipient, encryption and signing checks, and
-    // possibly a confirmation; the banner shows none of them.
-    let mut conn = pool
-        .acquire()
-        .await
-        .map_err(|error| format!("reply connection: {error}"))?;
-    if satchel_core::db::chats::holds_chat(&mut conn, &thread_id)
-        .await
-        .map_err(|error| format!("chat lookup: {error}"))?
-    {
-        return Ok(open_app(true));
-    }
-    drop(conn);
-
-    let own = own_addresses(pool).await?;
-    let reply_to = parse_address_json(row.reply_to).into_iter().next();
-    let Some((target, from_reply_to)) = pick_target(reply_to.as_deref(), &row.from_address, &own)
-    else {
-        return Ok(open_app(false));
-    };
-    // A list's Reply-To sends to everyone on it: the user has to see that.
-    if from_reply_to && row.is_list {
-        return Ok(open_app(false));
-    }
-
-    Ok(ReplyPlan::Send {
-        account_id: row.account_id,
-        input: Box::new(OutgoingMessageInput {
+    let subject = crate::email::subject::reply_subject(&resolved.subject, empty_subject);
+    let draft: DraftInput = serde_json::from_value(serde_json::json!({
+        "account_id": resolved.account_id,
+        "thread_id": resolved.thread_id,
+        "to": resolved.target.iter().collect::<Vec<_>>(),
+        "subject": subject,
+        "body": body,
+        "signature_variant": "auto",
+        "send_options": { "reply_to_message_id": binding.message_id },
+    }))
+    .map_err(|error| format!("build reply draft: {error}"))?;
+    let send = match (resolved.safety, resolved.target) {
+        (Safety::Safe, Some(target)) => Some(Box::new(OutgoingMessageInput {
             to: vec![target],
-            subject: crate::email::subject::reply_subject(
-                &row.subject.unwrap_or_default(),
-                empty_subject,
-            ),
+            subject,
             body,
-            thread_id: Some(thread_id),
+            thread_id: Some(resolved.thread_id),
             reply_to_message_id: Some(binding.message_id.clone()),
             // The identity's signature, chosen the way the composer does.
             signature_variant: Some("auto".into()),
             ..Default::default()
-        }),
+        })),
+        _ => None,
+    };
+    Ok(ReplyPlan {
+        account_id: resolved.account_id,
+        send,
+        draft: Box::new(draft),
     })
 }
 
-/// Queue the reply through the outbox, or say why the app has to open.
-pub(crate) async fn queue_reply(
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplyOutcome {
+    Queued { thread_id: String },
+    SavedAsDraft { thread_id: String },
+}
+
+/// Save the reply as a draft bound to the displayed message.
+pub(crate) async fn save_reply_draft(
+    pool: &SqlitePool,
+    queue: &satchel_core::sync::queue::SyncQueue,
+    draft: &DraftInput,
+) -> Result<String, String> {
+    satchel_core::drafts::save(pool, queue, draft)
+        .await
+        .map(|(saved, _)| saved.id)
+        .map_err(|error| format!("save reply draft: {error:?}"))
+}
+
+/// Queue the reply through the outbox. If it cannot go out (the message
+/// changed since the banner was posted, or the queue refused it) the text is
+/// saved as a reply draft instead of being lost.
+pub(crate) async fn deliver_reply(
     app: &AppHandle,
     pool: &SqlitePool,
     state: &crate::AppState,
     binding: &ReplyBinding,
     text: &str,
 ) -> Result<ReplyOutcome, String> {
+    use tauri::Emitter;
     let empty_subject = crate::commands::ui_strings::current().notification_reply_subject_fallback;
-    match plan_reply(pool, binding, text, &empty_subject).await? {
-        ReplyPlan::OpenApp {
-            thread_id,
-            text,
-            chat,
-        } => Ok(ReplyOutcome::OpenApp {
-            thread_id,
-            text,
-            chat,
-        }),
-        ReplyPlan::Send { account_id, input } => {
-            let thread_id = binding.thread_id.clone();
-            send_message_inner(
-                app.clone(),
-                state,
-                pool,
-                account_id,
-                *input,
-                SendMode::Composer,
-                None,
-            )
-            .await
-            .map_err(|error| error.encoded())?;
-            Ok(ReplyOutcome::Queued { thread_id })
+    let plan = plan_reply(pool, binding, text, &empty_subject).await?;
+    let thread_id = binding.thread_id.clone();
+    if let Some(input) = plan.send {
+        match send_message_inner(
+            app.clone(),
+            state,
+            pool,
+            plan.account_id,
+            *input,
+            SendMode::Composer,
+            None,
+        )
+        .await
+        {
+            Ok(_) => return Ok(ReplyOutcome::Queued { thread_id }),
+            Err(error) => {
+                tracing::warn!(target: "notify", "quick reply not queued: {}", error.encoded());
+            }
         }
     }
+    save_reply_draft(pool, &state.queue, &plan.draft).await?;
+    let _ = app.emit("drafts:changed", ());
+    Ok(ReplyOutcome::SavedAsDraft { thread_id })
 }
 
 #[cfg(test)]
@@ -256,6 +371,7 @@ mod tests {
     struct Mail<'a> {
         id: &'a str,
         account: &'a str,
+        from: &'a str,
         reply_to: Option<&'a str>,
         headers: Option<&'a str>,
         chat: bool,
@@ -263,12 +379,15 @@ mod tests {
     }
 
     impl<'a> Mail<'a> {
+        /// A plain person-to-person mail whose headers are known to carry no
+        /// List-Id.
         fn new(id: &'a str) -> Self {
             Self {
                 id,
                 account: "a",
+                from: "boss@example.test",
                 reply_to: None,
-                headers: None,
+                headers: Some("Subject: s"),
                 chat: false,
                 subject: "Lunch",
             }
@@ -279,10 +398,11 @@ mod tests {
                 "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address,
                                        to_addresses, subject, reply_to, raw_headers, chat_version,
                                        date, created_at, updated_at)
-                 VALUES (?, ?, 'f', 't', 'boss@example.test', '[]', ?, ?, ?, ?, '', '', '')",
+                 VALUES (?, ?, 'f', 't', ?, '[]', ?, ?, ?, ?, '', '', '')",
             )
             .bind(self.id)
             .bind(self.account)
+            .bind(self.from)
             .bind(self.subject)
             .bind(self.reply_to)
             .bind(self.headers)
@@ -306,10 +426,95 @@ mod tests {
     }
 
     fn sent(plan: ReplyPlan) -> OutgoingMessageInput {
-        match plan {
-            ReplyPlan::Send { input, .. } => *input,
-            other => panic!("expected a send, got {other:?}"),
+        *plan.send.expect("expected a direct send")
+    }
+
+    async fn mode(pool: &SqlitePool, mail: Mail<'_>) -> BannerReply {
+        mail.insert(pool).await;
+        banner_reply(pool, mail.id).await
+    }
+
+    #[tokio::test]
+    async fn only_a_known_person_to_person_mail_gets_the_text_field() {
+        let pool = pool().await;
+        assert_eq!(mode(&pool, Mail::new("ok")).await, BannerReply::Direct);
+        // Chat: the chat composer, never a text field.
+        let chat = Mail {
+            chat: true,
+            ..Mail::new("chat")
+        };
+        assert_eq!(mode(&pool, chat).await, BannerReply::Composer);
+        // Placeholder senders are unresolved.
+        for (id, from) in [("p1", "unknown@imap.local"), ("p2", "Unknown@Gmail.local")] {
+            let mail = Mail {
+                from,
+                ..Mail::new(id)
+            };
+            assert_eq!(mode(&pool, mail).await, BannerReply::Composer, "{from}");
         }
+        // Our own address (account, alias, another account) leaves no target.
+        sqlx::query("UPDATE accounts SET email = 'boss@example.test' WHERE id = 'b'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode(&pool, Mail::new("own")).await, BannerReply::Composer);
+        // Not known to be a non-list: NULL headers, or a List-Id.
+        let unknown = Mail {
+            headers: None,
+            ..Mail::new("unknown")
+        };
+        assert_eq!(mode(&pool, unknown).await, BannerReply::Composer);
+        let list = Mail {
+            headers: Some("List-Id: <dev.example.test>"),
+            ..Mail::new("list")
+        };
+        assert_eq!(mode(&pool, list).await, BannerReply::Composer);
+        // Feeds and webhooks cannot be answered at all.
+        let feed = Mail {
+            account: "feed",
+            ..Mail::new("rss")
+        };
+        assert_eq!(mode(&pool, feed).await, BannerReply::Unavailable);
+        // A message that is gone falls back to the composer.
+        assert_eq!(banner_reply(&pool, "gone").await, BannerReply::Composer);
+    }
+
+    #[tokio::test]
+    async fn list_status_reads_headers_and_unsubscribe() {
+        let pool = pool().await;
+        Mail::new("plain").insert(&pool).await;
+        Mail {
+            headers: None,
+            ..Mail::new("null")
+        }
+        .insert(&pool)
+        .await;
+        Mail {
+            headers: Some("From: x\nList-ID: <a.b>"),
+            ..Mail::new("list")
+        }
+        .insert(&pool)
+        .await;
+        Mail {
+            headers: None,
+            ..Mail::new("unsub")
+        }
+        .insert(&pool)
+        .await;
+        sqlx::query(
+            "UPDATE messages SET list_unsubscribe = '<mailto:u@x.test>' WHERE id = 'unsub'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let status = |id: &'static str| {
+            let pool = pool.clone();
+            async move { message_list_status(&pool, id).await.unwrap() }
+        };
+        assert_eq!(status("plain").await, ListStatus::NotList);
+        assert_eq!(status("null").await, ListStatus::Unknown);
+        assert_eq!(status("list").await, ListStatus::List);
+        assert_eq!(status("unsub").await, ListStatus::List);
     }
 
     #[tokio::test]
@@ -336,7 +541,6 @@ mod tests {
     #[tokio::test]
     async fn an_owned_reply_to_is_skipped_like_in_the_composer() {
         let pool = pool().await;
-        // An alias of this account and the address of another account.
         for (id, own) in [
             ("alias", "alias@example.test"),
             ("other", "other@example.test"),
@@ -354,65 +558,68 @@ mod tests {
         }
     }
 
+    /// The state changed after the banner was posted: no send, but the text
+    /// survives as a draft bound to the displayed message.
     #[tokio::test]
-    async fn nothing_foreign_to_reply_to_opens_the_app() {
-        let pool = pool().await;
-        sqlx::query("UPDATE accounts SET email = 'boss@example.test' WHERE id = 'b'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        Mail::new("m").insert(&pool).await;
-        assert!(matches!(
-            plan(&pool, "m", "ok").await.unwrap(),
-            ReplyPlan::OpenApp { chat: false, .. }
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_list_reply_to_opens_the_app_but_a_plain_list_post_does_not() {
-        let pool = pool().await;
-        let headers = "From: x\nList-Id: <dev.lists.example.test>\nSubject: s";
-        Mail {
-            reply_to: Some("[\"dev@lists.example.test\"]"),
-            headers: Some(headers),
-            ..Mail::new("with-reply-to")
-        }
-        .insert(&pool)
-        .await;
-        Mail {
-            headers: Some(headers),
-            ..Mail::new("no-reply-to")
-        }
-        .insert(&pool)
-        .await;
-        let opened = plan(&pool, "with-reply-to", "ok").await.unwrap();
-        assert!(matches!(opened, ReplyPlan::OpenApp { chat: false, .. }));
-        assert_eq!(
-            sent(plan(&pool, "no-reply-to", "ok").await.unwrap()).to,
-            ["boss@example.test"]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_chat_thread_is_never_sent_from_the_banner() {
+    async fn an_unsafe_plan_keeps_the_text_as_a_bound_draft() {
         let pool = pool().await;
         Mail {
             chat: true,
-            ..Mail::new("c")
+            ..Mail::new("chat")
         }
         .insert(&pool)
         .await;
-        match plan(&pool, "c", "hi there").await.unwrap() {
-            ReplyPlan::OpenApp {
-                chat,
-                text,
-                thread_id,
-            } => {
-                assert!(chat);
-                assert_eq!((text.as_str(), thread_id.as_str()), ("hi there", "t"));
-            }
-            other => panic!("{other:?}"),
+        Mail {
+            headers: Some("List-Id: <x.y>"),
+            ..Mail::new("list")
         }
+        .insert(&pool)
+        .await;
+        for id in ["chat", "list"] {
+            let plan = plan(&pool, id, " hi there \n").await.unwrap();
+            assert!(plan.send.is_none(), "{id}");
+            assert_eq!(plan.draft.body, "hi there");
+            assert_eq!(plan.draft.thread_id.as_deref(), Some("t"));
+            assert_eq!(plan.draft.account_id, "a");
+            assert_eq!(
+                plan.draft.send_options.as_ref().unwrap()["reply_to_message_id"],
+                id
+            );
+        }
+        // Without a real target the draft has an empty To, never a placeholder.
+        Mail {
+            from: "unknown@imap.local",
+            ..Mail::new("ph")
+        }
+        .insert(&pool)
+        .await;
+        let placeholder = plan(&pool, "ph", "x").await.unwrap();
+        assert!(placeholder.send.is_none() && placeholder.draft.to.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_draft_is_stored_with_its_reply_binding() {
+        let pool = pool().await;
+        Mail {
+            chat: true,
+            ..Mail::new("chat")
+        }
+        .insert(&pool)
+        .await;
+        let plan = plan(&pool, "chat", "typed text").await.unwrap();
+        let queue = satchel_core::sync::queue::SyncQueue::new();
+        let id = save_reply_draft(&pool, &queue, &plan.draft).await.unwrap();
+        let saved = satchel_core::drafts::list(&pool).await.unwrap();
+        let saved = saved
+            .iter()
+            .find(|draft| draft.id == id)
+            .expect("draft listed");
+        assert_eq!(saved.body, "typed text");
+        assert_eq!(saved.thread_id.as_deref(), Some("t"));
+        assert_eq!(
+            saved.send_options.as_ref().unwrap()["reply_to_message_id"],
+            "chat"
+        );
     }
 
     #[tokio::test]

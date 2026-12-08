@@ -123,6 +123,8 @@ function useNativeUiStrings(): void {
       notification_reply_send: t('nativeUi.notifications.replySend'),
       notification_reply_subject_fallback: t('compose.subject.replyFallback'),
       notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
+      notification_reply_draft_title: t('nativeUi.notifications.replyDraftTitle'),
+      notification_reply_draft_message: t('nativeUi.notifications.replyDraftMessage'),
       notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
       notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
       notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),
@@ -693,27 +695,12 @@ export function useAppBootstrap(): void {
         // clicked — it carries the thread id the notification was created with,
         // so this is exact rather than a guess about which mail was meant.
         name: 'mail:focus-thread',
-        register: () => listen<{ thread_id: string }>('mail:focus-thread', bufferStartupEvent(async (event) => {
+        register: () => listen<{ thread_id: string; reply?: boolean }>('mail:focus-thread', bufferStartupEvent(async (event) => {
           const id = event.payload?.thread_id;
           if (!id) return;
           await router.push({ name: 'thread', params: { id } });
-        })),
-      },
-      {
-        // The banner could not send the typed reply itself (chat, list address,
-        // own address, long text): open the conversation with the text in a draft.
-        name: 'mail:reply-fallback',
-        register: () => listen<{ thread_id: string; text?: string }>('mail:reply-fallback', bufferStartupEvent(async (event) => {
-          const id = event.payload?.thread_id;
-          if (!id) return;
-          await threadsStore.ensureThreadLoaded(id);
-          await router.push({ name: 'thread', params: { id } });
-          await composer.openWithOutcome({
-            mode: 'reply',
-            threadId: id,
-            body: event.payload?.text ?? '',
-            unsavedBody: true,
-          });
+          // The banner's Reply button: an empty reply composer, no text.
+          if (event.payload?.reply) await composer.openWithOutcome({ mode: 'reply', threadId: id });
         })),
       },
       {

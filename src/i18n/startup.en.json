@@ -799,6 +799,8 @@
       "noSubject": "(no subject)",
       "read": "Mark as read",
       "reply": "Reply",
+      "replyDraftMessage": "The reply could not be sent from the notification. It is in your drafts.",
+      "replyDraftTitle": "Reply saved as draft",
       "replyPlaceholder": "Your reply",
       "replySend": "Send",
       "sendFailed": "Email could not be sent",

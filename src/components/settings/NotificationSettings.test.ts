@@ -150,6 +150,17 @@ describe('per-account overrides', () => {
       .findAll('button')
       .find((button) => button.text() === label)!;
 
+  it('offers default, inbox, VIP only and none per account, never "all"', async () => {
+    seedAccounts();
+    const wrapper = await mountSettings();
+    await flushPromises();
+    const labels = wrapper
+      .find('[aria-label="Notices for Work"]')
+      .findAll('button')
+      .map((button) => button.text());
+    expect(labels).toEqual(['Default', 'Inbox only', 'VIP only', 'None']);
+  });
+
   it('lists each account and stores a VIP-only scope for just that account', async () => {
     seedAccounts();
     const wrapper = await mountSettings();

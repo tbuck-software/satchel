@@ -339,6 +339,12 @@ pub async fn publish_source_event(
     if !source_should_notify(&kind, &config, item.level.as_deref()) {
         return;
     }
+    let (sound, declined) = crate::commands::notifications::banner_verdict(
+        pool,
+        source_id,
+        &format!("{kind}:{source_id}"),
+    )
+    .await;
     events.publish(AppEvent::NewMail {
         event_id: result.message_id.clone(),
         account_id: source_id.to_string(),
@@ -347,6 +353,8 @@ pub async fn publish_source_event(
         subject: item.title.clone(),
         preview: item.body.clone().unwrap_or_default(),
         thread_id: result.thread_id.clone(),
+        sound,
+        declined,
     });
 }
 

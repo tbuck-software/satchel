@@ -43,6 +43,23 @@ pub fn focus_thread(app: &tauri::AppHandle, thread_id: String) {
     }
 }
 
+/// The banner's Reply button: the thread, with the reply composer open. Before
+/// the frontend is listening this degrades to plain navigation.
+pub fn focus_thread_to_reply(app: &tauri::AppHandle, thread_id: String) {
+    let ready = NAVIGATION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .ready;
+    if ready {
+        let _ = app.emit(
+            "mail:focus-thread",
+            serde_json::json!({ "thread_id": thread_id, "reply": true }),
+        );
+    } else {
+        focus_thread(app, thread_id);
+    }
+}
+
 /// Consume a cold-start click and switch subsequent clicks to the live event feed.
 #[tauri::command]
 pub fn take_pending_notification_thread() -> Option<String> {

@@ -378,15 +378,17 @@ describe('bootstrap entries', () => {
     useToast().clear();
   });
 
-  it('opens the reply composer with the text a banner could not send', async () => {
+  it('opens an empty reply composer for the banner Reply button and never listens for reply text', async () => {
     const wrapper = boot(useAppBootstrap);
     await flushPromises();
-    await vi.waitFor(() => expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:reply-fallback')).toBe(true));
-    const callback = vi.mocked(listen).mock.calls.find(([event]) => event === 'mail:reply-fallback')![1];
-    callback({ payload: { thread_id: 'long-reply', text: 'typed in the banner' } } as never);
-    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('long-reply'));
+    await vi.waitFor(() => expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:focus-thread')).toBe(true));
+    expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:reply-fallback')).toBe(false);
+    const callback = vi.mocked(listen).mock.calls.find(([event]) => event === 'mail:focus-thread')![1];
+    callback({ payload: { thread_id: 'reply-thread', reply: true } } as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('reply-thread'));
     await vi.waitFor(() => expect(useComposerStore().isOpen).toBe(true));
-    expect(useComposerStore().request?.body).toBe('typed in the banner');
+    expect(useComposerStore().request?.mode).toBe('reply');
+    expect(useComposerStore().request?.body ?? '').toBe('');
     wrapper.unmount();
   });
 

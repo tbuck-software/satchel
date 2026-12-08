@@ -37,11 +37,14 @@ use objc2_user_notifications::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::notification_reply::{queue_reply, ReplyBinding};
+use crate::commands::notification_reply::{deliver_reply, BannerReply, ReplyBinding};
 
 /// Category the mail notifications register under. The quick actions hang off
 /// the category, not off the individual notification.
 const CATEGORY_MAIL: &str = "satchel.mail";
+/// Reply opens the composer (the chat composer for a chat); no text field.
+/// Used wherever a direct reply from the banner is not known to be safe.
+const CATEGORY_MAIL_COMPOSER: &str = "satchel.mail.composer";
 /// The same actions without Reply, for alerts from sources nobody can answer
 /// (feeds, webhooks): their senders are synthetic.
 const CATEGORY_MAIL_NO_REPLY: &str = "satchel.mail.noreply";
@@ -51,6 +54,8 @@ const ACTION_TRASH: &str = "satchel.trash";
 const ACTION_READ: &str = "satchel.read";
 /// Text-input action: the reply typed into the banner.
 const ACTION_REPLY: &str = "satchel.reply";
+/// Plain action: bring the app forward on the reply composer.
+const ACTION_REPLY_OPEN: &str = "satchel.reply.open";
 
 /// Key under which the thread id travels in the notification's `userInfo`.
 const USER_INFO_THREAD_ID: &str = "thread_id";
@@ -200,6 +205,11 @@ fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
         &NSString::from_str(&strings.notification_reply_send),
         &NSString::from_str(&strings.notification_reply_placeholder),
     );
+    let reply_open = action(
+        ACTION_REPLY_OPEN,
+        &strings.notification_reply,
+        UNNotificationActionOptions::Foreground,
+    );
     let quick = || {
         [
             action(
@@ -231,8 +241,10 @@ fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
     let [done, read, trash] = quick();
     let with_reply = category(CATEGORY_MAIL, &[reply.into_super(), done, read, trash]);
     let [done, read, trash] = quick();
+    let with_composer = category(CATEGORY_MAIL_COMPOSER, &[reply_open, done, read, trash]);
+    let [done, read, trash] = quick();
     let without_reply = category(CATEGORY_MAIL_NO_REPLY, &[done, read, trash]);
-    NSSet::from_retained_slice(&[with_reply, without_reply])
+    NSSet::from_retained_slice(&[with_reply, with_composer, without_reply])
 }
 
 /// Outcome of one native delivery attempt.
@@ -397,7 +409,7 @@ pub async fn deliver(
     account_id: &str,
     account_label: &str,
     sound: bool,
-    can_reply: bool,
+    reply: BannerReply,
 ) -> Result<NativeDelivery, String> {
     if let Some(unavailable) = native_unavailable() {
         return Ok(unavailable);
@@ -407,10 +419,10 @@ pub async fn deliver(
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        content.setCategoryIdentifier(&NSString::from_str(if can_reply {
-            CATEGORY_MAIL
-        } else {
-            CATEGORY_MAIL_NO_REPLY
+        content.setCategoryIdentifier(&NSString::from_str(match reply {
+            BannerReply::Direct => CATEGORY_MAIL,
+            BannerReply::Composer => CATEGORY_MAIL_COMPOSER,
+            BannerReply::Unavailable => CATEGORY_MAIL_NO_REPLY,
         }));
         // One stack per account, as on Android; per-thread stacks flood the notification centre.
         content.setThreadIdentifier(&NSString::from_str(&format!("account:{account_id}")));
@@ -562,16 +574,20 @@ fn handle_response(response: &UNNotificationResponse) {
             .filter(|value| !value.is_empty())
     };
     // Banners from before the upgrade carry no message id; their request
-    // identifier is `satchel-mail:<message id>`.
-    let message_id = text_of(USER_INFO_MESSAGE_ID).or_else(|| {
-        response
-            .notification()
-            .request()
-            .identifier()
-            .to_string()
-            .strip_prefix(REQUEST_ID_PREFIX)
-            .map(str::to_string)
-    });
+    // identifier is `satchel-mail:<message id>`. When both exist they must
+    // agree, or the banner was tampered with or mixed up.
+    let from_request = response
+        .notification()
+        .request()
+        .identifier()
+        .to_string()
+        .strip_prefix(REQUEST_ID_PREFIX)
+        .map(str::to_string);
+    let message_id = match (text_of(USER_INFO_MESSAGE_ID), from_request) {
+        (Some(info), Some(request)) if info != request => None,
+        (Some(info), _) => Some(info),
+        (None, request) => request,
+    };
     let account_id = text_of(USER_INFO_ACCOUNT_ID);
     let reply_text = response
         .downcast_ref::<UNTextInputNotificationResponse>()
@@ -596,6 +612,7 @@ fn handle_response(response: &UNNotificationResponse) {
                 run_quick_reply(app.clone(), binding, text);
             }
         }
+        ACTION_REPLY_OPEN => run_open_reply(app.clone(), thread_id),
         other if other == default_action => {
             crate::commands::tray::show_main(app);
             crate::commands::notification_navigation::focus_thread(app, thread_id);
@@ -680,8 +697,9 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
     });
 }
 
-/// Queue the typed reply through the outbox (undo window applies), or hand
-/// the text to the app when a banner cannot decide. Never sends directly.
+/// Queue the typed reply through the outbox (undo window applies), or save it
+/// as a draft when it cannot go out. Never sends directly, and the text never
+/// leaves this process as an event.
 fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
     tauri::async_runtime::spawn(async move {
         use crate::commands::notification_reply::ReplyOutcome;
@@ -700,7 +718,7 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
                     .replace("{action}", label),
             );
         };
-        match queue_reply(&app, &pool, &state, &binding, &text).await {
+        match deliver_reply(&app, &pool, &state, &binding, &text).await {
             Ok(ReplyOutcome::Queued { thread_id }) => {
                 // The reply is already queued: a read-state failure is its own
                 // report and must not clear banners that still need attention.
@@ -725,21 +743,41 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
                     serde_json::json!({ "thread_id": thread_id }),
                 );
             }
-            Ok(ReplyOutcome::OpenApp {
-                thread_id,
-                text,
-                chat,
-            }) => {
-                crate::commands::tray::show_main(&app);
-                let _ = app.emit(
-                    "mail:reply-fallback",
-                    serde_json::json!({ "thread_id": thread_id, "text": text, "chat": chat }),
+            Ok(ReplyOutcome::SavedAsDraft { thread_id }) => {
+                // Nothing was sent; the text is in the drafts. Say so, since the
+                // banner is already gone.
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_reply_draft_title,
+                    &strings.notification_reply_draft_message,
                 );
+                dismiss_threads(vec![thread_id]);
             }
             Err(err) => {
                 tracing::error!(target: "notify", "quick reply failed: {err}");
                 failed(&strings.notification_reply);
             }
+        }
+    });
+}
+
+/// The composer Reply button: bring the app forward on the reply composer, or
+/// on the conversation itself for a chat, which has its own composer. No text
+/// is involved.
+fn run_open_reply(app: AppHandle, thread_id: String) {
+    tauri::async_runtime::spawn(async move {
+        let pool = app.state::<sqlx::SqlitePool>();
+        let chat = match pool.acquire().await {
+            Ok(mut conn) => satchel_core::db::chats::holds_chat(&mut conn, &thread_id)
+                .await
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        crate::commands::tray::show_main(&app);
+        if chat {
+            crate::commands::notification_navigation::focus_thread(&app, thread_id);
+        } else {
+            crate::commands::notification_navigation::focus_thread_to_reply(&app, thread_id);
         }
     });
 }

@@ -480,22 +480,12 @@ pub fn run() {
                             subject,
                             preview,
                             thread_id,
+                            sound,
+                            declined,
                         } => {
-                            // Re-resolved here: the account's settings or the VIP list
-                            // may have changed since the row was claimed. Automations
-                            // already saw this mail; only the banner follows the verdict.
-                            let verdict = commands::notifications::resolve_mail_notification(
-                                &event_pool,
-                                &account_id,
-                                &from_address,
-                            )
-                            .await;
-                            let (allowed, sound) = match &verdict {
-                                Ok(commands::notifications::NotifyVerdict::Notify { sound }) => {
-                                    (true, *sound)
-                                }
-                                _ => (false, false),
-                            };
+                            // The verdict was decided with the claim, from one policy load;
+                            // automations already saw this mail either way.
+                            let allowed = declined.is_none();
                             if allowed {
                                 commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
                                     .await;
@@ -578,24 +568,7 @@ pub fn run() {
                                     }
                                 }
                             } else {
-                                // A preference change after the row was claimed is an
-                                // intentional dismissal; an unreadable policy is a retry.
-                                match verdict {
-                                    Ok(commands::notifications::NotifyVerdict::Suppress {
-                                        code,
-                                        detail,
-                                    }) => Err(commands::notifications::reason_note(code, detail)),
-                                    Ok(commands::notifications::NotifyVerdict::Notify { .. }) => {
-                                        unreachable!("allowed implies a notify verdict")
-                                    }
-                                    Err(error) => {
-                                        tracing::warn!(%error, %event_id, "notification policy unreadable");
-                                        Err(commands::notifications::reason_note(
-                                            commands::notifications::reason::DISPATCH_ERROR,
-                                            &error,
-                                        ))
-                                    }
-                                }
+                                Err(declined.unwrap_or_default())
                             };
                             let acknowledged = match &outcome {
                                 Ok(note) => {
