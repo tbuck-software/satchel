@@ -6,6 +6,7 @@ import {
   backendListVipSenders,
   backendSetVipSender,
 } from '@/services/backend';
+import { normalizeVipAddress } from '@/utils/vipAddress';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppButton from '@/components/ui/AppButton.vue';
 
@@ -34,7 +35,7 @@ async function add() {
   }
   error.value = '';
   try {
-    await backendSetVipSender(draft.value.trim(), true);
+    await backendSetVipSender(normalizeVipAddress(draft.value), true);
     draft.value = '';
     await load();
   } catch (err) {

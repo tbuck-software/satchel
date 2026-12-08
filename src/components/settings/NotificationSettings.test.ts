@@ -206,6 +206,51 @@ describe('per-account overrides', () => {
   });
 });
 
+describe('per-account overrides racing the load and each other', () => {
+  const accounts = () => {
+    backend.backendGetNotificationPreferences.mockResolvedValue({ ...PREFS, enabled: true });
+    useAccountsStore().accounts = [
+      { id: 'a1', displayName: 'Work', email: 'me@work.example', provider: 'imap', kind: 'email', color: '#000' },
+    ] as never;
+  };
+  const press = (wrapper: ReturnType<typeof mount>, group: string, label: string) =>
+    wrapper.find(`[aria-label="${group}"]`).findAll('button').find((b) => b.text() === label)!;
+
+  it('does not offer the controls until the stored overrides were read', async () => {
+    accounts();
+    let release!: (rows: unknown[]) => void;
+    backend.backendGetNotificationOverrides.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const wrapper = await mountSettings();
+    expect(press(wrapper, 'Sound for Work', 'Off').attributes('disabled')).toBeDefined();
+    release([{ subject_id: 'a1', enabled: null, scope: 'vip', sound: null }]);
+    await flushPromises();
+    expect(press(wrapper, 'Sound for Work', 'Off').attributes('disabled')).toBeUndefined();
+    await press(wrapper, 'Sound for Work', 'Off').trigger('click');
+    await flushPromises();
+    expect(backend.backendSetNotificationOverride).toHaveBeenLastCalledWith({
+      subject_id: 'a1', enabled: null, scope: 'vip', sound: false,
+    });
+  });
+
+  it('keeps a scope and a sound change made back to back', async () => {
+    accounts();
+    backend.backendGetNotificationOverrides.mockResolvedValue([]);
+    let first!: () => void;
+    backend.backendSetNotificationOverride
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { first = resolve; }))
+      .mockResolvedValue(undefined);
+    const wrapper = await mountSettings();
+    await flushPromises();
+    await press(wrapper, 'Notices for Work', 'VIP only').trigger('click');
+    await press(wrapper, 'Sound for Work', 'Off').trigger('click');
+    first();
+    await flushPromises();
+    expect(backend.backendSetNotificationOverride).toHaveBeenLastCalledWith({
+      subject_id: 'a1', enabled: null, scope: 'vip', sound: false,
+    });
+  });
+});
+
 describe('VIP senders', () => {
   it('adds and removes an address', async () => {
     backend.backendListVipSenders.mockResolvedValue(['boss@example.com']);
@@ -218,7 +263,7 @@ describe('VIP senders', () => {
     await list.find('input').setValue('Anna@Example.com');
     await list.find('form').trigger('submit');
     await flushPromises();
-    expect(backend.backendSetVipSender).toHaveBeenCalledWith('Anna@Example.com', true);
+    expect(backend.backendSetVipSender).toHaveBeenCalledWith('anna@example.com', true);
 
     await list
       .findAll('button')

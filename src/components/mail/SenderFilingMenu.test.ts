@@ -222,4 +222,23 @@ describe('sender filing menu', () => {
     expect(setVipMock).toHaveBeenCalledWith('mike@agency.example', false);
     expect(wrapper.emitted('close')).toHaveLength(1);
   });
+
+  it('keeps the VIP row disabled while the list is unreadable', async () => {
+    getPreferenceMock.mockResolvedValue({ sender_email: 'mike@agency.example', category: null, is_priority: false });
+    listVipMock.mockRejectedValue(new Error('db'));
+    const wrapper = mountMenu();
+    await flushPromises();
+    const button = wrapper.findAll('button').find((b) => b.text() === 'VIP sender')!;
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(setVipMock).not.toHaveBeenCalled();
+  });
+
+  it('folds an upper-case sender the way the backend does', async () => {
+    getPreferenceMock.mockResolvedValue({ sender_email: 'mike@agency.example', category: null, is_priority: false });
+    listVipMock.mockResolvedValue(['mike@agency.example']);
+    const wrapper = mountMenu();
+    await flushPromises();
+    expect(rows(wrapper).find((row) => row.label === 'VIP sender')?.checked).toBe(true);
+  });
 });

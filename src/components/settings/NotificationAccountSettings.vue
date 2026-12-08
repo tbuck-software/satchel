@@ -13,18 +13,23 @@ import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 
 /** Per-account overrides of the global defaults. `off` is the account's own
  *  mute (`enabled: false`); `default` stores nothing and inherits. */
-defineProps<{ disabled?: boolean }>();
+const props = defineProps<{ disabled?: boolean }>();
+const locked = computed(() => props.disabled || !loaded.value);
 
 const { t } = useI18n();
 const accounts = useAccountsStore();
 const overrides = ref(new Map<string, BackendNotificationOverride>());
 const error = ref('');
+// Controls stay disabled until the stored rows are known: a write before that
+// would be built from an empty row and erase the other fields.
+const loaded = ref(false);
 
 onMounted(async () => {
   if (!backendCommandsAvailable()) return;
   try {
     const rows = await backendGetNotificationOverrides();
     overrides.value = new Map(rows.map((row) => [row.subject_id, row]));
+    loaded.value = true;
   } catch (err) {
     error.value = backendErrorLabel(err);
   }
@@ -55,33 +60,39 @@ function soundValue(id: string): string {
   return sound == null ? 'default' : sound ? 'on' : 'off';
 }
 
-async function store(next: BackendNotificationOverride) {
-  error.value = '';
-  try {
-    await backendSetNotificationOverride(next);
-    const copy = new Map(overrides.value);
-    if (next.enabled === null && next.scope === null && next.sound === null) copy.delete(next.subject_id);
-    else copy.set(next.subject_id, next);
-    overrides.value = copy;
-  } catch (err) {
-    error.value = backendErrorLabel(err);
-  }
-}
+// One write at a time: each patch is applied to the row as the previous write
+// left it, so a scope change and a sound change never overwrite each other.
+let queue: Promise<void> = Promise.resolve();
 
 function current(id: string): BackendNotificationOverride {
   return overrides.value.get(id) ?? { subject_id: id, enabled: null, scope: null, sound: null };
 }
 
+function patch(id: string, change: Partial<BackendNotificationOverride>) {
+  queue = queue.then(async () => {
+    const next = { ...current(id), ...change };
+    error.value = '';
+    try {
+      await backendSetNotificationOverride(next);
+      const copy = new Map(overrides.value);
+      if (next.enabled === null && next.scope === null && next.sound === null) copy.delete(id);
+      else copy.set(id, next);
+      overrides.value = copy;
+    } catch (err) {
+      error.value = backendErrorLabel(err);
+    }
+  });
+}
+
 function setScope(id: string, value: string) {
-  void store({
-    ...current(id),
+  patch(id, {
     enabled: value === 'off' ? false : null,
-    scope: value === 'default' || value === 'off' ? null : value,
+    scope: value === 'default' || value === 'off' ? null : (value as BackendNotificationOverride['scope']),
   });
 }
 
 function setSound(id: string, value: string) {
-  void store({ ...current(id), sound: value === 'default' ? null : value === 'on' });
+  patch(id, { sound: value === 'default' ? null : value === 'on' });
 }
 </script>
 
@@ -100,7 +111,7 @@ function setSound(id: string, value: string) {
           </div>
           <SegmentedControl
             :model-value="scopeValue(account.id)"
-            :options="scopeOptions.map((option) => ({ ...option, disabled }))"
+            :options="scopeOptions.map((option) => ({ ...option, disabled: locked }))"
             :aria-label="$t('settings.notifications.accountScopeLabel', { account: account.displayName })"
             @update:model-value="setScope(account.id, $event)"
           />
@@ -111,7 +122,7 @@ function setSound(id: string, value: string) {
           </div>
           <SegmentedControl
             :model-value="soundValue(account.id)"
-            :options="soundOptions.map((option) => ({ ...option, disabled }))"
+            :options="soundOptions.map((option) => ({ ...option, disabled: locked }))"
             :aria-label="$t('settings.notifications.accountSoundLabel', { account: account.displayName })"
             @update:model-value="setSound(account.id, $event)"
           />

@@ -1,4 +1,5 @@
 import { t } from '@/i18n/runtime';
+import { normalizeVipAddress } from '@/utils/vipAddress';
 import type { BackendTraySnapshot } from './system';
 import { MOCK_PDF_BASE64 } from './mockPdf';
 import { createPersistedSlot, persistence } from '@/persistence';
@@ -1520,7 +1521,7 @@ const handlers: Record<string, Handler> = {
   },
   list_vip_senders: () => [...vipSenders].sort(),
   set_vip_sender: ({ email, isVip }) => {
-    const address = String(email).trim().toLowerCase();
+    const address = normalizeVipAddress(String(email));
     if (!address.includes('@')) throw new Error('vip sender address is invalid');
     if (isVip) vipSenders.add(address);
     else vipSenders.delete(address);

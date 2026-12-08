@@ -199,7 +199,7 @@ async function blockPerson() {
           <AppButton variant="ghost" @click="settings.togglePinnedContact(props.person.email)">
             {{ pinned ? $t('contacts.profile.unpin') : $t('contacts.profile.pin') }}
           </AppButton>
-          <AppButton variant="ghost" @click="void toggleVip()">
+          <AppButton variant="ghost" :disabled="!vip.known.value" @click="void toggleVip()">
             {{ vip.isVip.value ? $t('contacts.profile.unvip') : $t('contacts.profile.vip') }}
           </AppButton>
           <AppButton variant="danger" @click="void blockPerson()">{{ $t('common.block') }}</AppButton>

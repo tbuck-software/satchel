@@ -132,6 +132,7 @@ function showAll() {
       icon="bell"
       :label="$t('mail.senderFiling.vipSender')"
       :checked="vip.isVip.value"
+      :disabled="!vip.known.value"
       @select="toggleVip"
     />
   </div>
