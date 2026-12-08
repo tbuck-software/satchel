@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowRight, Minus, Workflow } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
+import { useGmailMatchingConsent } from '@/composables/useGmailMatchingConsent';
 import { listenToBackend } from '@/services/appEvents';
 import {
   backendDeleteRule,
@@ -53,6 +54,7 @@ function isForwardAddress(value: string): boolean {
 
 const { t } = useI18n();
 const { ask } = useConfirm();
+const { confirmGmailMatching } = useGmailMatchingConsent();
 
 const conditionFields: ConditionField[] = [
   'from_contains',
@@ -261,17 +263,21 @@ function serverUnsupported(rule: BackendRule): string | null {
 }
 
 /**
- * Gmail matches a sender by its own words, so choosing the rule there is
- * confirmed first: other mail can match than in Satchel.
+ * Gmail matches a sender by its own words, so the first rule for a Gmail
+ * account is confirmed once for that account: other mail can match than in
+ * Satchel. Without it the backend uploads nothing.
  */
 async function confirmRunOnServer(rule: BackendRule, next: boolean): Promise<boolean> {
-  if (!next || !placementOf(rule)?.api_inexact) return true;
-  return ask({
-    title: t('settings.rules.gmailMatching.title'),
-    body: t('settings.rules.gmailMatching.body'),
-    detail: t('settings.rules.gmailMatching.detail'),
-    confirmLabel: t('settings.rules.gmailMatching.confirm'),
-  });
+  if (!next) return true;
+  try {
+    const overview = await backendGetServerRulesOverview();
+    const scope = overview.api_accounts.filter((account) => account.enabled
+      && (!rule.account_id || rule.account_id === account.account_id));
+    return await confirmGmailMatching(scope);
+  } catch (err) {
+    error.value = backendErrorLabel(err);
+    return false;
+  }
 }
 
 async function toggleRunOnServer(rule: BackendRule, next: boolean) {

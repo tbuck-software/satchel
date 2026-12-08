@@ -10,6 +10,7 @@ interface Placement {
 interface ApiAccount {
   account_id: string; provider: string; enabled: boolean; syncing: boolean; synced_rule_count: number;
   last_sync_at: string | null; last_error: string | null; cleanup_pending: boolean;
+  gmail_matching_acknowledged: boolean;
   conflicts: Array<{ rule_id: string; kind: string }>;
 }
 interface Overview { api_accounts: ApiAccount[]; rules: Placement[] }
@@ -38,6 +39,7 @@ beforeEach(async () => {
   };
   await grant('gmail');
   await grant('outlook');
+  await send('acknowledge_gmail_matching', { accountId: accountOf.gmail });
 });
 
 afterEach(() => vi.useRealTimers());
@@ -182,4 +184,91 @@ it('keeps a copy changed at the provider until the person decides', async () => 
   expect((await overview()).rules.find((rule) => rule.rule_id === 'r1')?.server_account_ids).toEqual([id]);
   await expect(send('resolve_api_server_rule', { accountId: id, ruleId: 'nope', resolution: 'restore' }))
     .rejects.toThrow('backend.errors.serverRules.noConflict');
+});
+
+async function freshWithoutConsent(search = '') {
+  window.history.replaceState({}, '', `/?mockOutlookCalendar&mockServerSearch&mockApiRuleFolders${search}`);
+  vi.resetModules();
+  send = (await import('./mock')).sendCommand as Send;
+  const first = await overview();
+  accountOf = {
+    gmail: first.api_accounts.find((account) => account.provider === 'gmail')!.account_id,
+    outlook: 'acc-outlook',
+  };
+  await grant('gmail');
+  await grant('outlook');
+}
+
+it('uploads nothing to Gmail before the person confirmed its matching', async () => {
+  await freshWithoutConsent();
+  const id = accountOf.gmail!;
+  const rule = { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['mark_read'], opted: true, priority: 1 };
+  await save('gmail', rule);
+  // Turning the account on would upload the rule: refused until confirmed.
+  await expect(send('enable_api_server_rules', { accountId: id }))
+    .rejects.toThrow('backend.errors.serverRules.gmailMatchingUnconfirmed');
+  expect((await overview()).api_accounts.find((account) => account.account_id === id))
+    .toMatchObject({ enabled: false, gmail_matching_acknowledged: false });
+
+  await send('acknowledge_gmail_matching', { accountId: id });
+  await send('enable_api_server_rules', { accountId: id });
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')?.server_account_ids).toEqual([id]);
+});
+
+it('does not upload an opted rule to a Gmail account that was turned on without rules', async () => {
+  await freshWithoutConsent();
+  const id = accountOf.gmail!;
+  await send('enable_api_server_rules', { accountId: id });
+  await settle();
+  await save('gmail', { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['mark_read'], opted: true, priority: 1 });
+  await settle();
+  const before = await overview();
+  expect(before.rules.find((entry) => entry.rule_id === 'r1')?.server_account_ids).toEqual([]);
+  expect(before.api_accounts.find((account) => account.account_id === id)?.synced_rule_count).toBe(0);
+
+  await send('acknowledge_gmail_matching', { accountId: id });
+  await send('sync_api_server_rules', { accountId: id });
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')?.server_account_ids).toEqual([id]);
+});
+
+it('consumes a restore on a disabled account like the backend: the copy goes and the cleanup ends', async () => {
+  await freshWithoutConsent('&mockServerRulesDrift');
+  const id = accountOf.outlook!;
+  await save('outlook', { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['mark_read'], opted: true, priority: 1 });
+  await send('enable_api_server_rules', { accountId: id });
+  await settle();
+  await send('disable_api_server_rules', { accountId: id });
+  await settle();
+  const held = (await overview()).api_accounts.find((account) => account.account_id === id)!;
+  expect(held).toMatchObject({ enabled: false, cleanup_pending: true });
+  expect(held.conflicts).toEqual([expect.objectContaining({ rule_id: 'r1', kind: 'drifted' })]);
+
+  await send('resolve_api_server_rule', { accountId: id, ruleId: 'r1', resolution: 'restore' });
+  await settle();
+  const after = (await overview()).api_accounts.find((account) => account.account_id === id)!;
+  expect(after).toMatchObject({ enabled: false, cleanup_pending: false, synced_rule_count: 0 });
+  expect(after.conflicts).toEqual([]);
+});
+
+it('keeps a release through a change of the rule\'s scope and offers retry only for an unclear copy', async () => {
+  await freshWithoutConsent('&mockServerRulesDrift');
+  const id = accountOf.outlook!;
+  const rule = { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['mark_read'], opted: true, priority: 1 };
+  await save('outlook', rule);
+  await send('enable_api_server_rules', { accountId: id });
+  await settle();
+  await expect(send('resolve_api_server_rule', { accountId: id, ruleId: 'r1', resolution: 'retry' }))
+    .rejects.toThrow('backend.errors.serverRules.noConflict');
+  await send('resolve_api_server_rule', { accountId: id, ruleId: 'r1', resolution: 'release' });
+  await settle();
+  // The rule moves to another account and back: still not uploaded.
+  await save('gmail', rule);
+  await settle();
+  await save('outlook', rule);
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')).toMatchObject({
+    server_account_ids: [], local_reason: { kind: 'condition', detail: 'released' },
+  });
 });

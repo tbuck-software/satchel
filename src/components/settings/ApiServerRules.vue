@@ -13,6 +13,7 @@ import {
   type BackendServerRulesOverview,
 } from '@/services/backend';
 import { listenToBackend } from '@/services/appEvents';
+import { useGmailMatchingConsent } from '@/composables/useGmailMatchingConsent';
 import { useAccountsStore } from '@/stores/accounts';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { hasOptionalGrant } from '@/utils/oauthGrants';
@@ -29,6 +30,7 @@ const props = defineProps<{ accountId: string }>();
 
 const { t, te, d } = useI18n();
 const accounts = useAccountsStore();
+const { confirmGmailMatching } = useGmailMatchingConsent();
 const overview = ref<BackendServerRulesOverview | null>(null);
 /** `null` until the account's grants were read. */
 const granted = ref<boolean | null>(null);
@@ -95,6 +97,9 @@ async function grant(): Promise<boolean> {
 async function turnOn() {
   if (busy.value) return;
   if (granted.value !== true && !(await grant())) return;
+  // Gmail's own matching is confirmed before rules go there; the backend
+  // refuses to turn the account on without it.
+  if (state.value && !(await confirmGmailMatching([state.value]))) return;
   await run(() => backendEnableApiServerRules(props.accountId));
 }
 
@@ -198,6 +203,13 @@ onBeforeUnmount(() => unlisten?.());
                 :disabled="busy"
                 @click="void run(() => backendResolveApiServerRule(accountId, conflict.rule_id, 'restore'))"
               >{{ $t('settings.apiRules.restore') }}</AppButton>
+              <AppButton
+                v-if="conflict.kind === 'unresolved'"
+                size="sm"
+                :disabled="busy"
+                data-testid="api-rules-retry"
+                @click="void run(() => backendResolveApiServerRule(accountId, conflict.rule_id, 'retry'))"
+              >{{ $t('settings.apiRules.retry') }}</AppButton>
               <AppButton
                 size="sm"
                 :disabled="busy"

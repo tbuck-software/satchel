@@ -523,7 +523,9 @@
       "serverHostAndPortRequired": "Gib Serveradresse und Port ein.",
       "serverRules": {
         "authFailed": "Der Filter-Server hat das Passwort des Kontos abgelehnt.",
+        "changed": "Diese Regel wurde beim Anbieter geändert, deshalb hat Satchel sie unverändert gelassen.",
         "consentNeeded": "Ein anderes Filterskript ist aktiv. Entscheide unter Einstellungen → Konten → Server-Regeln.",
+        "gmailMatchingUnconfirmed": "Bestätige zuerst, wie Gmail Absender für dieses Konto abgleicht, bevor du Server-Regeln einschaltest.",
         "includeUnavailable": "Dieser Server kann keine zwei Skripte nebeneinander ausführen.",
         "invalidChoice": "Unbekannte Wahl.",
         "invalidHost": "Gib einen gültigen Hostnamen ein.",
@@ -2856,8 +2858,8 @@
       "chooseHint": "Beim Anbieter landet nichts, bis du bei einer Regel unter „Regeln“ „Auch beim Anbieter ausführen“ wählst.",
       "cleanupDetail": "Satchels Regeln werden beim Anbieter entfernt. Fertig ist es, wenn der Anbieter es bestätigt.",
       "conflictDrifted": "Beim Anbieter geändert: {rule}",
-      "conflictUnresolved": "Mehr als eine neue Regel beim Anbieter passt: {rule}",
-      "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist.",
+      "conflictUnresolved": "Satchel kann nicht erkennen, ob eine neue Regel beim Anbieter seine Kopie ist: {rule}",
+      "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist; „Neu anlegen“ vergisst eine Kopie, die Satchel nicht zuordnen kann, und legt eine neue an.",
       "conflictsTitle": "Regeln, die eine Entscheidung brauchen",
       "deletedRule": "eine hier entfernte Regel",
       "disabled": "Aus",
@@ -2902,6 +2904,7 @@
       "permissionTitle": "Satchel braucht die Erlaubnis, deine Regeln zu verwalten",
       "release": "Nicht mehr verwalten",
       "restore": "Satchels Version wiederherstellen",
+      "retry": "Neu anlegen",
       "status": {
         "active": "Aktiv",
         "cleanup": "Entfernt Kopien",

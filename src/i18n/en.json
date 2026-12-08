@@ -523,7 +523,9 @@
       "serverHostAndPortRequired": "Enter both a server host and port.",
       "serverRules": {
         "authFailed": "The filter server refused the account's password.",
+        "changed": "This rule was changed at the provider, so Satchel left it alone.",
         "consentNeeded": "Another filter script is active. Choose under Settings → Accounts → Server rules.",
+        "gmailMatchingUnconfirmed": "Confirm how Gmail matches senders for this account before turning on server rules.",
         "includeUnavailable": "This server cannot run two scripts side by side.",
         "invalidChoice": "Unknown choice.",
         "invalidHost": "Enter a valid host name.",
@@ -2856,8 +2858,8 @@
       "chooseHint": "Nothing is sent to the provider until you choose “Also run at the provider” for a rule in Rules.",
       "cleanupDetail": "Satchel's rules are being removed at the provider. This is done when the provider confirms it.",
       "conflictDrifted": "Changed at the provider: {rule}",
-      "conflictUnresolved": "More than one new rule at the provider matches: {rule}",
-      "conflictsHint": "Satchel does not overwrite a rule that was changed at the provider. Restore puts Satchel's version back; Stop managing leaves the rule at the provider as it is.",
+      "conflictUnresolved": "Satchel cannot tell whether a new rule at the provider is its copy: {rule}",
+      "conflictsHint": "Satchel does not overwrite a rule that was changed at the provider. “Restore Satchel's version” puts it back; “Stop managing” leaves the rule at the provider as it is; “Create again” forgets a copy Satchel cannot identify and makes a new one.",
       "conflictsTitle": "Rules that need a decision",
       "deletedRule": "a rule that was removed here",
       "disabled": "Off",
@@ -2902,6 +2904,7 @@
       "permissionTitle": "Satchel needs permission to manage your rules",
       "release": "Stop managing",
       "restore": "Restore Satchel's version",
+      "retry": "Create again",
       "status": {
         "active": "Active",
         "cleanup": "Removing copies",

@@ -10,7 +10,10 @@ const backend = vi.hoisted(() => ({
   backendSyncApiServerRules: vi.fn(),
   backendResolveApiServerRule: vi.fn(),
   backendOauthStatus: vi.fn(),
+  backendAcknowledgeGmailMatching: vi.fn(),
 }));
+const confirm = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ ask: confirm }) }));
 const store = vi.hoisted(() => ({ startReauth: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
 const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>(), unlisten: vi.fn() }));
@@ -28,7 +31,7 @@ function api(overrides: Record<string, unknown> = {}) {
   return {
     account_id: 'acc', display_name: 'Work', email: 'me@example.com', provider: 'gmail',
     enabled: false, syncing: false, synced_rule_count: 0, last_sync_at: null, last_error: null,
-    cleanup_pending: false, conflicts: [], foreign_rules: [], ...overrides,
+    cleanup_pending: false, gmail_matching_acknowledged: false, conflicts: [], foreign_rules: [], ...overrides,
   };
 }
 
@@ -43,6 +46,7 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 beforeEach(() => {
   vi.resetAllMocks();
   events.handlers.clear();
+  confirm.mockResolvedValue(true);
 });
 
 it('asks for the extra permission before the first server rule, then turns them on', async () => {
@@ -59,8 +63,34 @@ it('asks for the extra permission before the first server rule, then turns them 
   await button(wrapper, 'Turn on').trigger('click');
   await flushPromises();
   expect(store.startReauth).toHaveBeenCalledWith('acc', 'rules');
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Run this rule at Gmail?' }));
+  expect(backend.backendAcknowledgeGmailMatching).toHaveBeenCalledWith('acc');
   expect(backend.backendEnableApiServerRules).toHaveBeenCalledWith('acc');
   expect(wrapper.get('[data-testid="api-rules-status"]').text()).toBe('Syncing');
+});
+
+it('turns a Gmail account on only after the matching was confirmed', async () => {
+  backend.backendGetServerRulesOverview.mockResolvedValue(overview(api()));
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  confirm.mockResolvedValue(false);
+  await button(wrapper, 'Turn on').trigger('click');
+  await flushPromises();
+  expect(backend.backendAcknowledgeGmailMatching).not.toHaveBeenCalled();
+  expect(backend.backendEnableApiServerRules).not.toHaveBeenCalled();
+});
+
+it('does not ask an Outlook account or a confirmed Gmail account', async () => {
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: ['https://graph.microsoft.com/MailboxSettings.ReadWrite'] });
+  backend.backendEnableApiServerRules.mockResolvedValue(overview(api({ provider: 'outlook', enabled: true })));
+  backend.backendGetServerRulesOverview.mockResolvedValue(overview(api({ provider: 'outlook' })));
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  await button(wrapper, 'Turn on').trigger('click');
+  await flushPromises();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(backend.backendEnableApiServerRules).toHaveBeenCalledWith('acc');
 });
 
 it('does not turn rules on when the permission was not granted', async () => {
@@ -149,7 +179,7 @@ it('offers restore and release for a copy changed at the provider', async () => 
   expect(wrapper.find('[data-testid="api-rules-conflicts"]').exists()).toBe(false);
 });
 
-it('offers only release for a copy it cannot tell from a stranger\'s', async () => {
+it('offers release and retry, not restore, for a copy it cannot tell from a stranger\'s', async () => {
   backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
   backend.backendGetServerRulesOverview.mockResolvedValue(overview(api({
     enabled: true, last_sync_at: '2026-12-01T10:00:00Z',
@@ -159,10 +189,10 @@ it('offers only release for a copy it cannot tell from a stranger\'s', async () 
   const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
   await flushPromises();
   const labels = wrapper.get('[data-testid="api-rules-conflicts"]').findAll('button').map((entry) => entry.text());
-  expect(labels).toHaveLength(1);
-  await wrapper.get('[data-testid="api-rules-conflicts"] button').trigger('click');
+  expect(labels).toEqual(['Create again', 'Stop managing']);
+  await wrapper.get('[data-testid="api-rules-retry"]').trigger('click');
   await flushPromises();
-  expect(backend.backendResolveApiServerRule).toHaveBeenCalledWith('acc', 'r1', 'release');
+  expect(backend.backendResolveApiServerRule).toHaveBeenCalledWith('acc', 'r1', 'retry');
 });
 
 it('reads the outcome when the worker announces it, without polling', async () => {

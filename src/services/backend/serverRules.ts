@@ -85,14 +85,23 @@ export async function backendSyncApiServerRules(accountId: string): Promise<Back
 }
 
 /**
+ * Confirm that Gmail matches `from` on its own terms for this account.
+ * Nothing is uploaded to the account before.
+ */
+export async function backendAcknowledgeGmailMatching(accountId: string): Promise<BackendServerRulesOverview> {
+  return invoke<BackendServerRulesOverview>('acknowledge_gmail_matching', { accountId });
+}
+
+/**
  * Decide about a copy at the provider that needs the person: `restore` puts
  * Satchel's version back, `release` stops managing it and leaves the rule as
- * it is there.
+ * it is there, `retry` forgets a create whose answer was lost and makes the
+ * copy anew.
  */
 export async function backendResolveApiServerRule(
   accountId: string,
   ruleId: string,
-  resolution: 'restore' | 'release',
+  resolution: 'restore' | 'release' | 'retry',
 ): Promise<BackendServerRulesOverview> {
   return invoke<BackendServerRulesOverview>('resolve_api_server_rule', { accountId, ruleId, resolution });
 }

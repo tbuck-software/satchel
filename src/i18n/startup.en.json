@@ -375,7 +375,9 @@
       "serverHostAndPortRequired": "Enter both a server host and port.",
       "serverRules": {
         "authFailed": "The filter server refused the account's password.",
+        "changed": "This rule was changed at the provider, so Satchel left it alone.",
         "consentNeeded": "Another filter script is active. Choose under Settings → Accounts → Server rules.",
+        "gmailMatchingUnconfirmed": "Confirm how Gmail matches senders for this account before turning on server rules.",
         "includeUnavailable": "This server cannot run two scripts side by side.",
         "invalidChoice": "Unknown choice.",
         "invalidHost": "Enter a valid host name.",

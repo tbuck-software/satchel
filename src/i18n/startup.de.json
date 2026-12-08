@@ -375,7 +375,9 @@
       "serverHostAndPortRequired": "Gib Serveradresse und Port ein.",
       "serverRules": {
         "authFailed": "Der Filter-Server hat das Passwort des Kontos abgelehnt.",
+        "changed": "Diese Regel wurde beim Anbieter geändert, deshalb hat Satchel sie unverändert gelassen.",
         "consentNeeded": "Ein anderes Filterskript ist aktiv. Entscheide unter Einstellungen → Konten → Server-Regeln.",
+        "gmailMatchingUnconfirmed": "Bestätige zuerst, wie Gmail Absender für dieses Konto abgleicht, bevor du Server-Regeln einschaltest.",
         "includeUnavailable": "Dieser Server kann keine zwei Skripte nebeneinander ausführen.",
         "invalidChoice": "Unbekannte Wahl.",
         "invalidHost": "Gib einen gültigen Hostnamen ein.",

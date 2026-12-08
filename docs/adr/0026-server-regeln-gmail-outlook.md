@@ -52,31 +52,37 @@ dasselbe heißt, und lässt den Nutzer jede Regel einzeln freigeben.
   lokalen Priorität und wird bei einer Prioritätsänderung neu gesetzt. Gmail
   kennt keine Reihenfolge; `negatedQuery` hilft bei exakten Absendern nicht (die
   Überlappung ist per Adresse entschieden) und wird nicht benutzt.
-- **Eigentum.** Eine Regel gehört Satchel nur, wenn Satchel sie angelegt hat
-  oder genau eine **neue** Id nach einem verlorenen Anlegen passt. Unmittelbar
+- **Eigentum.** Eine Regel gehört Satchel nur mit positivem Beweis: Satchel hat
+  sie angelegt und die Id vom Anbieter bestätigt bekommen. Ein Anlegen, dessen
+  Antwort verloren ging, wird **nie** über den Inhalt übernommen. Unmittelbar
   vor **jedem** Anlegen wird die Liste frisch und vollständig gelesen und als
-  `attempt_before` neben der gesendeten Kanonform (`attempt_canonical`)
-  gespeichert, nicht die Liste vom Beginn des Laufs. Vorher Vorhandenes und
-  Mehrdeutiges bleibt fremd und read-only; eine fremde Regel wird nie gelöscht.
-  Ein Versuch, zu dem es neue Regeln gibt, von denen keine genau passt (oder
-  mehrere), wird `unresolved` und bleibt es, bis der Nutzer ihn freigibt:
-  kein späterer Lauf übernimmt ihn von selbst, und die Bereinigung gilt nie als
-  abgeschlossen. Ein Ausschalten nach verlorenem Anlegen löst den Versuch
-  zuerst auf.
+  `attempt_before` gespeichert. Erscheint danach irgendeine neue Regel, wird der
+  Versuch `unresolved` und bleibt es, bis der Nutzer entscheidet: „Neu anlegen“
+  (`retry`, vergisst den Versuch, legt neu an, die gefundene Regel bleibt
+  unberührt) oder „Nicht mehr verwalten“ (`release`). Erscheint nichts Neues,
+  wird der Versuch verworfen und erneut gesendet. Eine fremde oder ungeklärte
+  Regel wird nie gelöscht; die Bereinigung gilt dann nie als abgeschlossen.
+- **Schreiben nur mit aktuellem Stand.** Jede Link-Zeile hat eine `revision`;
+  ein Lauf schreibt oder löscht sie nur, wenn die gelesene Revision noch gilt.
+  Hat der Nutzer inzwischen entschieden (z. B. `release`), bricht der Lauf ab
+  und beginnt neu, die neuere Entscheidung gewinnt.
 - **Abweichung.** Verglichen wird jedes verhaltensändernde Feld (`isEnabled`,
   Ausnahmen, nicht abbildbare Aktionen, `hasError`) und bei Outlook die
   bestätigte Reihenfolge (`confirmed_order`: Satchels Kopien und Regeln mit
   `stopProcessingRules` davor). Eine veränderte Kopie wird `drifted`, nie als
   aktiv gemeldet, und bleibt es bis zur Entscheidung: „Satchels Version
   wiederherstellen“ (`restore`) oder „Nicht mehr verwalten“ (`release`) über
-  `resolve_api_server_rule`. Vor jeder Bereinigung wird der Fingerabdruck des
-  eben gelesenen Bodys mit dem bestätigten verglichen; weicht er ab, bleibt die
-  Regel und der Konflikt wird gemeldet, auch direkt nach dem Ausschalten. Satchels
-  eigenes Neu-Sequenzieren (Prioritätswechsel) schreibt die bestätigte
-  Reihenfolge fort.
+  `resolve_api_server_rule`. Unmittelbar vor **jedem** Löschen wird die Regel
+  einzeln per Id gelesen und ihr Fingerabdruck mit dem bestätigten verglichen
+  (bei Graph geht zusätzlich `If-Match` mit dem Etag mit, wenn der Anbieter
+  einen liefert); weicht er ab, bleibt die Regel und der Konflikt wird gemeldet.
+  Bei Outlook gilt auch eine **neue** stoppende Fremdregel vor einer Kopie als
+  Abweichung; die bestätigte Reihenfolge rückt dann nicht vor. Satchels eigenes
+  Neu-Sequenzieren (Prioritätswechsel) schreibt sie fort.
 - **Loslassen ist dauerhaft.** `release` setzt je Regel und Konto den Zustand
-  `released`; dort wird nichts mehr hochgeladen, bis die Regel neu gewählt
-  wird (Schalter aus und wieder an löscht die Marke). `run_on_server` bleibt
+  `released`; dort wird nichts mehr hochgeladen. Die Marke endet nur, wenn der
+  Nutzer die Regel ausdrücklich neu wählt (Schalter aus, dann an) oder die Regel
+  gelöscht wird, nie durch eine Änderung des Geltungsbereichs. `run_on_server` bleibt
   dabei unberührt: es gilt je Regel für alle Konten, die Marke je Konto, und
   ein Loslassen bei Gmail soll Outlook nicht abschalten.
 - **Abgleich über die Warteschlange.** Jede Änderung erhöht eine Generation und
@@ -90,11 +96,17 @@ dasselbe heißt, und lässt den Nutzer jede Regel einzeln freigeben.
   jede Entfernung bestätigt hat; Auth- und Lösch-Fehler stehen am Konto; ein
   erneuertes Login setzt die Bereinigung fort, auch wenn der Zustand „aus“
   gewünscht ist.
-- **Ingest.** Neue Mail (nach dem Cutoff), die in einem Ordner landet, den eine
-  aktive, freigegebene Server-Regel dieses Kontos anlegt, gilt für lokale Regeln
-  als eingehend. Bei Gmail entscheiden **alle** Labels der Mail beim ersten
-  Eintreffen (ein zweites Label eines fremden Filters verdeckt sie nicht), und
-  der Auftrag wird einmal je logische Nachricht festgehalten.
+- **Ingest.** Neue Mail (nach dem Cutoff), die in einem Ordner landet, in den
+  die vom Anbieter **bestätigte** Kopie einer Server-Regel dieses Kontos
+  (`destinations` der Link-Zeile, nicht der heutige Regeltext) ablegt, gilt für
+  lokale Regeln als eingehend. Bei Gmail entscheiden **alle** Labels der Mail
+  beim ersten Eintreffen, und der Auftrag wird einmal je Gmail-Nachricht
+  (Konto und Gmail-Id, nicht der Message-ID-Header) festgehalten.
+- **Gmail-Zustimmung.** `gmail_matching_ack_at` je Konto. Ohne sie lädt der
+  Abgleich nichts zu Gmail hoch, reiht die Warteschlange für das Konto nichts
+  ein und `enable_api_server_rules` lehnt ein Einschalten mit gewählten Regeln
+  ab. Die Oberfläche fragt vor dem ersten Hochladen und beim Einschalten.
+- **Import.** Ein importiertes Backup setzt `run_on_server` immer zurück.
 - **Fremde Regeln bleiben unberührt.** Was nicht von einem Link stammt, wird nur
   gelistet. Outlook-Regeln von Satchel tragen das Präfix `Satchel: `.
 - **Mock-Parität.** `crates/satchel-core/tests/fixtures/server_rule_cases.json`

@@ -6,7 +6,7 @@ import RuleBuilder from './RuleBuilder.vue';
 const backend = vi.hoisted(() => ({
   backendListRules: vi.fn(), backendUpsertRule: vi.fn(), backendDeleteRule: vi.fn(),
   backendRunRulesForThread: vi.fn(), backendRunRulesForThreads: vi.fn(),
-  backendGetServerRulesOverview: vi.fn(), backendListMailboxes: vi.fn(), backendResumeRuleForwarding: vi.fn(),
+  backendGetServerRulesOverview: vi.fn(), backendAcknowledgeGmailMatching: vi.fn(), backendListMailboxes: vi.fn(), backendResumeRuleForwarding: vi.fn(),
 }));
 vi.mock('@/services/backend', () => backend);
 const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>(), unlisten: vi.fn() }));
@@ -162,12 +162,19 @@ function gmailRule(overrides: Record<string, unknown> = {}) {
 }
 const gmailPlacement = (overrides: Record<string, unknown> = {}) => ({
   rule_id: 'g', server_account_ids: [], local_reason: null, pending: false, api_eligible: true,
-  api_unsupported: null, api_inexact: true, conflicts: [], errors: [], ...overrides,
+  api_unsupported: null, api_inexact: true, conflicts: [], errors: [], actions: [], ...overrides,
 });
 
-it('asks before a rule runs on Gmail, and only then uploads it', async () => {
+const gmailAccount = (overrides: Record<string, unknown> = {}) => ({
+  account_id: 'work', display_name: 'Work', provider: 'gmail', enabled: true,
+  gmail_matching_acknowledged: false, ...overrides,
+});
+
+it('asks before the first rule runs on a Gmail account, and only then uploads it', async () => {
   backend.backendListRules.mockResolvedValue([gmailRule()]);
-  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [], api_accounts: [], rules: [gmailPlacement()] });
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount()], rules: [gmailPlacement()],
+  });
   backend.backendUpsertRule.mockResolvedValue({});
   const wrapper = mount(RuleBuilder);
   await flushPromises();
@@ -182,10 +189,36 @@ it('asks before a rule runs on Gmail, and only then uploads it', async () => {
     detail: expect.stringContaining('plus address'),
   }));
   expect(backend.backendUpsertRule).not.toHaveBeenCalled();
+  expect(backend.backendAcknowledgeGmailMatching).not.toHaveBeenCalled();
 
   confirm.mockResolvedValueOnce(true);
   await toggle().setValue(true);
   await flushPromises();
+  expect(backend.backendAcknowledgeGmailMatching).toHaveBeenCalledWith('work');
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'g', run_on_server: true }));
+});
+
+it('asks even when no placement says the rule is inexact, and not again once confirmed', async () => {
+  backend.backendListRules.mockResolvedValue([gmailRule()]);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount()], rules: [gmailPlacement({ api_inexact: false })],
+  });
+  backend.backendUpsertRule.mockResolvedValue({});
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  confirm.mockResolvedValue(false);
+  await wrapper.get('[data-testid="rule-server-choice"] input').setValue(true);
+  await flushPromises();
+  expect(confirm).toHaveBeenCalledTimes(1);
+
+  confirm.mockClear();
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount({ gmail_matching_acknowledged: true })],
+    rules: [gmailPlacement({ api_inexact: false })],
+  });
+  await wrapper.get('[data-testid="rule-server-choice"] input').setValue(true);
+  await flushPromises();
+  expect(confirm).not.toHaveBeenCalled();
   expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'g', run_on_server: true }));
 });
 
@@ -195,7 +228,7 @@ it('does not ask for a rule the provider matches the way Satchel does, and label
     gmailRule({ id: 'g', run_on_server: true }),
   ]);
   backend.backendGetServerRulesOverview.mockResolvedValue({
-    accounts: [], api_accounts: [],
+    accounts: [], api_accounts: [gmailAccount({ provider: 'outlook' })],
     rules: [gmailPlacement({ rule_id: 'o', api_inexact: false }), gmailPlacement({ server_account_ids: ['work'] })],
   });
   backend.backendUpsertRule.mockResolvedValue({});

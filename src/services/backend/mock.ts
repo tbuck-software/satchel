@@ -1,9 +1,6 @@
 import { t } from '@/i18n/runtime';
-<<<<<<< HEAD
 import { normalizeVipAddress } from '@/utils/vipAddress';
-=======
 import { emitLocalBackendEvent } from '@/services/appEvents';
->>>>>>> 51ffa71d (feat(rules): Gmail matching confirmation, inexact labels, completion event in the mock)
 import type { BackendTraySnapshot } from './system';
 import { MOCK_PDF_BASE64 } from './mockPdf';
 import {
@@ -3511,6 +3508,13 @@ const handlers: Record<string, Handler> = {
   enable_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), true),
   disable_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), false),
   sync_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), null),
+  acknowledge_gmail_matching: ({ accountId }) => {
+    if (!apiAccounts().some((account) => account.id === String(accountId))) {
+      throw new Error('backend.errors.serverRules.unsupported');
+    }
+    apiState(String(accountId)).gmailAcknowledged = true;
+    return mockServerRulesOverview();
+  },
   resolve_api_server_rule: ({ accountId, ruleId, resolution }) =>
     mockResolveApiRule(String(accountId), String(ruleId), String(resolution)),
   list_certificate_exceptions: () => certificateExceptions.filter((exception) => Date.parse(exception.expires_at) > Date.now()),
@@ -3735,6 +3739,8 @@ interface MockApiRules {
   syncing: boolean;
   /** Turned off, but the provider has not confirmed that every copy is gone. */
   cleanupPending: boolean;
+  /** Gmail: the person confirmed Gmail's own matching for this account. */
+  gmailAcknowledged: boolean;
   /** Rule id -> the copy the provider holds. */
   links: Record<string, MockApiLink>;
 }
@@ -3753,7 +3759,8 @@ function apiAccounts() {
 
 function apiState(accountId: string): MockApiRules {
   mockApiRules[accountId] ??= {
-    enabled: false, lastSyncAt: null, error: null, syncing: false, cleanupPending: false, links: {},
+    enabled: false, lastSyncAt: null, error: null, syncing: false, cleanupPending: false,
+    gmailAcknowledged: false, links: {},
   };
   return mockApiRules[accountId]!;
 }
@@ -3947,17 +3954,20 @@ function mockSettleApiSync(accountId: string) {
   }
   state.error = null;
   if (!state.enabled) {
-    // Copies in conflict stay: they were changed at the provider.
-    state.links = Object.fromEntries(Object.entries(state.links).filter(([, link]) => link.conflict !== null));
+    // A copy the person asked to restore is removed with the rest; the ones
+    // that need a decision stay, as does the memory of a release.
+    state.links = Object.fromEntries(Object.entries(state.links)
+      .filter(([, link]) => link.conflict !== null && link.conflict !== 'restore'));
     state.cleanupPending = mockHoldsCopy(state);
     return;
   }
-  const plan = apiPlanFor(account);
+  // Nothing goes to Gmail before the person confirmed its matching.
+  const plan = account.provider === 'gmail' && !state.gmailAcknowledged ? new Map() : apiPlanFor(account);
   const next: Record<string, MockApiLink> = {};
   for (const [ruleId, link] of Object.entries(state.links)) {
-    const chosen = mockRules.some((rule) => rule.id === ruleId && rule.run_on_server && apiInScope(accountId, rule));
+    // A release ends only when the rule is deleted, not when its scope changes.
     if (link.conflict === 'drifted' || link.conflict === 'unresolved') next[ruleId] = link;
-    else if (link.conflict === 'released' && chosen) next[ruleId] = link;
+    else if (link.conflict === 'released' && mockRules.some((rule) => rule.id === ruleId)) next[ruleId] = link;
   }
   for (const [ruleId, mapped] of plan) {
     if (!('body' in mapped)) continue;
@@ -4007,6 +4017,10 @@ function mockSetApiRules(accountId: string, enabled: boolean | null) {
   const account = apiAccounts().find((entry) => entry.id === accountId);
   if (!account) throw new Error('backend.errors.serverRules.unsupported');
   const state = apiState(accountId);
+  if (enabled === true && account.provider === 'gmail' && !state.gmailAcknowledged
+    && mockRules.some((rule) => rule.run_on_server && apiInScope(accountId, rule))) {
+    throw new Error('backend.errors.serverRules.gmailMatchingUnconfirmed');
+  }
   if (enabled !== null) {
     state.enabled = enabled;
     if (!enabled) state.cleanupPending = mockHoldsCopy(state);
@@ -4018,9 +4032,14 @@ function mockSetApiRules(accountId: string, enabled: boolean | null) {
 function mockResolveApiRule(accountId: string, ruleId: string, resolution: string) {
   const state = apiState(accountId);
   const link = state.links[ruleId];
-  const allowed = link?.conflict === 'drifted' || (link?.conflict === 'unresolved' && resolution === 'release');
-  if (!link || !allowed || (resolution !== 'restore' && resolution !== 'release')) {
-    throw new Error('backend.errors.serverRules.noConflict');
+  const allowed = link?.conflict === 'drifted' && (resolution === 'restore' || resolution === 'release')
+    || (link?.conflict === 'unresolved' && (resolution === 'release' || resolution === 'retry'));
+  if (!link || !allowed) throw new Error('backend.errors.serverRules.noConflict');
+  // Forgetting a lost create: the next sync makes the copy anew.
+  if (resolution === 'retry') {
+    delete state.links[ruleId];
+    mockQueueApiSync(accountId);
+    return mockServerRulesOverview();
   }
   // Letting go is remembered: the rule is not uploaded again until chosen anew.
   if (resolution === 'release') state.links[ruleId] = { fingerprint: '', conflict: 'released' };
@@ -4122,6 +4141,7 @@ function mockServerRulesOverview() {
         last_sync_at: state.lastSyncAt,
         last_error: state.error,
         cleanup_pending: state.cleanupPending,
+        gmail_matching_acknowledged: state.gmailAcknowledged,
         conflicts: Object.entries(state.links)
           .filter(([, link]) => link.conflict === 'drifted' || link.conflict === 'unresolved')
           .map(([ruleId, link]) => ({ rule_id: ruleId, rule_name: names.get(ruleId) ?? null, kind: link.conflict })),

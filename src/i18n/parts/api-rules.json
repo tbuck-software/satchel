@@ -8,7 +8,9 @@
           "remoteRejected": "The provider rejected this rule.",
           "syncFailed": "The rules could not be sent to the provider. Satchel tries again.",
           "unsupported": "This account's provider has no server rules.",
-          "noConflict": "This rule has nothing waiting for a decision."
+          "noConflict": "This rule has nothing waiting for a decision.",
+          "changed": "This rule was changed at the provider, so Satchel left it alone.",
+          "gmailMatchingUnconfirmed": "Confirm how Gmail matches senders for this account before turning on server rules."
         }
       }
     },
@@ -71,12 +73,13 @@
         "chooseHint": "Nothing is sent to the provider until you choose “Also run at the provider” for a rule in Rules.",
         "cleanupDetail": "Satchel's rules are being removed at the provider. This is done when the provider confirms it.",
         "conflictsTitle": "Rules that need a decision",
-        "conflictsHint": "Satchel does not overwrite a rule that was changed at the provider. Restore puts Satchel's version back; Stop managing leaves the rule at the provider as it is.",
+        "conflictsHint": "Satchel does not overwrite a rule that was changed at the provider. “Restore Satchel's version” puts it back; “Stop managing” leaves the rule at the provider as it is; “Create again” forgets a copy Satchel cannot identify and makes a new one.",
         "conflictDrifted": "Changed at the provider: {rule}",
-        "conflictUnresolved": "More than one new rule at the provider matches: {rule}",
+        "conflictUnresolved": "Satchel cannot tell whether a new rule at the provider is its copy: {rule}",
         "deletedRule": "a rule that was removed here",
         "restore": "Restore Satchel's version",
-        "release": "Stop managing"
+        "release": "Stop managing",
+        "retry": "Create again"
       },
       "rules": {
         "placement": {
@@ -115,7 +118,9 @@
           "remoteRejected": "Der Anbieter hat diese Regel abgelehnt.",
           "syncFailed": "Die Regeln konnten nicht an den Anbieter gesendet werden. Satchel versucht es erneut.",
           "unsupported": "Der Anbieter dieses Kontos kennt keine Serverregeln.",
-          "noConflict": "Bei dieser Regel wartet nichts auf eine Entscheidung."
+          "noConflict": "Bei dieser Regel wartet nichts auf eine Entscheidung.",
+          "changed": "Diese Regel wurde beim Anbieter geändert, deshalb hat Satchel sie unverändert gelassen.",
+          "gmailMatchingUnconfirmed": "Bestätige zuerst, wie Gmail Absender für dieses Konto abgleicht, bevor du Server-Regeln einschaltest."
         }
       }
     },
@@ -178,12 +183,13 @@
         "chooseHint": "Beim Anbieter landet nichts, bis du bei einer Regel unter „Regeln“ „Auch beim Anbieter ausführen“ wählst.",
         "cleanupDetail": "Satchels Regeln werden beim Anbieter entfernt. Fertig ist es, wenn der Anbieter es bestätigt.",
         "conflictsTitle": "Regeln, die eine Entscheidung brauchen",
-        "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist.",
+        "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist; „Neu anlegen“ vergisst eine Kopie, die Satchel nicht zuordnen kann, und legt eine neue an.",
         "conflictDrifted": "Beim Anbieter geändert: {rule}",
-        "conflictUnresolved": "Mehr als eine neue Regel beim Anbieter passt: {rule}",
+        "conflictUnresolved": "Satchel kann nicht erkennen, ob eine neue Regel beim Anbieter seine Kopie ist: {rule}",
         "deletedRule": "eine hier entfernte Regel",
         "restore": "Satchels Version wiederherstellen",
-        "release": "Nicht mehr verwalten"
+        "release": "Nicht mehr verwalten",
+        "retry": "Neu anlegen"
       },
       "rules": {
         "placement": {
