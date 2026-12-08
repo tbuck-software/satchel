@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import ModalShell from '@/components/ui/ModalShell.vue';
 import { useDismissableOnTop } from '@/composables/useDismissable';
@@ -9,10 +9,12 @@ import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecur
 const { state, answer } = useRecurrenceScope();
 const choice = ref<RecurrenceScope>('this');
 
-const scopes: RecurrenceScope[] = ['this', 'following', 'all'];
+const scopes = computed<RecurrenceScope[]>(() => (
+  state.pending?.seriesMaster ? ['all'] : ['this', 'following', 'all']
+));
 
 watch(() => state.pending, (pending) => {
-  if (pending) choice.value = 'this';
+  if (pending) choice.value = scopes.value[0]!;
 });
 
 useDismissableOnTop(() => state.pending !== null, () => answer(null));
@@ -40,7 +42,7 @@ useDismissableOnTop(() => state.pending !== null, () => answer(null));
               type="radio"
               name="recurrence-scope"
               :value="scope"
-              :autofocus="scope === 'this'"
+              :autofocus="scope === scopes[0]"
             />
             <span class="scope__label">
               <span v-if="scope === 'this'">{{ $t('calendar.scope.this') }}</span>

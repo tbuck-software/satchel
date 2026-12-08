@@ -1842,3 +1842,33 @@ fn a_finite_series_gets_a_timezone_through_its_last_occurrence() {
     assert!(!timezone.contains("RRULE"), "{timezone}");
     assert!(timezone.contains("DTSTART:2037"), "{timezone}");
 }
+
+#[tokio::test]
+async fn a_series_that_cannot_be_expanded_is_listed_as_its_master() {
+    let pool = pool().await;
+    create_event(&pool, input()).await;
+    let resource = |event: &str, zone: &str| {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{zone}BEGIN:VEVENT\r\nUID:series\r\nDTSTART:20260328T100000Z\r\nDTEND:20260328T110000Z\r\n{event}END:VEVENT\r\nEND:VCALENDAR\r\n")
+    };
+    // A rule Satchel cannot follow, then a single event whose zone has a rule.
+    let cases = [
+        (resource("RRULE:FREQ=SECONDLY\r\n", ""), 2),
+        (
+            resource(
+                "",
+                "BEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:STANDARD\r\nRRULE:FREQ=YEARLY\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n",
+            ),
+            0,
+        ),
+    ];
+    for (raw, instance) in cases {
+        sqlx::query("UPDATE calendar_events SET uid = 'series', raw_ics = ? WHERE id = 'event'")
+            .bind(raw)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let listed = list_events(&pool, Some("a")).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].recurrence_instance, instance);
+    }
+}

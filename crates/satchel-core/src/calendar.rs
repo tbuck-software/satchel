@@ -635,13 +635,17 @@ pub async fn list_events(
     }
     let after = Utc::now() - Duration::days(EXPAND_PAST_DAYS);
     let mut listed = Vec::with_capacity(events.len());
-    for event in events {
-        match series
-            .get(&event.id)
-            .and_then(|raw| expand_series(&event, raw, after))
-        {
+    for mut event in events {
+        let raw = series.get(&event.id);
+        match raw.and_then(|raw| expand_series(&event, raw, after)) {
             Some(occurrences) => listed.extend(occurrences),
-            None => listed.push(event),
+            None => {
+                // A series that cannot be expanded is only changed as a whole.
+                if raw.is_some_and(|raw| ics_series::is_series(raw, &event.uid).unwrap_or(false)) {
+                    event.recurrence_instance = 2;
+                }
+                listed.push(event);
+            }
         }
     }
     listed.sort_by(|a, b| a.starts_at.cmp(&b.starts_at));

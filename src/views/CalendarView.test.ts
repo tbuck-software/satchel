@@ -636,6 +636,11 @@ describe('CalendarView', () => {
 
     afterEach(() => useRecurrenceScope().answer(null));
 
+    it('asks about a series master as the whole series only', async () => {
+      await deleteSeries(2);
+      expect(useRecurrenceScope().state.pending?.seriesMaster).toBe(true);
+    });
+
     it('reports a split that is still running as information and reloads', async () => {
       harness.invites!.deleteEvent.mockRejectedValueOnce(new Error('backend.errors.calendarSplitPending'));
       await deleteSeries(1);

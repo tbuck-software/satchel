@@ -302,7 +302,7 @@ async function removeItem(item: CalendarItem) {
   // One occurrence of a series asks which part to delete instead of yes/no.
   let scope: RecurrenceScope | undefined;
   if (item.occurrence) {
-    const picked = await scopeQuestion.ask('delete', invites.events.find((event) => event.id === item.id)?.source);
+    const picked = await scopeQuestion.ask('delete', isSeriesMaster(item.id));
     if (!picked) {
       selected.value = shown;
       return;
@@ -330,6 +330,10 @@ async function removeItem(item: CalendarItem) {
     if (await splitStillRunning(err)) return;
     toast.error(t('calendar.toast.deleteFailed', { error: backendErrorLabel(err) }));
   }
+}
+
+function isSeriesMaster(id: string): boolean {
+  return invites.events.find((event) => event.id === id)?.recurrence_instance === 2;
 }
 
 /** The change is stored and finishes on its own: not a failure to retry. */
@@ -509,7 +513,7 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
   // One occurrence of a series asks which part the change reaches.
   let scope: RecurrenceScope = 'this';
   if (payload.id && draft?.occurrence) {
-    const picked = await scopeQuestion.ask('edit', invites.events.find((event) => event.id === payload.id)?.source);
+    const picked = await scopeQuestion.ask('edit', isSeriesMaster(payload.id));
     if (!picked) return false;
     scope = picked;
   }

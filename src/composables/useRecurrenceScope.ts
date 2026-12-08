@@ -7,8 +7,8 @@ export type RecurrenceScopeAction = 'edit' | 'delete';
 
 interface PendingScope {
   action: RecurrenceScopeAction;
-  /** The event's source; "this and following" is offered for `local` only. */
-  source?: string;
+  /** The row stands for the whole series, so no narrower scope applies. */
+  seriesMaster: boolean;
   resolve: (scope: RecurrenceScope | null) => void;
 }
 
@@ -20,11 +20,11 @@ const state = reactive({ pending: null as PendingScope | null });
  * but the confirming button answers `null`, which callers read as "stop".
  */
 export function useRecurrenceScope() {
-  function ask(action: RecurrenceScopeAction, source?: string): Promise<RecurrenceScope | null> {
+  function ask(action: RecurrenceScopeAction, seriesMaster = false): Promise<RecurrenceScope | null> {
     // A newer question would otherwise orphan the first one's promise.
     state.pending?.resolve(null);
     return new Promise((resolve) => {
-      state.pending = { action, source, resolve };
+      state.pending = { action, seriesMaster, resolve };
     });
   }
 

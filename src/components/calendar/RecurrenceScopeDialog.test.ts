@@ -37,6 +37,14 @@ describe('recurrence scope dialog', () => {
     expect(wrapper!.find('.scope').exists()).toBe(false);
   });
 
+  it('offers only the whole series for its master row, preselected', async () => {
+    const answer = useRecurrenceScope().ask('edit', true);
+    await wrapper!.vm.$nextTick();
+    expect(values()).toEqual(['all']);
+    await wrapper!.find('form').trigger('submit');
+    await expect(answer).resolves.toBe('all');
+  });
+
   it('answers this for a plain confirm and starts from this again on the next question', async () => {
     const first = useRecurrenceScope().ask('delete');
     await wrapper!.vm.$nextTick();
