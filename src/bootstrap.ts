@@ -1020,15 +1020,12 @@ export function useAppBootstrap(): void {
             }),
           },
           {
-            // Elsewhere the click is not observable through the plugin, so
-            // the in-app toast is the way to open the event.
+            // Elsewhere the click is not observable, so the in-app toast opens the event.
             name: 'calendar:reminder',
             register: () => mod.listen<CalendarReminderPayload>('calendar:reminder', async (event) => {
-              const reminder = event.payload;
-              if (!reminder?.event_id) return;
-              // Strings, store and toast load with the first reminder, not at startup.
+              if (!event.payload?.event_id) return;
               const { showCalendarReminder } = await import('@/utils/calendarReminderToast');
-              showCalendarReminder(reminder, (name) => router.push({ name }));
+              showCalendarReminder(event.payload, (name) => router.push({ name }));
             }),
           },
           {

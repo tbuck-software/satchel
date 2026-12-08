@@ -376,6 +376,8 @@ async function deleteWithGrant(item: CalendarItem, scope: RecurrenceScope | unde
     if (!confirmed || !await grantWriteAccess(accountId)) throw err;
     await invites.deleteEvent(item.id, scope);
   }
+  // A series delete removes more rows than the one asked for.
+  if (scope && scope !== 'this') await invites.load();
 }
 
 const writeAccessMissing = computed(() => {
@@ -510,6 +512,8 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
       if (!confirmed || !await grantWriteAccess(accountId)) throw err;
       await write();
     }
+    // A series write moves rows beyond the returned one.
+    if (payload.recurrence || (scope && scope !== 'this') || payload.id?.includes('#occ:')) await invites.load();
     if (editorDraft.value === draft) editorDraft.value = null;
     toast.success(t(payload.id ? 'calendar.toast.eventUpdated' : 'calendar.toast.eventCreated'));
     return true;
