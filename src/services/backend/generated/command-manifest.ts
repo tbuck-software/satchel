@@ -743,6 +743,17 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "disable_api_server_rules": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "disable_server_rules": {
             "kind": "object",
             "fields": {
@@ -837,6 +848,17 @@ export default {
             "kind": "object",
             "fields": {
                 "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "enable_api_server_rules": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -2906,6 +2928,17 @@ export default {
         "stop_inline_image_backfill": {
             "kind": "object",
             "fields": {}
+        },
+        "sync_api_server_rules": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
         },
         "sync_contact_avatars": {
             "kind": "object",

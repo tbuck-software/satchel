@@ -107,5 +107,7 @@ pub async fn delete_folder(
         .await?;
     // A rule that moved into it can no longer run on the server.
     crate::commands::rules::spawn_server_rules_push(pool.inner().clone());
+    crate::commands::server_rules::request_api_sync_for_rules(pool.inner(), state.queue.as_ref())
+        .await;
     Ok(())
 }

@@ -155,6 +155,9 @@ impl ActionExecutor for TauriExecutor {
                 )
                 .await
             }
+            satchel_core::sync::queue::ACTION_SERVER_RULES_SYNC => {
+                satchel_core::server_rules::remote::sync::execute(&self.pool, action).await
+            }
             other => Err(format!("unknown action_type `{other}`").into()),
         }
     }

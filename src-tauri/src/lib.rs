@@ -402,6 +402,7 @@ pub fn run() {
             sync::maintenance::spawn_maintenance_worker(pool.clone(), checkpoint_pool, app_handle.clone());
             sync::maintenance::spawn_snooze_worker(pool.clone(), app_handle.clone());
             commands::server_rules::spawn_retry_worker(pool.clone());
+            commands::server_rules::spawn_api_rules_worker(pool.clone(), state.queue.clone());
             sync::maintenance::spawn_followup_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_task_reminder_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
@@ -951,6 +952,9 @@ pub fn run() {
             commands::server_rules::set_server_rules_endpoint,
             commands::server_rules::enable_server_rules,
             commands::server_rules::disable_server_rules,
+            commands::server_rules::enable_api_server_rules,
+            commands::server_rules::disable_api_server_rules,
+            commands::server_rules::sync_api_server_rules,
             commands::webhooks::list_webhooks,
             commands::webhooks::upsert_webhook,
             commands::webhooks::delete_webhook,
