@@ -10,7 +10,7 @@ const { state, answer } = useRecurrenceScope();
 const choice = ref<RecurrenceScope>('this');
 
 // Only local calendars split a series: a remote split would need a persisted
-// two-phase operation (docs/adr/0025-serie-ab-hier-nur-lokal.md).
+// two-phase operation (docs/adr/0027-serie-ab-hier-nur-lokal.md).
 const scopes = computed<RecurrenceScope[]>(() => (
   state.pending?.source === 'local' ? ['this', 'following', 'all'] : ['this', 'all']
 ));

@@ -1,7 +1,7 @@
 //! Editing and deleting occurrences of a series kept in a CalDAV (or local)
 //! resource: one occurrence (override or EXDATE) or the whole series. "This and
 //! following" exists for local calendars only: a remote split needs a
-//! persisted two-phase operation (docs/adr/0025-serie-ab-hier-nur-lokal.md).
+//! persisted two-phase operation (docs/adr/0027-serie-ab-hier-nur-lokal.md).
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
