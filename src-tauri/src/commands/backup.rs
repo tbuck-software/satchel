@@ -1739,12 +1739,9 @@ async fn import_parsed_message_inner(
     .bind(&remote_id)
     .bind(raw_size as i64)
     .bind(&parsed.raw_headers)
-    .bind(
-        parsed
-            .raw_headers
-            .as_deref()
-            .and_then(crate::providers::traits::list_id_from_headers),
-    )
+    .bind(crate::providers::traits::list_id_from_headers(
+        &parsed.raw_headers,
+    ))
     .bind(&now)
     .bind(&now)
     .execute(&mut *tx)
