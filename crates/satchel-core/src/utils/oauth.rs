@@ -30,6 +30,11 @@ pub const OUTLOOK_CALENDAR_SCOPE: &str = "https://graph.microsoft.com/Calendars.
 
 /// Write access to Outlook contacts; replaces `Contacts.Read` once granted.
 pub const OUTLOOK_CONTACTS_WRITE_SCOPE: &str = "https://graph.microsoft.com/Contacts.ReadWrite";
+/// Create and delete the signed-in user's Gmail filters. Requested only when
+/// someone turns on server rules for the account.
+pub const GOOGLE_SETTINGS_SCOPE: &str = "https://www.googleapis.com/auth/gmail.settings.basic";
+/// Read and write Outlook mailbox settings, which hold the inbox rules.
+pub const OUTLOOK_RULES_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
 
 /// Scopes every Outlook sign-in asks for: identity, refresh, mail and contacts.
 const OUTLOOK_BASE_SCOPES: [&str; 7] = [
@@ -63,6 +68,8 @@ pub enum OAuthPurpose {
     /// Contact write access on top of the read grant.
     #[serde(rename = "contacts_write")]
     ContactsWrite,
+    /// Server-side rules: Gmail filters, Outlook inbox rules.
+    Rules,
 }
 
 impl OAuthPurpose {
@@ -73,6 +80,7 @@ impl OAuthPurpose {
             "contacts_write" => Ok(Self::ContactsWrite),
             "calendar" => Ok(Self::Calendar),
             "calendar_write" => Ok(Self::CalendarWrite),
+            "rules" => Ok(Self::Rules),
             _ => Err("unsupported OAuth purpose".into()),
         }
     }
@@ -103,6 +111,7 @@ pub fn configure_google_grants(
         GOOGLE_OTHER_CONTACTS_SCOPE,
         GOOGLE_CALENDAR_SCOPE,
         GOOGLE_CALENDAR_WRITE_SCOPE,
+        GOOGLE_SETTINGS_SCOPE,
     ] {
         if previous_scopes
             .split_whitespace()
@@ -115,6 +124,7 @@ pub fn configure_google_grants(
                     | (OAuthPurpose::Calendar, GOOGLE_CALENDAR_SCOPE)
                     | (OAuthPurpose::CalendarWrite, GOOGLE_CALENDAR_SCOPE)
                     | (OAuthPurpose::CalendarWrite, GOOGLE_CALENDAR_WRITE_SCOPE)
+                    | (OAuthPurpose::Rules, GOOGLE_SETTINGS_SCOPE)
             )
         {
             config.scopes.push(scope);
@@ -148,6 +158,13 @@ pub fn configure_outlook_grants(
         .unwrap_or(false);
     if purpose == OAuthPurpose::ContactsWrite || contacts_write_granted {
         config.scopes.push(OUTLOOK_CONTACTS_WRITE_SCOPE);
+    }
+    let rules_granted = previous
+        .filter(|stored| stored.client_id.as_deref() == Some(&config.client_id))
+        .and_then(|stored| outlook_scope_in(stored.scope.as_deref(), OUTLOOK_RULES_SCOPE))
+        .unwrap_or(false);
+    if purpose == OAuthPurpose::Rules || rules_granted {
+        config.scopes.push(OUTLOOK_RULES_SCOPE);
     }
 }
 
@@ -199,6 +216,11 @@ pub fn validate_outlook_grant(
     ) && outlook_scope_in(token.scope.as_deref(), OUTLOOK_CALENDAR_SCOPE) != Some(true)
     {
         return Err("backend.errors.oauthCalendarPermissionRequired");
+    }
+    if request.purpose == OAuthPurpose::Rules
+        && outlook_scope_in(token.scope.as_deref(), OUTLOOK_RULES_SCOPE) != Some(true)
+    {
+        return Err("backend.errors.oauthRulesPermissionRequired");
     }
     Ok(())
 }
@@ -268,6 +290,9 @@ pub fn validate_google_grant(
             if !has(GOOGLE_CALENDAR_WRITE_SCOPE) || !has(GOOGLE_CALENDAR_SCOPE) =>
         {
             Err("backend.errors.oauthCalendarPermissionRequired")
+        }
+        OAuthPurpose::Rules if !has(GOOGLE_SETTINGS_SCOPE) => {
+            Err("backend.errors.oauthRulesPermissionRequired")
         }
         _ => Ok(()),
     }

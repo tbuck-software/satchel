@@ -155,6 +155,13 @@ impl ActionExecutor for TauriExecutor {
                 )
                 .await
             }
+            satchel_core::sync::queue::ACTION_SERVER_RULES_SYNC => {
+                let result =
+                    satchel_core::server_rules::remote::sync::execute(&self.pool, action).await;
+                // The open settings screen reads the outcome, a failure included.
+                let _ = self.app.emit("server-rules:changed", ());
+                result
+            }
             other => Err(format!("unknown action_type `{other}`").into()),
         }
     }

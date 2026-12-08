@@ -8,6 +8,12 @@ use crate::commands::error::{CommandError, CommandResult};
 use satchel_core::db::server_rules::{ServerRulesRepository, ServerRulesState};
 use satchel_core::providers::managesieve::SieveTls;
 use satchel_core::server_rules::compiler::LocalReason;
+use satchel_core::server_rules::remote::{
+    self,
+    store::{self as api_store, AccountState as ApiState},
+    sync::{self as api_sync, AccountContext},
+    ApiKind, ForeignRule,
+};
 use satchel_core::server_rules::service::{self, ServiceError};
 use satchel_core::server_rules::ActivationChoice;
 
@@ -84,6 +90,32 @@ pub struct RulePlacementDto {
     /// Per action, in the rule's order. Empty when no account the rule
     /// applies to has server rules on.
     pub actions: Vec<ActionPlacementDto>,
+    /// Provider refusals of this rule, per account.
+    pub errors: Vec<RuleServerErrorDto>,
+    /// A copy at the provider needs the person (changed there, or unclear
+    /// which rule is Satchel's), per account.
+    pub conflicts: Vec<RuleConflictDto>,
+    /// An enabled Gmail or Outlook account is in the rule's scope, so the
+    /// rule can be chosen to run on the server.
+    pub api_eligible: bool,
+    /// Why the rule cannot run on the server of such an account.
+    pub api_unsupported: Option<LocalReasonDto>,
+    /// The provider matches the rule on its own terms (Gmail's sender), so
+    /// other mail can match than in Satchel: the person confirms that when
+    /// choosing it, and the rule says so afterwards.
+    pub api_inexact: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct RuleConflictDto {
+    pub account_id: String,
+    /// `drifted` or `unresolved`.
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,7 +140,95 @@ pub struct ActionPlacementDto {
 )]
 pub struct ServerRulesOverviewDto {
     pub accounts: Vec<ServerRulesAccountDto>,
+    /// Gmail and Outlook accounts, whose rules run on the provider (ADR 0026).
+    pub api_accounts: Vec<ApiRulesAccountDto>,
     pub rules: Vec<RulePlacementDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct RuleFactDto {
+    /// A stable name the UI translates (`from`, `subject`, `archive`, …).
+    pub kind: String,
+    pub value: Option<String>,
+    /// Whether a Satchel rule can say the same.
+    pub mappable: bool,
+}
+
+/// A rule on the provider that Satchel did not create. Read-only.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct ForeignRuleDto {
+    pub remote_id: String,
+    pub name: Option<String>,
+    pub enabled: bool,
+    pub conditions: Vec<RuleFactDto>,
+    pub actions: Vec<RuleFactDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct ApiRulesAccountDto {
+    pub account_id: String,
+    pub display_name: String,
+    pub email: String,
+    /// `gmail` or `outlook`.
+    pub provider: String,
+    pub enabled: bool,
+    /// A change is queued or running.
+    pub syncing: bool,
+    pub synced_rule_count: u32,
+    pub last_sync_at: Option<String>,
+    /// A message key. `backend.errors.serverRules.scopeMissing` means the
+    /// account has to grant the permission again.
+    pub last_error: Option<String>,
+    /// Turned off, but the provider has not confirmed that every copy is
+    /// gone.
+    pub cleanup_pending: bool,
+    /// Gmail only: the person confirmed that Gmail matches `from` on its own
+    /// terms. Nothing is uploaded to the account before.
+    pub gmail_matching_acknowledged: bool,
+    /// Copies that need the person: changed at the provider, or unclear.
+    pub conflicts: Vec<ApiRuleConflictDto>,
+    pub foreign_rules: Vec<ForeignRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct ApiRuleConflictDto {
+    pub rule_id: String,
+    /// The local rule's name; `None` when it is gone.
+    pub rule_name: Option<String>,
+    /// `drifted` or `unresolved`.
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct RuleServerErrorDto {
+    pub account_id: String,
+    /// A message key.
+    pub message_key: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -251,9 +371,41 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
                 .map_err(db_error)?,
         );
     }
-    let placements = service::placements(&rules, &states, &folders)
-        .into_iter()
-        .map(|placement| RulePlacementDto {
+    let api = api_overview(pool, &rules).await?;
+    let mut errors = api.errors;
+    let mut conflicts = api.conflicts;
+    let facts: std::collections::HashMap<String, (bool, Option<LocalReasonDto>, bool)> = api
+        .placements
+        .iter()
+        .map(|placed| {
+            (
+                placed.placement.rule_id.clone(),
+                (
+                    placed.eligible,
+                    placed.unsupported.clone().map(reason_dto),
+                    placed.inexact,
+                ),
+            )
+        })
+        .collect();
+    let sieve = service::placements(&rules, &states, &folders);
+    let placements = remote::sync::merge_placements(
+        sieve,
+        api.placements
+            .into_iter()
+            .map(|placed| placed.placement)
+            .collect(),
+    )
+    .into_iter()
+    .map(|placement| {
+        let (api_eligible, api_unsupported, api_inexact) =
+            facts.get(&placement.rule_id).cloned().unwrap_or_default();
+        RulePlacementDto {
+            errors: errors.remove(&placement.rule_id).unwrap_or_default(),
+            conflicts: conflicts.remove(&placement.rule_id).unwrap_or_default(),
+            api_eligible,
+            api_unsupported,
+            api_inexact,
             rule_id: placement.rule_id,
             server_account_ids: placement.server_account_ids,
             local_reason: placement.local_reason.map(reason_dto),
@@ -276,9 +428,11 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
                     },
                 })
                 .collect(),
-        })
-        .collect();
+        }
+    })
+    .collect();
     Ok(ServerRulesOverviewDto {
+        api_accounts: api.accounts,
         accounts: states
             .into_iter()
             .zip(imap_accounts)
@@ -448,6 +602,352 @@ pub async fn push_vacation(
         ));
     }
     Ok(())
+}
+
+struct ApiOverview {
+    accounts: Vec<ApiRulesAccountDto>,
+    placements: Vec<api_sync::ApiRulePlacement>,
+    errors: std::collections::HashMap<String, Vec<RuleServerErrorDto>>,
+    conflicts: std::collections::HashMap<String, Vec<RuleConflictDto>>,
+}
+
+fn foreign_dto(rule: ForeignRule) -> ForeignRuleDto {
+    let facts = |facts: Vec<remote::Fact>| {
+        facts
+            .into_iter()
+            .map(|fact| RuleFactDto {
+                kind: fact.kind,
+                value: fact.value,
+                mappable: fact.mappable,
+            })
+            .collect()
+    };
+    ForeignRuleDto {
+        remote_id: rule.remote_id,
+        name: rule.name,
+        enabled: rule.enabled,
+        conditions: facts(rule.conditions),
+        actions: facts(rule.actions),
+    }
+}
+
+/// Gmail and Outlook accounts with what their last sync found, and where each
+/// rule runs on them.
+async fn api_overview(
+    pool: &SqlitePool,
+    rules: &[satchel_core::server_rules::compiler::RuleSpec],
+) -> Result<ApiOverview, CommandError> {
+    let accounts: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, COALESCE(label, display_name), email, provider FROM accounts
+         WHERE lower(provider) IN ('gmail', 'outlook') ORDER BY created_at, id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let links = api_store::all_links(pool).await.map_err(db_error)?;
+    let opted = api_store::opted_in_rule_ids(pool).await.map_err(db_error)?;
+    let names: std::collections::HashMap<&str, &str> = rules
+        .iter()
+        .map(|rule| (rule.id.as_str(), rule.name.as_str()))
+        .collect();
+    let mut contexts = Vec::new();
+    let mut dtos = Vec::new();
+    let mut errors: std::collections::HashMap<String, Vec<RuleServerErrorDto>> = Default::default();
+    let mut conflicts: std::collections::HashMap<String, Vec<RuleConflictDto>> = Default::default();
+    for (id, display_name, email, provider) in accounts {
+        let Some(kind) = ApiKind::for_provider(&provider) else {
+            continue;
+        };
+        let state = api_store::get_account(pool, &id)
+            .await
+            .map_err(db_error)?
+            .unwrap_or_else(|| ApiState::empty(&id));
+        let account_links: Vec<_> = links
+            .iter()
+            .filter(|link| link.account_id == id)
+            .cloned()
+            .collect();
+        let mut account_conflicts = Vec::new();
+        for link in &account_links {
+            if let Some(key) = &link.last_error {
+                errors
+                    .entry(link.rule_id.clone())
+                    .or_default()
+                    .push(RuleServerErrorDto {
+                        account_id: id.clone(),
+                        message_key: key.clone(),
+                    });
+            }
+            if let Some(conflict) = &link.conflict {
+                // A restore the person asked for is on its way, not a conflict.
+                let kind = if conflict == api_store::CONFLICT_UNRESOLVED {
+                    "unresolved"
+                } else {
+                    "drifted"
+                };
+                if !matches!(
+                    conflict.as_str(),
+                    api_store::CONFLICT_RESTORE | api_store::CONFLICT_RELEASED
+                ) {
+                    conflicts
+                        .entry(link.rule_id.clone())
+                        .or_default()
+                        .push(RuleConflictDto {
+                            account_id: id.clone(),
+                            kind: kind.into(),
+                        });
+                    account_conflicts.push(ApiRuleConflictDto {
+                        rule_id: link.rule_id.clone(),
+                        rule_name: names
+                            .get(link.rule_id.as_str())
+                            .map(|name| name.to_string()),
+                        kind: kind.into(),
+                    });
+                }
+            }
+        }
+        let folders = if state.enabled {
+            api_sync::load_folders(pool, &id).await.map_err(db_error)?
+        } else {
+            Default::default()
+        };
+        dtos.push(ApiRulesAccountDto {
+            account_id: id.clone(),
+            display_name,
+            email,
+            provider: provider.to_ascii_lowercase(),
+            enabled: state.enabled,
+            syncing: state.synced_generation < state.generation,
+            synced_rule_count: u32::try_from(
+                account_links
+                    .iter()
+                    .filter(|link| link.remote_id.is_some() && link.conflict.is_none())
+                    .count(),
+            )
+            .unwrap_or(u32::MAX),
+            last_sync_at: state.last_sync_at.clone(),
+            last_error: state.last_error.clone(),
+            cleanup_pending: !state.enabled && account_links.iter().any(|link| link.holds_copy()),
+            gmail_matching_acknowledged: state.gmail_matching_ack_at.is_some(),
+            conflicts: account_conflicts,
+            foreign_rules: state
+                .foreign_rules
+                .iter()
+                .cloned()
+                .map(foreign_dto)
+                .collect(),
+        });
+        contexts.push(AccountContext {
+            state,
+            kind,
+            folders,
+            links: account_links,
+        });
+    }
+    Ok(ApiOverview {
+        accounts: dtos,
+        placements: api_sync::placements(rules, &opted, &contexts),
+        errors,
+        conflicts,
+    })
+}
+
+async fn require_api_account(pool: &SqlitePool, account_id: &str) -> Result<(), CommandError> {
+    let provider: Option<String> =
+        sqlx::query_scalar("SELECT provider FROM accounts WHERE id = ? AND is_active = 1")
+            .bind(account_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_error)?;
+    match provider.as_deref().and_then(ApiKind::for_provider) {
+        Some(_) => Ok(()),
+        None if provider.is_none() => Err(CommandError::new("backend.errors.accountNotFound")),
+        None => Err(CommandError::new("backend.errors.serverRules.unsupported")),
+    }
+}
+
+/// A Gmail account that was not asked yet, and has rules the person chose to
+/// run there: turning it on would upload them.
+async fn gmail_needs_consent(pool: &SqlitePool, account_id: &str) -> Result<bool, CommandError> {
+    let gmail: Option<String> = sqlx::query_scalar(
+        "SELECT provider FROM accounts WHERE id = ? AND lower(provider) = 'gmail'",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    if gmail.is_none() {
+        return Ok(false);
+    }
+    let acknowledged = api_store::get_account(pool, account_id)
+        .await
+        .map_err(db_error)?
+        .is_some_and(|state| state.gmail_matching_ack_at.is_some());
+    if acknowledged {
+        return Ok(false);
+    }
+    let opted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM rules WHERE run_on_server = 1 AND is_active = 1
+           AND (account_id IS NULL OR account_id = ?)",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_error)?;
+    Ok(opted > 0)
+}
+
+async fn request_api_sync(
+    pool: &SqlitePool,
+    queue: &satchel_core::sync::queue::SyncQueue,
+    account_id: &str,
+    enabled: Option<bool>,
+) -> CommandResult<ServerRulesOverviewDto> {
+    require_api_account(pool, account_id).await?;
+    if enabled == Some(true) && gmail_needs_consent(pool, account_id).await? {
+        return Err(CommandError::new(
+            "backend.errors.serverRules.gmailMatchingUnconfirmed",
+        ));
+    }
+    api_store::request_sync(pool, queue, account_id, enabled)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "server rules sync could not be queued");
+            CommandError::new("backend.errors.serverRules.persistence")
+        })?;
+    overview(pool).await
+}
+
+/// Run the person's rules on the Gmail or Outlook account's server. The
+/// account needs the extra permission first (the UI asks for it); a sync
+/// that finds it missing says so in `last_error`.
+#[tauri::command]
+pub async fn enable_api_server_rules(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    request_api_sync(pool.inner(), &state.queue, &account_id, Some(true)).await
+}
+
+/// The person confirmed that Gmail matches `from` on its own terms for this
+/// account. Until then nothing is uploaded to it.
+#[tauri::command]
+pub async fn acknowledge_gmail_matching(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    require_api_account(pool.inner(), &account_id).await?;
+    api_store::acknowledge_gmail_matching(pool.inner(), &account_id)
+        .await
+        .map_err(db_error)?;
+    overview(pool.inner()).await
+}
+
+/// Stop running rules on the provider: Satchel's copies are removed, rules
+/// the provider holds otherwise stay.
+#[tauri::command]
+pub async fn disable_api_server_rules(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    request_api_sync(pool.inner(), &state.queue, &account_id, Some(false)).await
+}
+
+/// Sync again now: after a failure, or to look at the provider's rules anew.
+#[tauri::command]
+pub async fn sync_api_server_rules(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    request_api_sync(pool.inner(), &state.queue, &account_id, None).await
+}
+
+/// A sign-in was renewed: an account that was waiting for it to remove
+/// copies (or to carry out a change) picks that up again, whatever state the
+/// person asked for.
+pub async fn resume_after_reauth(
+    pool: &SqlitePool,
+    queue: &satchel_core::sync::queue::SyncQueue,
+    account_id: &str,
+) {
+    let waiting = match pool.acquire().await {
+        Ok(mut conn) => api_store::accounts_to_sync(&mut conn)
+            .await
+            .map(|accounts| accounts.iter().any(|id| id == account_id))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    if waiting {
+        if let Err(error) = api_store::request_sync(pool, queue, account_id, None).await {
+            tracing::warn!(%error, "server rules sync could not be queued after sign-in");
+        }
+    }
+}
+
+/// Decide about a copy that needs the person: `restore` puts Satchel's
+/// version back, `release` stops managing it and leaves the rule at the
+/// provider as it is, `retry` forgets a create whose answer was lost and
+/// makes the copy anew.
+#[tauri::command]
+pub async fn resolve_api_server_rule(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    rule_id: String,
+    resolution: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    let resolution = match resolution.as_str() {
+        "restore" => api_store::Resolution::Restore,
+        "release" => api_store::Resolution::Release,
+        "retry" => api_store::Resolution::Retry,
+        _ => return Err(CommandError::new("backend.errors.serverRules.noConflict")),
+    };
+    require_api_account(pool.inner(), &account_id).await?;
+    let found = api_store::resolve_conflict(
+        pool.inner(),
+        &state.queue,
+        &account_id,
+        &rule_id,
+        resolution,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "server rules resolution could not be queued");
+        CommandError::new("backend.errors.serverRules.persistence")
+    })?;
+    if !found {
+        return Err(CommandError::new("backend.errors.serverRules.noConflict"));
+    }
+    overview(pool.inner()).await
+}
+
+/// Rules changed: every account with server rules on syncs.
+pub async fn request_api_sync_for_rules(
+    pool: &SqlitePool,
+    queue: &satchel_core::sync::queue::SyncQueue,
+) {
+    if let Err(error) = api_store::request_sync_for_changed_rules(pool, queue).await {
+        tracing::warn!(%error, "server rules sync could not be queued");
+    }
+}
+
+/// Shortly after start, then every six hours: look at the providers' rules
+/// again, so a copy removed elsewhere comes back and the list of other rules
+/// stays current. Queued like any change.
+pub fn spawn_api_rules_worker(
+    pool: SqlitePool,
+    queue: std::sync::Arc<satchel_core::sync::queue::SyncQueue>,
+) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        loop {
+            request_api_sync_for_rules(&pool, &queue).await;
+            tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+        }
+    });
 }
 
 #[cfg(test)]

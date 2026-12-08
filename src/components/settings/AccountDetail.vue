@@ -47,6 +47,7 @@ import SectionHeading from '@/components/ui/SectionHeading.vue';
 // Both talk to the server when they open; only the accounts that have them load them.
 const ProviderFeaturesEditor = defineAsyncComponent(() => import('./ProviderFeaturesEditor.vue'));
 const ServerRulesSettings = defineAsyncComponent(() => import('./ServerRulesSettings.vue'));
+const ApiServerRules = defineAsyncComponent(() => import('./ApiServerRules.vue'));
 
 const props = defineProps<{ accountId: string }>();
 
@@ -575,6 +576,12 @@ async function removeAccount() {
       <SectionHeading :label="$t('settings.serverRules.title')" />
       <p class="account-detail__hint">{{ $t('settings.serverRules.hint') }}</p>
       <ServerRulesSettings :account-id="account.id" />
+    </section>
+
+    <section v-if="account.provider === 'gmail' || account.provider === 'outlook'" class="account-detail__section">
+      <SectionHeading :label="$t('settings.apiRules.title')" />
+      <p class="account-detail__hint">{{ $t('settings.apiRules.hint') }}</p>
+      <ApiServerRules :account-id="account.id" />
     </section>
 
     <section v-if="usesOauth(account.provider)" class="account-detail__section">

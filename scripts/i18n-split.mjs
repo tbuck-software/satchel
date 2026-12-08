@@ -86,6 +86,13 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
   'backend.errors.contactCreateUncertain': 'src/views/ContactsView.vue',
   'backend.errors.contactChangedMeanwhile': 'src/components/contacts/ContactEditorDialog.vue',
+  // Provider rules: only the account's server-rules section asks for them.
+  'backend.errors.oauthRulesPermissionRequired': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.noConflict': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.remoteRejected': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.scopeMissing': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.syncFailed': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.unsupported': 'src/components/settings/ApiServerRules.vue',
 };
 
 /**

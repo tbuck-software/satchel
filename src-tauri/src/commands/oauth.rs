@@ -408,6 +408,12 @@ async fn complete_oauth_flow_inner(
     match exchange_oauth_code(pool, &input, session).await {
         Ok(connection) => {
             restart_account_poller(state, &connection.account_id);
+            crate::commands::server_rules::resume_after_reauth(
+                pool,
+                &state.queue,
+                &connection.account_id,
+            )
+            .await;
             Ok(completed_poll_response(connection))
         }
         Err(error) => {

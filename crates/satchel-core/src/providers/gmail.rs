@@ -69,6 +69,8 @@ mod cost {
     pub const DRAFTS_DELETE: f64 = 10.0;
     pub const DRAFTS_UPDATE: f64 = 15.0;
     pub const BATCH_MODIFY: f64 = 50.0;
+    pub const SETTINGS_READ: f64 = 1.0;
+    pub const SETTINGS_WRITE: f64 = 5.0;
     pub const MESSAGES_SEND: f64 = 100.0;
 }
 
@@ -2331,6 +2333,146 @@ impl MailProvider for GmailProvider {
         self.delete_expired_wake_labels(&client, &token, &labels, chrono::Utc::now())
             .await;
         Ok(applied)
+    }
+
+    async fn list_server_rules(
+        &self,
+    ) -> crate::sync::errors::SyncResult<Vec<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!("{}/settings/filters", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "filters list",
+            cost::SETTINGS_READ,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "filters list",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        crate::server_rules::remote::gmail::parse_filters(&body)
+    }
+
+    async fn create_server_rule(
+        &self,
+        body: &serde_json::Value,
+    ) -> crate::sync::errors::SyncResult<String> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .post(format!("{}/settings/filters", gmail_api_base()))
+                    .bearer_auth(&token)
+                    .json(body)
+            },
+            "filter create",
+            cost::SETTINGS_WRITE,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "filter create",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value["id"].as_str().map(str::to_string))
+            .ok_or_else(|| "gmail filter create returned no id".into())
+    }
+
+    async fn get_server_rule(
+        &self,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!("{}/settings/filters/{remote_id}", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "filter read",
+            cost::SETTINGS_READ,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "filter read",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        let body: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| format!("gmail filter read parse failed: {err}"))?;
+        if body["id"].as_str() != Some(remote_id) {
+            return Err("gmail filter read parse failed: wrong filter".into());
+        }
+        Ok(Some(crate::providers::traits::RemoteRule {
+            id: remote_id.to_string(),
+            body,
+            etag: None,
+        }))
+    }
+
+    async fn delete_server_rule(
+        &self,
+        remote_id: &str,
+        _if_match: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .delete(format!("{}/settings/filters/{remote_id}", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "filter delete",
+            cost::SETTINGS_WRITE,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let text = response.text().await.unwrap_or_default();
+        Err(crate::server_rules::remote::failure(
+            "gmail",
+            "filter delete",
+            status.as_u16(),
+            &text,
+        ))
     }
 
     async fn create_folder(&self, path: &str) -> crate::sync::errors::SyncResult<()> {

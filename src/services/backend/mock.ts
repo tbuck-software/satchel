@@ -1,5 +1,6 @@
 import { t } from '@/i18n/runtime';
 import { normalizeVipAddress } from '@/utils/vipAddress';
+import { emitLocalBackendEvent } from '@/services/appEvents';
 import type { BackendTraySnapshot } from './system';
 import { MOCK_PDF_BASE64 } from './mockPdf';
 import {
@@ -1387,6 +1388,8 @@ const googleCalendarReadScope = 'https://www.googleapis.com/auth/calendar.readon
 const googleCalendarWriteScope = 'https://www.googleapis.com/auth/calendar.events';
 const outlookContactsWriteScope = 'https://graph.microsoft.com/Contacts.ReadWrite';
 const googleContactsWriteScope = 'https://www.googleapis.com/auth/contacts';
+const googleRulesScope = 'https://www.googleapis.com/auth/gmail.settings.basic';
+const outlookRulesScope = 'https://graph.microsoft.com/MailboxSettings.ReadWrite';
 const oauthScopes = new Map<string, string[]>();
 const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
 function defaultScopes(accountId: string): string[] {
@@ -1412,6 +1415,19 @@ const contactCardMock = createContactCardHandlers({
 if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockOutlookCalendar')) {
   accounts.push({ ...accounts[0]!, id: 'acc-outlook', displayName: 'Outlook', email: 'tom@outlook.example',
     provider: 'outlook' });
+}
+
+/* `?mockApiRuleFolders` gives every provider account folders a rule can move into. */
+if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockApiRuleFolders')) {
+  for (const account of accounts.filter((entry) => entry.provider === 'gmail' || entry.provider === 'outlook')) {
+    for (const name of ['Bills', 'Receipts', 'Newsletters', 'Archive']) {
+      threads.push({
+        id: `th-folder-${account.id}-${name}`, accountId: account.id, subject: name, participants: [],
+        snippet: '', lastMessageAt: new Date(0).toISOString(), lastMessageAtMs: 0, messageCount: 1,
+        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name], tags: [],
+      });
+    }
+  }
 }
 
 /*
@@ -1795,7 +1811,8 @@ const handlers: Record<string, Handler> = {
       ? (outlook ? outlookCalendarScope : googleCalendarReadScope)
       : input.purpose === 'calendar_write' ? googleCalendarWriteScope
       : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly'
-        : input.purpose === 'contacts_write' ? (outlook ? outlookContactsWriteScope : googleContactsWriteScope) : null;
+        : input.purpose === 'contacts_write' ? (outlook ? outlookContactsWriteScope : googleContactsWriteScope)
+        : input.purpose === 'rules' ? (outlook ? outlookRulesScope : googleRulesScope) : null;
     if (optional && !scopes.includes(optional)) scopes.push(optional);
     // Google's write consent also keeps the read grant the mirror needs.
     if (!outlook && input.purpose === 'calendar_write' && !scopes.includes(googleCalendarReadScope)) {
@@ -1811,6 +1828,7 @@ const handlers: Record<string, Handler> = {
     const flow = oauthFlows.get(input.state);
     if (!flow) return { status: 'failed', result: null, error: 'backend.errors.oauthFlowNotFound' };
     oauthScopes.set(flow.accountId, flow.scopes);
+    mockResumeApiRules(flow.accountId);
     return { status: 'completed', result: oauthStatus(flow.accountId), error: null };
   },
   sync_google_calendar: () => {
@@ -3439,11 +3457,16 @@ const handlers: Record<string, Handler> = {
   },
   list_blocked_senders: () => [],
   list_rules: () => mockRules.map((rule) => ({ ...rule, actions: [...rule.actions] })),
-  upsert_rule: ({ input: raw }) => mockUpsertRule(raw as MockRuleInput),
+  upsert_rule: ({ input: raw }) => {
+    const rule = mockUpsertRule(raw as MockRuleInput);
+    mockQueueAllApiSyncs();
+    return rule;
+  },
   delete_rule: ({ ruleId }) => {
     const index = mockRules.findIndex((rule) => rule.id === String(ruleId));
     if (index < 0) throw new Error('rule not found');
     mockRules.splice(index, 1);
+    mockQueueAllApiSyncs();
     return null;
   },
   resume_rule_forwarding: ({ ruleId }) => {
@@ -3482,6 +3505,18 @@ const handlers: Record<string, Handler> = {
     return mockEnableServerRules(input.account_id, input.choice, input.expected_active ?? null);
   },
   disable_server_rules: ({ accountId, force }) => mockDisableServerRules(String(accountId), force === true),
+  enable_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), true),
+  disable_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), false),
+  sync_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), null),
+  acknowledge_gmail_matching: ({ accountId }) => {
+    if (!apiAccounts().some((account) => account.id === String(accountId))) {
+      throw new Error('backend.errors.serverRules.unsupported');
+    }
+    apiState(String(accountId)).gmailAcknowledged = true;
+    return mockServerRulesOverview();
+  },
+  resolve_api_server_rule: ({ accountId, ruleId, resolution }) =>
+    mockResolveApiRule(String(accountId), String(ruleId), String(resolution)),
   list_certificate_exceptions: () => certificateExceptions.filter((exception) => Date.parse(exception.expires_at) > Date.now()),
   trust_expired_certificate: ({ input: raw }) => {
     const input = raw as { account_id: string; host: string; fingerprint: string };
@@ -3563,10 +3598,12 @@ interface MockRule {
   id: string; name: string; description: string | null; trigger_type: string;
   trigger_config: Record<string, unknown>; actions: string[]; is_active: boolean; priority: number;
   account_id: string | null;
+  run_on_server: boolean;
   forward_paused_at: string | null;
   server_forward_skips: number;
 }
-type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips'> & { id?: string | null };
+type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips' | 'run_on_server'>
+  & { id?: string | null; run_on_server?: boolean };
 /** Rules saved in this session; the mock starts with none. */
 const mockRules: MockRule[] = [];
 
@@ -3588,12 +3625,19 @@ function mockUpsertRule(input: MockRuleInput): MockRule {
     id: input.id ?? `rule-${mockRules.length + 1}-${Date.now()}`,
     description: input.description ?? null,
     account_id: input.account_id ?? null,
+    run_on_server: input.run_on_server ?? false,
     actions: [...input.actions],
     // Saving keeps a paused forward paused, as the backend does.
     forward_paused_at: mockRules.find((entry) => entry.id === input.id)?.forward_paused_at ?? null,
     server_forward_skips: mockRules.find((entry) => entry.id === input.id)?.server_forward_skips ?? 0,
   };
   const index = mockRules.findIndex((entry) => entry.id === rule.id);
+  // Choosing the rule anew lifts a "stop managing" given earlier.
+  if (rule.run_on_server && !(index >= 0 && mockRules[index]!.run_on_server)) {
+    for (const state of Object.values(mockApiRules)) {
+      if (state.links[rule.id]?.conflict === 'released') delete state.links[rule.id];
+    }
+  }
   if (index >= 0) mockRules.splice(index, 1, rule);
   else mockRules.push(rule);
   mockRules.sort((a, b) => b.priority - a.priority);
@@ -3619,7 +3663,7 @@ function mockActionPlacement(action: string, extensions: string[]): { kind: stri
   return missing ? { kind: 'extension', detail: missing } : null;
 }
 
-function mockServerRulesOverview() {
+function mockSieveOverview() {
   const imapAccounts = accounts.filter((account) => account.provider === 'imap');
   return {
     accounts: imapAccounts.map((account) => {
@@ -3680,6 +3724,431 @@ function mockServerRulesOverview() {
         })),
       };
     }),
+  };
+}
+
+/* ---- Gmail filters and Outlook inbox rules (ADR 0026) ---- */
+
+/** A copy at the provider: what Satchel last wrote, and whether it needs the person. */
+interface MockApiLink { fingerprint: string; conflict: 'drifted' | 'unresolved' | 'restore' | 'released' | null }
+interface MockApiRules {
+  enabled: boolean;
+  lastSyncAt: string | null;
+  error: string | null;
+  /** True from the request until the worker's answer, like a queued sync. */
+  syncing: boolean;
+  /** Turned off, but the provider has not confirmed that every copy is gone. */
+  cleanupPending: boolean;
+  /** Gmail: the person confirmed Gmail's own matching for this account. */
+  gmailAcknowledged: boolean;
+  /** Rule id -> the copy the provider holds. */
+  links: Record<string, MockApiLink>;
+}
+const mockApiRules: Record<string, MockApiRules> = {};
+const mockApiDrifted = new Set<string>();
+
+interface MockReason { kind: string; detail: string | null }
+type MockPlacement = { state: string; reason: MockReason | null };
+type MockMapped = { body: Record<string, unknown> } | { reason: MockReason };
+
+interface MockApiFolder { type: string; name: string }
+
+function apiAccounts() {
+  return accounts.filter((account) => account.provider === 'gmail' || account.provider === 'outlook');
+}
+
+function apiState(accountId: string): MockApiRules {
+  mockApiRules[accountId] ??= {
+    enabled: false, lastSyncAt: null, error: null, syncing: false, cleanupPending: false,
+    gmailAcknowledged: false, links: {},
+  };
+  return mockApiRules[accountId]!;
+}
+
+function apiFolders(accountId: string): Map<string, MockApiFolder> {
+  const rows = (handlers.list_mailboxes?.({}) ?? []) as Array<{ id: string; account_id: string; name: string; mailbox_type: string }>;
+  return new Map(rows
+    .filter((row) => row.account_id === accountId)
+    .map((row) => [row.id, { type: row.mailbox_type, name: row.name }]));
+}
+
+interface MockConditions { from: string | null; to: string | null; subject: string | null; body: string | null; any: boolean }
+
+/** The same reading of a rule's trigger as the backend's `read_conditions`. */
+function apiConditions(rule: MockRule): MockConditions | MockReason {
+  if (rule.trigger_type !== 'on_receive') return { kind: 'trigger', detail: null };
+  const out: MockConditions = { from: null, to: null, subject: null, body: null, any: false };
+  const keys: Record<string, 'from' | 'to' | 'subject' | 'body'> = {
+    from_contains: 'from', to_contains: 'to', subject_contains: 'subject', body_contains: 'body',
+  };
+  for (const [key, value] of Object.entries(rule.trigger_config)) {
+    const field = keys[key];
+    if (field) out[field] = String(value ?? '').trim() || null;
+    else if (key === 'match') out.any = value === 'any';
+    else return { kind: 'condition', detail: key };
+  }
+  if (!out.from && !out.to && !out.subject && !out.body) return { kind: 'invalid', detail: null };
+  return out;
+}
+
+const apiConditionCount = (c: MockConditions) => [c.from, c.to, c.subject, c.body].filter((v) => v !== null).length;
+function apiIsAddress(value: string): boolean {
+  const parts = value.split('@');
+  const [local, domain] = parts;
+  return parts.length === 2 && !!local && !!domain && domain.includes('.') && !domain.startsWith('.')
+    && !domain.endsWith('.') && !/\s/.test(value);
+}
+const apiPlain = (value: string) => ![...value].some((ch) => ch === '"' || ch === '\\' || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+
+/** Why the provider cannot run the whole rule, or the body it would be given; the backend's `map_rule`. */
+function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMapped {
+  const parsed = apiConditions(rule);
+  if ('kind' in parsed) return { reason: parsed };
+  const c = parsed;
+  const actions = rule.actions;
+  if (actions.length === 0) return { reason: { kind: 'invalid', detail: null } };
+  const gmail = provider === 'gmail';
+  if (!gmail && c.any && apiConditionCount(c) > 1) return { reason: { kind: 'condition', detail: 'any' } };
+  for (const value of [c.from, c.to, c.subject, c.body]) {
+    if (value !== null && !apiPlain(value)) return { reason: { kind: 'condition', detail: 'characters' } };
+  }
+  if (gmail) {
+    if (c.to !== null) return { reason: { kind: 'condition', detail: 'recipient' } };
+    if (c.body !== null) return { reason: { kind: 'condition', detail: 'body' } };
+    if (c.from === null || !apiIsAddress(c.from) || c.subject !== null) {
+      return { reason: { kind: 'condition', detail: 'substring' } };
+    }
+  } else {
+    if (c.body !== null) return { reason: { kind: 'condition', detail: 'body' } };
+    if ([c.from, c.to].some((value) => value !== null && !value.includes('@'))) {
+      return { reason: { kind: 'condition', detail: 'substring' } };
+    }
+  }
+  const folders = apiFolders(accountId);
+  const add = new Set<string>();
+  const remove = new Set<string>();
+  const act: Record<string, unknown> = {};
+  for (const action of actions) {
+    const [kind = action, value = ''] = action.split(/:(.*)/s);
+    if (kind === 'mark_read') {
+      remove.add('UNREAD');
+      act.markAsRead = true;
+    } else if (kind === 'star' && gmail) {
+      add.add('STARRED');
+    } else if (kind === 'move_to_folder') {
+      const folder = folders.get(value);
+      if (!folder || ['inbox', 'sent', 'drafts'].includes(folder.type)) return { reason: { kind: 'folder', detail: null } };
+      // Archive is "not in the Inbox": nothing to add.
+      if (!(gmail && folder.type === 'archive')) add.add(folder.name);
+      remove.add('INBOX');
+      act.moveToFolder = folder.name;
+    } else {
+      return { reason: { kind: 'action', detail: kind } };
+    }
+  }
+  const body = gmail
+    ? { criteria: { from: c.from }, action: { add: [...add].sort(), remove: [...remove].sort() } }
+    : {
+      conditions: { sender: c.from, recipient: c.to, subject: c.subject },
+      actions: act,
+    };
+  return { body };
+}
+
+/** Gmail matches a sender by its own words, so other mail can match than in Satchel. */
+function apiInexact(provider: string, rule: MockRule, accountId: string): boolean {
+  return provider === 'gmail' && 'body' in apiMapRule(provider, rule, accountId);
+}
+
+const apiMoves = (rule: MockRule) => rule.actions.some((action) => action.startsWith('move_to_folder:'));
+const apiOnlyMoves = (rule: MockRule) => rule.actions.length === 1 && apiMoves(rule);
+
+/** Whether one message can match both rules (the backend's `may_overlap`). */
+function apiMayOverlap(a: MockRule, b: MockRule): boolean {
+  const x = apiConditions(a);
+  const y = apiConditions(b);
+  if ('kind' in x || 'kind' in y) return true;
+  if ((x.any && apiConditionCount(x) > 1) || (y.any && apiConditionCount(y) > 1)) return true;
+  if (!x.from || !y.from) return true;
+  const [lx, dx, ...restX] = x.from.toLowerCase().split('@');
+  const [ly, dy, ...restY] = y.from.toLowerCase().split('@');
+  if (dx === undefined || dy === undefined || restX.length > 0 || restY.length > 0) return true;
+  return (lx!.endsWith(ly!) || ly!.endsWith(lx!)) && (dx.startsWith(dy) || dy.startsWith(dx));
+}
+
+/**
+ * What an account's rules run as on the provider, in the order Satchel
+ * applies them (the backend's `plan`): a lower rule that moves while a higher
+ * one may too stays local unless the order can be said (Outlook, rules that
+ * only move).
+ */
+function apiPlan(provider: string, accountId: string, entries: Array<{ rule: MockRule; chosen: boolean }>) {
+  const graph = provider === 'outlook';
+  const mapped: MockMapped[] = entries.map(({ rule }) => apiMapRule(provider, rule, accountId));
+  const run = entries.map(() => false);
+  const stop = entries.map(() => false);
+  entries.forEach((entry, j) => {
+    if (!entry.chosen || 'reason' in mapped[j]!) return;
+    if (apiMoves(entry.rule)) {
+      const higher = entries.map((_, i) => i).filter((i) => i < j && apiMoves(entries[i]!.rule)
+        && apiMayOverlap(entries[i]!.rule, entry.rule));
+      if (higher.length > 0) {
+        if (!(graph && apiOnlyMoves(entry.rule) && higher.every((i) => run[i]))) {
+          mapped[j] = { reason: { kind: 'condition', detail: 'overlap' } };
+          return;
+        }
+        for (const i of higher) stop[i] = true;
+      }
+    }
+    run[j] = true;
+  });
+  if (graph) {
+    entries.forEach((entry, j) => {
+      if (run[j] && !apiMoves(entry.rule)
+        && entries.some((other, i) => i < j && stop[i] && run[i] && apiMayOverlap(other.rule, entry.rule))) {
+        mapped[j] = { reason: { kind: 'condition', detail: 'overlap' } };
+        run[j] = false;
+      }
+    });
+    entries.forEach((_, i) => {
+      const body = mapped[i]!;
+      if (run[i] && stop[i] && 'body' in body) body.body = { ...body.body, stopProcessingRules: true };
+    });
+  }
+  return new Map(entries.flatMap((entry, i) => (entry.chosen ? [[entry.rule.id, mapped[i]!] as const] : [])));
+}
+
+function apiInScope(accountId: string, rule: MockRule): boolean {
+  return rule.is_active && (!rule.account_id || rule.account_id === accountId);
+}
+
+const apiFingerprint = (body: Record<string, unknown>) => JSON.stringify(body);
+
+function apiPlanFor(account: { id: string; provider: string }) {
+  const links = apiState(account.id).links;
+  const entries = mockRules.filter((rule) => apiInScope(account.id, rule))
+    .map((rule) => ({ rule, chosen: rule.run_on_server && links[rule.id]?.conflict !== 'released' }));
+  return apiPlan(account.provider, account.id, entries);
+}
+
+function apiScopeGranted(accountId: string): boolean {
+  const scopes = oauthScopes.get(accountId) ?? defaultScopes(accountId);
+  return scopes.includes(googleRulesScope) || scopes.includes(outlookRulesScope);
+}
+
+/** The worker's answer: copies of the chosen, mappable rules, or none when off. */
+function mockFinishApiSync(accountId: string) {
+  mockSettleApiSync(accountId);
+  // The worker announces it, as the backend does.
+  emitLocalBackendEvent('server-rules:changed');
+}
+
+function mockSettleApiSync(accountId: string) {
+  const state = apiState(accountId);
+  const account = accounts.find((entry) => entry.id === accountId);
+  state.syncing = false;
+  if (!account) return;
+  if (!apiScopeGranted(accountId)) {
+    state.error = 'backend.errors.serverRules.scopeMissing';
+    return;
+  }
+  state.error = null;
+  if (!state.enabled) {
+    // A copy the person asked to restore is removed with the rest; the ones
+    // that need a decision stay, as does the memory of a release.
+    state.links = Object.fromEntries(Object.entries(state.links)
+      .filter(([, link]) => link.conflict !== null && link.conflict !== 'restore'));
+    state.cleanupPending = mockHoldsCopy(state);
+    return;
+  }
+  // Nothing goes to Gmail before the person confirmed its matching.
+  const plan = account.provider === 'gmail' && !state.gmailAcknowledged ? new Map() : apiPlanFor(account);
+  const next: Record<string, MockApiLink> = {};
+  for (const [ruleId, link] of Object.entries(state.links)) {
+    // A release ends only when the rule is deleted, not when its scope changes.
+    if (link.conflict === 'drifted' || link.conflict === 'unresolved') next[ruleId] = link;
+    else if (link.conflict === 'released' && mockRules.some((rule) => rule.id === ruleId)) next[ruleId] = link;
+  }
+  for (const [ruleId, mapped] of plan) {
+    if (!('body' in mapped)) continue;
+    const held = next[ruleId];
+    if (held && held.conflict !== 'restore') continue;
+    next[ruleId] = { fingerprint: apiFingerprint(mapped.body), conflict: null };
+  }
+  state.links = next;
+  state.lastSyncAt = new Date().toISOString();
+  // `?mockServerRulesDrift`: the first copy of an account is edited at the provider, once.
+  if (!mockApiDrifted.has(accountId) && typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).has('mockServerRulesDrift')) {
+    const first = Object.entries(state.links).find(([, link]) => link.conflict === null);
+    if (first) {
+      state.links[first[0]] = { ...first[1], conflict: 'drifted' };
+      mockApiDrifted.add(accountId);
+    }
+  }
+}
+
+/** Queue a sync: the account reads as syncing until the worker answers. */
+function mockQueueApiSync(accountId: string) {
+  const state = apiState(accountId);
+  state.syncing = true;
+  setTimeout(() => mockFinishApiSync(accountId), 50);
+}
+
+function mockQueueAllApiSyncs() {
+  for (const account of apiAccounts()) {
+    const state = apiState(account.id);
+    if (state.enabled || state.cleanupPending) mockQueueApiSync(account.id);
+  }
+}
+
+/** A renewed sign-in lets an account that waited for it carry on. */
+function mockResumeApiRules(accountId: string) {
+  const state = apiState(accountId);
+  if (state.enabled || state.cleanupPending) mockQueueApiSync(accountId);
+}
+
+/** Whether the provider may still hold a copy Satchel has to remove. */
+function mockHoldsCopy(state: MockApiRules): boolean {
+  return Object.values(state.links).some((link) => link.conflict !== 'released');
+}
+
+function mockSetApiRules(accountId: string, enabled: boolean | null) {
+  const account = apiAccounts().find((entry) => entry.id === accountId);
+  if (!account) throw new Error('backend.errors.serverRules.unsupported');
+  const state = apiState(accountId);
+  if (enabled === true && account.provider === 'gmail' && !state.gmailAcknowledged
+    && mockRules.some((rule) => rule.run_on_server && apiInScope(accountId, rule))) {
+    throw new Error('backend.errors.serverRules.gmailMatchingUnconfirmed');
+  }
+  if (enabled !== null) {
+    state.enabled = enabled;
+    if (!enabled) state.cleanupPending = mockHoldsCopy(state);
+  }
+  mockQueueApiSync(accountId);
+  return mockServerRulesOverview();
+}
+
+function mockResolveApiRule(accountId: string, ruleId: string, resolution: string) {
+  const state = apiState(accountId);
+  const link = state.links[ruleId];
+  const allowed = link?.conflict === 'drifted' && (resolution === 'restore' || resolution === 'release')
+    || (link?.conflict === 'unresolved' && (resolution === 'release' || resolution === 'retry'));
+  if (!link || !allowed) throw new Error('backend.errors.serverRules.noConflict');
+  // Forgetting a lost create: the next sync makes the copy anew.
+  if (resolution === 'retry') {
+    delete state.links[ruleId];
+    mockQueueApiSync(accountId);
+    return mockServerRulesOverview();
+  }
+  // Letting go is remembered: the rule is not uploaded again until chosen anew.
+  if (resolution === 'release') state.links[ruleId] = { fingerprint: '', conflict: 'released' };
+  else state.links[ruleId] = { ...link, conflict: 'restore' };
+  mockQueueApiSync(accountId);
+  return mockServerRulesOverview();
+}
+
+function mockApiForeignRules(provider: string) {
+  return provider === 'gmail'
+    ? [{
+      remote_id: 'filter-1', name: null, enabled: true,
+      conditions: [
+        { kind: 'from', value: 'boss@example.com', mappable: true },
+        { kind: 'hasAttachment', value: null, mappable: false },
+      ],
+      actions: [{ kind: 'archive', value: null, mappable: false }, { kind: 'star', value: null, mappable: true }],
+    }]
+    : [{
+      remote_id: 'rule-1', name: 'Newsletters', enabled: true,
+      conditions: [
+        { kind: 'from', value: 'news', mappable: true },
+        { kind: 'importance', value: null, mappable: false },
+      ],
+      actions: [{ kind: 'move_to_folder', value: 'Newsletters', mappable: true },
+        { kind: 'stopProcessingRules', value: null, mappable: false }],
+    }];
+}
+
+const placementWeight = (placement: MockPlacement) => (placement.state === 'local' ? 2 : placement.state === 'pending' ? 1 : 0);
+
+function mockServerRulesOverview() {
+  const sieve = mockSieveOverview();
+  const apiAccountList = apiAccounts();
+  const enabledApi = apiAccountList.filter((account) => apiState(account.id).enabled);
+  const plans = new Map(enabledApi.map((account) => [account.id, apiPlanFor(account)]));
+  const rules = sieve.rules.map((placement) => {
+    const rule = mockRules.find((entry) => entry.id === placement.rule_id)!;
+    const inScope = enabledApi.filter((account) => apiInScope(account.id, rule));
+    const empty = { api_eligible: false, api_unsupported: null as MockReason | null, api_inexact: false, conflicts: [], errors: [] };
+    if (inScope.length === 0) return { ...placement, ...empty };
+    const unsupported = inScope.map((account) => apiMapRule(account.provider, rule, account.id))
+      .flatMap((mapped) => ('reason' in mapped ? [mapped.reason] : []))[0] ?? null;
+    const inexact = inScope.some((account) => apiInexact(account.provider, rule, account.id));
+    const facts = { ...empty, api_eligible: true, api_unsupported: unsupported, api_inexact: inexact };
+    const conflicts = inScope.flatMap((account) => {
+      const link = apiState(account.id).links[rule.id];
+      return link?.conflict === 'drifted' || link?.conflict === 'unresolved'
+        ? [{ account_id: account.id, kind: link.conflict }] : [];
+    });
+    if (!rule.run_on_server) return { ...placement, ...facts, conflicts };
+    const released = inScope.filter((account) => apiState(account.id).links[rule.id]?.conflict === 'released');
+    const active = inScope.filter((account) => !released.includes(account));
+    const planned = active.map((account) => plans.get(account.id)?.get(rule.id));
+    const local = planned.flatMap((mapped) => (mapped && 'reason' in mapped ? [mapped.reason] : []))[0]
+      ?? (active.length === 0 ? { kind: 'condition', detail: 'released' } : null);
+    const serverIds = active.filter((account) => {
+      const mapped = plans.get(account.id)?.get(rule.id);
+      const link = apiState(account.id).links[rule.id];
+      return mapped && 'body' in mapped && link && link.conflict === null
+        && link.fingerprint === apiFingerprint(mapped.body);
+    }).map((account) => account.id);
+    const everywhere = active.length > 0 && serverIds.length === active.length;
+    const apiActions: MockPlacement[] = rule.actions.map((action) => {
+      const own = inScope.map((account) => apiMapRule(account.provider, { ...rule, actions: [action] }, account.id))
+        .flatMap((mapped) => ('reason' in mapped ? [mapped.reason] : []))[0] ?? null;
+      if (own || local) return { state: 'local', reason: own ?? local };
+      return { state: everywhere ? 'server' : 'pending', reason: null };
+    });
+    const actions = placement.actions.length === 0
+      ? apiActions
+      : placement.actions.map((entry, index) => {
+        const other = apiActions[index];
+        return other && placementWeight(other) > placementWeight(entry) ? other : entry;
+      });
+    return {
+      ...placement,
+      ...facts,
+      conflicts,
+      server_account_ids: [...placement.server_account_ids, ...serverIds],
+      local_reason: placement.local_reason ?? local,
+      pending: placement.pending || (local === null && !everywhere),
+      actions,
+    };
+  });
+  return {
+    ...sieve,
+    api_accounts: apiAccountList.map((account) => {
+      const state = apiState(account.id);
+      const names = new Map(mockRules.map((rule) => [rule.id, rule.name]));
+      return {
+        account_id: account.id,
+        display_name: account.displayName,
+        email: account.email,
+        provider: account.provider,
+        enabled: state.enabled,
+        syncing: state.syncing,
+        synced_rule_count: Object.values(state.links).filter((link) => link.conflict === null).length,
+        last_sync_at: state.lastSyncAt,
+        last_error: state.error,
+        cleanup_pending: state.cleanupPending,
+        gmail_matching_acknowledged: state.gmailAcknowledged,
+        conflicts: Object.entries(state.links)
+          .filter(([, link]) => link.conflict === 'drifted' || link.conflict === 'unresolved')
+          .map(([ruleId, link]) => ({ rule_id: ruleId, rule_name: names.get(ruleId) ?? null, kind: link.conflict })),
+        foreign_rules: state.enabled && state.lastSyncAt && !state.error ? mockApiForeignRules(account.provider) : [],
+      };
+    }),
+    rules,
   };
 }
 

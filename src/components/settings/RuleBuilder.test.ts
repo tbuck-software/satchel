@@ -6,9 +6,16 @@ import RuleBuilder from './RuleBuilder.vue';
 const backend = vi.hoisted(() => ({
   backendListRules: vi.fn(), backendUpsertRule: vi.fn(), backendDeleteRule: vi.fn(),
   backendRunRulesForThread: vi.fn(), backendRunRulesForThreads: vi.fn(),
-  backendGetServerRulesOverview: vi.fn(), backendListMailboxes: vi.fn(), backendResumeRuleForwarding: vi.fn(),
+  backendGetServerRulesOverview: vi.fn(), backendAcknowledgeGmailMatching: vi.fn(), backendListMailboxes: vi.fn(), backendResumeRuleForwarding: vi.fn(),
 }));
 vi.mock('@/services/backend', () => backend);
+const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>(), unlisten: vi.fn() }));
+vi.mock('@/services/appEvents', () => ({
+  listenToBackend: async (name: string, handler: () => void) => {
+    events.handlers.set(name, handler);
+    return events.unlisten;
+  },
+}));
 const confirm = vi.hoisted(() => vi.fn());
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ ask: confirm }) }));
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({ visibleThreads: [], activeThreadId: '' }) }));
@@ -28,6 +35,7 @@ const mailbox = (id: string, account: string, name: string, type = 'custom') =>
   ({ id, account_id: account, account_email: '', name, mailbox_type: type, thread_count: 0, unread_count: 0 });
 beforeEach(() => {
   vi.resetAllMocks();
+  events.handlers.clear();
   backend.backendListRules.mockResolvedValue([]);
   backend.backendListMailboxes.mockResolvedValue([
     mailbox('work-inbox', 'work', 'INBOX', 'inbox'),
@@ -106,6 +114,7 @@ it('marks each active rule as running on the server or staying local, with the r
   ]);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [{ account_id: 'acc', display_name: 'Work', email: 'me@example.com', enabled: true, server_active: true }],
+    api_accounts: [],
     rules: [
       { rule_id: 'r-server', server_account_ids: ['acc'], local_reason: null, pending: false },
       { rule_id: 'r-local', server_account_ids: [], local_reason: { kind: 'action', detail: 'set_state' }, pending: false },
@@ -120,11 +129,143 @@ it('marks each active rule as running on the server or staying local, with the r
   expect(badges[1]!.attributes('title')).toBe('“Set status on this device” exists only in Satchel.');
 });
 
+it('offers the provider run only where the rule maps, and says why otherwise', async () => {
+  backend.backendListRules.mockResolvedValue([
+    { id: 'ok', name: 'Billing', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['mark_read'] },
+    { id: 'no', name: 'Forwarder', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['forward:me@home.test'] },
+  ]);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [],
+    api_accounts: [],
+    rules: [
+      { rule_id: 'ok', server_account_ids: [], local_reason: null, pending: false, api_eligible: true, api_unsupported: null, conflicts: [], errors: [] },
+      { rule_id: 'no', server_account_ids: [], local_reason: null, pending: false, api_eligible: true,
+        api_unsupported: { kind: 'action', detail: 'forward' }, conflicts: [], errors: [] },
+    ],
+  });
+  backend.backendUpsertRule.mockResolvedValue({});
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  const choices = wrapper.findAll('[data-testid="rule-server-choice"]');
+  expect(choices).toHaveLength(2);
+  expect(choices[0]!.get('input').attributes('disabled')).toBeUndefined();
+  expect(choices[1]!.get('input').attributes('disabled')).toBeDefined();
+  expect(choices[1]!.get('[data-testid="rule-server-unsupported"]').text()).not.toBe('');
+  await choices[0]!.get('input').setValue(true);
+  await flushPromises();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'ok', run_on_server: true }));
+});
+
+function gmailRule(overrides: Record<string, unknown> = {}) {
+  return { id: 'g', name: 'Billing', priority: 0, is_active: true, run_on_server: false,
+    trigger_config: { from_contains: 'billing@shop.test' }, actions: ['mark_read'], ...overrides };
+}
+const gmailPlacement = (overrides: Record<string, unknown> = {}) => ({
+  rule_id: 'g', server_account_ids: [], local_reason: null, pending: false, api_eligible: true,
+  api_unsupported: null, api_inexact: true, conflicts: [], errors: [], actions: [], ...overrides,
+});
+
+const gmailAccount = (overrides: Record<string, unknown> = {}) => ({
+  account_id: 'work', display_name: 'Work', provider: 'gmail', enabled: true,
+  gmail_matching_acknowledged: false, ...overrides,
+});
+
+it('asks before the first rule runs on a Gmail account, and only then uploads it', async () => {
+  backend.backendListRules.mockResolvedValue([gmailRule()]);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount()], rules: [gmailPlacement()],
+  });
+  backend.backendUpsertRule.mockResolvedValue({});
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  const toggle = () => wrapper.get('[data-testid="rule-server-choice"] input');
+
+  confirm.mockResolvedValueOnce(false);
+  await toggle().setValue(true);
+  await flushPromises();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'Run this rule at Gmail?',
+    body: expect.stringContaining('name or address'),
+    detail: expect.stringContaining('plus address'),
+  }));
+  expect(backend.backendUpsertRule).not.toHaveBeenCalled();
+  expect(backend.backendAcknowledgeGmailMatching).not.toHaveBeenCalled();
+
+  confirm.mockResolvedValueOnce(true);
+  await toggle().setValue(true);
+  await flushPromises();
+  expect(backend.backendAcknowledgeGmailMatching).toHaveBeenCalledWith('work');
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'g', run_on_server: true }));
+});
+
+it('asks even when no placement says the rule is inexact, and not again once confirmed', async () => {
+  backend.backendListRules.mockResolvedValue([gmailRule()]);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount()], rules: [gmailPlacement({ api_inexact: false })],
+  });
+  backend.backendUpsertRule.mockResolvedValue({});
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  confirm.mockResolvedValue(false);
+  await wrapper.get('[data-testid="rule-server-choice"] input').setValue(true);
+  await flushPromises();
+  expect(confirm).toHaveBeenCalledTimes(1);
+
+  confirm.mockClear();
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount({ gmail_matching_acknowledged: true })],
+    rules: [gmailPlacement({ api_inexact: false })],
+  });
+  await wrapper.get('[data-testid="rule-server-choice"] input').setValue(true);
+  await flushPromises();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'g', run_on_server: true }));
+});
+
+it('does not ask for a rule the provider matches the way Satchel does, and labels one that Gmail matches', async () => {
+  backend.backendListRules.mockResolvedValue([
+    gmailRule({ id: 'o', name: 'Outlook one' }),
+    gmailRule({ id: 'g', run_on_server: true }),
+  ]);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [], api_accounts: [gmailAccount({ provider: 'outlook' })],
+    rules: [gmailPlacement({ rule_id: 'o', api_inexact: false }), gmailPlacement({ server_account_ids: ['work'] })],
+  });
+  backend.backendUpsertRule.mockResolvedValue({});
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  const choices = wrapper.findAll('[data-testid="rule-server-choice"]');
+  await choices[0]!.get('input').setValue(true);
+  await flushPromises();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'o', run_on_server: true }));
+  const labels = wrapper.findAll('[data-testid="rule-gmail-matching"]');
+  expect(labels).toHaveLength(1);
+  expect(labels[0]!.text()).toBe("Runs with Gmail's matching");
+  await wrapper.findAll('button').find((b) => b.text() === 'Edit' && b.element.closest('article')?.textContent?.includes('Billing'))!.trigger('click');
+  expect(wrapper.find('[data-testid="editor-gmail-matching"]').exists()).toBe(true);
+});
+
+it('reads the placements again when the provider worker announces its result', async () => {
+  backend.backendListRules.mockResolvedValue([gmailRule({ run_on_server: true })]);
+  backend.backendGetServerRulesOverview
+    .mockResolvedValueOnce({ accounts: [], api_accounts: [], rules: [gmailPlacement({ pending: true })] })
+    .mockResolvedValue({ accounts: [], api_accounts: [], rules: [gmailPlacement({ server_account_ids: ['work'] })] });
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  const calls = backend.backendGetServerRulesOverview.mock.calls.length;
+  events.handlers.get('server-rules:changed')!();
+  await flushPromises();
+  expect(backend.backendGetServerRulesOverview.mock.calls.length).toBe(calls + 1);
+  wrapper.unmount();
+  expect(events.unlisten).toHaveBeenCalled();
+});
+
 it('shows no placement badges while no account has server rules on', async () => {
   backend.backendListRules.mockResolvedValue([
     { id: 'r', name: 'Any', priority: 0, is_active: true, trigger_config: { from_contains: 'x' }, actions: ['mark_read'] },
   ]);
-  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [{ account_id: 'acc', enabled: false }], rules: [] });
+  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [{ account_id: 'acc', enabled: false }], api_accounts: [], rules: [] });
   const wrapper = mount(RuleBuilder);
   await flushPromises();
   expect(wrapper.find('[data-testid="rule-placement"]').exists()).toBe(false);
@@ -207,6 +348,7 @@ it('marks each saved action as running on the server, pending or staying local',
   }]);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [{ account_id: 'work', display_name: 'Work', email: 'me@work.example.test', enabled: true, server_active: true }],
+    api_accounts: [],
     rules: [{
       rule_id: 'r', server_account_ids: [], pending: false,
       local_reason: null,

@@ -1122,6 +1122,7 @@ async fn vet_import_row(
                 is_active,
                 priority: priority.unwrap_or(0),
                 account_id: text(row, "account_id"),
+                run_on_server: false,
             };
             if crate::commands::rules::validate_rule(&mut input).is_err()
                 || crate::commands::rules::validate_rule_targets(conn, &input)
@@ -1142,6 +1143,8 @@ async fn vet_import_row(
             row.insert("trigger_config".into(), Some(trigger_config));
             row.insert("actions".into(), Some(actions));
             row.insert("account_id".into(), input.account_id.clone());
+            // Running at the provider is a choice made on this device.
+            row.insert("run_on_server".into(), Some("0".into()));
             if priority.is_some() {
                 row.insert("priority".into(), Some(input.priority.to_string()));
             }
@@ -3410,6 +3413,7 @@ mod tests {
                 is_active: true,
                 priority: 5000,
                 account_id: Some("account".into()),
+                run_on_server: false,
             },
         )
         .await
@@ -3418,6 +3422,22 @@ mod tests {
         assert_eq!(priority, 1000);
         assert_eq!(name, saved.name);
         assert_eq!(actions, serde_json::to_string(&saved.actions).unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_imported_rule_never_arrives_opted_in_to_run_at_the_provider() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let mut opted = rule_row("opted", r#"["mark_read"]"#);
+        opted.push(("run_on_server", Some("1")));
+        apply_platform_export(None, &pool, &export_with(vec![("rules", vec![opted])]))
+            .await
+            .unwrap();
+        let on: i64 = sqlx::query_scalar("SELECT run_on_server FROM rules WHERE id = 'opted'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(on, 0);
     }
 
     #[tokio::test]

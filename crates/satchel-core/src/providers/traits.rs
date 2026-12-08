@@ -1,10 +1,20 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::sync::errors::SyncResult;
+use crate::sync::errors::{SyncError, SyncResult};
 pub use crate::workflow::remote_marker::WorkflowMarker;
 
 pub use postroom::SourceCheckpoint as SyncCheckpoint;
+
+/// A rule as the provider holds it, in the provider's own JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteRule {
+    pub id: String,
+    pub body: serde_json::Value,
+    /// The provider's version tag of the rule, when it gives one: a delete
+    /// that sends it fails if the rule changed meanwhile.
+    pub etag: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteFolder {
@@ -876,6 +886,42 @@ pub trait MailProvider: Send + Sync {
     /// not tell a replaced draft from a deleted one. `Err` when unknown.
     async fn remote_draft_exists(&self, _remote_draft_id: &str) -> SyncResult<bool> {
         Err("provider cannot look up drafts by id".into())
+    }
+
+    /// The rules the provider runs on the account's mail while Satchel is
+    /// closed (Gmail filters, Outlook inbox rules), in the provider's own
+    /// JSON. Providers without such rules keep this default.
+    async fn list_server_rules(&self) -> SyncResult<Vec<RemoteRule>> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// Create one rule from the provider's own JSON; returns its id.
+    async fn create_server_rule(&self, _body: &serde_json::Value) -> SyncResult<String> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// One rule by id; `None` when it is gone.
+    async fn get_server_rule(&self, _remote_id: &str) -> SyncResult<Option<RemoteRule>> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// Delete a rule. A rule that is already gone is not an error. With
+    /// `if_match` the provider refuses if the rule changed since
+    /// (`backend.errors.serverRules.changed`).
+    async fn delete_server_rule(
+        &self,
+        _remote_id: &str,
+        _if_match: Option<&str>,
+    ) -> SyncResult<()> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
     }
 
     /// Start a long-lived IDLE loop on the given folder. Returns the join-handle's
