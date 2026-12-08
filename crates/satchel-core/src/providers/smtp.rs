@@ -526,9 +526,9 @@ mod tests {
         let mut cfg = smtp_config();
         cfg.tls = false;
         cfg.host = "smtp.example.test".into();
-        let error = smtp_transport(&cfg, "anna@example.com")
-            .err()
-            .expect("refused");
+        let Err(error) = smtp_transport(&cfg, "anna@example.com") else {
+            panic!("plaintext off loopback must be refused");
+        };
         assert!(error.contains("loopback"), "{error}");
         cfg.host = "127.0.0.1".into();
         assert!(smtp_transport(&cfg, "anna@example.com").is_ok());
