@@ -373,6 +373,15 @@ impl PluginRuntime {
                 .encoded());
         };
 
+        // The registry only knows the manifest; a caller may hold a list from
+        // before the plugin was switched off.
+        let disabled_by = self
+            .disabled
+            .lock()
+            .map_err(|_| "plugin switch cache poisoned".to_string())?
+            .get(plugin_id)
+            .copied();
+        let plugin = plugin.with_disabled_by(disabled_by);
         if !plugin.enabled {
             let reason = if plugin.manifest_errors.is_empty() {
                 "plugin disabled".to_string()

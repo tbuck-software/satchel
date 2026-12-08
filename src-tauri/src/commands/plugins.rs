@@ -353,6 +353,65 @@ mod tests {
         assert_eq!(rows("plugin_permissions").await, permissions_before);
     }
 
+    #[cfg(all(desktop, feature = "plugins"))]
+    #[tokio::test]
+    async fn a_plugin_stored_as_switched_off_refuses_to_execute() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("example")).unwrap();
+        std::fs::write(
+            root.path().join("example/Cargo.toml"),
+            "[package]\nname = 'satchel-plugin-example'\nversion = '1.0.0'",
+        )
+        .unwrap();
+        let runtime = crate::plugins::runtime::PluginRuntime::default();
+        runtime
+            .set_plugin_dirs(vec![root.path().to_path_buf()])
+            .unwrap();
+        let execute = || {
+            runtime
+                .execute(
+                    "satchel-plugin-example",
+                    "render-slot:sidebar_section",
+                    "{}",
+                )
+                .expect_err("the fixture has no component")
+        };
+        assert!(execute().contains("no Wasm component"));
+
+        sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, '')")
+            .bind(DISABLED_PLUGINS_KEY)
+            .bind(r#"{"satchel-plugin-example":"timeouts"}"#)
+            .execute(&pool)
+            .await
+            .unwrap();
+        runtime
+            .set_disabled_plugins(load_disabled_plugins(&pool).await.unwrap())
+            .unwrap();
+        let error = execute();
+        assert!(error.contains("backend.errors.pluginDisabled"), "{error}");
+
+        set_plugin_enabled_in(
+            &runtime,
+            &pool,
+            PluginEnabledInput {
+                plugin_id: "satchel-plugin-example".into(),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(execute().contains("no Wasm component"));
+    }
+
     #[test]
     fn persistence_errors_use_a_stable_key_without_sql_details() {
         let detail = "near SELECT: secret plugin permission SQL";
