@@ -112,6 +112,8 @@ objc2-user-notifications = "0.3.2"
 # `statvfs` for the free-space check before VACUUM (macOS gets libc above).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# The version tauri-plugin-notification uses; it drops the daemon's answer.
+notify-rust = "4.18"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

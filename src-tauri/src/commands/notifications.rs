@@ -537,8 +537,15 @@ pub async fn show_calendar_reminder(
             NativeDelivery::NotBundled | NativeDelivery::Unavailable => {}
         }
     }
-    // Windows, Linux and an unbundled macOS build: dispatched, nothing confirms it.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        send_to_notification_daemon(&notification.title, &notification.body)
+            .await
+            .map(|()| ReminderDelivery::Shown)
+    }
+    // Windows, and an unbundled macOS build: dispatched, nothing confirms it.
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux")))]
     {
         show_notification_with_id(
             app,
@@ -548,6 +555,31 @@ pub async fn show_calendar_reminder(
         )?;
         Ok(ReminderDelivery::Shown)
     }
+}
+
+/// The plugin sends in the background and drops the answer, so talk to the
+/// daemon here: the id it returns means it accepted the notification. Whether
+/// it draws it (do not disturb) is not reported.
+#[cfg(target_os = "linux")]
+async fn send_to_notification_daemon(title: &str, body: &str) -> Result<(), String> {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    // Some servers close a notification when the connection that sent it drops.
+    static OPEN: Mutex<VecDeque<notify_rust::NotificationHandle>> = Mutex::new(VecDeque::new());
+    let handle = notify_rust::Notification::new()
+        .summary(&decode_html_entities(title))
+        .body(&notification_body(&decode_html_entities(body)))
+        .auto_icon()
+        .show_async()
+        .await
+        .map_err(|error| reason_note(reason::DISPATCH_ERROR, error))?;
+    let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
+    open.push_back(handle);
+    if open.len() > 16 {
+        open.pop_front();
+    }
+    Ok(())
 }
 
 /// Show a notification for a new mail that navigates to `thread_id` when clicked.
