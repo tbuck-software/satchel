@@ -32,7 +32,8 @@ if (!build) {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const version = releaseVersion(pkg.version, stable?.tag_name ?? null, channel, Number(process.env.GITHUB_RUN_NUMBER));
   const reserved = reserveReleaseTags({ channel, version, source });
-  const plan = { channel, ...reserved, source, published: new Date().toISOString() };
+  // `previous` is the source of the last published release, where the release notes start.
+  const plan = { channel, ...reserved, source, previous: previousSource ?? null, published: new Date().toISOString() };
   mkdirSync('output', { recursive: true });
   writeFileSync('output/release-plan.json', JSON.stringify(plan, null, 2) + '\n');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${plan.version}\n`);

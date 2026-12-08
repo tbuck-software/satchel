@@ -380,13 +380,19 @@ updater manifest, signatures, standalone installers, and SHA-256 checksums.
 
 ## Changelog
 
-`CHANGELOG.md` has one section per published stable release, newest first, and
-an `Unreleased` section on top. Add user-facing changes to `Unreleased` in the
-pull request that makes them. When a stable release is published, rename
-`Unreleased` to `<version> - <date>` (the date of the GitHub release) in the
-next commit to `main` and open a fresh empty `Unreleased`. Nightlies are not
-listed. The workflow does not edit the file itself: it has no push access to
-`main`, by design.
+The GitHub release notes are generated. `scripts/publish-release.mjs` lists the
+Conventional Commits since the previous published release of the same channel,
+grouped by type; `chore`, `ci` and `test` commits are left out unless they are
+marked as breaking. `node scripts/release-notes.mjs <previous-ref> [<ref>]`
+prints the same list locally.
+
+`CHANGELOG.md` is the hand-written, user-facing text: one section per published
+stable release, newest first, and an `Unreleased` section on top. Add changes to
+`Unreleased` in the pull request that makes them. When a stable release is
+published, rename `Unreleased` to `<version> - <date>` (the date of the GitHub
+release) in the next commit to `main` and open a fresh empty `Unreleased`.
+Nightlies are not listed. The workflow does not edit the file itself: it has no
+push access to `main`, by design.
 
 ## OAuth provider setup
 
