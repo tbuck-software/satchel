@@ -6157,6 +6157,18 @@ export default {
                         "kind": "value"
                     }
                 },
+                "notification_reply_outbox_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_outbox_title": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notification_reply_placeholder": {
                     "required": false,
                     "shape": {

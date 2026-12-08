@@ -101,6 +101,7 @@ const props = withDefaults(defineProps<{
   initialBody?: string;
   initialBodyUnsaved?: boolean;
   initialBodyHtml?: string | null;
+  initialReplyToMessageId?: string | null;
 }>(), {
   embedded: false,
   mode: 'new',
@@ -113,6 +114,7 @@ const props = withDefaults(defineProps<{
   initialBody: '',
   initialBodyUnsaved: false,
   initialBodyHtml: null,
+  initialReplyToMessageId: null,
 });
 
 const emit = defineEmits<{
@@ -910,6 +912,7 @@ async function initializeThreadContext() {
     threadMessages,
     thread?.subject ?? '',
     ownedAddresses(),
+    props.initialReplyToMessageId,
   );
   subject.value = prefill.subject;
   to.value = prefill.to;

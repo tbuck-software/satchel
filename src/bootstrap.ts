@@ -21,6 +21,7 @@ import {
   backendCommandsAvailable,
   backendTakePendingOpenWith,
   backendTakePendingNotificationThread,
+  type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
   type BackendUiStrings,
@@ -125,6 +126,8 @@ function useNativeUiStrings(): void {
       notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
       notification_reply_draft_title: t('nativeUi.notifications.replyDraftTitle'),
       notification_reply_draft_message: t('nativeUi.notifications.replyDraftMessage'),
+      notification_reply_outbox_title: t('nativeUi.notifications.replyOutboxTitle'),
+      notification_reply_outbox_message: t('nativeUi.notifications.replyOutboxMessage'),
       notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
       notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
       notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),
@@ -487,6 +490,23 @@ export function useAppBootstrap(): void {
   }
 
   /**
+   * A click on a desktop banner. `reply` opens the reply composer for exactly
+   * the announced message, `chat` the chat conversation when Chats is on; no
+   * text ever travels with it.
+   */
+  async function openNotificationTarget(target: BackendNotificationTarget) {
+    const id = target.thread_id;
+    if (target.action === 'chat' && router.hasRoute('chats')) {
+      await router.push({ name: 'chats', query: { thread: id } });
+      return;
+    }
+    await router.push({ name: 'thread', params: { id } });
+    if (target.action === 'reply' && target.message_id) {
+      await composer.openWithOutcome({ mode: 'reply', threadId: id, replyToMessageId: target.message_id });
+    }
+  }
+
+  /**
    * Act on a notification without making the user open the app first.
    *
    * Filing and marking read finish in place; only replying needs the composer,
@@ -695,12 +715,8 @@ export function useAppBootstrap(): void {
         // clicked — it carries the thread id the notification was created with,
         // so this is exact rather than a guess about which mail was meant.
         name: 'mail:focus-thread',
-        register: () => listen<{ thread_id: string; reply?: boolean }>('mail:focus-thread', bufferStartupEvent(async (event) => {
-          const id = event.payload?.thread_id;
-          if (!id) return;
-          await router.push({ name: 'thread', params: { id } });
-          // The banner's Reply button: an empty reply composer, no text.
-          if (event.payload?.reply) await composer.openWithOutcome({ mode: 'reply', threadId: id });
+        register: () => listen<BackendNotificationTarget>('mail:focus-thread', bufferStartupEvent(async (event) => {
+          if (event.payload?.thread_id) await openNotificationTarget(event.payload);
         })),
       },
       {
@@ -750,8 +766,8 @@ export function useAppBootstrap(): void {
     });
     if (bootstrapDisposed) return;
     // The native delegate retains a cold-start click until this pull marks us ready.
-    const threadId = await backendTakePendingNotificationThread();
-    if (threadId) startupEvents.push(() => router.push({ name: 'thread', params: { id: threadId } }));
+    const pending = await backendTakePendingNotificationThread();
+    if (pending) startupEvents.push(() => openNotificationTarget(pending));
   }
 
   onMounted(async () => {

@@ -531,7 +531,7 @@ pub async fn show_mail_notification(
             use crate::utils::mac_notify::NativeDelivery;
             // Chosen now, from what the message is: text input only where a
             // direct reply is safe (see `notification_reply::banner_reply`).
-            let reply =
+            let (reply, reply_target) =
                 crate::commands::notification_reply::banner_reply(pool.inner(), event_id).await;
             match crate::utils::mac_notify::deliver(
                 event_id,
@@ -542,6 +542,7 @@ pub async fn show_mail_notification(
                 account_label,
                 sound,
                 reply,
+                reply_target.as_deref(),
             )
             .await?
             {

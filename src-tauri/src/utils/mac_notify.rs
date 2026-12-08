@@ -63,6 +63,8 @@ const USER_INFO_THREAD_ID: &str = "thread_id";
 const USER_INFO_MESSAGE_ID: &str = "message_id";
 /// The account the banner belongs to; a reply is checked against it.
 const USER_INFO_ACCOUNT_ID: &str = "account_id";
+/// The normalized address a direct reply from this banner is promised to go to.
+const USER_INFO_REPLY_TARGET: &str = "reply_target";
 /// Prefix of the request identifier, which names the message on banners
 /// delivered before `message_id` travelled in `userInfo`.
 const REQUEST_ID_PREFIX: &str = "satchel-mail:";
@@ -410,6 +412,7 @@ pub async fn deliver(
     account_label: &str,
     sound: bool,
     reply: BannerReply,
+    reply_target: Option<&str>,
 ) -> Result<NativeDelivery, String> {
     if let Some(unavailable) = native_unavailable() {
         return Ok(unavailable);
@@ -433,16 +436,22 @@ pub async fn deliver(
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
 
-        let keys = [
-            &*NSString::from_str(USER_INFO_THREAD_ID),
-            &*NSString::from_str(USER_INFO_MESSAGE_ID),
-            &*NSString::from_str(USER_INFO_ACCOUNT_ID),
+        let mut keys = vec![
+            NSString::from_str(USER_INFO_THREAD_ID),
+            NSString::from_str(USER_INFO_MESSAGE_ID),
+            NSString::from_str(USER_INFO_ACCOUNT_ID),
         ];
-        let values = [
-            &*NSString::from_str(thread_id),
-            &*NSString::from_str(event_id),
-            &*NSString::from_str(account_id),
+        let mut values = vec![
+            NSString::from_str(thread_id),
+            NSString::from_str(event_id),
+            NSString::from_str(account_id),
         ];
+        if let Some(target) = reply_target {
+            keys.push(NSString::from_str(USER_INFO_REPLY_TARGET));
+            values.push(NSString::from_str(target));
+        }
+        let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+        let values: Vec<&NSString> = values.iter().map(|value| &**value).collect();
         let user_info: Retained<NSDictionary> = unsafe {
             Retained::cast_unchecked(NSDictionary::from_slices::<NSString>(&keys, &values))
         };
@@ -589,6 +598,7 @@ fn handle_response(response: &UNNotificationResponse) {
         (None, request) => request,
     };
     let account_id = text_of(USER_INFO_ACCOUNT_ID);
+    let reply_target = text_of(USER_INFO_REPLY_TARGET);
     let reply_text = response
         .downcast_ref::<UNTextInputNotificationResponse>()
         .map(|typed| typed.userText().to_string());
@@ -608,11 +618,27 @@ fn handle_response(response: &UNNotificationResponse) {
                     message_id,
                     thread_id,
                     account_id,
+                    target: reply_target,
                 };
                 run_quick_reply(app.clone(), binding, text);
             }
         }
-        ACTION_REPLY_OPEN => run_open_reply(app.clone(), thread_id),
+        ACTION_REPLY_OPEN => match message_id {
+            Some(message_id) => run_open_reply(
+                app.clone(),
+                ReplyBinding {
+                    message_id,
+                    thread_id,
+                    account_id,
+                    target: None,
+                },
+            ),
+            // No verifiable message: the click is a plain open.
+            None => {
+                crate::commands::tray::show_main(app);
+                crate::commands::notification_navigation::focus_thread(app, thread_id);
+            }
+        },
         other if other == default_action => {
             crate::commands::tray::show_main(app);
             crate::commands::notification_navigation::focus_thread(app, thread_id);
@@ -743,6 +769,15 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
                     serde_json::json!({ "thread_id": thread_id }),
                 );
             }
+            Ok(ReplyOutcome::InOutbox { thread_id }) => {
+                // The send was enqueued and failed; the Outbox item is the copy.
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_reply_outbox_title,
+                    &strings.notification_reply_outbox_message,
+                );
+                dismiss_threads(vec![thread_id]);
+            }
             Ok(ReplyOutcome::SavedAsDraft { thread_id }) => {
                 // Nothing was sent; the text is in the drafts. Say so, since the
                 // banner is already gone.
@@ -764,20 +799,11 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
 /// The composer Reply button: bring the app forward on the reply composer, or
 /// on the conversation itself for a chat, which has its own composer. No text
 /// is involved.
-fn run_open_reply(app: AppHandle, thread_id: String) {
+fn run_open_reply(app: AppHandle, binding: ReplyBinding) {
     tauri::async_runtime::spawn(async move {
         let pool = app.state::<sqlx::SqlitePool>();
-        let chat = match pool.acquire().await {
-            Ok(mut conn) => satchel_core::db::chats::holds_chat(&mut conn, &thread_id)
-                .await
-                .unwrap_or(false),
-            Err(_) => false,
-        };
+        let target = crate::commands::notification_reply::reply_target(&pool, &binding).await;
         crate::commands::tray::show_main(&app);
-        if chat {
-            crate::commands::notification_navigation::focus_thread(&app, thread_id);
-        } else {
-            crate::commands::notification_navigation::focus_thread_to_reply(&app, thread_id);
-        }
+        crate::commands::notification_navigation::focus_target(&app, target);
     });
 }

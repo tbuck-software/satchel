@@ -1,6 +1,7 @@
 import type { VacationDto as WireVacationDto } from './generated/app/commands/vacation/VacationDto';
 import type { OptionalWireFields } from './wireTypes';
 import type { NotificationPreferences as WireNotificationPreferences } from './generated/app/commands/notifications/NotificationPreferences';
+import type { NotificationTarget as WireNotificationTarget } from './generated/app/commands/notification_navigation/NotificationTarget';
 import type { NotificationOverride as WireNotificationOverride } from './generated/core/db/notification_settings/NotificationOverride';
 import type { UiStrings as WireUiStrings } from './generated/app/commands/ui_strings/UiStrings';
 import type { BlockedSenderDto as WireBlockedSenderDto } from './generated/app/commands/blocked_senders/BlockedSenderDto';
@@ -325,8 +326,10 @@ export async function backendMobileNotificationResponseHandled(responseId: strin
 }
 
 /** Consume the desktop notification that launched the app after listeners stand. */
-export function backendTakePendingNotificationThread(): Promise<string | null> {
-  return invoke<string | null>('take_pending_notification_thread');
+export type BackendNotificationTarget = WireNotificationTarget;
+
+export function backendTakePendingNotificationThread(): Promise<BackendNotificationTarget | null> {
+  return invoke<BackendNotificationTarget | null>('take_pending_notification_thread');
 }
 
 export async function backendAcknowledgeDraftFlush(roundId: string, saved: boolean): Promise<void> {

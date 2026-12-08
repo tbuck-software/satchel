@@ -801,6 +801,8 @@
       "reply": "Reply",
       "replyDraftMessage": "The reply could not be sent from the notification. It is in your drafts.",
       "replyDraftTitle": "Reply saved as draft",
+      "replyOutboxMessage": "The reply is in your Outbox. Open it there to retry or edit it.",
+      "replyOutboxTitle": "Reply not sent",
       "replyPlaceholder": "Your reply",
       "replySend": "Send",
       "sendFailed": "Email could not be sent",

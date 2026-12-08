@@ -1950,6 +1950,8 @@
       "reply": "Antworten",
       "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
       "replyDraftTitle": "Antwort als Entwurf gespeichert",
+      "replyOutboxMessage": "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.",
+      "replyOutboxTitle": "Antwort nicht gesendet",
       "replyPlaceholder": "Deine Antwort",
       "replySend": "Senden",
       "sendFailed": "Mail konnte nicht gesendet werden",

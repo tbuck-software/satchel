@@ -1514,6 +1514,13 @@ const handlers: Record<string, Handler> = {
   get_notification_overrides: () => [...notificationOverrides.values()],
   set_notification_override: ({ value }) => {
     const next = value as { subject_id: string; enabled: boolean | null; scope: string | null; sound: boolean | null };
+    // Same validation as `save_override`: a subject, and no per-account "all".
+    if (!String(next.subject_id ?? '').trim()) throw new Error('notification override subject must not be empty');
+    if (next.scope !== null) {
+      const scope = String(next.scope).trim().toLowerCase();
+      if (!['inbox', 'vip', 'off'].includes(scope)) throw new Error(`unknown notification scope: ${next.scope}`);
+      next.scope = scope;
+    }
     // Like the backend, an override that inherits everything is not kept.
     if (next.enabled === null && next.scope === null && next.sound === null) notificationOverrides.delete(next.subject_id);
     else notificationOverrides.set(next.subject_id, { ...next });

@@ -21,6 +21,8 @@ export interface ComposerRequest {
    * it before a replacement, even while the form reports it untouched.
    */
   unsavedBody?: boolean;
+  /** Reply to this message of the thread, not to the latest external sender. */
+  replyToMessageId?: string | null;
 }
 
 /** The message key of the heading a composer opened in `mode` carries. */
@@ -128,6 +130,7 @@ export const useComposerStore = defineStore('composer', () => {
       body: next.body ?? '',
       bodyHtml: next.bodyHtml ?? null,
       ...(next.unsavedBody ? { unsavedBody: true } : {}),
+      ...(next.replyToMessageId ? { replyToMessageId: next.replyToMessageId } : {}),
     };
     // One request at a time, in arrival order. A second one waits for the
     // answer to the first instead of taking its question away, then meets the

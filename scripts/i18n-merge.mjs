@@ -52,6 +52,8 @@ const NATIVE_UI_FIELDS = {
   notification_reply_placeholder: 'nativeUi.notifications.replyPlaceholder',
   notification_reply_draft_title: 'nativeUi.notifications.replyDraftTitle',
   notification_reply_draft_message: 'nativeUi.notifications.replyDraftMessage',
+  notification_reply_outbox_title: 'nativeUi.notifications.replyOutboxTitle',
+  notification_reply_outbox_message: 'nativeUi.notifications.replyOutboxMessage',
   notification_summary: 'nativeUi.notifications.summary',
   notification_background_sync_channel: 'nativeUi.notifications.backgroundSyncChannel',
   notification_background_sync_description: 'nativeUi.notifications.backgroundSyncDescription',

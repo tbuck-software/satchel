@@ -67,11 +67,14 @@ export function replyThreadPrefill(
   messages: readonly Message[],
   threadSubject: string,
   ownAddresses: ReadonlySet<string>,
+  /** Answer this message (a banner's Reply) instead of the latest external one. */
+  targetMessageId?: string | null,
 ) {
   const last = messages.at(-1);
-  const external = [...messages]
-    .reverse()
-    .find((message) => !ownAddresses.has(message.from.email.trim().toLowerCase()))
+  const external = (targetMessageId ? messages.find((message) => message.id === targetMessageId) : undefined)
+    ?? [...messages]
+      .reverse()
+      .find((message) => !ownAddresses.has(message.from.email.trim().toLowerCase()))
     ?? last;
   const seen = new Set<string>();
   const uniqueExternal = (values: string[]) => values.filter((value) => {

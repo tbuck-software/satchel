@@ -31,6 +31,19 @@ describe('composer thread prefill', () => {
     );
   });
 
+  it('answers the announced message when one is named, not the latest external sender', () => {
+    const messages = [
+      message('announced', { from: { name: 'Ann', email: 'ann@example.com' } }),
+      message('later', { from: { name: 'Bob', email: 'bob@example.com' } }),
+    ];
+    const own = new Set(['me@example.com']);
+    const named = replyThreadPrefill('reply', messages, 'T', own, 'announced');
+    expect(named.to).toEqual(['ann@example.com']);
+    expect(named.replyToMessageId).toBe('announced');
+    // A message that is not in the thread falls back to the default choice.
+    expect(replyThreadPrefill('reply', messages, 'T', own, 'missing').replyToMessageId).toBe('later');
+  });
+
   it('replies to the most recent external sender instead of the latest own message', () => {
     const messages = [
       message('external', {
