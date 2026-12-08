@@ -1,5 +1,5 @@
 use crate::commands::error::CommandResult;
-use crate::events::bus::AppEvent;
+use crate::events::bus::{AppEvent, ThreadChange};
 #[cfg(test)]
 use crate::workflow::states::WorkflowState;
 use crate::AppState;
@@ -23,14 +23,24 @@ pub async fn transition_threads_inner(
     state: &AppState,
     input: BatchTransitionInput,
 ) -> BatchTransitionDto {
+    let (to, snooze_until) = (input.to, input.snooze_until.clone());
     let result =
         satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input)
             .await;
-    // Webhooks and plugins hear local state changes (Done, snooze) too.
+    // Webhooks and plugins hear local state changes (Done, snooze) too, with
+    // the state committed here: an Undo may have moved the row on by dispatch.
     if !result.applied.is_empty() {
-        state
-            .events
-            .publish(AppEvent::ThreadsUpdated(result.applied.clone()));
+        state.events.publish(AppEvent::ThreadsChanged(
+            result
+                .applied
+                .iter()
+                .map(|id| ThreadChange {
+                    id: id.clone(),
+                    workflow_state: Some(to.as_db_value().to_string()),
+                    snooze_until: snooze_until.clone(),
+                })
+                .collect(),
+        ));
     }
     result
 }
@@ -40,12 +50,17 @@ pub async fn transition_thread_inner(
     state: &AppState,
     input: TransitionInput,
 ) -> Result<TransitionDto, String> {
+    let snooze_until = input.snooze_until.clone();
     let result =
         satchel_core::workflow::transitions::transition_thread_inner(pool, &state.queue, input)
             .await?;
     state
         .events
-        .publish(AppEvent::ThreadsUpdated(vec![result.thread_id.clone()]));
+        .publish(AppEvent::ThreadsChanged(vec![ThreadChange {
+            id: result.thread_id.clone(),
+            workflow_state: Some(result.to.as_db_value().to_string()),
+            snooze_until,
+        }]));
     Ok(result)
 }
 
@@ -480,8 +495,14 @@ mod tests {
         assert_eq!(result.applied, vec!["thread", "thread-b"]);
         // Only what was applied is announced, so webhooks never hear of a refused row.
         match events.try_recv() {
-            Ok(AppEvent::ThreadsUpdated(ids)) => assert_eq!(ids, ["thread", "thread-b"]),
-            other => panic!("expected a ThreadsUpdated event, got {other:?}"),
+            Ok(AppEvent::ThreadsChanged(changes)) => {
+                let seen: Vec<_> = changes
+                    .iter()
+                    .map(|c| (c.id.as_str(), c.workflow_state.as_deref()))
+                    .collect();
+                assert_eq!(seen, [("thread", Some("done")), ("thread-b", Some("done"))]);
+            }
+            other => panic!("expected a ThreadsChanged event, got {other:?}"),
         }
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].thread_id, "thread-c");

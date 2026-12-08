@@ -441,7 +441,7 @@ async fn delivered_and_retry_updates_preserve_attempt_and_backoff_semantics() {
         "delivery-success",
         "wh-state",
         2,
-        "pending",
+        "sending",
         "2020-01-01",
         "2020-01-01",
     )
@@ -451,7 +451,7 @@ async fn delivered_and_retry_updates_preserve_attempt_and_backoff_semantics() {
         "delivery-retry",
         "wh-state",
         1,
-        "pending",
+        "sending",
         "2020-01-01",
         "2020-01-01",
     )
@@ -461,7 +461,7 @@ async fn delivered_and_retry_updates_preserve_attempt_and_backoff_semantics() {
         "delivery-failed",
         "wh-state",
         4,
-        "pending",
+        "sending",
         "2020-01-01",
         "2020-01-01",
     )
@@ -770,6 +770,7 @@ async fn pending_deliveries_are_dropped_when_the_target_or_content_changes() {
             r.filter = Some(WebhookFilter {
                 account_ids: vec!["a".into()],
                 senders: vec![],
+                folders: vec![],
             })
         },
     ] {
@@ -780,4 +781,202 @@ async fn pending_deliveries_are_dropped_when_the_target_or_content_changes() {
         repo.upsert(req).await.unwrap();
         assert_eq!(pending().await, 0);
     }
+}
+
+async fn put_in_folder(pool: &SqlitePool, thread: &str, folder: &str) {
+    let account: String = sqlx::query_scalar("SELECT account_id FROM threads WHERE id = ?")
+        .bind(thread)
+        .fetch_one(pool)
+        .await
+        .expect("thread account");
+    sqlx::query(
+        "INSERT OR IGNORE INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'custom', 't', 't')",
+    )
+    .bind(folder)
+    .bind(&account)
+    .bind(folder)
+    .bind(folder)
+    .execute(pool)
+    .await
+    .expect("folder");
+    sqlx::query(
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'a@b.test', '[]', 't', 't', 't')",
+    )
+    .bind(format!("m-{thread}-{folder}"))
+    .bind(&account)
+    .bind(folder)
+    .bind(thread)
+    .execute(pool)
+    .await
+    .expect("message");
+}
+
+#[tokio::test]
+async fn a_filter_with_an_unknown_field_is_unreadable_and_admits_nothing() {
+    assert!(WebhookFilter::parse("{}").is_some());
+    assert!(WebhookFilter::parse(r#"{"folders":["f"]}"#).is_some());
+    assert!(WebhookFilter::parse(r#"{"accountIds":["a"]}"#).is_none());
+    assert!(WebhookFilter::parse(r#"{"account_ids":[""]}"#).is_none());
+    assert!(WebhookFilter::parse("{not json").is_none());
+
+    let pool = pool().await;
+    insert_webhook(
+        &pool,
+        "wh",
+        "https://h.example/in",
+        r#"["message.received"]"#,
+        1,
+        None,
+        "t",
+    )
+    .await;
+    set_filter(&pool, "wh", r#"{"accountIds":["a"]}"#).await;
+    WebhookRepository::new(&pool)
+        .enqueue_deliveries(
+            "message.received",
+            "k",
+            &serde_json::json!({ "account_id": "other", "from_address": "x@y.test" }),
+        )
+        .await
+        .unwrap();
+    assert!(payloads(&pool, "wh").await.is_empty());
+}
+
+#[tokio::test]
+async fn folder_filters_admit_only_threads_in_those_folders() {
+    let pool = pool().await;
+    seed_thread(&pool, "acc", "t-in", None).await;
+    seed_thread(&pool, "acc", "t-out", None).await;
+    put_in_folder(&pool, "t-in", "f-1").await;
+    put_in_folder(&pool, "t-out", "f-2").await;
+    insert_webhook(
+        &pool,
+        "wh",
+        "https://h.example/in",
+        r#"["thread.updated","message.received"]"#,
+        1,
+        None,
+        "t",
+    )
+    .await;
+    set_filter(&pool, "wh", r#"{"folders":["f-1","f-unknown"]}"#).await;
+    let repo = WebhookRepository::new(&pool);
+    repo.enqueue_deliveries(
+        "thread.updated",
+        "k1",
+        &serde_json::json!({ "thread_ids": ["t-in", "t-out"] }),
+    )
+    .await
+    .unwrap();
+    repo.enqueue_deliveries(
+        "message.received",
+        "k2",
+        &serde_json::json!({ "account_id": "acc", "thread_id": "t-out", "from_address": "a@b.test" }),
+    )
+    .await
+    .unwrap();
+    let rows = payloads(&pool, "wh").await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1["thread_ids"], serde_json::json!(["t-in"]));
+}
+
+#[tokio::test]
+async fn thread_updates_report_the_state_the_event_carries() {
+    let pool = pool().await;
+    // The row has already moved back (an Undo) by the time the event is dispatched.
+    seed_thread(&pool, "acc", "t", Some("inbox")).await;
+    insert_webhook(
+        &pool,
+        "wh",
+        "https://h.example/in",
+        r#"["thread.updated"]"#,
+        1,
+        None,
+        "t",
+    )
+    .await;
+    WebhookRepository::new(&pool)
+        .enqueue_deliveries(
+            "thread.updated",
+            "k",
+            &serde_json::json!({
+                "thread_ids": ["t"],
+                "threads": [{ "id": "t", "workflow_state": "done", "snooze_until": null }],
+            }),
+        )
+        .await
+        .unwrap();
+    let rows = payloads(&pool, "wh").await;
+    assert_eq!(rows[0].1["threads"][0]["workflow_state"], "done");
+}
+
+#[tokio::test]
+async fn a_batch_never_sends_a_delivery_that_was_dropped_after_it_was_loaded() {
+    let pool = pool().await;
+    let repo = WebhookRepository::new(&pool);
+    let saved = repo
+        .upsert(request(
+            None,
+            "https://old.example/in",
+            vec!["message.received"],
+            true,
+            Some("s"),
+        ))
+        .await
+        .unwrap();
+    for key in ["k1", "k2"] {
+        repo.enqueue_deliveries(
+            "message.received",
+            key,
+            &serde_json::json!({ "account_id": "a", "preview": "old preview" }),
+        )
+        .await
+        .unwrap();
+    }
+    // The worker loaded both, then the user turned previews off.
+    let batch = repo.load_due().await.unwrap();
+    assert_eq!(batch.len(), 2);
+    let first = repo.claim(&batch[0].id).await.unwrap();
+    assert!(first.is_some());
+    assert!(
+        repo.claim(&batch[0].id).await.unwrap().is_none(),
+        "claimed once"
+    );
+    let mut edit = request(
+        Some(&saved.id),
+        "https://old.example/in",
+        vec!["message.received"],
+        true,
+        None,
+    );
+    edit.include_preview = Some(true);
+    repo.upsert(edit).await.unwrap();
+    assert!(
+        repo.claim(&batch[1].id).await.unwrap().is_none(),
+        "dropped by the edit"
+    );
+    let (left,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM webhook_deliveries WHERE status = 'pending'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+    // The claimed one stays visible in the history.
+    let history = repo.deliveries(&saved.id, 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].status, "sending");
+}
+
+#[tokio::test]
+async fn a_claim_left_by_a_crash_is_retried() {
+    let pool = pool().await;
+    insert_webhook(&pool, "wh", "https://h.example/in", "[]", 1, None, "t").await;
+    insert_delivery(&pool, "d", "wh", 0, "sending", "2020-01-01", "2020-01-01").await;
+    let repo = WebhookRepository::new(&pool);
+    // updated_at 2020 is far past the stale limit.
+    let batch = repo.load_due().await.unwrap();
+    assert_eq!(batch.len(), 1);
+    assert!(repo.claim("d").await.unwrap().is_some());
 }

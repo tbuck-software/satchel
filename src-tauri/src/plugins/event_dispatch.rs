@@ -113,6 +113,22 @@ fn plugin_event_payload(event: &AppEvent) -> Option<PluginEvent> {
             key: format!("thread.updated:{}", thread_ids.join(",")),
             payload: serde_json::json!({ "thread_ids": thread_ids, "thread_id": if thread_ids.len() == 1 { thread_ids.first() } else { None } }),
         }),
+        AppEvent::ThreadsChanged(changes) => {
+            let ids: Vec<&str> = changes.iter().map(|change| change.id.as_str()).collect();
+            Some(PluginEvent {
+                name: "thread.updated",
+                key: format!("thread.updated:{}", ids.join(",")),
+                payload: serde_json::json!({
+                    "thread_ids": ids,
+                    "thread_id": if ids.len() == 1 { ids.first() } else { None },
+                    "threads": changes.iter().map(|change| serde_json::json!({
+                        "id": change.id,
+                        "workflow_state": change.workflow_state,
+                        "snooze_until": change.snooze_until,
+                    })).collect::<Vec<_>>(),
+                }),
+            })
+        }
         AppEvent::NewMail {
             event_id,
             account_id,

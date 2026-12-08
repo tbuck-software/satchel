@@ -6,8 +6,11 @@ use thiserror::Error;
 /// Events a webhook can subscribe to; the names are the wire contract.
 pub const WEBHOOK_EVENTS: [&str; 2] = ["message.received", "thread.updated"];
 
-/// Narrows what a webhook receives. Empty lists match everything.
+/// Narrows what a webhook receives. Empty lists match everything. A filter
+/// with a field this version does not know is unreadable, not unrestricted:
+/// `deny_unknown_fields` makes it fail closed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "core/db/webhooks/"))]
 pub struct WebhookFilter {
@@ -17,6 +20,9 @@ pub struct WebhookFilter {
     /// sender of a new message.
     #[serde(default)]
     pub senders: Vec<String>,
+    /// Folder ids; a message or thread passes when it sits in one of them.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 /// What one sender entry stands for: a full address or everything at a domain.
@@ -37,11 +43,24 @@ fn parse_sender_rule(raw: &str) -> Option<SenderRule> {
 }
 
 impl WebhookFilter {
-    /// Whether every sender entry is an address or an `@domain`.
+    /// Whether every sender entry is an address or an `@domain` and no id is blank.
     pub fn is_valid(&self) -> bool {
         self.senders
             .iter()
             .all(|entry| parse_sender_rule(entry).is_some())
+            && self
+                .account_ids
+                .iter()
+                .chain(&self.folders)
+                .all(|id| !id.trim().is_empty())
+    }
+
+    /// The one way to read a stored or imported filter: strict JSON, then
+    /// validated. `None` means unreadable and must never be treated as "no filter".
+    pub fn parse(json: &str) -> Option<Self> {
+        serde_json::from_str::<Self>(json)
+            .ok()
+            .filter(Self::is_valid)
     }
 
     /// Trimmed, lower-cased and de-duplicated, as stored.
@@ -59,9 +78,16 @@ impl WebhookFilter {
                 account_ids.push(id.clone());
             }
         }
+        let mut folders: Vec<String> = Vec::new();
+        for id in &self.folders {
+            if !folders.contains(id) {
+                folders.push(id.clone());
+            }
+        }
         Self {
             account_ids,
             senders,
+            folders,
         }
     }
 
@@ -88,6 +114,9 @@ impl WebhookFilter {
         self.account_ids.is_empty() || self.account_ids.iter().any(|allowed| allowed == account_id)
     }
 }
+
+/// URL, secret, filter, preview choice and events of a webhook.
+pub type DeliveryShape = (String, Option<String>, String, i64, String);
 
 #[derive(Clone)]
 pub struct WebhookUpsertRequest {
@@ -221,7 +250,7 @@ const WEBHOOK_SELECT: &str = "w.id, w.name, w.url, w.events_json, w.enabled, w.f
     (SELECT d.last_error FROM webhook_deliveries d WHERE d.webhook_id = w.id
        AND d.status IN ('delivered', 'failed') ORDER BY d.updated_at DESC LIMIT 1) AS last_error,
     (SELECT COUNT(*) FROM webhook_deliveries d WHERE d.webhook_id = w.id AND d.status = 'failed') AS failed_count,
-    (SELECT COUNT(*) FROM webhook_deliveries d WHERE d.webhook_id = w.id AND d.status = 'pending') AS pending_count,
+    (SELECT COUNT(*) FROM webhook_deliveries d WHERE d.webhook_id = w.id AND d.status IN ('pending', 'sending')) AS pending_count,
     w.created_at, w.updated_at";
 
 /// Owns the local webhook definitions and delivery queue while leaving URL
@@ -301,17 +330,7 @@ impl<'a> WebhookRepository<'a> {
         .execute(&mut *transaction)
         .await?;
 
-        let after = Self::delivery_shape(&mut transaction, &id).await?;
-        // Queued deliveries were built for the old endpoint, secret, filter and
-        // preview choice; sending them to the new one would leak or mislead.
-        if before.is_some_and(|before| Some(before) != after) {
-            sqlx::query(
-                "DELETE FROM webhook_deliveries WHERE webhook_id = ? AND status = 'pending'",
-            )
-            .bind(&id)
-            .execute(&mut *transaction)
-            .await?;
-        }
+        Self::drop_pending_if_changed(&mut transaction, &id, before).await?;
         transaction.commit().await?;
 
         sqlx::query_as::<_, StoredWebhook>(&format!(
@@ -324,11 +343,31 @@ impl<'a> WebhookRepository<'a> {
         .map_err(Into::into)
     }
 
-    /// What a queued delivery depends on: where it goes, how it is signed and what it may carry.
-    async fn delivery_shape(
+    /// Queued deliveries were built for the old endpoint, secret, filter and
+    /// preview choice; sending them to the new one would leak or mislead. Call
+    /// it in the transaction that wrote the webhook, with the shape from before.
+    pub async fn drop_pending_if_changed(
         transaction: &mut sqlx::SqliteConnection,
         id: &str,
-    ) -> Result<Option<(String, Option<String>, String, i64, String)>, WebhookError> {
+        before: Option<DeliveryShape>,
+    ) -> Result<(), WebhookError> {
+        let after = Self::delivery_shape(transaction, id).await?;
+        if before.is_some_and(|before| Some(before) != after) {
+            sqlx::query(
+                "DELETE FROM webhook_deliveries WHERE webhook_id = ? AND status = 'pending'",
+            )
+            .bind(id)
+            .execute(transaction)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// What a queued delivery depends on: where it goes, how it is signed and what it may carry.
+    pub async fn delivery_shape(
+        transaction: &mut sqlx::SqliteConnection,
+        id: &str,
+    ) -> Result<Option<DeliveryShape>, WebhookError> {
         sqlx::query_as(
             "SELECT url, secret, filter_json, include_preview, events_json
              FROM local_webhooks WHERE id = ?",
@@ -463,6 +502,24 @@ impl<'a> WebhookRepository<'a> {
                 })
                 .unwrap_or_default();
             found.sort_by_key(|thread| order.iter().position(|id| id == &thread.id));
+            // A state the event itself carries is the one that was committed;
+            // the row may have moved on since.
+            if let Some(carried) = payload.get("threads").and_then(serde_json::Value::as_array) {
+                for thread in &mut found {
+                    if let Some(entry) = carried.iter().find(|entry| {
+                        entry.get("id").and_then(serde_json::Value::as_str) == Some(&thread.id)
+                    }) {
+                        let text = |key: &str| {
+                            entry
+                                .get(key)
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        };
+                        thread.workflow_state = text("workflow_state");
+                        thread.snooze_until = text("snooze_until");
+                    }
+                }
+            }
             found
         } else {
             Vec::new()
@@ -474,7 +531,7 @@ impl<'a> WebhookRepository<'a> {
                 continue;
             }
             // A filter that cannot be read is no reason to send everything.
-            let Ok(filter) = serde_json::from_str::<WebhookFilter>(&filter_json) else {
+            let Some(filter) = WebhookFilter::parse(&filter_json) else {
                 continue;
             };
             let (key, body) = match event_name {
@@ -483,10 +540,15 @@ impl<'a> WebhookRepository<'a> {
                     if !filter.senders.is_empty() {
                         continue;
                     }
-                    let permitted: Vec<&ThreadState> = threads
-                        .iter()
-                        .filter(|thread| filter.permits_account(&thread.account_id))
-                        .collect();
+                    let mut permitted: Vec<&ThreadState> = Vec::new();
+                    for thread in &threads {
+                        if filter.permits_account(&thread.account_id)
+                            && Self::thread_in_folders(&mut transaction, &thread.id, &filter)
+                                .await?
+                        {
+                            permitted.push(thread);
+                        }
+                    }
                     if permitted.is_empty() {
                         continue;
                     }
@@ -519,7 +581,15 @@ impl<'a> WebhookRepository<'a> {
                             .get("from_address")
                             .and_then(serde_json::Value::as_str),
                     );
-                    if !account_ok || !sender_ok {
+                    let folder_ok =
+                        match payload.get("thread_id").and_then(serde_json::Value::as_str) {
+                            Some(thread_id) => {
+                                Self::thread_in_folders(&mut transaction, thread_id, &filter)
+                                    .await?
+                            }
+                            None => filter.folders.is_empty(),
+                        };
+                    if !account_ok || !sender_ok || !folder_ok {
                         continue;
                     }
                     let mut body = payload.clone();
@@ -554,12 +624,42 @@ impl<'a> WebhookRepository<'a> {
         Ok(())
     }
 
-    /// Load due deliveries in creation order. URL and secret are selected in
-    /// this one query so the worker cannot observe a stale webhook definition
-    /// between separate lookups. There is intentionally no claim/lease or
-    /// deduplication here; those were not part of the existing semantics.
+    /// Whether the thread has a message in one of the filter's folders; no
+    /// folders in the filter means every thread.
+    async fn thread_in_folders(
+        transaction: &mut sqlx::SqliteConnection,
+        thread_id: &str,
+        filter: &WebhookFilter,
+    ) -> Result<bool, WebhookError> {
+        if filter.folders.is_empty() {
+            return Ok(true);
+        }
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM messages
+             WHERE thread_id = ?
+               AND COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?))
+             LIMIT 1",
+        )
+        .bind(thread_id)
+        .bind(serde_json::to_string(&filter.folders)?)
+        .fetch_optional(transaction)
+        .await?;
+        Ok(found.is_some())
+    }
+
+    /// Load due deliveries in creation order. The worker only uses them as a
+    /// list of ids: each one is claimed right before its request, so a row
+    /// deleted or rewritten meanwhile is never sent from this batch.
     pub async fn load_due(&self) -> Result<Vec<DueWebhookDelivery>, WebhookError> {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = chrono::Utc::now();
+        // A claim left behind by a crash mid-request is retried.
+        sqlx::query(
+            "UPDATE webhook_deliveries SET status = 'pending'
+             WHERE status = 'sending' AND updated_at < ?",
+        )
+        .bind((now - chrono::Duration::minutes(10)).to_rfc3339())
+        .execute(self.pool)
+        .await?;
         sqlx::query_as::<_, DueWebhookDeliveryRow>(
             "SELECT d.id, d.event_name, d.idempotency_key, d.payload_json,
                     d.attempt_count, w.url, w.secret
@@ -569,11 +669,44 @@ impl<'a> WebhookRepository<'a> {
              ORDER BY d.created_at ASC
              LIMIT 25",
         )
-        .bind(now)
+        .bind(now.to_rfc3339())
         .fetch_all(self.pool)
         .await
         .map(|rows| rows.into_iter().map(Into::into).collect())
         .map_err(Into::into)
+    }
+
+    /// Takes one delivery for sending, atomically, with the webhook's current
+    /// URL and secret. `None` when it is gone, already taken, no longer due or
+    /// its webhook is off.
+    pub async fn claim(
+        &self,
+        delivery_id: &str,
+    ) -> Result<Option<DueWebhookDelivery>, WebhookError> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let row = sqlx::query_as::<_, DueWebhookDeliveryRow>(
+            "SELECT d.id, d.event_name, d.idempotency_key, d.payload_json,
+                    d.attempt_count, w.url, w.secret
+             FROM webhook_deliveries d
+             JOIN local_webhooks w ON w.id = d.webhook_id
+             WHERE d.id = ? AND d.status = 'pending' AND d.next_attempt_at <= ? AND w.enabled = 1",
+        )
+        .bind(delivery_id)
+        .bind(&now)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if row.is_some() {
+            sqlx::query(
+                "UPDATE webhook_deliveries SET status = 'sending', updated_at = ? WHERE id = ?",
+            )
+            .bind(&now)
+            .bind(delivery_id)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(row.map(Into::into))
     }
 
     pub async fn mark_delivered(&self, delivery_id: &str) -> Result<(), WebhookError> {
@@ -581,7 +714,7 @@ impl<'a> WebhookRepository<'a> {
         sqlx::query(
             "UPDATE webhook_deliveries
              SET status = 'delivered', attempt_count = attempt_count + 1, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'sending'",
         )
         .bind(now)
         .bind(delivery_id)
@@ -609,7 +742,7 @@ impl<'a> WebhookRepository<'a> {
         sqlx::query(
             "UPDATE webhook_deliveries
              SET status = ?, attempt_count = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'sending'",
         )
         .bind(status)
         .bind(next_attempt)
@@ -746,6 +879,7 @@ mod tests {
         hook.filter = Some(WebhookFilter {
             account_ids: vec!["a1".into()],
             senders: vec!["@Boss.test".into()],
+            folders: vec![],
         });
         repo.upsert(hook).await.unwrap();
 

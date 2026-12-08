@@ -1161,7 +1161,12 @@ async fn vet_import_row(
         "local_webhooks" => {
             let valid = text(row, "url")
                 .is_some_and(|url| crate::commands::webhooks::validate_webhook_url(&url).is_ok());
-            if !valid {
+            // An unreadable filter would widen to everything once enabled.
+            let filter_ok = text(row, "filter_json").is_none_or(|raw| {
+                raw.trim().is_empty()
+                    || satchel_core::db::webhooks::WebhookFilter::parse(&raw).is_some()
+            });
+            if !valid || !filter_ok {
                 return Ok(RowVerdict::Skip);
             }
             row.insert("enabled".into(), Some("0".into()));
@@ -1227,7 +1232,27 @@ async fn apply_platform_export(
                 RowVerdict::HeldBack => outcome.held_back += 1,
                 RowVerdict::Import => {}
             }
+            // An import over an existing webhook is an edit: queued sends built
+            // for the old target, secret or content must not survive it.
+            let webhook_id = (table.name == "local_webhooks")
+                .then(|| row.get("id").cloned().flatten())
+                .flatten();
+            let before = match &webhook_id {
+                Some(id) => {
+                    satchel_core::db::webhooks::WebhookRepository::delivery_shape(&mut tx, id)
+                        .await
+                        .map_err(|err| err.to_string())?
+                }
+                None => None,
+            };
             outcome.rows += import_portable_row(&mut tx, table, &columns, &row).await? as usize;
+            if let Some(id) = &webhook_id {
+                satchel_core::db::webhooks::WebhookRepository::drop_pending_if_changed(
+                    &mut tx, id, before,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
+            }
         }
     }
     tx.commit().await.map_err(|err| err.to_string())?;
@@ -3488,6 +3513,71 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!((enabled, secret.as_deref()), (1, Some("signing")));
+    }
+
+    async fn pending_deliveries(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM webhook_deliveries WHERE status = 'pending'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    fn webhook_row<'a>(url: &'a str, filter: Option<&'a str>) -> Vec<(&'a str, Option<&'a str>)> {
+        vec![
+            ("id", Some("hook")),
+            ("url", Some(url)),
+            ("filter_json", Some(filter.unwrap_or("{}"))),
+            ("enabled", Some("0")),
+            ("created_at", Some("")),
+            ("updated_at", Some("")),
+        ]
+    }
+
+    #[tokio::test]
+    async fn importing_over_a_webhook_drops_deliveries_built_for_the_old_target() {
+        let pool = migrated_pool().await;
+        let first = export_with(vec![(
+            "local_webhooks",
+            vec![webhook_row("https://a.example.test/in", None)],
+        )]);
+        apply_platform_export(None, &pool, &first).await.unwrap();
+        for id in ["queued-1", "queued-2"] {
+            sqlx::query(
+                "INSERT INTO webhook_deliveries
+                 (id, webhook_id, event_name, idempotency_key, payload_json, status,
+                  attempt_count, next_attempt_at, created_at, updated_at)
+                 VALUES (?, 'hook', 'message.received', ?, '{}', 'pending', 0, '', '', '')",
+            )
+            .bind(id)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // Same settings again: the queue is untouched.
+        apply_platform_export(None, &pool, &first).await.unwrap();
+        assert_eq!(pending_deliveries(&pool).await, 2);
+        // A new endpoint: what was queued for the old one is gone.
+        let moved = export_with(vec![(
+            "local_webhooks",
+            vec![webhook_row("https://b.example.test/in", None)],
+        )]);
+        apply_platform_export(None, &pool, &moved).await.unwrap();
+        assert_eq!(pending_deliveries(&pool).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_webhook_with_an_unreadable_filter_is_not_imported() {
+        let pool = migrated_pool().await;
+        let export = export_with(vec![(
+            "local_webhooks",
+            vec![webhook_row(
+                "https://a.example.test/in",
+                Some(r#"{"accountIds":["a"]}"#),
+            )],
+        )]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!((outcome.skipped, outcome.rows), (1, 0));
     }
 
     async fn account_secrets(pool: &SqlitePool) -> (String, String) {

@@ -665,7 +665,16 @@ async fn deliver_due_webhooks_with(pool: &SqlitePool, timeout: Duration) -> Resu
     let repository = crate::db::webhooks::WebhookRepository::new(pool);
     let rows = repository.load_due().await.map_err(|err| err.to_string())?;
     let client = webhook_client(timeout)?;
-    for delivery in rows {
+    for due in rows {
+        // The batch is a list of ids. Claiming re-reads the row and the
+        // webhook, so an edit or delete since the load cancels the send.
+        let Some(delivery) = repository
+            .claim(&due.id)
+            .await
+            .map_err(|err| err.to_string())?
+        else {
+            continue;
+        };
         let outcome = send_webhook_request(
             &client,
             &delivery.url,

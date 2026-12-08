@@ -769,9 +769,28 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
         match result {
             Ok(()) => {
                 dismiss_threads(vec![thread_id.clone()]);
-                let _ = app.emit(
-                    "thread:updated",
-                    serde_json::json!({ "thread_id": thread_id }),
+                // Through the bus, so webhooks and plugins hear it as well; the
+                // bridge emits `thread:updated`. The state is read right after
+                // the commit, before an Undo could move it.
+                let pool = app.state::<sqlx::SqlitePool>();
+                let (workflow_state, snooze_until) =
+                    sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                        "SELECT workflow_state, snooze_until FROM threads WHERE id = ?",
+                    )
+                    .bind(&thread_id)
+                    .fetch_optional(pool.inner())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or((None, None));
+                app.state::<crate::AppState>().events.publish(
+                    crate::events::bus::AppEvent::ThreadsChanged(vec![
+                        crate::events::bus::ThreadChange {
+                            id: thread_id.clone(),
+                            workflow_state,
+                            snooze_until,
+                        },
+                    ]),
                 );
             }
             Err(err) => {

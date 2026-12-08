@@ -451,7 +451,14 @@ pub fn run() {
                                 "syncing": event_sync_activity.is_syncing(),
                             }));
                         }
-                        AppEvent::ThreadsUpdated(ids) => {
+                        AppEvent::ThreadsUpdated(_) | AppEvent::ThreadsChanged(_) => {
+                            let ids: Vec<String> = match &event {
+                                AppEvent::ThreadsUpdated(ids) => ids.clone(),
+                                AppEvent::ThreadsChanged(changes) => {
+                                    changes.iter().map(|change| change.id.clone()).collect()
+                                }
+                                _ => Vec::new(),
+                            };
                             let _ = event_app.emit("thread:updated", serde_json::json!({ "thread_ids": ids }));
                             if let Err(error) = commands::mobile_notifications::reconcile_mail_notifications(
                                 &event_app,
