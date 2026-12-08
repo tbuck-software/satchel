@@ -72,13 +72,14 @@ export interface ShareTargetDependencies {
 
 /**
  * Open a composer for every share waiting in the backend: now, when the shell
- * reports another, and when the app comes back to the front (the iOS extension
- * runs outside the app and may not be able to say so). Cold start and warm start
- * meet here: whichever happens first, the drain after the listener finds it.
+ * reports another, and when the app is resumed or focused (the iOS extension
+ * cannot report anything). Cold start and warm start meet here: whichever
+ * happens first, the drain after the listener finds it.
  *
  * The native queue is the only copy. A share is peeked, opened, and only then
  * acknowledged, so a draft that cannot be saved or a question nobody answered
- * leaves it at the head for the next trigger. Nothing waits in the WebView.
+ * leaves it at the head until another share arrives or the composer closes;
+ * resume and focus do not ask about it again. Nothing waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
   /** Tokens already opened in this process; a failed ack must not open them twice. */
@@ -115,11 +116,17 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return true;
   }
 
-  async function drain(): Promise<void> {
+  /** The head the composer last refused. */
+  let held: string | null = null;
+
+  async function drain(retryHeld: boolean): Promise<void> {
     for (;;) {
       const shared = await backendTakePendingShare();
-      if (!shared) return;
-      if (!(await place(shared))) return;
+      if (!shared || (!retryHeld && shared.token === held)) return;
+      if (!(await place(shared))) {
+        held = shared.token;
+        return;
+      }
       try {
         await backendAckPendingShare(shared.token);
       } catch (error) {
@@ -132,7 +139,9 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
 
   let draining: Promise<void> | null = null;
   let again = false;
-  function schedule(): Promise<void> {
+  let retry = false;
+  function schedule(retryHeld: boolean): Promise<void> {
+    retry ||= retryHeld;
     // A trigger that lands mid-drain is covered by one more pass.
     if (draining) {
       again = true;
@@ -141,7 +150,9 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     draining = (async () => {
       do {
         again = false;
-        await drain();
+        const retryHeld = retry;
+        retry = false;
+        await drain(retryHeld);
       } while (again);
     })().finally(() => {
       draining = null;
@@ -149,16 +160,20 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return draining;
   }
 
-  const run = () => void schedule().catch((error) => console.warn('shared content could not be opened', error));
-  const unlisten = await listen('mobile:share-ready', run);
-  deps.adoptDisposer(unlisten);
-  const resumed = () => {
-    if (document.visibilityState === 'visible') run();
+  const run = (retryHeld: boolean) =>
+    void schedule(retryHeld).catch((error) => console.warn('shared content could not be opened', error));
+  const look = () => run(false);
+  const visible = () => {
+    if (document.visibilityState === 'visible') look();
   };
-  document.addEventListener('visibilitychange', resumed);
-  deps.adoptDisposer(() => document.removeEventListener('visibilitychange', resumed));
+  deps.adoptDisposer(await listen('mobile:share-ready', () => run(true)));
+  deps.adoptDisposer(await listen('mobile:resumed', look));
+  window.addEventListener('focus', look);
+  deps.adoptDisposer(() => window.removeEventListener('focus', look));
+  document.addEventListener('visibilitychange', visible);
+  deps.adoptDisposer(() => document.removeEventListener('visibilitychange', visible));
   deps.adoptDisposer(watch(() => deps.composer.isOpen, (open) => {
-    if (!open) run();
+    if (!open) run(true);
   }));
-  await schedule();
+  await schedule(true);
 }

@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { BackendSharedContent } from '@/services/backend';
 import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
 
 const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendAckPendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
-const events = vi.hoisted(() => ({ handler: null as null | (() => void), unlisten: vi.fn() }));
+const events = vi.hoisted(() => ({
+  handler: null as null | (() => void),
+  resumed: null as null | (() => void),
+  unlisten: vi.fn(),
+}));
 vi.mock('@/services/backend', () => backend);
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async (_name: string, handler: () => void) => {
-    events.handler = handler;
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    if (name === 'mobile:share-ready') events.handler = handler;
+    if (name === 'mobile:resumed') events.resumed = handler;
     return events.unlisten;
   }),
 }));
@@ -19,6 +24,14 @@ vi.mock('@/i18n/runtime', () => ({
 }));
 
 import { installShareTarget, rejectedShareMessage, shareToComposerRequest } from './shareTarget';
+
+/** Window and document listeners outlive a test unless they are taken down. */
+const disposers: Array<() => void> = [];
+const adoptDisposer = (dispose: () => void) => void disposers.push(dispose);
+const disposeAll = () => {
+  for (const dispose of disposers.splice(0)) dispose();
+};
+afterEach(disposeAll);
 
 let tokens = 0;
 const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedContent => ({
@@ -52,7 +65,7 @@ function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome
     composer,
     afterStartup: (task) => void task(),
     warn,
-    adoptDisposer: vi.fn(),
+    adoptDisposer,
   });
   return { composer, opened, warn, install };
 }
@@ -115,27 +128,52 @@ describe('installShareTarget', () => {
     expect(queue).toHaveLength(0);
   });
 
-  it('looks again when the app comes back to the front, until disposed', async () => {
+  it.each([
+    ['the resumed event', () => events.resumed!()],
+    ['window focus', () => window.dispatchEvent(new Event('focus'))],
+    ['the page becoming visible', () => document.dispatchEvent(new Event('visibilitychange'))],
+  ])('looks again on %s', async (_name, trigger) => {
     const queue = nativeQueue();
-    const { composer, opened } = setup();
-    const disposers: Array<() => void> = [];
-    await installShareTarget({ composer, afterStartup: (task) => void task(), warn: vi.fn(), adoptDisposer: (dispose) => void disposers.push(dispose) });
-    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const { opened, install } = setup();
+    await install();
     queue.push(share({ text: 'from the extension' }));
+    trigger();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+  });
 
+  it('ignores a hidden page, and every trigger once disposed', async () => {
+    nativeQueue();
+    const { install } = setup();
+    await install();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
     document.dispatchEvent(new Event('visibilitychange'));
     expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
 
     visibility.mockReturnValue('visible');
+    disposeAll();
     document.dispatchEvent(new Event('visibilitychange'));
-    await vi.waitFor(() => expect(opened).toHaveLength(1));
-    await vi.waitFor(() => expect(queue).toHaveLength(0));
-
-    for (const dispose of disposers) dispose();
-    const calls = backend.backendTakePendingShare.mock.calls.length;
-    document.dispatchEvent(new Event('visibilitychange'));
-    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(calls);
+    window.dispatchEvent(new Event('focus'));
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
     visibility.mockRestore();
+  });
+
+  it('does not ask about a held share again on resume or focus', async () => {
+    const queue = nativeQueue(share({ text: 'shared', omittedFiles: 1 }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
+    const { composer, warn, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+
+    events.resumed!();
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(backend.backendTakePendingShare.mock.calls.length).toBeGreaterThan(1));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(queue).toHaveLength(1);
+
+    events.handler!();
+    await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
   });
 
   it('opens a share that arrives while running, and each queued one in turn', async () => {
@@ -158,7 +196,7 @@ describe('installShareTarget', () => {
     nativeQueue(share({ text: 'hi' }));
     const { composer } = setup();
     const queued: Array<() => Promise<void>> = [];
-    const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
+    const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer });
     await vi.waitFor(() => expect(queued).toHaveLength(1));
     expect(composer.isOpen).toBe(false);
     await queued[0]!();
