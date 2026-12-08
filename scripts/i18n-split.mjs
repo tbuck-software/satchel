@@ -75,6 +75,8 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.calendarTimeZoneInvalid': 'src/views/CalendarView.vue',
   'backend.errors.googleCalendarWriteAccessMissing': 'src/views/CalendarView.vue',
   'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',
+  'backend.errors.calendarEventReadOnly': 'src/views/CalendarView.vue',
+  'backend.errors.calendarRichDescriptionReadOnly': 'src/views/CalendarView.vue',
 };
 
 /**

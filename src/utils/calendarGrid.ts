@@ -104,7 +104,8 @@ export function itemFromEvent(event: BackendCalendarEvent): CalendarItem {
     status: 'own',
     source: event.source,
     readOnly: event.read_only === 1,
-    occurrence: event.recurrence_instance === 1,
+    // 2 is a series' master mirrored before its occurrences: it takes the same scope question.
+    occurrence: (event.recurrence_instance ?? 0) >= 1,
     richDescription: event.rich_description === 1,
     reminders: parseReminders(event.reminders_json),
     responseStatus: event.response_status ?? null,

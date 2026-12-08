@@ -17,6 +17,7 @@ import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
 import { inviteAcceptsResponse, isWholeInviteSeries } from '@/utils/inviteMethods';
+import { focusedItem } from '@/utils/calendarFocus';
 import {
   addDays,
   addMonths,
@@ -413,14 +414,14 @@ watch(() => invites.events, () => {
 
 async function showFocusedEvent(id: string) {
   // An imported invitation reminds too, and it is an item of its own kind.
-  const item = allItems.value.find((entry) => entry.id === id || entry.id.startsWith(`${id}#occ:`));
-  if (!item) return;
+  const found = focusedItem(allItems.value, id, calendarUi.focusStartsAt);
+  if (!found) return;
   calendarUi.focusEvent(null);
-  calendarUi.setAnchor(item.start);
+  calendarUi.setAnchor(found.day);
   if (viewMode.value === 'month') setViewMode('day');
   await nextTick();
   const width = window.innerWidth;
-  selected.value = { item, anchor: { left: width / 2 - 20, right: width / 2 + 20, top: 140, bottom: 160 } };
+  selected.value = { item: found.item, anchor: { left: width / 2 - 20, right: width / 2 + 20, top: 140, bottom: 160 } };
 }
 
 /**

@@ -4,8 +4,12 @@ import type { CalendarReminderPayload } from '@/types/calendar';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 
 /** Show an event's day and card in the calendar. */
-export function openCalendarEvent(eventId: string, openCalendar: (route: 'calendar') => unknown) {
-  useCalendarUiStore().focusEvent(eventId);
+export function openCalendarEvent(
+  eventId: string,
+  openCalendar: (route: 'calendar') => unknown,
+  startsAt: string | null = null,
+) {
+  useCalendarUiStore().focusEvent(eventId, startsAt);
   void openCalendar('calendar');
 }
 
@@ -25,7 +29,7 @@ export function showCalendarReminder(
     timeout: 20_000,
     action: {
       label: t('calendar.reminders.open'),
-      handler: () => openCalendarEvent(reminder.event_id, openCalendar),
+      handler: () => openCalendarEvent(reminder.event_id, openCalendar, reminder.starts_at),
     },
   });
 }

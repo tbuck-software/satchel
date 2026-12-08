@@ -47,7 +47,7 @@ export async function openNotificationTarget(
   if (target.action === 'calendar') {
     // Strings and store load with the first calendar click, not at startup.
     const { openCalendarEvent } = await import('@/utils/calendarReminderToast');
-    openCalendarEvent(id, (name) => router.push({ name }));
+    openCalendarEvent(id, (name) => router.push({ name }), target.message_id);
     return;
   }
   if (target.action === 'chat' && await chatsRouteReady(router)) {

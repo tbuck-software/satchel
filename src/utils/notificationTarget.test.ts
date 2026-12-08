@@ -56,8 +56,8 @@ describe('notification target', () => {
     const focusEvent = vi.fn();
     vi.doMock('@/stores/calendarUi', () => ({ useCalendarUiStore: () => ({ focusEvent }) }));
     const r = fakeRouter();
-    await openNotificationTarget(r.router, composer, { thread_id: 'ev#occ:1', message_id: null, action: 'calendar' });
-    expect(focusEvent).toHaveBeenCalledWith('ev#occ:1');
+    await openNotificationTarget(r.router, composer, { thread_id: 'ev#occ:1', message_id: '2026-12-08T10:00:00Z', action: 'calendar' });
+    expect(focusEvent).toHaveBeenCalledWith('ev#occ:1', '2026-12-08T10:00:00Z');
     expect(r.push).toHaveBeenCalledWith({ name: 'calendar' });
   });
 });
