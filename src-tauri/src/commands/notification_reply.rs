@@ -56,36 +56,41 @@ pub(crate) enum ListStatus {
 
 /// Whether a message came through a mailing list.
 ///
-/// Interim rule: `raw_headers` is NULL for normally synced mail, so most mail
-/// is `Unknown` here and only gets the composer's Reply. To be rewired to the
-/// ingest-time `messages.list_id` column.
+/// `List`: a stored `list_id` (or a List-Id in stored headers the data repair
+/// has not reached yet). `NotList` only when that can be proven: `list_id` is
+/// empty and the message was ingested with the column (`provider_size` is set
+/// at ingest) or its stored headers show no List-Id, and it carries no
+/// List-Unsubscribe. Everything else, including mail from before the column,
+/// is `Unknown`.
 pub(crate) async fn message_list_status(
     pool: &SqlitePool,
     message_id: &str,
 ) -> Result<ListStatus, String> {
-    let (unsubscribe, headers): (Option<String>, Option<String>) =
-        sqlx::query_as("SELECT list_unsubscribe, raw_headers FROM messages WHERE id = ?")
-            .bind(message_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("load list status: {error}"))?
-            .ok_or_else(|| "message is gone".to_string())?;
-    let has_list_id = headers.as_deref().is_some_and(|headers| {
-        headers.lines().any(|line| {
-            line.trim_start()
-                .to_ascii_lowercase()
-                .starts_with("list-id:")
-        })
-    });
-    Ok(
-        if has_list_id || unsubscribe.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-            ListStatus::List
-        } else if headers.is_some() {
-            ListStatus::NotList
-        } else {
-            ListStatus::Unknown
-        },
+    let (list_id, unsubscribe, headers, provider_size): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT list_id, list_unsubscribe, raw_headers, provider_size FROM messages WHERE id = ?",
     )
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("load list status: {error}"))?
+    .ok_or_else(|| "message is gone".to_string())?;
+    let header_list_id = headers
+        .as_deref()
+        .and_then(satchel_core::providers::traits::list_id_from_headers);
+    Ok(if list_id.is_some() || header_list_id.is_some() {
+        ListStatus::List
+    } else if unsubscribe.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        ListStatus::Unknown
+    } else if provider_size.is_some() || headers.is_some() {
+        ListStatus::NotList
+    } else {
+        ListStatus::Unknown
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,18 +710,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_status_reads_headers_and_unsubscribe() {
+    async fn list_status_is_list_not_list_or_unknown() {
         let pool = pool().await;
-        Mail::new("plain").insert(&pool).await;
+        // Known non-list: ingested with the column (provider_size), or headers
+        // that show no List-Id.
         Mail {
             headers: None,
-            ..Mail::new("null")
+            ..Mail::new("sized")
         }
         .insert(&pool)
         .await;
+        sqlx::query("UPDATE messages SET provider_size = 1200 WHERE id = 'sized'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        Mail::new("headers").insert(&pool).await;
+        // List: the column, or an unrepaired header.
+        Mail {
+            headers: None,
+            ..Mail::new("column")
+        }
+        .insert(&pool)
+        .await;
+        sqlx::query("UPDATE messages SET list_id = 'dev.example.test' WHERE id = 'column'")
+            .execute(&pool)
+            .await
+            .unwrap();
         Mail {
             headers: Some("From: x\nList-ID: <a.b>"),
-            ..Mail::new("list")
+            ..Mail::new("header")
+        }
+        .insert(&pool)
+        .await;
+        // Unknown: nothing proves it (mail from before the column), or a
+        // List-Unsubscribe without a List-Id.
+        Mail {
+            headers: None,
+            ..Mail::new("old")
         }
         .insert(&pool)
         .await;
@@ -727,7 +757,8 @@ mod tests {
         .insert(&pool)
         .await;
         sqlx::query(
-            "UPDATE messages SET list_unsubscribe = '<mailto:u@x.test>' WHERE id = 'unsub'",
+            "UPDATE messages SET list_unsubscribe = '<mailto:u@x.test>', provider_size = 5
+             WHERE id = 'unsub'",
         )
         .execute(&pool)
         .await
@@ -736,10 +767,12 @@ mod tests {
             let pool = pool.clone();
             async move { message_list_status(&pool, id).await.unwrap() }
         };
-        assert_eq!(status("plain").await, ListStatus::NotList);
-        assert_eq!(status("null").await, ListStatus::Unknown);
-        assert_eq!(status("list").await, ListStatus::List);
-        assert_eq!(status("unsub").await, ListStatus::List);
+        assert_eq!(status("sized").await, ListStatus::NotList);
+        assert_eq!(status("headers").await, ListStatus::NotList);
+        assert_eq!(status("column").await, ListStatus::List);
+        assert_eq!(status("header").await, ListStatus::List);
+        assert_eq!(status("old").await, ListStatus::Unknown);
+        assert_eq!(status("unsub").await, ListStatus::Unknown);
     }
 
     #[tokio::test]
