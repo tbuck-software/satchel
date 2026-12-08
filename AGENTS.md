@@ -387,8 +387,12 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   (die neueste bleibt).
 - Restore versiegelt die Zugangsdaten der Sicherung mit dem Schlüssel des
   Profils. Nur wenn dieser **verloren** ist, übernimmt das Profil nach
-  Rückfrage den Schlüssel der Sicherung: Er wartet im Schlüsselbund (nie in
-  einer Datei) und wird unmittelbar vor dem Tausch der DB installiert. Kein
+  Rückfrage den Schlüssel der Sicherung, und nur einen, der allein alle ihre
+  Geheimnisse öffnet. Er wartet im Schlüsselbund (nie in einer Datei) und wird
+  erst installiert, wenn Kopie der alten DB und Wiederherstellungs-Manifest
+  geschrieben sind; scheitert der Tausch, gehen Schlüssel und DB gemeinsam
+  zurück. Restore verwirft keine verschlüsselte Zeile (nur abgelaufene
+  OAuth-Sitzungen): Lässt sie sich nicht umschlüsseln, wird nichts gestagt. Kein
   Pfad überschreibt einen Schlüsselbund-Eintrag, ohne den alten als
   `…:previous-<Fingerprint>` aufzuheben (`crypto::replace_profile_key`).
 

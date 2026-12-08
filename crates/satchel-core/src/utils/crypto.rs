@@ -414,12 +414,7 @@ pub fn backup_master_keys(
         let path = directory.join(name);
         if path.is_file() {
             let value = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let value = value.trim();
-            if value.starts_with(WRAPPED_KEY_PREFIX) {
-                keys.push(unwrap_master_key(value, passphrase)?);
-            } else {
-                keys.push(decode_key_material(value)?);
-            }
+            keys.push(parse_backup_key(&value, passphrase)?);
         }
     }
     #[cfg(desktop)]
@@ -431,6 +426,20 @@ pub fn backup_master_keys(
         return Err("backend.errors.restoreKeyUnavailable".to_string());
     }
     Ok(keys)
+}
+
+/// The key in the contents of a backup's key file, wrapped or bare.
+pub fn parse_backup_key(contents: &str, passphrase: Option<&str>) -> Result<[u8; 32], String> {
+    let value = contents.trim();
+    if value.starts_with(WRAPPED_KEY_PREFIX) {
+        unwrap_master_key(value, passphrase)
+    } else {
+        decode_key_material(value)
+    }
+}
+
+pub fn backup_key_is_wrapped(contents: &str) -> bool {
+    contents.trim_start().starts_with(WRAPPED_KEY_PREFIX)
 }
 
 /// Export the key actually used by this profile, including keychain-only
@@ -721,11 +730,33 @@ fn store_profile_key(profile_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
     Ok(())
 }
 
+/// What the profile's own key looks like to the loader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveKey {
+    Available([u8; 32]),
+    /// Locked or unreachable; the stored key may well still be there.
+    Unavailable,
+    /// Gone: only a backup's own key can keep its secrets readable.
+    Missing,
+}
+
+impl LiveKey {
+    pub fn from_load(result: Result<[u8; 32], String>) -> Self {
+        match result {
+            Ok(key) => Self::Available(key),
+            Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => Self::Missing,
+            Err(_) => Self::Unavailable,
+        }
+    }
+}
+
 /// Keychain entries by account name, injectable so tests never touch the OS store.
 pub trait KeyEntries: Send + Sync {
     fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String>;
     fn write(&self, account: &str, key: &[u8; 32]) -> Result<(), String>;
     fn delete(&self, account: &str) -> Result<(), String>;
+    /// The key the loader would use now. Call with [`lock_profile_keys`] held.
+    fn live_key(&self, profile_dir: &Path) -> LiveKey;
 }
 
 /// The operating system's credential store.
@@ -733,6 +764,10 @@ pub struct OsKeyEntries;
 
 #[cfg(desktop)]
 impl KeyEntries for OsKeyEntries {
+    fn live_key(&self, profile_dir: &Path) -> LiveKey {
+        LiveKey::from_load(load_master_key_locked(profile_dir))
+    }
+
     fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
         load_keychain_account(account)
     }
@@ -752,6 +787,10 @@ impl KeyEntries for OsKeyEntries {
 
 #[cfg(mobile)]
 impl KeyEntries for OsKeyEntries {
+    fn live_key(&self, profile_dir: &Path) -> LiveKey {
+        LiveKey::from_load(load_master_key_locked(profile_dir))
+    }
+
     fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
         initialize_mobile_keyring()?;
         match keyring_core::Entry::new(KEYRING_SERVICE, account)
@@ -802,18 +841,88 @@ fn write_verified(entries: &dyn KeyEntries, account: &str, key: &[u8; 32]) -> Re
     Ok(())
 }
 
+/// Where the key displaced from `account` is kept.
+fn previous_account(account: &str, check: &str) -> String {
+    format!("{account}:previous-{}", &check[..16])
+}
+
 /// Writes `key` to `account`, first copying a different key found there to an
 /// entry of its own. An entry that cannot be read is never overwritten.
 fn replace_entry(entries: &dyn KeyEntries, account: &str, key: &[u8; 32]) -> Result<(), String> {
     if let Some(old) = entries.read(account)?.filter(|old| old != key) {
         let check = master_key_guard::key_check_value(&old);
-        write_verified(
-            entries,
-            &format!("{account}:previous-{}", &check[..16]),
-            &old,
-        )?;
+        write_verified(entries, &previous_account(account, &check), &old)?;
     }
     write_verified(entries, account, key)
+}
+
+/// The accounts that hold a profile's key: its own, then the canonical alias.
+fn profile_key_accounts(profile_dir: &Path) -> Vec<String> {
+    let account = profile_account(profile_dir);
+    #[cfg(desktop)]
+    let alias = canonical_keyring_account(profile_dir).filter(|alias| *alias != account);
+    #[cfg(mobile)]
+    let alias: Option<String> = None;
+    std::iter::once(account).chain(alias).collect()
+}
+
+/// What a profile's key accounts held before a key was installed over them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyRollback {
+    /// Check value of the installed key.
+    installed: String,
+    /// Account and the check value of what it held, if anything.
+    accounts: Vec<(String, Option<String>)>,
+}
+
+/// Call before [`replace_profile_key`] and persist the result.
+pub fn plan_key_install(
+    entries: &dyn KeyEntries,
+    profile_dir: &Path,
+    key: &[u8; 32],
+) -> Result<KeyRollback, String> {
+    let mut accounts = Vec::new();
+    for (index, account) in profile_key_accounts(profile_dir).into_iter().enumerate() {
+        match entries.read(&account) {
+            Ok(held) => accounts.push((
+                account,
+                held.map(|key| master_key_guard::key_check_value(&key)),
+            )),
+            Err(error) if index == 0 => return Err(error),
+            // An unreadable alias is never overwritten, so needs no rollback.
+            Err(_) => {}
+        }
+    }
+    Ok(KeyRollback {
+        installed: master_key_guard::key_check_value(key),
+        accounts,
+    })
+}
+
+/// Puts back what an install displaced; accounts it never reached stay as they
+/// are. Safe to repeat. Call with [`lock_profile_keys`] held.
+pub fn roll_back_key_install(
+    entries: &dyn KeyEntries,
+    rollback: &KeyRollback,
+) -> Result<(), String> {
+    for (account, previous) in &rollback.accounts {
+        let installed = entries
+            .read(account)?
+            .is_some_and(|key| master_key_guard::key_check_value(&key) == rollback.installed);
+        if !installed || previous.as_ref() == Some(&rollback.installed) {
+            continue;
+        }
+        match previous {
+            Some(check) => {
+                let old = entries
+                    .read(&previous_account(account, check))?
+                    .ok_or("the replaced master key is not in the keychain")?;
+                write_verified(entries, account, &old)?;
+            }
+            None => entries.delete(account)?,
+        }
+    }
+    Ok(())
 }
 
 /// Makes `key` this profile's stored key; what it displaces stays retrievable.
@@ -838,13 +947,16 @@ pub fn replace_profile_key(
 pub(crate) mod memory {
     use std::{collections::HashMap, sync::Mutex};
 
-    /// A stand-in for the OS store. `broken` makes one account unreadable and
-    /// `read_only` refuses every write.
+    type WriteHook = Box<dyn Fn(&str) + Send>;
+
+    /// A stand-in for the OS store. `broken` makes one account unreadable,
+    /// `read_only` refuses every write and `after_write` injects failures.
     #[derive(Default)]
     pub(crate) struct MemoryEntries {
         pub(crate) entries: Mutex<HashMap<String, [u8; 32]>>,
         pub(crate) broken: Mutex<Option<String>>,
         pub(crate) read_only: std::sync::atomic::AtomicBool,
+        pub(crate) after_write: Mutex<Option<WriteHook>>,
     }
 
     impl super::KeyEntries for MemoryEntries {
@@ -860,6 +972,9 @@ pub(crate) mod memory {
                 return Err("keychain locked".into());
             }
             self.entries.lock().unwrap().insert(account.into(), *key);
+            if let Some(hook) = self.after_write.lock().unwrap().as_ref() {
+                hook(account);
+            }
             Ok(())
         }
 
@@ -867,31 +982,43 @@ pub(crate) mod memory {
             self.entries.lock().unwrap().remove(account);
             Ok(())
         }
+
+        /// The profile entry, judged against the database like the loader does.
+        fn live_key(&self, profile_dir: &std::path::Path) -> super::LiveKey {
+            match self.read(&super::profile_account(profile_dir)) {
+                Err(_) => super::LiveKey::Unavailable,
+                Ok(Some(key))
+                    if super::master_key_guard::admit(profile_dir, Some(&key)).is_ok() =>
+                {
+                    super::LiveKey::Available(key)
+                }
+                Ok(_) => super::LiveKey::Missing,
+            }
+        }
     }
 }
 
-/// Where a staged restore keeps the backup's key until the database is swapped.
-fn restore_key_account(profile_dir: &Path) -> String {
-    format!("{}:restore-pending", profile_account(profile_dir))
-}
-
+/// Keeps a backup's key until its database is swapped in. Every staging gets
+/// an account of its own, so a failed one cannot disturb an earlier one.
 pub fn stage_restore_key(
     entries: &dyn KeyEntries,
     profile_dir: &Path,
     key: &[u8; 32],
-) -> Result<(), String> {
-    write_verified(entries, &restore_key_account(profile_dir), key)
+) -> Result<String, String> {
+    let account = format!(
+        "{}:restore-pending-{}",
+        profile_account(profile_dir),
+        uuid::Uuid::new_v4().simple()
+    );
+    if let Err(error) = write_verified(entries, &account, key) {
+        discard_restore_key(entries, &account);
+        return Err(error);
+    }
+    Ok(account)
 }
 
-pub fn staged_restore_key(
-    entries: &dyn KeyEntries,
-    profile_dir: &Path,
-) -> Result<Option<[u8; 32]>, String> {
-    entries.read(&restore_key_account(profile_dir))
-}
-
-pub fn discard_restore_key(entries: &dyn KeyEntries, profile_dir: &Path) {
-    if let Err(err) = entries.delete(&restore_key_account(profile_dir)) {
+pub fn discard_restore_key(entries: &dyn KeyEntries, account: &str) {
+    if let Err(err) = entries.delete(account) {
         tracing::warn!(%err, "staged restore key not removed from the keychain");
     }
 }

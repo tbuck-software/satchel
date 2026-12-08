@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
+use zeroize::Zeroizing;
 
 use crate::commands::error::{CommandError, CommandResult};
+use crate::utils::crypto::LiveKey;
 use crate::utils::master_key_guard;
 
 #[derive(Debug, Clone, Serialize)]
@@ -2206,13 +2208,19 @@ fn pack_backup_document(source: &Path, destination: &Path) -> Result<(), String>
     Ok(())
 }
 
-fn unpack_backup_document(input: impl std::io::Read, destination: &Path) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
+/// Unpacks everything but the key file, which is returned instead: a phone's
+/// cache directory is no place for a bare master key.
+fn unpack_backup_document(
+    input: impl std::io::Read,
+    destination: &Path,
+) -> std::io::Result<Option<Zeroizing<String>>> {
+    use std::io::{Error, ErrorKind, Read as _};
 
     let invalid = || Error::new(ErrorKind::InvalidData, "invalid Satchel backup archive");
     // The only accepted entries are ordinary files with literal names. Raw
     // iteration also rejects long-name/PAX metadata instead of interpreting it.
     let mut archive = tar::Archive::new(input);
+    let mut key: Option<(Zeroizing<String>, u64)> = None;
     for entry in archive.entries()?.raw(true) {
         let mut entry = entry?;
         let path = entry.path_bytes();
@@ -2226,6 +2234,14 @@ fn unpack_backup_document(input: impl std::io::Read, destination: &Path) -> std:
         {
             return Err(invalid());
         }
+        if name == MASTER_KEY_FILES[0] {
+            let mut contents = Zeroizing::new(String::new());
+            if entry.read_to_string(&mut contents)? as u64 != size || key.is_some() {
+                return Err(invalid());
+            }
+            key = Some((contents, size));
+            continue;
+        }
         let mut output = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -2234,10 +2250,11 @@ fn unpack_backup_document(input: impl std::io::Read, destination: &Path) -> std:
             return Err(invalid());
         }
     }
-    if !satchel_core::backup::publication::portable_backup_is_complete(destination) {
+    let held = key.as_ref().map(|(_, size)| (MASTER_KEY_FILES[0], *size));
+    if !satchel_core::backup::publication::portable_backup_is_complete(destination, held) {
         return Err(invalid());
     }
-    Ok(())
+    Ok(key.map(|(contents, _)| contents))
 }
 
 /// Shared creation path; the injected exporter lets tests exercise failures
@@ -2395,13 +2412,14 @@ pub async fn restore_backup(
     // Before anything is opened, extracted or unwrapped.
     let live = live_profile_key(&app)?;
     let adopt = adopt_backup_key == Some(true);
+    let passphrase = passphrase.filter(|value| !value.is_empty());
     if document == Some(true) {
         let (file, _access) = state.read_grants.open_file(&app, &path).await?;
         let file = file.into_std().await;
         let temporary = super::document_io::temporary_directory(&app)?;
-        let temporary = tokio::task::spawn_blocking(move || {
-            unpack_backup_document(file, temporary.path())?;
-            Ok::<_, std::io::Error>(temporary)
+        let (temporary, key) = tokio::task::spawn_blocking(move || {
+            let key = unpack_backup_document(file, temporary.path())?;
+            Ok::<_, std::io::Error>((temporary, key))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -2410,16 +2428,8 @@ pub async fn restore_backup(
             CommandError::new("backend.errors.restoreDatabaseInvalid")
         })?;
         let db = temporary.path().join(BACKUP_DATABASE);
-        return stage_backup(
-            &app,
-            temporary.path(),
-            &db,
-            path,
-            passphrase.as_deref(),
-            live,
-            adopt,
-        )
-        .await;
+        let carried = carried_by_document(key.as_deref().map(String::as_str), &passphrase)?;
+        return stage_backup(&app, &db, path, carried, live, adopt).await;
     }
     let source = state.read_grants.folder_or_entry(Path::new(&path))?;
     let candidate = if source.is_dir() {
@@ -2439,81 +2449,84 @@ pub async fn restore_backup(
         return Err(format!("no satchel.db under {}", candidate.display()).into());
     }
 
+    // Before anything is staged: an unopenable key must not leave a file behind
+    // for the next start to apply.
+    let carried = CarriedKeys {
+        keys: crate::utils::crypto::backup_master_keys(&candidate, passphrase.as_deref())?,
+        plaintext: crate::utils::crypto::backup_master_key_is_plaintext(&candidate),
+    };
     let source = candidate.to_string_lossy().into_owned();
-    stage_backup(
-        &app,
-        &candidate,
-        &db,
-        source,
-        passphrase.as_deref(),
-        live,
-        adopt,
-    )
-    .await
+    stage_backup(&app, &db, source, carried, live, adopt).await
+}
+
+/// The keys a backup brings along.
+struct CarriedKeys {
+    keys: Vec<[u8; 32]>,
+    /// At least one of them is readable without a passphrase.
+    plaintext: bool,
+}
+
+fn carried_by_document(
+    key_file: Option<&str>,
+    passphrase: &Option<String>,
+) -> Result<CarriedKeys, String> {
+    Ok(CarriedKeys {
+        keys: key_file
+            .map(|contents| crate::utils::crypto::parse_backup_key(contents, passphrase.as_deref()))
+            .transpose()?
+            .into_iter()
+            .collect(),
+        plaintext: key_file
+            .is_some_and(|contents| !crate::utils::crypto::backup_key_is_wrapped(contents)),
+    })
 }
 
 /// Message keys asking the user to confirm taking over a backup's key.
 const ADOPT_KEY_REQUIRED: &str = "backend.errors.restoreAdoptKeyRequired";
 const ADOPT_PLAIN_KEY_REQUIRED: &str = "backend.errors.restoreAdoptPlainKeyRequired";
 
-#[derive(Clone, Copy)]
-enum LiveKey {
-    Available([u8; 32]),
-    /// Locked or unreachable; the stored key may well still be there.
-    Unavailable,
-    /// Gone: only the backup's own key can keep its secrets readable.
-    Lost,
-}
-
 fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<LiveKey> {
     let profile = profile_dir(app)?;
-    Ok(
-        match crate::utils::crypto::load_or_create_master_key(&profile) {
-            Ok(key) => LiveKey::Available(key),
-            Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => LiveKey::Lost,
-            Err(_) => LiveKey::Unavailable,
-        },
-    )
+    Ok(LiveKey::from_load(
+        crate::utils::crypto::load_or_create_master_key(&profile),
+    ))
 }
 
 /// Re-seals under the live key, or hands a locked profile the backup's key
 /// once the user has agreed to that.
 async fn stage_with_live_key(
     profile: &Path,
-    candidate: &Path,
     db: &Path,
-    keys: &[[u8; 32]],
+    carried: &CarriedKeys,
     live: LiveKey,
     adopt: bool,
     entries: &dyn crate::utils::crypto::KeyEntries,
 ) -> Result<(), String> {
-    match live {
-        LiveKey::Available(key) => {
-            satchel_core::backup::stage_restore(profile, db, keys, Some(&key)).await
-        }
-        LiveKey::Unavailable => satchel_core::backup::stage_restore(profile, db, keys, None).await,
-        LiveKey::Lost => {
+    let keys = &carried.keys;
+    let target = match live {
+        LiveKey::Available(key) => Some(key),
+        LiveKey::Unavailable => None,
+        LiveKey::Missing => {
             if !adopt && !keys.is_empty() {
-                return Err(
-                    if crate::utils::crypto::backup_master_key_is_plaintext(candidate) {
-                        ADOPT_PLAIN_KEY_REQUIRED
-                    } else {
-                        ADOPT_KEY_REQUIRED
-                    }
-                    .into(),
-                );
+                return Err(if carried.plaintext {
+                    ADOPT_PLAIN_KEY_REQUIRED
+                } else {
+                    ADOPT_KEY_REQUIRED
+                }
+                .into());
             }
-            satchel_core::backup::stage_restore_adopting_key(profile, db, keys, entries).await
+            return satchel_core::backup::stage_restore_adopting_key(profile, db, keys, entries)
+                .await;
         }
-    }
+    };
+    satchel_core::backup::stage_restore_with(profile, db, keys, target.as_ref(), entries).await
 }
 
 async fn stage_backup(
     app: &tauri::AppHandle,
-    candidate: &Path,
     db: &Path,
     source: String,
-    passphrase: Option<&str>,
+    carried: CarriedKeys,
     live: LiveKey,
     adopt: bool,
 ) -> CommandResult<RestoreStaged> {
@@ -2523,30 +2536,22 @@ async fn stage_backup(
     let profile = profile_dir(app)?;
     std::fs::create_dir_all(&profile).map_err(|err| err.to_string())?;
     let pending = profile.join(format!("satchel.db{RESTORE_PENDING_SUFFIX}"));
-    // Before `stage_restore`: an unopenable key must not leave a staged file
-    // behind for the next start to apply.
-    let keys = crate::utils::crypto::backup_master_keys(
-        candidate,
-        passphrase.filter(|value| !value.is_empty()),
-    )?;
     stage_with_live_key(
         &profile,
-        candidate,
         db,
-        &keys,
+        &carried,
         live,
         adopt,
         &crate::utils::crypto::OsKeyEntries,
     )
     .await?;
-    let master_key_files = keys.len();
 
     Ok(RestoreStaged {
         source,
         pending_path: pending.to_string_lossy().to_string(),
         account_count: facts.accounts,
         message_count: facts.messages,
-        master_key_files,
+        master_key_files: carried.keys.len(),
     })
 }
 
@@ -4255,6 +4260,9 @@ mod tests {
             self.0.lock().unwrap().remove(account);
             Ok(())
         }
+        fn live_key(&self, _: &Path) -> crate::utils::crypto::LiveKey {
+            crate::utils::crypto::LiveKey::Missing
+        }
     }
 
     #[tokio::test]
@@ -4285,17 +4293,19 @@ mod tests {
             .await
             .unwrap();
             let backup = Path::new(&entry.path);
-            let keys = crate::utils::crypto::backup_master_keys(backup, passphrase).unwrap();
+            let carried = super::CarriedKeys {
+                keys: crate::utils::crypto::backup_master_keys(backup, passphrase).unwrap(),
+                plaintext: crate::utils::crypto::backup_master_key_is_plaintext(backup),
+            };
             let profile = tempfile::tempdir().unwrap();
             let entries = MemoryEntries::default();
             let database = backup.join("satchel.db");
             let stage = |adopt| {
                 super::stage_with_live_key(
                     profile.path(),
-                    backup,
                     &database,
-                    &keys,
-                    super::LiveKey::Lost,
+                    &carried,
+                    super::LiveKey::Missing,
                     adopt,
                     &entries,
                 )
@@ -4343,8 +4353,15 @@ mod tests {
         let archive = source.path().join("backup.tar");
         pack_backup_document(Path::new(&entry.path), &archive).unwrap();
         let unpacked = tempfile::tempdir().unwrap();
-        unpack_backup_document(std::fs::File::open(&archive).unwrap(), unpacked.path()).unwrap();
-        let keys = crate::utils::crypto::backup_master_keys(unpacked.path(), None).unwrap();
+        let key_file =
+            unpack_backup_document(std::fs::File::open(&archive).unwrap(), unpacked.path())
+                .unwrap()
+                .expect("the document carries its key");
+        // The key is held in memory only.
+        assert!(MASTER_KEY_FILES
+            .iter()
+            .all(|name| !unpacked.path().join(name).exists()));
+        let keys = vec![crate::utils::crypto::parse_backup_key(&key_file, None).unwrap()];
         let profile = tempfile::tempdir().unwrap();
         satchel_core::backup::stage_restore(
             profile.path(),
@@ -4390,6 +4407,12 @@ mod tests {
 
         let manifest = unpacked.path().join(satchel_core::backup::BACKUP_MANIFEST);
         std::fs::write(manifest, b"{}").unwrap();
+        // Repacked from the directory, which needs the key file back.
+        std::fs::write(
+            unpacked.path().join(MASTER_KEY_FILES[0]),
+            key_file.as_bytes(),
+        )
+        .unwrap();
         pack_backup_document(unpacked.path(), &archive).unwrap();
         let invalid = tempfile::tempdir().unwrap();
         assert!(

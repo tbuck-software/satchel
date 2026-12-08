@@ -42,13 +42,19 @@ These backups require the original Mac's Keychain; portable backups use a
 passphrase-wrapped `pgp-master-key-v1` export. Existing plaintext keys remain a
 file fallback for automatic backups if Keychain is unavailable.
 
-The one exception is a destination whose key is lost. After the user confirms,
-the backup's key must open every credential in the backup (expired sign-in
-sessions and the keys of the removed translation feature are dropped instead).
-It waits in the keychain as `<profile account>:restore-pending`, never in a file,
-and becomes the profile key just before the database swap. A key that works again
-in the meantime is not replaced. Whatever the install or a credentials reset
-overwrites is first copied to `<account>:previous-<fingerprint>` and left there.
+Restore drops no protected row except OAuth sessions past their expiry. If any
+other secret cannot be re-sealed, nothing is staged.
+
+The one exception to keeping the destination key is a profile whose key is lost.
+After the user confirms, one of the backup's keys must by itself open every
+secret in it. It waits in the keychain as
+`<profile account>:restore-pending-<id>`, never in a file. At startup it replaces
+the profile key only after the recovery copy and the applying manifest are on
+disk, and only if the key still reads as lost under the key lock; an unreadable
+keychain defers the restore. If the swap then fails or the process dies, recovery
+puts the old key back together with the old database. Whatever the install or a
+credentials reset overwrites is first copied to `<account>:previous-<fingerprint>`
+and left there.
 
 A prepared restore consists of `satchel.db.restore-pending` and
 `satchel.restore-ready.json`. The manifest records the database hash and, when
