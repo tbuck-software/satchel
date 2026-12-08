@@ -743,11 +743,14 @@ pub async fn enqueue_send_with_draft_revision(
         reference.ensure_current(&mut tx).await?;
         captured.payload["draft_reference"] =
             serde_json::to_value(reference).map_err(DraftError::unexpected)?;
-        let revision: i64 = sqlx::query_scalar("SELECT draft_revision FROM messages WHERE id = ?")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(DraftError::unexpected)?;
+        // The combined value the editor compares: local edits plus provider syncs.
+        let revision: i64 = sqlx::query_scalar(
+            "SELECT draft_revision + provider_draft_revision FROM messages WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(DraftError::unexpected)?;
         captured.payload["draft_revision"] = revision.into();
     }
     queue.enqueue_in_transaction(&mut tx, &captured).await?;
@@ -1309,15 +1312,58 @@ pub async fn delete_after_send_in_transaction(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
-    revision: Option<i64>,
+    version: SentDraftVersion<'_>,
 ) -> Result<bool, String> {
-    if !sent_draft_is_current(tx, account_id, id, reference, revision).await? {
+    if !sent_draft_is_current(tx, account_id, id, reference, version).await? {
         return Ok(false);
     }
     delete_draft_in_transaction(tx, queue, id, false)
         .await
         .map(|_| true)
         .map_err(|error| error.encoded())
+}
+
+/// What a delivered send owned of its draft. A newer edit, local or synced
+/// from the provider, is never deleted.
+#[derive(Debug, Clone, Copy)]
+pub enum SentDraftVersion<'a> {
+    /// The combined revision captured when the send was queued.
+    Revision(i64),
+    /// A send queued without one (before it was captured): the draft goes only
+    /// while it still reads exactly as the message that was sent.
+    Snapshot(&'a SentDraftSnapshot),
+    /// Nothing to verify against; the draft stays.
+    Unknown,
+}
+
+/// The sent message's text, as the draft held it when the send was queued.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentDraftSnapshot {
+    pub subject: String,
+    pub body: String,
+    #[serde(default)]
+    pub body_html: Option<String>,
+}
+
+impl SentDraftSnapshot {
+    pub fn of(input: &OutgoingMessageInput) -> Self {
+        Self {
+            subject: input.subject.clone(),
+            body: input.body.clone(),
+            body_html: input.body_html.clone(),
+        }
+    }
+}
+
+impl<'a> SentDraftVersion<'a> {
+    /// The captured revision if there is one, else the snapshot, else nothing.
+    pub fn from_parts(revision: Option<i64>, snapshot: Option<&'a SentDraftSnapshot>) -> Self {
+        match (revision, snapshot) {
+            (Some(revision), _) => Self::Revision(revision),
+            (None, Some(snapshot)) => Self::Snapshot(snapshot),
+            (None, None) => Self::Unknown,
+        }
+    }
 }
 
 /// Same identity rule as restoring a queued snapshot: the saved reference must
@@ -1327,20 +1373,34 @@ async fn sent_draft_is_current(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
-    revision: Option<i64>,
+    version: SentDraftVersion<'_>,
 ) -> Result<bool, String> {
-    // An edit after the send was queued is newer than what was sent.
-    let owned: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
-                       AND (? IS NULL OR draft_revision = ?))",
-    )
-    .bind(id)
-    .bind(account_id)
-    .bind(revision)
-    .bind(revision)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| error.to_string())?;
+    let owned: bool = match version {
+        SentDraftVersion::Unknown => false,
+        SentDraftVersion::Revision(revision) => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
+                           AND draft_revision + provider_draft_revision = ?)",
+        )
+        .bind(id)
+        .bind(account_id)
+        .bind(revision)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?,
+        SentDraftVersion::Snapshot(snapshot) => sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
+                           AND COALESCE(subject, '') = ? AND COALESCE(body_text, '') = ?
+                           AND body_html IS ?)",
+        )
+        .bind(id)
+        .bind(account_id)
+        .bind(&snapshot.subject)
+        .bind(&snapshot.body)
+        .bind(&snapshot.body_html)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?,
+    };
     if !owned {
         return Ok(false);
     }
@@ -1361,7 +1421,7 @@ pub async fn cleanup_sent_draft(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
-    revision: Option<i64>,
+    version: SentDraftVersion<'_>,
     job_id: Option<&str>,
 ) -> Result<(), String> {
     let _remote_guard = lock_remote_draft_sync().await;
@@ -1369,7 +1429,7 @@ pub async fn cleanup_sent_draft(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| error.to_string())?;
-    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference, revision).await?;
+    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference, version).await?;
     if let Some(job_id) = job_id {
         sqlx::query("DELETE FROM sync_queue WHERE id = ?")
             .bind(job_id)

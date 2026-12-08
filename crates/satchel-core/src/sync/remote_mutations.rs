@@ -155,6 +155,9 @@ pub enum RemoteMutationPayload {
         /// The draft revision the send owned; a later edit is kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_revision: Option<i64>,
+        /// For a send queued before the revision was captured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_snapshot: Option<crate::drafts::SentDraftSnapshot>,
     },
 }
 
@@ -699,6 +702,7 @@ async fn execute_remote_mutation_inner(
         draft_id,
         draft_reference,
         draft_revision,
+        sent_snapshot,
     } = &mutation
     {
         return crate::drafts::cleanup_sent_draft(
@@ -707,7 +711,7 @@ async fn execute_remote_mutation_inner(
             account_id,
             draft_id,
             draft_reference.as_ref(),
-            *draft_revision,
+            crate::drafts::SentDraftVersion::from_parts(*draft_revision, sent_snapshot.as_ref()),
             None,
         )
         .await
@@ -932,11 +936,13 @@ pub async fn enqueue_sent_draft_cleanup_in_transaction(
     draft_id: &str,
     draft_reference: Option<&crate::db::remote_content::ContentReference>,
     draft_revision: Option<i64>,
+    sent_snapshot: Option<crate::drafts::SentDraftSnapshot>,
 ) -> Result<String, String> {
     let payload = serde_json::to_value(RemoteMutationPayload::CleanupSentDraft {
         draft_id: draft_id.to_string(),
         draft_reference: draft_reference.cloned(),
         draft_revision,
+        sent_snapshot,
     })
     .map_err(|err| err.to_string())?;
     let action = QueuedAction::new(account_id.to_string(), ACTION_REMOTE_MUTATION, payload);
