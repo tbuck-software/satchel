@@ -555,7 +555,7 @@
         "showQuoted": "Zitierten Text anzeigen",
         "hideQuoted": "Zitierten Text ausblenden",
         "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)",
-        "loading": "Verlauf wird geladen…",
+        "loading": "Unterhaltung wird geladen…",
         "empty": "Keine Nachrichten in dieser Unterhaltung.",
         "noTextContent": "(Kein Textinhalt)",
         "loadFailed": "Die Unterhaltung konnte nicht geladen werden: {error}"

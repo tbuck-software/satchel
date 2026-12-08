@@ -107,7 +107,8 @@ describe('message catalogue', () => {
       de,
     );
     // GLOSSARY.md, "Not" column. Keywords are what someone might type, so they are exempt.
-    const rejected = /Konversation|Posteingang|\bThreads?\b|[Aa]n(ge)?pinn|zurückge?stell|\bFixiert\b/;
+    const rejected = /Konversation|Posteingang|\bThreads?\b|[Aa]n(ge)?pinn|[Zz]urück(?:ge)?stell|\bFixiert\b/;
+    expect(['Zurückgestellt', 'Später zurückstellen'].filter((copy) => !rejected.test(copy))).toEqual([]);
     const offenders = keyPaths(de).filter((key) => {
       const value = lookup(key);
       return !/(^|\.)keywords(\.|$)/.test(key) && typeof value === 'string' && rejected.test(value.replace(/\{[^}]*\}/g, ''));

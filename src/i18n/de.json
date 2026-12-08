@@ -1186,7 +1186,7 @@
       "hideQuoted": "Zitierten Text ausblenden",
       "included": "Verlauf wird mitgesendet",
       "loadFailed": "Die Unterhaltung konnte nicht geladen werden: {error}",
-      "loading": "Verlauf wird geladen…",
+      "loading": "Unterhaltung wird geladen…",
       "noTextContent": "(Kein Textinhalt)",
       "remove": "Zitierten Verlauf aus dieser Nachricht entfernen",
       "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)",
