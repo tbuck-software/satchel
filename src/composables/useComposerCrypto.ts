@@ -184,8 +184,13 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     return parts.join(' ');
   });
 
-  function load(): Promise<unknown[]> {
-    return Promise.all([smimeStore.load(), pgpStore.load()]);
+  /** Rejects when the PGP keys or preferences are unreadable, so the composer offers its retry. */
+  async function load(): Promise<unknown[]> {
+    const results = await Promise.all([smimeStore.load(), pgpStore.load()]);
+    if (pgpStore.keysFailed || pgpStore.defaultsFailed) {
+      throw new Error(options.t('compose.crypto.pgpPreferenceUnknown'));
+    }
+    return results;
   }
 
   return {

@@ -8,7 +8,7 @@ import {
   type BackendPgpEngineStatus,
   type BackendPgpKey,
 } from '@/services/backend';
-import { canSignFor, normalizeMailbox } from '@/utils/pgpIdentity';
+import { canSignFor, senderMailbox } from '@/utils/pgpIdentity';
 
 export type PgpSigningUnavailable = 'preference-unknown' | 'no-key' | 'locked';
 export type PgpSigningChoice =
@@ -50,9 +50,8 @@ export const usePgpStore = defineStore('pgp', () => {
       if (loadedKeys) keys.value = loadedKeys.rows;
       engine.value = status;
       if (defaults) {
-        defaultKeys.value = Object.fromEntries(
-          defaults.rows.map((row) => [normalizeMailbox(row.address), row.key_id]),
-        );
+        // The backend keys its preferences by normalized mailbox.
+        defaultKeys.value = Object.fromEntries(defaults.rows.map((row) => [row.address, row.key_id]));
       }
     } finally {
       loading.value = false;
@@ -62,14 +61,15 @@ export const usePgpStore = defineStore('pgp', () => {
   /**
    * The unlocked private key that signs for `address`: the one the user chose
    * for it, else another key that speaks for it. Every candidate must name the
-   * sender, be able to sign and be unexpired. Without a known preference
-   * nothing signs, so a failed read cannot silently pick a different key.
+   * sender, be able to sign and be unexpired. While either read has failed
+   * nothing signs: a stale cache must not pick a key.
    */
   function signingChoice(address: string): PgpSigningChoice {
-    if (defaultsFailed.value) return { key: null, reason: 'preference-unknown' };
-    const candidates = privateKeys.value.filter((key) => canSignFor(key, address));
+    if (defaultsFailed.value || keysFailed.value) return { key: null, reason: 'preference-unknown' };
+    const mailbox = senderMailbox(address);
+    const candidates = privateKeys.value.filter((key) => canSignFor(key, mailbox));
     if (candidates.length === 0) return { key: null, reason: 'no-key' };
-    const chosen = defaultKeys.value[normalizeMailbox(address)];
+    const chosen = defaultKeys.value[mailbox];
     const ordered = [...candidates].sort(
       (left, right) => Number(right.id === chosen) - Number(left.id === chosen),
     );

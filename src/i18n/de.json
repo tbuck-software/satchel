@@ -1170,7 +1170,7 @@
       "noPgpKey": "Kein nutzbarer privater Schlüssel für diese Absenderadresse (Einstellungen → OpenPGP).",
       "noSmimeCertificate": "Kein privates S/MIME-Zertifikat für diese Absenderadresse.",
       "pgpKeyLocked": "Der Signaturschlüssel für diese Absenderadresse ist gesperrt. Entsperre ihn unter Einstellungen → Verschlüsselung.",
-      "pgpPreferenceUnknown": "Die Wahl des Signaturschlüssels konnte nicht gelesen werden. Aktualisiere unter Einstellungen → Verschlüsselung.",
+      "pgpPreferenceUnknown": "Die PGP-Schlüssel oder die Wahl des Signaturschlüssels konnten nicht gelesen werden, daher wird nicht signiert. Wiederhole oben die Einrichtung der Sicherheit.",
       "pgpUnavailable": "Die ausgewählte PGP-Engine ist nicht verfügbar.",
       "sign": "Signieren"
     },

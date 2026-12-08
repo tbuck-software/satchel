@@ -110,4 +110,15 @@ describe('PluginSlotHost', () => {
     expect(wrapper.find('.plugin-slot-card').exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it('asks for the runtime once for all slot hosts', async () => {
+    vi.resetModules();
+    const { default: Host } = await import('./PluginSlotHost.vue');
+    const first = mount(Host, { props: { slotName: 'sidebar_section' } });
+    const second = mount(Host, { props: { slotName: 'thread_view_panel' } });
+    await flushPromises();
+    expect(capabilities).toHaveBeenCalledTimes(1);
+    first.unmount();
+    second.unmount();
+  });
 });

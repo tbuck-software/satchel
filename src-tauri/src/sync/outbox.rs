@@ -407,12 +407,7 @@ async fn apply_pgp_send_transform(
                 .map_err(|_| "backend.errors.pgpSigningKeyUnavailable".to_string())?;
             // A queued message keeps the key it was composed with; the sender
             // may have changed since, or the key expired.
-            if !pgp::armored_key_can_sign_for(
-                &armored_key,
-                &sender_identity(outgoing, fallback_from_address),
-            ) {
-                return Err("backend.errors.pgpSigningKeyNotForSender".to_string());
-            }
+            check_signing_sender(&armored_key, outgoing, fallback_from_address)?;
             Some(
                 crate::utils::pgp_engine::sign_detached(
                     &armored_key,
@@ -534,19 +529,41 @@ async fn apply_chat_autocrypt(
     let plan =
         crate::commands::chats::chat_encryption_plan(pool, app, account_id, &from, &recipients)
             .await?;
+    let unlocked = match plan.own_key.as_ref() {
+        Some((key_id, _)) => pgp::key_is_unlocked(state, key_id).await,
+        None => false,
+    };
+    apply_chat_crypto(outgoing, &from, &plan, chat, unlocked)
+}
+
+/// The key-independent half of [`apply_chat_autocrypt`]. A chat reply that was
+/// promised encryption never falls back to plain text: when the plan cannot
+/// encrypt, or our Autocrypt key data cannot be built, the send fails.
+fn apply_chat_crypto(
+    outgoing: &mut OutgoingMessage,
+    from: &str,
+    plan: &crate::commands::chats::ChatEncryptionPlan,
+    chat: &satchel_core::chat::ChatSendOptions,
+    key_unlocked: bool,
+) -> Result<(), String> {
     // Sent encrypted: a retry never goes out in plain text.
     crate::commands::chats::encryption_still_possible(chat.encryption_required, plan.encrypts())
         .map_err(str::to_string)?;
     let Some((key_id, armored)) = plan.own_key.as_ref() else {
         return Ok(());
     };
-    let Ok(keydata) = crate::utils::pgp_engine::autocrypt_keydata(armored, &from) else {
-        return Ok(());
+    let keydata = match crate::utils::pgp_engine::autocrypt_keydata(armored, from) {
+        Ok(keydata) => keydata,
+        // Nothing to announce is fine for a plain chat, not for an encrypted one.
+        Err(_) if chat.encryption_required || plan.encrypts() => {
+            return Err("backend.errors.chatEncryptionLost".to_string());
+        }
+        Err(_) => return Ok(()),
     };
     outgoing.extra_headers.push((
         "Autocrypt".to_string(),
         satchel_core::autocrypt::format_header(
-            &from,
+            from,
             crate::commands::chats::OWN_PREFER_ENCRYPT,
             &keydata,
         ),
@@ -559,8 +576,7 @@ async fn apply_chat_autocrypt(
     {
         return Ok(());
     }
-    let unlocked = pgp::key_is_unlocked(state, key_id).await;
-    let sign = crate::commands::chats::signing_decision(true, unlocked, chat.allow_unsigned)
+    let sign = crate::commands::chats::signing_decision(true, key_unlocked, chat.allow_unsigned)
         .map_err(str::to_string)?;
     outgoing.pgp_encrypt_to_recipients = true;
     outgoing.recipient_public_keys = plan.peer_keys.clone();
@@ -685,6 +701,22 @@ fn crypto_recipients(outgoing: &OutgoingMessage) -> Vec<String> {
 
 /// The address this message is sent from, resolved the way `build_rfc822`
 /// resolves the `From` header.
+/// The key chosen when a message was queued must still speak for its sender.
+fn check_signing_sender(
+    armored_key: &str,
+    outgoing: &OutgoingMessage,
+    fallback_from_address: &str,
+) -> Result<(), String> {
+    if pgp::armored_key_can_sign_for(
+        armored_key,
+        &sender_identity(outgoing, fallback_from_address),
+    ) {
+        Ok(())
+    } else {
+        Err("backend.errors.pgpSigningKeyNotForSender".to_string())
+    }
+}
+
 fn sender_identity(outgoing: &OutgoingMessage, fallback_from_address: &str) -> String {
     outgoing
         .from_address
@@ -793,6 +825,134 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+
+    fn chat_key(uid: &str) -> (String, String) {
+        let generated = crate::utils::pgp_engine::generate_keypair(
+            &crate::utils::pgp_engine::GenerateKeyRequest {
+                uid,
+                algorithm: "default",
+                expires_in: "1y",
+                passphrase: None,
+            },
+        )
+        .expect("test key");
+        (generated.private_armored, generated.public_armored)
+    }
+
+    fn encrypting_plan(armored: &str) -> crate::commands::chats::ChatEncryptionPlan {
+        let (_, peer) = chat_key("Peer <peer@example.test>");
+        crate::commands::chats::ChatEncryptionPlan {
+            own_key: Some(("own".to_string(), armored.to_string())),
+            recommendations: vec![(
+                "peer@example.test".to_string(),
+                satchel_core::autocrypt::Recommendation::Encrypt,
+            )],
+            peer_keys: vec![peer],
+        }
+    }
+
+    fn chat_options(required: bool) -> satchel_core::chat::ChatSendOptions {
+        satchel_core::chat::ChatSendOptions {
+            group_id: None,
+            group_name: None,
+            allow_unsigned: false,
+            encryption_required: required,
+        }
+    }
+
+    fn reply_from(address: &str) -> OutgoingMessage {
+        OutgoingMessage {
+            to: vec!["peer@example.test".to_owned()],
+            from_address: Some(address.to_owned()),
+            subject: "hi".to_owned(),
+            body: "secret".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    // `execute_send_action` returns these errors with `?` ahead of
+    // `mark_submission_started` and the provider call, so an `Err` here is a
+    // send that never reaches the provider.
+    #[test]
+    fn an_encrypted_chat_reply_fails_instead_of_going_out_in_plain_text() {
+        // The key has no user ID for the sender: no Autocrypt key data can be built.
+        let (private, _) = chat_key("Bob <bob@example.test>");
+        let plan = encrypting_plan(&private);
+        let mut outgoing = reply_from("alice@example.test");
+
+        let result = apply_chat_crypto(
+            &mut outgoing,
+            "alice@example.test",
+            &plan,
+            &chat_options(true),
+            true,
+        );
+
+        assert_eq!(result, Err("backend.errors.chatEncryptionLost".to_string()));
+        assert!(!outgoing.pgp_encrypt_to_recipients);
+        assert!(outgoing.extra_headers.is_empty());
+    }
+
+    #[test]
+    fn a_plan_that_cannot_encrypt_fails_an_encrypted_chat() {
+        let (private, _) = chat_key("Alice <alice@example.test>");
+        let mut plan = encrypting_plan(&private);
+        plan.recommendations[0].1 = satchel_core::autocrypt::Recommendation::Disable;
+        let mut outgoing = reply_from("alice@example.test");
+
+        let result = apply_chat_crypto(
+            &mut outgoing,
+            "alice@example.test",
+            &plan,
+            &chat_options(true),
+            true,
+        );
+
+        assert_eq!(result, Err("backend.errors.chatEncryptionLost".to_string()));
+        assert!(!outgoing.pgp_encrypt_to_recipients);
+    }
+
+    #[test]
+    fn a_user_id_with_a_trailing_comment_still_encrypts_the_chat() {
+        let (private, _) = chat_key("alice@example.test (work)");
+        let plan = encrypting_plan(&private);
+        let mut outgoing = reply_from("alice@example.test");
+
+        apply_chat_crypto(
+            &mut outgoing,
+            "alice@example.test",
+            &plan,
+            &chat_options(true),
+            true,
+        )
+        .expect("the comment does not change the mailbox");
+
+        assert!(outgoing.pgp_encrypt_to_recipients);
+        assert_eq!(outgoing.pgp_sign_with_key_id.as_deref(), Some("own"));
+        assert!(outgoing
+            .extra_headers
+            .iter()
+            .any(|(name, _)| name == "Autocrypt"));
+    }
+
+    #[test]
+    fn a_queued_message_whose_sender_changed_cannot_be_signed_with_the_old_key() {
+        let (private, _) = chat_key("Alice <alice@example.test>");
+        let message = reply_from("bob@example.test");
+
+        let result = check_signing_sender(&private, &message, "fallback@example.test");
+
+        assert_eq!(
+            result,
+            Err("backend.errors.pgpSigningKeyNotForSender".to_string())
+        );
+        assert!(
+            check_signing_sender(&private, &reply_from("alice@example.test"), "x@y.test").is_ok()
+        );
+        // Without a From the account address is the sender.
+        let bare = OutgoingMessage::default();
+        assert!(check_signing_sender(&private, &bare, "alice@example.test").is_ok());
     }
 
     #[test]

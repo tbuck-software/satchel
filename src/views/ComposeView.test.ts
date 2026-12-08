@@ -28,6 +28,7 @@ const harness = vi.hoisted(() => ({
   finish: vi.fn(),
   push: vi.fn(),
   templatesLoad: vi.fn(),
+  cryptoLoad: vi.fn(),
   templatesLoadFailed: false,
   startAutosave: vi.fn(),
   captureBaseline: vi.fn(),
@@ -128,7 +129,7 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
 }));
 vi.mock('@/composables/useComposerCrypto', () => ({
   useComposerCrypto: () => ({
-    load: vi.fn().mockResolvedValue(undefined),
+    load: harness.cryptoLoad,
     smimeSignCertId: ref<string | null>(null),
     smimeEncrypt: ref(false),
     pgpSignKeyId: ref<string | null>(null),
@@ -248,6 +249,7 @@ async function send(wrapper: ReturnType<typeof render>) {
 beforeEach(() => {
   vi.clearAllMocks();
   harness.templatesLoad.mockResolvedValue(undefined);
+  harness.cryptoLoad.mockResolvedValue(undefined);
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
   harness.discardDraft.mockResolvedValue(undefined);
@@ -785,6 +787,20 @@ describe('composer setup', () => {
     await wrapper.get('.compose-notices button').trigger('click');
     await flushPromises();
     expect(harness.templatesLoad).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('.compose-notices').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('offers a retry in the composer itself when the PGP keys cannot be read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
+    const wrapper = render();
+    await flushPromises();
+    expect(wrapper.get('.compose-notices').text()).toContain('certificates and keys');
+
+    await wrapper.get('.compose-notices button').trigger('click');
+    await flushPromises();
+    expect(harness.cryptoLoad).toHaveBeenCalledTimes(2);
     expect(wrapper.find('.compose-notices').exists()).toBe(false);
     wrapper.unmount();
   });

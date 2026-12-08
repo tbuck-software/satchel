@@ -1,6 +1,6 @@
 import { nextTick, ref, type Ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendPgpKey, BackendSmimeCert } from '@/services/backend';
 import { usePgpStore } from '@/stores/pgp';
 import { useSmimeStore } from '@/stores/smime';
@@ -39,6 +39,7 @@ function pgpKey(overrides: Partial<BackendPgpKey> = {}): BackendPgpKey {
     key_type: 'public',
     fingerprint: 'fingerprint',
     user_ids: [`Recipient <${recipient}>`],
+    mailboxes: [recipient],
     has_passphrase: false,
     is_unlocked: false,
     is_expired: false,
@@ -90,7 +91,7 @@ describe('useComposerCrypto', () => {
       can_encrypt: true,
     };
     pgp.keys = [
-      pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`] }),
+      pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`], mailboxes: [sender] }),
       pgpKey(),
     ];
 
@@ -169,7 +170,7 @@ describe('useComposerCrypto', () => {
       can_sign: true,
       can_encrypt: true,
     };
-    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`] })];
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`], mailboxes: [sender] })];
     policy.cryptoMethod.value = 'pgp';
     await nextTick();
 
@@ -215,7 +216,7 @@ describe('useComposerCrypto', () => {
   it('drops the PGP signature when the sender changes to an identity without a key, and says why', async () => {
     const pgp = usePgpStore();
     pgp.engine = { available: true, engine: 'native', can_decrypt: true, can_sign: true, can_encrypt: true };
-    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`] })];
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`], mailboxes: [sender] })];
     const { policy, fromAddress } = createHarness();
     fromAddress.value = sender;
     policy.cryptoMethod.value = 'pgp';
@@ -233,17 +234,29 @@ describe('useComposerCrypto', () => {
   it('explains a locked key and an unreadable preference instead of picking another key', async () => {
     const pgp = usePgpStore();
     pgp.engine = { available: true, engine: 'native', can_decrypt: true, can_sign: true, can_encrypt: true };
-    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: false, user_ids: [`Sender <${sender}>`] })];
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: false, user_ids: [`Sender <${sender}>`], mailboxes: [sender] })];
     const { policy, fromAddress } = createHarness();
     fromAddress.value = sender;
     policy.cryptoMethod.value = 'pgp';
     await nextTick();
     expect(policy.cryptoHint.value).toContain('compose.crypto.pgpKeyLocked');
 
-    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`] })];
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`], mailboxes: [sender] })];
     pgp.defaultsFailed = true;
     await nextTick();
     expect(policy.canSignSelected.value).toBe(false);
     expect(policy.cryptoHint.value).toContain('compose.crypto.pgpPreferenceUnknown');
+  });
+
+  it('rejects its load when the PGP keys cannot be read, so the composer offers its retry', async () => {
+    const pgp = usePgpStore();
+    const { policy } = createHarness();
+    pgp.keysFailed = true;
+    const loading = vi.spyOn(pgp, 'load').mockResolvedValue(undefined);
+    vi.spyOn(useSmimeStore(), 'load').mockResolvedValue(undefined);
+    await expect(policy.load()).rejects.toThrow('compose.crypto.pgpPreferenceUnknown');
+    pgp.keysFailed = false;
+    await expect(policy.load()).resolves.toBeDefined();
+    loading.mockRestore();
   });
 });

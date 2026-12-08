@@ -127,8 +127,10 @@ impl<'a> ChatRepository<'a> {
     }
 }
 
-/// The user's addresses for an account: the primary first, then aliases.
-async fn own_addresses(
+/// The user's addresses for an account as configured: the primary first, then
+/// aliases. Their spelling is the sender identity (a key's local part is
+/// case-sensitive), so it is kept.
+async fn configured_addresses(
     conn: &mut sqlx::SqliteConnection,
     account_id: &str,
     account_email: &str,
@@ -140,10 +142,23 @@ async fn own_addresses(
     .fetch_all(&mut *conn)
     .await?
     .into_iter()
-    .map(|email: String| lower(&email))
+    .map(|email: String| email.trim().to_string())
     .collect();
-    own.insert(0, lower(account_email));
+    own.insert(0, account_email.trim().to_string());
     Ok(own)
+}
+
+/// [`configured_addresses`] lowercased, for membership tests.
+async fn own_addresses(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    account_email: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    Ok(configured_addresses(conn, account_id, account_email)
+        .await?
+        .iter()
+        .map(|email| lower(email))
+        .collect())
 }
 
 /// [`ChatRepository::thread`] on a connection, so a transaction (the reply
@@ -161,7 +176,7 @@ pub async fn chat_thread_in(
     .fetch_optional(&mut *conn)
     .await?;
     let (account_id, account_email, account_name) = account.ok_or(ChatError::NotFound)?;
-    let own = own_addresses(conn, &account_id, &account_email).await?;
+    let configured = configured_addresses(conn, &account_id, &account_email).await?;
 
     let trash = mailbox_section_predicate("trash").unwrap_or("0");
     let spam = mailbox_section_predicate("spam").unwrap_or("0");
@@ -189,7 +204,13 @@ pub async fn chat_thread_in(
     {
         return Err(ChatError::NotAChat);
     }
-    Ok(summarize(thread_id, account_id, account_name, &own, &rows))
+    Ok(summarize(
+        thread_id,
+        account_id,
+        account_name,
+        &configured,
+        &rows,
+    ))
 }
 
 /// Whether the thread holds a chat message.
@@ -277,9 +298,10 @@ fn summarize(
     thread_id: &str,
     account_id: String,
     account_name: String,
-    own: &[String],
+    configured: &[String],
     all_rows: &[ChatMessageRow],
 ) -> ChatThread {
+    let own: Vec<String> = configured.iter().map(|email| lower(email)).collect();
     let is_own = |addr: &str| own.contains(&lower(addr));
     // The user's own: sent from here, or delivered with a DMARC pass the
     // receiving provider vouched for.
@@ -407,16 +429,25 @@ fn summarize(
         .find_map(|row| row.chat_group_name.clone())
         .or_else(|| origin.and_then(|index| rows[index].chat_group_name.clone()));
 
-    // The address the user last wrote from, or the one the peer wrote to.
+    // The address the user last wrote from, or the one the peer wrote to, in
+    // the spelling the account has it.
+    let spelled = |address: &str| {
+        configured
+            .iter()
+            .find(|candidate| lower(candidate) == lower(address))
+            .cloned()
+            .unwrap_or_else(|| address.trim().to_string())
+    };
     let own_address = last_own
-        .map(|index| lower(&rows[index].from_address))
+        .map(|index| spelled(&rows[index].from_address))
         .or_else(|| {
             trusted_rows
                 .iter()
                 .flat_map(|row| addresses_of(row))
                 .find(|addr| is_own(addr))
+                .map(|addr| spelled(&addr))
         })
-        .unwrap_or_else(|| own.first().cloned().unwrap_or_default());
+        .unwrap_or_else(|| configured.first().cloned().unwrap_or_default());
 
     let encrypted_before = trusted_rows.iter().any(|row| row.encrypted != 0);
     let reply_to_message_id = latest_trusted.map(|row| row.id.clone());
@@ -550,6 +581,41 @@ mod tests {
         async fn sent(&self, pool: &SqlitePool) {
             self.store(pool, "sent", self.received, false).await;
         }
+    }
+
+    #[tokio::test]
+    async fn the_own_address_keeps_the_spelling_the_account_has_it_in() {
+        let pool = pool().await;
+        sqlx::query("UPDATE account_aliases SET email = 'Chat@Example.test'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        Msg {
+            id: "m1",
+            thread: "one",
+            received: "2026-08-01T10:00:00Z",
+            from: ("Lena", "lena@example.test"),
+            to: &["chat@example.test"],
+            chat: None,
+        }
+        .inbox(&pool)
+        .await;
+        let chat = ChatRepository::new(&pool).thread("one").await.unwrap();
+        assert_eq!(chat.own_address, "Chat@Example.test");
+
+        // A reply written from the lowercased spelling still names the configured one.
+        Msg {
+            id: "m2",
+            thread: "one",
+            received: "2026-08-01T11:00:00Z",
+            from: ("Tom", "chat@example.test"),
+            to: &["Lena <lena@example.test>"],
+            chat: None,
+        }
+        .sent(&pool)
+        .await;
+        let chat = ChatRepository::new(&pool).thread("one").await.unwrap();
+        assert_eq!(chat.own_address, "Chat@Example.test");
     }
 
     #[tokio::test]

@@ -28,7 +28,7 @@ import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useMessagesStore } from '@/stores/messages';
 import { usePgpStore } from '@/stores/pgp';
-import { canSignFor, normalizeMailbox } from '@/utils/pgpIdentity';
+import { canSignFor, senderMailbox } from '@/utils/pgpIdentity';
 
 const { t } = useI18n();
 const { ask } = useConfirm();
@@ -101,11 +101,11 @@ async function loadDefaults() {
       backendListAccounts(),
       backendListAliases(),
     ]);
-    defaults.value = Object.fromEntries(rows.map((row) => [normalizeMailbox(row.address), row.key_id]));
+    defaults.value = Object.fromEntries(rows.map((row) => [row.address, row.key_id]));
     const own = [
       ...accounts.filter((account) => account.kind === 'email').map((account) => account.email),
       ...aliases.map((alias) => alias.email),
-    ].map((address) => normalizeMailbox(address)).filter(Boolean);
+    ].map((address) => senderMailbox(address)).filter(Boolean);
     addresses.value = [...new Set(own)];
     defaultsFailed.value = false;
   } catch {
@@ -118,7 +118,7 @@ async function refresh() {
   await Promise.all([loadKeys(), loadDefaults(), pgpStore.load()]);
 }
 
-/** Private keys that may sign for the address, judged like the signature verifier does. */
+/** Private keys whose backend-normalized mailboxes include the (normalized) address. */
 function keysFor(address: string): BackendPgpKey[] {
   return keys.value.filter((key) => canSignFor(key, address));
 }

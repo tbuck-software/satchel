@@ -17,7 +17,7 @@ import { splitSubjectPrefixes } from '@/utils/composerText';
 import { cleanContactName, isContactEmail } from '@/utils/contactIdentity';
 import { bytesToBase64 } from '@/utils/base64';
 import { joinComposerTextHistory, splitComposerTextHistory, splitComposerHtmlHistory } from '@/utils/composerHistory';
-import { keySpeaksFor, normalizeMailbox } from '@/utils/pgpIdentity';
+import { senderMailbox } from '@/utils/pgpIdentity';
 /**
  * Stand-in command transport for `dev:mock` and the browser E2E suite.
  *
@@ -892,10 +892,21 @@ function mockFingerprint(seed: string): string {
   return out.slice(0, 40).toUpperCase();
 }
 
+/** The mock's user IDs are `Name <address>`; production derives this with one parser. */
+function mockMailboxes(userIds: string[]): string[] {
+  const out: string[] = [];
+  for (const userId of userIds) {
+    const address = /<([^<>]+)>/.exec(userId)?.[1] ?? (userId.includes('@') ? userId : '');
+    const mailbox = address ? senderMailbox(address) : '';
+    if (mailbox && !out.includes(mailbox)) out.push(mailbox);
+  }
+  return out;
+}
+
 function pgpKeyDto(key: MockPgpKey) {
   return {
     id: key.id, label: key.label, key_type: key.key_type, fingerprint: key.fingerprint,
-    user_ids: key.user_ids, has_passphrase: key.stored !== null, is_unlocked: pgpUnlocked.has(key.id),
+    user_ids: key.user_ids, mailboxes: mockMailboxes(key.user_ids), has_passphrase: key.stored !== null, is_unlocked: pgpUnlocked.has(key.id),
     is_expired: key.is_expired, can_encrypt: key.can_encrypt, can_sign: key.key_type === 'private',
     created_at: key.created_at, updated_at: key.created_at,
   };
@@ -2898,14 +2909,14 @@ const handlers: Record<string, Handler> = {
   },
   list_default_pgp_keys: () => [...pgpDefaults].map(([address, key_id]) => ({ address, key_id })),
   set_default_pgp_key: (payload) => {
-    const address = normalizeMailbox(String(payload.address ?? ''));
+    const address = senderMailbox(String(payload.address ?? ''));
     if (payload.keyId == null) {
       pgpDefaults.delete(address);
       return null;
     }
     const key = pgpKeys.find((candidate) => candidate.id === payload.keyId && candidate.key_type === 'private');
     if (!key) throw new Error('backend.errors.pgpKeyNotFound');
-    if (key.is_expired || !keySpeaksFor(key, address)) {
+    if (key.is_expired || !mockMailboxes(key.user_ids).includes(address)) {
       throw new Error('backend.errors.pgpKeyNotForAddress');
     }
     pgpDefaults.set(address, key.id);

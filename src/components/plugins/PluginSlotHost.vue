@@ -2,25 +2,12 @@
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { pluginRuntimeAvailable } from '@/composables/pluginRuntime';
 import {
   backendExecutePluginCommand,
   backendListPlugins,
-  backendRuntimeCapabilities,
   type BackendPlugin,
 } from '@/services/backend';
-
-/** One answer per session; a failed read is not cached. */
-let runtimeAvailable: Promise<boolean> | null = null;
-function pluginRuntimeAvailable(): Promise<boolean> {
-  runtimeAvailable ??= backendRuntimeCapabilities().then(
-    (capabilities) => capabilities.plugins,
-    (error) => {
-      runtimeAvailable = null;
-      throw error;
-    },
-  );
-  return runtimeAvailable;
-}
 
 const props = defineProps<{
   slotName: 'top_toolbar' | 'thread_view_panel' | 'sidebar_section' | 'assistant_context_panel';

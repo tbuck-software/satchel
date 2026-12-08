@@ -246,17 +246,15 @@ pub fn autocrypt_keydata(armored_key: &str, addr: &str) -> Result<Vec<u8>, Strin
         .next()
         .ok_or_else(|| "key block contained no OpenPGP key".to_string())?;
     ensure_certificate_active(&cert)?;
-    let needle = addr.trim().to_ascii_lowercase();
     let (user, self_signature) = cert
         .details
         .users
         .iter()
         .filter_map(|user| valid_user_self_signature(&cert, user).map(|sig| (user, sig)))
         .find(|(user, _)| {
-            user.id.as_str().is_some_and(|id| {
-                let id = id.trim().to_ascii_lowercase();
-                id == needle || id.contains(&format!("<{needle}>"))
-            })
+            user.id
+                .as_str()
+                .is_some_and(|id| crate::utils::mailbox::same_mailbox(id, addr))
         })
         .ok_or_else(|| "the key has no user id for this address".to_string())?;
     let subkey = RpgpEngine::encryption_subkey(&cert)

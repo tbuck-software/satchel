@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use crate::{
     commands::error::{CommandError, CommandResult},
     utils::crypto,
-    utils::mime::{extract_email_address, mailbox_matches},
+    utils::mailbox::{normalized_mailbox, same_mailbox},
     utils::pgp_engine::{self, GenerateKeyRequest},
     AppState, UnlockedPgpSession,
 };
@@ -80,6 +80,8 @@ pub struct PgpKeyDto {
     pub key_type: String,
     pub fingerprint: String,
     pub user_ids: Vec<String>,
+    /// The mailboxes the user IDs name, normalized; compare these exactly.
+    pub mailboxes: Vec<String>,
     pub has_passphrase: bool,
     pub is_unlocked: bool,
     pub is_expired: bool,
@@ -569,18 +571,11 @@ pub struct PgpDefaultKeyDto {
 
 const DEFAULT_KEY_PREFIX: &str = "pgp.default_key.";
 
-/// The preference key keeps the local part as written (case matters there) and
-/// folds only the domain, as `mailbox_matches` does.
-pub fn normalized_mailbox(address: &str) -> String {
-    let mailbox = extract_email_address(address).unwrap_or_else(|| address.trim().to_string());
-    match mailbox.rsplit_once('@') {
-        Some((local, domain)) => format!("{}@{}", local.trim(), domain.trim().to_ascii_lowercase()),
-        None => mailbox,
-    }
-}
-
+/// The preference key is the normalized mailbox: local part as written, domain
+/// folded (`satchel_core::utils::mailbox`).
 fn default_key_setting(address: &str) -> String {
-    format!("{DEFAULT_KEY_PREFIX}{}", normalized_mailbox(address))
+    let mailbox = normalized_mailbox(address).unwrap_or_else(|| address.trim().to_string());
+    format!("{DEFAULT_KEY_PREFIX}{mailbox}")
 }
 
 /// Whether a key may sign mail from `address`: a self-certified user ID names
@@ -830,14 +825,21 @@ fn try_unlocked_keys(
 /// it. `key_metadata` already drops user IDs without a valid self-signature,
 /// so a user ID an attacker appended to someone else's certificate is gone
 /// before it gets here.
+/// The normalized mailboxes the user IDs name, each once.
+fn mailboxes_of(user_ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for mailbox in user_ids.iter().filter_map(|id| normalized_mailbox(id)) {
+        if !out.contains(&mailbox) {
+            out.push(mailbox);
+        }
+    }
+    out
+}
+
 fn key_speaks_for(user_ids: &[String], from_address: &str) -> bool {
-    let Some(from) = extract_email_address(from_address) else {
-        return false;
-    };
     user_ids
         .iter()
-        .filter_map(|user_id| extract_email_address(user_id))
-        .any(|user_id| mailbox_matches(&user_id, &from))
+        .any(|user_id| same_mailbox(user_id, from_address))
 }
 
 /// Keys as the verification loops need them, already off the keychain, so the
@@ -1201,6 +1203,7 @@ fn map_row_to_dto(row: PgpKeyRow, app: &AppHandle, is_unlocked: bool) -> PgpKeyD
         label: row.label,
         key_type: row.key_type,
         fingerprint,
+        mailboxes: mailboxes_of(&user_ids),
         user_ids,
         has_passphrase: row.has_passphrase > 0,
         is_unlocked,
@@ -1407,6 +1410,7 @@ async fn insert_pgp_key(
         label: label.to_string(),
         key_type: key_type.to_string(),
         fingerprint,
+        mailboxes: mailboxes_of(&metadata.user_ids),
         user_ids: metadata.user_ids,
         has_passphrase: encrypted_passphrase.is_some(),
         is_unlocked: false,
@@ -1956,9 +1960,9 @@ mod tests {
     use super::{
         apply_fingerprint_repairs, armored_key_can_sign_for, cleartext_signature_of,
         default_key_setting, delete_key_and_defaults, detached_signature_of, import_failure_key,
-        key_can_sign_for, key_speaks_for, normalized_mailbox, pgp_engine, store_default_key,
-        unlock_passphrase, user_id_matches_email, GenerateKeyRequest, IncomingPgpDetachedSignature,
-        IncomingPgpSignature,
+        key_can_sign_for, key_speaks_for, mailboxes_of, normalized_mailbox, pgp_engine,
+        store_default_key, unlock_passphrase, user_id_matches_email, GenerateKeyRequest,
+        IncomingPgpDetachedSignature, IncomingPgpSignature,
     };
 
     const TEST_PASSPHRASE: &str = "satchel-test";
@@ -2426,8 +2430,8 @@ mod tests {
         assert!(key_can_sign_for(&key, "Anna@EXAMPLE.org"));
         assert!(!key_can_sign_for(&key, "anna@example.org"));
         assert_eq!(
-            normalized_mailbox("Anna <Anna@Example.ORG>"),
-            "Anna@example.org"
+            normalized_mailbox("Anna <Anna@Example.ORG>").as_deref(),
+            Some("Anna@example.org")
         );
         assert_ne!(
             default_key_setting("Anna@example.org"),
@@ -2445,6 +2449,48 @@ mod tests {
         // The sender changed after composing: the old key must not sign.
         assert!(!armored_key_can_sign_for(&alice_private, "bob@example.org"));
         assert!(!armored_key_can_sign_for("not a key", "alice@example.org"));
+    }
+
+    #[test]
+    fn an_address_inside_a_comment_authorizes_nothing() {
+        let key = metadata(
+            &["Alice (previous <old@example.org>) <alice@example.org>"],
+            true,
+            false,
+        );
+        assert!(key_can_sign_for(&key, "alice@example.org"));
+        assert!(!key_can_sign_for(&key, "old@example.org"));
+        let commented = metadata(&["alice@example.org (work)"], true, false);
+        assert!(key_can_sign_for(&commented, "alice@example.org"));
+        assert_eq!(
+            mailboxes_of(&commented.user_ids),
+            vec!["alice@example.org".to_string()]
+        );
+    }
+
+    #[test]
+    fn idn_domains_match_in_any_spelling_and_the_dto_lists_the_normal_form() {
+        let key = metadata(&["Alice <alice@bücher.example>"], true, false);
+        assert!(key_can_sign_for(&key, "alice@BÜCHER.example"));
+        assert!(key_can_sign_for(&key, "alice@xn--bcher-kva.example"));
+        assert_eq!(
+            mailboxes_of(&key.user_ids),
+            vec!["alice@xn--bcher-kva.example".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_dto_lists_each_mailbox_once_and_skips_user_ids_without_one() {
+        let ids = vec![
+            "A <a@example.org>".to_string(),
+            "a@EXAMPLE.org".to_string(),
+            "no address".to_string(),
+            "Team (ops <ops@example.org>) <t@example.org>".to_string(),
+        ];
+        assert_eq!(
+            mailboxes_of(&ids),
+            vec!["a@example.org".to_string(), "t@example.org".to_string()]
+        );
     }
 
     async fn profile_with_keys(ids: &[&str]) -> sqlx::SqlitePool {

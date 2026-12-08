@@ -45,6 +45,7 @@ function pgpKey(overrides: Partial<BackendPgpKey> = {}): BackendPgpKey {
     key_type: 'private',
     fingerprint: 'AAAABBBBCCCCDDDDEEEEFFFF0000111122223333',
     user_ids: ['alex@example.com'],
+    mailboxes: ['alex@example.com'],
     has_passphrase: true,
     is_unlocked: false,
     is_expired: false,
@@ -170,7 +171,7 @@ describe('PgpKeysSettings export and signing defaults', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
-    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <Alex@example.com>'] })]);
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <Alex@example.com>'], mailboxes: ['Alex@example.com'] })]);
     backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'Alex@Example.com' }] as never);
   });
 
@@ -211,7 +212,7 @@ describe('PgpKeysSettings identity and recovery', () => {
   it('offers a signing-only key as a default', async () => {
     backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'alex@example.com' }] as never);
     backend.backendListPgpKeys.mockResolvedValue([
-      pgpKey({ user_ids: ['Alex <alex@example.com>'], can_encrypt: false, can_sign: true }),
+      pgpKey({ user_ids: ['Alex <alex@example.com>'], mailboxes: ['alex@example.com'], can_encrypt: false, can_sign: true }),
     ]);
     const wrapper = mount(PgpKeysSettings);
     await vi.waitFor(() => expect(wrapper.findAll('.default-key-row option')).toHaveLength(2));
@@ -219,7 +220,7 @@ describe('PgpKeysSettings identity and recovery', () => {
 
   it('does not offer a key whose quoted display name merely contains the address', async () => {
     backend.backendListPgpKeys.mockResolvedValue([
-      pgpKey({ user_ids: ['"Old <old@example.org>" <new@example.org>'] }),
+      pgpKey({ user_ids: ['"Old <old@example.org>" <new@example.org>'], mailboxes: ['new@example.org'] }),
     ]);
     const wrapper = mount(PgpKeysSettings);
     await vi.waitFor(() => expect(wrapper.find('.key-card').exists()).toBe(true));
@@ -228,8 +229,8 @@ describe('PgpKeysSettings identity and recovery', () => {
 
   it('does not offer an expired key or one that cannot sign', async () => {
     backend.backendListPgpKeys.mockResolvedValue([
-      pgpKey({ id: 'a', user_ids: ['Old <old@example.org>'], is_expired: true }),
-      pgpKey({ id: 'b', fingerprint: 'B'.repeat(40), user_ids: ['Old <old@example.org>'], can_sign: false }),
+      pgpKey({ id: 'a', user_ids: ['Old <old@example.org>'], mailboxes: ['old@example.org'], is_expired: true }),
+      pgpKey({ id: 'b', fingerprint: 'B'.repeat(40), user_ids: ['Old <old@example.org>'], mailboxes: ['old@example.org'], can_sign: false }),
     ]);
     const wrapper = mount(PgpKeysSettings);
     await vi.waitFor(() => expect(wrapper.findAll('.key-card')).toHaveLength(2));
@@ -237,7 +238,7 @@ describe('PgpKeysSettings identity and recovery', () => {
   });
 
   it('keeps the choices locked while the defaults are unreadable and retries on Refresh', async () => {
-    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ user_ids: ['Old <old@example.org>'] })]);
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ user_ids: ['Old <old@example.org>'], mailboxes: ['old@example.org'] })]);
     backend.backendListDefaultPgpKeys.mockRejectedValueOnce(new Error('db busy'));
     const wrapper = mount(PgpKeysSettings);
     await vi.waitFor(() => expect(wrapper.text()).toContain('could not be read'));
@@ -257,5 +258,25 @@ describe('PgpKeysSettings identity and recovery', () => {
     await wrapper.findAll('.key-card-actions button').find((button) => button.text() === 'Unlock')!.trigger('click');
     await vi.waitFor(() => expect(wrapper.find('.unlock-editor input').exists()).toBe(true));
     backend.backendErrorKey.mockReturnValue(null as never);
+  });
+
+  it('lists a key under an own address that differs only in IDN spelling, using backend mailboxes', async () => {
+    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'alice@BÜCHER.example' }] as never);
+    backend.backendListPgpKeys.mockResolvedValue([
+      pgpKey({ user_ids: ['Alice <alice@bücher.example>'], mailboxes: ['alice@xn--bcher-kva.example'] }),
+    ]);
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.find('.default-key-row select').exists()).toBe(true));
+    expect(wrapper.find('.default-key-row .setting-label').text()).toBe('alice@xn--bcher-kva.example');
+  });
+
+  it('offers no key for an address that only appears in a comment of the user ID', async () => {
+    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'old@example.org' }] as never);
+    backend.backendListPgpKeys.mockResolvedValue([
+      pgpKey({ user_ids: ['Alice (previous <old@example.org>) <alice@example.org>'], mailboxes: ['alice@example.org'] }),
+    ]);
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.find('.key-card').exists()).toBe(true));
+    expect(wrapper.find('.default-key-row').exists()).toBe(false);
   });
 });

@@ -1170,7 +1170,7 @@
       "noPgpKey": "No usable private key for this sender address (Settings → OpenPGP).",
       "noSmimeCertificate": "No private S/MIME certificate for this sender address.",
       "pgpKeyLocked": "The signing key for this sender address is locked. Unlock it in Settings → Encryption.",
-      "pgpPreferenceUnknown": "The signing key preference could not be read. Refresh in Settings → Encryption.",
+      "pgpPreferenceUnknown": "The PGP keys or the signing key choice could not be read, so signing is paused. Retry the security setup above.",
       "pgpUnavailable": "The selected PGP engine is unavailable.",
       "sign": "Sign"
     },

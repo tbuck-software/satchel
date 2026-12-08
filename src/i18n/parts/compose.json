@@ -107,7 +107,7 @@
         "missingSmimeCertificates": "No certificate for: {recipients}",
         "noPgpKey": "No usable private key for this sender address (Settings → OpenPGP).",
         "pgpKeyLocked": "The signing key for this sender address is locked. Unlock it in Settings → Encryption.",
-        "pgpPreferenceUnknown": "The signing key preference could not be read. Refresh in Settings → Encryption.",
+        "pgpPreferenceUnknown": "The PGP keys or the signing key choice could not be read, so signing is paused. Retry the security setup above.",
         "missingPgpKeys": "No public key for: {recipients}"
       },
       "templates": {
@@ -506,7 +506,7 @@
         "missingSmimeCertificates": "Kein Zertifikat für: {recipients}",
         "noPgpKey": "Kein nutzbarer privater Schlüssel für diese Absenderadresse (Einstellungen → OpenPGP).",
         "pgpKeyLocked": "Der Signaturschlüssel für diese Absenderadresse ist gesperrt. Entsperre ihn unter Einstellungen → Verschlüsselung.",
-        "pgpPreferenceUnknown": "Die Wahl des Signaturschlüssels konnte nicht gelesen werden. Aktualisiere unter Einstellungen → Verschlüsselung.",
+        "pgpPreferenceUnknown": "Die PGP-Schlüssel oder die Wahl des Signaturschlüssels konnten nicht gelesen werden, daher wird nicht signiert. Wiederhole oben die Einrichtung der Sicherheit.",
         "missingPgpKeys": "Kein öffentlicher Schlüssel für: {recipients}"
       },
       "templates": {
