@@ -39,6 +39,11 @@ export interface ThreadWatch {
   release(): void;
 }
 
+export interface RemovalGuard {
+  removed(threadId: string): boolean;
+  release(): void;
+}
+
 export interface ThreadCollection {
   /** The store-facing subset; the rest is for Persistence and tests. */
   surface: ThreadCollectionSurface;
@@ -62,8 +67,8 @@ export interface ThreadCollection {
   applyWorkflowStates(mutations: WorkflowRowMutation[]): void;
   /** Records rows as taken out; the returned function takes that back, for a refused move. */
   noteRemoval(threadIds: Iterable<string>): () => void;
-  /** Answers whether a row was taken out after this call, however much later it is asked. */
-  removalGuard(): (threadId: string) => boolean;
+  /** Watches these rows for removal until released, with or without a read in flight. */
+  removalGuard(threadIds: Iterable<string>): RemovalGuard;
   /** A local write touches these rows; `gone` marks them removed, `false` brings them back; no flag keeps the mark. */
   touch(threadIds: Iterable<string>, gone?: boolean): void;
   watch(threadIds: Iterable<string>): ThreadWatch;
@@ -277,25 +282,28 @@ export function createThreadCollection(
     for (const id of ids) gens.set(id, ((gone ?? gen(id) < 0) ? -1 : 1) * (Math.abs(gen(id)) + 1));
   }
 
-  // Unlike `gens`, kept when no read is watching.
-  const removedAt = new Map<string, number>();
-  let removals = 0;
+  // Unlike `gens`, held across the gaps between reads, and only while someone asks.
+  const guards = new Set<{ watched: Set<string>; gone: Set<string> }>();
 
   function noteRemoval(ids: Iterable<string>): () => void {
-    removals += 1;
-    const before = [...ids].map((id) => [id, removedAt.get(id)] as const);
-    for (const [id] of before) removedAt.set(id, removals);
-    return () => {
-      for (const [id, at] of before) {
-        if (at === undefined) removedAt.delete(id);
-        else removedAt.set(id, at);
+    const added: Array<() => void> = [];
+    for (const id of ids) {
+      for (const { watched, gone } of guards) {
+        if (!watched.has(id) || gone.has(id)) continue;
+        gone.add(id);
+        added.push(() => gone.delete(id));
       }
-    };
+    }
+    return () => added.forEach((undo) => undo());
   }
 
-  function removalGuard(): (threadId: string) => boolean {
-    const since = removals;
-    return (threadId) => (removedAt.get(threadId) ?? 0) > since;
+  function removalGuard(ids: Iterable<string>): RemovalGuard {
+    const guard = { watched: new Set(ids), gone: new Set<string>() };
+    guards.add(guard);
+    return {
+      removed: (threadId) => guard.gone.has(threadId),
+      release: () => { guards.delete(guard); },
+    };
   }
 
   function watch(ids: Iterable<string>): ThreadWatch {

@@ -3,6 +3,7 @@
  * use so the startup bundle does not carry it.
  */
 import type { useThreadsStore } from '@/stores/threads';
+import type { RemovalGuard } from '@/stores/threads/collection';
 import type { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
 
@@ -11,6 +12,8 @@ interface UnshownRow {
   id: string;
   removed: (id: string) => boolean;
 }
+
+const OFFER_MS = 30_000;
 
 interface RestoreRetryContext {
   threads: ReturnType<typeof useThreadsStore>;
@@ -26,9 +29,9 @@ interface RestoreRetryContext {
 export function offerRestoreRetry(
   { threads, toast, restorePlace }: RestoreRetryContext,
   ids: string[],
-  removed: (id: string) => boolean,
+  guard: RemovalGuard,
 ) {
-  const rows: UnshownRow[] = ids.map((id) => ({ id, removed }));
+  const rows: UnshownRow[] = ids.map((id) => ({ id, removed: guard.removed }));
   const stillWanted = (all: UnshownRow[]) => all.filter((row) => !row.removed(row.id)).map((row) => row.id);
   const reload = async (all: UnshownRow[]) => {
     const wanted = stillWanted(all);
@@ -42,14 +45,20 @@ export function offerRestoreRetry(
     return true;
   };
   const toastId = toast.warning(t('thread.result.restoreNotShown'), {
-    timeout: 30_000,
+    timeout: OFFER_MS,
     action: {
       label: t('common.retry'),
       handler: () => retry(rows),
       batch: { key: 'restore:reload', items: rows, handler: retry },
     },
   });
+  // The guard ends once neither the retry below nor the offer can use it.
+  const expired = new Promise<void>((resolve) => { setTimeout(resolve, OFFER_MS); });
   void threads.whenListWritesQuiet()
     .then(() => reload(rows))
-    .then((loaded) => { if (loaded) toast.dismiss(toastId); });
+    .then(async (loaded) => {
+      if (loaded) toast.dismiss(toastId);
+      else await expired;
+    })
+    .finally(guard.release);
 }

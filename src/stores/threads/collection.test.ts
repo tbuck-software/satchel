@@ -61,3 +61,20 @@ it('patches a row without rebuilding the id index', () => {
   collection.applyWorkflowStates([{ threadId: 'missing', state: 'done' }]);
   expect(collection.threads.value).toBe(read);
 });
+
+it('records removals only for the rows a guard watches, and only until it is released', () => {
+  const collection = createThreadCollection([row('a'), row('b')]);
+  const guard = collection.removalGuard(['a', 'c']);
+
+  const takeBack = collection.noteRemoval(['a']);
+  expect(guard.removed('a')).toBe(true);
+  takeBack();
+  expect(guard.removed('a')).toBe(false);
+
+  collection.remove('b');
+  expect(guard.removed('b')).toBe(false);
+
+  guard.release();
+  collection.noteRemoval(['c']);
+  expect(guard.removed('c')).toBe(false);
+});

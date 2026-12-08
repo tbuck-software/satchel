@@ -295,7 +295,7 @@ export function createThreadPersistence({
       // Asking for a row again undoes an earlier removal of it. A write that touches the
       // rows meanwhile makes the read repeat; a removal keeps them out.
       collection.touch(missing, false);
-      const removed = collection.removalGuard();
+      const guard = collection.removalGuard(missing);
       const options = {
         watched: missing,
         strict: true,
@@ -303,7 +303,7 @@ export function createThreadPersistence({
           // A row that left the list while the request ran stays gone.
           const ok = usable();
           const models = fetched
-            .filter((row) => ok.has(row.id) && !removed(row.id))
+            .filter((row) => ok.has(row.id) && !guard.removed(row.id))
             .map((row) => toThreadModel(row, accounts()))
             .filter((row) => !loadedAtStart.has(row.id) || collection.find(row.id));
           if (refreshLoaded) {
@@ -331,7 +331,11 @@ export function createThreadPersistence({
       };
       // One more attempt, each with its own deadline. Waiting longer is the caller's to arrange.
       const fetch = () => listReader().read(() => backendGetThreads(missing), options);
-      return Boolean((await fetch()) ?? (await fetch()));
+      try {
+        return Boolean((await fetch()) ?? (await fetch()));
+      } finally {
+        guard.release();
+      }
     } catch {
       // A row that cannot be fetched is the caller's fallback to handle.
       return false;

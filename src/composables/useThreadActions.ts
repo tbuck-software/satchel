@@ -95,11 +95,13 @@ export function useThreadActions() {
 
   async function restorePlace(threadIds: string[], refreshLoaded = false) {
     let ids = [...new Set(threadIds)];
-    const removed = threads.removalGuard();
+    const guard = threads.removalGuard(ids);
     if ((refreshLoaded || ids.some((id) => !threads.find(id)))
       && await threads.ensureThreadsLoaded(ids, { refreshLoaded }) === false) {
       const { offerRestoreRetry } = await import('./restoreRetry');
-      offerRestoreRetry({ threads, toast, restorePlace }, ids, removed);
+      offerRestoreRetry({ threads, toast, restorePlace }, ids, guard);
+    } else {
+      guard.release();
     }
     // A read a write overtook may not have brought every row back: only select what exists.
     ids = ids.filter((id) => threads.find(id));
