@@ -136,6 +136,9 @@ pub fn run() {
     // the commands remain registered on every platform.
     let builder = builder.plugin(commands::mobile_notifications::init());
 
+    // Android's Share sheet; the command answers "nothing pending" elsewhere.
+    let builder = builder.plugin(commands::share_target::init());
+
     // Same arrangement for the foreground service that keeps IMAP IDLE alive on
     // Android; elsewhere the command is a no-op.
     let builder = builder.plugin(commands::background_sync::init());
@@ -973,6 +976,7 @@ pub fn run() {
             commands::mobile_notifications::dismiss_mobile_notifications,
             commands::mobile_notifications::mobile_notifications_frontend_ready,
             commands::mobile_notifications::mobile_notification_response_handled,
+            commands::share_target::take_pending_share,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build satchel tauri app")

@@ -2735,6 +2735,10 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "take_pending_share": {
+            "kind": "object",
+            "fields": {}
+        },
         "test_imap_account_connection": {
             "kind": "object",
             "fields": {

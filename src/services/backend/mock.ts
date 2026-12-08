@@ -2528,6 +2528,7 @@ const handlers: Record<string, Handler> = {
   ].join('\n'),
   take_pending_notification_thread: () => null,
   consume_pending_mobile_notification: () => ({ threadId: null, actionId: null }),
+  take_pending_share: () => null,
   // No native notification gate retains responses here.
   mobile_notification_response_handled: () => undefined,
   list_sources: () => sources.map((source) => ({ ...source })),
