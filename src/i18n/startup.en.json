@@ -590,6 +590,9 @@
     "status": {
       "saveFailed": "Saving failed: {error}"
     },
+    "subject": {
+      "replyFallback": "Reply"
+    },
     "templates": {
       "button": "Template…"
     },

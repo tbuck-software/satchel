@@ -378,6 +378,18 @@ describe('bootstrap entries', () => {
     useToast().clear();
   });
 
+  it('opens the reply composer with the text a banner could not send', async () => {
+    const wrapper = boot(useAppBootstrap);
+    await flushPromises();
+    await vi.waitFor(() => expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:reply-fallback')).toBe(true));
+    const callback = vi.mocked(listen).mock.calls.find(([event]) => event === 'mail:reply-fallback')![1];
+    callback({ payload: { thread_id: 'long-reply', text: 'typed in the banner' } } as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('long-reply'));
+    await vi.waitFor(() => expect(useComposerStore().isOpen).toBe(true));
+    expect(useComposerStore().request?.body).toBe('typed in the banner');
+    wrapper.unmount();
+  });
+
   it('opens the notification retained by the native cold-start catch-up', async () => {
     vi.mocked(backendTakePendingNotificationThread).mockResolvedValueOnce('cold-start');
     const wrapper = boot(useAppBootstrap);

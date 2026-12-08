@@ -590,6 +590,9 @@
     "status": {
       "saveFailed": "Speichern fehlgeschlagen: {error}"
     },
+    "subject": {
+      "replyFallback": "Antwort"
+    },
     "templates": {
       "button": "Vorlage…"
     },

@@ -121,6 +121,7 @@ function useNativeUiStrings(): void {
       notification_syncing: t('nativeUi.notifications.syncing'),
       notification_reply: t('nativeUi.notifications.reply'),
       notification_reply_send: t('nativeUi.notifications.replySend'),
+      notification_reply_subject_fallback: t('compose.subject.replyFallback'),
       notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
       notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
       notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
@@ -696,6 +697,23 @@ export function useAppBootstrap(): void {
           const id = event.payload?.thread_id;
           if (!id) return;
           await router.push({ name: 'thread', params: { id } });
+        })),
+      },
+      {
+        // The banner could not send the typed reply itself (chat, list address,
+        // own address, long text): open the conversation with the text in a draft.
+        name: 'mail:reply-fallback',
+        register: () => listen<{ thread_id: string; text?: string }>('mail:reply-fallback', bufferStartupEvent(async (event) => {
+          const id = event.payload?.thread_id;
+          if (!id) return;
+          await threadsStore.ensureThreadLoaded(id);
+          await router.push({ name: 'thread', params: { id } });
+          await composer.openWithOutcome({
+            mode: 'reply',
+            threadId: id,
+            body: event.payload?.text ?? '',
+            unsavedBody: true,
+          });
         })),
       },
       {

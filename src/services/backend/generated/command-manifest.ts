@@ -6157,6 +6157,12 @@ export default {
                         "kind": "value"
                     }
                 },
+                "notification_reply_subject_fallback": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notification_send_failed": {
                     "required": false,
                     "shape": {

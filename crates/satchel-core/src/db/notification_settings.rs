@@ -4,6 +4,8 @@
 //! A subject is an account today; the table is keyed by an opaque id so other
 //! sources (feeds) can reuse it. NULL columns inherit the global setting.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
@@ -116,6 +118,72 @@ pub fn resolve(
     NotifyVerdict::Notify {
         sound: subject.and_then(|s| s.sound).unwrap_or(global.sound),
     }
+}
+
+/// The global switches, read in one statement. A failed read is an error, not
+/// a default: reading "enabled" out of a database that could not be read would
+/// let muted mail through.
+pub async fn load_global(pool: &SqlitePool) -> Result<GlobalNotifyPrefs, sqlx::Error> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM app_settings
+         WHERE key IN ('notifications.enabled', 'notifications.scope', 'notifications.sound')",
+    )
+    .fetch_all(pool)
+    .await?;
+    let get = |key: &str| {
+        rows.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.trim().to_ascii_lowercase())
+    };
+    let flag = |key: &str| get(key).map_or(true, |v| matches!(v.as_str(), "1" | "true" | "yes"));
+    Ok(GlobalNotifyPrefs {
+        enabled: flag("notifications.enabled"),
+        scope: get("notifications.scope")
+            .and_then(|raw| NotifyScope::parse(&raw))
+            .unwrap_or(NotifyScope::Inbox),
+        sound: flag("notifications.sound"),
+    })
+}
+
+/// Everything a verdict needs, loaded once for a whole batch of mail.
+#[derive(Debug, Clone)]
+pub struct PolicySnapshot {
+    pub global: GlobalNotifyPrefs,
+    overrides: HashMap<String, NotificationOverride>,
+    vips: HashSet<String>,
+}
+
+impl PolicySnapshot {
+    pub async fn load(pool: &SqlitePool) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            global: load_global(pool).await?,
+            overrides: list_overrides(pool)
+                .await?
+                .into_iter()
+                .map(|row| (row.subject_id.clone(), row))
+                .collect(),
+            vips: list_vips(pool).await?.into_iter().collect(),
+        })
+    }
+
+    pub fn verdict(&self, account_id: &str, from_address: &str) -> NotifyVerdict {
+        resolve(
+            &self.global,
+            self.overrides.get(account_id),
+            self.vips.contains(&normalize_email(from_address)),
+        )
+    }
+}
+
+/// SQL: the scope in force for the account in `account_expr` is "all". The
+/// expression must be a trusted column name. Ingestion, the dispatcher and
+/// the active-banner reconciliation share this, so they cannot disagree.
+pub fn scope_all_sql(account_expr: &str) -> String {
+    format!(
+        "COALESCE((SELECT scope FROM notification_overrides WHERE subject_id = {account_expr}),
+                  (SELECT LOWER(TRIM(value)) FROM app_settings WHERE key = 'notifications.scope'),
+                  'inbox') = 'all'"
+    )
 }
 
 pub fn normalize_email(raw: &str) -> String {
@@ -403,5 +471,50 @@ mod tests {
         assert!(set_vip(&pool, "not-an-address", true).await.is_err());
         set_vip(&pool, "boss@example.com", false).await.unwrap();
         assert!(!is_vip(&pool, "boss@example.com").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn snapshot_resolves_a_batch_from_one_load() {
+        let pool = pool().await;
+        sqlx::query(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('notifications.scope', 'VIP', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        set_vip(&pool, "boss@example.com", true).await.unwrap();
+        save_override(&pool, &over(None, Some("all"), None))
+            .await
+            .unwrap();
+        let snapshot = PolicySnapshot::load(&pool).await.unwrap();
+        assert_eq!(snapshot.global.scope, NotifyScope::Vip);
+        // Account "a" widens to all; any other account keeps the VIP default.
+        assert!(matches!(
+            snapshot.verdict("a", "x@y.z"),
+            NotifyVerdict::Notify { .. }
+        ));
+        assert!(matches!(
+            snapshot.verdict("b", "x@y.z"),
+            NotifyVerdict::Suppress { .. }
+        ));
+        assert!(matches!(
+            snapshot.verdict("b", " BOSS@example.com"),
+            NotifyVerdict::Notify { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_an_error_not_a_default() {
+        let pool = pool().await;
+        sqlx::query("DROP TABLE notification_overrides")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(PolicySnapshot::load(&pool).await.is_err());
+        sqlx::query("DROP TABLE app_settings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(load_global(&pool).await.is_err());
     }
 }

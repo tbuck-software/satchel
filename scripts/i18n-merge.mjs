@@ -48,6 +48,7 @@ const NATIVE_UI_FIELDS = {
   notification_syncing: 'nativeUi.notifications.syncing',
   notification_reply: 'nativeUi.notifications.reply',
   notification_reply_send: 'nativeUi.notifications.replySend',
+  notification_reply_subject_fallback: 'compose.subject.replyFallback',
   notification_reply_placeholder: 'nativeUi.notifications.replyPlaceholder',
   notification_summary: 'nativeUi.notifications.summary',
   notification_background_sync_channel: 'nativeUi.notifications.backgroundSyncChannel',

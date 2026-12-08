@@ -481,10 +481,9 @@ pub fn run() {
                             preview,
                             thread_id,
                         } => {
-                            commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
-                                .await;
                             // Re-resolved here: the account's settings or the VIP list
-                            // may have changed since the row was claimed.
+                            // may have changed since the row was claimed. Automations
+                            // already saw this mail; only the banner follows the verdict.
                             let verdict = commands::notifications::resolve_mail_notification(
                                 &event_pool,
                                 &account_id,
@@ -492,13 +491,15 @@ pub fn run() {
                             )
                             .await;
                             let (allowed, sound) = match &verdict {
-                                commands::notifications::NotifyVerdict::Notify { sound } => {
+                                Ok(commands::notifications::NotifyVerdict::Notify { sound }) => {
                                     (true, *sound)
                                 }
-                                commands::notifications::NotifyVerdict::Suppress { .. } => {
-                                    (false, false)
-                                }
+                                _ => (false, false),
                             };
+                            if allowed {
+                                commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
+                                    .await;
+                            }
                             // Outcome of the delivery attempt, as a note for the
                             // outbox row: Ok(None) plain delivery, Ok(Some(note))
                             // delivered on a degraded path, Err(note) not shown.
@@ -578,14 +579,21 @@ pub fn run() {
                                 }
                             } else {
                                 // A preference change after the row was claimed is an
-                                // intentional dismissal, not a delivery failure.
+                                // intentional dismissal; an unreadable policy is a retry.
                                 match verdict {
-                                    commands::notifications::NotifyVerdict::Suppress {
+                                    Ok(commands::notifications::NotifyVerdict::Suppress {
                                         code,
                                         detail,
-                                    } => Err(commands::notifications::reason_note(code, detail)),
-                                    commands::notifications::NotifyVerdict::Notify { .. } => {
+                                    }) => Err(commands::notifications::reason_note(code, detail)),
+                                    Ok(commands::notifications::NotifyVerdict::Notify { .. }) => {
                                         unreachable!("allowed implies a notify verdict")
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(%error, %event_id, "notification policy unreadable");
+                                        Err(commands::notifications::reason_note(
+                                            commands::notifications::reason::DISPATCH_ERROR,
+                                            &error,
+                                        ))
                                     }
                                 }
                             };

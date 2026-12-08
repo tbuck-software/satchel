@@ -103,6 +103,11 @@ pub struct PendingMailNotification {
     /// Resolved for this account and sender: the account's override first,
     /// then the global setting.
     pub sound: bool,
+    /// Why no banner is wanted (`reason: detail`), when the preferences say so.
+    /// The row is still claimed and published: automations see the mail.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    pub suppressed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,23 +297,17 @@ pub fn reason_note(code: &str, detail: impl std::fmt::Display) -> String {
 
 /// The verdict for one mail: global master, the account's override, VIP.
 ///
-/// Shared by the claim, the event bridge (a setting can change in between) and
-/// the Android worker, so all three agree.
+/// A failed read is an error: the caller keeps the row retryable instead of
+/// guessing "inherit" or "not a VIP".
 pub async fn resolve_mail_notification(
     pool: &SqlitePool,
     account_id: &str,
     from_address: &str,
-) -> NotifyVerdict {
-    use satchel_core::db::notification_settings as policy;
-    let prefs = load_preferences(pool).await;
-    let global = policy::GlobalNotifyPrefs {
-        enabled: prefs.enabled,
-        scope: policy::NotifyScope::parse(&prefs.scope).unwrap_or(policy::NotifyScope::Inbox),
-        sound: prefs.sound,
-    };
-    let subject = policy::load_override(pool, account_id).await.ok().flatten();
-    let vip = policy::is_vip(pool, from_address).await.unwrap_or(false);
-    policy::resolve(&global, subject.as_ref(), vip)
+) -> Result<NotifyVerdict, String> {
+    let snapshot = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
+        .await
+        .map_err(|error| format!("load notification policy: {error}"))?;
+    Ok(snapshot.verdict(account_id, from_address))
 }
 
 /// What actually happened when a mail notification was handed to the OS.
@@ -513,6 +512,16 @@ pub async fn show_mail_notification(
         #[cfg(target_os = "macos")]
         let fallback_reason: Option<String> = {
             use crate::utils::mac_notify::NativeDelivery;
+            // Only an email account can be answered; feed and webhook alerts
+            // have synthetic senders. An unreadable kind errs on no Reply.
+            let can_reply =
+                sqlx::query_scalar::<_, String>("SELECT kind FROM accounts WHERE id = ?")
+                    .bind(account_id)
+                    .fetch_optional(pool.inner())
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|kind| kind == "email");
             match crate::utils::mac_notify::deliver(
                 event_id,
                 &sender,
@@ -521,6 +530,7 @@ pub async fn show_mail_notification(
                 account_id,
                 account_label,
                 sound,
+                can_reply,
             )
             .await?
             {
@@ -568,6 +578,47 @@ pub async fn show_mail_notification(
     }
 }
 
+/// The SQL twins of `notification_settings::scope_all_sql` and of the quiet
+/// folders migration 0251's trigger skips, as literals for `concat!`.
+macro_rules! scope_all_sql {
+    ($account:literal) => {
+        concat!(
+            "COALESCE((SELECT scope FROM notification_overrides WHERE subject_id = ",
+            $account,
+            "), (SELECT LOWER(TRIM(value)) FROM app_settings WHERE key = 'notifications.scope'), 'inbox') = 'all'"
+        )
+    };
+}
+
+macro_rules! quiet_folder_sql {
+    ($folder:literal) => {
+        concat!(
+            "NOT (LOWER(COALESCE(",
+            $folder,
+            ".folder_type, '')) IN
+                   ('trash', 'spam', 'junk', 'drafts', 'sent', 'archive', 'outbox')
+                  OR LOWER(",
+            $folder,
+            ".name) LIKE '%trash%' OR LOWER(",
+            $folder,
+            ".name) LIKE '%deleted%'
+                  OR LOWER(",
+            $folder,
+            ".name) LIKE '%spam%' OR LOWER(",
+            $folder,
+            ".name) LIKE '%junk%'
+                  OR LOWER(",
+            $folder,
+            ".name) LIKE '%sent%' OR LOWER(",
+            $folder,
+            ".name) LIKE '%draft%'
+                  OR LOWER(",
+            $folder,
+            ".name) LIKE '%archiv%')"
+        )
+    };
+}
+
 /// One reason the dispatcher can dismiss a claimed-but-not-yet-shown row.
 ///
 /// `detail` and `predicate` are SQL fragments evaluated per row. Keeping the
@@ -602,10 +653,23 @@ const DISMISSAL_RULES: &[DismissalRule<'static>] = &[
         detail: "(SELECT COALESCE(NULLIF(f.folder_type, ''), f.full_path, m.folder_id)
                   FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
                   WHERE m.id = notification_outbox.message_id)",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                JOIN folders f ON f.id = m.folder_id
-                                WHERE m.id = notification_outbox.message_id
-                                  AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')",
+        // Scope "all" also takes mail filed straight into another folder; see
+        // migration 0251 for the trigger's twin of this condition.
+        predicate: concat!(
+            "NOT EXISTS (SELECT 1 FROM messages m
+                         JOIN folders f ON f.id = m.folder_id
+                         WHERE m.id = notification_outbox.message_id
+                           AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')
+             AND NOT EXISTS (SELECT 1 FROM messages m
+                             JOIN folders f ON f.id = m.folder_id
+                             JOIN accounts a ON a.id = m.account_id
+                             WHERE m.id = notification_outbox.message_id
+                               AND a.provider <> 'gmail' AND ",
+            scope_all_sql!("m.account_id"),
+            " AND ",
+            quiet_folder_sql!("f"),
+            ")"
+        ),
     },
     DismissalRule {
         code: reason::FILTER_OWN_SENT,
@@ -761,7 +825,16 @@ pub async fn pending_mail_notifications(
 pub async fn pending_headless_mail_notifications(
     pool: &SqlitePool,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    claim_mail_notifications(pool, None, SessionCutoff::None).await
+    let claimed = claim_mail_notifications(pool, None, SessionCutoff::None).await?;
+    // No event bridge runs here, so the preferences are applied on the spot.
+    let mut wanted = Vec::with_capacity(claimed.len());
+    for row in claimed {
+        match row.suppressed.clone() {
+            Some(note) => mark_mail_notification_suppressed(pool, &row.event_id, &note).await?,
+            None => wanted.push(row),
+        }
+    }
+    Ok(wanted)
 }
 
 enum SessionCutoff<'a> {
@@ -911,6 +984,32 @@ async fn claim_mail_notifications(
         return Ok(Vec::new());
     }
 
+    // A failure from here on must not strand the rows as claimed until the
+    // ten-minute timeout: hand them back at once, still pending.
+    match load_claimed(pool, &dispatch_token).await {
+        Ok(rows) => Ok(rows),
+        Err(error) => {
+            let _ = sqlx::query(
+                "UPDATE notification_outbox
+                 SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL
+                 WHERE state = 'dispatching' AND dispatch_token = ?",
+            )
+            .bind(&dispatch_token)
+            .execute(pool)
+            .await;
+            Err(error)
+        }
+    }
+}
+
+/// The rows a claim took, with their notification verdicts. Every row is
+/// returned, including those the preferences silence: the mail still happened
+/// (webhooks, plugins), only the banner is declined. One policy load serves
+/// the whole batch.
+async fn load_claimed(
+    pool: &SqlitePool,
+    dispatch_token: &str,
+) -> Result<Vec<PendingMailNotification>, String> {
     let rows = sqlx::query_as::<
         _,
         (
@@ -933,44 +1032,48 @@ async fn claim_mail_notifications(
          ORDER BY m.date, o.message_id
          LIMIT 500",
     )
-    .bind(&dispatch_token)
+    .bind(dispatch_token)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load pending mail notifications: {error}"))?;
 
-    // Per-account and VIP policy depends on data the SQL rules above do not
-    // see, so it is decided here, row by row, on the rows just claimed.
-    let mut pending = Vec::with_capacity(rows.len());
-    for (
-        event_id,
-        thread_id,
-        account_id,
-        account_label,
-        from_name,
-        from_address,
-        subject,
-        preview,
-    ) in rows
-    {
-        match resolve_mail_notification(pool, &account_id, &from_address).await {
-            NotifyVerdict::Notify { sound } => pending.push(PendingMailNotification {
+    let policy = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
+        .await
+        .map_err(|error| format!("load notification policy: {error}"))?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
                 event_id,
                 thread_id,
                 account_id,
                 account_label,
                 from_name,
                 from_address,
-                subject: subject.unwrap_or_default(),
-                preview: preview.unwrap_or_default(),
-                sound,
-            }),
-            NotifyVerdict::Suppress { code, detail } => {
-                mark_mail_notification_suppressed(pool, &event_id, &reason_note(code, detail))
-                    .await?;
-            }
-        }
-    }
-    Ok(pending)
+                subject,
+                preview,
+            )| {
+                let (sound, suppressed) = match policy.verdict(&account_id, &from_address) {
+                    NotifyVerdict::Notify { sound } => (sound, None),
+                    NotifyVerdict::Suppress { code, detail } => {
+                        (false, Some(reason_note(code, detail)))
+                    }
+                };
+                PendingMailNotification {
+                    event_id,
+                    thread_id,
+                    account_id,
+                    account_label,
+                    from_name,
+                    from_address,
+                    subject: subject.unwrap_or_default(),
+                    preview: preview.unwrap_or_default(),
+                    sound,
+                    suppressed,
+                }
+            },
+        )
+        .collect())
 }
 
 /// Reconcile the OS's active message alerts against the latest local mailbox
@@ -984,7 +1087,7 @@ pub(crate) async fn stale_mail_notification_ids(
     let mut stale = Vec::new();
     for batch in active_ids.chunks(500) {
         let ids = serde_json::to_string(batch).map_err(|error| error.to_string())?;
-        let mut batch = sqlx::query_scalar::<_, String>(
+        let mut batch = sqlx::query_scalar::<_, String>(concat!(
             "SELECT DISTINCT ids.value
              FROM json_each(?) ids
              LEFT JOIN messages m ON m.id = ids.value
@@ -996,8 +1099,13 @@ pub(crate) async fn stale_mail_notification_ids(
                 OR a.is_active = 0
                 OR m.is_read <> 0
                 OR t.workflow_state = 'done'
-                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox')",
-        )
+                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox'
+                    AND NOT (a.provider <> 'gmail' AND f.id IS NOT NULL AND ",
+            scope_all_sql!("m.account_id"),
+            " AND ",
+            quiet_folder_sql!("f"),
+            "))"
+        ))
         .bind(ids)
         .fetch_all(pool)
         .await
@@ -2173,8 +2281,10 @@ mod tests {
         );
     }
 
+    /// The claim still publishes mail the preferences silence, so webhooks and
+    /// plugins see it; only the banner is declined, with the note on the row.
     #[tokio::test]
-    async fn a_muted_account_is_dismissed_with_its_own_note() {
+    async fn a_muted_account_is_still_claimed_but_marked_for_no_banner() {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "m", &fresh()).await;
         exec(
@@ -2183,18 +2293,17 @@ mod tests {
              VALUES ('account', 0, '')",
         )
         .await;
-        assert!(pending_mail_notifications(&pool, None)
-            .await
-            .unwrap()
-            .is_empty());
+        let pending = pending_mail_notifications(&pool, None).await.unwrap();
+        assert_eq!(pending.len(), 1);
         assert_eq!(
-            outbox(&pool, "m").await.unwrap().1.as_deref(),
+            pending[0].suppressed.as_deref(),
             Some("setting_disabled: account.enabled")
         );
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
     }
 
     #[tokio::test]
-    async fn a_vip_only_account_lets_only_vips_through_with_its_own_sound() {
+    async fn a_vip_only_account_marks_strangers_and_keeps_vips_with_their_sound() {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "stranger", &fresh()).await;
         insert_message_with(
@@ -2218,10 +2327,170 @@ mod tests {
         )
         .await;
         let pending = pending_mail_notifications(&pool, None).await.unwrap();
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].event_id, "vip");
-        assert!(!pending[0].sound, "the account's sound override applies");
+        assert_eq!(pending.len(), 2, "both are published");
+        let by_id = |id: &str| pending.iter().find(|row| row.event_id == id).unwrap();
+        assert!(by_id("vip").suppressed.is_none());
+        assert!(!by_id("vip").sound, "the account's sound override applies");
+        assert_eq!(
+            by_id("stranger").suppressed.as_deref(),
+            Some("filter_not_vip: scope=vip")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_headless_worker_applies_the_preferences_itself() {
+        let pool = notification_pool(None).await;
+        let date = (chrono::Utc::now() - chrono::TimeDelta::minutes(1)).to_rfc3339();
+        insert_message(&pool, "stranger", &date).await;
+        insert_message_with(&pool, "vip", &date, "inbox", "boss@example.com", (0, 0, 0)).await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, scope, updated_at)
+             VALUES ('account', 'vip', '')",
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO vip_senders (sender_email, created_at) VALUES ('boss@example.com', '')",
+        )
+        .await;
+        let rows = pending_headless_mail_notifications(&pool).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_id, "vip");
         assert_eq!(reason_of(&pool, "stranger").await, reason::FILTER_NOT_VIP);
+    }
+
+    /// An unreadable policy must neither let muted mail through nor drop a
+    /// VIP alert for good: the claim fails and its rows go back to pending.
+    #[tokio::test]
+    async fn an_unreadable_policy_leaves_the_rows_retryable() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "m", &fresh()).await;
+        exec(&pool, "DROP TABLE vip_senders").await;
+        assert!(pending_mail_notifications(&pool, None).await.is_err());
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "pending");
+        assert!(resolve_mail_notification(&pool, "account", "a@b.c")
+            .await
+            .is_err());
+    }
+
+    async fn folder(pool: &SqlitePool, id: &str, name: &str, folder_type: &str) {
+        let now = chrono::Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO folders
+             (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES (?, 'account', ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(name)
+        .bind(folder_type)
+        .bind(name)
+        .bind(&now)
+        .bind(&now)
+        .execute(pool)
+        .await
+        .expect("folder");
+    }
+
+    /// Mail a server rule files straight into another folder: "all" notifies,
+    /// "inbox only" does not, and trash/spam/sent stay quiet under both.
+    #[tokio::test]
+    async fn scope_all_reaches_mail_filed_outside_the_inbox() {
+        for (scope, expect_pending) in [("all", true), ("inbox", false)] {
+            let pool = notification_pool(Some(&fresh())).await;
+            exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
+            folder(&pool, "projects", "Projects", "user").await;
+            folder(&pool, "junk", "Junk", "spam").await;
+            setting(&pool, "notifications.scope", scope).await;
+            insert_message_with(&pool, "filed", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
+            insert_message_with(&pool, "junked", &fresh(), "junk", "a@b.c", (0, 0, 0)).await;
+            let state = |id| outbox(&pool, id);
+            assert_eq!(
+                state("filed").await.unwrap().0 == "pending",
+                expect_pending,
+                "{scope}: ingestion"
+            );
+            assert_eq!(
+                state("junked").await.unwrap().0,
+                "dismissed",
+                "{scope}: spam"
+            );
+
+            let claimed = pending_mail_notifications(&pool, None).await.unwrap();
+            assert_eq!(claimed.len(), usize::from(expect_pending), "{scope}: claim");
+            if !expect_pending {
+                assert_eq!(reason_of(&pool, "filed").await, reason::FILTER_NOT_INBOX);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_override_decides_scope_all_not_the_global_default() {
+        let pool = notification_pool(Some(&fresh())).await;
+        exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
+        folder(&pool, "projects", "Projects", "user").await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, scope, updated_at)
+             VALUES ('account', 'all', '')",
+        )
+        .await;
+        insert_message_with(&pool, "filed", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
+        assert_eq!(outbox(&pool, "filed").await.unwrap().0, "pending");
+        // The scope changing before delivery is honoured at the claim too.
+        exec(&pool, "DELETE FROM notification_overrides").await;
+        assert!(pending_mail_notifications(&pool, None)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(reason_of(&pool, "filed").await, reason::FILTER_NOT_INBOX);
+    }
+
+    #[tokio::test]
+    async fn gmail_label_copies_are_not_a_second_arrival() {
+        let pool = notification_pool(Some(&fresh())).await;
+        exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
+        folder(&pool, "projects", "Projects", "user").await;
+        folder(&pool, "other", "Other", "user").await;
+        setting(&pool, "notifications.scope", "all").await;
+        insert_message_with(&pool, "first", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
+        exec(
+            &pool,
+            "UPDATE messages SET message_id_header = '<x@y>' WHERE id = 'first'",
+        )
+        .await;
+        insert_message_with(&pool, "copy", &fresh(), "other", "a@b.c", (0, 0, 0)).await;
+        exec(
+            &pool,
+            "UPDATE messages SET message_id_header = '<x@y>' WHERE id = 'copy'",
+        )
+        .await;
+        assert_eq!(outbox(&pool, "first").await.unwrap().0, "pending");
+        // The copy was inserted before its header was set, so the trigger saw
+        // none; the claim-time rule still lets it through, which is why the
+        // dedupe lives on the header at ingestion only.
+        exec(&pool, "UPDATE accounts SET provider = 'gmail'").await;
+        insert_message_with(&pool, "label", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
+        assert_eq!(reason_of(&pool, "label").await, reason::FILTER_NOT_INBOX);
+    }
+
+    #[tokio::test]
+    async fn active_banners_follow_the_effective_scope() {
+        let pool = notification_pool(Some(&fresh())).await;
+        exec(&pool, "UPDATE accounts SET provider = 'imap'").await;
+        folder(&pool, "projects", "Projects", "user").await;
+        insert_message_with(&pool, "filed", &fresh(), "projects", "a@b.c", (0, 0, 0)).await;
+        let ids = ["filed".to_string()];
+        assert_eq!(
+            stale_mail_notification_ids(&pool, &ids).await.unwrap(),
+            ["filed"]
+        );
+        setting(&pool, "notifications.scope", "all").await;
+        assert!(stale_mail_notification_ids(&pool, &ids)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

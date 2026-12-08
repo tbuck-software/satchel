@@ -44,6 +44,7 @@ pub struct UiStrings {
     pub notification_syncing: String,
     pub notification_reply: String,
     pub notification_reply_send: String,
+    pub notification_reply_subject_fallback: String,
     pub notification_reply_placeholder: String,
     pub notification_summary: String,
     pub notification_background_sync_channel: String,
