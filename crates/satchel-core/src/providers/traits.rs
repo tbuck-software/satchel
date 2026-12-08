@@ -290,6 +290,10 @@ pub struct MessageEnvelope {
     /// when it could not be counted. Providers store only the first address.
     #[serde(default)]
     pub from_mailbox_count: Option<i64>,
+    /// The provider showed the full header block, so a missing `list_id` is
+    /// proof there is no List-Id. Providers that report `provider_size` leave it.
+    #[serde(default)]
+    pub headers_complete: bool,
     /// The size the provider reports for the whole message, when it does so
     /// without an extra request. Search sizes fall back on it.
     #[serde(default)]

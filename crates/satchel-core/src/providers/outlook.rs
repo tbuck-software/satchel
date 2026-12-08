@@ -163,6 +163,50 @@ struct GraphInternetHeader {
     value: String,
 }
 
+/// What a notification needs to know about a message's list headers.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ListHeaders {
+    pub list_id: Option<String>,
+    pub list_unsubscribe: Option<String>,
+    /// `PidTagMessageSize`; Graph has no size property of its own.
+    pub size: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphListHeaderMessage {
+    #[serde(rename = "internetMessageHeaders")]
+    headers: Option<Vec<GraphInternetHeader>>,
+    #[serde(rename = "singleValueExtendedProperties")]
+    properties: Option<Vec<GraphExtendedProperty>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphExtendedProperty {
+    value: String,
+}
+
+/// `None` when Graph returned no headers: their absence proves nothing.
+fn list_headers_from(message: GraphListHeaderMessage) -> Option<ListHeaders> {
+    let headers = message.headers.filter(|headers| !headers.is_empty())?;
+    let value = |name: &str| {
+        headers
+            .iter()
+            .find(|header| header.name.eq_ignore_ascii_case(name))
+            .map(|header| header.value.clone())
+    };
+    Some(ListHeaders {
+        list_id: value("List-Id")
+            .as_deref()
+            .and_then(crate::providers::traits::normalize_list_id),
+        list_unsubscribe: value("List-Unsubscribe"),
+        size: message
+            .properties
+            .unwrap_or_default()
+            .first()
+            .and_then(|property| property.value.parse().ok()),
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct GraphItemBody {
     #[serde(rename = "contentType")]
@@ -246,6 +290,37 @@ impl OutlookProvider {
 
     async fn access_token(&self) -> crate::sync::errors::SyncResult<String> {
         self.credentials.access_token(OAuthProvider::Outlook).await
+    }
+
+    /// The list headers of one message, for when delta left them out.
+    pub async fn fetch_list_headers(
+        &self,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<ListHeaders>> {
+        let token = self.access_token().await?;
+        let mut url = Url::parse(&format!("{}/me/messages/{remote_id}", graph_api_base()))
+            .map_err(|err| format!("invalid outlook message URL: {err}"))?;
+        url.query_pairs_mut()
+            .append_pair("$select", "internetMessageHeaders")
+            .append_pair(
+                "$expand",
+                "singleValueExtendedProperties($filter=id eq 'Integer 0x0E08')",
+            );
+        let response = batch::send_throttled(
+            || {
+                self.client
+                    .get(url.clone())
+                    .bearer_auth(&token)
+                    .header("Prefer", "IdType=\"ImmutableId\"")
+            },
+            "list headers",
+        )
+        .await?;
+        let message: GraphListHeaderMessage = response
+            .json()
+            .await
+            .map_err(|err| format!("outlook list headers parse failed: {err}"))?;
+        Ok(list_headers_from(message))
     }
 
     /// Fetches a single message by its Graph id and maps it to an envelope,
@@ -1988,6 +2063,10 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
             .find(|header| header.name.eq_ignore_ascii_case(name))
             .map(|header| header.value.clone())
     };
+    let headers_complete = message
+        .internet_message_headers
+        .as_ref()
+        .is_some_and(|headers| !headers.is_empty());
     let in_reply_to = header_value("In-Reply-To");
     let references = header_value("References")
         .map(|value| value.split_whitespace().map(str::to_string).collect())
@@ -2142,6 +2221,7 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         auth_dkim,
         auth_dmarc,
         spam_hint_headers: None,
+        headers_complete,
         satchel_marks: Vec::new(),
         chat,
         autocrypt_headers,
@@ -2354,6 +2434,38 @@ mod tests {
         GraphAttachment, GraphIdTranslation, GraphMessage,
     };
     use crate::providers::traits::{OutgoingAttachment, OutgoingMessage};
+
+    #[test]
+    fn only_returned_headers_prove_anything_about_a_list() {
+        let envelope = |headers: serde_json::Value| {
+            let mut value = serde_json::json!({ "id": "m" });
+            if !headers.is_null() {
+                value["internetMessageHeaders"] = headers;
+            }
+            map_graph_message(serde_json::from_value(value).unwrap())
+        };
+        let plain = envelope(serde_json::json!([{ "name": "Subject", "value": "s" }]));
+        assert!(plain.headers_complete && plain.list_id.is_none());
+        let list =
+            envelope(serde_json::json!([{ "name": "List-ID", "value": "Dev <Dev.x.test>" }]));
+        assert_eq!(list.list_id.as_deref(), Some("dev.x.test"));
+        for absent in [serde_json::Value::Null, serde_json::json!([])] {
+            assert!(!envelope(absent).headers_complete);
+        }
+
+        let looked_up = |value: serde_json::Value| {
+            super::list_headers_from(serde_json::from_value(value).unwrap())
+        };
+        assert_eq!(looked_up(serde_json::json!({})), None);
+        let found = looked_up(serde_json::json!({
+            "internetMessageHeaders": [{ "name": "List-Unsubscribe", "value": "<mailto:u@x.test>" }],
+            "singleValueExtendedProperties": [{ "id": "Integer 0xe08", "value": "2048" }]
+        }))
+        .unwrap();
+        assert_eq!(found.list_id, None);
+        assert_eq!(found.list_unsubscribe.as_deref(), Some("<mailto:u@x.test>"));
+        assert_eq!(found.size, Some(2048));
+    }
 
     #[test]
     fn rejects_markup_in_attachment_mime_types() {

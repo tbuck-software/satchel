@@ -772,6 +772,7 @@ fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelop
         auth_dkim: auth_results.as_ref().and_then(|results| results.1.clone()),
         auth_dmarc: auth_results.as_ref().and_then(|results| results.2.clone()),
         spam_hint_headers: crate::spam::tokenizer::extract_hint_headers(&header),
+        headers_complete: false,
         satchel_marks: Vec::new(),
         chat: crate::chat::parse_chat_headers(&header),
         autocrypt_headers: crate::chat::header_values(&header, "Autocrypt"),

@@ -1028,6 +1028,7 @@ async fn persist_provider_message(
             "UPDATE messages SET body_text = NULL, body_html = NULL,
                 original_body_html = NULL, original_source = NULL, raw_headers = NULL, raw_size = NULL,
                 draft_attachments_json = NULL,
+                list_headers_seen = NULL, list_unsubscribe = NULL,
                 smime_repair_attempted_at = NULL
             WHERE id = ? AND remote_uidvalidity IS NOT ?",
         )
@@ -1042,8 +1043,8 @@ async fn persist_provider_message(
     // without its parts is missing information, not reporting a message that
     // lost its attachments; the stored parts decide below.
     sqlx::query(
-        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name, list_id, provider_size, from_mailbox_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name, list_id, provider_size, from_mailbox_count, list_headers_seen)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
             folder_id = excluded.folder_id,
             thread_id = excluded.thread_id,
@@ -1073,7 +1074,7 @@ async fn persist_provider_message(
             has_attachments = MAX(messages.has_attachments, excluded.has_attachments),
             category = excluded.category,
             provider_labels = excluded.provider_labels,
-            list_unsubscribe = excluded.list_unsubscribe,
+            list_unsubscribe = COALESCE(excluded.list_unsubscribe, messages.list_unsubscribe),
             list_unsubscribe_post = excluded.list_unsubscribe_post,
             auth_spf = excluded.auth_spf,
             auth_dkim = excluded.auth_dkim,
@@ -1088,6 +1089,7 @@ async fn persist_provider_message(
             list_id = COALESCE(excluded.list_id, messages.list_id),
             provider_size = COALESCE(excluded.provider_size, messages.provider_size),
             from_mailbox_count = COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count),
+            list_headers_seen = COALESCE(excluded.list_headers_seen, messages.list_headers_seen),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,
             draft_attachments_json = CASE
@@ -1169,6 +1171,7 @@ async fn persist_provider_message(
     .bind(message.list_id.as_deref())
     .bind(message.provider_size)
     .bind(message.from_mailbox_count)
+    .bind(message.headers_complete.then_some(1_i64))
     // The guards of the conflict clause; their placeholders come after every
     // one of the inserted values. A provider that does not report markers
     // keeps the stored one.
@@ -1910,6 +1913,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
@@ -5462,6 +5466,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
@@ -5661,6 +5666,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
@@ -5764,6 +5770,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
