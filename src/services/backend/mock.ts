@@ -3243,8 +3243,6 @@ const handlers: Record<string, Handler> = {
   // Fetching on demand, like the "Fetch now" button.
   poll_source: ({ sourceId }) => mockPollFeed(String(sourceId)),
   preview_feed: ({ url }) => mockFeedPreview(String(url).trim()),
-  // The mock has no file system: the dialog "saves" to a made-up path.
-  choose_save_path: ({ suggestedName }) => `/mock/${String(suggestedName)}`,
   export_opml: () => accounts.filter((account) => account.kind === 'rss').length,
   import_opml: ({ input }) => {
     const fields = input as { opml: string; poll_minutes?: number; notify?: boolean; deliver_to_inbox?: boolean };
