@@ -1065,6 +1065,17 @@ export default {
                 }
             }
         },
+        "get_account_sent_copy_mode": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "get_account_visibility": {
             "kind": "object",
             "fields": {}
@@ -2581,6 +2592,23 @@ export default {
                     }
                 },
                 "senderName": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "set_account_sent_copy_mode": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "mode": {
                     "required": true,
                     "shape": {
                         "kind": "value"

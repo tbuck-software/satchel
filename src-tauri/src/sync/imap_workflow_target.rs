@@ -1921,6 +1921,7 @@ mod tests {
 
     fn page(uids: &[&str], uidvalidity: u32, next: Option<&str>) -> SyncBatch {
         SyncBatch {
+            flag_updates: Vec::new(),
             messages: uids
                 .iter()
                 .map(|uid| envelope_at(uid, uidvalidity))
