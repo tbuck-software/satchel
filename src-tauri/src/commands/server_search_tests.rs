@@ -580,14 +580,16 @@ async fn conditions_the_provider_cannot_check_are_reported_without_a_request() {
     assert_eq!(result.unsupported, ["is:read", "list:"]);
 }
 
-/// A Gmail API with `Satchel/Done` as `Label_7`; `done` carries it, `open`
-/// does not. Returns its base URL and the request paths it saw.
-async fn fake_gmail() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+type SeenPaths = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A Gmail API answering each request path with `respond`. Returns its base
+/// URL and the paths it saw.
+async fn fake_gmail(respond: impl Fn(&str) -> String + Send + 'static) -> (String, SeenPaths) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = SeenPaths::default();
     let log = seen.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
@@ -602,15 +604,7 @@ async fn fake_gmail() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
             }
             let request = String::from_utf8_lossy(&request).into_owned();
             let path = request.split(' ').nth(1).unwrap_or_default().to_string();
-            let body = if path.starts_with("/labels") {
-                r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"}]}"#
-            } else if path.starts_with("/messages?") && path.contains("labelIds=Label_7") {
-                r#"{"messages":[{"id":"done"}]}"#
-            } else if path.starts_with("/messages?") {
-                r#"{"messages":[{"id":"done"},{"id":"open"}]}"#
-            } else {
-                r#"{}"#
-            };
+            let body = respond(&path);
             log.lock().unwrap().push(path);
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -622,15 +616,35 @@ async fn fake_gmail() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)
     (base, seen)
 }
 
+const LABELS: &str = r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"},{"id":"Label_9","name":"Satchel/Snoozed"}]}"#;
+
+fn listing(ids: &[String], next: Option<&str>) -> String {
+    let messages: Vec<_> = ids
+        .iter()
+        .map(|id| serde_json::json!({ "id": id }))
+        .collect();
+    serde_json::json!({ "messages": messages, "nextPageToken": next }).to_string()
+}
+
+fn hit_ids(hits: Vec<crate::commands::server_search::ServerSearchHit>) -> Vec<String> {
+    hits.into_iter().map(|h| h.remote_id).collect()
+}
+
 #[tokio::test]
 async fn gmail_workflow_conditions_use_label_ids() {
     use crate::commands::server_search::gmail_search;
     use satchel_core::db::messages::RemoteRequest;
 
-    let (base, seen) = fake_gmail().await;
-    let ids = |hits: Vec<crate::commands::server_search::ServerSearchHit>| {
-        hits.into_iter().map(|h| h.remote_id).collect::<Vec<_>>()
-    };
+    let (base, seen) = fake_gmail(|path| {
+        if path.starts_with("/labels") {
+            r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"}]}"#.into()
+        } else if path.starts_with("/messages?") {
+            listing(&["done".into()], None)
+        } else {
+            "{}".into()
+        }
+    })
+    .await;
 
     let required = RemoteRequest {
         query: "invoice".into(),
@@ -648,20 +662,6 @@ async fn gmail_workflow_conditions_use_label_ids() {
     assert!(list.contains("labelIds=Label_7"), "{list}");
     assert!(list.contains("q=invoice"), "{list}");
 
-    seen.lock().unwrap().clear();
-    let excluded = RemoteRequest {
-        excluded_labels: vec!["Satchel/Done"],
-        ..Default::default()
-    };
-    let hits = gmail_search(&base, "token", &[excluded]).await.unwrap();
-    assert_eq!(ids(hits), ["open"]);
-    // The excluded message is not even fetched.
-    assert!(!seen
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|path| path.contains("q=") || path.starts_with("/messages/done")));
-
     // No mail carries a label the mailbox does not have.
     seen.lock().unwrap().clear();
     let missing = RemoteRequest {
@@ -673,4 +673,85 @@ async fn gmail_workflow_conditions_use_label_ids() {
         .unwrap()
         .is_empty());
     assert_eq!(seen.lock().unwrap().as_slice(), ["/labels"]);
+}
+
+#[tokio::test]
+async fn gmail_exclusions_page_until_a_match_is_found() {
+    use crate::commands::server_search::gmail_search;
+    use satchel_core::db::messages::RemoteRequest;
+
+    // Every candidate of page one is Done, one of them only on page two of the
+    // Done listing. The open message is on candidate page two.
+    let (base, seen) = fake_gmail(|path| {
+        let second = path.contains("pageToken=");
+        if path.starts_with("/labels") {
+            LABELS.into()
+        } else if path.starts_with("/messages?") && path.contains("labelIds=Label_7") {
+            if second {
+                listing(&["done-2".into()], None)
+            } else {
+                listing(&["done-1".into()], Some("d2"))
+            }
+        } else if path.starts_with("/messages?") {
+            if second {
+                listing(&["open".into()], None)
+            } else {
+                listing(&["done-1".into(), "done-2".into()], Some("c2"))
+            }
+        } else {
+            "{}".into()
+        }
+    })
+    .await;
+
+    let excluded = RemoteRequest {
+        excluded_labels: vec!["Satchel/Done"],
+        ..Default::default()
+    };
+    let hits = gmail_search(&base, "token", &[excluded]).await.unwrap();
+    assert_eq!(hit_ids(hits), ["open"]);
+    // Excluded messages are not even fetched.
+    assert!(!seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.starts_with("/messages/done")));
+}
+
+#[tokio::test]
+async fn gmail_alternatives_share_one_limit() {
+    use crate::commands::server_search::gmail_search;
+    use satchel_core::db::messages::RemoteRequest;
+
+    let (base, seen) = fake_gmail(|path| {
+        let page = |prefix: &str| {
+            let ids: Vec<String> = (0..30).map(|n| format!("{prefix}-{n}")).collect();
+            listing(&ids, None)
+        };
+        if path.starts_with("/labels") {
+            LABELS.into()
+        } else if path.starts_with("/messages?") && path.contains("labelIds=Label_7") {
+            page("done")
+        } else if path.starts_with("/messages?") {
+            page("snoozed")
+        } else {
+            "{}".into()
+        }
+    })
+    .await;
+
+    let requests = ["Satchel/Done", "Satchel/Snoozed"].map(|label| RemoteRequest {
+        labels: vec![label],
+        ..Default::default()
+    });
+    let ids = hit_ids(gmail_search(&base, "token", &requests).await.unwrap());
+    assert_eq!(ids.len(), 30);
+    assert_eq!(ids.iter().filter(|id| id.starts_with("done-")).count(), 15);
+    let fetched = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.starts_with("/messages/"))
+        .count();
+    assert_eq!(fetched, 30);
 }
