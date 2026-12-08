@@ -98,7 +98,8 @@ export function useThreadActions() {
     const removed = threads.removalGuard();
     if ((refreshLoaded || ids.some((id) => !threads.find(id)))
       && await threads.ensureThreadsLoaded(ids, { refreshLoaded }) === false) {
-      offerRestoreRetry(ids.map((id) => ({ id, removed })));
+      const { offerRestoreRetry } = await import('./restoreRetry');
+      offerRestoreRetry({ threads, toast, restorePlace }, ids, removed);
     }
     // A read a write overtook may not have brought every row back: only select what exists.
     ids = ids.filter((id) => threads.find(id));
@@ -117,39 +118,6 @@ export function useThreadActions() {
     if (route?.name === 'thread') {
       await router?.replace({ name: 'thread', params: { id: first } });
     }
-  }
-
-  /** A row still to be shown, and whether it has been taken out again since its restore. */
-  type UnshownRow = { id: string; removed: (id: string) => boolean };
-
-  /**
-   * The restore itself stands; only the list could not be read. Offers a retry
-   * and makes one of its own once writes go quiet, without moving the cursor:
-   * by then the reader may be somewhere else.
-   */
-  function offerRestoreRetry(rows: UnshownRow[]) {
-    const stillWanted = (all: UnshownRow[]) => all.filter((row) => !row.removed(row.id)).map((row) => row.id);
-    const reload = async (all: UnshownRow[]) => {
-      const wanted = stillWanted(all);
-      return wanted.length === 0 || await threads.ensureThreadsLoaded(wanted, { refreshLoaded: true }) !== false;
-    };
-    const retry = async (items: unknown[]) => {
-      const all = items as UnshownRow[];
-      if (!await reload(all)) return false;
-      await restorePlace(stillWanted(all));
-      return true;
-    };
-    const toastId = toast.warning(t('thread.result.restoreNotShown'), {
-      timeout: 30_000,
-      action: {
-        label: t('common.retry'),
-        handler: () => retry(rows),
-        batch: { key: 'restore:reload', items: rows, handler: retry },
-      },
-    });
-    void threads.whenListWritesQuiet()
-      .then(() => reload(rows))
-      .then((loaded) => { if (loaded) toast.dismiss(toastId); });
   }
 
   async function restoreStatesNow(snapshot: StateSnapshot[], reveal = true) {

@@ -1417,7 +1417,6 @@
       "removedFromTopicPartially": "{count} aus Thema „{topic}“ entfernt; {failed} konnten nicht entfernt werden.",
       "restoreEmpty": "Keine Unterhaltung konnte wiederhergestellt werden.",
       "restoreFailed": "Wiederherstellen fehlgeschlagen.",
-      "restoreNotShown": "Wiederhergestellt, aber die Liste ließ sich noch nicht aktualisieren.",
       "snoozed": "E-Mail auf Wiedervorlage | {count} E-Mails auf Wiedervorlage",
       "spamFailed": "Als Spam markieren fehlgeschlagen.",
       "spammed": "Unterhaltung als Spam markiert | {count} Unterhaltungen als Spam markiert",

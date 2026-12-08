@@ -1417,7 +1417,6 @@
       "removedFromTopicPartially": "{count} removed from topic “{topic}”; {failed} could not be removed.",
       "restoreEmpty": "No conversations could be restored.",
       "restoreFailed": "Restoring failed.",
-      "restoreNotShown": "Restored, but the list could not be updated yet.",
       "snoozed": "Email snoozed | {count} emails snoozed",
       "spamFailed": "Marking as spam failed.",
       "spammed": "Thread marked as spam | {count} threads marked as spam",

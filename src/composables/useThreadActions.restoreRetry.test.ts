@@ -51,6 +51,7 @@ describe('a restore that could not be shown, followed by a second trash', () => 
     const muting = threads.setThreadsMuted(['a'], true);
     await undo.handler();
     await vi.advanceTimersByTimeAsync(11_000);
+    await vi.dynamicImportSettled();
     const offer = useToast().state.toasts.find((toast) => toast.action?.batch?.key === 'restore:reload')!;
     expect(offer).toBeDefined();
 
