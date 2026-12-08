@@ -46,7 +46,7 @@ vi.mock('@/stores/settings', () => ({
   }),
 }));
 vi.mock('@/stores/ui', () => ({
-  useUiStore: () => ({ accountSetupOpen: false, closeAccountSetup: vi.fn() }),
+  useUiStore: () => ({ accountSetupOpen: false, closeAccountSetup: vi.fn(), registerOverlay: () => () => {} }),
 }));
 
 import OnboardingFlow from './OnboardingFlow.vue';

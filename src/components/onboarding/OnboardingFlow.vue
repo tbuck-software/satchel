@@ -33,6 +33,7 @@ import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { openOAuthAuthorizationUrl } from '@/utils/mobileOAuth';
 import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels';
 import { useI18n } from 'vue-i18n';
+import { useDismissable } from '@/composables/useDismissable';
 
 type Provider = 'gmail' | 'outlook' | 'imap' | 'pop3';
 type LocalService = Omit<BackendDiscoveredService, 'status' | 'security'> & {
@@ -340,6 +341,23 @@ function resetWizard(startStep: number) {
 function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
 }
+
+// Back steps out of the transfer panel and the connection step. On first run it
+// never leaves the app from a later step, even where there is nothing to undo.
+useDismissable(
+  () => wizardVisible.value && step.value === 1 && receiving.value,
+  () => { receiving.value = false; },
+);
+useDismissable(
+  () => (settings.onboardingComplete
+    ? ui.accountSetupOpen && step.value === 2 && !busy.value && !manualOauth.value
+    : step.value > 1),
+  () => {
+    if (step.value !== 2 || busy.value || manualOauth.value) return;
+    pendingReceiveOnly.value = null;
+    step.value = 1;
+  },
+);
 
 /** A step swap would drop focus onto the dialog; put it on the new step instead. */
 function focusStep(panel: Element) {

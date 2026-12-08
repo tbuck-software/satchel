@@ -385,6 +385,8 @@ function closeFind(): boolean {
   dismissFind();
   return true;
 }
+// Back closes the bar before it leaves the conversation.
+onBeforeUnmount(ui.registerBackNavigation({ isOpen: () => find.isOpen.value, dismiss: dismissFind }));
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
 

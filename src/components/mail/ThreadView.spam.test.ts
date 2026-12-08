@@ -76,7 +76,7 @@ vi.mock('@/stores/topics', () => ({
   }),
 }));
 vi.mock('@/stores/ui', () => ({
-  useUiStore: () => ({ isMobile: true, openOmni: vi.fn() }),
+  useUiStore: () => ({ isMobile: true, openOmni: vi.fn(), registerBackNavigation: () => () => {} }),
 }));
 vi.mock('@/stores/composer', () => ({
   useComposerStore: () => ({
