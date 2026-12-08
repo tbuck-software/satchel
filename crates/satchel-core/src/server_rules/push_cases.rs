@@ -429,3 +429,72 @@ async fn removal_reports_a_broken_connection_instead_of_success() {
     assert!(remove(&mut client, None).await.is_err());
     assert_eq!(state.lock().unwrap().active.as_deref(), Some(OWN_SCRIPT));
 }
+
+#[tokio::test]
+async fn lists_the_foreign_scripts_the_active_one_first() {
+    let own = format!("{SCRIPT_MARKER}\r\nkeep;\r\n");
+    let state = shared(with_scripts(
+        &[
+            ("archive", "keep;\r\n"),
+            ("roundcube", "require [\"fileinto\"];\r\n"),
+            (OWN_SCRIPT, own.as_str()),
+            (WRAPPER_SCRIPT, own.as_str()),
+        ],
+        Some("roundcube"),
+    ));
+    let mut client = connected(state.clone()).await;
+    let (scripts, usable) = foreign_scripts(&mut client).await.unwrap();
+    assert!(usable);
+    let listed: Vec<(&str, bool)> = scripts
+        .iter()
+        .map(|script| (script.name.as_str(), script.active))
+        .collect();
+    assert_eq!(listed, vec![("roundcube", true), ("archive", false)]);
+    assert_eq!(
+        scripts[0].content.as_deref(),
+        Some("require [\"fileinto\"];\r\n")
+    );
+    // Reading only.
+    let log = state.lock().unwrap().log.clone();
+    assert!(log
+        .iter()
+        .all(|verb| ["AUTHENTICATE", "LISTSCRIPTS", "GETSCRIPT"].contains(&verb.as_str())));
+}
+
+#[tokio::test]
+async fn a_foreign_script_by_our_name_is_listed() {
+    let state = shared(with_scripts(&[(OWN_SCRIPT, "discard;\r\n")], None));
+    let mut client = connected(state).await;
+    let (scripts, _) = foreign_scripts(&mut client).await.unwrap();
+    assert_eq!(scripts[0].name, OWN_SCRIPT);
+    assert_eq!(scripts[0].content.as_deref(), Some("discard;\r\n"));
+}
+
+#[tokio::test]
+async fn a_long_script_is_cut_at_a_character_boundary() {
+    // Two bytes per character after one: the cap falls inside a character.
+    let long = format!("#{}", "ü".repeat(MAX_SCRIPT_BYTES));
+    let state = shared(with_scripts(&[("long", long.as_str())], None));
+    let mut client = connected(state).await;
+    let (scripts, _) = foreign_scripts(&mut client).await.unwrap();
+    assert!(scripts[0].truncated);
+    let content = scripts[0].content.as_deref().unwrap();
+    assert_eq!(content.len(), MAX_SCRIPT_BYTES - 1);
+    assert!(long.starts_with(content));
+}
+
+#[tokio::test]
+async fn a_dropped_connection_still_names_every_script() {
+    let state = shared(FakeState {
+        drop_on: Some(("GETSCRIPT", 2)),
+        ..with_scripts(&[("a", "keep;"), ("b", "keep;"), ("c", "keep;")], None)
+    });
+    let mut client = connected(state).await;
+    let (scripts, usable) = foreign_scripts(&mut client).await.unwrap();
+    assert!(!usable);
+    let listed: Vec<(&str, bool)> = scripts
+        .iter()
+        .map(|script| (script.name.as_str(), script.content.is_some()))
+        .collect();
+    assert_eq!(listed, vec![("a", true), ("b", false), ("c", false)]);
+}

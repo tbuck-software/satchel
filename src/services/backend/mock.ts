@@ -3824,7 +3824,7 @@ function mockSieve(accountId: string): MockSieveAccount {
   if (!account) throw new Error('backend.errors.accountNotImap');
   mockSieveAccounts[accountId] ??= {
     server: {
-      scripts: { roundcube: 'keep;' },
+      scripts: { roundcube: 'require ["fileinto"];\nif header :contains "subject" "invoice" {\n    fileinto "Invoices";\n}\n' },
       active: 'roundcube',
       extensions: ['fileinto', 'imap4flags', 'vacation', 'body', 'include', 'date', 'relational'],
     },
@@ -3943,6 +3943,11 @@ function mockSieveOverview() {
         activation_mode: sieve.mode,
         previous_active_script: sieve.previous,
         consent_script: sieve.consent,
+        // Listed whenever the server answered, the person's own only.
+        scripts: sieve.availability !== 'available' ? [] : Object.entries(sieve.server.scripts)
+          .filter(([name]) => name !== 'satchel' && name !== 'satchel-main')
+          .map(([name, content]) => ({ name, active: sieve.server.active === name, content, truncated: false }))
+          .sort((a, b) => Number(b.active) - Number(a.active)),
         include_available: extensions.includes('include'),
         vacation_available: extensions.includes('vacation'),
         vacation_window_available: extensions.includes('date') && extensions.includes('relational'),

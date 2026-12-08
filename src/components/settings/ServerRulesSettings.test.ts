@@ -38,6 +38,7 @@ function account(overrides: Record<string, unknown> = {}) {
     activation_mode: null,
     previous_active_script: null,
     consent_script: null,
+    scripts: [],
     include_available: true,
     vacation_available: true,
     vacation_window_available: false,
@@ -224,4 +225,31 @@ it('offers the forced turn-off when keeping rules local fails too', async () => 
   await button(wrapper, 'Keep rules in Satchel').trigger('click');
   await flushPromises();
   expect(wrapper.findAll('button').some((b) => b.text() === 'Turn off without contacting the server')).toBe(true);
+});
+
+it('shows the other scripts on the server read-only', async () => {
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [account({
+      enabled: true,
+      server_active: true,
+      activation_mode: 'wrapper',
+      previous_active_script: 'roundcube',
+      scripts: [
+        { name: 'roundcube', active: false, content: 'if true {\n    discard;\n}', truncated: false },
+        { name: 'old', active: false, content: null, truncated: false },
+        { name: 'huge', active: false, content: 'keep;', truncated: true },
+      ],
+    })],
+    rules: [],
+  });
+  const wrapper = mount(ServerRulesSettings);
+  await flushPromises();
+  const items = wrapper.get('[data-testid="server-scripts"]').findAll('li');
+  expect(items).toHaveLength(3);
+  expect(items[0]!.text()).toContain('Runs after Satchel’s');
+  expect(items[0]!.get('pre').text()).toContain('discard;');
+  expect(items[1]!.text()).toContain('Not running');
+  expect(items[1]!.text()).toContain('This script could not be read.');
+  expect(items[2]!.text()).toContain('Only the beginning is shown.');
+  expect(wrapper.get('[data-testid="server-scripts"]').find('button, input, textarea').exists()).toBe(false);
 });

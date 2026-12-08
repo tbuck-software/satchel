@@ -19,8 +19,8 @@ import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 
 /**
  * Server rules per IMAP account: whether the server speaks ManageSieve,
- * whether Satchel's script runs there, and the question to ask when the
- * person already has a script of their own active.
+ * whether Satchel's script runs there, the question to ask when the person
+ * already has a script of their own active, and their scripts, read-only.
  */
 
 /** On an account's page: that account alone, under the page's own heading. */
@@ -75,6 +75,17 @@ function status(state: BackendServerRulesAccount): { label: string; tone: Status
   if (state.availability === 'available') return { label: t('settings.serverRules.status.available'), tone: 'available' };
   if (state.availability === 'unavailable') return { label: t('settings.serverRules.status.unavailable'), tone: 'muted' };
   return { label: t('settings.serverRules.status.unknown'), tone: 'muted' };
+}
+
+function scriptStatus(
+  state: BackendServerRulesAccount,
+  script: BackendServerRulesAccount['scripts'][number],
+): { label: string; tone: StatusTone } {
+  if (script.active) return { label: t('settings.serverRules.scriptActive'), tone: 'available' };
+  if (state.server_active && state.activation_mode === 'wrapper' && state.previous_active_script === script.name) {
+    return { label: t('settings.serverRules.scriptAlongside'), tone: 'active' };
+  }
+  return { label: t('settings.serverRules.scriptInactive'), tone: 'muted' };
 }
 
 function storedError(state: BackendServerRulesAccount): string | null {
@@ -296,6 +307,27 @@ defineExpose({ load });
         </AppBanner>
       </div>
 
+      <div v-if="state.scripts.length > 0" class="setting-row setting-row--single scripts" data-testid="server-scripts">
+        <div class="setting-info">
+          <span class="setting-label">{{ $t('settings.serverRules.scriptsTitle') }}</span>
+          <span class="hint">{{ $t('settings.serverRules.scriptsHint') }}</span>
+        </div>
+        <ul class="script-list">
+          <li v-for="script in state.scripts" :key="script.name" class="script">
+            <span class="script__head">
+              <strong>{{ script.name }}</strong>
+              <span :class="['badge', `badge--${scriptStatus(state, script).tone}`]">{{ scriptStatus(state, script).label }}</span>
+            </span>
+            <details v-if="script.content !== null">
+              <summary>{{ $t('settings.serverRules.scriptShow') }}</summary>
+              <pre tabindex="0">{{ script.content }}</pre>
+              <span v-if="script.truncated" class="hint">{{ $t('settings.serverRules.scriptTruncated') }}</span>
+            </details>
+            <span v-else class="hint">{{ $t('settings.serverRules.scriptUnreadable') }}</span>
+          </li>
+        </ul>
+      </div>
+
       <!-- The server cannot change under a running script: turn off first. -->
       <div v-if="!state.enabled" class="setting-row setting-row--single">
         <form v-if="editing === state.account_id" class="endpoint" @submit.prevent="saveEndpoint(state)">
@@ -342,6 +374,28 @@ defineExpose({ load });
 .badge--active { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
 .badge--available { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
 .badge--attention { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); }
+.scripts { display: grid; gap: var(--space-sm); }
+.script-list { display: grid; gap: var(--space-sm); min-width: 0; margin: 0; padding: 0; list-style: none; }
+.script {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-sm) var(--space-md);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  overflow-wrap: anywhere;
+}
+.script__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.script summary { cursor: pointer; color: var(--text-secondary); font-size: var(--font-size-sm); }
+.script pre {
+  max-height: 20rem;
+  margin: var(--space-xs) 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+}
 .endpoint { display: grid; grid-template-columns: minmax(0, 1fr) 7rem auto; align-items: end; gap: var(--space-sm); }
 .endpoint__actions { grid-column: 1 / -1; justify-content: flex-end; }
 .field { display: grid; gap: var(--space-xs); font-size: var(--font-size-sm); color: var(--text-secondary); }

@@ -15,8 +15,8 @@ use super::compiler::{
     VacationCompilation, VacationSpec,
 };
 use super::{
-    active_name, apply, exists, plan, remove, ActivationChoice, Planned, PushError, OWN_SCRIPT,
-    WRAPPER_SCRIPT,
+    active_name, apply, exists, foreign_scripts, plan, remove, ActivationChoice, Planned,
+    PushError, OWN_SCRIPT, WRAPPER_SCRIPT,
 };
 use crate::db::accounts::{AccountError, AccountRepository};
 use crate::db::server_rules::{ServerRulesRepository, ServerRulesState};
@@ -136,6 +136,25 @@ async fn open(
     Ok(client)
 }
 
+/// Refresh the script list shown on the account page and end the session.
+/// Display only: a failure keeps the old list. Returns whether it changed.
+async fn finish_session(mut client: ManageSieveClient, state: &mut ServerRulesState) -> bool {
+    match foreign_scripts(&mut client).await {
+        Ok((scripts, usable)) => {
+            if usable {
+                let _ = client.logout().await;
+            }
+            let changed = state.foreign_scripts != scripts;
+            state.foreign_scripts = scripts;
+            changed
+        }
+        Err(error) => {
+            tracing::info!(%error, "server scripts could not be listed");
+            false
+        }
+    }
+}
+
 /// Second-level labels under which a country code hands out names, so that
 /// `example.co.uk` counts as the site and not `co.uk`. Without a public
 /// suffix list this errs towards "different site", which only means asking.
@@ -213,7 +232,7 @@ pub async fn detect(
         match open(&endpoint, &creds).await {
             Ok(client) => {
                 let capabilities = client.capabilities().clone();
-                let _ = client.logout().await;
+                finish_session(client, &mut state).await;
                 state.availability = "available".into();
                 state.detected = Some(endpoint);
                 state.detected_source = Some(source.to_string());
@@ -240,6 +259,7 @@ pub async fn detect(
         }
     }
     state.availability = "unavailable".into();
+    state.foreign_scripts.clear();
     state.last_error = last_error.map(|error| error.message_key().to_string());
     repo.save(&state).await?;
     Ok(state)
@@ -433,7 +453,7 @@ pub async fn push_account(
     {
         Ok(Planned::Ready(planned)) => planned,
         Ok(Planned::NeedsConsent { active_script, .. }) => {
-            let _ = client.logout().await;
+            finish_session(client, &mut state).await;
             // Nothing was written, and another script is active: none of
             // Satchel's runs on the server. The rules run in Satchel alone.
             state.server_active = false;
@@ -458,7 +478,6 @@ pub async fn push_account(
 
     match apply(&mut client, &planned, &compiled).await {
         Ok(warnings) => {
-            let _ = client.logout().await;
             if let Some(warnings) = warnings {
                 tracing::info!(%warnings, "managesieve accepted the script with warnings");
             }
@@ -470,6 +489,10 @@ pub async fn push_account(
                 _ => None,
             };
             repo.save(&state).await?;
+            // After the verified state is stored: listing must not delay it.
+            if finish_session(client, &mut state).await {
+                repo.save(&state).await?;
+            }
             Ok(state)
         }
         Err(error) => fail(&repo, state, error).await,
@@ -599,15 +622,19 @@ pub async fn disable(
         let outcome = async {
             let mut client = open(&endpoint, &creds).await?;
             remove(&mut client, state.previous_active_script.as_deref()).await?;
-            let _ = client.logout().await;
-            Ok::<_, PushError>(())
+            Ok::<_, PushError>(client)
         }
         .await;
-        if let Err(error) = outcome {
-            // The script may still run: keep the record so a retry finds it.
-            state.last_error = Some(error.message_key().to_string());
-            repo.save(&state).await?;
-            return Err(error.into());
+        match outcome {
+            Ok(client) => {
+                finish_session(client, &mut state).await;
+            }
+            Err(error) => {
+                // The script may still run: keep the record so a retry finds it.
+                state.last_error = Some(error.message_key().to_string());
+                repo.save(&state).await?;
+                return Err(error.into());
+            }
         }
     }
     state.enabled = false;
@@ -709,19 +736,21 @@ pub async fn verify(pool: &SqlitePool, account_id: &str) -> Result<Verified, Ser
                 }
                 _ => None,
             };
-            let _ = client.logout().await;
-            Ok::<_, PushError>(own.filter(|content| is_satchel_script(content)))
+            Ok::<_, PushError>((client, own.filter(|content| is_satchel_script(content))))
         }
         .await;
-        let outcome = match read {
+        let (client, outcome) = match read {
             Err(error) => {
                 tracing::info!(%error, %account_id, "server rules could not be read back");
                 return Ok(Verified::Unreachable);
             }
-            Ok(active) => read_back(&mut state, active.as_deref()),
+            Ok((client, active)) => (client, read_back(&mut state, active.as_deref())),
         };
         state.verified_at = Some(chrono::Utc::now().to_rfc3339());
         repo.save(&state).await?;
+        if finish_session(client, &mut state).await {
+            repo.save(&state).await?;
+        }
         outcome
     };
     if outcome != Verified::NotActive {

@@ -297,7 +297,15 @@
         "useDetected": "Use detected server",
         "forceTurnOff": "Turn off without contacting the server",
         "forceConfirmTitle": "Turn off without the server?",
-        "forceConfirmBody": "Satchel's scripts stay on the server and may keep running there; remove them in your provider's webmail. Satchel stops sending to this server."
+        "forceConfirmBody": "Satchel's scripts stay on the server and may keep running there; remove them in your provider's webmail. Satchel stops sending to this server.",
+        "scriptsTitle": "Other scripts on the server",
+        "scriptsHint": "Satchel only reads these. Edit them in your provider’s webmail or filter editor.",
+        "scriptShow": "Show script",
+        "scriptActive": "Active",
+        "scriptAlongside": "Runs after Satchel’s",
+        "scriptInactive": "Not running",
+        "scriptTruncated": "Only the beginning is shown.",
+        "scriptUnreadable": "This script could not be read."
       },
       "sweep": {
         "title": "Sender cleanup",
@@ -610,7 +618,15 @@
         "useDetected": "Erkannten Server verwenden",
         "forceTurnOff": "Ausschalten, ohne den Server zu kontaktieren",
         "forceConfirmTitle": "Ohne den Server ausschalten?",
-        "forceConfirmBody": "Satchels Skripte bleiben auf dem Server und laufen dort womöglich weiter; entferne sie im Webmail deines Anbieters. Satchel sendet nichts mehr an diesen Server."
+        "forceConfirmBody": "Satchels Skripte bleiben auf dem Server und laufen dort womöglich weiter; entferne sie im Webmail deines Anbieters. Satchel sendet nichts mehr an diesen Server.",
+        "scriptsTitle": "Weitere Skripte auf dem Server",
+        "scriptsHint": "Satchel liest sie nur. Bearbeite sie im Webmail oder Filtereditor deines Anbieters.",
+        "scriptShow": "Skript anzeigen",
+        "scriptActive": "Aktiv",
+        "scriptAlongside": "Läuft nach Satchels",
+        "scriptInactive": "Läuft nicht",
+        "scriptTruncated": "Nur der Anfang wird angezeigt.",
+        "scriptUnreadable": "Dieses Skript konnte nicht gelesen werden."
       },
       "sweep": {
         "title": "Absender aufräumen",

@@ -24,6 +24,7 @@ pub mod service;
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::server_rules::ServerScript;
 use crate::providers::managesieve::{ManageSieveClient, ScriptInfo, SieveError};
 use compiler::{is_satchel_script, wrapped_script_name, wrapper_script, CompiledScript};
 
@@ -31,6 +32,12 @@ use compiler::{is_satchel_script, wrapped_script_name, wrapper_script, CompiledS
 pub const OWN_SCRIPT: &str = "satchel";
 /// The wrapper that runs Satchel's script and the one that was active before.
 pub const WRAPPER_SCRIPT: &str = "satchel-main";
+
+/// How many foreign scripts are listed, how much of each is kept, and how
+/// long reading them may take.
+const MAX_LISTED_SCRIPTS: usize = 20;
+const MAX_SCRIPT_BYTES: usize = 16 * 1024;
+const LISTING_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What to do when another script is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +149,59 @@ async fn owned_or_none(
         Err(PushError::NameTaken(_)) => Ok(None),
         other => other,
     }
+}
+
+/// The scripts on the server that Satchel did not write, the active one
+/// first, for display only. A script that cannot be read is listed by name.
+/// The flag says whether the session is still usable afterwards.
+pub async fn foreign_scripts(
+    client: &mut ManageSieveClient,
+) -> Result<(Vec<ServerScript>, bool), SieveError> {
+    let deadline = tokio::time::Instant::now() + LISTING_BUDGET;
+    let mut scripts = tokio::time::timeout_at(deadline, client.list_scripts())
+        .await
+        .map_err(|_| SieveError::Timeout)??;
+    scripts.sort_by_key(|script| !script.active);
+
+    let mut usable = true;
+    let mut listed = Vec::new();
+    for script in scripts {
+        if listed.len() == MAX_LISTED_SCRIPTS {
+            break;
+        }
+        let ours_by_name = script.name == OWN_SCRIPT || script.name == WRAPPER_SCRIPT;
+        let mut content = None;
+        if usable {
+            match tokio::time::timeout_at(deadline, client.get_script(&script.name)).await {
+                Ok(Ok(text)) => content = Some(text),
+                Ok(Err(SieveError::Refused(_))) => {}
+                // Timed out or out of step: no further command can be trusted.
+                Ok(Err(_)) | Err(_) => usable = false,
+            }
+        }
+        // One of Satchel's names is foreign only if its content says so.
+        if ours_by_name && content.as_deref().is_none_or(is_satchel_script) {
+            continue;
+        }
+        let mut truncated = false;
+        if let Some(text) = content.as_mut() {
+            if text.len() > MAX_SCRIPT_BYTES {
+                let end = (0..=MAX_SCRIPT_BYTES)
+                    .rev()
+                    .find(|index| text.is_char_boundary(*index))
+                    .unwrap_or(0);
+                text.truncate(end);
+                truncated = true;
+            }
+        }
+        listed.push(ServerScript {
+            name: script.name,
+            active: script.active,
+            content,
+            truncated,
+        });
+    }
+    Ok((listed, usable))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
