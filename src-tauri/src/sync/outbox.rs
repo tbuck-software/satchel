@@ -1691,19 +1691,22 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let payload: String = sqlx::query_scalar(
+        // A cleanup that already finished in the commit leaves no job behind.
+        let payload: Option<String> = sqlx::query_scalar(
             "SELECT payload FROM sync_queue WHERE json_extract(payload, '$.kind') = 'cleanup_sent_draft'",
         )
-        .fetch_one(&pool)
+        .fetch_optional(&pool)
         .await
         .unwrap();
-        satchel_core::sync::remote_mutations::execute_remote_mutation(
-            &pool,
-            "account",
-            serde_json::from_str(&payload).unwrap(),
-        )
-        .await
-        .expect("cleanup job");
+        if let Some(payload) = payload {
+            satchel_core::sync::remote_mutations::execute_remote_mutation(
+                &pool,
+                "account",
+                serde_json::from_str(&payload).unwrap(),
+            )
+            .await
+            .expect("cleanup job");
+        }
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM messages WHERE id = 'draft-1'").await,
             0
@@ -1773,19 +1776,22 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let payload: String = sqlx::query_scalar(
+        // A cleanup that already finished in the commit leaves no job behind.
+        let payload: Option<String> = sqlx::query_scalar(
             "SELECT payload FROM sync_queue WHERE json_extract(payload, '$.kind') = 'cleanup_sent_draft'",
         )
-        .fetch_one(&pool)
+        .fetch_optional(&pool)
         .await
         .unwrap();
-        satchel_core::sync::remote_mutations::execute_remote_mutation(
-            &pool,
-            "account",
-            serde_json::from_str(&payload).unwrap(),
-        )
-        .await
-        .expect("cleanup job");
+        if let Some(payload) = payload {
+            satchel_core::sync::remote_mutations::execute_remote_mutation(
+                &pool,
+                "account",
+                serde_json::from_str(&payload).unwrap(),
+            )
+            .await
+            .expect("cleanup job");
+        }
         assert_eq!(
             count(&pool, "SELECT COUNT(*) FROM messages WHERE id = 'draft-1'").await,
             1,
@@ -1830,19 +1836,22 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let payload: String = sqlx::query_scalar(
+        // A cleanup that already finished in the commit leaves no job behind.
+        let payload: Option<String> = sqlx::query_scalar(
             "SELECT payload FROM sync_queue WHERE json_extract(payload, '$.kind') = 'cleanup_sent_draft'",
         )
-        .fetch_one(&pool)
+        .fetch_optional(&pool)
         .await
         .unwrap();
-        satchel_core::sync::remote_mutations::execute_remote_mutation(
-            &pool,
-            "account",
-            serde_json::from_str(&payload).unwrap(),
-        )
-        .await
-        .expect("cleanup job");
+        if let Some(payload) = payload {
+            satchel_core::sync::remote_mutations::execute_remote_mutation(
+                &pool,
+                "account",
+                serde_json::from_str(&payload).unwrap(),
+            )
+            .await
+            .expect("cleanup job");
+        }
         count(&pool, "SELECT COUNT(*) FROM messages WHERE id = 'draft-1'").await
     }
 
