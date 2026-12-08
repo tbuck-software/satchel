@@ -78,7 +78,7 @@ describe('contact projections', () => {
     await nextTick();
     projection.calls = 0;
 
-    store.markRead('work', true);
+    store.applyWorkflowStates([{ threadId: 'work', state: store.find('work')!.workflowState, unreadCount: 0 }]);
     await nextTick();
 
     // Was 2: the scoped summaries plus the unscoped variant behind the pins.

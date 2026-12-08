@@ -11,6 +11,7 @@ import {
 import { useAccountsStore } from '@/stores/accounts';
 import { useConnectionStore } from '@/stores/connection';
 import { mailboxesPersistence } from '@/persistence/mailboxes';
+import { orderedLoad } from './internal/orderedLoad';
 const HIDDEN_CUSTOM_FOLDER_PATTERNS = [
   /^CATEGORY_(PERSONAL|PROMOTIONS|SOCIAL|UPDATES|FORUMS)$/i,
   /^(GREEN|ORANGE|RED)_CIRCLE$/i,
@@ -308,21 +309,17 @@ export const useMailboxesStore = defineStore('mailboxes', () => {
   const hasVisibleCustomFolders = computed(() => browsableFolders.value.length > 0);
   const folderManagementAvailable = computed(() => backendCommandsAvailable());
 
-  let loadRequestId = 0;
+  const loader = orderedLoad();
+
+  /** A load never publishes counts read before an unread write in flight committed. */
+  const trackUnreadWrite = loader.mutate;
 
   async function load() {
-    const requestId = ++loadRequestId;
-    try {
-      const rows = await backendListMailboxes();
-      if (requestId !== loadRequestId) return;
-      mailboxes.value = rows;
-      connectionStore.clearBackendError('mailboxes');
-    } catch (error) {
-      if (requestId !== loadRequestId) return;
-      if (backendCommandsAvailable()) {
-        connectionStore.reportBackendError('mailboxes', error);
-      }
-    }
+    await loader.load(backendListMailboxes, (rows) => { mailboxes.value = rows; },
+      (error) => {
+        if (backendCommandsAvailable()) connectionStore.reportBackendError('mailboxes', error);
+      },
+      () => connectionStore.clearBackendError('mailboxes'));
   }
 
   /**
@@ -437,6 +434,7 @@ export const useMailboxesStore = defineStore('mailboxes', () => {
     folderManagementAvailable,
     load,
     adjustUnreadThreads,
+    trackUnreadWrite,
     createFolder,
     renameFolder,
     deleteFolder,

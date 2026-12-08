@@ -32,7 +32,8 @@ export interface ThreadSelectionSurface {
   setSelectionList(rows: readonly Thread[] | null): void;
   /** Make off-page rows from the current overlay list available to actions. */
   adoptListedThreads(threadIds: readonly string[]): string[];
-  focusNeighborThread(threadId: string): void;
+  /** Leaves the open row for the one past the last of `threadIds`, else the one before the first. */
+  focusNeighborThread(threadIds: string | readonly string[]): void;
   nextThread(): void;
   prevThread(): void;
   beginThreadLeave(threadId: string, destination: WorkflowState): void;
@@ -235,18 +236,20 @@ export function createThreadSelection({
     selectionAnchorId.value = threadId;
   }
 
-  function focusNeighborThread(threadId: string) {
-    if (activeThreadId.value !== threadId) {
+  function focusNeighborThread(threadIds: string | readonly string[]) {
+    const targets = new Set(typeof threadIds === 'string' ? [threadIds] : threadIds);
+    if (!targets.has(activeThreadId.value)) {
       return;
     }
 
-    const order = projection.scopedVisibleThreads().map((thread) => thread.id);
-    const index = order.indexOf(threadId);
-    if (index < 0) {
+    // One landing spot for the whole batch, in the order the list is drawn.
+    const order = selectionOrder();
+    if (!order.includes(activeThreadId.value)) {
       return;
     }
-
-    activeThreadId.value = order[index + 1] ?? order[index - 1] ?? '';
+    const first = order.findIndex((id) => targets.has(id));
+    const last = order.length - 1 - [...order].reverse().findIndex((id) => targets.has(id));
+    activeThreadId.value = order[last + 1] ?? order[first - 1] ?? '';
   }
 
   function nextThread() {

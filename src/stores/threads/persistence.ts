@@ -12,7 +12,7 @@ import {
   backendMarkThreadsNotSpam,
   backendSetSenderPreference,
   backendSetThreadCategory,
-  backendSetThreadMuted,
+  backendSetThreadsMuted,
   backendSetThreadPriority,
   backendSetThreadsStarred,
   backendSetThreadsRead,
@@ -27,7 +27,7 @@ import {
 } from '@/services/backend';
 import type { Account, Thread } from '@/types/mail';
 import type { InboxSenderBucket } from '@/stores/settings';
-import type { ThreadCollection } from '@/stores/threads/collection';
+import { MAX_LOADED_THREADS, type ThreadCollection } from '@/stores/threads/collection';
 import type { ThreadFilterBuckets } from '@/stores/threads/filter-buckets';
 import {
   smartInboxSummaryScopeKey,
@@ -86,6 +86,8 @@ interface ThreadPersistenceDependencies {
   adjustMailboxUnread(
     changes: Array<{ accountId: string; mailboxNames: string[]; workflowState: string; delta: number }>,
   ): void;
+  /** Lets a mailbox reload wait for an unread write instead of reverting its badge. */
+  trackMailboxUnreadWrite<T>(write: () => Promise<T>): Promise<T>;
   discardThread(threadId: string): void;
 }
 
@@ -111,9 +113,12 @@ export interface ThreadPersistenceSurface {
   loadPreviousFailed: Ref<boolean>;
   hasPreviousThreads: Ref<boolean>;
   ensureThreadLoaded(threadId: string, options?: EnsureThreadLoadedOptions): Promise<ThreadLoadResult>;
+  /** Bring back rows an earlier move or trim took out of the list: one fetch, one publication. */
+  /** One fetch for the ids the list lacks; `refreshLoaded` re-reads the loaded ones in the same call. */
+  ensureThreadsLoaded(threadIds: readonly string[], options?: { refreshLoaded?: boolean }): Promise<void>;
   releaseRetainedThread(threadId: string): void;
   setPriority(threadId: string, priority: Thread['priority']): Promise<void>;
-  setThreadMuted(threadId: string, muted: boolean): Promise<void>;
+  setThreadsMuted(threadIds: string[], muted: boolean): Promise<void>;
   setThreadsStarred(threadIds: string[], starred: boolean): Promise<void>;
   setThreadCategory(threadId: string, category: Thread['category']): Promise<void>;
   setSenderCategoryByEmail(
@@ -136,6 +141,8 @@ export interface ThreadPersistenceSurface {
   markThreadsSpam(threadIds: string[]): Promise<BackendTrashReceipt>;
   markThreadsNotSpam(threadIds: string[]): Promise<BackendNotSpamReceipt>;
   setThreadsRead(threadIds: string[], isRead: boolean): Promise<void>;
+  /** Run a write that moves or removes rows; list reads wait for it and re-read if one overlapped. */
+  trackListWrite<T>(write: () => Promise<T>): Promise<T>;
   trashThreads(threadIds: string[]): Promise<BackendTrashReceipt>;
   setAssignee(threadId: string, assignee?: string): Promise<void>;
   setSharedWith(threadId: string, sharedWith: string[]): Promise<void>;
@@ -155,6 +162,15 @@ export interface ThreadPersistence {
 // Enough for several phone viewports. Remaining rows use the existing keyset
 // pagination and arrive as the user approaches the end of the loaded list.
 const THREAD_PAGE_SIZE = 40;
+
+/** The backend's keyset order, `(last_message_date, id)` descending, compared as its strings. */
+const cursorOf = (thread: Thread) => ({ id: thread.id, last_message_date: thread.sortDate ?? thread.lastMessageAt });
+
+function sortsAheadOf(thread: Thread, edge: Thread): boolean {
+  const date = thread.sortDate ?? thread.lastMessageAt;
+  const edgeDate = edge.sortDate ?? edge.lastMessageAt;
+  return date > edgeDate || (date === edgeDate && thread.id > edge.id);
+}
 
 /** One pass over the array instead of one per outcome. */
 function partitionThreads(
@@ -186,6 +202,7 @@ export function createThreadPersistence({
   connection,
   reloadMailboxes,
   adjustMailboxUnread,
+  trackMailboxUnreadWrite,
   discardThread,
 }: ThreadPersistenceDependencies): ThreadPersistence {
   const threads = collection.threads;
@@ -201,7 +218,8 @@ export function createThreadPersistence({
   let loadRequestId = 0;
   let refreshRequestId = 0;
   let pendingHeadRefresh = false;
-  let pendingRowRevalidation = false;
+  // Owed until a current refresh publishes with it, however many get overtaken.
+  let rowRevalidationOwed = false;
   let cursorInputKey = '';
   let activeThreadLoadCount = 0;
   let idlePrefetchHandle: number | null = null;
@@ -247,18 +265,67 @@ export function createThreadPersistence({
       retainedDetailThreadId = threadId;
     }
     if (!threadId) return 'missing';
-    if (threads.value.some((thread) => thread.id === threadId)) return 'loaded';
+    if (collection.find(threadId)) return 'loaded';
     if (!backendCommandsAvailable()) return 'unavailable';
     try {
       const dto = await backendGetThread(threadId);
-      if (!threads.value.some((thread) => thread.id === dto.id)) {
-        collection.appendUnique([toThreadModel(dto, accounts())]);
-      }
+      // appendUnique skips a row that arrived while the request was in flight.
+      collection.appendUnique([toThreadModel(dto, accounts())]);
       return 'loaded';
     } catch (error) {
       // The hit may point at a thread deleted meanwhile; the pane shows its
       // own fallback in that case.
       return backendErrorKey(error) === 'backend.errors.threadNotFound' ? 'missing' : 'unavailable';
+    }
+  }
+
+  async function ensureThreadsLoaded(
+    threadIds: readonly string[],
+    { refreshLoaded = false }: { refreshLoaded?: boolean } = {},
+  ): Promise<void> {
+    const wanted = [...new Set(threadIds)].filter(Boolean);
+    if (!backendCommandsAvailable()) return;
+    try {
+      const loadedAtStart = new Set(wanted.filter((id) => collection.find(id)));
+      const missing = refreshLoaded ? wanted : wanted.filter((id) => !loadedAtStart.has(id));
+      if (missing.length === 0) return;
+      const version = listRevision;
+      removedSinceRestore.clear();
+      const rows = await backendGetThreads(missing);
+      if (version !== listRevision || listWrites > 0) {
+        // A write overtook the response: ask again, in one batch, once writes
+        // settle — except for rows it removed.
+        for (const id of missing) if (!removedSinceRestore.has(id)) restoreOwed.add(id);
+        flushRestore();
+        return;
+      }
+      let models = rows.map((row) => toThreadModel(row, accounts()));
+      // A row that left the list while the request ran stays gone.
+      models = models.filter((row) => !loadedAtStart.has(row.id) || collection.find(row.id));
+      if (refreshLoaded) {
+        // A loaded row may carry the state from before the action (its folder, for one).
+        const fresh = new Map(models.map((row) => [row.id, row]));
+        collection.replaceAll(threads.value.map((row) => fresh.get(row.id) ?? row));
+      }
+      collection.appendUnique(models);
+      // Same cap as paging; the rows asked for are pinned so the trim cannot drop them again.
+      const pinned = [selection.getActiveThreadId(), ...selection.getSelectedThreadIds(), ...missing];
+      const boundary = collection.enforceWindow(pinned);
+      if (boundary) {
+        windowStartCursor = cursorOf(boundary);
+        hasPreviousThreads.value = true;
+      }
+      // At the top of a full window nothing can leave at the front: shed the tail,
+      // anchor or not.
+      if (threads.value.length > MAX_LOADED_THREADS) {
+        const tail = collection.enforceWindow(pinned, 'backward', { anchorless: true });
+        if (tail) {
+          threadPageCursor.value = cursorOf(tail);
+          hasMoreThreads.value = true;
+        }
+      }
+    } catch {
+      // A row that cannot be fetched is the caller's fallback to handle.
     }
   }
 
@@ -275,6 +342,90 @@ export function createThreadPersistence({
     const result = mutationTail.then(run);
     mutationTail = result.catch(() => {});
     return result;
+  }
+
+  /*
+   * A list read that overlapped a write that moves rows reports the state
+   * from before it: published, it puts trashed or filed rows back. Each
+   * request waits for writes in flight, repeats a read a write overlapped,
+   * and checks again at publication. One deadline covers the whole request.
+   */
+  let listWrites = 0;
+  let listRevision = 0;
+  let listWriteWaiters: Array<() => void> = [];
+  let revalidation: 'load' | 'head' | null = null;
+  const MAX_LIST_WRITE_WAIT_MS = 5_000;
+
+  async function trackListWrite<T>(write: () => Promise<T>): Promise<T> {
+    listWrites += 1;
+    listRevision += 1;
+    try {
+      return await write();
+    } finally {
+      listRevision += 1;
+      listWrites -= 1;
+      if (listWrites === 0) {
+        listWriteWaiters.splice(0).forEach((wake) => wake());
+        const pending = revalidation;
+        revalidation = null;
+        if (pending) runRevalidation(pending);
+        flushRestore();
+      }
+    }
+  }
+
+  /** False once the deadline passed with writes still in flight. */
+  function waitForListWrites(ms: number): Promise<boolean> {
+    if (ms <= 0) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        listWriteWaiters = listWriteWaiters.filter((wake) => wake !== settle);
+        resolve(false);
+      }, ms);
+      const settle = () => { clearTimeout(timer); resolve(true); };
+      listWriteWaiters.push(settle);
+    });
+  }
+
+  function listReader() {
+    const deadline = Date.now() + MAX_LIST_WRITE_WAIT_MS;
+    const isCurrent = (version: number) => version === listRevision && listWrites === 0;
+    return {
+      isCurrent,
+      /** Null when no stable result arrived in time: the caller keeps what it shows. */
+      async read<T>(read: () => Promise<T>): Promise<{ value: T; version: number } | null> {
+        for (;;) {
+          if (listWrites > 0 && !(await waitForListWrites(deadline - Date.now()))) return null;
+          const version = listRevision;
+          const value = await read();
+          if (isCurrent(version)) return { value, version };
+          if (Date.now() >= deadline) return null;
+        }
+      },
+    };
+  }
+
+  /** The first-paint cache predates the writes that forced this read, so a retry skips it. */
+  function runRevalidation(kind: 'load' | 'head') {
+    if (kind === 'load') void loadList(true);
+    else void refreshHead();
+  }
+
+  /** Read again once the writes in flight settle, or at once if they already have. */
+  function revalidateAfterWrites(kind: 'load' | 'head') {
+    if (listWrites === 0) runRevalidation(kind);
+    else if (kind === 'load' || !revalidation) revalidation = kind;
+  }
+
+  // Restores a write overtook, and the rows removed since the last restore began.
+  const restoreOwed = new Set<string>();
+  const removedSinceRestore = new Set<string>();
+
+  function flushRestore() {
+    if (listWrites || !restoreOwed.size) return;
+    const ids = [...restoreOwed];
+    restoreOwed.clear();
+    void ensureThreadsLoaded(ids, { refreshLoaded: true });
   }
 
   /**
@@ -296,7 +447,7 @@ export function createThreadPersistence({
       });
       collection.patchRows(patches);
       try {
-        await write();
+        await trackListWrite(write);
       } catch (error) {
         if (!alwaysRollBack && !backendCommandsAvailable()) return;
         collection.patchRows(previous.map(({ id, before }) => ({ id, values: before })));
@@ -315,6 +466,7 @@ export function createThreadPersistence({
     const scopeKey = threadListInputKey(buildBackendThreadListInput());
     const { removed, retained } = partitionThreads(threads.value, targets);
     collection.replaceAll(retained);
+    targets.forEach((id) => { restoreOwed.delete(id); removedSinceRestore.add(id); });
     return () => {
       if (scopeKey !== threadListInputKey(buildBackendThreadListInput())) {
         void refreshHead();
@@ -348,10 +500,13 @@ export function createThreadPersistence({
       () => backendSetThreadPriority(threadId, priority), { alwaysRollBack: true });
   }
 
-  async function setThreadMuted(threadId: string, muted: boolean) {
-    await writeOptimistically([{ id: threadId, values: {
-      isMuted: muted, ...(muted ? { unreadCount: 0 } : {}),
-    } }], () => backendSetThreadMuted(threadId, muted));
+  async function setThreadsMuted(threadIds: string[], muted: boolean) {
+    const normalized = Array.from(new Set(threadIds.map((id) => id.trim()).filter(Boolean)));
+    if (normalized.length === 0) return;
+    await writeOptimistically(
+      normalized.map((id) => ({ id, values: { isMuted: muted, ...(muted ? { unreadCount: 0 } : {}) } })),
+      () => backendSetThreadsMuted(normalized, muted),
+    );
   }
 
   /**
@@ -372,10 +527,7 @@ export function createThreadPersistence({
       () => backendSetThreadCategory(threadId, category ?? null));
   }
 
-  /**
-   * A sender preference is about the person, not the mailbox they wrote to —
-   * the local echo therefore ignores `accountId`, matching the backend.
-   */
+  /** A sender preference is about the person, so the list is read back rather than patched. */
   async function setSenderCategoryByEmail(
     accountId: string,
     senderEmail: string,
@@ -384,23 +536,9 @@ export function createThreadPersistence({
   ) {
     const normalized = senderEmail.trim().toLowerCase();
     if (!normalized) return;
-    try {
-      await backendSetSenderPreference({ accountId, senderEmail: normalized, category });
-      settings.setSenderInboxBucket(normalized, bucket);
-      if (backendCommandsAvailable()) {
-        await load();
-        return;
-      }
-    } catch (error) {
-      if (backendCommandsAvailable()) throw error;
-      settings.setSenderInboxBucket(normalized, bucket);
-    }
-    for (const candidate of threads.value) {
-      if (primarySenderEmail(candidate) === normalized) {
-        candidate.category = category;
-        candidate.smartBucket = undefined;
-      }
-    }
+    await backendSetSenderPreference({ accountId, senderEmail: normalized, category });
+    settings.setSenderInboxBucket(normalized, bucket);
+    await load();
   }
 
   async function getSenderPreference(senderEmail: string): Promise<BackendSenderPreference> {
@@ -415,20 +553,8 @@ export function createThreadPersistence({
   ) {
     const normalized = senderEmail.trim().toLowerCase();
     if (!normalized) return;
-    try {
-      await backendSetSenderPreference({ accountId, senderEmail: normalized, isPriority });
-      if (backendCommandsAvailable()) {
-        await load();
-        return;
-      }
-    } catch (error) {
-      if (backendCommandsAvailable()) throw error;
-    }
-    for (const candidate of threads.value) {
-      if (primarySenderEmail(candidate) === normalized) {
-        candidate.priority = isPriority ? 2 : 1;
-      }
-    }
+    await backendSetSenderPreference({ accountId, senderEmail: normalized, isPriority });
+    await load();
   }
 
   async function setSenderCategory(
@@ -453,7 +579,7 @@ export function createThreadPersistence({
     const receipt = await serializeMutation(async () => {
       const rollback = removeOptimistically(targets);
       try {
-        const filed = await backendMarkThreadsSpam(normalized);
+        const filed = await trackListWrite(() => backendMarkThreadsSpam(normalized));
         keepRemoved(rollback, filed, normalized);
         return filed;
       } catch (error) {
@@ -557,7 +683,7 @@ export function createThreadPersistence({
       adjustMailboxUnread(badgeChanges(1));
       adjustSummaryUnread(changes);
       try {
-        await backendSetThreadsRead(normalized, isRead);
+        await trackMailboxUnreadWrite(() => backendSetThreadsRead(normalized, isRead));
         // Only a committed unread reverses a pending notification dismissal.
         // Leave other threads and failed writes alone.
         for (const id of normalized) {
@@ -582,34 +708,39 @@ export function createThreadPersistence({
       return { undo_token: null, undo_thread_ids: [], permanently_deleted: [] };
     }
 
-    const dismissed = (filter.newSenderStack.value?.senders ?? [])
-      .filter((sender) => sender.threadIds.some((threadId) => targets.has(threadId)))
-      .map((sender) => ({
-        email: sender.senderEmail,
-        previous: settings.dismissedNewSenders()[sender.senderEmail],
-        through: sender.lastMessageAt,
-        threadIds: sender.threadIds,
-      }));
-    dismissed.forEach((sender) => settings.setDismissedNewSender(sender.email, sender.through));
+    // Serialized like the other removals: a failed earlier write must not
+    // restore rows this one has already taken out.
+    const receipt = await serializeMutation(async () => {
+      const dismissed = (filter.newSenderStack.value?.senders ?? [])
+        .filter((sender) => sender.threadIds.some((threadId) => targets.has(threadId)))
+        .map((sender) => ({
+          email: sender.senderEmail,
+          previous: settings.dismissedNewSenders()[sender.senderEmail],
+          through: sender.lastMessageAt,
+          threadIds: sender.threadIds,
+        }));
+      dismissed.forEach((sender) => settings.setDismissedNewSender(sender.email, sender.through));
 
-    const rollback = removeOptimistically(targets);
-    let receipt: BackendTrashReceipt;
-    try {
-      receipt = await backendTrashThreads(normalized);
-    } catch (error) {
-      dismissed.forEach((sender) => settings.setDismissedNewSender(sender.email, sender.previous ?? null));
-      rollback();
-      throw error;
-    }
-    keepRemoved(rollback, receipt, normalized);
-    const stopped = receipt.stopped_early;
-    if (stopped) {
-      // A sender none of whose mail moved stays in the new-sender stack.
-      const applied = new Set(stopped.applied);
-      dismissed
-        .filter((sender) => !sender.threadIds.some((threadId) => applied.has(threadId)))
-        .forEach((sender) => settings.setDismissedNewSender(sender.email, sender.previous ?? null));
-    }
+      const rollback = removeOptimistically(targets);
+      let filed: BackendTrashReceipt;
+      try {
+        filed = await trackListWrite(() => backendTrashThreads(normalized));
+      } catch (error) {
+        dismissed.forEach((sender) => settings.setDismissedNewSender(sender.email, sender.previous ?? null));
+        rollback();
+        throw error;
+      }
+      keepRemoved(rollback, filed, normalized);
+      const stopped = filed.stopped_early;
+      if (stopped) {
+        // A sender none of whose mail moved stays in the new-sender stack.
+        const applied = new Set(stopped.applied);
+        dismissed
+          .filter((sender) => !sender.threadIds.some((threadId) => applied.has(threadId)))
+          .forEach((sender) => settings.setDismissedNewSender(sender.email, sender.previous ?? null));
+      }
+      return filed;
+    });
     // Notification dismissal and projection reads must not delay Undo.
     void Promise.allSettled([backendDismissMobileNotifications(normalized), refreshHead(), reloadMailboxes()]);
     return receipt;
@@ -765,7 +896,9 @@ export function createThreadPersistence({
     }
   }
 
-  async function load() {
+  const load = () => loadList(false);
+
+  async function loadList(skipCache: boolean) {
     const requestId = ++loadRequestId;
     loadingMoreThreads.value = false;
     ++refreshRequestId;
@@ -776,15 +909,20 @@ export function createThreadPersistence({
     try {
       // Revalidation begins immediately. Wrapping its rejection keeps it
       // handled while the tiny cached projection is read in parallel.
-      const freshPage = backendListThreads(input).then(
-        (page) => ({ page, error: null }),
-        (error: unknown) => ({ page: null, error }),
+      const reader = listReader();
+      const fresh = () => reader.read(() => backendListThreads(input));
+      const freshPage = fresh().then(
+        (result) => ({ result, error: null }),
+        (error: unknown) => ({ result: null, error }),
       );
-      if (backendCommandsAvailable()) {
+      if (backendCommandsAvailable() && !skipCache) {
         try {
+          const cacheVersion = listRevision;
+          const cacheClean = listWrites === 0;
           const cachedPage = await backendListCachedThreads(input);
           if (requestId !== loadRequestId) return;
-          if (cachedPage) {
+          // A cached projection that overlapped a write predates it.
+          if (cachedPage && cacheClean && reader.isCurrent(cacheVersion)) {
             publishThreadPage(cachedPage, input);
           }
         } catch (error) {
@@ -793,8 +931,14 @@ export function createThreadPersistence({
       }
 
       const freshResult = await freshPage;
-      if (!freshResult.page) throw freshResult.error;
-      const page = freshResult.page;
+      if (freshResult.error) throw freshResult.error;
+      let stable = freshResult.result;
+      // A write began between the read and its publication: read again, and
+      // check once more right before publishing, whatever the retry took.
+      while (stable && !reader.isCurrent(stable.version)) {
+        stable = await fresh();
+        if (requestId !== loadRequestId) return;
+      }
       // Any newer load supersedes this one, even with identical filters:
       // archiving a selection fires one reload per thread, and an early
       // response landing last would put the just-archived threads back on
@@ -802,6 +946,12 @@ export function createThreadPersistence({
       if (requestId !== loadRequestId) {
         return;
       }
+      if (!stable) {
+        // Writes outlasted the deadline: keep what is shown and read again when they settle.
+        revalidateAfterWrites('load');
+        return;
+      }
+      const page = stable.value;
       // Backend reachable → its result is the truth, including "no threads".
       // Keeping the mock seed on an empty result would show fake mail in a
       // freshly set-up (or fully archived) real account.
@@ -830,9 +980,7 @@ export function createThreadPersistence({
       threadLoadInFlight.value = activeThreadLoadCount > 0;
       if (!threadLoadInFlight.value && pendingHeadRefresh) {
         pendingHeadRefresh = false;
-        const revalidateCachedRows = pendingRowRevalidation;
-        pendingRowRevalidation = false;
-        void refreshHead({ revalidateCachedRows });
+        void refreshHead();
       }
     }
   }
@@ -858,16 +1006,18 @@ export function createThreadPersistence({
     // A load owns page one and its cursor; catch up once that load settles.
     if (threadLoadInFlight.value) {
       pendingHeadRefresh = true;
-      pendingRowRevalidation ||= options.revalidateCachedRows === true;
+      rowRevalidationOwed ||= options.revalidateCachedRows === true;
       return;
     }
     if (!backendCommandsAvailable()) {
       return load();
     }
     if (threads.value.length === 0) {
-      return load();
+      // After a write the disk snapshot may still list what it removed.
+      return loadList(listRevision > 0);
     }
 
+    const withRows = rowRevalidationOwed = options.revalidateCachedRows === true || rowRevalidationOwed;
     const requestId = ++refreshRequestId;
     const loadGeneration = loadRequestId;
     const isCurrent = () => requestId === refreshRequestId && loadGeneration === loadRequestId;
@@ -875,20 +1025,28 @@ export function createThreadPersistence({
     const inputKey = threadListInputKey(input);
     try {
       const snapshot = new Map(threads.value.map(thread => [thread.id, thread]));
-      const page = await backendListThreads(input);
-      const headIds = new Set(page.threads.map(thread => thread.id));
-      const tailIds = options.revalidateCachedRows
-        ? [...snapshot.values()]
-          .filter(thread => (!input.account_id || thread.accountId === input.account_id) && !headIds.has(thread.id))
-          .map(thread => thread.id)
-        : [];
-      const tailRows = tailIds.length ? await backendGetThreads(tailIds) : [];
+      const stable = await listReader().read(async () => {
+        const head = await backendListThreads(input);
+        const headIds = new Set(head.threads.map(thread => thread.id));
+        const ids = withRows
+          ? [...snapshot.values()]
+            .filter(thread => (!input.account_id || thread.accountId === input.account_id) && !headIds.has(thread.id))
+            .map(thread => thread.id)
+          : [];
+        return { page: head, tailIds: ids, tailRows: ids.length ? await backendGetThreads(ids) : [] };
+      });
       // A filter change (or a full load) started while we were fetching — that
       // one owns the array now.
       if (!isCurrent()
         || inputKey !== threadListInputKey(buildBackendThreadListInput())) {
         return;
       }
+      if (!stable || !(stable.version === listRevision && listWrites === 0)) {
+        // Never publish a read a write overlapped; read again when they settle.
+        revalidateAfterWrites('head');
+        return;
+      }
+      const { page, tailIds, tailRows } = stable.value;
 
       const compare = filter.compareThreads;
       const fresh = page.threads.flatMap(row => {
@@ -900,14 +1058,27 @@ export function createThreadPersistence({
       // Revalidate the tail too: a resumed mobile webview can miss moves and deletions.
       const revalidated = new Map(tailRows.map(row => [row.id, toThreadModel(row, accounts())]));
       const queried = new Set(tailIds);
+      // A row the head page covers but does not list has left the list: it was
+      // moved or deleted elsewhere. The row the reader holds, checked rows and
+      // rows changed since the snapshot stay.
+      // Checked rows (search results included) stay while the selection owns them.
+      const keepIds = new Set([filter.heldThreadId(), retainedDetailThreadId, ...selection.getSelectedThreadIds()]);
+      const lastHeadRow = page.has_more ? page.threads.at(-1) : undefined;
+      const headEdge = lastHeadRow && toThreadModel(lastHeadRow, accounts());
+      const leftHead = (thread: Thread) => !keepIds.has(thread.id)
+        && (!input.account_id || thread.accountId === input.account_id)
+        && (!headEdge || sortsAheadOf(thread, headEdge));
       const retained = threads.value.flatMap(thread => {
         if (refreshed.has(thread.id)) return [];
-        if (!queried.has(thread.id) || snapshot.get(thread.id) !== thread) return [thread];
+        if (snapshot.get(thread.id) !== thread) return [thread];
+        if (!queried.has(thread.id)) return leftHead(thread) ? [] : [thread];
         const updated = revalidated.get(thread.id);
         return updated ? [updated] : [];
       }).sort(compare);
       // Merge the refreshed head with the revalidated tail without resetting its cursor.
       collection.replaceAll(mergeOrdered(fresh, retained, compare));
+      // Published: the tail was revalidated, nothing is owed any more.
+      rowRevalidationOwed = false;
       connection.clearBackendError('threads');
       await refreshSmartInboxSummary(isCurrent);
 
@@ -1003,7 +1174,7 @@ export function createThreadPersistence({
         ...selection.getSelectedThreadIds(),
       ]);
       if (boundary) {
-        windowStartCursor = { id: boundary.id, last_message_date: boundary.sortDate ?? boundary.lastMessageAt };
+        windowStartCursor = cursorOf(boundary);
         hasPreviousThreads.value = true;
       }
       threadPageCursor.value = page.next_cursor;
@@ -1041,10 +1212,10 @@ export function createThreadPersistence({
         selection.getActiveThreadId(), ...selection.getSelectedThreadIds(),
       ], 'backward');
       if (boundary) {
-        threadPageCursor.value = { id: boundary.id, last_message_date: boundary.sortDate ?? boundary.lastMessageAt };
+        threadPageCursor.value = cursorOf(boundary);
         hasMoreThreads.value = true;
       }
-      if (fresh[0]) windowStartCursor = { id: fresh[0].id, last_message_date: fresh[0].sortDate ?? fresh[0].lastMessageAt };
+      if (fresh[0]) windowStartCursor = cursorOf(fresh[0]);
       hasPreviousThreads.value = page.has_more;
     } catch (err) {
       if (requestId !== loadRequestId || inputKey !== threadListInputKey(buildBackendThreadListInput())) return;
@@ -1072,9 +1243,10 @@ export function createThreadPersistence({
       loadPreviousFailed,
       hasPreviousThreads,
       ensureThreadLoaded,
+      ensureThreadsLoaded,
       releaseRetainedThread,
       setPriority,
-      setThreadMuted,
+      setThreadsMuted,
       setThreadsStarred,
       setThreadCategory,
       setSenderCategoryByEmail,
@@ -1084,6 +1256,7 @@ export function createThreadPersistence({
       markThreadsSpam,
       markThreadsNotSpam,
       setThreadsRead,
+      trackListWrite,
       trashThreads,
       setAssignee,
       setSharedWith,

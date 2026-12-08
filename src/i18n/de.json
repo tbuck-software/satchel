@@ -367,6 +367,7 @@
       "logsFolderUnavailable": "Der Log-Ordner konnte nicht geöffnet werden.",
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
       "mailMergeHeld": "Angehalten: Serienmail wurde entfernt. Verwirf diese Nachricht.",
+      "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
@@ -600,6 +601,8 @@
       "vacationRemoteUpdateFailed": "Die Abwesenheitseinstellungen konnten beim Anbieter nicht aktualisiert werden. Bitte versuche es erneut.",
       "webhookPersistenceFailed": "Webhooks sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "webhookUrlInvalid": "Gib für den Webhook eine HTTPS-URL oder eine lokale HTTP-URL ein.",
+      "workflowInvalidTransition": "Diese Unterhaltung lässt sich aus ihrem aktuellen Zustand nicht dorthin verschieben.",
+      "workflowStateChanged": "Anderswo geändert.",
       "writeDestinationNotChosen": "Satchel schreibt nur an einen Ort, der im eigenen Speicherdialog gewählt wurde. Bitte den Speicherort für {path} erneut wählen."
     }
   },

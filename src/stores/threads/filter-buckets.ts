@@ -47,6 +47,8 @@ interface ThreadSelectionBridge {
 }
 
 interface ThreadFilterDependencies {
+  /** Indexed lookup; the row list itself is only walked for projections. */
+  findThread(threadId: string): Thread | undefined;
   threads: Ref<Thread[]>;
   accounts: () => readonly Account[];
   activeAccountId: () => string;
@@ -134,6 +136,7 @@ export interface ThreadFilterBucketsModule {
  * its own.
  */
 export function createThreadFilterBuckets({
+  findThread,
   threads,
   accounts,
   activeAccountId,
@@ -248,7 +251,7 @@ export function createThreadFilterBuckets({
   }
   const activeBelongsToList = computed(() => {
     const id = selection.getActiveThreadId();
-    const thread = id ? threads.value.find((row) => row.id === id) : undefined;
+    const thread = id ? findThread(id) : undefined;
     return Boolean(thread && belongsToList(
       thread,
       activeAccountId(),
@@ -268,7 +271,8 @@ export function createThreadFilterBuckets({
   const visibleThreads = computed(() => {
     const accountId = activeAccountId();
     const contactEmail = normalizedParticipantEmail(activeContactEmail.value);
-    const held = heldThreadId.value;
+    // The held id changes on every j/k; it only shapes the list once the open row left it.
+    const held = activeThreadLeftList.value ? heldThreadId.value : '';
     const visible: Thread[] = [];
 
     // This projection reruns for every mailbox mutation. Keep it to one pass:

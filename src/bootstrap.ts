@@ -14,7 +14,6 @@ import {
   backendPendingCrashReports,
   backendRuntimeCapabilities,
   backendUndoOutboxSend,
-  backendRunImapSync,
   backendSetBackgroundSync,
   backendSetUiStrings,
   backendSyncGroupware,
@@ -51,12 +50,13 @@ import { useTemplatesStore } from '@/stores/templates';
 import { useThreadsStore } from '@/stores/threads';
 import { useTopicsStore } from '@/stores/topics';
 import { useUiStore } from '@/stores/ui';
-import { useWorkflowStore } from '@/stores/workflow';
 import { useFollowUpsStore } from '@/stores/followUps';
 import { useComposerStore } from '@/stores/composer';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
 import { useQueueFailureToasts } from '@/composables/useQueueFailureToasts';
+import { openView } from '@/router/mailViews';
+import { runImapSyncOnce } from '@/composables/useMailSync';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { queuedDraftNeedsOutbox } from '@/utils/outboxState';
 import { useKeyboard } from '@/composables/useKeyboard';
@@ -247,7 +247,6 @@ export function useAppBootstrap(): void {
   const mailboxesStore = useMailboxesStore();
   const threadsStore = useThreadsStore();
   const messagesStore = useMessagesStore();
-  const workflowStore = useWorkflowStore();
   const followUpsStore = useFollowUpsStore();
   const aliasesStore = useAliasesStore();
   const signaturesStore = useSignaturesStore();
@@ -281,9 +280,7 @@ export function useAppBootstrap(): void {
   onBeforeUnmount(() => stopLabs?.());
 
   function openWaitingForReply() {
-    threadsStore.workflowFilter = 'later';
-    threadsStore.setMailboxFilter({ kind: 'all', value: null });
-    void router.push({ name: 'inbox' });
+    void openView(router, 'later');
   }
 
   const IMAP_SYNC_FAST_MS = 5000;
@@ -305,7 +302,6 @@ export function useAppBootstrap(): void {
    */
   const eventDisposers: Disposer[] = [];
   let mobileNavigationInFlight: Promise<void> | null = null;
-  let imapSyncInFlight: ReturnType<typeof backendRunImapSync> | null = null;
   let mobileVisibilityHandler: (() => void) | null = null;
   let cancelInteractionPrefetch: (() => void) | null = null;
 
@@ -315,7 +311,6 @@ export function useAppBootstrap(): void {
       accountQuotaStore.load(),
       mailboxesStore.load(),
       threadsStore.load(),
-      workflowStore.load(),
     ]);
     if (threadsStore.activeThreadId) {
       await messagesStore.loadByThread(threadsStore.activeThreadId);
@@ -361,17 +356,6 @@ export function useAppBootstrap(): void {
       void mailRefreshRunner.run();
     }, MAIL_REFRESH_WINDOW_MS);
     void mailRefreshRunner.run();
-  }
-
-  function runImapSyncOnce(manual = false): ReturnType<typeof backendRunImapSync> {
-    // A manual request must not ride on an automatic run already in flight:
-    // that one skipped rejected accounts.
-    if (imapSyncInFlight && !manual) return imapSyncInFlight;
-    const run: ReturnType<typeof backendRunImapSync> = backendRunImapSync({ manual }).finally(() => {
-      if (imapSyncInFlight === run) imapSyncInFlight = null;
-    });
-    imapSyncInFlight = run;
-    return run;
   }
 
   async function retrySync() {
@@ -480,7 +464,6 @@ export function useAppBootstrap(): void {
     loadSecondaryStores: () => [
       accountsStore.load(),
       mailboxesStore.load(),
-      workflowStore.load(),
       connectionStore.refresh(),
     ],
     runServerSync: runImapSyncOnce,

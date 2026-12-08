@@ -1375,10 +1375,6 @@ export default {
                 }
             }
         },
-        "list_recent_transitions": {
-            "kind": "object",
-            "fields": {}
-        },
         "list_rules": {
             "kind": "object",
             "fields": {}
@@ -2545,18 +2541,6 @@ export default {
                 }
             }
         },
-        "set_thread_muted": {
-            "kind": "object",
-            "fields": {
-                "input": {
-                    "required": true,
-                    "shape": {
-                        "kind": "ref",
-                        "name": "app::commands::thread_actions::MuteThreadInput"
-                    }
-                }
-            }
-        },
         "set_thread_priority": {
             "kind": "object",
             "fields": {
@@ -2565,6 +2549,18 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::categories::SetThreadPriorityInput"
+                    }
+                }
+            }
+        },
+        "set_threads_muted": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::thread_actions::MuteThreadsInput"
                     }
                 }
             }
@@ -5428,7 +5424,7 @@ export default {
                 }
             }
         },
-        "app::commands::thread_actions::MuteThreadInput": {
+        "app::commands::thread_actions::MuteThreadsInput": {
             "kind": "object",
             "fields": {
                 "muted": {
@@ -5437,10 +5433,13 @@ export default {
                         "kind": "value"
                     }
                 },
-                "thread_id": {
+                "thread_ids": {
                     "required": true,
                     "shape": {
-                        "kind": "value"
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }

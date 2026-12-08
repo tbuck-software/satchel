@@ -20,7 +20,7 @@ vi.mock('vue-router', () => ({ useRoute: () => undefined, useRouter: () => undef
  */
 const { calls, rejectFirst } = vi.hoisted(() => ({
   calls: [] as string[],
-  rejectFirst: { enabled: false },
+  rejectFirst: { enabled: false, as: 'other' as 'other' | 'converged' },
 }));
 
 vi.mock('@/services/backend', async (importOriginal) => {
@@ -42,7 +42,9 @@ vi.mock('@/services/backend', async (importOriginal) => {
       const [rejected, ...rest] = threads;
       return {
         applied: rest.map((entry) => entry.thread_id),
-        failed: [{ thread_id: rejected!.thread_id, error: 'database is locked' }],
+        failed: [rejectFirst.as === 'converged'
+          ? { thread_id: rejected!.thread_id, code: 'state_changed', found: 'done', error: 'changed' }
+          : { thread_id: rejected!.thread_id, code: 'other', found: null, error: 'database is locked' }],
       };
     }),
     backendSetThreadsRead: vi.fn(async () => {
@@ -97,6 +99,7 @@ describe('bulk workflow transitions', () => {
     calls.length = 0;
     dismissedIds.length = 0;
     rejectFirst.enabled = false;
+    rejectFirst.as = 'other';
     vi.mocked(backendSupportsNativeCommands).mockReturnValue(true);
     useToast().clear();
   });
@@ -202,6 +205,8 @@ describe('bulk workflow transitions', () => {
   it('resolves true once every thread is Done, including one that already was', async () => {
     const threads = useThreadsStore();
     threads.threads = [...seedThreads(1), { ...seedThreads(2)[1]!, workflowState: 'done' as const }];
+    // The fixture's list is empty; this test is about the transition, not the refresh that follows.
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
 
     await expect(useThreadActions().archive(['t-0', 't-1'])).resolves.toBe(true);
     await expect(useThreadActions().archive(['t-0'])).resolves.toBe(true);
@@ -212,7 +217,7 @@ describe('bulk workflow transitions', () => {
     const threads = useThreadsStore();
     threads.threads = seedThreads(1);
     await expect(useThreadActions().archive(['missing'])).resolves.toBe(false);
-    vi.mocked(backendTransitionThreads).mockResolvedValueOnce({ applied: [], failed: [{ thread_id: 't-0', error: 'thread not found' }] });
+    vi.mocked(backendTransitionThreads).mockResolvedValueOnce({ applied: [], failed: [{ thread_id: 't-0', code: 'not_found', found: null, error: 'backend.errors.threadNotFound' }] });
     await expect(useThreadActions().archive(['t-0'])).resolves.toBe(false);
   });
 
@@ -243,7 +248,7 @@ describe('bulk workflow transitions', () => {
     threads.threads = seedThreads(1);
     await useThreadActions().archive(['t-0']);
     threads.threads = [];
-    vi.mocked(backendTransitionThreads).mockResolvedValueOnce({ applied: [], failed: [{ thread_id: 't-0', error: 'thread not found' }] });
+    vi.mocked(backendTransitionThreads).mockResolvedValueOnce({ applied: [], failed: [{ thread_id: 't-0', code: 'not_found', found: null, error: 'backend.errors.threadNotFound' }] });
     const fab = useUndoFab();
     await fab.run(fab.entries.value[0]!);
     expect(fab.entries.value).toHaveLength(1);
@@ -254,15 +259,53 @@ describe('bulk workflow transitions', () => {
     rejectFirst.enabled = true;
     const threads = useThreadsStore();
     threads.threads = seedThreads(3);
+    // The fixture's list is empty; this test is about the transition, not the refresh that follows.
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
     const actions = useThreadActions();
 
     await expect(actions.archive(threads.threads.map((thread) => thread.id))).resolves.toBe(false);
 
     const toasts = useToast().state.toasts;
     expect(toasts.find((entry) => entry.tone === 'success')).toMatchObject({ count: 2 });
-    expect(toasts.find((entry) => entry.tone === 'error')?.message).toContain('database is locked');
+    // The raw detail stays in diagnostics; the toast speaks the user's language.
+    const failure = toasts.find((entry) => entry.tone === 'error')?.message;
+    expect(failure).toContain('An unexpected backend error occurred.');
+    expect(failure).not.toContain('database is locked');
     // The rejected row keeps the state it really has, and its unread count.
     expect(threads.threads[0]).toMatchObject({ workflowState: 'inbox', unreadCount: 1 });
     expect(dismissedIds[0]).toEqual(['t-1', 't-2']);
+  });
+
+  it('offers no undo for a thread another device already filed', async () => {
+    rejectFirst.enabled = true;
+    rejectFirst.as = 'converged';
+    const threads = useThreadsStore();
+    threads.threads = seedThreads(3);
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+    const actions = useThreadActions();
+
+    await actions.archive(threads.threads.map((thread) => thread.id));
+
+    // t-0 already sits in Done on the server: reached, but not ours to undo.
+    const success = useToast().state.toasts.find((entry) => entry.tone === 'success');
+    expect(success).toMatchObject({ count: 2 });
+    expect((success!.action!.batch!.items as Array<{ threadId: string }>).map((item) => item.threadId)).toEqual(['t-1', 't-2']);
+    expect(threads.find('t-0')?.workflowState).toBe('done');
+  });
+
+  it('still moves the reader off a thread that only converged', async () => {
+    rejectFirst.enabled = true;
+    rejectFirst.as = 'converged';
+    const threads = useThreadsStore();
+    threads.threads = seedThreads(2);
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+    threads.selectedThreadIds = ['t-0', 't-1'];
+    const actions = useThreadActions();
+
+    await actions.archive(['t-0']);
+
+    // t-0 was already filed elsewhere: no receipt, but the selection is released.
+    expect(useToast().state.toasts.find((entry) => entry.tone === 'success')).toBeUndefined();
+    expect(threads.selectedThreadIds).not.toContain('t-0');
   });
 });

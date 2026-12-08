@@ -6,6 +6,7 @@ import {
   backendListCachedThreads,
   backendListSmartInboxSummary,
   backendListThreads,
+  backendTrashThreads,
 } from '@/services/backend';
 import { useAccountsStore } from './accounts';
 import { useThreadsStore } from './threads';
@@ -20,11 +21,12 @@ vi.mock('@/services/backend', () => ({
   backendGetThreads: vi.fn(),
   backendMarkThreadsSpam: vi.fn(),
   backendSetThreadCategory: vi.fn(),
-  backendSetThreadMuted: vi.fn(),
+  backendSetThreadsMuted: vi.fn(),
   backendSetThreadsRead: vi.fn(),
   backendSetThreadsStarred: vi.fn(),
   backendTrashThreads: vi.fn(),
   backendUpdateThreadOrganization: vi.fn(),
+  backendDismissMobileNotifications: vi.fn().mockResolvedValue(undefined),
 }));
 
 const listThreads = vi.mocked(backendListThreads);
@@ -439,5 +441,101 @@ describe('threads.refreshHead', () => {
 
     expect(threads.threads).toEqual([]);
     expect(threads.activeThreadId).toBe('');
+  });
+
+  it('drops a loaded row the complete head page no longer lists', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([
+      row('a', '2026-08-10T00:00:00Z'), row('b', '2026-08-09T00:00:00Z'),
+    ], null, false) as never);
+    await threads.load();
+    listThreads.mockResolvedValueOnce(page([row('b', '2026-08-09T00:00:00Z')], null, false) as never);
+
+    await threads.refreshHead();
+
+    expect(threads.threads.map((thread) => thread.id)).toEqual(['b']);
+  });
+
+  it('keeps rows behind a partial head page and the open row', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([
+      row('a', '2026-08-10T00:00:00Z'), row('b', '2026-08-09T00:00:00Z'), row('c', '2026-08-08T00:00:00Z'),
+    ], { id: 'c' }, true) as never);
+    await threads.load();
+    threads.selectThread('a');
+    threads.showInReader('a');
+    // The head page now holds only b, with more behind it: c lies past it, a is held open.
+    listThreads.mockResolvedValueOnce(page([row('b', '2026-08-09T00:00:00Z')], { id: 'b' }, true) as never);
+
+    await threads.refreshHead();
+
+    expect(threads.threads.map((thread) => thread.id).sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not let a list read that overlapped a trash put the row back', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([
+      row('a', '2026-08-10T00:00:00Z'), row('b', '2026-08-09T00:00:00Z'),
+    ], null, false) as never);
+    await threads.load();
+    let commit!: () => void;
+    vi.mocked(backendTrashThreads).mockReturnValueOnce(new Promise((resolve) => {
+      commit = () => resolve({ undo_token: 't', undo_thread_ids: ['a'], permanently_deleted: [] } as never);
+    }));
+    listThreads.mockClear();
+
+    const trashing = threads.trashThreads(['a']);
+    await Promise.resolve();
+    const reloading = threads.load();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A read now would still list `a`: the reload waits for the write.
+    expect(listThreads).not.toHaveBeenCalled();
+
+    listThreads.mockResolvedValue(page([row('b', '2026-08-09T00:00:00Z')], null, false) as never);
+    commit();
+    await trashing;
+    await reloading;
+
+    expect(threads.threads.map((thread) => thread.id)).toEqual(['b']);
+  });
+
+  it('brings back several evicted rows with one fetch', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', '2026-08-10T00:00:00Z')], null, false) as never);
+    await threads.load();
+    vi.mocked(backendGetThreads).mockReset().mockResolvedValue([
+      row('x', '2026-08-01T00:00:00Z'), row('y', '2026-08-02T00:00:00Z'),
+    ] as never);
+
+    await threads.ensureThreadsLoaded(['a', 'x', 'y']);
+
+    expect(backendGetThreads).toHaveBeenCalledTimes(1);
+    expect(backendGetThreads).toHaveBeenCalledWith(['x', 'y']);
+    expect(getThread).not.toHaveBeenCalled();
+    expect(threads.find('x')).toBeDefined();
+    expect(threads.find('y')).toBeDefined();
+  });
+
+  it('runs trash writes one after the other, like spam', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValue(page([
+      row('a', '2026-08-10T00:00:00Z'), row('b', '2026-08-09T00:00:00Z'),
+    ], null, false) as never);
+    await threads.load();
+    const receipt = { undo_token: 't', undo_thread_ids: [], permanently_deleted: [] } as never;
+    let finishFirst!: () => void;
+    vi.mocked(backendTrashThreads)
+      .mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = () => resolve(receipt); }))
+      .mockResolvedValue(receipt);
+
+    const first = threads.trashThreads(['a']);
+    const second = threads.trashThreads(['b']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(backendTrashThreads).toHaveBeenCalledTimes(1);
+
+    finishFirst();
+    await Promise.all([first, second]);
+    expect(backendTrashThreads).toHaveBeenCalledTimes(2);
   });
 });

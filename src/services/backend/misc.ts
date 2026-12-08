@@ -9,7 +9,6 @@ import type { OptionalWireFields } from './wireTypes';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 import type { BackendRuntimeCapabilities } from './core';
-import type { WorkflowState } from '@/types/workflow';
 import type { BackendBlockedSender } from './system';
 
 export type BackendSmartInboxPreview = WireSmartInboxPreviewDto;
@@ -94,11 +93,6 @@ export async function backendGetSenderPreference(
 
 /** One thread in list shape — for hits outside the loaded list (search). */
 
-export async function backendListRecentTransitions(): Promise<
-  Array<{ thread_id: string; from: WorkflowState; to: WorkflowState; at: string }>
-> {
-  return invoke('list_recent_transitions');
-}
 
 
 export async function backendBlockSender(input: {

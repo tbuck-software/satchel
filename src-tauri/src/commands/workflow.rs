@@ -49,15 +49,6 @@ pub(crate) async fn transition_thread_for_notification(
     .await
 }
 
-#[tauri::command]
-pub async fn list_recent_transitions(
-    pool: tauri::State<'_, crate::db::ReadPool>,
-) -> CommandResult<Vec<TransitionDto>> {
-    satchel_core::workflow::transitions::list_recent_transitions(pool.inner().as_ref())
-        .await
-        .map_err(Into::into)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +59,7 @@ mod tests {
         finalize_persisted_imap_workflow_without_target_projection,
     };
     use crate::sync::remote_mutations::RemoteMutationPayload;
+    use satchel_core::workflow::transitions::TransitionFailureCode;
     use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::HashSet;
 
@@ -371,6 +363,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_thread_reports_a_key_in_the_batch() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        let result = transition_threads_inner(
+            &pool,
+            &state,
+            BatchTransitionInput {
+                threads: vec![BatchTransitionEntry {
+                    thread_id: "gone".into(),
+                    from: WorkflowState::Inbox,
+                }],
+                to: WorkflowState::Done,
+                snooze_until: None,
+            },
+        )
+        .await;
+        assert_eq!(result.failed[0].code, TransitionFailureCode::NotFound);
+        assert_eq!(result.failed[0].error, "backend.errors.threadNotFound");
+    }
+
+    #[tokio::test]
+    async fn a_refused_transition_reports_a_key_not_a_sentence() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        sqlx::query(
+            "UPDATE threads SET workflow_state = 'done', board_column = 'done' WHERE id = 'thread'",
+        )
+        .execute(&pool)
+        .await
+        .expect("done");
+        let result = transition_threads_inner(
+            &pool,
+            &state,
+            BatchTransitionInput {
+                threads: vec![BatchTransitionEntry {
+                    thread_id: "thread".into(),
+                    from: WorkflowState::Done,
+                }],
+                to: WorkflowState::Waiting,
+                snooze_until: None,
+            },
+        )
+        .await;
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(
+            result.failed[0].code,
+            TransitionFailureCode::InvalidTransition
+        );
+        assert_eq!(
+            result.failed[0].error,
+            "backend.errors.workflowInvalidTransition"
+        );
+    }
+
+    #[tokio::test]
     async fn batch_transition_reports_applied_and_rejected_threads() {
         let pool = seeded_pool().await;
         let state = AppState::default();
@@ -415,11 +462,14 @@ mod tests {
         assert_eq!(result.applied, vec!["thread", "thread-b"]);
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].thread_id, "thread-c");
-        assert!(
-            result.failed[0].error.contains("changed concurrently"),
-            "unexpected error: {}",
-            result.failed[0].error
-        );
+        assert_eq!(result.failed[0].code, TransitionFailureCode::StateChanged);
+        assert_eq!(result.failed[0].found, Some(WorkflowState::Todo));
+        // A key with structured states, never an English sentence.
+        let payload: serde_json::Value =
+            serde_json::from_str(&result.failed[0].error).expect("a key payload");
+        assert_eq!(payload["key"], "backend.errors.workflowStateChanged");
+        assert_eq!(payload["params"]["expected"], "inbox");
+        assert_eq!(payload["params"]["found"], "todo");
 
         let states: Vec<(String, String)> =
             sqlx::query_as("SELECT id, workflow_state FROM threads ORDER BY id")
@@ -689,7 +739,7 @@ mod tests {
         )
         .await
         .expect_err("reverse must wait for a valid destination UID");
-        assert!(error.contains("being finalized"));
+        assert_eq!(error, "backend.errors.mailMoveFinalizing");
         let state_value: String =
             sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = 'thread'")
                 .fetch_one(&pool)

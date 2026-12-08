@@ -101,6 +101,8 @@ describe('sender sweep', () => {
     const threads = useThreadsStore();
     // Only the first rows are loaded; the sweep reaches the rest by id.
     threads.threads = [loadedThread('s-0'), loadedThread('s-1')];
+    // The fixture's list is empty; this test is about the transition, not the refresh that follows.
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
 
     const filed = await useThreadActions().sweepSender({
       accountId: 'acc-1', email: 'news@shop.example', action: 'archive',
@@ -118,11 +120,46 @@ describe('sender sweep', () => {
     targetCount.value = 5;
     vi.mocked(backendTransitionThreads).mockImplementationOnce(async (input) => ({
       applied: input.threads.slice(1).map((entry) => entry.thread_id),
-      failed: [{ thread_id: input.threads[0]!.thread_id, error: 'database is locked' }],
+      failed: [{ thread_id: input.threads[0]!.thread_id, code: 'other', found: null, error: 'database is locked' }],
     }));
     await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
     const receipt = useToast().state.toasts.find((toast) => toast.tone === 'success')!;
     expect(receipt.message).toBe('4 of 5 conversations done');
+  });
+
+  it('leaves a thread another device already archived out of the Undo receipt', async () => {
+    targetCount.value = 3;
+    vi.mocked(backendTransitionThreads).mockImplementationOnce(async (input) => ({
+      applied: input.threads.slice(1).map((entry) => entry.thread_id),
+      failed: [{ thread_id: input.threads[0]!.thread_id, code: 'state_changed', found: 'done', error: 'changed' }],
+    }));
+    const threads = useThreadsStore();
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+
+    const filed = await useThreadActions().sweepSender({
+      accountId: 'acc-1', email: 'news@shop.example', action: 'archive',
+    });
+
+    expect(filed).toBe(2);
+    const receipt = useToast().state.toasts.find((toast) => toast.tone === 'success')!;
+    const items = receipt.action?.batch?.items as Array<{ threadId: string }>;
+    expect(items.map((item) => item.threadId)).toEqual(['s-1', 's-2']);
+  });
+
+  it('puts back the state a sweep target really left, not the one it listed', async () => {
+    targetCount.value = 2;
+    const threads = useThreadsStore();
+    // A preceding action moved s-0 to To do after the sweep listed it in the Inbox.
+    threads.threads = [{ ...loadedThread('s-0'), workflowState: 'todo' }, loadedThread('s-1')];
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+
+    await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+
+    const sent = vi.mocked(backendTransitionThreads).mock.calls[0]![0].threads;
+    expect(sent).toEqual([{ thread_id: 's-0', from: 'todo' }, { thread_id: 's-1', from: 'inbox' }]);
+    const receipt = useToast().state.toasts.find((toast) => toast.tone === 'success')!;
+    const items = receipt.action!.batch!.items as Array<{ threadId: string; previousState: string }>;
+    expect(items.map((item) => [item.threadId, item.previousState])).toEqual([['s-0', 'todo'], ['s-1', 'inbox']]);
   });
 
   it('keeps the latest thread when asked', async () => {

@@ -59,7 +59,6 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetSourceCapabilities: resolving({}),
     backendListMailboxes: resolving([]),
     backendListProviderLabels: resolving([]),
-    backendListRecentTransitions: resolving([]),
     backendListAliases: resolving([]),
     backendListSignatures: resolving([]),
     backendListSignatureAssignments: resolving([]),

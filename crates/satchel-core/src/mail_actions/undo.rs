@@ -18,6 +18,8 @@ struct ThreadSnapshot {
     board_column: String,
     snooze_until: Option<String>,
     action_at: String,
+    workflow_untouched: bool,
+    changed_at_before: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -79,13 +81,20 @@ async fn apply(
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    let threads: Vec<ThreadSnapshot> = sqlx::query_as("SELECT thread_id, account_id, workflow_state, board_column, snooze_until, action_at FROM mail_action_threads WHERE receipt_id = ?")
+    let threads: Vec<ThreadSnapshot> = sqlx::query_as("SELECT thread_id, account_id, workflow_state, board_column, snooze_until, action_at, workflow_untouched, changed_at_before FROM mail_action_threads WHERE receipt_id = ?")
         .bind(receipt_id).fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
     // A later user operation owns its own state. Never overwrite it with an old receipt.
     // Filing actions leave the thread Done; Not spam's move back leaves it in the Inbox.
     for snapshot in &threads {
-        let unchanged: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ? AND workflow_state IN ('done', 'inbox') AND workflow_changed_at = ?)")
-            .bind(&snapshot.thread_id).bind(&snapshot.action_at).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        // A folder move never touched the workflow: it must still read as the
+        // receipt found it (a NULL stamp included).
+        let unchanged: bool = if snapshot.workflow_untouched {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ? AND workflow_state = ? AND workflow_changed_at IS ?)")
+                .bind(&snapshot.thread_id).bind(&snapshot.workflow_state).bind(&snapshot.changed_at_before).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?
+        } else {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ? AND workflow_state IN ('done', 'inbox') AND workflow_changed_at = ?)")
+                .bind(&snapshot.thread_id).bind(&snapshot.action_at).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?
+        };
         if !unchanged {
             return invalidate(tx, receipt_id).await;
         }
@@ -150,6 +159,9 @@ async fn apply(
     let mut reverse = HashMap::<(String, String, String), Vec<MessageRef>>::new();
     let mut current_refs = HashMap::new();
     let now = chrono::Utc::now().to_rfc3339();
+    // Remote mutations are queued before any local projection changes.
+    let mut local_moves: Vec<(String, String)> = Vec::new();
+    let mut pending_moves: Vec<(String, String)> = Vec::new();
     for snapshot in snapshots {
         let current: Option<(String, String, String, String)> = sqlx::query_as("SELECT m.account_id, m.thread_id, a.provider, m.folder_id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.id = ?")
             .bind(&snapshot.message_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
@@ -162,8 +174,10 @@ async fn apply(
             return invalidate(tx, receipt_id).await;
         }
         if current_folder == snapshot.original_folder_id || provider.eq_ignore_ascii_case("pop3") {
-            sqlx::query("UPDATE messages SET folder_id = ?, pending_folder_id = NULL, updated_at = ? WHERE id = ?")
-                .bind(&snapshot.original_folder_id).bind(&now).bind(&snapshot.message_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            local_moves.push((
+                snapshot.original_folder_id.clone(),
+                snapshot.message_id.clone(),
+            ));
             continue;
         }
         if let std::collections::hash_map::Entry::Vacant(entry) = current_refs.entry(thread.clone())
@@ -188,16 +202,15 @@ async fn apply(
                 .entry((account, thread, snapshot.original_folder_id.clone()))
                 .or_default()
                 .push(reference);
-            sqlx::query("UPDATE messages SET pending_folder_id = ?, updated_at = ? WHERE id = ?")
-                .bind(&snapshot.original_folder_id)
-                .bind(&now)
-                .bind(&snapshot.message_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
+            pending_moves.push((
+                snapshot.original_folder_id.clone(),
+                snapshot.message_id.clone(),
+            ));
         } else {
-            sqlx::query("UPDATE messages SET folder_id = ?, pending_folder_id = NULL, updated_at = ? WHERE id = ?")
-                .bind(&snapshot.original_folder_id).bind(&now).bind(&snapshot.message_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            local_moves.push((
+                snapshot.original_folder_id.clone(),
+                snapshot.message_id.clone(),
+            ));
         }
     }
     for ((account, thread, original_folder), refs) in reverse {
@@ -218,9 +231,24 @@ async fn apply(
         action.scheduled_for = None;
         queue.enqueue_in_transaction(&mut tx, &action).await?;
     }
+    for (folder, message) in local_moves {
+        sqlx::query("UPDATE messages SET folder_id = ?, pending_folder_id = NULL, updated_at = ? WHERE id = ?")
+            .bind(folder).bind(&now).bind(message).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
+    for (folder, message) in pending_moves {
+        sqlx::query("UPDATE messages SET pending_folder_id = ?, updated_at = ? WHERE id = ?")
+            .bind(folder)
+            .bind(&now)
+            .bind(message)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     for snapshot in threads {
-        sqlx::query("UPDATE threads SET workflow_state = ?, board_column = ?, snooze_until = ?, workflow_changed_at = ?, updated_at = ? WHERE id = ?")
-            .bind(snapshot.workflow_state).bind(snapshot.board_column).bind(snapshot.snooze_until).bind(&now).bind(&now).bind(&snapshot.thread_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        if !snapshot.workflow_untouched {
+            sqlx::query("UPDATE threads SET workflow_state = ?, board_column = ?, snooze_until = ?, workflow_changed_at = ?, updated_at = ? WHERE id = ?")
+                .bind(snapshot.workflow_state).bind(snapshot.board_column).bind(snapshot.snooze_until).bind(&now).bind(&now).bind(&snapshot.thread_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
         refresh_thread_projection_tx(&mut tx, &snapshot.thread_id, &now)
             .await
             .map_err(|e| e.to_string())?;
@@ -407,6 +435,107 @@ mod tests {
         assert_eq!(reverse.payload["refs"][0]["source_uidvalidity"], 99);
         assert_eq!(reverse.payload["target_remote_folder_id"], "INBOX");
         assert_restored(&pool).await;
+    }
+    async fn add_projects_folder(pool: &SqlitePool) {
+        sqlx::query("INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at) VALUES ('projects', 'acc', 'Projects', 'Projects', 'custom', 'Projects', 7, '2026-01-01', '2026-01-01')")
+            .execute(pool).await.expect("folder");
+    }
+    async fn workflow_fields(
+        pool: &SqlitePool,
+    ) -> (String, String, Option<String>, Option<String>) {
+        sqlx::query_as("SELECT workflow_state, board_column, snooze_until, workflow_changed_at FROM threads WHERE id = 'thread'")
+            .fetch_one(pool).await.expect("thread")
+    }
+    #[tokio::test]
+    async fn folder_move_undo_restores_folders_and_leaves_the_workflow_alone() {
+        for stamp in [None, Some("2026-02-02T00:00:00+00:00")] {
+            let pool = pool("pop3").await;
+            add_projects_folder(&pool).await;
+            sqlx::query("UPDATE threads SET workflow_changed_at = ?")
+                .bind(stamp)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let before = workflow_fields(&pool).await;
+            let queue = SyncQueue::new();
+            let token = super::super::move_threads_to_folder_with_undo(
+                &pool,
+                &queue,
+                &["thread".into()],
+                "projects",
+            )
+            .await
+            .expect("move")
+            .undo_token
+            .expect("receipt");
+            let folder: String =
+                sqlx::query_scalar("SELECT folder_id FROM messages WHERE id = 'message'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(folder, "projects");
+            assert_eq!(
+                workflow_fields(&pool).await,
+                before,
+                "the move leaves the workflow alone"
+            );
+
+            undo_trash(&pool, &queue, &token).await.expect("undo");
+            let folder: String =
+                sqlx::query_scalar("SELECT folder_id FROM messages WHERE id = 'message'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(folder, "inbox");
+            assert_eq!(
+                workflow_fields(&pool).await,
+                before,
+                "stamp {stamp:?} survives Undo"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn folder_move_undo_after_a_confirmed_imap_move_uses_the_replacement_uid() {
+        let pool = pool("imap").await;
+        add_projects_folder(&pool).await;
+        let queue = SyncQueue::new();
+        let token = super::super::move_threads_to_folder_with_undo(
+            &pool,
+            &queue,
+            &["thread".into()],
+            "projects",
+        )
+        .await
+        .expect("move")
+        .undo_token
+        .expect("receipt");
+        let forward = queue.claim_next(&pool).await.unwrap().unwrap();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        sqlx::query("INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, remote_id, created_at, updated_at) VALUES ('target-message', 'acc', 'projects', 'thread', 'sender@example.test', '[]', '2026-01-01', '700', '2026-01-01', '2026-01-01')").execute(&mut *tx).await.unwrap();
+        remap_message_in_transaction(&mut tx, "message", "target-message")
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM messages WHERE id = 'message'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        queue.mark_completed(&pool, &forward.id).await.unwrap();
+        let before = workflow_fields(&pool).await;
+
+        undo_trash(&pool, &queue, &token).await.expect("undo");
+        let reverse = queue.claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(reverse.payload["refs"][0]["remote_id"], "700");
+        assert_eq!(reverse.payload["refs"][0]["source_folder"], "Projects");
+        assert_eq!(reverse.payload["target_remote_folder_id"], "INBOX");
+        let pending: Option<String> = sqlx::query_scalar(
+            "SELECT pending_folder_id FROM messages WHERE id = 'target-message'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending.as_deref(), Some("inbox"));
+        assert_eq!(workflow_fields(&pool).await, before);
     }
     #[tokio::test]
     async fn discarding_failed_undo_releases_the_thread_guard() {

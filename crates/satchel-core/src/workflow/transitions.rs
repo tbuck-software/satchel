@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::sync::queue::SyncQueue;
 use crate::sync::workflow_markers::enqueue_workflow_marker_in_transaction;
@@ -69,7 +69,100 @@ pub struct BatchTransitionInput {
 )]
 pub struct FailedTransitionDto {
     pub thread_id: String,
+    /// Stable reason; the UI branches on this, never on `error`.
+    pub code: TransitionFailureCode,
+    /// Authoritative state, set with `StateChanged`.
+    pub found: Option<WorkflowState>,
+    /// Message key (a JSON `{key, params}` payload when it has params) for every code but `Other`, whose raw detail is for diagnostics.
     pub error: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/workflow/")
+)]
+pub enum TransitionFailureCode {
+    NotFound,
+    StateChanged,
+    MovePending,
+    Finalizing,
+    InvalidTransition,
+    Other,
+}
+
+const INVALID_TRANSITION_KEY: &str = "backend.errors.workflowInvalidTransition";
+const NOT_FOUND_KEY: &str = "backend.errors.threadNotFound";
+const STATE_CHANGED_KEY: &str = "backend.errors.workflowStateChanged";
+
+/// Why one transition was refused. `Display` keeps the strings callers of the
+/// single-thread API have always seen.
+#[derive(Debug)]
+pub enum TransitionError {
+    NotFound,
+    StateChanged {
+        expected: WorkflowState,
+        found: WorkflowState,
+    },
+    MovePending,
+    Finalizing,
+    InvalidTransition,
+    Other(String),
+}
+
+impl From<String> for TransitionError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl std::fmt::Display for TransitionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("thread not found"),
+            Self::StateChanged { expected, found } => write!(
+                f,
+                "workflow state changed concurrently (expected {}, found {})",
+                expected.as_db_value(),
+                found.as_db_value(),
+            ),
+            Self::MovePending => f.write_str("backend.errors.mailMovePending"),
+            Self::Finalizing => f.write_str("backend.errors.mailMoveFinalizing"),
+            Self::InvalidTransition => f.write_str(INVALID_TRANSITION_KEY),
+            Self::Other(error) => f.write_str(error),
+        }
+    }
+}
+
+impl TransitionError {
+    fn into_failure(self, thread_id: String) -> FailedTransitionDto {
+        let (code, found) = match &self {
+            Self::NotFound => (TransitionFailureCode::NotFound, None),
+            Self::StateChanged { found, .. } => (TransitionFailureCode::StateChanged, Some(*found)),
+            Self::MovePending => (TransitionFailureCode::MovePending, None),
+            Self::Finalizing => (TransitionFailureCode::Finalizing, None),
+            Self::InvalidTransition => (TransitionFailureCode::InvalidTransition, None),
+            Self::Other(_) => (TransitionFailureCode::Other, None),
+        };
+        // Keys, with the states as structured params; `Other` keeps its raw detail.
+        let error = match &self {
+            Self::NotFound => NOT_FOUND_KEY.to_string(),
+            Self::StateChanged { expected, found } => serde_json::json!({
+                "key": STATE_CHANGED_KEY,
+                "params": { "expected": expected.as_db_value(), "found": found.as_db_value() },
+            })
+            .to_string(),
+            _ => self.to_string(),
+        };
+        FailedTransitionDto {
+            thread_id,
+            code,
+            found,
+            error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -81,14 +174,6 @@ pub struct FailedTransitionDto {
 pub struct BatchTransitionDto {
     pub applied: Vec<String>,
     pub failed: Vec<FailedTransitionDto>,
-}
-
-#[derive(Debug, FromRow)]
-struct TransitionRow {
-    thread_id: String,
-    from_state: String,
-    to_state: String,
-    created_at: String,
 }
 
 #[derive(Default)]
@@ -248,12 +333,11 @@ pub async fn transition_threads_inner(
             to: input.to,
             snooze_until: input.snooze_until.clone(),
         };
-        match transition_thread_inner(pool, queue, single).await {
+        match transition_thread_configured(pool, queue, single, None, WORKFLOW_UNDO_DELAY_SECONDS)
+            .await
+        {
             Ok(_) => result.applied.push(entry.thread_id),
-            Err(error) => result.failed.push(FailedTransitionDto {
-                thread_id: entry.thread_id,
-                error,
-            }),
+            Err(error) => result.failed.push(error.into_failure(entry.thread_id)),
         }
     }
     result
@@ -267,6 +351,7 @@ pub async fn transition_thread_inner(
     transition_thread_configured(pool, queue, input, None, WORKFLOW_UNDO_DELAY_SECONDS)
         .await
         .map(|(transition, _)| transition)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -279,6 +364,7 @@ pub async fn transition_thread_for_notification(
     transition_thread_configured(pool, queue, input, Some(queue_prefix), 0)
         .await
         .map(|(_, queued_ids)| queued_ids)
+        .map_err(|error| error.to_string())
 }
 
 async fn transition_thread_configured(
@@ -287,11 +373,14 @@ async fn transition_thread_configured(
     input: TransitionInput,
     queue_prefix: Option<&str>,
     undo_delay_seconds: i64,
-) -> Result<(TransitionDto, Vec<String>), String> {
+) -> Result<(TransitionDto, Vec<String>), TransitionError> {
     let engine = WorkflowEngine;
     engine
         .validate_transition(input.from, input.to)
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| {
+            tracing::debug!(%err, "workflow transition refused");
+            TransitionError::InvalidTransition
+        })?;
 
     // Provider planning may provision a missing local projection target (for
     // example Gmail's synthetic archive). The actual state CAS, queue mutation
@@ -328,10 +417,10 @@ async fn transition_thread_configured(
     let undo_requested: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_action_threads t JOIN mail_action_receipts r ON r.id = t.receipt_id WHERE t.thread_id = ? AND r.state = 'requested')")
         .bind(&input.thread_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
     if undo_requested {
-        return Err("backend.errors.mailMovePending".into());
+        return Err(TransitionError::MovePending);
     }
     if workflow_move_reconciliation_in_progress(&mut tx, &input.thread_id).await? {
-        return Err("the server move is being finalized; try again shortly".to_string());
+        return Err(TransitionError::Finalizing);
     }
     let plans = prepare_provider_plans_in_transaction(&mut tx, &input).await?;
     let changed = sqlx::query(
@@ -358,11 +447,17 @@ async fn transition_thread_configured(
                 .await
                 .map_err(|err| err.to_string())?;
         return match current {
-            Some(current) => Err(format!(
-                "workflow state changed concurrently (expected {}, found {current})",
-                input.from.as_db_value(),
-            )),
-            None => Err("thread not found".to_string()),
+            Some(current) => match WorkflowState::from_db_value(&current) {
+                Some(found) => Err(TransitionError::StateChanged {
+                    expected: input.from,
+                    found,
+                }),
+                None => Err(TransitionError::Other(format!(
+                    "workflow state changed concurrently (expected {}, found {current})",
+                    input.from.as_db_value(),
+                ))),
+            },
+            None => Err(TransitionError::NotFound),
         };
     }
 
@@ -506,28 +601,6 @@ async fn workflow_move_reconciliation_in_progress(
         .into_iter()
         .filter_map(|payload| remote_move_thread_id_from_json(&payload))
         .any(|queued_thread_id| queued_thread_id == thread_id))
-}
-
-pub async fn list_recent_transitions(pool: &SqlitePool) -> Result<Vec<TransitionDto>, String> {
-    let rows = sqlx::query_as::<_, TransitionRow>(
-        "SELECT thread_id, from_state, to_state, created_at
-         FROM workflow_events
-         ORDER BY created_at DESC
-         LIMIT 50",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| TransitionDto {
-            thread_id: row.thread_id,
-            from: WorkflowState::from_db_value(&row.from_state).unwrap_or(WorkflowState::Inbox),
-            to: WorkflowState::from_db_value(&row.to_state).unwrap_or(WorkflowState::Inbox),
-            at: row.created_at,
-        })
-        .collect())
 }
 
 #[cfg(test)]

@@ -35,10 +35,10 @@ it('publishes immutable workflow and read mutations without changing other rows'
   expect(before[0]?.workflowState).toBe('inbox');
   expect(collection.find('a')?.workflowState).toBe('done');
   expect(collection.find('b')).toBe(before[1]);
-  collection.markRead('a', true);
+  collection.patchRows([{ id: 'a', values: { unreadCount: 0 } }]);
   expect(collection.find('a')?.unreadCount).toBe(0);
   const read = collection.threads.value;
-  collection.markRead('a', true);
+  collection.patchRows([{ id: 'a', values: { unreadCount: 0 } }]);
   expect(collection.threads.value).toBe(read);
 });
 
@@ -48,7 +48,7 @@ it('patches a row without rebuilding the id index', () => {
   const builds = collection.indexBuilds();
   const before = collection.threads.value;
 
-  collection.markRead('b', true);
+  collection.patchRows([{ id: 'b', values: { unreadCount: 0 } }]);
 
   expect(collection.threads.value).not.toBe(before);
   expect(collection.find('b')?.unreadCount).toBe(0);
@@ -57,7 +57,7 @@ it('patches a row without rebuilding the id index', () => {
 
   // A patch that changes nothing publishes nothing.
   const read = collection.threads.value;
-  collection.markRead('b', true);
+  collection.patchRows([{ id: 'b', values: { unreadCount: 0 } }]);
   collection.applyWorkflowStates([{ threadId: 'missing', state: 'done' }]);
   expect(collection.threads.value).toBe(read);
 });

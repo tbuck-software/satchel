@@ -21,7 +21,7 @@ const WINDOW_KEEP_AHEAD_ROWS = 120;
 /** What the threads store exposes of the Collection. */
 export type ThreadCollectionSurface = Pick<
   ThreadCollection,
-  'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates' | 'markRead'
+  'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates'
 >;
 
 export interface ThreadCollection {
@@ -31,7 +31,12 @@ export interface ThreadCollection {
   find(threadId: string): Thread | undefined;
   /** Row the virtualizer currently starts at; the trim measures against it. */
   setViewportStart(threadId: string): void;
-  enforceWindow(pinnedThreadIds: readonly string[], direction?: 'forward' | 'backward'): Thread | undefined;
+  /** `anchorless` trims the tail even when no viewport was reported (a restore must keep the cap). */
+  enforceWindow(
+    pinnedThreadIds: readonly string[],
+    direction?: 'forward' | 'backward',
+    options?: { anchorless?: boolean },
+  ): Thread | undefined;
   /** Rebuild count of the id index. Observability for the O(1) lookup guard. */
   indexBuilds(): number;
   replaceAll(nextThreads: Thread[]): void;
@@ -40,7 +45,6 @@ export interface ThreadCollection {
   replaceRow(threadId: string, nextThread: Thread): boolean;
   remove(threadId: string): Thread | undefined;
   applyWorkflowStates(mutations: WorkflowRowMutation[]): void;
-  markRead(threadId: string, isRead: boolean): void;
 }
 
 /** Thread rows contain only scalars, arrays and participant records. */
@@ -120,18 +124,23 @@ export function createThreadCollection(
    * selection are kept in their original order and do not count as dropped,
    * so the cut walks further to still shed `overflow` rows.
    */
-  function enforceWindow(pinnedThreadIds: readonly string[], direction: 'forward' | 'backward' = 'forward'): Thread | undefined {
+  function enforceWindow(
+    pinnedThreadIds: readonly string[],
+    direction: 'forward' | 'backward' = 'forward',
+    { anchorless = false }: { anchorless?: boolean } = {},
+  ): Thread | undefined {
     const overflow = threads.value.length - MAX_LOADED_THREADS;
     if (overflow <= 0) return;
     // Without a known viewport a trim would be a guess about what is on screen.
     const viewportIndex = viewportStartId ? index().get(viewportStartId) : undefined;
-    if (viewportIndex === undefined) return;
+    if (viewportIndex === undefined && !(anchorless && direction === 'backward')) return;
     if (direction === 'backward') {
+      const floor = viewportIndex === undefined ? 0 : viewportIndex + WINDOW_KEEP_AHEAD_ROWS;
       const pinned = new Set(pinnedThreadIds);
       let dropped = 0;
       let cut = threads.value.length;
       const kept: Thread[] = [];
-      while (cut > viewportIndex + WINDOW_KEEP_AHEAD_ROWS && dropped < overflow) {
+      while (cut > floor && dropped < overflow) {
         const thread = threads.value[--cut]!;
         if (pinned.has(thread.id)) kept.unshift(thread);
         else dropped += 1;
@@ -141,7 +150,7 @@ export function createThreadCollection(
       replaceAll([...threads.value.slice(0, cut), ...kept]);
       return boundary;
     }
-    const limit = viewportIndex - WINDOW_KEEP_AHEAD_ROWS;
+    const limit = viewportIndex! - WINDOW_KEEP_AHEAD_ROWS;
     if (limit <= 0) return;
 
     const pinned = new Set(pinnedThreadIds);
@@ -228,14 +237,8 @@ export function createThreadCollection(
     indexedArray = nextThreads;
   }
 
-  function markRead(threadId: string, isRead: boolean) {
-    const thread = find(threadId);
-    if (!thread) return;
-    patchRows([{ id: threadId, values: { unreadCount: isRead ? 0 : Math.max(1, thread.unreadCount) } }]);
-  }
-
   return {
-    surface: { threads, find, setViewportStart, applyWorkflowStates, markRead },
+    surface: { threads, find, setViewportStart, applyWorkflowStates },
     threads,
     find,
     indexBuilds,
@@ -247,6 +250,5 @@ export function createThreadCollection(
     replaceRow,
     remove,
     applyWorkflowStates,
-    markRead,
   };
 }

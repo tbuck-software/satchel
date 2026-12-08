@@ -86,30 +86,35 @@ function archiveSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): P
   const knownFrom = Object.fromEntries(targets.map((target) => [target.thread_id, target.workflow_state]));
   return ctx.queue.run(ids, async () => {
     const applied: string[] = [];
+    // The state each changed thread really left (a loaded row may have moved on since the sweep
+    // listed it); threads another device already filed are not ours to undo.
+    const leftStates: Record<string, WorkflowState> = {};
     for (const batch of batches(ids)) {
       applied.push(...await ctx.workflow.transitionMany(batch, 'done', 'manual', undefined, {
         refresh: false,
         knownFrom,
+        leftStates,
       }));
     }
-    const appliedIds = new Set(applied);
     const snapshot: StateSnapshot[] = targets
-      .filter((target) => appliedIds.has(target.thread_id))
+      .filter((target) => leftStates[target.thread_id])
       .map((target) => ({
         threadId: target.thread_id,
-        previousState: target.workflow_state,
+        previousState: leftStates[target.thread_id]!,
         ...(target.unread_count > 0 ? { wasUnread: true } : {}),
       }));
-    if (snapshot.length === 0) return 0;
+    if (applied.length === 0) return 0;
     const total = targets.length;
     const label = t('thread.state.done');
     // A receipt that says 180 when 200 were asked for has to say so.
-    ctx.showWorkflowUndo(snapshot, 'done', label, {
-      reveal: false,
-      message: (count) => count === total
-        ? ctx.workflowResultMessage(count, 'done', label)
-        : t('sweep.result.archivedOf', { count, total }),
-    });
+    if (snapshot.length > 0) {
+      ctx.showWorkflowUndo(snapshot, 'done', label, {
+        reveal: false,
+        message: (count) => count === total
+          ? ctx.workflowResultMessage(count, 'done', label)
+          : t('sweep.result.archivedOf', { count, total }),
+      });
+    }
     ctx.threads.deselectThreads(ids);
     ctx.continueTriageAfterFiling(ids);
     await ctx.refreshLists();
@@ -120,7 +125,7 @@ function archiveSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): P
 function trashSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): Promise<number> {
   const ids = targets.map((target) => target.thread_id);
   return ctx.queue.run(ids, async () => {
-    ids.forEach((threadId) => ctx.threads.focusNeighborThread(threadId));
+    ctx.threads.focusNeighborThread(ids);
     const receipts: BackendTrashReceipt[] = [];
     for (const batch of batches(ids)) {
       try {

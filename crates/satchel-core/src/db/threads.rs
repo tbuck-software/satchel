@@ -933,21 +933,38 @@ impl<'a> ThreadRepository<'a> {
     /// Muting and its local read projection commit together. Unmuting never
     /// turns already read messages unread.
     pub async fn set_muted(&self, thread_id: &str, muted: bool) -> Result<(), ThreadError> {
+        self.set_many_muted(&[thread_id.to_string()], muted).await
+    }
+
+    /// [`Self::set_muted`] for a selection, in one transaction.
+    pub async fn set_many_muted(
+        &self,
+        thread_ids: &[String],
+        muted: bool,
+    ) -> Result<(), ThreadError> {
+        if thread_ids.is_empty() {
+            return Ok(());
+        }
         let now = chrono::Utc::now().to_rfc3339();
+        let ids = serde_json::to_string(thread_ids)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("UPDATE threads SET is_muted = ?, updated_at = ? WHERE id = ?")
-            .bind(muted)
+        sqlx::query(
+            "UPDATE threads SET is_muted = ?, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(muted)
+        .bind(&now)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        if muted {
+            sqlx::query(
+                "UPDATE messages SET is_read = 1, updated_at = ? WHERE thread_id IN (SELECT value FROM json_each(?))",
+            )
             .bind(&now)
-            .bind(thread_id)
+            .bind(&ids)
             .execute(&mut *tx)
             .await?;
-        if muted {
-            sqlx::query("UPDATE messages SET is_read = 1, updated_at = ? WHERE thread_id = ?")
-                .bind(&now)
-                .bind(thread_id)
-                .execute(&mut *tx)
-                .await?;
-            refresh_thread_projections_tx(&mut tx, &[thread_id.into()]).await?;
+            refresh_thread_projections_tx(&mut tx, thread_ids).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -3155,6 +3172,36 @@ mod tests {
             .execute(&pool).await.unwrap();
         assert!(repository.set_muted("thread-1", true).await.is_err());
         assert_eq!(state().await.unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn muting_a_selection_is_one_transaction() {
+        let pool = migrated_pool().await;
+        seed_thread(&pool).await;
+        sqlx::query("INSERT INTO threads(id, account_id, subject, last_message_date, message_count, unread_count, created_at, updated_at) VALUES('thread-2', 'acc', 'Other', '2026-08-01T00:00:00Z', 1, 1, '2026-01-01', '2026-01-01')")
+            .execute(&pool).await.unwrap();
+        for (id, thread) in [("m1", "thread-1"), ("m2", "thread-2")] {
+            sqlx::query("INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, is_read, created_at, updated_at) VALUES (?, 'acc', 'inbox', ?, 'sender@example.test', '[]', '', 0, '', '')")
+                .bind(id).bind(thread).execute(&pool).await.unwrap();
+        }
+        let repository = ThreadRepository::new(&pool);
+        let ids = vec!["thread-1".to_string(), "thread-2".to_string()];
+
+        repository.set_many_muted(&ids, true).await.unwrap();
+
+        let rows: Vec<(bool, i64)> =
+            sqlx::query_as("SELECT is_muted, unread_count FROM threads ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, [(true, 0), (true, 0)]);
+
+        repository.set_many_muted(&ids, false).await.unwrap();
+        let muted: Vec<bool> = sqlx::query_scalar("SELECT is_muted FROM threads ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(muted, [false, false]);
     }
 
     #[tokio::test]

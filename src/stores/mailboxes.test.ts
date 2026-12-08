@@ -238,4 +238,26 @@ describe('mailboxes store', () => {
     expect(mailboxes.countForMailboxType('inbox', null)).toBe(0);
     expect(mailboxes.hasMailboxTypeForAccount('aside', 'acc-1')).toBe(false);
   });
+
+  it('does not publish counts read before an unread write in flight committed', async () => {
+    const mailboxes = useMailboxesStore();
+    listMock.mockResolvedValueOnce([mailbox({ unread_count: 3 })]);
+    await mailboxes.load();
+    mailboxes.adjustUnreadThreads([{ accountId: 'acc-1', mailboxNames: ['[IMAP]/Work/Projects'], workflowState: 'inbox', delta: -1 }]);
+
+    let commit!: () => void;
+    const write = mailboxes.trackUnreadWrite(() => new Promise<void>((resolve) => { commit = resolve; }));
+    listMock.mockResolvedValueOnce([mailbox({ unread_count: 2 })]);
+    const reload = mailboxes.load();
+    await nextTick();
+    // The reload holds back: a read now would return the count from before the write.
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(mailboxes.mailboxes[0]?.unread_count).toBe(2);
+
+    commit();
+    await write;
+    await reload;
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(mailboxes.mailboxes[0]?.unread_count).toBe(2);
+  });
 });

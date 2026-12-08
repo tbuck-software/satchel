@@ -199,6 +199,8 @@ describe('thread organization persistence', () => {
     listThreadsMock.mockResolvedValue({ threads: [], next_cursor: null, has_more: false });
 
     const trash = store.trashThreads(['thread-persisted']);
+    // Trash runs in the serialized mutation lane, one tick after the call.
+    await vi.waitFor(() => expect(store.find('thread-persisted')).toBeUndefined());
     store.setMailboxFilter({ kind: 'all', value: null });
     rejectTrash(new Error('offline'));
 

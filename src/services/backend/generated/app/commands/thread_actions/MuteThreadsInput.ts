@@ -1,5 +1,5 @@
 // Generated from Rust. Run pnpm ipc:generate.
-export type MuteThreadInput = {
-    thread_id: string;
+export type MuteThreadsInput = {
+    thread_ids: Array<string>;
     muted: boolean;
 };
