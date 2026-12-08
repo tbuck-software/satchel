@@ -1444,6 +1444,9 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   if (!(last.getTime() > first.getTime())) throw new Error('backend.errors.calendarEventEndInvalid');
   const reminders = mockReminders(input.reminders);
   const now = new Date().toISOString();
+  // Graph keeps one reminder per event.
+  const kept = (source: string | null | undefined, json: string) =>
+    source === 'outlook' ? JSON.stringify((JSON.parse(json) as number[]).slice(0, 1)) : json;
   const fields = { title, description: input.description, location: input.location, all_day: input.all_day ? 1 : 0,
     updated_at: now, ...(reminders === undefined ? {} : { reminders_json: reminders }) };
   if (input.id) {
@@ -1469,6 +1472,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
       && rows.length < mockScopeRows(existing, 'all').length ? `${existing.uid}-from-${rows.length}` : null;
     for (const row of rows) {
       Object.assign(row, fields, splitUid ? { uid: splitUid } : {});
+      if (reminders !== undefined) row.reminders_json = kept(row.source, reminders);
       if (row === existing) {
         row.starts_at = input.starts_at;
         row.ends_at = input.ends_at;
@@ -1512,7 +1516,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
     ends_at: formatBoundary(mockEndFor(start, duration, input.all_day), input.all_day),
     attendees_json: JSON.stringify(attendees), source, collection_href: target?.remote_id ?? null,
     read_only: 0, recurrence_instance: rule ? 1 : 0, rich_description: 0,
-    reminders_json: reminders ?? '[]', response_status: null, created_at: now,
+    reminders_json: kept(source, reminders ?? '[]'), response_status: null, created_at: now,
   }));
   calendarEvents.push(...rows);
   return { ...rows[0]! };

@@ -22,14 +22,8 @@ import { useI18n } from 'vue-i18n';
 import { useUiStore } from '@/stores/ui';
 import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
 import type { RecurrenceInput } from '@/types/calendar';
-import {
-  REMINDER_PRESETS,
-  isPresetReminder,
-  joinReminder,
-  splitReminder,
-  type ReminderUnit,
-} from '@/utils/reminders';
-import { reminderLabel } from '@/utils/reminderLabel';
+import { reminderLimit, reminderRow, rowMinutes, type ReminderRow } from '@/utils/reminders';
+import ReminderList from './ReminderList.vue';
 
 // Free/busy loads with the first timed event someone edits, not with the calendar.
 const AvailabilityStrip = defineAsyncComponent(() => import('./AvailabilityStrip.vue'));
@@ -68,6 +62,8 @@ const props = defineProps<{
   accountId?: string | null;
   /** The event's Google account has not granted calendar write access yet. */
   writeAccessMissing?: boolean;
+  /** A new event goes to an Outlook calendar. */
+  outlookTarget?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -92,14 +88,9 @@ const error = ref('');
 const titleField = ref<HTMLInputElement | null>(null);
 const dialogRef = ref<HTMLElement | null>(null);
 
-// Reminder: one lead time. A stored list with more entries stays as it is
-// until the user picks something here.
-const reminderChoice = ref('none');
-// Number inputs hand back numbers once edited, strings before.
-const customAmount = ref<string | number>('30');
-const customUnit = ref<ReminderUnit>('minutes');
+// An edit leaves the stored reminders alone until the user changes one here.
+const reminders = ref<ReminderRow[]>([]);
 const remindersTouched = ref(false);
-const extraReminders = ref(false);
 
 const recurrenceFrequency = ref<RecurrenceFrequency>('none');
 const recurrenceInterval = ref<string | number>('1');
@@ -114,41 +105,14 @@ const weekdayLabels = computed(() => WEEKDAYS.map((code, index) => ({
   label: new Date(2026, 0, 5 + index).toLocaleDateString(locale.value, { weekday: 'short' }),
 })));
 
-const reminderOptions = computed(() => [
-  { value: 'none', label: t('calendar.reminders.none') },
-  ...REMINDER_PRESETS.map((minutes) => ({ value: String(minutes), label: reminderLabel(minutes) })),
-  { value: 'custom', label: t('calendar.reminders.custom') },
-]);
-
-/** The chosen lead time: null for none, undefined for an unusable custom value. */
-const reminderMinutes = computed<number | null | undefined>(() => {
-  if (reminderChoice.value === 'none') return null;
-  if (reminderChoice.value === 'custom') {
-    const amount = String(customAmount.value).trim();
-    return amount === '' ? undefined : joinReminder(Number(amount), customUnit.value) ?? undefined;
-  }
-  return Number(reminderChoice.value);
-});
-
 function applyReminders(minutes: number[]) {
-  const [first] = minutes;
-  extraReminders.value = minutes.length > 1;
+  reminders.value = minutes.map((value) => reminderRow(value, allDay.value));
   remindersTouched.value = false;
-  if (first === undefined) {
-    reminderChoice.value = 'none';
-  } else if (isPresetReminder(first)) {
-    reminderChoice.value = String(first);
-  } else {
-    const { amount, unit } = splitReminder(first);
-    reminderChoice.value = 'custom';
-    customAmount.value = String(amount);
-    customUnit.value = unit;
-  }
 }
 
-function touchReminder() {
+function editReminders(rows: ReminderRow[]) {
+  reminders.value = rows;
   remindersTouched.value = true;
-  extraReminders.value = false;
 }
 
 const recurrenceIntervalUnit = computed(() => {
@@ -162,6 +126,8 @@ const recurrenceIntervalUnit = computed(() => {
 });
 
 const isEdit = computed(() => props.draft?.id != null);
+const reminderMax = computed(() =>
+  reminderLimit(isEdit.value ? props.draft?.source : props.outlookTarget ? 'outlook' : null));
 const descriptionLocked = computed(() => isEdit.value && props.draft?.descriptionLocked === true);
 const guestsDropped = computed(() =>
   !isEdit.value && props.guestsNeedInvites === true && !sendInvites.value && attendees.value.trim() !== '');
@@ -229,6 +195,11 @@ watch(
 );
 
 watch(allDay, (value) => {
+  // The same lead times, in the other kind's fields.
+  reminders.value = reminders.value.map((row) => {
+    const minutes = rowMinutes(row, !value);
+    return minutes === null ? row : reminderRow(minutes, value);
+  });
   const { start, end } = parseInputs(!value);
   if (start && end) syncDateInputs(start, end, value);
 }, { flush: 'sync' });
@@ -297,8 +268,9 @@ function submit() {
     error.value = t('calendar.editor.errors.endBeforeStart');
     return;
   }
-  const minutes = reminderMinutes.value;
-  if (minutes === undefined) {
+  const minutes = reminders.value.map((row) => rowMinutes(row, allDay.value));
+  const leads = [...new Set(minutes.filter((value) => value !== null))].sort((a, b) => a - b);
+  if (minutes.includes(null)) {
     error.value = t('calendar.reminders.invalid');
     return;
   }
@@ -319,7 +291,7 @@ function submit() {
     endsAt: allDay.value ? toDateInput(end) : end.toISOString(),
     attendees: attendeeList,
     sendInvites: sendInvites.value && attendeeList.length > 0,
-    reminders: isEdit.value && !remindersTouched.value ? null : minutes === null ? [] : [minutes],
+    reminders: isEdit.value && !remindersTouched.value ? null : leads,
     recurrence,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
@@ -494,29 +466,13 @@ useDismissable(() => props.draft !== null, () => emit('close'));
               </template>
             </div>
 
-            <div class="field reminder">
-              <label class="field">
-                <span>{{ $t('calendar.reminders.label') }}</span>
-                <select v-model="reminderChoice" :disabled="saving" data-testid="reminder-choice" @change="touchReminder">
-                  <option v-for="option in reminderOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-                </select>
-              </label>
-              <div v-if="reminderChoice === 'custom'" class="inline-row">
-                <label class="field field--narrow">
-                  <span>{{ $t('calendar.reminders.customAmount') }}</span>
-                  <input v-model="customAmount" :disabled="saving" type="number" min="0" inputmode="numeric" @input="touchReminder" />
-                </label>
-                <label class="field">
-                  <span>{{ $t('calendar.reminders.customUnit') }}</span>
-                  <select v-model="customUnit" :disabled="saving" @change="touchReminder">
-                    <option value="minutes">{{ $t('calendar.reminders.unitMinutes') }}</option>
-                    <option value="hours">{{ $t('calendar.reminders.unitHours') }}</option>
-                    <option value="days">{{ $t('calendar.reminders.unitDays') }}</option>
-                  </select>
-                </label>
-              </div>
-              <p v-if="isEdit && extraReminders" class="event-editor__hint">{{ $t('calendar.reminders.several') }}</p>
-            </div>
+            <ReminderList
+              :model-value="reminders"
+              :all-day="allDay"
+              :limit="reminderMax"
+              :disabled="saving"
+              @update:model-value="editReminders"
+            />
 
             <label class="field">
               <span>{{ $t('calendar.event.location') }}</span>
@@ -657,8 +613,7 @@ useDismissable(() => props.draft !== null, () => emit('close'));
   resize: vertical;
 }
 
-.recurrence,
-.reminder {
+.recurrence {
   gap: var(--space-sm);
 }
 

@@ -447,6 +447,9 @@ const newEventAccountId = computed(() =>
  * New events of a connected Outlook or Google calendar keep their guests only
  * with invitations on: both mail everyone on an event's list.
  */
+const outlookTarget = computed(() => invites.sources.some(
+  (source) => source.source === 'outlook' && source.account_id === newEventAccountId.value));
+
 const guestsNeedInvites = computed(() => {
   const accountId = newEventAccountId.value;
   return Boolean(accountId) && invites.sources.some(
@@ -711,6 +714,7 @@ function onKeydown(event: KeyboardEvent) {
       :draft="editorDraft"
       :saving="saving"
       :guests-need-invites="guestsNeedInvites"
+      :outlook-target="outlookTarget"
       :account-id="editorAccountId"
       :write-access-missing="writeAccessMissing"
       @close="editorDraft = null"
