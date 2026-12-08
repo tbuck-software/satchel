@@ -2922,6 +2922,46 @@ impl MailProvider for GmailProvider {
             .and_then(|message| message.remote_draft_id))
     }
 
+    async fn remote_draft_version(
+        &self,
+        remote_draft_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<String>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!(
+                        "{}/drafts/{remote_draft_id}?format=minimal",
+                        gmail_api_base()
+                    ))
+                    .bearer_auth(&token)
+            },
+            "draft lookup",
+            cost::DRAFTS_GET,
+        )
+        .await?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(Some(String::new()));
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(crate::sync::errors::http_failure(
+                "gmail",
+                "draft lookup",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        let parsed: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|err| format!("gmail draft lookup parse failed: {err}"))?;
+        Ok(parsed["message"]["id"].as_str().map(str::to_string))
+    }
+
     async fn remote_draft_exists(
         &self,
         remote_draft_id: &str,

@@ -2511,8 +2511,8 @@
       "recipientRejected": "The server rejected a recipient. Please check the addresses.",
       "technical": "Technical details"
     },
-    "fileSentCopyAgain": "File again",
-    "heldSentCopyDiscardBody": "This outbox entry may contain the only copy of the sent email. Discarding it permanently deletes that copy from the Outbox.",
+    "fileSentCopyAgain": "File again (may duplicate)",
+    "heldSentCopyDiscardBody": "This entry is the pending copy for your provider's Sent folder. Discarding it means that copy will never be filed there.",
     "heldSentCopyDiscardTitle": "Discard the held Sent copy?",
     "loadFailed": "The outbox could not be loaded.",
     "moveDiscardHint": "Discard stops retrying this move and returns the conversation to its last confirmed folder. It does not delete any email.",
@@ -2554,9 +2554,9 @@
     },
     "title": "Outbox",
     "unverifiedSentCopyDiscard": "Already in Sent, discard",
-    "unverifiedSentCopyDiscardBody": "This entry may hold the only copy of the sent email. Discard it only if you have seen the email in the Sent folder.",
+    "unverifiedSentCopyDiscardBody": "Satchel keeps its own copy of this email either way. Discarding only stops the attempt to file a copy in your provider's Sent folder. Discard only if you have seen the email in the Sent folder in webmail.",
     "unverifiedSentCopyDiscardTitle": "Already in Sent? Discard this entry",
-    "unverifiedSentCopyHint": "Satchel could not confirm whether this sent email is already in the Sent folder. If it is there, discard this entry; if not, file it again."
+    "unverifiedSentCopyHint": "Satchel could not confirm that this sent email is in your provider's Sent folder. Check the Sent folder in webmail: if it is there, discard this entry. If not, file it again. Filing again may create a duplicate if the first copy did arrive."
   },
   "search": {
     "accountScope": "Account: {account}",

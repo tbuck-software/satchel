@@ -159,8 +159,17 @@ pub async fn settle_action(
         .saturating_add(u32::from(rate_limited));
     // A Sent folder that stays unreadable is held for the user after a few
     // tries, outside the active queue, instead of retrying for ever.
-    let unverified_for_good = error == super::errors::SENT_COPY_UNVERIFIED
-        && retry_count >= super::errors::MAX_SENT_COPY_VERIFICATIONS;
+    // Only lookups that came back unverified count; a network error between
+    // them is not evidence about the Sent folder.
+    let unverified = error == super::errors::SENT_COPY_UNVERIFIED;
+    let unverified_lookups = action
+        .payload
+        .get("unverified_lookups")
+        .and_then(|count| count.as_u64())
+        .unwrap_or(0) as u32
+        + u32::from(unverified);
+    let unverified_for_good =
+        unverified && unverified_lookups >= super::errors::MAX_SENT_COPY_VERIFICATIONS;
     // Elapsed attempts do not make a network outage permanent.
     if failure.is_permanent() || unverified_for_good || rate_limit_rounds > MAX_RATE_LIMIT_ROUNDS {
         queue
@@ -188,6 +197,17 @@ pub async fn settle_action(
         queue
             .mark_failed_retry(pool, &action.id, retry_count, next_at, &error)
             .await?;
+        if unverified {
+            sqlx::query(
+                "UPDATE sync_queue SET payload = json_set(payload, '$.unverified_lookups', ?)
+                 WHERE id = ? AND json_valid(payload)",
+            )
+            .bind(i64::from(unverified_lookups))
+            .bind(&action.id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(Outcome::Retry {
         retry_count,
@@ -535,6 +555,12 @@ mod tests {
                 break;
             }
             action.retry_count = round;
+            let payload: String = sqlx::query_scalar("SELECT payload FROM sync_queue WHERE id = ?")
+                .bind(&action.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            action.payload = serde_json::from_str(&payload).unwrap();
         }
         assert_eq!(
             held_after,
@@ -549,6 +575,56 @@ mod tests {
         assert_eq!(status, "failed");
         assert_eq!(error, crate::sync::errors::SENT_COPY_UNVERIFIED);
         assert!(payload.contains("raw_base64") && payload.contains("\"attempted\":true"));
+    }
+
+    #[tokio::test]
+    async fn network_errors_do_not_count_towards_holding_an_unverified_copy() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let mut action = QueuedAction::new(
+            "acc-1".into(),
+            crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+            serde_json::json!({"kind": "append_sent", "attempted": true, "raw_base64": "AA=="}),
+        );
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        // Alternate: one unverified lookup, one network error. Ten failures,
+        // but only four lookups: still not held.
+        for round in 1..=4u32 {
+            for message in [crate::sync::errors::SENT_COPY_UNVERIFIED, "network down"] {
+                let outcome = settle_action(
+                    &pool,
+                    &queue,
+                    &action,
+                    Err(SyncError::Transient(message.into())),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(outcome, Outcome::Retry { .. }), "round {round}");
+                let (payload, retries): (String, u32) =
+                    sqlx::query_as("SELECT payload, retry_count FROM sync_queue WHERE id = ?")
+                        .bind(&action.id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                action.payload = serde_json::from_str(&payload).unwrap();
+                action.retry_count = retries;
+            }
+        }
+        assert!(action.retry_count >= crate::sync::errors::MAX_SENT_COPY_VERIFICATIONS);
+        let outcome = settle_action(
+            &pool,
+            &queue,
+            &action,
+            Err(SyncError::Transient(
+                crate::sync::errors::SENT_COPY_UNVERIFIED.into(),
+            )),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, Outcome::Failed { .. }),
+            "fifth lookup holds it"
+        );
     }
 
     /// Settle the same action over and over, always rate-limited, and report

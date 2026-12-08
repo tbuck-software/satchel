@@ -97,6 +97,11 @@ pub enum RemoteMutationPayload {
         superseded: Vec<super::flag_intents::FlagSupersession>,
     },
     DeleteDraft {
+        /// The provider version the delete is for. A draft cleaned up after
+        /// its send is deleted only while the server still holds this version;
+        /// a webmail edit since then is kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_version: Option<String>,
         /// Local draft whose former account owns this cleanup. When that draft
         /// returns to the account, the cleanup becomes obsolete.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,6 +149,9 @@ pub enum RemoteMutationPayload {
         /// predates the field and was queued after a failed attempt.
         #[serde(default = "attempted_by_default")]
         attempted: bool,
+        /// The copy's Message-ID, so seeing it in the Sent folder settles the job.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
     },
     /// Remove the draft of a mail that has been delivered, when the inline
     /// cleanup could not. Local only; checked against the identity the send
@@ -155,10 +163,13 @@ pub enum RemoteMutationPayload {
         /// The draft revision the send owned; a later edit is kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_revision: Option<i64>,
-        /// For a send queued before the revision was captured.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sent_snapshot: Option<crate::drafts::SentDraftSnapshot>,
     },
+}
+
+/// Only the very version the send left behind may be deleted; a different or
+/// unknown one is a webmail edit (or cannot be told apart from it).
+fn sent_draft_unchanged(expected: &str, current: Option<&str>) -> bool {
+    current == Some(expected)
 }
 
 fn attempted_by_default() -> bool {
@@ -628,6 +639,7 @@ pub async fn enqueue_draft_delete(
         return Ok(());
     }
     let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
+        expected_version: None,
         local_draft_id: None,
         remote_draft_id,
         remote_message_id,
@@ -702,7 +714,6 @@ async fn execute_remote_mutation_inner(
         draft_id,
         draft_reference,
         draft_revision,
-        sent_snapshot,
     } = &mutation
     {
         return crate::drafts::cleanup_sent_draft(
@@ -711,7 +722,7 @@ async fn execute_remote_mutation_inner(
             account_id,
             draft_id,
             draft_reference.as_ref(),
-            crate::drafts::SentDraftVersion::from_parts(*draft_revision, sent_snapshot.as_ref()),
+            *draft_revision,
             None,
         )
         .await
@@ -822,6 +833,7 @@ async fn execute_remote_mutation_inner(
             Ok(())
         }
         RemoteMutationPayload::DeleteDraft {
+            expected_version,
             local_draft_id,
             remote_draft_id,
             remote_message_id,
@@ -845,6 +857,13 @@ async fn execute_remote_mutation_inner(
                     None => None,
                 },
             };
+            if let (Some(expected), Some(draft_id)) = (expected_version.as_deref(), &resolved) {
+                // Changed or unverifiable: the server's draft is not the sent one.
+                let current = provider.remote_draft_version(draft_id).await?;
+                if !sent_draft_unchanged(expected, current.as_deref()) {
+                    return Ok(());
+                }
+            }
             match resolved {
                 Some(draft_id) => provider.delete_draft(&draft_id).await?,
                 None if discard.is_some() => {
@@ -878,6 +897,7 @@ async fn execute_remote_mutation_inner(
             raw_base64,
             folder_hint,
             attempted,
+            ..
         } => {
             use base64::Engine as _;
             let raw = base64::engine::general_purpose::STANDARD
@@ -893,6 +913,41 @@ async fn execute_remote_mutation_inner(
     }
 }
 
+/// One header of a raw message, from its header block only.
+pub fn header_of(raw: &[u8], name: &str) -> Option<String> {
+    let end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    crate::providers::imap::parse_header_value(&String::from_utf8_lossy(&raw[..end]), name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// A Sent-folder message with this Message-ID exists on the server, so the
+/// APPEND job for it (queued, backing off or held) has nothing left to do.
+pub async fn settle_filed_sent_copy_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    account_id: &str,
+    message_id: &str,
+) -> Result<u64, String> {
+    sqlx::query(
+        "DELETE FROM sync_queue
+         WHERE account_id = ? AND action_type = ?
+           AND status IN ('pending', 'scheduled', 'failed')
+           AND json_valid(payload)
+           AND json_extract(payload, '$.kind') = 'append_sent'
+           AND json_extract(payload, '$.message_id') = ?",
+    )
+    .bind(account_id)
+    .bind(ACTION_REMOTE_MUTATION)
+    .bind(message_id.trim())
+    .execute(&mut **tx)
+    .await
+    .map(|done| done.rows_affected())
+    .map_err(|err| err.to_string())
+}
+
 fn append_sent_action(
     account_id: &str,
     raw_rfc822: &[u8],
@@ -903,6 +958,7 @@ fn append_sent_action(
         raw_base64: base64::engine::general_purpose::STANDARD.encode(raw_rfc822),
         folder_hint: folder_hint.map(str::to_string),
         attempted: false,
+        message_id: header_of(raw_rfc822, "Message-ID"),
     })
     .map_err(|err| err.to_string())?;
     Ok(QueuedAction::new(
@@ -936,13 +992,11 @@ pub async fn enqueue_sent_draft_cleanup_in_transaction(
     draft_id: &str,
     draft_reference: Option<&crate::db::remote_content::ContentReference>,
     draft_revision: Option<i64>,
-    sent_snapshot: Option<crate::drafts::SentDraftSnapshot>,
 ) -> Result<String, String> {
     let payload = serde_json::to_value(RemoteMutationPayload::CleanupSentDraft {
         draft_id: draft_id.to_string(),
         draft_reference: draft_reference.cloned(),
         draft_revision,
-        sent_snapshot,
     })
     .map_err(|err| err.to_string())?;
     let action = QueuedAction::new(account_id.to_string(), ACTION_REMOTE_MUTATION, payload);
@@ -1290,6 +1344,63 @@ async fn remote_folder_for_kind(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn seeing_the_copy_in_the_sent_folder_settles_its_pending_append() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let queue = SyncQueue::new();
+        let raw = b"Message-ID: <sent-1@example.test>\r\nSubject: Hi\r\n\r\nbody";
+        let other = b"Message-ID: <sent-2@example.test>\r\nSubject: Hi\r\n\r\nbody";
+        for raw in [&raw[..], &other[..]] {
+            queue
+                .enqueue(&pool, append_sent_action("acc-1", raw, None).unwrap())
+                .await
+                .unwrap();
+        }
+        // The first is backing off; the server copy is then seen.
+        sqlx::query("UPDATE sync_queue SET next_retry_at = '2999-01-01T00:00:00Z' WHERE rowid = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            settle_filed_sent_copy_in_transaction(&mut tx, "acc-1", "<sent-1@example.test>")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            settle_filed_sent_copy_in_transaction(&mut tx, "acc-2", "<sent-2@example.test>")
+                .await
+                .unwrap(),
+            0,
+            "another account's job is untouched"
+        );
+        tx.commit().await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn a_changed_or_unverifiable_server_draft_is_not_deleted_after_a_send() {
+        assert!(super::sent_draft_unchanged("m1", Some("m1")));
+        // Edited in webmail: Gmail issues a new message id.
+        assert!(!super::sent_draft_unchanged("m1", Some("m2")));
+        // Gone, or the provider could not say.
+        assert!(!super::sent_draft_unchanged("m1", Some("")));
+        assert!(!super::sent_draft_unchanged("m1", None));
+    }
+
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
 

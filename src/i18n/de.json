@@ -2511,8 +2511,8 @@
       "recipientRejected": "Der Server hat einen Empfänger abgelehnt. Bitte die Adressen prüfen.",
       "technical": "Technische Details"
     },
-    "fileSentCopyAgain": "Erneut ablegen",
-    "heldSentCopyDiscardBody": "Dieser Eintrag enthält möglicherweise die einzige Kopie der gesendeten E-Mail. Beim Verwerfen wird sie unwiderruflich aus dem Postausgang gelöscht.",
+    "fileSentCopyAgain": "Erneut ablegen (Duplikat möglich)",
+    "heldSentCopyDiscardBody": "Dieser Eintrag ist die ausstehende Kopie für den Ordner „Gesendet“ deines Anbieters. Beim Verwerfen wird diese Kopie dort nie abgelegt.",
     "heldSentCopyDiscardTitle": "Angehaltene Kopie der gesendeten E-Mail verwerfen?",
     "loadFailed": "Der Postausgang konnte nicht geladen werden.",
     "moveDiscardHint": "Verwerfen beendet die Wiederholungen dieses Verschiebens und zeigt die Unterhaltung im zuletzt bestätigten Ordner. Es löscht keine E-Mails.",
@@ -2554,9 +2554,9 @@
     },
     "title": "Postausgang",
     "unverifiedSentCopyDiscard": "Schon in „Gesendet“, verwerfen",
-    "unverifiedSentCopyDiscardBody": "Dieser Eintrag enthält womöglich die einzige Kopie der gesendeten E-Mail. Verwirf ihn nur, wenn du die E-Mail im Ordner „Gesendet“ gesehen hast.",
+    "unverifiedSentCopyDiscardBody": "Satchel behält in jedem Fall eine eigene Kopie dieser E-Mail. Beim Verwerfen endet nur der Versuch, eine Kopie im Ordner „Gesendet“ deines Anbieters abzulegen. Verwirf nur, wenn du die E-Mail im Webmail im Ordner „Gesendet“ gesehen hast.",
     "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
-    "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, ob diese gesendete E-Mail schon im Ordner „Gesendet“ liegt. Liegt sie dort, verwirf diesen Eintrag; sonst lege sie erneut ab."
+    "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, dass diese gesendete E-Mail im Ordner „Gesendet“ deines Anbieters liegt. Prüfe den Ordner „Gesendet“ im Webmail: Liegt sie dort, verwirf diesen Eintrag. Sonst lege sie erneut ab. Erneutes Ablegen kann ein Duplikat erzeugen, falls die erste Kopie doch angekommen ist."
   },
   "search": {
     "accountScope": "Konto: {account}",

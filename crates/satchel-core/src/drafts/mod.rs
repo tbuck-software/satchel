@@ -388,6 +388,7 @@ async fn save_draft_in_transaction(
         let account_changed = old_account != input.account_id;
         if account_changed && (old_draft_id.is_some() || old_message_id.is_some()) {
             let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
+                expected_version: None,
                 local_draft_id: Some(id.clone()),
                 remote_draft_id: old_draft_id,
                 remote_message_id: old_message_id,
@@ -974,6 +975,7 @@ async fn record_remote_draft_id(
     .map_err(|err| err.to_string())?;
     if updated.rows_affected() == 0 {
         let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
+            expected_version: None,
             local_draft_id: Some(id.to_string()),
             remote_draft_id: Some(remote_id),
             remote_message_id: None,
@@ -1312,58 +1314,15 @@ pub async fn delete_after_send_in_transaction(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
-    version: SentDraftVersion<'_>,
+    revision: Option<i64>,
 ) -> Result<bool, String> {
-    if !sent_draft_is_current(tx, account_id, id, reference, version).await? {
+    if !sent_draft_is_current(tx, account_id, id, reference, revision).await? {
         return Ok(false);
     }
-    delete_draft_in_transaction(tx, queue, id, false)
+    delete_draft_in_transaction(tx, queue, id, false, true)
         .await
         .map(|_| true)
         .map_err(|error| error.encoded())
-}
-
-/// What a delivered send owned of its draft. A newer edit, local or synced
-/// from the provider, is never deleted.
-#[derive(Debug, Clone, Copy)]
-pub enum SentDraftVersion<'a> {
-    /// The combined revision captured when the send was queued.
-    Revision(i64),
-    /// A send queued without one (before it was captured): the draft goes only
-    /// while it still reads exactly as the message that was sent.
-    Snapshot(&'a SentDraftSnapshot),
-    /// Nothing to verify against; the draft stays.
-    Unknown,
-}
-
-/// The sent message's text, as the draft held it when the send was queued.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SentDraftSnapshot {
-    pub subject: String,
-    pub body: String,
-    #[serde(default)]
-    pub body_html: Option<String>,
-}
-
-impl SentDraftSnapshot {
-    pub fn of(input: &OutgoingMessageInput) -> Self {
-        Self {
-            subject: input.subject.clone(),
-            body: input.body.clone(),
-            body_html: input.body_html.clone(),
-        }
-    }
-}
-
-impl<'a> SentDraftVersion<'a> {
-    /// The captured revision if there is one, else the snapshot, else nothing.
-    pub fn from_parts(revision: Option<i64>, snapshot: Option<&'a SentDraftSnapshot>) -> Self {
-        match (revision, snapshot) {
-            (Some(revision), _) => Self::Revision(revision),
-            (None, Some(snapshot)) => Self::Snapshot(snapshot),
-            (None, None) => Self::Unknown,
-        }
-    }
 }
 
 /// Same identity rule as restoring a queued snapshot: the saved reference must
@@ -1373,34 +1332,23 @@ async fn sent_draft_is_current(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
-    version: SentDraftVersion<'_>,
+    revision: Option<i64>,
 ) -> Result<bool, String> {
-    let owned: bool = match version {
-        SentDraftVersion::Unknown => false,
-        SentDraftVersion::Revision(revision) => sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
-                           AND draft_revision + provider_draft_revision = ?)",
-        )
-        .bind(id)
-        .bind(account_id)
-        .bind(revision)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| error.to_string())?,
-        SentDraftVersion::Snapshot(snapshot) => sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
-                           AND COALESCE(subject, '') = ? AND COALESCE(body_text, '') = ?
-                           AND body_html IS ?)",
-        )
-        .bind(id)
-        .bind(account_id)
-        .bind(&snapshot.subject)
-        .bind(&snapshot.body)
-        .bind(&snapshot.body_html)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| error.to_string())?,
+    // A send queued before the revision was captured cannot tell a later edit
+    // (a recipient or attachment change keeps the text) from its own: keep.
+    let Some(revision) = revision else {
+        return Ok(false);
     };
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
+                       AND draft_revision + provider_draft_revision = ?)",
+    )
+    .bind(id)
+    .bind(account_id)
+    .bind(revision)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
     if !owned {
         return Ok(false);
     }
@@ -1421,7 +1369,7 @@ pub async fn cleanup_sent_draft(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
-    version: SentDraftVersion<'_>,
+    revision: Option<i64>,
     job_id: Option<&str>,
 ) -> Result<(), String> {
     let _remote_guard = lock_remote_draft_sync().await;
@@ -1429,7 +1377,7 @@ pub async fn cleanup_sent_draft(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| error.to_string())?;
-    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference, version).await?;
+    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference, revision).await?;
     if let Some(job_id) = job_id {
         sqlx::query("DELETE FROM sync_queue WHERE id = ?")
             .bind(job_id)
@@ -1460,7 +1408,8 @@ async fn delete_draft_with_queue(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(DraftError::unexpected)?;
-    let queued_discard = delete_draft_in_transaction(&mut tx, queue, id, cancel_send).await?;
+    let queued_discard =
+        delete_draft_in_transaction(&mut tx, queue, id, cancel_send, false).await?;
     tx.commit().await.map_err(DraftError::unexpected)?;
     queue.wake_worker();
     Ok(queued_discard)
@@ -1471,6 +1420,7 @@ async fn delete_draft_in_transaction(
     queue: &SyncQueue,
     id: &str,
     cancel_send: bool,
+    after_send: bool,
 ) -> DraftResult<bool> {
     let mut cancelled_schedule = false;
     if cancel_send {
@@ -1509,12 +1459,30 @@ async fn delete_draft_in_transaction(
         source_folder: String,
         message_id_header: Option<String>,
         revision: i64,
+        remote_uid: Option<i64>,
+        uidvalidity: Option<i64>,
+    }
+
+    impl DraftIdentity {
+        /// The version a cleanup after sending may delete: Gmail's message id
+        /// (new on every edit), IMAP's generation and UID. Other providers
+        /// cannot be checked and delete as before.
+        fn sent_version(&self) -> Option<String> {
+            if self.provider.eq_ignore_ascii_case("gmail") {
+                return self.remote_message_id.clone().filter(|id| !id.is_empty());
+            }
+            if self.provider.eq_ignore_ascii_case("imap") {
+                return Some(format!("{}:{}", self.uidvalidity?, self.remote_uid?));
+            }
+            None
+        }
     }
 
     let remote: Option<DraftIdentity> = sqlx::query_as(
         "SELECT m.account_id, a.provider, m.remote_draft_id, m.remote_id AS remote_message_id,
                 COALESCE(f.remote_id, f.full_path) AS source_folder, m.message_id_header,
-                m.draft_revision + m.provider_draft_revision AS revision
+                m.draft_revision + m.provider_draft_revision AS revision,
+                m.remote_uid, f.uidvalidity
          FROM messages m
          JOIN folders f ON f.id = m.folder_id
          JOIN accounts a ON a.id = m.account_id
@@ -1529,6 +1497,7 @@ async fn delete_draft_in_transaction(
     if let Some(draft) = remote {
         if draft.remote_draft_id.is_some() || draft.remote_message_id.is_some() {
             queued_discard = cancel_send && draft.provider.eq_ignore_ascii_case("imap");
+            let expected_version = after_send.then(|| draft.sent_version()).flatten();
             let remote_draft_id = draft.remote_draft_id.or_else(|| {
                 queued_discard
                     .then_some(draft.message_id_header)
@@ -1538,6 +1507,7 @@ async fn delete_draft_in_transaction(
                     })
             });
             let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
+                expected_version,
                 local_draft_id: Some(id.into()),
                 remote_draft_id,
                 remote_message_id: draft.remote_message_id,
@@ -3032,6 +3002,47 @@ mod tests {
         .await
         .expect("queued remote delete");
         assert!(queued.contains("delete_draft"), "{queued}");
+        assert!(queued.contains("r-7"), "{queued}");
+    }
+
+    /// The delete queued after a send is for the version the send left on the
+    /// server; a webmail edit since then must survive it.
+    #[tokio::test]
+    async fn the_cleanup_after_a_send_queues_a_delete_for_that_server_version() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        sqlx::migrate!("./src/db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('account', 'Me', 'me@example.com', 'gmail', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('drafts', 'account', 'Drafts', 'Drafts', 'drafts', 'DRAFT', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, subject, date,
+              is_read, is_draft, remote_id, remote_draft_id, created_at, updated_at)
+             VALUES ('draft', 'account', 'drafts', 'me@example.com', '[]', 'S', '', 1, 1, 'msg-42', 'r-7', '', '')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect("seed");
+        }
+        let queue = crate::sync::queue::SyncQueue::new();
+        super::cleanup_sent_draft(&pool, &queue, "account", "draft", None, Some(0), None)
+            .await
+            .expect("cleanup");
+        let queued: String = sqlx::query_scalar(
+            "SELECT payload FROM sync_queue WHERE action_type = 'remote_mutation'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("queued remote delete");
+        assert!(
+            queued.contains(r#""expected_version":"msg-42""#),
+            "{queued}"
+        );
         assert!(queued.contains("r-7"), "{queued}");
     }
 

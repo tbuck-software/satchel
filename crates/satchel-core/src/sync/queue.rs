@@ -1212,7 +1212,7 @@ impl SyncQueue {
         let changed = sqlx::query(
             "UPDATE sync_queue SET status = 'pending', retry_count = 0, next_retry_at = NULL, last_error = NULL,
              payload = CASE WHEN last_error = ? AND json_valid(payload)
-                            THEN json_set(payload, '$.attempted', json('false')) ELSE payload END,
+                            THEN json_set(payload, '$.attempted', json('false'), '$.unverified_lookups', 0) ELSE payload END,
              updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE id = ? AND status = 'failed'
                AND (action_type IN (?, ?, ?) OR (action_type = ? AND last_error = ?))

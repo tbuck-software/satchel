@@ -321,6 +321,16 @@ pub(crate) async fn upsert_provider_messages(
                         .commit()
                         .await
                         .map_err(|error| error.to_string())?;
+                    // A copy seen in Sent ends its pending APPEND; otherwise a
+                    // later trash of it could be undone by the job.
+                    if folder_type == "sent" {
+                        if let Some(id) = message.message_id_header.as_deref() {
+                            satchel_core::sync::remote_mutations::settle_filed_sent_copy_in_transaction(
+                                &mut tx, account_id, id,
+                            )
+                            .await?;
+                        }
+                    }
                     results.push(Ok(value.is_some()));
                     if let Some(value) = value {
                         stored.push((message, value));
@@ -2788,6 +2798,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored, "<p>Hi</p>");
+    }
+
+    #[tokio::test]
+    async fn a_copy_seen_in_the_sent_folder_ends_its_append_job() {
+        let pool = ingest_pool().await;
+        sqlx::query(
+            "INSERT INTO folders
+             (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('sent', 'account', 'Sent', 'Sent', 'sent', 'Sent', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let raw = b"Message-ID: <filed@example.test>\r\nSubject: Hi\r\n\r\nbody";
+        let queue = satchel_core::sync::queue::SyncQueue::new();
+        satchel_core::sync::remote_mutations::enqueue_append_sent(
+            &pool, &queue, "account", raw, None,
+        )
+        .await
+        .unwrap();
+        // Held for the user after repeated failed checks.
+        sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = 'backend.errors.sentCopyUnverified'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut message = envelope("7");
+        message.message_id_header = Some("<filed@example.test>".into());
+        let config = crate::commands::accounts::AccountConfig::from_plaintext("{}");
+        super::upsert_provider_messages(
+            None,
+            &pool,
+            "imap",
+            "account",
+            "account@example.com",
+            "Account",
+            &config,
+            "sent",
+            "Sent",
+            "sent",
+            &[message],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]

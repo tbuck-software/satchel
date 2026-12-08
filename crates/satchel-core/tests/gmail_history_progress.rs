@@ -423,3 +423,36 @@ async fn three_hundred_and_one_touched_messages_leave_the_run_marked_behind() {
 
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }
+
+#[tokio::test]
+async fn a_draft_version_is_its_current_message_id_and_empty_once_gone() {
+    let _guard = env_lock().await;
+    let (base, _requests) = spawn_fake_gmail(|line| {
+        if line.contains("/drafts/gone") {
+            return ("404 Not Found", "{}".to_string());
+        }
+        (
+            "200 OK",
+            serde_json::json!({"id": "d1", "message": {"id": "m9"}}).to_string(),
+        )
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    assert_eq!(
+        provider()
+            .remote_draft_version("d1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("m9")
+    );
+    assert_eq!(
+        provider()
+            .remote_draft_version("gone")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("")
+    );
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}

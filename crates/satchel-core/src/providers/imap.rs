@@ -3397,6 +3397,28 @@ impl MailProvider for ImapProvider {
         Ok(())
     }
 
+    async fn remote_draft_version(
+        &self,
+        remote_draft_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<String>> {
+        let Some(decoded) = decode_imap_draft_ref(remote_draft_id) else {
+            return Ok(None);
+        };
+        let mut session = self.login_session().await?;
+        let folder = Self::select_draft_folder(&mut session, &decoded.folder).await?;
+        let mailbox = timeout(Self::op_timeout(), session.select(folder.as_str()))
+            .await
+            .map_err(|_| format!("imap SELECT {folder} timed out"))?
+            .map_err(|err| format!("imap SELECT {folder} failed: {err}"))?;
+        let uids = Self::find_draft_uids(&mut session, decoded.id.trim()).await?;
+        let _ = timeout(Self::op_timeout(), session.logout()).await;
+        Ok(Some(match (uids.iter().max(), mailbox.uid_validity) {
+            (Some(uid), Some(validity)) => format!("{validity}:{uid}"),
+            (None, _) => String::new(),
+            _ => return Ok(None),
+        }))
+    }
+
     async fn resolve_draft_id(
         &self,
         message_remote_id: &str,
@@ -6044,6 +6066,7 @@ fn sent_evidence(ours: &[u8], stored_header: &str) -> Evidence {
         };
         match parse_raw_header_value(stored_header, name) {
             None => evidence = Evidence::Insufficient,
+            Some(theirs) if theirs.trim().is_empty() => evidence = Evidence::Insufficient,
             Some(theirs) if !theirs.trim().eq_ignore_ascii_case(ours.trim()) => {
                 return Evidence::Mismatch;
             }
@@ -10589,6 +10612,14 @@ Content-Type: text/html\r\n\r\n\
                 "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\n\r\n"
             ),
             Mismatch
+        );
+        // Present but blank is no evidence either way.
+        assert_eq!(
+            super::sent_evidence(
+                ours,
+                "Message-ID: <a@example.test>\r\nDate:\r\nFrom: \r\n\r\n"
+            ),
+            Insufficient
         );
     }
 

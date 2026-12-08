@@ -900,6 +900,13 @@ pub trait MailProvider: Send + Sync {
         Ok(())
     }
 
+    /// A token that changes whenever the server's copy of the draft is edited
+    /// (Gmail: its message id; IMAP: `uidvalidity:uid`). `None` when the
+    /// provider cannot tell; an empty string when the draft is gone.
+    async fn remote_draft_version(&self, _remote_draft_id: &str) -> SyncResult<Option<String>> {
+        Ok(None)
+    }
+
     /// Whether the server still has the draft `remote_draft_id`. Gmail swaps
     /// a draft's message on every update, so a vanished message alone does
     /// not tell a replaced draft from a deleted one. `Err` when unknown.

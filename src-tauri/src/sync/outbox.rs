@@ -311,7 +311,10 @@ pub(crate) async fn commit_accepted_send(
                 .reply_context_for(&request)
                 .await
             {
-                Ok(context) => context,
+                // What went on the wire wins over a guess from the thread,
+                // which picks the newest message once the parent is gone.
+                Ok(Some(context)) => Some(wire_reply.clone().unwrap_or(context)),
+                Ok(None) => None,
                 Err(SentMessageError::ReplyThreadNotFound { .. }) => {
                     thread_gone = true;
                     request.thread_id = None;
@@ -358,10 +361,6 @@ pub(crate) async fn commit_accepted_send(
         .await
         .map_err(|error| failed("append job", error))?;
     }
-    // A send queued before revisions were captured is verified by its text.
-    let sent_snapshot = draft_revision
-        .is_none()
-        .then(|| satchel_core::drafts::SentDraftSnapshot::of(input));
     let cleanup_job = match input.draft_id.as_deref() {
         Some(draft_id) => Some(
             satchel_core::sync::remote_mutations::enqueue_sent_draft_cleanup_in_transaction(
@@ -371,7 +370,6 @@ pub(crate) async fn commit_accepted_send(
                 draft_id,
                 draft_reference,
                 draft_revision,
-                sent_snapshot.clone(),
             )
             .await
             .map_err(|error| failed("draft cleanup job", error))?,
@@ -396,10 +394,7 @@ pub(crate) async fn commit_accepted_send(
             account_id,
             draft_id,
             draft_reference,
-            satchel_core::drafts::SentDraftVersion::from_parts(
-                draft_revision,
-                sent_snapshot.as_ref(),
-            ),
+            draft_revision,
             Some(job_id),
         )
         .await
@@ -1869,16 +1864,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_send_without_a_captured_revision_keeps_a_draft_that_no_longer_reads_as_sent() {
+    async fn a_send_without_a_captured_revision_always_keeps_its_draft() {
+        // A recipient-only edit leaves subject and body as they were.
         let kept = cleanup_after(
             None,
-            "UPDATE messages SET body_text = 'Body, edited in webmail' WHERE id = 'draft-1'",
+            "UPDATE messages SET to_addresses = '[\"other@example.test\"]' WHERE id = 'draft-1'",
         )
         .await;
         assert_eq!(kept, 1);
-        let gone =
+        let unchanged =
             cleanup_after(None, "UPDATE messages SET is_read = 1 WHERE id = 'draft-1'").await;
-        assert_eq!(gone, 0, "the draft still reads exactly as the sent message");
+        assert_eq!(unchanged, 1);
     }
 
     #[tokio::test]
@@ -1928,5 +1924,53 @@ mod tests {
             .await,
             0
         );
+    }
+
+    #[tokio::test]
+    async fn a_reply_keeps_its_wire_headers_when_the_parent_vanished_but_the_thread_stays() {
+        let (pool, queue, id) = accepted_send_fixture().await;
+        sqlx::query(
+            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
+             VALUES ('thread-1', 'account', 'Hello', '2026-01-01', '2026-01-01', '2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("thread");
+        sqlx::query(
+            "INSERT OR IGNORE INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('fld-inbox', 'account', 'INBOX', 'INBOX', 'inbox', 'INBOX', '2026-01-01', '2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("folder");
+        // The answered message is gone; a newer one is all that is left.
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, message_id_header, created_at, updated_at)
+             VALUES ('newer', 'account', 'fld-inbox', 'thread-1', 'x@example.test', '[]', '2026-01-02', '<newer@example.test>', '2026-01-01', '2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .expect("message");
+        commit_fixture_send_with(
+            &pool,
+            &queue,
+            &id,
+            Accepted {
+                thread_id: Some("thread-1"),
+                wire_reply: Some(satchel_core::db::messages::ReplyThreadContext {
+                    in_reply_to: Some("<parent@example.test>".into()),
+                    references: vec!["<parent@example.test>".into()],
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("recorded");
+        let in_reply_to: Option<String> =
+            sqlx::query_scalar("SELECT in_reply_to FROM messages WHERE is_sent = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(in_reply_to.as_deref(), Some("<parent@example.test>"));
     }
 }
