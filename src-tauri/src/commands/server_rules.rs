@@ -197,6 +197,9 @@ pub struct ApiRulesAccountDto {
     /// Turned off, but the provider has not confirmed that every copy is
     /// gone.
     pub cleanup_pending: bool,
+    /// Gmail only: the person confirmed that Gmail matches `from` on its own
+    /// terms. Nothing is uploaded to the account before.
+    pub gmail_matching_acknowledged: bool,
     /// Copies that need the person: changed at the provider, or unclear.
     pub conflicts: Vec<ApiRuleConflictDto>,
     pub foreign_rules: Vec<ForeignRuleDto>,
@@ -725,6 +728,7 @@ async fn api_overview(
             last_sync_at: state.last_sync_at.clone(),
             last_error: state.last_error.clone(),
             cleanup_pending: !state.enabled && account_links.iter().any(|link| link.holds_copy()),
+            gmail_matching_acknowledged: state.gmail_matching_ack_at.is_some(),
             conflicts: account_conflicts,
             foreign_rules: state
                 .foreign_rules
@@ -762,6 +766,37 @@ async fn require_api_account(pool: &SqlitePool, account_id: &str) -> Result<(), 
     }
 }
 
+/// A Gmail account that was not asked yet, and has rules the person chose to
+/// run there: turning it on would upload them.
+async fn gmail_needs_consent(pool: &SqlitePool, account_id: &str) -> Result<bool, CommandError> {
+    let gmail: Option<String> = sqlx::query_scalar(
+        "SELECT provider FROM accounts WHERE id = ? AND lower(provider) = 'gmail'",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_error)?;
+    if gmail.is_none() {
+        return Ok(false);
+    }
+    let acknowledged = api_store::get_account(pool, account_id)
+        .await
+        .map_err(db_error)?
+        .is_some_and(|state| state.gmail_matching_ack_at.is_some());
+    if acknowledged {
+        return Ok(false);
+    }
+    let opted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM rules WHERE run_on_server = 1 AND is_active = 1
+           AND (account_id IS NULL OR account_id = ?)",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_error)?;
+    Ok(opted > 0)
+}
+
 async fn request_api_sync(
     pool: &SqlitePool,
     queue: &satchel_core::sync::queue::SyncQueue,
@@ -769,6 +804,11 @@ async fn request_api_sync(
     enabled: Option<bool>,
 ) -> CommandResult<ServerRulesOverviewDto> {
     require_api_account(pool, account_id).await?;
+    if enabled == Some(true) && gmail_needs_consent(pool, account_id).await? {
+        return Err(CommandError::new(
+            "backend.errors.serverRules.gmailMatchingUnconfirmed",
+        ));
+    }
     api_store::request_sync(pool, queue, account_id, enabled)
         .await
         .map_err(|error| {
@@ -788,6 +828,20 @@ pub async fn enable_api_server_rules(
     account_id: String,
 ) -> CommandResult<ServerRulesOverviewDto> {
     request_api_sync(pool.inner(), &state.queue, &account_id, Some(true)).await
+}
+
+/// The person confirmed that Gmail matches `from` on its own terms for this
+/// account. Until then nothing is uploaded to it.
+#[tauri::command]
+pub async fn acknowledge_gmail_matching(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    require_api_account(pool.inner(), &account_id).await?;
+    api_store::acknowledge_gmail_matching(pool.inner(), &account_id)
+        .await
+        .map_err(db_error)?;
+    overview(pool.inner()).await
 }
 
 /// Stop running rules on the provider: Satchel's copies are removed, rules
@@ -835,7 +889,8 @@ pub async fn resume_after_reauth(
 
 /// Decide about a copy that needs the person: `restore` puts Satchel's
 /// version back, `release` stops managing it and leaves the rule at the
-/// provider as it is.
+/// provider as it is, `retry` forgets a create whose answer was lost and
+/// makes the copy anew.
 #[tauri::command]
 pub async fn resolve_api_server_rule(
     state: tauri::State<'_, crate::AppState>,
@@ -847,6 +902,7 @@ pub async fn resolve_api_server_rule(
     let resolution = match resolution.as_str() {
         "restore" => api_store::Resolution::Restore,
         "release" => api_store::Resolution::Release,
+        "retry" => api_store::Resolution::Retry,
         _ => return Err(CommandError::new("backend.errors.serverRules.noConflict")),
     };
     require_api_account(pool.inner(), &account_id).await?;

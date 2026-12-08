@@ -142,9 +142,12 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
         "the provider's own JSON goes out as it is"
     );
 
-    provider.delete_server_rule("ANe1").await.expect("delete");
     provider
-        .delete_server_rule("gone")
+        .delete_server_rule("ANe1", None)
+        .await
+        .expect("delete");
+    provider
+        .delete_server_rule("gone", None)
         .await
         .expect("a rule that is gone is fine");
 
@@ -255,9 +258,12 @@ async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
         provider.create_server_rule(&body).await.expect("create"),
         "AQ3"
     );
-    provider.delete_server_rule("AQ1").await.expect("delete");
     provider
-        .delete_server_rule("AQ9")
+        .delete_server_rule("AQ1", None)
+        .await
+        .expect("delete");
+    provider
+        .delete_server_rule("AQ9", None)
         .await
         .expect("already gone");
     assert!(requests

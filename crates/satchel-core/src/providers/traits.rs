@@ -11,6 +11,9 @@ pub use postroom::SourceCheckpoint as SyncCheckpoint;
 pub struct RemoteRule {
     pub id: String,
     pub body: serde_json::Value,
+    /// The provider's version tag of the rule, when it gives one: a delete
+    /// that sends it fails if the rule changed meanwhile.
+    pub etag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -901,8 +904,21 @@ pub trait MailProvider: Send + Sync {
         ))
     }
 
-    /// Delete a rule. A rule that is already gone is not an error.
-    async fn delete_server_rule(&self, _remote_id: &str) -> SyncResult<()> {
+    /// One rule by id; `None` when it is gone.
+    async fn get_server_rule(&self, _remote_id: &str) -> SyncResult<Option<RemoteRule>> {
+        Err(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        ))
+    }
+
+    /// Delete a rule. A rule that is already gone is not an error. With
+    /// `if_match` the provider refuses if the rule changed since
+    /// (`backend.errors.serverRules.changed`).
+    async fn delete_server_rule(
+        &self,
+        _remote_id: &str,
+        _if_match: Option<&str>,
+    ) -> SyncResult<()> {
         Err(SyncError::Permanent(
             "backend.errors.serverRules.unsupported".into(),
         ))

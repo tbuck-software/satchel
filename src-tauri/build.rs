@@ -278,6 +278,7 @@ const COMMANDS: &[&str] = &[
     "disable_api_server_rules",
     "sync_api_server_rules",
     "resolve_api_server_rule",
+    "acknowledge_gmail_matching",
     "list_webhooks",
     "upsert_webhook",
     "delete_webhook",

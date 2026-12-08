@@ -178,6 +178,7 @@ pub fn parse_filters(body: &str) -> SyncResult<Vec<RemoteRule>> {
         rules.push(RemoteRule {
             id: id.to_string(),
             body: filter.clone(),
+            etag: None,
         });
     }
     Ok(rules)

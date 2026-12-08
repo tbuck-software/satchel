@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use futures::future::BoxFuture;
 use serde_json::json;
 
 use super::*;
@@ -18,6 +19,13 @@ struct FakeApi {
     lose_answer: Mutex<bool>,
     /// A rule somebody else makes right after the first listing of a sync.
     after_first_list: Mutex<Option<RemoteRule>>,
+    /// Runs once, right after the first listing of a sync (a decision the
+    /// person makes while it runs).
+    on_first_list: Mutex<Option<BoxFuture<'static, ()>>>,
+    /// Rewrites a rule (id, new body) once the first delete has happened.
+    edit_after_delete: Mutex<Option<(String, Value)>>,
+    /// Ids whose delete is refused because their tag changed.
+    stale_tags: Mutex<Vec<String>>,
 }
 
 impl FakeApi {
@@ -34,6 +42,7 @@ impl FakeApi {
         self.rules.lock().unwrap().push(RemoteRule {
             id: id.into(),
             body,
+            etag: Some(format!("tag-{id}")),
         });
     }
     fn ids(&self) -> Vec<String> {
@@ -71,7 +80,21 @@ impl ServerRuleApi for FakeApi {
         if let Some(rule) = self.after_first_list.lock().unwrap().take() {
             self.rules.lock().unwrap().push(rule);
         }
+        let hook = self.on_first_list.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook.await;
+        }
         Ok(seen)
+    }
+    async fn get(&self, remote_id: &str) -> SyncResult<Option<RemoteRule>> {
+        self.calls.lock().unwrap().push(format!("get {remote_id}"));
+        Ok(self
+            .rules
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|rule| rule.id == remote_id)
+            .cloned())
     }
     async fn create(&self, body: &Value) -> SyncResult<String> {
         self.calls.lock().unwrap().push("create".into());
@@ -85,24 +108,37 @@ impl ServerRuleApi for FakeApi {
         self.rules.lock().unwrap().push(RemoteRule {
             id: id.clone(),
             body: body.clone(),
+            etag: Some(format!("tag-{id}")),
         });
         if std::mem::take(&mut *self.lose_answer.lock().unwrap()) {
             return Err(SyncError::Transient("connection reset".into()));
         }
         Ok(id)
     }
-    async fn delete(&self, remote_id: &str) -> SyncResult<()> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("delete {remote_id}"));
+    async fn delete(&self, remote_id: &str, if_match: Option<&str>) -> SyncResult<()> {
+        self.calls.lock().unwrap().push(format!(
+            "delete {remote_id} {}",
+            if_match.unwrap_or("no-tag")
+        ));
         if let Some(error) = self.delete_error.lock().unwrap().take() {
             return Err(error);
+        }
+        if self
+            .stale_tags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| id == remote_id)
+        {
+            return Err(SyncError::Permanent(REMOTE_CHANGED.into()));
         }
         self.rules
             .lock()
             .unwrap()
             .retain(|rule| rule.id != remote_id);
+        if let Some((id, body)) = self.edit_after_delete.lock().unwrap().take() {
+            self.edit(&id, |current| *current = body);
+        }
         Ok(())
     }
 }
@@ -170,8 +206,8 @@ async fn add_rule_at(
 
 async fn set_enabled(pool: &SqlitePool, enabled: bool) {
     sqlx::query(
-        "INSERT INTO provider_rule_accounts (account_id, enabled, generation, updated_at)
-         VALUES ('acc', ?1, 1, '2026-01-01')
+        "INSERT INTO provider_rule_accounts (account_id, enabled, generation, gmail_matching_ack_at, updated_at)
+         VALUES ('acc', ?1, 1, '2026-01-01', '2026-01-01')
          ON CONFLICT(account_id) DO UPDATE SET enabled = ?1, generation = generation + 1",
     )
     .bind(i64::from(enabled))
@@ -289,7 +325,13 @@ async fn an_edited_rule_replaces_its_copy_and_a_deleted_one_removes_it() {
         .await
         .unwrap();
     run(&pool, &api).await.unwrap();
-    assert_eq!(api.calls().iter().filter(|c| *c == "delete F1").count(), 1);
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| c.starts_with("delete F1"))
+            .count(),
+        1
+    );
     assert_eq!(api.ids(), ["F2"]);
 
     sqlx::query("DELETE FROM rules WHERE id = 'r1'")
@@ -364,7 +406,7 @@ async fn a_rule_that_was_there_before_is_never_adopted_or_deleted() {
 }
 
 #[tokio::test]
-async fn a_create_whose_answer_was_lost_is_adopted_once_and_not_duplicated() {
+async fn a_create_whose_answer_was_lost_is_never_adopted_and_waits_for_the_person() {
     let pool = pool().await;
     add_rule(&pool, "r1", from(A), &["mark_read"]).await;
     turn_on(&pool).await;
@@ -380,14 +422,57 @@ async fn a_create_whose_answer_was_lost_is_adopted_once_and_not_duplicated() {
     assert_eq!(link.attempt_ids(), ["old"], "what was there before");
 
     run(&pool, &api).await.unwrap();
-    assert_eq!(api.count("create"), 1, "adopted, not made again");
+    assert_eq!(api.count("create"), 1, "not made again");
     let link = links(&pool).await.remove(0);
-    assert_eq!(link.remote_id.as_deref(), Some("F1"));
-    assert!(!link.has_attempt());
+    assert!(link.remote_id.is_none(), "and not adopted");
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+    assert_eq!(api.count("delete"), 0);
+
+    // Retry forgets the attempt and makes the copy anew; the lost one stays.
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(
+        store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Retry)
+            .await
+            .unwrap()
+    );
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+    assert_eq!(links(&pool).await[0].remote_id.as_deref(), Some("F2"));
+    assert_eq!(api.ids(), ["old", "F1", "F2"]);
 }
 
 #[tokio::test]
-async fn turning_off_between_an_accepted_create_and_its_retry_does_not_orphan_the_rule() {
+async fn an_identical_foreign_rule_is_never_taken_for_a_lost_create() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    // The create fails before it lands; the same rule is made by hand meanwhile.
+    *api.create_error.lock().unwrap() = Some(SyncError::Transient("timeout".into()));
+    assert!(run(&pool, &api).await.is_err());
+    api.seed(
+        "theirs",
+        json!({"criteria": {"from": A}, "action": {"removeLabelIds": ["UNREAD"]}}),
+    );
+
+    run(&pool, &api).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert!(link.remote_id.is_none(), "never adopted by what it says");
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+    // Turning off and releasing never delete it.
+    set_enabled(&pool, false).await;
+    run(&pool, &api).await.unwrap();
+    let queue = crate::sync::queue::SyncQueue::new();
+    store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Release)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.ids(), ["theirs"]);
+    assert_eq!(api.count("delete"), 0);
+}
+
+#[tokio::test]
+async fn turning_off_after_a_lost_create_keeps_the_question_open_and_deletes_nothing() {
     let pool = pool().await;
     add_rule(&pool, "r1", from(A), &["mark_read"]).await;
     turn_on(&pool).await;
@@ -398,11 +483,14 @@ async fn turning_off_between_an_accepted_create_and_its_retry_does_not_orphan_th
 
     set_enabled(&pool, false).await;
     run(&pool, &api).await.unwrap();
-    assert!(
-        api.ids().is_empty(),
-        "adopted for the purpose, then removed"
+    assert_eq!(
+        api.ids(),
+        ["F1"],
+        "it may be its own, it may not: left alone"
     );
-    assert!(links(&pool).await.is_empty());
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+    assert!(link.holds_copy(), "never reported as cleaned up");
 }
 
 #[tokio::test]
@@ -600,7 +688,7 @@ async fn turning_off_right_after_a_gmail_edit_keeps_the_edited_filter() {
 }
 
 #[tokio::test]
-async fn a_rule_made_by_somebody_else_during_the_sync_is_not_adopted_later() {
+async fn a_rule_made_by_somebody_else_during_the_sync_is_never_deleted() {
     let pool = pool().await;
     add_rule(&pool, "r1", from(A), &["mark_read"]).await;
     turn_on(&pool).await;
@@ -609,16 +697,18 @@ async fn a_rule_made_by_somebody_else_during_the_sync_is_not_adopted_later() {
     *api.after_first_list.lock().unwrap() = Some(RemoteRule {
         id: "theirs".into(),
         body: json!({"criteria": {"from": A}, "action": {"removeLabelIds": ["UNREAD"]}}),
+        etag: None,
     });
     *api.lose_answer.lock().unwrap() = true;
     assert!(run(&pool, &api).await.is_err());
     assert_eq!(links(&pool).await[0].attempt_ids(), ["theirs"]);
 
     run(&pool, &api).await.unwrap();
-    assert_eq!(links(&pool).await[0].remote_id.as_deref(), Some("F1"));
+    assert!(links(&pool).await[0].remote_id.is_none());
     set_enabled(&pool, false).await;
     run(&pool, &api).await.unwrap();
-    assert_eq!(api.ids(), ["theirs"], "only its own copy was removed");
+    assert_eq!(api.ids().len(), 2, "neither is removed");
+    assert_eq!(api.count("delete"), 0);
 }
 
 #[tokio::test]
@@ -712,19 +802,35 @@ async fn stopping_to_manage_a_copy_does_not_upload_the_rule_again_until_it_is_ch
     let placed = placements(&rules, &opted, &[context]);
     assert!(placed[0].placement.server_account_ids.is_empty());
 
-    // Choosing it anew (off, then on) uploads it again.
+    // Turning the rule off and on again, or moving it out of this account's
+    // scope, does not lift the decision: only choosing it anew does (the
+    // command clears the marker), and deleting the rule ends it.
     sqlx::query("UPDATE rules SET run_on_server = 0")
         .execute(&pool)
         .await
         .unwrap();
     run(&pool, &api).await.unwrap();
-    assert!(links(&pool).await.is_empty());
-    sqlx::query("UPDATE rules SET run_on_server = 1")
+    sqlx::query("UPDATE rules SET run_on_server = 1, account_id = 'elsewhere'")
         .execute(&pool)
         .await
         .unwrap();
     run(&pool, &api).await.unwrap();
-    assert_eq!(api.count("create"), 2);
+    sqlx::query("UPDATE rules SET account_id = 'acc'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 1, "still not uploaded");
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_RELEASED)
+    );
+    sqlx::query("DELETE FROM provider_rule_links WHERE rule_id = 'r1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2, "chosen anew");
 }
 
 #[tokio::test]
@@ -1094,4 +1200,248 @@ async fn placements_say_where_each_rule_runs_for_the_rules_that_opted_in() {
     assert!(r3.eligible && r3.unsupported.is_none());
     assert!(r3.placement.actions.is_empty() && r3.placement.server_account_ids.is_empty());
     assert_eq!(find("r2").unsupported, r2.placement.local_reason);
+}
+
+#[tokio::test]
+async fn a_release_made_while_a_sync_runs_is_not_overwritten() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    api.edit("F1", |body| {
+        body["action"]["addLabelIds"] = json!(["TRASH"])
+    });
+    run(&pool, &api).await.unwrap();
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+
+    // The person lets go of the copy after the sync read its state.
+    let hook_pool = pool.clone();
+    *api.on_first_list.lock().unwrap() = Some(Box::pin(async move {
+        let queue = crate::sync::queue::SyncQueue::new();
+        store::resolve_conflict(&hook_pool, &queue, "acc", "r1", store::Resolution::Release)
+            .await
+            .unwrap();
+    }));
+    assert!(run(&pool, &api).await.is_err(), "the sync starts over");
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_RELEASED),
+        "the newer decision stands"
+    );
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 1);
+    assert_eq!(api.count("delete"), 0);
+}
+
+#[tokio::test]
+async fn a_stored_release_ends_only_with_the_rule() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    api.edit("F1", |body| {
+        body["action"]["addLabelIds"] = json!(["TRASH"])
+    });
+    run(&pool, &api).await.unwrap();
+    let queue = crate::sync::queue::SyncQueue::new();
+    store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Release)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    sqlx::query("UPDATE rules SET is_active = 0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(links(&pool).await.len(), 1, "an inactive rule keeps it");
+    sqlx::query("DELETE FROM rules WHERE id = 'r1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert!(links(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_copy_edited_while_the_one_before_it_is_deleted_is_kept() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    add_rule(&pool, "r2", from("b@x.test"), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.ids(), ["F1", "F2"]);
+
+    set_enabled(&pool, false).await;
+    // The list this sync read says F2 is untouched; it is edited as F1 goes.
+    *api.edit_after_delete.lock().unwrap() = Some((
+        "F2".into(),
+        json!({"criteria": {"from": "b@x.test"}, "action": {"addLabelIds": ["TRASH"]}}),
+    ));
+    run(&pool, &api).await.unwrap();
+    assert_eq!(
+        api.ids(),
+        ["F2"],
+        "the edited filter is not Satchel's to delete"
+    );
+    let links = links(&pool).await;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].rule_id, "r2");
+    assert_eq!(links[0].conflict.as_deref(), Some(store::CONFLICT_DRIFTED));
+}
+
+#[tokio::test]
+async fn a_delete_carries_the_providers_tag_and_a_changed_tag_keeps_the_rule() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    set_enabled(&pool, false).await;
+    api.stale_tags.lock().unwrap().push("F1".into());
+    run(&pool, &api).await.unwrap();
+    assert!(api.calls().contains(&"delete F1 tag-F1".to_string()));
+    assert_eq!(api.ids(), ["F1"], "refused: changed since it was read");
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+}
+
+#[tokio::test]
+async fn nothing_goes_to_gmail_before_the_person_confirmed_its_matching() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    sqlx::query(
+        "INSERT INTO provider_rule_accounts (account_id, enabled, generation, updated_at)
+         VALUES ('acc', 1, 1, '2026-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 0);
+    assert!(links(&pool).await.is_empty());
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(
+        store::accounts_to_sync(&mut conn).await.unwrap().is_empty(),
+        "and nothing is queued for it"
+    );
+    drop(conn);
+
+    store::acknowledge_gmail_matching(&pool, "acc")
+        .await
+        .unwrap();
+    bump(&pool).await;
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 1);
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(store::accounts_to_sync(&mut conn).await.unwrap(), ["acc"]);
+}
+
+#[tokio::test]
+async fn outlook_needs_no_gmail_confirmation() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    sqlx::query(
+        "INSERT INTO provider_rule_accounts (account_id, enabled, generation, updated_at)
+         VALUES ('acc', 1, 1, '2026-01-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(api.count("create"), 1);
+}
+
+fn stopper(sequence: i64) -> Value {
+    json!({"displayName": "Theirs", "sequence": sequence, "conditions": {"subjectContains": ["x"]}, "actions": {"stopProcessingRules": true}})
+}
+
+#[tokio::test]
+async fn a_new_stopping_rule_ahead_of_ours_is_a_conflict_and_the_baseline_stays() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(account(&pool).await.confirmed_order, ["F1"]);
+
+    api.seed("late", stopper(0));
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+    assert_eq!(
+        account(&pool).await.confirmed_order,
+        ["F1"],
+        "not confirmed until the person decides"
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(account(&pool).await.confirmed_order, ["F1"]);
+    assert_eq!(api.count("create"), 1);
+    assert_eq!(api.count("delete"), 0);
+}
+
+#[tokio::test]
+async fn a_stopping_rule_moved_in_front_of_ours_is_a_conflict() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    api.seed("stopper", stopper(99));
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(
+        links(&pool).await[0].conflict.is_none(),
+        "behind ours: fine"
+    );
+
+    api.edit("stopper", |body| body["sequence"] = json!(0));
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+}
+
+#[tokio::test]
+async fn mail_is_filed_by_the_destination_of_the_confirmed_copy() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["move_to_folder:f-bills"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    let files = |folder: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            store::rule_files_into(&mut conn, "acc", folder)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(files("f-bills").await);
+
+    // The rule now says Shops; the provider still holds the Bills copy.
+    sqlx::query("UPDATE rules SET actions = '[\"move_to_folder:f-shops\"]'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(files("f-bills").await);
+    assert!(!files("f-shops").await, "not confirmed yet");
+
+    // The replacement is made but its answer is lost: it may file mail.
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run(&pool, &api).await.is_err());
+    assert!(!files("f-bills").await);
+    assert!(files("f-shops").await);
 }

@@ -1437,21 +1437,80 @@ impl MailProvider for OutlookProvider {
             .ok_or_else(|| "outlook rule create returned no id".into())
     }
 
-    async fn delete_server_rule(&self, remote_id: &str) -> crate::sync::errors::SyncResult<()> {
+    async fn get_server_rule(
+        &self,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<crate::providers::traits::RemoteRule>> {
         let token = self.access_token().await?;
         let response = self
             .client
-            .delete(format!(
+            .get(format!(
                 "{}/me/mailFolders/inbox/messageRules/{remote_id}",
                 graph_api_base()
             ))
             .bearer_auth(token)
             .send()
             .await
+            .map_err(|err| format!("outlook rule read failed: {err}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let header_etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "outlook",
+                "rule read",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        let body: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| format!("outlook rule read parse failed: {err}"))?;
+        if body["id"].as_str() != Some(remote_id) {
+            return Err("outlook rule read parse failed: wrong rule".into());
+        }
+        let etag = header_etag.or_else(|| body["@odata.etag"].as_str().map(str::to_string));
+        Ok(Some(crate::providers::traits::RemoteRule {
+            id: remote_id.to_string(),
+            body,
+            etag,
+        }))
+    }
+
+    async fn delete_server_rule(
+        &self,
+        remote_id: &str,
+        if_match: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let token = self.access_token().await?;
+        let mut request = self
+            .client
+            .delete(format!(
+                "{}/me/mailFolders/inbox/messageRules/{remote_id}",
+                graph_api_base()
+            ))
+            .bearer_auth(token);
+        if let Some(etag) = if_match {
+            request = request.header(reqwest::header::IF_MATCH, etag);
+        }
+        let response = request
+            .send()
+            .await
             .map_err(|err| format!("outlook rule delete failed: {err}"))?;
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
+        }
+        if status == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Err(crate::sync::errors::SyncError::Permanent(
+                crate::server_rules::remote::REMOTE_CHANGED.into(),
+            ));
         }
         let text = response.text().await.unwrap_or_default();
         Err(crate::server_rules::remote::failure(

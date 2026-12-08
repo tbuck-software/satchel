@@ -105,6 +105,17 @@ export default {
                 }
             }
         },
+        "acknowledge_gmail_matching": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "act_on_tray_thread": {
             "kind": "object",
             "fields": {

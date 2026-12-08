@@ -27,6 +27,11 @@ export type ApiRulesAccountDto = {
      */
     cleanup_pending: boolean;
     /**
+     * Gmail only: the person confirmed that Gmail matches `from` on its own
+     * terms. Nothing is uploaded to the account before.
+     */
+    gmail_matching_acknowledged: boolean;
+    /**
      * Copies that need the person: changed at the provider, or unclear.
      */
     conflicts: Array<ApiRuleConflictDto>;

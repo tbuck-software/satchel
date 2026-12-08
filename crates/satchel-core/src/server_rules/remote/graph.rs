@@ -174,9 +174,16 @@ pub fn parse_rules(body: &str, rules: &mut Vec<RemoteRule>) -> SyncResult<Option
         rules.push(RemoteRule {
             id: id.to_string(),
             body: rule.clone(),
+            etag: rule["@odata.etag"].as_str().map(str::to_string),
         });
     }
-    Ok(value["@odata.nextLink"].as_str().map(str::to_string))
+    match &value["@odata.nextLink"] {
+        Value::Null => Ok(None),
+        Value::String(link) => Ok(Some(link.clone())),
+        _ => Err("outlook rules parse failed: nextLink is not a string"
+            .to_string()
+            .into()),
+    }
 }
 
 /// The highest `sequence` among the rules, so new ones run after them.

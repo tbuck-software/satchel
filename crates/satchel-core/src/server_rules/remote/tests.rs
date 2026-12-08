@@ -476,3 +476,18 @@ fn a_page_that_is_not_a_list_is_refused_rather_than_read_as_no_rules() {
         1
     );
 }
+
+#[test]
+fn a_next_link_that_is_not_a_string_is_an_error() {
+    let mut rules = Vec::new();
+    assert!(graph::parse_rules(r#"{"value": [], "@odata.nextLink": 5}"#, &mut rules).is_err());
+    assert!(graph::parse_rules(r#"{"value": [], "@odata.nextLink": {}}"#, &mut rules).is_err());
+    assert_eq!(
+        graph::parse_rules(r#"{"value": [], "@odata.nextLink": null}"#, &mut rules).unwrap(),
+        None
+    );
+    assert_eq!(
+        graph::parse_rules(r#"{"value": []}"#, &mut rules).unwrap(),
+        None
+    );
+}

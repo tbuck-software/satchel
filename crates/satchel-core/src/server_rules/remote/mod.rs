@@ -226,6 +226,8 @@ pub fn canonical(kind: ApiKind, body: &Value) -> Value {
 /// writes a sentence.
 pub const SCOPE_MISSING: &str = "backend.errors.serverRules.scopeMissing";
 pub const REMOTE_REJECTED: &str = "backend.errors.serverRules.remoteRejected";
+/// A rule changed on the provider between looking at it and deleting it.
+pub const REMOTE_CHANGED: &str = "backend.errors.serverRules.changed";
 
 /// Classify a rule API answer: a missing permission and a rejected rule are
 /// settled by the person, so they are permanent and carry their key; the rest
