@@ -318,10 +318,11 @@ pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
             match satchel_core::calendar::due::claim_due(&pool, chrono::Utc::now()).await {
                 Ok(due) => {
                     for reminder in due {
-                        crate::commands::notifications::show_notification(
+                        crate::commands::notifications::show_notification_with_id(
                             &app,
                             &reminder.title,
                             &calendar_reminder_body(&reminder),
+                            Some(stable_notification_id(&reminder)),
                         );
                         if let Err(err) = app.emit(
                             "calendar:reminder",
@@ -337,6 +338,15 @@ pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
                         ) {
                             warn!(target: "satchel::maintenance", "calendar reminder event failed: {err}");
                         }
+                        if let Err(err) = satchel_core::calendar::due::mark_delivered(
+                            &pool,
+                            &reminder,
+                            chrono::Utc::now(),
+                        )
+                        .await
+                        {
+                            warn!(target: "satchel::maintenance", "calendar reminder not confirmed: {err}");
+                        }
                     }
                 }
                 Err(err) => {
@@ -345,6 +355,15 @@ pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
             }
         }
     });
+}
+
+/// The same reminder always gets the same id, so showing it again after a
+/// crash replaces the earlier notification instead of stacking a second.
+fn stable_notification_id(reminder: &satchel_core::calendar::due::DueReminder) -> i32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (&reminder.event_id, &reminder.starts_at).hash(&mut hasher);
+    (hasher.finish() & 0x7fff_ffff) as i32
 }
 
 /// The notification text: when the event is, and where.

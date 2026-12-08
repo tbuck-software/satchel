@@ -40,7 +40,6 @@ import { useAliasesStore } from '@/stores/aliases';
 import { useConnectionStore } from '@/stores/connection';
 import { useContactsStore } from '@/stores/contacts';
 import { useDraftsStore } from '@/stores/drafts';
-import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useInvitesStore } from '@/stores/invites';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useMessagesStore } from '@/stores/messages';
@@ -56,6 +55,7 @@ import { useFollowUpsStore } from '@/stores/followUps';
 import { useComposerStore } from '@/stores/composer';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
+import type { CalendarReminderPayload } from '@/types/calendar';
 import { useQueueFailureToasts } from '@/composables/useQueueFailureToasts';
 import { openView } from '@/router/mailViews';
 import { runImapSyncOnce } from '@/composables/useMailSync';
@@ -192,14 +192,6 @@ function useNativeUiStrings(): void {
   );
 }
 
-/** Payload of the backend's `calendar:reminder` event. */
-interface CalendarReminderPayload {
-  event_id: string;
-  title: string;
-  starts_at: string;
-  all_day: boolean;
-}
-
 /**
  * Answer the backend's last question before it quits.
  *
@@ -265,7 +257,6 @@ export function useAppBootstrap(): void {
   const threadsStore = useThreadsStore();
   const messagesStore = useMessagesStore();
   const followUpsStore = useFollowUpsStore();
-  const calendarUi = useCalendarUiStore();
   const aliasesStore = useAliasesStore();
   const signaturesStore = useSignaturesStore();
   const templatesStore = useTemplatesStore();
@@ -1032,23 +1023,12 @@ export function useAppBootstrap(): void {
             // The native notification's click is not observable through the
             // plugin, so the in-app toast is the way to open the event.
             name: 'calendar:reminder',
-            register: () => mod.listen<CalendarReminderPayload>('calendar:reminder', (event) => {
+            register: () => mod.listen<CalendarReminderPayload>('calendar:reminder', async (event) => {
               const reminder = event.payload;
               if (!reminder?.event_id) return;
-              const title = reminder.title?.trim() || t('calendar.event.untitled');
-              const message = reminder.all_day
-                ? t('calendar.reminders.toast', { title })
-                : t('calendar.reminders.toastTimed', { title, time: d(new Date(reminder.starts_at), 'time') });
-              toast.info(message, {
-                timeout: 20_000,
-                action: {
-                  label: t('calendar.reminders.open'),
-                  handler: () => {
-                    calendarUi.focusEvent(reminder.event_id);
-                    void router.push({ name: 'calendar' });
-                  },
-                },
-              });
+              // Strings, store and toast load with the first reminder, not at startup.
+              const { showCalendarReminder } = await import('@/utils/calendarReminderToast');
+              showCalendarReminder(reminder, (name) => router.push({ name }));
             }),
           },
           {

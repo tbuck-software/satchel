@@ -1159,6 +1159,9 @@ function mockReminders(reminders: number[] | null | undefined): string | undefin
 }
 
 /** Google refuses a write until the account has granted the events scope. */
+/** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
+const mockDelegatedEvents = new Set<string>();
+
 function assertMockWritable(event: BackendCalendarEvent) {
   if (event.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
   if (event.source === 'google' && !googleScopes(event.account_id).includes(googleCalendarWriteScope)) {
@@ -1225,9 +1228,15 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   }
   const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
     && source.account_id === input.account_id);
-  const googleCalendar = !outlookCalendar && googleScopes(input.account_id).includes(googleCalendarWriteScope)
+  const googleSource = !outlookCalendar
     ? calendarSources.find((source) => source.source === 'google' && source.account_id === input.account_id)
     : undefined;
+  // As the backend: a synced Google calendar without the write grant refuses a
+  // new event instead of saving it locally behind the user's back.
+  if (googleSource && !googleScopes(input.account_id).includes(googleCalendarWriteScope)) {
+    throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+  }
+  const googleCalendar = googleSource;
   const target = outlookCalendar ?? googleCalendar;
   const source = outlookCalendar ? 'outlook' : googleCalendar ? 'google' : 'local';
   // Exchange keeps guests only on an event that invites them.
@@ -1333,6 +1342,16 @@ function mirrorGoogleCalendar(accountId: string): number {
       reminders: [60], response: null, attendees: [] as string[] },
     { id: 'offsite', uid: 'offsite@google.example', title: 'Team offsite planning', start: at(3, 16), end: at(3, 17),
       series: false, reminders: [] as number[], response: 'needsAction', attendees: ['lena@example.com'] },
+    // Organised by somebody else, guests may not modify: still answerable.
+    { id: 'guest', uid: 'guest@google.example', title: 'Planning (guest)', start: at(4, 9), end: at(4, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['lena@example.com'], readOnly: 1 },
+    // The invitation went to an alias of the account.
+    { id: 'alias', uid: 'alias@google.example', title: 'Invoice sync (alias)', start: at(5, 9), end: at(5, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['me+work@example.com'], readOnly: 1 },
+    // On somebody else's delegated calendar: no answer of the account's own.
+    { id: 'delegated', uid: 'delegated@google.example', title: 'Board (delegated)', start: at(6, 9), end: at(6, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: [] as string[], readOnly: 1,
+      delegated: true },
   ];
   for (const fixture of fixtures) {
     const id = `google-event-${accountId}-${fixture.id}`;
@@ -1340,10 +1359,11 @@ function mirrorGoogleCalendar(accountId: string): number {
     calendarEvents.push({
       id, account_id: accountId, uid: fixture.uid, title: fixture.title, description: null, location: null,
       starts_at: fixture.start, ends_at: fixture.end, all_day: 0, attendees_json: JSON.stringify(fixture.attendees),
-      source: 'google', collection_href: 'primary', read_only: 0, recurrence_instance: fixture.series ? 1 : 0,
+      source: 'google', collection_href: 'primary', read_only: fixture.readOnly ?? 0, recurrence_instance: fixture.series ? 1 : 0,
       rich_description: 0, reminders_json: JSON.stringify(fixture.reminders), response_status: fixture.response,
       created_at: today.toISOString(), updated_at: today.toISOString(),
     });
+    if (fixture.delegated) mockDelegatedEvents.add(id);
   }
   return calendarEvents.filter((event) => event.account_id === accountId && event.source === 'google').length;
 }
@@ -2881,7 +2901,14 @@ const handlers: Record<string, Handler> = {
     if (!['accepted', 'declined', 'tentative'].includes(String(response))) {
       throw new Error('backend.errors.calendarEditUnsupported');
     }
-    assertMockWritable(event);
+    if (!googleScopes(event.account_id).includes(googleCalendarWriteScope)) {
+      throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+    }
+    // A guest answers whatever the event lets guests modify; somebody else's
+    // delegated calendar has no entry of the account's own.
+    if (!event.response_status || mockDelegatedEvents.has(event.id)) {
+      throw new Error('backend.errors.calendarEventReadOnly');
+    }
     event.response_status = String(response);
     event.updated_at = new Date().toISOString();
     return { ...event };

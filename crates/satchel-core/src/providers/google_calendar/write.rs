@@ -21,6 +21,16 @@ pub fn write_granted(config_json: &str) -> bool {
     google_scope_granted(config_json, GOOGLE_CALENDAR_WRITE_SCOPE) == Some(true)
 }
 
+/// Whether this is a Gmail account that syncs its Google calendar (read access
+/// granted, or write access, which implies it).
+pub fn calendar_connected(config_json: &str) -> bool {
+    crate::utils::oauth::load_stored_oauth(config_json)
+        .ok()
+        .and_then(|stored| stored.provider)
+        .is_some_and(|provider| provider.eq_ignore_ascii_case(OAuthProvider::Gmail.as_str()))
+        && crate::utils::oauth::google_calendar_read_granted(config_json) == Some(true)
+}
+
 /// Why a write did not reach Google.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -430,27 +440,43 @@ impl Session {
         }
     }
 
-    /// Answer an invitation as the account itself.
+    /// Answer an invitation as the account itself. Only the account's own
+    /// attendee entry is sent (`attendeesOmitted`), which Google accepts from
+    /// any guest, whatever the event lets guests modify.
     pub(crate) async fn respond(
         &self,
         calendar_id: &str,
         event_id: &str,
         response: &str,
+        addresses: &[String],
         fallback: &[i64],
     ) -> Result<WrittenEvent, WriteError> {
         let current = self.get(calendar_id, event_id).await?;
-        let mut attendees = current["attendees"].as_array().cloned().unwrap_or_default();
+        let attendees = current["attendees"].as_array().cloned().unwrap_or_default();
+        let ours = |attendee: &Value| {
+            attendee["email"].as_str().is_some_and(|email| {
+                addresses
+                    .iter()
+                    .any(|own| own.eq_ignore_ascii_case(email.trim()))
+            })
+        };
+        // `self` names the calendar's owner, which on a delegated calendar is
+        // somebody else: the entry must also carry one of our addresses.
         let own = attendees
-            .iter_mut()
-            .find(|attendee| attendee["self"].as_bool() == Some(true))
+            .iter()
+            .find(|attendee| attendee["self"].as_bool() == Some(true) && ours(attendee))
+            .or_else(|| attendees.iter().find(|attendee| ours(attendee)))
             .ok_or(WriteError::Forbidden)?;
-        own["responseStatus"] = json!(response);
+        let email = own["email"].as_str().ok_or(WriteError::Forbidden)?;
         let etag = current["etag"].as_str();
         self.patch(
             calendar_id,
             event_id,
             etag,
-            &json!({ "attendees": attendees }),
+            &json!({
+                "attendees": [{ "email": email, "responseStatus": response }],
+                "attendeesOmitted": true,
+            }),
             true,
             fallback,
         )

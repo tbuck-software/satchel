@@ -188,6 +188,19 @@ pub fn google_scope_granted(config_json: &str, required: &str) -> Option<bool> {
     Some(scopes.split_whitespace().any(|scope| scope == required))
 }
 
+/// Whether the stored grant lets the calendar be read: `calendar.readonly`, or
+/// `calendar.events`, which a consent that dropped the read scope still holds.
+/// `None`: an older token that did not record its grants.
+pub fn google_calendar_read_granted(config_json: &str) -> Option<bool> {
+    let stored = load_stored_oauth(config_json).ok()?;
+    let scopes = stored.scope?;
+    Some(
+        scopes
+            .split_whitespace()
+            .any(|scope| scope == GOOGLE_CALENDAR_SCOPE || scope == GOOGLE_CALENDAR_WRITE_SCOPE),
+    )
+}
+
 /// A token response may omit scope only when it equals the authorization request.
 pub fn validate_google_grant(
     token: &mut OAuthTokenPayload,
@@ -209,7 +222,7 @@ pub fn validate_google_grant(
             Err("backend.errors.oauthCalendarPermissionRequired")
         }
         OAuthPurpose::CalendarWrite if !has(GOOGLE_CALENDAR_WRITE_SCOPE) => {
-            Err("backend.errors.oauthCalendarWritePermissionRequired")
+            Err("backend.errors.oauthCalendarPermissionRequired")
         }
         _ => Ok(()),
     }
@@ -1495,7 +1508,7 @@ mod tests {
         };
         assert_eq!(
             validate_google_grant(&mut token, &request),
-            Err("backend.errors.oauthCalendarWritePermissionRequired")
+            Err("backend.errors.oauthCalendarPermissionRequired")
         );
         token.scope = Some(format!(
             "{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_SCOPE} {GOOGLE_CALENDAR_WRITE_SCOPE}"

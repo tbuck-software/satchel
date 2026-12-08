@@ -126,11 +126,27 @@ describe('mock Google calendar write access', () => {
     expect((await events()).some((event) => event.id === dentist.id)).toBe(false);
   });
 
-  it('writes a new event to Google only with the write grant, to the local calendar before', async () => {
+  it('refuses a new Google event without the write grant instead of saving it locally', async () => {
     await sync();
-    expect(await save({ account_id: 'acc-google' })).toMatchObject({ source: 'local' });
+    await expect(save({ account_id: 'acc-google' })).rejects.toThrow('googleCalendarWriteAccessMissing');
+    expect((await events()).some((event) => event.source === 'local')).toBe(false);
     await grantWrite();
     expect(await save({ account_id: 'acc-google', title: 'Synced' })).toMatchObject({ source: 'google', collection_href: 'primary' });
+  });
+
+  it('lets an ordinary guest, an alias invitation and nobody else answer', async () => {
+    await sync();
+    await grantWrite();
+    const guest = (await events()).find((event) => event.title === 'Planning (guest)')!;
+    expect(guest.read_only).toBe(1);
+    expect(await sendCommand('respond_to_calendar_event', { id: guest.id, response: 'accepted' }))
+      .toMatchObject({ response_status: 'accepted' });
+    const alias = (await events()).find((event) => event.title === 'Invoice sync (alias)')!;
+    expect(await sendCommand('respond_to_calendar_event', { id: alias.id, response: 'declined' }))
+      .toMatchObject({ response_status: 'declined' });
+    const delegated = (await events()).find((event) => event.title === 'Board (delegated)')!;
+    await expect(sendCommand('respond_to_calendar_event', { id: delegated.id, response: 'accepted' }))
+      .rejects.toThrow('calendarEventReadOnly');
   });
 
   it('keeps Google instances as rows: this changes one, following changes the later ones', async () => {

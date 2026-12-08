@@ -49,6 +49,9 @@ useDismissableOnTop(() => state.pending !== null, () => answer(null));
               <small v-if="scope === 'this'">{{ $t('calendar.scope.thisHint') }}</small>
               <small v-else-if="scope === 'following'">{{ $t('calendar.scope.followingHint') }}</small>
               <small v-else>{{ $t('calendar.scope.allHint') }}</small>
+              <small
+                v-if="scope === 'following' && state.pending.action === 'edit' && (state.pending.source === 'google' || state.pending.source === 'outlook')"
+              >{{ $t('calendar.scope.followingCaveat') }}</small>
             </span>
           </label>
         </fieldset>

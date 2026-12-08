@@ -26,10 +26,10 @@ import {
   REMINDER_PRESETS,
   isPresetReminder,
   joinReminder,
-  reminderLabel,
   splitReminder,
   type ReminderUnit,
 } from '@/utils/reminders';
+import { reminderLabel } from '@/utils/reminderLabel';
 
 // Free/busy loads with the first timed event someone edits, not with the calendar.
 const AvailabilityStrip = defineAsyncComponent(() => import('./AvailabilityStrip.vue'));

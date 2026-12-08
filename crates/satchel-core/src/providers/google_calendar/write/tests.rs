@@ -330,6 +330,10 @@ async fn an_answer_changes_only_the_accounts_own_response() {
         _ => {
             let mut event = request.body.clone();
             event["id"] = json!("evt");
+            event["attendees"] = json!([{
+                "email": "me@example.com", "self": true,
+                "responseStatus": request.body["attendees"][0]["responseStatus"],
+            }]);
             event["etag"] = json!("\"e3\"");
             event["iCalUID"] = json!("evt@google.com");
             event["summary"] = json!("Lunch");
@@ -341,7 +345,13 @@ async fn an_answer_changes_only_the_accounts_own_response() {
     .await;
     let written = fake
         .session()
-        .respond("cal", "evt", "declined", &[])
+        .respond(
+            "cal",
+            "evt",
+            "declined",
+            &["Me@Example.com".to_string()],
+            &[],
+        )
         .await
         .unwrap();
     assert_eq!(written.event.response_status.as_deref(), Some("declined"));
@@ -351,8 +361,65 @@ async fn an_answer_changes_only_the_accounts_own_response() {
         .find(|r| r.method == "PATCH")
         .unwrap();
     assert_eq!(patch.header("if-match"), Some("\"e2\""));
-    assert_eq!(patch.body["attendees"][0]["responseStatus"], "accepted");
-    assert_eq!(patch.body["attendees"][1]["responseStatus"], "declined");
+    // Only the account's own entry travels, so other guests stay untouched.
+    assert_eq!(
+        patch.body["attendees"],
+        json!([{ "email": "me@example.com", "responseStatus": "declined" }])
+    );
+    assert_eq!(patch.body["attendeesOmitted"], true);
+}
+
+async fn invited_to_a_calendar(owner_is_us: bool) -> Fake {
+    let route = move |request: &Request| match request.method.as_str() {
+        "GET" => (
+            200,
+            json!({
+                "id": "evt", "etag": "\"e2\"", "iCalUID": "evt@google.com", "summary": "Lunch",
+                "start": { "dateTime": "2026-12-08T12:00:00Z" },
+                "end": { "dateTime": "2026-12-08T13:00:00Z" },
+                "organizer": { "email": "boss@example.com" },
+                "guestsCanModify": false,
+                "attendees": [
+                    { "email": "boss@example.com", "responseStatus": "accepted" },
+                    { "email": if owner_is_us { "alias@example.com" } else { "owner@example.com" },
+                      "self": true, "responseStatus": "needsAction" }
+                ],
+            }),
+        ),
+        _ => (200, request.body.clone()),
+    };
+    Fake::start(route).await
+}
+
+#[tokio::test]
+async fn an_alias_of_the_account_may_answer_but_a_delegated_calendar_owner_may_not() {
+    let aliased = invited_to_a_calendar(true).await;
+    let answered = aliased
+        .session()
+        .respond(
+            "cal",
+            "evt",
+            "accepted",
+            &["alias@example.com".to_string()],
+            &[],
+        )
+        .await;
+    assert!(answered.is_ok());
+
+    let delegated = invited_to_a_calendar(false).await;
+    let refused = delegated
+        .session()
+        .respond(
+            "cal",
+            "evt",
+            "accepted",
+            &["me@example.com".to_string()],
+            &[],
+        )
+        .await;
+    assert!(matches!(refused, Err(WriteError::Forbidden)));
+    // Nothing was sent for somebody else's calendar.
+    assert!(delegated.requests().iter().all(|r| r.method == "GET"));
 }
 
 #[tokio::test]

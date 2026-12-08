@@ -18,3 +18,11 @@ export type BackendCalendarSource = WireCalendarSourceRecord;
 export type BackendGoogleCalendarSyncSummary = WireGoogleCalendarSyncSummary;
 
 export type BackendTrayCalendarEvent = OptionalWireFields<WireTrayCalendarEventDto, 'location'>;
+
+/** Payload of the backend's `calendar:reminder` event. */
+export interface CalendarReminderPayload {
+  event_id: string;
+  title: string;
+  starts_at: string;
+  all_day: boolean;
+}

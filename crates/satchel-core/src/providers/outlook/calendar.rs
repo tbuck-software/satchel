@@ -1291,13 +1291,34 @@ pub async fn create_event_in(
     fields: &EventFields<'_>,
     invite: &[String],
 ) -> Result<WrittenEvent, WriteError> {
+    create_event_with(
+        pool,
+        account_id,
+        calendar_id,
+        fields,
+        invite,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+}
+
+/// Like [`create_event_in`], with the client's `transactionId`: Graph answers
+/// a repeated one with the event it already made, so a retry cannot duplicate.
+pub async fn create_event_with(
+    pool: &SqlitePool,
+    account_id: &str,
+    calendar_id: Option<&str>,
+    fields: &EventFields<'_>,
+    invite: &[String],
+    transaction_id: &str,
+) -> Result<WrittenEvent, WriteError> {
     let graph = connect_for_write(pool, account_id).await?;
     let calendar_id = match calendar_id {
         Some(id) => id.to_string(),
         None => graph.default_calendar_id().await?,
     };
     let url = graph.url(&["me", "calendars", &calendar_id, "events"])?;
-    let body = create_body(fields, invite, &uuid::Uuid::new_v4().to_string());
+    let body = create_body(fields, invite, transaction_id);
     let response = send_waiting_out_throttling(
         || {
             graph
@@ -1421,6 +1442,8 @@ pub struct SeriesMaster {
     pub event: MirroredEvent,
     /// Graph's `recurrence` object of the master.
     pub recurrence: Value,
+    /// The start an instance replaced (`originalStart`); `None` for a master.
+    pub original_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The series `remote_id` is an occurrence of (or the event itself, when it is
@@ -1433,7 +1456,7 @@ pub async fn series_master(
     let graph = connect_for_write(pool, account_id).await?;
     let mut url = graph.url(&["me", "events", remote_id])?;
     url.query_pairs_mut()
-        .append_pair("$select", "id,type,seriesMasterId");
+        .append_pair("$select", "id,type,seriesMasterId,originalStart");
     let response = send_waiting_out_throttling(
         || graph.request(reqwest::Method::GET, url.clone()),
         "calendar series",
@@ -1441,6 +1464,10 @@ pub async fn series_master(
     .await?;
     let response = accepted(response, "calendar series").await?;
     let head: Value = parse(response, "calendar series").await?;
+    let original_start = head["originalStart"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&chrono::Utc));
     let master_id = match head["type"].as_str() {
         Some("seriesMaster") => remote_id.to_string(),
         _ => match head["seriesMasterId"].as_str() {
@@ -1463,7 +1490,11 @@ pub async fn series_master(
     let event = map_event(account_id, true, event).ok_or_else(|| {
         SyncError::Transient("outlook series master returned an event without a start".into())
     })?;
-    Ok(Some(SeriesMaster { event, recurrence }))
+    Ok(Some(SeriesMaster {
+        event,
+        recurrence,
+        original_start,
+    }))
 }
 
 /// How many occurrences of a series start in `[from, before)`.

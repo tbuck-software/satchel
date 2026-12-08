@@ -454,15 +454,18 @@ fn escape_body_markup(text: &str) -> String {
 }
 
 pub fn show_notification(app: &AppHandle, title: &str, body: &str) {
+    show_notification_with_id(app, title, body, None);
+}
+
+/// Like [`show_notification`]; a given `id` replaces an earlier notification with it.
+pub fn show_notification_with_id(app: &AppHandle, title: &str, body: &str, id: Option<i32>) {
     let title = decode_html_entities(title);
     let body = notification_body(&decode_html_entities(body));
-    if let Err(err) = app
-        .notification()
-        .builder()
-        .title(&title)
-        .body(&body)
-        .show()
-    {
+    let mut builder = app.notification().builder().title(&title).body(&body);
+    if let Some(id) = id {
+        builder = builder.id(id);
+    }
+    if let Err(err) = builder.show() {
         tracing::warn!(target: "notify", "failed: {err}");
     }
 }

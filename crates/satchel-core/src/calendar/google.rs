@@ -3,11 +3,14 @@
 //! The mirror holds one row per occurrence (`singleEvents=true`), so a change
 //! to a series goes to the series' master and the mirror is read again.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use chrono_tz::Tz;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use super::{normalize_attendees, parse_calendar_time, shifted, Plan, RecurrenceScope, SaveError};
+use super::{
+    normalize_attendees, parse_calendar_time, shifted_wall, Plan, RecurrenceScope, SaveError,
+};
 use crate::calendar::{reminders, series};
 use crate::db::calendar::{
     google_event_write, CalendarError, CalendarEventEditState, CalendarEventRecord,
@@ -77,6 +80,7 @@ fn fields<'a>(
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     recurrence: Option<&'a [String]>,
+    zone: Tz,
 ) -> EventFields<'a> {
     EventFields {
         title: plan.title,
@@ -85,7 +89,7 @@ fn fields<'a>(
         starts_at,
         ends_at,
         all_day: plan.input.all_day,
-        zone: plan.zone,
+        zone,
         attendees: &plan.attendees,
         reminders: plan.reminders.as_deref(),
         recurrence,
@@ -119,7 +123,13 @@ pub(super) async fn save_new(
     let recurrence = plan.rrule().map(|rule| vec![format!("RRULE:{rule}")]);
     let invite = plan.input.send_invites;
     let body = api::create_body(
-        &fields(plan, plan.starts_at, plan.ends_at, recurrence.as_deref()),
+        &fields(
+            plan,
+            plan.starts_at,
+            plan.ends_at,
+            recurrence.as_deref(),
+            plan.zone,
+        ),
         invite,
         &api::new_event_id(),
     );
@@ -169,7 +179,13 @@ pub(super) async fn save_edit(
     };
     if scope == RecurrenceScope::This {
         let recurrence = plan.rrule().map(|rule| vec![format!("RRULE:{rule}")]);
-        let fields = fields(plan, plan.starts_at, plan.ends_at, recurrence.as_deref());
+        let fields = fields(
+            plan,
+            plan.starts_at,
+            plan.ends_at,
+            recurrence.as_deref(),
+            plan.zone,
+        );
         let view = view(event);
         if api::changes_rich_description(&view, &fields) {
             return Err(SaveError::Validation(
@@ -208,14 +224,18 @@ pub(super) async fn save_edit(
     };
     let master_start =
         parse_calendar_time(&series.event.event.starts_at, series.event.event.all_day)?;
+    // A moved instance still belongs to the rule at the start it replaced;
+    // Google names it in the instance id.
+    let boundary = original_start(&event_id, series.event.event.all_day).unwrap_or(own_start);
     let scope = match scope {
-        RecurrenceScope::Following if own_start <= master_start => RecurrenceScope::All,
+        RecurrenceScope::Following if boundary <= master_start => RecurrenceScope::All,
         other => other,
     };
     let span = plan.ends_at.signed_duration_since(plan.starts_at);
+    let zone = series.zone.unwrap_or(plan.zone);
     match scope {
         RecurrenceScope::All => {
-            let start = shifted(master_start, own_start, plan.starts_at)?;
+            let start = shifted_wall(master_start, boundary, plan.starts_at, zone)?;
             let end = start
                 .checked_add_signed(span)
                 .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))?;
@@ -230,7 +250,7 @@ pub(super) async fn save_edit(
                 rich_description: mapped.rich_description,
                 reminders: reminders::from_json(mapped.reminders_json.as_deref()),
             };
-            let fields = fields(plan, start, end, None);
+            let fields = fields(plan, start, end, None, zone);
             if api::changes_rich_description(&master_view, &fields) {
                 return Err(SaveError::Validation(
                     "backend.errors.calendarRichDescriptionReadOnly",
@@ -261,13 +281,13 @@ pub(super) async fn save_edit(
                 .cloned()
                 .ok_or(SaveError::Validation(UNSUPPORTED))?;
             let all_day = series.event.event.all_day;
-            let until = until_before(own_start, all_day)?;
+            let until = until_before(boundary, all_day)?;
             // A COUNT carries on with what is left; a new rule replaces it.
             let carried = match (plan.rrule(), series::rrule_count(&own_rule)) {
                 (Some(rule), _) => format!("RRULE:{rule}"),
                 (None, Some(count)) => {
                     let before = match session
-                        .occurrences_before(&calendar_id, &series.id, master_start, own_start)
+                        .occurrences_before(&calendar_id, &series.id, master_start, boundary)
                         .await
                     {
                         Ok(before) => before,
@@ -282,12 +302,20 @@ pub(super) async fn save_edit(
                 (None, None) => own_rule.clone(),
             };
             let created_lines = [carried];
+            // The same split always creates the same event, so a retry after a
+            // half-finished attempt finds it (409) instead of adding a second.
+            let next_id = continuation_id(&series.id, boundary);
             let body = api::create_body(
-                &fields(plan, plan.starts_at, plan.ends_at, Some(&created_lines)),
+                &fields(
+                    plan,
+                    plan.starts_at,
+                    plan.ends_at,
+                    Some(&created_lines),
+                    zone,
+                ),
                 false,
-                &api::new_event_id(),
+                &next_id,
             );
-            // The new series first: a failure then leaves nothing missing.
             if let Err(error) = session.create(&calendar_id, &body, false, &stored).await {
                 return Err(remote_error(pool, account_id, error).await);
             }
@@ -303,6 +331,8 @@ pub(super) async fn save_edit(
                 )
                 .await
             {
+                // Two live series must not outlast the failure: take the new one back.
+                let _ = session.delete(&calendar_id, &next_id, None, false).await;
                 return Err(remote_error(pool, account_id, error).await);
             }
         }
@@ -317,6 +347,8 @@ pub(super) async fn save_edit(
 /// The series an occurrence belongs to.
 struct Series {
     id: String,
+    /// The recurrence zone the master was written in.
+    zone: Option<Tz>,
     event: WrittenEvent,
     recurrence: Vec<String>,
 }
@@ -363,12 +395,36 @@ async fn master_of(
                 .collect()
         })
         .unwrap_or_default();
+    let zone = master["start"]["timeZone"]
+        .as_str()
+        .and_then(crate::calendar::zones::iana);
     let event = api::written(account_id, &master, calendar_id, fallback)?;
     Ok(Series {
         id,
+        zone,
         event,
         recurrence,
     })
+}
+
+/// The start an instance replaced: Google ends its id in it (`<master>_<UTC start>`).
+fn original_start(event_id: &str, all_day: bool) -> Option<DateTime<Utc>> {
+    let (_, stamp) = event_id.rsplit_once('_')?;
+    if all_day {
+        let date = chrono::NaiveDate::parse_from_str(stamp, "%Y%m%d").ok()?;
+        return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
+    }
+    NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ")
+        .ok()
+        .map(|naive| naive.and_utc())
+}
+
+/// Id of the continuation of `master` split at `boundary`. Google accepts
+/// lower-case base32hex, which hex is.
+fn continuation_id(master: &str, boundary: DateTime<Utc>) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{master}\0{}", boundary.to_rfc3339()).as_bytes());
+    crate::utils::hex::lower_hex(&digest)[..32].to_string()
 }
 
 /// UNTIL for a series that ends just before `at`: a date for all-day events.
@@ -460,6 +516,7 @@ pub(super) async fn delete(
         Err(error) => return Err(remote_error(pool, account_id, error).await),
     };
     let own_start = parse_calendar_time(&edit.event.starts_at, edit.event.all_day == 1)?;
+    let own_start = original_start(&event_id, series.event.event.all_day).unwrap_or(own_start);
     let master_start =
         parse_calendar_time(&series.event.event.starts_at, series.event.event.all_day)?;
     let result = if scope == RecurrenceScope::All || own_start <= master_start {
@@ -512,12 +569,63 @@ pub(super) async fn respond(
     let (event_id, calendar_id) = remote_ids(edit)?;
     let session = connect(pool, account_id).await?;
     let stored = reminders::from_json(edit.event.reminders_json.as_deref()).unwrap_or_default();
+    let addresses = super::availability::account_addresses(pool, account_id)
+        .await
+        .map_err(|error| SaveError::Remote(error.to_string()))?;
     let written = match session
-        .respond(&calendar_id, &event_id, response, &stored)
+        .respond(&calendar_id, &event_id, response, &addresses, &stored)
         .await
     {
         Ok(written) => written,
         Err(error) => return Err(remote_error(pool, account_id, error).await),
     };
     mirror(pool, account_id, &written, Some(edit)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(value: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(value)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    #[test]
+    fn an_instance_id_names_the_start_it_replaced() {
+        assert_eq!(
+            original_start("abc_20260414T140000Z", false),
+            Some(at("2026-04-14T14:00:00Z"))
+        );
+        assert_eq!(
+            original_start("abc_20260414", true),
+            Some(at("2026-04-14T00:00:00Z"))
+        );
+        assert_eq!(original_start("abc", false), None);
+    }
+
+    #[test]
+    fn the_continuation_id_is_stable_and_valid_for_google() {
+        let first = continuation_id("master", at("2026-04-14T14:00:00Z"));
+        assert_eq!(first, continuation_id("master", at("2026-04-14T14:00:00Z")));
+        assert_ne!(first, continuation_id("master", at("2026-04-21T14:00:00Z")));
+        assert!(first.len() == 32 && first.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn a_whole_series_shift_keeps_the_wall_clock_across_daylight_saving() {
+        let zone: Tz = "Europe/Berlin".parse().unwrap();
+        // Master in winter (09:00 local = 08:00Z); the edited occurrence is in
+        // summer and moves from 09:00 to 10:00 local (07:00Z to 08:00Z).
+        let moved = shifted_wall(
+            at("2026-03-03T08:00:00Z"),
+            at("2026-04-14T07:00:00Z"),
+            at("2026-04-14T08:00:00Z"),
+            zone,
+        )
+        .unwrap();
+        // 10:00 local in winter is 09:00Z.
+        assert_eq!(moved, at("2026-03-03T09:00:00Z"));
+    }
 }

@@ -163,10 +163,7 @@ async fn stored_calendar_grant(
     };
     let config = crate::accounts::decrypt_account_config(account_id, &stored)
         .map_err(|err| crate::sync::errors::SyncError::Permanent(err).encoded())?;
-    Ok(crate::utils::oauth::google_scope_granted(
-        &config,
-        crate::utils::oauth::GOOGLE_CALENDAR_SCOPE,
-    ))
+    Ok(crate::utils::oauth::google_calendar_read_granted(&config))
 }
 
 #[derive(Debug, Clone)]
@@ -236,11 +233,7 @@ pub async fn sync_account(pool: &SqlitePool, account_id: &str) -> Result<usize, 
     .map_err(|err| err.encoded())?;
     // The grant comes from the config the refresh returned: a reconnect after
     // the stored row was read may have added or withdrawn calendar access.
-    if crate::utils::oauth::google_scope_granted(
-        &config,
-        crate::utils::oauth::GOOGLE_CALENDAR_SCOPE,
-    ) == Some(false)
-    {
+    if crate::utils::oauth::google_calendar_read_granted(&config) == Some(false) {
         return Ok(0);
     }
     let token = access_token_from_account_config(OAuthProvider::Gmail, &config)
@@ -330,11 +323,7 @@ pub async fn free_busy(
     )
     .await
     .map_err(|err| err.encoded())?;
-    if crate::utils::oauth::google_scope_granted(
-        &config,
-        crate::utils::oauth::GOOGLE_CALENDAR_SCOPE,
-    ) == Some(false)
-    {
+    if crate::utils::oauth::google_calendar_read_granted(&config) == Some(false) {
         return Ok(answers);
     }
     let token = access_token_from_account_config(OAuthProvider::Gmail, &config)

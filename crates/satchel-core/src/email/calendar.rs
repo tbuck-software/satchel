@@ -492,24 +492,7 @@ fn resolve_in_zone(
 /// Exchange and Outlook still emit Windows zone names, and some servers prefix
 /// the identifier with a solidus per RFC 5545's "globally unique" form.
 pub(crate) fn normalize_tzid(tzid: &str) -> String {
-    let trimmed = tzid.trim().trim_start_matches('/');
-    let candidate = trimmed
-        .strip_prefix("Customized Time Zone/")
-        .unwrap_or(trimmed);
-
-    match candidate {
-        "W. Europe Standard Time"
-        | "Romance Standard Time"
-        | "Central Europe Standard Time"
-        | "Central European Standard Time" => "Europe/Berlin".to_string(),
-        "GMT Standard Time" => "Europe/London".to_string(),
-        "Eastern Standard Time" => "America/New_York".to_string(),
-        "Central Standard Time" => "America/Chicago".to_string(),
-        "Mountain Standard Time" => "America/Denver".to_string(),
-        "Pacific Standard Time" => "America/Los_Angeles".to_string(),
-        "UTC" | "GMT" => "UTC".to_string(),
-        other => other.to_string(),
-    }
+    crate::calendar::zones::iana_name(tzid)
 }
 
 pub(crate) fn local_to_utc(naive: chrono::NaiveDateTime) -> Option<chrono::DateTime<chrono::Utc>> {

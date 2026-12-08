@@ -197,6 +197,7 @@ function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
 
 function createAt(date: Date, anchorBox: AnchorBox) {
   selected.value = null;
+  void refreshWriteGrant(newEventAccountId.value);
   quick.value = { draft: emptyDraft(date), anchor: anchorBox };
 }
 
@@ -362,6 +363,17 @@ const writeAccessMissing = computed(() => {
     && writeGranted.value[accountId!] === false;
 });
 
+const quickWriteAccessMissing = computed(() => {
+  const accountId = newEventAccountId.value;
+  return Boolean(quick.value) && Boolean(accountId) && isGoogleCalendarAccount(accountId)
+    && writeGranted.value[accountId!] === false;
+});
+
+async function grantFromQuick() {
+  const accountId = newEventAccountId.value;
+  if (accountId) await grantWriteAccess(accountId);
+}
+
 async function grantFromEditor() {
   const accountId = editorAccountId.value;
   if (accountId) await grantWriteAccess(accountId);
@@ -377,8 +389,8 @@ watch(() => invites.events, () => {
 });
 
 async function showFocusedEvent(id: string) {
-  const item = allItems.value.find((entry) => entry.kind === 'event'
-    && (entry.id === id || entry.id.startsWith(`${id}#occ:`)));
+  // An imported invitation reminds too, and it is an item of its own kind.
+  const item = allItems.value.find((entry) => entry.id === id || entry.id.startsWith(`${id}#occ:`));
   if (!item) return;
   calendarUi.focusEvent(null);
   calendarUi.setAnchor(item.start);
@@ -389,11 +401,12 @@ async function showFocusedEvent(id: string) {
 }
 
 /**
- * The backend refreshed the account's Outlook calendar before it refused the
+ * The backend refreshed the account's Outlook or Google calendar before it refused the
  * write; show that version, so reopening the event retries against it.
  */
 async function reloadAfterRemoteConflict(err: unknown) {
-  if (backendErrorKey(err) !== 'backend.errors.outlookEventChangedRemotely') return;
+  const key = backendErrorKey(err);
+  if (key !== 'backend.errors.outlookEventChangedRemotely' && key !== 'backend.errors.googleEventChangedRemotely') return;
   try {
     await invites.load();
   } catch {
@@ -439,13 +452,13 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
   // One occurrence of a series asks which part the change reaches.
   let scope: RecurrenceScope = 'this';
   if (payload.id && draft?.occurrence) {
-    const picked = await scopeQuestion.ask('edit');
+    const picked = await scopeQuestion.ask('edit', invites.events.find((event) => event.id === payload.id)?.source);
     if (!picked) return false;
     scope = picked;
   }
   saving.value = true;
   try {
-    await invites.createEvent({
+    const write = () => invites.createEvent({
       id: payload.id,
       expectedUpdatedAt: payload.expectedUpdatedAt,
       accountId,
@@ -462,6 +475,20 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
       recurrence: payload.recurrence,
       timeZone: payload.timeZone,
     });
+    try {
+      await write();
+    } catch (err) {
+      // The draft stays; with consent the same write is sent once more.
+      if (backendErrorKey(err) !== WRITE_ACCESS_MISSING) throw err;
+      writeGranted.value = { ...writeGranted.value, [accountId]: false };
+      const confirmed = await ask({
+        title: t('calendar.writeAccess.confirmTitle'),
+        body: t('calendar.writeAccess.confirmBody'),
+        confirmLabel: t('calendar.writeAccess.grant'),
+      });
+      if (!confirmed || !await grantWriteAccess(accountId)) throw err;
+      await write();
+    }
     if (editorDraft.value === draft) editorDraft.value = null;
     toast.success(t(payload.id ? 'calendar.toast.eventUpdated' : 'calendar.toast.eventCreated'));
     return true;
@@ -648,8 +675,10 @@ function onKeydown(event: KeyboardEvent) {
         :key="quick.draft.start.getTime()"
         :draft="quick.draft"
         :saving="saving"
+        :write-access-missing="quickWriteAccessMissing"
         @save="quickSave"
         @more="quickMore"
+        @grant-write="grantFromQuick"
       />
     </CalendarPopover>
     <EventEditorDialog

@@ -11,6 +11,18 @@ const LATE_MINUTES: i64 = 5;
 const GRACE_HOURS: i64 = 24;
 /// Log entries older than this can go: no reminder reaches back that far.
 const LOG_DAYS: i64 = 2;
+/// A claimed reminder nobody confirmed as delivered is offered again after this.
+const RETRY_AFTER_SECONDS: i64 = 90;
+/// Rows read per query; the scan continues from a cursor until it is exhausted.
+const BATCH: i64 = 500;
+
+/// The log row of one claimed reminder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimKey {
+    pub log_id: String,
+    pub occurrence_at: String,
+    pub minutes: i64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueReminder {
@@ -22,6 +34,8 @@ pub struct DueReminder {
     pub ends_at: String,
     pub all_day: bool,
     pub minutes: i64,
+    /// Log rows to confirm with [`mark_delivered`] once the notification is out.
+    pub claimed: Vec<ClaimKey>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -43,37 +57,51 @@ struct Start {
     starts_at: String,
     ends_at: String,
     event_id: String,
+    /// The occurrence's own alarms, when its override VEVENT carries any.
+    alarms: Option<Vec<i64>>,
 }
 
+/// An all-day event starts at midnight of the viewer's day.
 fn instant(text: &str, all_day: bool) -> Option<DateTime<Utc>> {
     if all_day || text.len() == 10 {
-        return NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d")
+        let midnight = NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d")
             .ok()?
-            .and_hms_opt(0, 0, 0)
-            .map(|time| time.and_utc());
+            .and_hms_opt(0, 0, 0)?;
+        return crate::email::calendar::local_to_utc(midnight);
     }
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|time| time.with_timezone(&Utc))
 }
 
+/// The alarms an override VEVENT carries itself; `None` when it has none.
+fn override_alarms(block: &str) -> Option<Vec<i64>> {
+    let minutes = reminders::parse_event_alarms(block);
+    (!minutes.is_empty()).then_some(minutes)
+}
+
+fn is_series_source(source: &str) -> bool {
+    matches!(source, "local" | "caldav" | "invite")
+}
+
 /// The starts that can have a reminder due around `now`.
 fn starts(row: &Candidate, now: DateTime<Utc>) -> Vec<Start> {
     let all_day = row.all_day == 1;
-    let series_raw = row
+    // The master VEVENT decides whether this is a series; a stray "RRULE" in
+    // a description or an override does not make a single event one.
+    let expanded = row
         .raw_ics
         .as_deref()
-        .filter(|raw| matches!(row.source.as_str(), "local" | "caldav") && raw.contains("RRULE"));
-    if let Some(raw) = series_raw {
-        let after = now - Duration::days(1);
-        let Some(found) = crate::email::calendar::recurrence_occurrences_within(
-            raw,
-            after,
-            100,
-            reminders::MAX_LEAD_MINUTES / (24 * 60) + 2,
-        ) else {
-            return Vec::new();
-        };
+        .filter(|_| is_series_source(&row.source))
+        .and_then(|raw| {
+            crate::email::calendar::recurrence_occurrences_within(
+                raw,
+                now - Duration::days(1),
+                100,
+                reminders::MAX_LEAD_MINUTES / (24 * 60) + 2,
+            )
+        });
+    if let Some(found) = expanded {
         return found
             .into_iter()
             .filter_map(|occurrence| {
@@ -86,6 +114,10 @@ fn starts(row: &Candidate, now: DateTime<Utc>) -> Vec<Start> {
                     at: instant(&occurrence.starts_at, all_day)?,
                     event_id: series::occurrence_id(&row.id, &key),
                     key,
+                    alarms: occurrence
+                        .override_event
+                        .as_deref()
+                        .and_then(override_alarms),
                     starts_at: occurrence.starts_at,
                     ends_at: occurrence.ends_at,
                 })
@@ -99,77 +131,190 @@ fn starts(row: &Candidate, now: DateTime<Utc>) -> Vec<Start> {
             starts_at: row.starts_at.clone(),
             ends_at: row.ends_at.clone(),
             event_id: row.id.clone(),
+            alarms: None,
         }],
         None => Vec::new(),
     }
 }
 
-/// Every reminder due at `now` that was not shown before, marked as shown.
+/// Claim what is due for one candidate. A claim that was never confirmed
+/// as delivered is claimed again once it is old enough.
+async fn claim_row(
+    pool: &SqlitePool,
+    row: &Candidate,
+    now: DateTime<Utc>,
+    due: &mut Vec<DueReminder>,
+) -> Result<(), CalendarError> {
+    let Some(stored) = reminders::from_json(row.reminders_json.as_deref()) else {
+        return Ok(());
+    };
+    let shown = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let retry_before = (now - Duration::seconds(RETRY_AFTER_SECONDS))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    for start in starts(row, now) {
+        if now > start.at + Duration::minutes(LATE_MINUTES) {
+            continue;
+        }
+        let minutes = start.alarms.as_ref().unwrap_or(&stored);
+        for lead in minutes {
+            let Some(fire_at) = start.at.checked_sub_signed(Duration::minutes(*lead)) else {
+                continue;
+            };
+            if fire_at > now || fire_at < now - Duration::hours(GRACE_HOURS) {
+                continue;
+            }
+            let claimed = sqlx::query(
+                "INSERT INTO calendar_reminder_log (event_id, occurrence_at, minutes, shown_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(event_id, occurrence_at, minutes) DO UPDATE SET shown_at = excluded.shown_at
+                 WHERE calendar_reminder_log.delivered_at IS NULL
+                   AND calendar_reminder_log.shown_at < ?",
+            )
+            .bind(&row.id)
+            .bind(&start.key)
+            .bind(lead)
+            .bind(&shown)
+            .bind(&retry_before)
+            .execute(pool)
+            .await?
+            .rows_affected();
+            if claimed == 1 {
+                due.push(DueReminder {
+                    event_id: start.event_id.clone(),
+                    title: row.title.clone(),
+                    location: row.location.clone(),
+                    starts_at: start.starts_at.clone(),
+                    ends_at: start.ends_at.clone(),
+                    all_day: row.all_day == 1,
+                    minutes: *lead,
+                    claimed: vec![ClaimKey {
+                        log_id: row.id.clone(),
+                        occurrence_at: start.key.clone(),
+                        minutes: *lead,
+                    }],
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every reminder due at `now` that was not shown before. Each one stays
+/// claimed; [`mark_delivered`] confirms it once the notification went out.
+///
+/// The scan is exhaustive: single events come from the reminder-window index
+/// in keyset batches, series and invitations in id batches.
 pub async fn claim_due(
     pool: &SqlitePool,
     now: DateTime<Utc>,
 ) -> Result<Vec<DueReminder>, CalendarError> {
     let lead_days = reminders::MAX_LEAD_MINUTES / (24 * 60) + 1;
-    let latest = (now + Duration::days(lead_days))
+    let latest = (now + Duration::days(lead_days + 1))
         .format("%Y-%m-%d")
         .to_string();
     let earliest = (now - Duration::days(2)).format("%Y-%m-%d").to_string();
-    // A series' own row starts in the past: it is expanded, not range-checked.
-    let rows: Vec<Candidate> = sqlx::query_as(
-        "SELECT id, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
-         FROM calendar_events
-         WHERE reminders_json IS NOT NULL AND reminders_json NOT IN ('[]', '')
-           AND COALESCE(response_status, '') <> 'declined'
-           AND ((substr(starts_at, 1, 10) <= ? AND substr(ends_at, 1, 10) >= ?)
-                OR (raw_ics LIKE '%RRULE%' AND source IN ('local', 'caldav')))
-         LIMIT 2000",
-    )
-    .bind(&latest)
-    .bind(&earliest)
-    .fetch_all(pool)
-    .await?;
-    let shown = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut due = Vec::new();
-    for row in rows {
-        let Some(minutes) = reminders::from_json(row.reminders_json.as_deref()) else {
-            continue;
-        };
-        for start in starts(&row, now) {
-            if now > start.at + Duration::minutes(LATE_MINUTES) {
-                continue;
-            }
-            for lead in &minutes {
-                let Some(fire_at) = start.at.checked_sub_signed(Duration::minutes(*lead)) else {
-                    continue;
-                };
-                if fire_at > now || fire_at < now - Duration::hours(GRACE_HOURS) {
-                    continue;
-                }
-                let claimed = sqlx::query(
-                    "INSERT OR IGNORE INTO calendar_reminder_log
-                     (event_id, occurrence_at, minutes, shown_at) VALUES (?, ?, ?, ?)",
-                )
-                .bind(&row.id)
-                .bind(&start.key)
-                .bind(lead)
-                .bind(&shown)
-                .execute(pool)
-                .await?
-                .rows_affected();
-                if claimed == 1 {
-                    due.push(DueReminder {
-                        event_id: start.event_id.clone(),
-                        title: row.title.clone(),
-                        location: row.location.clone(),
-                        starts_at: start.starts_at.clone(),
-                        ends_at: start.ends_at.clone(),
-                        all_day: row.all_day == 1,
-                        minutes: *lead,
-                    });
-                }
-            }
+
+    // Single events: only those starting inside the window.
+    let (mut at, mut id) = (String::new(), String::new());
+    loop {
+        let rows: Vec<Candidate> = sqlx::query_as(
+            "SELECT id, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
+             FROM calendar_events
+             WHERE reminders_json IS NOT NULL AND reminders_json NOT IN ('[]', '')
+               AND starts_at >= ? AND starts_at < ? AND (starts_at, id) > (?, ?)
+               AND COALESCE(response_status, '') <> 'declined'
+               AND NOT (source IN ('local', 'caldav') AND raw_ics LIKE '%RRULE%')
+             ORDER BY starts_at, id LIMIT ?",
+        )
+        .bind(&earliest)
+        .bind(&latest)
+        .bind(&at)
+        .bind(&id)
+        .bind(BATCH)
+        .fetch_all(pool)
+        .await?;
+        let Some(last) = rows.last() else { break };
+        (at, id) = (last.starts_at.clone(), last.id.clone());
+        let full = rows.len() as i64 == BATCH;
+        for row in &rows {
+            claim_row(pool, row, now, &mut due).await?;
+        }
+        if !full {
+            break;
         }
     }
+
+    // Series: their own row starts in the past, so they are expanded.
+    let mut after = String::new();
+    loop {
+        let rows: Vec<Candidate> = sqlx::query_as(
+            "SELECT id, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
+             FROM calendar_events
+             WHERE reminders_json IS NOT NULL AND reminders_json NOT IN ('[]', '')
+               AND source IN ('local', 'caldav') AND raw_ics LIKE '%RRULE%'
+               AND starts_at < ? AND id > ?
+               AND COALESCE(response_status, '') <> 'declined'
+             ORDER BY id LIMIT ?",
+        )
+        .bind(&latest)
+        .bind(&after)
+        .bind(BATCH)
+        .fetch_all(pool)
+        .await?;
+        let Some(last) = rows.last() else { break };
+        after = last.id.clone();
+        let full = rows.len() as i64 == BATCH;
+        for row in &rows {
+            claim_row(pool, row, now, &mut due).await?;
+        }
+        if !full {
+            break;
+        }
+    }
+
+    // Imported invitations that were accepted, unless a calendar already
+    // holds the same event (its copy carries the reminders).
+    let mut after = String::new();
+    loop {
+        let rows: Vec<Candidate> = sqlx::query_as(
+            "SELECT i.id AS id, COALESCE(i.summary, '') AS title, i.location AS location,
+                    i.starts_at AS starts_at, COALESCE(i.ends_at, i.starts_at) AS ends_at,
+                    i.all_day AS all_day, NULL AS reminders_json, i.raw_ics AS raw_ics,
+                    'invite' AS source
+             FROM calendar_invites i
+             WHERE i.rsvp_status IN ('accepted', 'tentative')
+               AND i.starts_at IS NOT NULL AND i.starts_at < ?
+               AND (i.starts_at >= ? OR i.raw_ics LIKE '%RRULE%')
+               AND i.raw_ics LIKE '%BEGIN:VALARM%'
+               AND i.id > ?
+               AND NOT EXISTS (SELECT 1 FROM calendar_events e
+                               WHERE e.account_id = i.account_id AND e.uid = i.uid)
+             ORDER BY i.id LIMIT ?",
+        )
+        .bind(&latest)
+        .bind(&earliest)
+        .bind(&after)
+        .bind(BATCH)
+        .fetch_all(pool)
+        .await?;
+        let Some(last) = rows.last() else { break };
+        after = last.id.clone();
+        let full = rows.len() as i64 == BATCH;
+        for mut row in rows {
+            let alarms = reminders::parse_valarms(row.raw_ics.as_deref().unwrap_or_default());
+            if alarms.is_empty() {
+                continue;
+            }
+            row.reminders_json = Some(reminders::to_json(&alarms));
+            claim_row(pool, &row, now, &mut due).await?;
+        }
+        if !full {
+            break;
+        }
+    }
+
     sqlx::query("DELETE FROM calendar_reminder_log WHERE shown_at < ?")
         .bind(
             (now - Duration::days(LOG_DAYS))
@@ -178,10 +323,41 @@ pub async fn claim_due(
         )
         .execute(pool)
         .await?;
-    // One notification per event is enough when several reminders of it came due together.
+    // One notification per event is enough when several reminders of it came
+    // due together; the others travel along and are confirmed with it.
     due.sort_by(|a, b| (&a.event_id, a.minutes).cmp(&(&b.event_id, b.minutes)));
-    due.dedup_by(|later, earlier| later.event_id == earlier.event_id);
-    Ok(due)
+    let mut merged: Vec<DueReminder> = Vec::new();
+    for reminder in due {
+        match merged.last_mut() {
+            Some(kept) if kept.event_id == reminder.event_id => {
+                kept.claimed.extend(reminder.claimed);
+            }
+            _ => merged.push(reminder),
+        }
+    }
+    Ok(merged)
+}
+
+/// Confirm that the notification for `reminder` went out.
+pub async fn mark_delivered(
+    pool: &SqlitePool,
+    reminder: &DueReminder,
+    now: DateTime<Utc>,
+) -> Result<(), CalendarError> {
+    let delivered = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    for key in &reminder.claimed {
+        sqlx::query(
+            "UPDATE calendar_reminder_log SET delivered_at = ?
+             WHERE event_id = ? AND occurrence_at = ? AND minutes = ?",
+        )
+        .bind(&delivered)
+        .bind(&key.log_id)
+        .bind(&key.occurrence_at)
+        .bind(key.minutes)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -313,5 +489,211 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_only_due_reminder_is_found_behind_two_thousand_that_are_not() {
+        let pool = pool().await;
+        let repository = CalendarRepository::new(&pool);
+        // 2000 events inside the window whose 15 minute reminders are not due yet.
+        for index in 0..2000 {
+            let id = format!("a{index:04}");
+            repository
+                .upsert_event(event(
+                    &id,
+                    "2026-12-10T10:00:00Z",
+                    "2026-12-10T11:00:00Z",
+                    None,
+                ))
+                .await
+                .unwrap();
+        }
+        repository
+            .upsert_event(event(
+                "z-due",
+                "2026-12-08T10:00:00Z",
+                "2026-12-08T11:00:00Z",
+                None,
+            ))
+            .await
+            .unwrap();
+        let due = claim_due(&pool, at("2026-12-08T09:50:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].event_id, "z-due");
+    }
+
+    #[tokio::test]
+    async fn a_series_behind_two_thousand_others_is_still_expanded() {
+        let pool = pool().await;
+        let repository = CalendarRepository::new(&pool);
+        let raw = |uid: &str, hour: u32| {
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261201T{hour:02}0000Z\r\nDTEND:20261201T{hour:02}3000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:S\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        };
+        for index in 0..2000 {
+            let id = format!("a{index:04}");
+            let text = raw(&id, 18);
+            repository
+                .upsert_event(event(
+                    &id,
+                    "2026-12-01T18:00:00Z",
+                    "2026-12-01T18:30:00Z",
+                    Some(&text),
+                ))
+                .await
+                .unwrap();
+        }
+        let text = raw("z-due", 10);
+        repository
+            .upsert_event(event(
+                "z-due",
+                "2026-12-01T10:00:00Z",
+                "2026-12-01T10:30:00Z",
+                Some(&text),
+            ))
+            .await
+            .unwrap();
+        let due = claim_due(&pool, at("2026-12-08T09:50:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].event_id, "z-due#occ:2026-12-08T10:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn an_undelivered_claim_comes_back_and_a_delivered_one_does_not() {
+        let pool = pool().await;
+        CalendarRepository::new(&pool)
+            .upsert_event(event(
+                "e",
+                "2026-12-08T10:00:00Z",
+                "2026-12-08T11:00:00Z",
+                None,
+            ))
+            .await
+            .unwrap();
+        let first = claim_due(&pool, at("2026-12-08T09:45:00Z")).await.unwrap();
+        assert_eq!(first.len(), 1);
+        // The app died before the notification: the claim is offered again.
+        assert!(claim_due(&pool, at("2026-12-08T09:45:30Z"))
+            .await
+            .unwrap()
+            .is_empty());
+        let again = claim_due(&pool, at("2026-12-08T09:47:00Z")).await.unwrap();
+        assert_eq!(again.len(), 1);
+        mark_delivered(&pool, &again[0], at("2026-12-08T09:47:01Z"))
+            .await
+            .unwrap();
+        assert!(claim_due(&pool, at("2026-12-08T09:50:00Z"))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_override_with_its_own_alarm_replaces_the_masters() {
+        let pool = pool().await;
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261208T100000Z\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Standup\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        CalendarRepository::new(&pool)
+            .upsert_event(event(
+                "s",
+                "2026-12-01T10:00:00Z",
+                "2026-12-01T11:00:00Z",
+                Some(raw),
+            ))
+            .await
+            .unwrap();
+        // The master's 15 minutes does not fire for the overridden day ...
+        assert!(claim_due(&pool, at("2026-12-08T09:46:00Z"))
+            .await
+            .unwrap()
+            .is_empty());
+        // ... its own 30 minutes does.
+        let due = claim_due(&pool, at("2026-12-08T09:31:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].minutes, 30);
+        // The next day still uses the master's alarm.
+        let next = claim_due(&pool, at("2026-12-09T09:46:00Z")).await.unwrap();
+        assert_eq!(next[0].minutes, 15);
+    }
+
+    #[tokio::test]
+    async fn a_single_event_that_only_mentions_a_rule_still_fires() {
+        let pool = pool().await;
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Notes\r\nDESCRIPTION:RRULE:FREQ=DAILY is how it repeats\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        CalendarRepository::new(&pool)
+            .upsert_event(event(
+                "e",
+                "2026-12-08T10:00:00Z",
+                "2026-12-08T11:00:00Z",
+                Some(raw),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            claim_due(&pool, at("2026-12-08T09:50:00Z"))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_all_day_event_starts_at_local_midnight() {
+        let pool = pool().await;
+        let mut all_day = event("d", "2026-12-09", "2026-12-10", None);
+        all_day.all_day = true;
+        all_day.reminders_json = Some("[30]");
+        CalendarRepository::new(&pool)
+            .upsert_event(all_day)
+            .await
+            .unwrap();
+        let midnight = instant("2026-12-09", true).unwrap();
+        assert!(claim_due(&pool, midnight - Duration::minutes(31))
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            claim_due(&pool, midnight - Duration::minutes(30))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    async fn invite(pool: &SqlitePool, status: &str, uid: &str) {
+        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Imported\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        sqlx::query("INSERT INTO calendar_invites (id, account_id, uid, summary, starts_at, ends_at, rsvp_status, raw_ics, created_at, updated_at) VALUES (?, 'a', ?, 'Imported', '2026-12-08T10:00:00Z', '2026-12-08T11:00:00Z', ?, ?, '', '')")
+            .bind(format!("inv-{uid}"))
+            .bind(uid)
+            .bind(status)
+            .bind(raw)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_accepted_imported_invitation_reminds_unless_a_calendar_holds_it() {
+        let pool = pool().await;
+        invite(&pool, "accepted", "mine").await;
+        invite(&pool, "needs-action", "unanswered").await;
+        invite(&pool, "accepted", "synced").await;
+        CalendarRepository::new(&pool)
+            .upsert_event(event(
+                "provider-copy",
+                "2026-12-08T10:00:00Z",
+                "2026-12-08T11:00:00Z",
+                None,
+            ))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE calendar_events SET uid = 'synced', reminders_json = '[]' WHERE id = 'provider-copy'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let due = claim_due(&pool, at("2026-12-08T09:51:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].event_id, "inv-mine");
+        assert_eq!(due[0].minutes, 10);
     }
 }

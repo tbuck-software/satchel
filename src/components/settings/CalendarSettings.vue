@@ -11,7 +11,8 @@ import AvailabilitySettings from '@/components/settings/AvailabilitySettings.vue
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useInvitesStore } from '@/stores/invites';
 import { useSettingsStore } from '@/stores/settings';
-import { REMINDER_PRESETS, reminderLabel } from '@/utils/reminders';
+import { REMINDER_PRESETS } from '@/utils/reminders';
+import { reminderLabel } from '@/utils/reminderLabel';
 import {
   calendarSourceKey,
   collectSources,

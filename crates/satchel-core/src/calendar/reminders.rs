@@ -163,6 +163,27 @@ pub(crate) fn master_alarm_ranges(lines: &[String]) -> Vec<(usize, usize)> {
     ranges
 }
 
+/// The alarms inside one VEVENT block (an override, say), ascending.
+pub fn parse_event_alarms(block: &str) -> Vec<i64> {
+    let lines = unfold_lines(block);
+    let mut minutes = Vec::new();
+    let mut alarm: Option<usize> = None;
+    for (index, line) in lines.iter().enumerate() {
+        let upper = line.trim().to_ascii_uppercase();
+        if upper == "BEGIN:VALARM" {
+            alarm = Some(index);
+        } else if upper == "END:VALARM" {
+            if let Some(start) = alarm.take() {
+                minutes.extend(alarm_minutes(&lines[start..=index]));
+            }
+        }
+    }
+    minutes.sort_unstable();
+    minutes.dedup();
+    minutes.truncate(MAX_REMINDERS);
+    minutes
+}
+
 /// The reminders of the master VEVENT, ascending and without repeats.
 pub fn parse_valarms(raw_ics: &str) -> Vec<i64> {
     let lines = unfold_lines(raw_ics);

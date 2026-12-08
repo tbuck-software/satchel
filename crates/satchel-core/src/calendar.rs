@@ -7,7 +7,8 @@ use crate::db::calendar::{
 use crate::drafts::outgoing::{OutgoingAttachmentInput, OutgoingMessageInput};
 use crate::drafts::send_queue::{build_send_action, SendActionPayload};
 use crate::sync::queue::{QueuedAction, SyncQueue};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, LocalResult, TimeZone, Utc};
+use chrono_tz::Tz;
 use sqlx::SqlitePool;
 
 pub mod availability;
@@ -22,6 +23,7 @@ mod outlook;
 pub mod reminders;
 pub mod series;
 pub(crate) mod vtimezone;
+pub(crate) mod zones;
 
 pub use series::{RecurrenceInput, RecurrenceScope};
 
@@ -239,6 +241,12 @@ pub async fn save_event(
         return outlook::save_new(pool, &plan).await;
     } else if crate::providers::google_calendar::write::write_granted(&account.config) {
         return google::save_new(pool, &plan).await;
+    } else if crate::providers::google_calendar::write::calendar_connected(&account.config) {
+        // Saving to the local calendar instead would hide the event from the
+        // user's Google calendar without a word.
+        return Err(SaveError::Validation(
+            "backend.errors.googleCalendarWriteAccessMissing",
+        ));
     }
 
     let id = plan.row_id.clone();
@@ -707,6 +715,27 @@ pub(crate) fn shifted(
     let delta: Duration = to.signed_duration_since(from);
     base.checked_add_signed(delta)
         .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))
+}
+
+/// `base` moved by the wall-clock step from `from` to `to` in `zone`, so a
+/// series spanning a daylight-saving change keeps its local time.
+pub(crate) fn shifted_wall(
+    base: DateTime<Utc>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    zone: Tz,
+) -> Result<DateTime<Utc>, SaveError> {
+    let invalid = SaveError::Validation("backend.errors.calendarTimeInvalid");
+    let local = |at: DateTime<Utc>| at.with_timezone(&zone).naive_local();
+    let moved = local(base)
+        .checked_add_signed(local(to).signed_duration_since(local(from)))
+        .ok_or(invalid)?;
+    match zone.from_local_datetime(&moved) {
+        LocalResult::Single(at) => Ok(at.with_timezone(&Utc)),
+        LocalResult::Ambiguous(first, _) => Ok(first.with_timezone(&Utc)),
+        // A time the zone skips: fall back to the plain instant shift.
+        LocalResult::None => shifted(base, from, to),
+    }
 }
 
 fn build_invitation(invitation: Invitation) -> Result<QueuedAction, String> {

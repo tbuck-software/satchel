@@ -5,7 +5,7 @@ import { computed } from 'vue';
 import { isSameDay, type CalendarItem } from '@/utils/calendarGrid';
 import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
-import { reminderLabel } from '@/utils/reminders';
+import { reminderLabel } from '@/utils/reminderLabel';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps<{
@@ -42,11 +42,11 @@ const statusLabel = computed(() => {
 });
 
 // A Google event that invites this account carries its own answer; the
-// answer is written back to Google.
+// answer is written back to Google. Answering is a guest's own right, so it
+// does not depend on whether the event may be edited.
 const canRespond = computed(() =>
   (props.item.kind === 'invite' && props.item.respondable !== false && props.item.status !== 'cancelled')
-  || (props.item.kind === 'event' && props.item.source === 'google' && Boolean(props.item.responseStatus)
-    && props.item.readOnly !== true));
+  || (props.item.kind === 'event' && props.item.source === 'google' && Boolean(props.item.responseStatus)));
 
 // Provider events are written to the provider first, so they stay editable —
 // unless the provider says this account may not change them (a meeting it

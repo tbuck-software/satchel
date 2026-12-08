@@ -1199,3 +1199,45 @@ async fn an_omitted_scope_never_deletes_a_whole_series() {
         .unwrap();
     assert!(listed(&pool).await.is_empty());
 }
+
+async fn google_pool(scope: &str) -> SqlitePool {
+    let pool = pool().await;
+    let config = serde_json::json!({
+        "oauth": { "provider": "gmail", "scope": scope, "access_token": "t" }
+    })
+    .to_string();
+    let config = crate::accounts::encrypt_account_config("a", &config).unwrap();
+    sqlx::query("UPDATE accounts SET provider = 'gmail', config = ? WHERE id = 'a'")
+        .bind(config)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+#[tokio::test]
+async fn a_new_event_of_a_google_calendar_without_write_access_is_not_saved_locally() {
+    let pool = google_pool("https://www.googleapis.com/auth/calendar.readonly").await;
+    let mut event = input();
+    event.id = None;
+    let result = save_event(&pool, &SyncQueue::new(), event).await;
+    assert!(matches!(
+        result,
+        Err(SaveError::Validation(
+            "backend.errors.googleCalendarWriteAccessMissing"
+        ))
+    ));
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[tokio::test]
+async fn a_gmail_account_without_a_calendar_keeps_saving_locally() {
+    let pool = google_pool("https://www.googleapis.com/auth/gmail.modify").await;
+    let mut event = input();
+    event.id = None;
+    save_event(&pool, &SyncQueue::new(), event).await.unwrap();
+}

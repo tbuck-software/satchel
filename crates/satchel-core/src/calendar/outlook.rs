@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    normalize_attendees, parse_calendar_time, reminders, shifted, Plan, RecurrenceScope, SaveError,
+    normalize_attendees, parse_calendar_time, reminders, shifted_wall, Plan, RecurrenceScope,
+    SaveError,
 };
 use crate::db::calendar::{
     outlook_event_write, CalendarError, CalendarEventEditState, CalendarEventRecord,
@@ -255,6 +256,13 @@ fn truncated(
     ))
 }
 
+/// Stable `transactionId` of the continuation of `master` split at `boundary`.
+fn continuation_transaction(master: &str, boundary: chrono::DateTime<chrono::Utc>) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{master}\0{}", boundary.to_rfc3339()).as_bytes());
+    crate::utils::hex::lower_hex(&digest)[..32].to_string()
+}
+
 /// A change that reaches the series: all of it, or from this occurrence on.
 async fn save_series(
     pool: &SqlitePool,
@@ -268,17 +276,24 @@ async fn save_series(
     let mapped = &master.event;
     let own_start = parse_calendar_time(&event.starts_at, event.all_day == 1)?;
     let master_start = parse_calendar_time(&mapped.starts_at, mapped.all_day)?;
+    // A moved instance still belongs to the rule at the start it replaced.
+    let boundary = master.original_start.unwrap_or(own_start);
     let scope = match plan.input.scope {
-        RecurrenceScope::Following if own_start <= master_start => RecurrenceScope::All,
+        RecurrenceScope::Following if boundary <= master_start => RecurrenceScope::All,
         other => other,
     };
     let span = plan.ends_at.signed_duration_since(plan.starts_at);
-    let zone = plan.zone.name();
+    // The series keeps the zone it was written in (Windows names mapped).
+    let series_zone = master.recurrence["range"]["recurrenceTimeZone"]
+        .as_str()
+        .and_then(crate::calendar::zones::iana)
+        .unwrap_or(plan.zone);
+    let zone = series_zone.name();
     if scope == RecurrenceScope::All {
         if mapped.flags.read_only {
             return Err(SaveError::Validation(READ_ONLY));
         }
-        let start = shifted(master_start, own_start, plan.starts_at)?;
+        let start = shifted_wall(master_start, boundary, plan.starts_at, series_zone)?;
         let end = start
             .checked_add_signed(span)
             .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))?;
@@ -286,7 +301,7 @@ async fn save_series(
             if plan.input.all_day {
                 time.date_naive()
             } else {
-                time.with_timezone(&plan.zone).date_naive()
+                time.with_timezone(&series_zone).date_naive()
             }
         };
         // Moving the first day moves the range with it.
@@ -310,7 +325,7 @@ async fn save_series(
                 .and_then(|minutes| minutes.first().copied()),
         };
         let mut fields = fields(plan, start, end, recurrence);
-        fields.zone = Some(plan.zone);
+        fields.zone = Some(series_zone);
         if graph::changes_rich_description(&view, &fields) {
             return Err(SaveError::Validation(
                 "backend.errors.calendarRichDescriptionReadOnly",
@@ -333,9 +348,9 @@ async fn save_series(
         }
     } else {
         let day = if plan.input.all_day {
-            own_start.date_naive()
+            boundary.date_naive()
         } else {
-            own_start.with_timezone(&plan.zone).date_naive()
+            boundary.with_timezone(&series_zone).date_naive()
         };
         let carried = match plan.rule.as_ref() {
             Some(_) => graph_rule(plan).ok_or(SaveError::Validation(UNSUPPORTED))?,
@@ -351,7 +366,7 @@ async fn save_series(
                             account_id,
                             &mapped.remote_id,
                             master_start,
-                            own_start,
+                            boundary,
                         )
                         .await
                         {
@@ -372,19 +387,25 @@ async fn save_series(
                 ranged(&master.recurrence, day, end, zone)
             }
         };
-        // The new series first: a failure then leaves nothing missing.
+        // The same split always carries the same transaction id, so a retry
+        // gets the continuation back instead of a second one.
         let invite: &[String] = &[];
-        if let Err(error) = graph::create_event_in(
+        let transaction = continuation_transaction(&mapped.remote_id, boundary);
+        let mut next_fields = fields(plan, plan.starts_at, plan.ends_at, Some(carried));
+        next_fields.zone = Some(series_zone);
+        let created = match graph::create_event_with(
             pool,
             account_id,
             Some(calendar_id),
-            &fields(plan, plan.starts_at, plan.ends_at, Some(carried)),
+            &next_fields,
             invite,
+            &transaction,
         )
         .await
         {
-            return Err(remote_error(pool, account_id, error).await);
-        }
+            Ok(created) => created,
+            Err(error) => return Err(remote_error(pool, account_id, error).await),
+        };
         let patch = json!({ "recurrence": truncated(master, day, zone)? });
         if let Err(error) = graph::update_event(
             pool,
@@ -396,6 +417,14 @@ async fn save_series(
         )
         .await
         {
+            // Two live series must not outlast the failure: take the new one back.
+            let _ = graph::delete_event(
+                pool,
+                account_id,
+                &created.event.remote_id,
+                created.event.change_key.as_deref(),
+            )
+            .await;
             return Err(remote_error(pool, account_id, error).await);
         }
     }
@@ -465,6 +494,7 @@ pub(super) async fn delete(
             Some(master) => {
                 let own_start =
                     parse_calendar_time(&edit.event.starts_at, edit.event.all_day == 1)?;
+                let own_start = master.original_start.unwrap_or(own_start);
                 let master_start =
                     parse_calendar_time(&master.event.starts_at, master.event.all_day)?;
                 if scope == RecurrenceScope::All || own_start <= master_start {
@@ -478,7 +508,7 @@ pub(super) async fn delete(
                 } else {
                     let zone = master.recurrence["range"]["recurrenceTimeZone"]
                         .as_str()
-                        .and_then(|name| name.parse::<chrono_tz::Tz>().ok())
+                        .and_then(crate::calendar::zones::iana)
                         .unwrap_or(chrono_tz::UTC);
                     let day = if edit.event.all_day == 1 {
                         own_start.date_naive()
