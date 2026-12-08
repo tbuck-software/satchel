@@ -2307,29 +2307,21 @@ mod tests {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "m", &fresh()).await;
         setting(&pool, "notifications.scope", "off").await;
-        let pending = pending_mail_notifications(&pool, None).await.unwrap();
-        assert_eq!(pending.len(), 1, "automations still hear the mail");
-        assert_eq!(
-            pending[0].suppressed.as_deref(),
-            Some("setting_disabled: notifications.scope=off")
-        );
-        assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
-
         // The event the bridge forwards carries the verdict, not a missing event.
-        let events = EventBus::default();
+        let events = EventBus::new(16);
         let mut rx = events.subscribe();
-        exec(
-            &pool,
-            "UPDATE notification_outbox SET state = 'pending', dispatch_token = NULL",
-        )
-        .await;
-        publish_pending_mail_notifications(&pool, &events, None)
+        let published = publish_pending_mail_notifications(&pool, &events, None)
             .await
             .unwrap();
+        assert_eq!(published, 1, "automations still hear the mail");
         match rx.try_recv() {
-            Ok(AppEvent::NewMail { declined, .. }) => assert!(declined.is_some()),
+            Ok(AppEvent::NewMail { declined, .. }) => assert_eq!(
+                declined.as_deref(),
+                Some("setting_disabled: notifications.scope=off")
+            ),
             other => panic!("expected NewMail, got {other:?}"),
         }
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
     }
 
     /// The claim still publishes mail the preferences silence, so webhooks and
