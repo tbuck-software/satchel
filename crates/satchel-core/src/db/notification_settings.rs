@@ -477,7 +477,8 @@ mod tests {
     async fn snapshot_resolves_a_batch_from_one_load() {
         let pool = pool().await;
         sqlx::query(
-            "INSERT INTO app_settings (key, value, updated_at) VALUES ('notifications.scope', 'VIP', '')",
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('notifications.scope', 'VIP', '')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .execute(&pool)
         .await
