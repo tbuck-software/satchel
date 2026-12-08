@@ -334,6 +334,13 @@ fn is_token_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
 }
 
+/// Config refusals no retry can change.
+const PERMANENT_CONFIG_KEYS: [&str; 3] = [
+    crate::providers::security::PLAINTEXT_REFUSED_KEY,
+    crate::providers::security::CONTRADICTION_KEY,
+    "backend.errors.pop3PlaintextRejected",
+];
+
 fn is_permanent_message(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     if is_rate_limit_message(&lower) {
@@ -360,6 +367,9 @@ fn is_permanent_message(error: &str) -> bool {
         || lower.contains("invalid credentials")
         || lower.contains("no such mailbox")
         || lower.contains("imapuidvalidity")
+        || PERMANENT_CONFIG_KEYS
+            .iter()
+            .any(|key| lower.contains(&key.to_ascii_lowercase()))
         || lower.contains("uid validity changed")
         || ((lower.contains("folder") || lower.contains("mailbox"))
             && (lower.contains("no longer exists")
@@ -371,6 +381,21 @@ fn is_permanent_message(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queued send with a refused plaintext or contradictory config must
+    /// fail at once and name its translated key, not retry as a network blip.
+    #[test]
+    fn refused_connection_security_is_permanent_and_keeps_its_message_key() {
+        for key in [
+            crate::providers::security::PLAINTEXT_REFUSED_KEY,
+            crate::providers::security::CONTRADICTION_KEY,
+            "backend.errors.pop3PlaintextRejected",
+        ] {
+            let error = SyncError::from(key.to_string());
+            assert!(error.is_permanent(), "{key}");
+            assert_eq!(error.encoded(), key);
+        }
+    }
 
     #[test]
     fn an_explicit_variant_wins_over_message_heuristics() {

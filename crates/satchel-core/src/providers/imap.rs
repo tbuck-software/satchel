@@ -375,7 +375,7 @@ async fn read_state_snapshot<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
-    read_state_snapshot_since(session, duration, mailbox_size, None).await
+    read_state_snapshot_since(session, duration, mailbox_size, None, &[]).await
 }
 
 /// `delta` is `(baseline modseq, current HIGHESTMODSEQ)`: UIDs are listed in
@@ -386,6 +386,7 @@ async fn read_state_snapshot_since<T>(
     duration: Duration,
     mailbox_size: u32,
     delta: Option<(u64, u64)>,
+    owed: &[u32],
 ) -> Result<Option<Vec<RemoteMessageState>>, String>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
@@ -405,7 +406,7 @@ where
     let mut uids = ids.into_iter().collect::<Vec<_>>();
     uids.sort_unstable();
     if let Some((since, highest)) = delta {
-        let changed: std::collections::HashMap<_, _> = if highest > since && !uids.is_empty() {
+        let mut changed: std::collections::HashMap<_, _> = if highest > since && !uids.is_empty() {
             collect_sync_fetch(
                 session,
                 duration,
@@ -420,6 +421,14 @@ where
         } else {
             Default::default()
         };
+        // A refused write moved no modseq: read those UIDs' flags directly.
+        let present: std::collections::HashSet<u32> = uids.iter().copied().collect();
+        let wanted: Vec<u32> = owed
+            .iter()
+            .copied()
+            .filter(|uid| present.contains(uid) && !changed.contains_key(uid))
+            .collect();
+        changed.extend(fetch_flags_of(session, &wanted, duration).await?);
         return Ok(Some(
             uids.iter()
                 .map(|uid| state_from_flags(*uid, changed.get(uid)))
@@ -447,6 +456,35 @@ where
     Ok(Some(states))
 }
 
+/// The flags of exactly `uids`, in bounded batches.
+async fn fetch_flags_of<T>(
+    session: &mut async_imap::Session<T>,
+    uids: &[u32],
+    duration: Duration,
+) -> Result<std::collections::HashMap<u32, SyncFetch>, String>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let mut found = std::collections::HashMap::new();
+    for batch in uids.chunks(SNAPSHOT_FLAG_BATCH) {
+        let uid_set = ImapProvider::uid_set(batch);
+        let entries = collect_sync_fetch(
+            session,
+            duration,
+            &format!("UID FETCH {uid_set} (UID FLAGS)"),
+            "UID FETCH owed flags",
+        )
+        .await?;
+        found.extend(
+            entries
+                .into_iter()
+                .filter_map(|entry| Some((entry.uid?, entry)))
+                .filter(|(_, entry)| entry.raw_flags.is_some()),
+        );
+    }
+    Ok(found)
+}
+
 /// What `SELECT (QRESYNC ...)` reported since the baseline.
 #[derive(Debug, Default)]
 struct QresyncRead {
@@ -455,7 +493,7 @@ struct QresyncRead {
     highest_modseq: Option<u64>,
     permanent_flags: Vec<String>,
     /// Expunged since the baseline (`VANISHED (EARLIER)`).
-    vanished: Vec<u32>,
+    vanished: Vec<std::ops::RangeInclusive<u32>>,
     /// Messages whose flags changed since the baseline.
     changed: std::collections::HashMap<u32, SyncFetch>,
 }
@@ -491,8 +529,11 @@ where
         duration,
         read_checked_command(session, &command, |response| match response {
             Response::Vanished { uids, .. } => {
-                read.vanished
-                    .extend(uids.iter().flat_map(|range| range.clone()));
+                // Either end may come first (`43:41`); keep the ranges whole.
+                read.vanished.extend(uids.iter().map(|range| {
+                    let (a, b) = (*range.start(), *range.end());
+                    a.min(b)..=a.max(b)
+                }));
             }
             Response::Fetch(..) => {
                 if let Some(entry) = SyncFetch::from_response(response) {
@@ -1492,6 +1533,7 @@ impl ImapProvider {
         &self,
         folder: &str,
         baseline: Option<FlagBaseline>,
+        owed: &[u32],
     ) -> crate::sync::errors::SyncResult<Option<FlagSnapshot>> {
         // Markers are not written to Gmail's IMAP (`set_workflow_marker`);
         // the snapshot says so, and the account shows as local-only.
@@ -1504,10 +1546,26 @@ impl ImapProvider {
             .await
             .map_err(|_| "imap CAPABILITY timed out".to_string())?
             .map_err(|err| format!("imap CAPABILITY failed: {err}"))?;
-        let condstore = capabilities.has_str("CONDSTORE");
-        if let Some(known) = baseline.filter(|_| capabilities.has_str("QRESYNC")) {
+        // RFC 7162 3.2.3: a server with QRESYNC supports CONDSTORE, whether or
+        // not it advertises the word.
+        let qresync = capabilities.has_str("QRESYNC");
+        let condstore = tracks_modseq(capabilities.has_str("CONDSTORE"), qresync);
+        if let Some(known) = baseline.filter(|_| qresync) {
             match select_qresync(&mut session, folder, known, Self::op_timeout()).await {
-                Ok(Some(read)) => {
+                Ok(Some(mut read)) => {
+                    let wanted: Vec<u32> = owed
+                        .iter()
+                        .copied()
+                        .filter(|uid| {
+                            !read.changed.contains_key(uid)
+                                && !read.vanished.iter().any(|range| range.contains(uid))
+                        })
+                        .collect();
+                    // A refused write moved no modseq: read its UIDs directly.
+                    match fetch_flags_of(&mut session, &wanted, Self::op_timeout()).await {
+                        Ok(extra) => read.changed.extend(extra),
+                        Err(error) => return Err(error.into()),
+                    }
                     let _ = timeout(Self::op_timeout(), session.logout()).await;
                     return Ok(Some(qresync_snapshot(read, gmail_free, known)));
                 }
@@ -1555,6 +1613,7 @@ impl ImapProvider {
             Self::op_timeout(),
             mailbox.exists,
             delta,
+            owed,
         )
         .await?
         {
@@ -2852,16 +2911,15 @@ impl MailProvider for ImapProvider {
             .map_err(|_| format!("imap SELECT {folder} timed out"))?
             .map_err(|err| format!("imap SELECT {folder} failed: {err}"))?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
+        // The generation is read on its own: a server that omits UIDNEXT
+        // still names the folder's generation.
         Ok(mailbox
             .uid_validity
             .filter(|value| *value != 0)
-            .zip(mailbox.uid_next.filter(|value| *value != 0))
-            .map(
-                |(uidvalidity, uid_next)| crate::providers::traits::FolderUidCursor {
-                    uidvalidity,
-                    uid_next,
-                },
-            ))
+            .map(|uidvalidity| crate::providers::traits::FolderUidCursor {
+                uidvalidity,
+                uid_next: mailbox.uid_next.filter(|value| *value != 0),
+            }))
     }
 
     async fn uids_from(
@@ -2897,7 +2955,7 @@ impl MailProvider for ImapProvider {
     ) -> crate::sync::errors::SyncResult<Option<crate::providers::traits::RemoteMessageStateSnapshot>>
     {
         Ok(self
-            .state_snapshot(folder, None)
+            .state_snapshot(folder, None, &[])
             .await?
             .map(|flags| flags.snapshot))
     }
@@ -2906,8 +2964,9 @@ impl MailProvider for ImapProvider {
         &self,
         folder: &str,
         baseline: Option<FlagBaseline>,
+        owed: &[u32],
     ) -> crate::sync::errors::SyncResult<Option<FlagSnapshot>> {
-        self.state_snapshot(folder, baseline).await
+        self.state_snapshot(folder, baseline, owed).await
     }
 
     async fn send(&self, message: OutgoingMessage) -> crate::sync::errors::SyncResult<()> {
@@ -5699,6 +5758,11 @@ fn extracted_fallback_could_help(parsed: &ParsedBody) -> bool {
 }
 
 /// What a mailbox says about Satchel's keywords, for the account verdict.
+/// RFC 7162 3.2.3: a server with QRESYNC supports CONDSTORE, advertised or not.
+fn tracks_modseq(condstore: bool, qresync: bool) -> bool {
+    condstore || qresync
+}
+
 /// A QRESYNC read as a snapshot: changed flags plus the vanished UIDs.
 fn qresync_snapshot(read: QresyncRead, gmail_free: bool, known: FlagBaseline) -> FlagSnapshot {
     let flags: Vec<Flag<'_>> = read
@@ -5720,7 +5784,9 @@ fn qresync_snapshot(read: QresyncRead, gmail_free: bool, known: FlagBaseline) ->
         // A reset counter would show as a lower value: keep the baseline then.
         highest_modseq: read.highest_modseq.filter(|value| *value >= known.modseq),
         incremental: true,
-        vanished: Some(read.vanished.iter().map(u32::to_string).collect()),
+        vanished: Some(crate::sync::folder_reconcile::normalize_uid_ranges(
+            read.vanished,
+        )),
     }
 }
 
@@ -8646,6 +8712,13 @@ Content-Type: text/html\r\n\r\n\
         assert_eq!(waiting.await.unwrap(), super::IdleRound::Shutdown);
     }
 
+    #[test]
+    fn a_qresync_only_server_still_gets_a_first_baseline() {
+        assert!(super::tracks_modseq(false, true));
+        assert!(super::tracks_modseq(true, false));
+        assert!(!super::tracks_modseq(false, false));
+    }
+
     #[tokio::test]
     async fn qresync_returns_what_vanished_and_what_changed() {
         let (mut session, server) = scripted_mailbox(vec![
@@ -8661,7 +8734,7 @@ Content-Type: text/html\r\n\r\n\
                     "* OK [UIDVALIDITY 7] ok\r\n",
                     "* OK [HIGHESTMODSEQ 140] ok\r\n",
                     "* OK [PERMANENTFLAGS (\\Seen \\Flagged \\*)] ok\r\n",
-                    "* VANISHED (EARLIER) 41:43,50\r\n",
+                    "* VANISHED (EARLIER) 43:41,50,1:4000000000\r\n",
                     "* 3 FETCH (UID 44 MODSEQ (120) FLAGS (\\Seen))\r\n",
                 )
                 .into(),
@@ -8677,15 +8750,13 @@ Content-Type: text/html\r\n\r\n\
             .await
             .unwrap()
             .expect("same generation");
-        assert_eq!(read.vanished, [41, 42, 43, 50]);
+        // Either endpoint order, and no expansion to one value per UID.
+        assert_eq!(read.vanished, [41..=43, 50..=50, 1..=4_000_000_000]);
         assert_eq!(read.exists, 12);
         assert_eq!(read.highest_modseq, Some(140));
         assert_eq!(read.changed.keys().copied().collect::<Vec<_>>(), [44]);
         let snapshot = super::qresync_snapshot(read, true, baseline);
-        assert_eq!(
-            snapshot.vanished.as_deref(),
-            Some(&["41".to_string(), "42".into(), "43".into(), "50".into()][..])
-        );
+        assert_eq!(snapshot.vanished.as_deref(), Some(&[1..=4_000_000_000][..]));
         assert_eq!(snapshot.snapshot.states.len(), 1);
         assert_eq!(snapshot.snapshot.states[0].is_read, Some(true));
         assert_eq!(snapshot.highest_modseq, Some(140));
@@ -8852,11 +8923,16 @@ Content-Type: text/html\r\n\r\n\
             ),
         ])
         .await;
-        let states =
-            super::read_state_snapshot_since(&mut session, Duration::from_secs(2), 3, Some((5, 9)))
-                .await
-                .unwrap()
-                .expect("SEARCH snapshot");
+        let states = super::read_state_snapshot_since(
+            &mut session,
+            Duration::from_secs(2),
+            3,
+            Some((5, 9)),
+            &[],
+        )
+        .await
+        .unwrap()
+        .expect("SEARCH snapshot");
         assert_eq!(
             states
                 .iter()
@@ -8867,11 +8943,16 @@ Content-Type: text/html\r\n\r\n\
         );
         // Nothing changed since the baseline: no FETCH, and an expunge still
         // shows as an absent UID.
-        let states =
-            super::read_state_snapshot_since(&mut session, Duration::from_secs(2), 2, Some((9, 9)))
-                .await
-                .unwrap()
-                .unwrap();
+        let states = super::read_state_snapshot_since(
+            &mut session,
+            Duration::from_secs(2),
+            2,
+            Some((9, 9)),
+            &[],
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             states
                 .iter()

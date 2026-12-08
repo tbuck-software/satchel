@@ -37,7 +37,8 @@ pub struct RemoteMessageState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FolderUidCursor {
     pub uidvalidity: u32,
-    pub uid_next: u32,
+    /// `None` when the server omitted UIDNEXT; the generation still counts.
+    pub uid_next: Option<u32>,
 }
 
 /// The last folder state whose flags were fully reconciled, for providers
@@ -76,7 +77,7 @@ pub struct FlagSnapshot {
     pub incremental: bool,
     /// QRESYNC: the UIDs expunged since the baseline. When set, `snapshot`
     /// lists only messages whose flags changed, not every message present.
-    pub vanished: Option<Vec<String>>,
+    pub vanished: Option<Vec<std::ops::RangeInclusive<u32>>>,
 }
 
 /// A presence/flag snapshot plus the identity generation in which its remote
@@ -706,7 +707,7 @@ pub trait MailProvider: Send + Sync {
         Ok(None)
     }
     /// The folder's UIDVALIDITY and UIDNEXT, read without listing messages.
-    /// `None`: the provider has no such cursor (or the server omitted UIDNEXT).
+    /// `None`: the provider has no such cursor, or the server gave no UIDVALIDITY.
     async fn folder_uid_cursor(&self, _folder: &str) -> SyncResult<Option<FolderUidCursor>> {
         Ok(None)
     }
@@ -720,11 +721,14 @@ pub trait MailProvider: Send + Sync {
         Ok(None)
     }
     /// `sync_message_state_snapshot`, reading flags only for what changed
-    /// since `baseline` when the server can say so. Presence stays complete.
+    /// since `baseline` when the server can say so. Presence stays complete,
+    /// except on the QRESYNC path, where `vanished` names the expunges.
     async fn sync_message_state_snapshot_since(
         &self,
         folder: &str,
         _baseline: Option<FlagBaseline>,
+        // UIDs whose flags must be read even if no modseq moved.
+        _owed: &[u32],
     ) -> SyncResult<Option<FlagSnapshot>> {
         Ok(self
             .sync_message_state_snapshot(folder)
