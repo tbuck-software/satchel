@@ -704,6 +704,10 @@ impl<'a> AccountRepository<'a> {
              WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)",
             "DELETE FROM workflow_events
              WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)",
+            "DELETE FROM imap_flag_reads_owed WHERE account_id = ?",
+            // Rebuild markers are keyed by the local folder id.
+            "DELETE FROM app_settings WHERE key IN (
+               SELECT 'imap_target_rebuild.' || id FROM folders WHERE account_id = ?)",
             "DELETE FROM messages WHERE account_id = ?",
             "DELETE FROM folders WHERE account_id = ?",
             "DELETE FROM threads WHERE account_id = ?",
@@ -1534,6 +1538,29 @@ fn config_with_security(
     };
     if !pop3_without_smtp {
         apply(&mut value, smtp_target, smtp_key, tls_key, security.smtp)?;
+        if security.smtp.is_some() {
+            // The provider falls back through every one of these for `tls`;
+            // a stale `false` in a lower one would contradict the new mode.
+            let mut places = vec![format!("{incoming}/smtp"), "/smtp".to_string()];
+            places.retain(|place| {
+                value
+                    .pointer(place)
+                    .is_some_and(serde_json::Value::is_object)
+            });
+            for place in places {
+                if let Some(block) = value.pointer_mut(&place).and_then(|b| b.as_object_mut()) {
+                    block.remove("tls");
+                }
+            }
+            let owner = if incoming.is_empty() {
+                Some(&mut value)
+            } else {
+                value.pointer_mut(incoming)
+            };
+            if let Some(block) = owner.and_then(serde_json::Value::as_object_mut) {
+                block.remove("smtp_tls");
+            }
+        }
     }
     Ok(value.to_string())
 }
@@ -1796,10 +1823,40 @@ mod tests {
                 .expect("fts before");
         assert_eq!(indexed_before, 2);
 
+        let folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE account_id = 'acc-gone' LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .expect("a seeded folder");
+        sqlx::query(
+            "INSERT INTO imap_flag_reads_owed (account_id, folder_remote_id, uid, created_at)
+             VALUES ('acc-gone', 'INBOX', 7, '')",
+        )
+        .execute(&pool)
+        .await
+        .expect("owed row");
+        sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES (?, '{}', '')")
+            .bind(format!("imap_target_rebuild.{folder_id}"))
+            .execute(&pool)
+            .await
+            .expect("marker");
+
         AccountRepository::new(&pool)
             .delete("acc-gone")
             .await
             .expect("delete account");
+
+        let marker: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'imap_target_rebuild.%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marker, 0, "a rebuild marker outlived its account");
+        assert_eq!(
+            count_for(&pool, "imap_flag_reads_owed", "account_id", "acc-gone").await,
+            0
+        );
 
         for (table, column) in [
             ("accounts", "id"),
@@ -2797,5 +2854,20 @@ mod tests {
 
         // What was written reads back as stated.
         assert_eq!(stated_security("pop3", &out), both(None, Some(Starttls)));
+    }
+    #[test]
+    fn a_stated_smtp_mode_clears_every_legacy_tls_the_provider_would_inherit() {
+        let config = r#"{"imap":{"host":"h","password":"p","smtp_tls":false},"smtp":{"host":"s"}}"#;
+        let out = config_with_security(
+            "imap",
+            config,
+            ConnectionSecurity {
+                incoming: None,
+                smtp: Some(MailSecurity::Starttls),
+            },
+        )
+        .unwrap();
+        crate::providers::imap::ImapProvider::from_account_config(&out, "u")
+            .expect("the merged config must resolve");
     }
 }

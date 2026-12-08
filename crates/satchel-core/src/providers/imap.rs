@@ -246,12 +246,27 @@ fn is_unreadable_search(error: &str) -> bool {
     error.ends_with("returned no SEARCH data") || error.to_ascii_uppercase().contains("\"* ESEARCH")
 }
 
-/// `COPYUID` answers collected from the responses of one MOVE or COPY.
+/// `COPYUID` answers collected from the responses of one MOVE or COPY of at
+/// most `limit` UIDs. A set larger than the request, or sides of unequal
+/// size, is discarded before anything is expanded.
 fn collect_copyuid<'a>(
     folder: &'a str,
+    limit: usize,
     receipt: &'a mut MoveReceipt,
 ) -> impl FnMut(&Response<'_>) + 'a {
     use async_imap::imap_proto::types::UidSetMember;
+    fn count(members: &[UidSetMember]) -> u64 {
+        members
+            .iter()
+            .map(|member| match member {
+                UidSetMember::Uid(_) => 1,
+                UidSetMember::UidRange(range) => {
+                    let (low, high) = (*range.start(), *range.end());
+                    u64::from(low.abs_diff(high)) + 1
+                }
+            })
+            .fold(0u64, u64::saturating_add)
+    }
     fn expand(members: &[UidSetMember]) -> Vec<u32> {
         members
             .iter()
@@ -267,22 +282,24 @@ fn collect_copyuid<'a>(
             _ => return,
         };
         if let Some(ResponseCode::CopyUid(uidvalidity, sources, targets)) = code {
-            let (sources, targets) = (expand(sources), expand(targets));
-            if sources.len() == targets.len() {
-                receipt
-                    .copies
-                    .extend(
-                        sources
-                            .into_iter()
-                            .zip(targets)
-                            .map(|(source, target)| CopiedUid {
-                                source_folder: folder.to_string(),
-                                source_uid: source.to_string(),
-                                target_uid: target.to_string(),
-                                target_uidvalidity: *uidvalidity,
-                            }),
-                    );
+            let (source_count, target_count) = (count(sources), count(targets));
+            if source_count != target_count || source_count > limit as u64 {
+                return;
             }
+            let (sources, targets) = (expand(sources), expand(targets));
+            receipt
+                .copies
+                .extend(
+                    sources
+                        .into_iter()
+                        .zip(targets)
+                        .map(|(source, target)| CopiedUid {
+                            source_folder: folder.to_string(),
+                            source_uid: source.to_string(),
+                            target_uid: target.to_string(),
+                            target_uidvalidity: *uidvalidity,
+                        }),
+                );
         }
     }
 }
@@ -2070,7 +2087,11 @@ impl ImapProvider {
                 let command = format!("UID MOVE {uid_set} {}", quoted_mailbox(target));
                 let move_result = timeout(
                     Self::op_timeout(),
-                    read_checked_command(session, &command, collect_copyuid(&folder, &mut receipt)),
+                    read_checked_command(
+                        session,
+                        &command,
+                        collect_copyuid(&folder, chunk.len(), &mut receipt),
+                    ),
                 )
                 .await
                 .map_err(|_| "imap UID MOVE timed out".to_string())?;
@@ -2185,7 +2206,11 @@ impl ImapProvider {
         let command = format!("UID COPY {uid_set} {}", quoted_mailbox(target));
         match timeout(
             Self::op_timeout(),
-            read_checked_command(session, &command, collect_copyuid(folder, receipt)),
+            read_checked_command(
+                session,
+                &command,
+                collect_copyuid(folder, uids.len(), receipt),
+            ),
         )
         .await
         {
@@ -8809,7 +8834,7 @@ Content-Type: text/html\r\n\r\n\
         super::read_checked_command(
             &mut session,
             "UID MOVE 7,9:10 \"Target\"",
-            super::collect_copyuid("INBOX", &mut receipt),
+            super::collect_copyuid("INBOX", 3, &mut receipt),
         )
         .await
         .unwrap();
@@ -8835,6 +8860,32 @@ Content-Type: text/html\r\n\r\n\
         assert_eq!(receipt.copies[0].source_folder, "INBOX");
         drop(session);
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_oversized_or_uneven_copyuid_is_dropped_before_it_is_expanded() {
+        for reply in [
+            "* OK [COPYUID 38505 1:4000000000 1:4000000000] Moved\r\n",
+            "* OK [COPYUID 38505 7,9:10 304,319] Moved\r\n",
+        ] {
+            let (mut session, server) = scripted_mailbox(vec![(
+                "UID MOVE 7,9:10 \"Target\"".into(),
+                reply.into(),
+                "OK moved",
+            )])
+            .await;
+            let mut receipt = crate::providers::traits::MoveReceipt::default();
+            super::read_checked_command(
+                &mut session,
+                "UID MOVE 7,9:10 \"Target\"",
+                super::collect_copyuid("INBOX", 3, &mut receipt),
+            )
+            .await
+            .unwrap();
+            assert!(receipt.copies.is_empty(), "{reply}");
+            drop(session);
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

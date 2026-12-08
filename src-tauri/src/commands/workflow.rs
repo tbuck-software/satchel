@@ -1449,6 +1449,57 @@ mod tests {
         );
     }
 
+    /// Without a usable receipt, look-alike copies are not told apart by age.
+    #[tokio::test]
+    async fn two_sources_with_one_message_id_and_no_receipt_stay_unmapped() {
+        let pool = seeded_pool().await;
+        let source_date: String =
+            sqlx::query_scalar("SELECT date FROM messages WHERE id = 'message-inbox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE messages SET message_id_header = '<same@example.com>', remote_id = '7' WHERE id = 'message-inbox'")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+              remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+             VALUES ('message-inbox-9', 'account', 'inbox', 'thread', 'sender@example.com', '[]', ?, '9',
+                     '<same@example.com>', 'S', 1, ?, ?)",
+        )
+        .bind(&source_date).bind(&source_date).bind(&source_date)
+        .execute(&pool).await.unwrap();
+        for (id, uid, updated) in [
+            ("t-304", "304", "2026-01-01T00:00:00Z"),
+            ("t-305", "305", "2026-06-01T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread', 'sender@example.com', '[]', ?, ?,
+                         '<same@example.com>', 'S', 1, ?, ?)",
+            )
+            .bind(id).bind(&source_date).bind(uid).bind(&source_date).bind(updated)
+            .execute(&pool).await.unwrap();
+        }
+        let refs = vec![
+            crate::providers::traits::MessageRef {
+                remote_id: "7".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+            crate::providers::traits::MessageRef {
+                remote_id: "9".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+        ];
+        let result = crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+            &pool, "account", "thread", &refs, "archive", None, None,
+        )
+        .await;
+        assert!(result.is_err(), "ambiguous copies must not be guessed");
+    }
+
     #[tokio::test]
     async fn stale_compare_and_swap_writes_neither_queue_nor_event() {
         let pool = seeded_pool().await;

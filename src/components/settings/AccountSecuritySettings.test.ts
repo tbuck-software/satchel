@@ -41,4 +41,20 @@ describe('the connection security of an existing account', () => {
     await flushPromises();
     expect(update).toHaveBeenCalledWith('acc-1', 'implicit', 'starttls');
   });
+
+  it('locks the selectors while the request runs and saves what was submitted', async () => {
+    let finish: () => void = () => {};
+    update.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    const wrapper = mount(AccountSecuritySettings, { props: { accountId: 'acc-1' } });
+    await flushPromises();
+    const tls = () => wrapper.findAll('button').filter((b) => b.text() === 'SSL/TLS');
+    await tls()[0]!.trigger('click');
+    await wrapper.get('form').trigger('submit');
+    expect(tls()[0]!.attributes('disabled')).toBeDefined();
+    await tls()[0]!.trigger('click');
+    finish();
+    await flushPromises();
+    expect(update).toHaveBeenCalledWith('acc-1', 'implicit', 'starttls');
+    expect(wrapper.find('[data-testid="account-security-save"]').exists()).toBe(false);
+  });
 });

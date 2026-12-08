@@ -30,10 +30,11 @@ const saved = ref({ incoming: '' as Choice, smtp: '' as Choice });
 const loaded = ref(false);
 const busy = ref(false);
 
+// The choices are locked while a save runs: what was tested is what is kept.
 const options = computed(() => [
-  { value: '', label: t('settings.accounts.security.auto') },
-  { value: 'implicit', label: t('settings.accounts.security.implicit') },
-  { value: 'starttls', label: t('settings.accounts.security.starttls') },
+  { value: '', label: t('settings.accounts.security.auto'), disabled: busy.value },
+  { value: 'implicit', label: t('settings.accounts.security.implicit'), disabled: busy.value },
+  { value: 'starttls', label: t('settings.accounts.security.starttls'), disabled: busy.value },
 ]);
 
 const dirty = computed(() => incoming.value !== saved.value.incoming || outgoing.value !== saved.value.smtp);
@@ -61,13 +62,14 @@ function reset() {
 async function save() {
   if (!dirty.value || busy.value) return;
   busy.value = true;
+  const submitted = { incoming: incoming.value, smtp: outgoing.value };
   try {
     await backendUpdateAccountConnectionSecurity(
       props.accountId,
-      incoming.value || null,
-      outgoing.value || null,
+      submitted.incoming || null,
+      submitted.smtp || null,
     );
-    saved.value = { incoming: incoming.value, smtp: outgoing.value };
+    saved.value = submitted;
     toast.success(t('settings.accounts.security.saved'));
     connection.requestRetry();
   } catch (error) {

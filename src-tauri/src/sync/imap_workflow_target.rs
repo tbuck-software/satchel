@@ -599,9 +599,9 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
     let mut exact_targets = None;
     let (current_target_uidvalidity, known_new_ids) = if let Some((validity, pairs)) = landed {
         let ids = pairs.values().cloned().collect::<HashSet<_>>();
-        if validity == target_uidvalidity_before {
-            exact_targets = Some(pairs);
-        }
+        // The receipt matches the live generation, so it stays valid across a
+        // rebuild: only `known_new_ids` is a pre-move notion.
+        exact_targets = Some(pairs);
         (
             validity,
             (validity == target_uidvalidity_before).then_some(ids),
@@ -1174,9 +1174,9 @@ pub(crate) async fn verify_imap_workflow_target_projection(
                 eligible_target_remote_ids.is_none_or(|remote_ids| remote_ids.contains(remote_id))
             })
             .collect::<Vec<_>>();
-        // Without COPYUID a proven set must still give each source exactly one
-        // candidate; look-alike copies cannot be told apart.
-        if eligible_target_remote_ids.is_some() && eligible_candidates.len() != 1 {
+        // Without COPYUID each source needs exactly one candidate; look-alike
+        // copies are never told apart by age.
+        if eligible_candidates.len() > 1 {
             return Err(format!(
                 "IMAP target reconciliation did not find moved message {} unambiguously",
                 message.remote_id

@@ -118,6 +118,23 @@ async fn stop_account_within(entry: ActiveAccount, grace: Duration) {
     }
 }
 
+/// Stop every supervisor at once: all are signalled first, so the grace is
+/// shared rather than paid per account.
+async fn stop_all_within(active: &ActiveAccounts, grace: Duration) {
+    let entries: Vec<ActiveAccount> = active
+        .lock()
+        .await
+        .drain()
+        .map(|(_, entry)| entry)
+        .collect();
+    futures::future::join_all(
+        entries
+            .into_iter()
+            .map(|entry| stop_account_within(entry, grace)),
+    )
+    .await;
+}
+
 impl Drop for ConsumerTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -173,13 +190,21 @@ pub enum IdleCommand {
 #[derive(Clone)]
 pub struct IdleControl {
     sender: mpsc::UnboundedSender<IdleCommand>,
+    active: ActiveAccounts,
 }
 
 impl IdleControl {
     #[cfg(test)]
     pub(crate) fn test_channel() -> (Self, mpsc::UnboundedReceiver<IdleCommand>) {
         let (sender, receiver) = mpsc::unbounded_channel();
-        (Self { sender }, receiver)
+        let active = Arc::new(Mutex::new(HashMap::new()));
+        (Self { sender, active }, receiver)
+    }
+
+    /// Signal every supervisor to end its IDLE and log out, and wait for them
+    /// no longer than `deadline` in total; stragglers are aborted.
+    pub async fn shutdown_all(&self, deadline: Duration) {
+        let _ = tokio::time::timeout(deadline, stop_all_within(&self.active, deadline)).await;
     }
 
     pub fn add_account(&self, id: impl Into<String>) {
@@ -197,8 +222,11 @@ pub fn spawn_idle_supervisors(
     events: Arc<EventBus>,
 ) -> IdleControl {
     let (tx, mut rx) = mpsc::unbounded_channel::<IdleCommand>();
-    let control = IdleControl { sender: tx.clone() };
     let active: ActiveAccounts = Arc::new(Mutex::new(HashMap::new()));
+    let control = IdleControl {
+        sender: tx.clone(),
+        active: active.clone(),
+    };
 
     let pool_root = pool.clone();
     let app_root = app.clone();
@@ -872,5 +900,17 @@ mod tests {
         let started = tokio::time::Instant::now();
         stop_account_within(entry, Duration::from_millis(100)).await;
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    #[tokio::test]
+    async fn shutting_down_all_supervisors_is_bounded_by_one_deadline() {
+        let (control, _commands) = IdleControl::test_channel();
+        for id in ["a", "b", "c"] {
+            let (entry, _stop) = active(std::future::pending());
+            control.active.lock().await.insert(id.into(), entry);
+        }
+        let started = tokio::time::Instant::now();
+        control.shutdown_all(Duration::from_millis(200)).await;
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(control.active.lock().await.is_empty());
     }
 }

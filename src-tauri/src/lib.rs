@@ -1010,6 +1010,13 @@ pub fn run() {
                 }
             }
             if matches!(&event, tauri::RunEvent::Exit) {
+                // Let each IDLE end with DONE and LOGOUT; quitting waits at
+                // most this long for all of them together.
+                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+                    tauri::async_runtime::block_on(
+                        idle.shutdown_all(std::time::Duration::from_secs(2)),
+                    );
+                }
                 app.state::<AppState>().delivery_reconciler.shutdown();
             }
         });

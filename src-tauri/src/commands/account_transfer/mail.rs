@@ -84,6 +84,17 @@ fn portable(provider: &str, source: &Value) -> CommandResult<Value> {
         check_security(smtp, "tls", "security")?;
         result.insert("smtp".into(), Value::Object(fields(smtp, CONNECTION)));
     }
+    // The provider merges the blocks (nested over inline over flat); only the
+    // merged config says whether the settings contradict each other.
+    let merged = Value::Object(result.clone()).to_string();
+    let resolves = if provider == "imap" {
+        satchel_core::providers::imap::ImapProvider::from_account_config(&merged, "user").is_ok()
+    } else {
+        satchel_core::providers::pop3::Pop3Provider::from_account_config(&merged, "user").is_ok()
+    };
+    if !resolves {
+        return Err(failed());
+    }
     Ok(Value::Object(result))
 }
 
@@ -180,6 +191,8 @@ mod tests {
             json!({"imap":{"host":"h","password":"p","tls":false,"security":"starttls"}}),
             json!({"imap":{"host":"h","password":"p","smtp_tls":false,"smtp_security":"implicit"}}),
             json!({"imap":{"host":"h","password":"p"},"smtp":{"tls":false,"security":"starttls"}}),
+            // Each block is consistent; the provider's merge of them is not.
+            json!({"imap":{"host":"h","password":"p","smtp_tls":false},"smtp":{"security":"starttls"}}),
         ] {
             assert!(portable("imap", &bad).is_err(), "{bad}");
         }
