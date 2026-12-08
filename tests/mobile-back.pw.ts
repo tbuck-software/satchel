@@ -47,6 +47,23 @@ test('Back leaves a mailbox, then stays in the app', async ({ page }) => {
   await expect(page).toHaveURL(/\/inbox/);
 });
 
+test('Forward after Back returns to the conversation', async ({ page }) => {
+  await page.goto('/');
+  await openMailboxSheet(page);
+  await page.keyboard.press('Escape');
+  await expect(mailboxSheet(page)).toHaveCount(0);
+  await page.getByText(SUBJECT, { exact: true }).first().click();
+  await expect(page).toHaveURL(/\/thread\/th-1/);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/inbox/);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/thread\/th-1/);
+  // A bounce would come a moment later.
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(/\/thread\/th-1/);
+});
+
 test('Back folds the list search away', async ({ page }) => {
   await page.goto('/');
   await page.locator('.list-pane').getByRole('button', { name: 'Search', exact: true }).click();

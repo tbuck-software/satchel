@@ -14,16 +14,18 @@ let wrapper: ReturnType<typeof mount> | null = null;
 function fakeHistory() {
   const entries: unknown[] = [null];
   let at = 0;
+  function go(delta: number) {
+    if (!(at + delta in entries)) return;
+    at += delta;
+    window.dispatchEvent(new PopStateEvent('popstate', { state: entries[at] }));
+  }
   const history = {
     get state() { return entries[at]; },
     get length() { return entries.length; },
     pushState(state: unknown) { entries.splice(at + 1, entries.length, state); at += 1; },
     replaceState(state: unknown) { entries[at] = state; },
-    back() {
-      if (at === 0) return;
-      at -= 1;
-      window.dispatchEvent(new PopStateEvent('popstate', { state: entries[at] }));
-    },
+    back() { go(-1); },
+    forward() { go(1); },
   };
   vi.spyOn(window, 'history', 'get').mockReturnValue(history as unknown as History);
   return { history, position: () => at };
@@ -49,7 +51,8 @@ async function setup() {
   };
   /** A route change the way the web history records one: a new entry that owns nothing. */
   const navigate = async (path: string) => {
-    window.history.pushState({ route: path }, '');
+    const position = ((window.history.state as { position?: number } | null)?.position ?? 0) + 1;
+    window.history.pushState({ route: path, position }, '');
     await router.push(path);
     await wait();
   };
@@ -94,6 +97,22 @@ describe('useOverlayBackButton', () => {
     window.history.back();
 
     expect(fake.position()).toBe(0);
+  });
+
+  it('does not bounce a Forward that lands on a shallower entry', async () => {
+    const { surface, navigate } = await setup();
+    const sheet = surface();
+    sheet.value = true;
+    await nextTick();
+    sheet.value = false;
+    await nextTick();
+    await navigate('/thread');
+    const reader = fake.position();
+
+    window.history.back();
+    window.history.forward();
+
+    expect(fake.position()).toBe(reader);
   });
 
   it('keeps a surface that stays open on the back stack', async () => {
