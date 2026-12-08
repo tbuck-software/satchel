@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchesMockSearch, planIsEmpty, planMockRemoteSearch, planMockSearch } from './mockSearch';
+import { matchesMockSearch, planIsEmpty, planMockRemoteSearch, planMockSearch, type MockRemoteAccount } from './mockSearch';
 import type { Message, Thread } from '@/types/mail';
 
 function message(over: Partial<Message> = {}): Message {
@@ -132,8 +132,8 @@ describe('mock search language', () => {
   });
 
   it('plans provider search like the backend', () => {
-    const gmail = { accountText: 'me@corp.test work', provider: 'gmail' as const, workflowLabels: false };
-    const graph = { ...gmail, provider: 'outlook' as const };
+    const gmail: MockRemoteAccount = { accountText: 'me@corp.test work', provider: 'gmail', workflowLabels: false };
+    const graph: MockRemoteAccount = { ...gmail, provider: 'outlook' };
     const remote = (q: string, account = gmail) => planMockRemoteSearch(planMockSearch(q), account);
     expect(remote('a -(account:work OR (is:read from:ann))')).toBeNull();
     expect(remote('a (is:read OR is:unread)', graph)).toBeNull();
