@@ -461,6 +461,7 @@ onBeforeUnmount(() => {
           :initial-body-html="request.bodyHtml ?? null"
           :initial-subject="request.subject ?? ''"
           :initial-body="request.body ?? ''"
+          :initial-attachments="request.attachments ?? []"
           :initial-body-unsaved="request.unsavedBody ?? false"
           @update:title="composer.setTitle"
           @update:mode="composer.adoptDraftMode"
