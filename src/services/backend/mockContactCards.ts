@@ -181,7 +181,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
 
   /** One list read passes: writes that have waited long enough are answered. */
   function tick() {
-    for (const [id, entry] of [...waiting]) {
+    for (const [id, entry] of waiting) {
       const card = cards.find((item) => item.id === id);
       if (!card) { waiting.delete(id); continue; }
       entry.ticks -= 1;

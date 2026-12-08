@@ -31,7 +31,8 @@ import type { Participant } from '@/types/mail';
 import { usePageListKeys } from '@/composables/usePageListKeys';
 import { transportErrorLabel } from '@/utils/transportLabels';
 import { startContactDrag } from '@/utils/contactDrag';
-import { cardPrimaryEmail, cardTitle, contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
+import { cardPrimaryEmail, cardTitle } from '@/utils/contactCardTitle';
+import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
 
 const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
 const ContactTransferDialog = defineAsyncComponent(() => import('@/components/contacts/ContactTransferDialog.vue'));

@@ -24,7 +24,7 @@ import BottomSheet from '@/components/ui/BottomSheet.vue';
 import ContactSyncNotice from '@/components/contacts/ContactSyncNotice.vue';
 import { useContactCardsStore } from '@/stores/contactCards';
 import { useContactCardDelete } from '@/composables/useContactCardDelete';
-import { cardTitle } from '@/utils/contactIdentity';
+import { cardTitle } from '@/utils/contactCardTitle';
 
 const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
 import { useI18n } from 'vue-i18n';

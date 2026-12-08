@@ -3,7 +3,7 @@ import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
 import { useContactCardsStore } from '@/stores/contactCards';
 import type { BackendContactCard } from '@/types/contacts';
-import { cardTitle } from '@/utils/contactIdentity';
+import { cardTitle } from '@/utils/contactCardTitle';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
