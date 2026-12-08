@@ -44,7 +44,6 @@ function machineRow() {
     is_muted: false,
     workflow_state: 'inbox',
     category: 'personal',
-    tags: [],
     mailbox_names: JSON.stringify(['INBOX']),
     folder_type: 'inbox',
   };

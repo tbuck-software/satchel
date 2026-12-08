@@ -29,7 +29,7 @@ beforeEach(() => {
     id: 'mail', accountId: 'acc-work', subject: 'Test', participants: [{ email: 'sender@example.com', name: 'Sender' }],
     snippet: '', lastMessageAt: '2026-09-04', lastMessageAtMs: Date.parse('2026-09-04'), messageCount: 3, unreadCount: 3,
     hasAttachments: false, workflowState: 'inbox', priority: 0, isStarred: false,
-    isMuted: false, category: 'personal', hasInvite: false, mailboxNames: ['INBOX'], tags: [],
+    isMuted: false, category: 'personal', hasInvite: false, mailboxNames: ['INBOX'],
   }];
 });
 

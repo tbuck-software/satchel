@@ -73,7 +73,6 @@ describe('thread row layout', () => {
       workflowState: 'inbox' as const,
       priority: 1 as const,
       mailboxNames: ['INBOX'],
-      tags: [],
     };
     const wrapper = shallowMount(ThreadListItem, {
       props: { thread, active: true, selected: false, selectionMode: false },
@@ -89,7 +88,7 @@ describe('thread row layout', () => {
       participants: [{ name: 'Absender', email: 'sender@example.com' }], snippet: 'Vorschau',
       lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'),
       messageCount: 1, unreadCount: 0, hasAttachments: false, workflowState: 'inbox' as const,
-      priority: 1 as const, mailboxNames: ['INBOX'], tags: [],
+      priority: 1 as const, mailboxNames: ['INBOX'],
     };
     const wrapper = shallowMount(ThreadListItem, {
       props: { thread, active: false, selected: false, selectionMode: false },
@@ -109,7 +108,7 @@ describe('thread row layout', () => {
       participants: [{ name: 'Absender', email: 'sender@example.com' }], snippet: 'Vorschau',
       lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'),
       messageCount: 1, unreadCount: 0, hasAttachments: false, workflowState: 'inbox' as const,
-      priority: 1 as const, mailboxNames: ['INBOX'], tags: [],
+      priority: 1 as const, mailboxNames: ['INBOX'],
     };
     const open = shallowMount(ThreadListItem, { props: { thread, active: true, selected: false, selectionMode: false } });
     expect(open.get('article').attributes('aria-selected')).toBe('false');
@@ -125,7 +124,7 @@ describe('thread row layout', () => {
       participants: [{ name: 'Absender', email: 'sender@example.com' }], snippet: 'Vorschau',
       lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'),
       messageCount: 1, unreadCount: 0, hasAttachments: false, workflowState: 'inbox' as const,
-      priority: 1 as const, mailboxNames: ['INBOX'], tags: [],
+      priority: 1 as const, mailboxNames: ['INBOX'],
     };
     const wrapper = shallowMount(ThreadListItem, {
       props: { thread, active: false, selected: false, selectionMode: false },
@@ -156,7 +155,6 @@ describe('thread row layout', () => {
       workflowState: 'inbox' as const,
       priority: 1 as const,
       mailboxNames: ['INBOX'],
-      tags: [],
     };
     const wrapper = shallowMount(ThreadListItem, {
       props: { thread, active: false, selected: false, selectionMode: false },
@@ -186,7 +184,6 @@ describe('thread row layout', () => {
           workflowState: 'inbox',
           priority: 1,
           mailboxNames: ['INBOX'],
-          tags: [],
         },
         active: false,
         selected: false,
@@ -212,7 +209,6 @@ describe('thread row layout', () => {
       workflowState: 'inbox' as const,
       priority: 1 as const,
       mailboxNames: ['INBOX'],
-      tags: [],
     };
     const wrapper = shallowMount(ThreadListItem, {
       props: {
@@ -252,7 +248,6 @@ describe('thread row layout', () => {
           workflowState: 'inbox',
           priority: 1,
           mailboxNames: ['INBOX'],
-          tags: [],
         },
         active: false,
         selected: false,
@@ -336,7 +331,7 @@ describe('thread row layout', () => {
           participants: [{ name: 'Absender', email: 'sender@example.com' }],
           snippet: 'Vorschau', lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'), messageCount: 1,
           unreadCount: 0, hasAttachments: false, workflowState: 'inbox', priority: 1,
-          mailboxNames: ['INBOX'], tags: [],
+          mailboxNames: ['INBOX'],
         },
         active: false,
         selected: false,
@@ -381,7 +376,7 @@ describe('thread row layout', () => {
           participants: [{ name: 'Absender', email: 'sender@example.com' }],
           snippet: 'Vorschau', lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'), messageCount: 1,
           unreadCount: 0, hasAttachments: false, workflowState: 'inbox', priority: 1,
-          mailboxNames: ['INBOX'], tags: [],
+          mailboxNames: ['INBOX'],
         },
         active: false,
         selected: false,
@@ -416,7 +411,7 @@ describe('thread row layout', () => {
           participants: [{ name: 'Absender', email: 'sender@example.com' }],
           snippet: 'Vorschau', lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'), messageCount: 1,
           unreadCount: 0, hasAttachments: false, workflowState: 'inbox', priority: 1,
-          mailboxNames: ['INBOX'], tags: [],
+          mailboxNames: ['INBOX'],
         },
         active: false,
         selected: false,
@@ -448,7 +443,7 @@ describe('thread row layout', () => {
           participants: [{ name: 'Absender', email: 'sender@example.com' }],
           snippet: 'Vorschau', lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'), messageCount: 1,
           unreadCount: 0, hasAttachments: false, workflowState: 'inbox', priority: 1,
-          mailboxNames: ['INBOX'], tags: [], isStarred: false,
+          mailboxNames: ['INBOX'], isStarred: false,
         },
         active: false,
         selected: false,
@@ -500,7 +495,6 @@ describe('thread row layout', () => {
           workflowState: 'inbox',
           priority: 1,
           mailboxNames: ['INBOX'],
-          tags: [],
           isStarred: false,
         },
         active: false,
@@ -556,7 +550,6 @@ describe('thread row layout', () => {
           workflowState: 'aside',
           priority: 2,
           mailboxNames: ['INBOX'],
-          tags: [],
           isStarred: true,
         },
         active: false,
@@ -602,7 +595,6 @@ describe('thread row layout', () => {
       workflowState: 'done' as const,
       priority: 1 as const,
       mailboxNames: ['INBOX'],
-      tags: [],
     };
     useThreadsStore().threads = [thread];
     vi.useFakeTimers();
@@ -652,7 +644,6 @@ describe('thread row layout', () => {
           workflowState: 'inbox',
           priority: 1,
           mailboxNames: ['INBOX'],
-          tags: [],
           isStarred: false,
         },
         active: false,
@@ -697,7 +688,6 @@ describe('thread row layout', () => {
           workflowState: 'inbox',
           priority: 1,
           mailboxNames: ['INBOX'],
-          tags: [],
           isStarred: false,
         },
         active: false,

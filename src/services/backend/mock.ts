@@ -229,7 +229,7 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
     const owner = accounts.find(account => account.id === accountId)!;
     const from = { name: sender, email: `${sender.toLowerCase()}@example.net` };
     threads.push({ ...template, id, accountId, subject, priority: 0, messageCount: 1, senderKnown: true, hasAttachments: false,
-      snippet: 'A quiet weekend, with time to catch up.', tags: [], dueDate: undefined,
+      snippet: 'A quiet weekend, with time to catch up.', dueDate: undefined,
       participants: [from, { name: 'Tom', email: owner.email }],
       lastMessageAt: new Date(Date.now() - (index + 1) * 3600_000).toISOString(),
       lastMessageAtMs: Date.now() - (index + 1) * 3600_000,
@@ -450,7 +450,6 @@ function seedMeasurementThreads() {
       workflowState: 'inbox',
       priority: 1,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
   }
   const extraCount = searchNumber('mockExtraThreads', 20_000);
@@ -486,7 +485,6 @@ function seedMeasurementThreads() {
       senderKnown: true,
       priority: 1,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
   }
 }
@@ -727,7 +725,7 @@ function mockIngestFeedItem(accountId: string, index: number): boolean {
     snippet: `${title}: the short version.`, lastMessageAt: when, sortDate: when,
     lastMessageAtMs: Date.parse(when), messageCount: 1, unreadCount: 1, hasAttachments: false,
     workflowState: 'inbox', priority: 0,
-    mailboxNames: ['Feed'], tags: [], category: 'updates',
+    mailboxNames: ['Feed'], category: 'updates',
   });
   messages[threadId] = [{
     id: `m-${threadId}`, threadId, from: author, to: [], subject: title,
@@ -870,7 +868,6 @@ function threadDto(thread: Thread) {
     draft_snippet: thread.draftSnippet ?? (threadDrafts(thread.id).at(-1)?.bodyText.slice(0, 180) || null),
     priority: thread.priority,
     board_position: thread.boardPosition ?? null,
-    tags: thread.tags ?? [],
     assignee: thread.assignee ?? null,
     shared_with: thread.sharedWith ?? [],
     participants: JSON.stringify(thread.participants),
@@ -1560,7 +1557,7 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
       threads.push({
         id: `th-folder-${account.id}-${name}`, accountId: account.id, subject: name, participants: [],
         snippet: '', lastMessageAt: new Date(0).toISOString(), lastMessageAtMs: 0, messageCount: 1,
-        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name], tags: [],
+        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name],
       });
     }
   }
@@ -2948,7 +2945,6 @@ const handlers: Record<string, Handler> = {
         workflowState: awaitsReply ? 'waiting' : 'done',
         priority: 1,
         mailboxNames: ['Sent'],
-        tags: [],
       });
     }
 

@@ -44,7 +44,6 @@ function row(id: string, date: string) {
     is_starred: false,
     is_muted: false,
     workflow_state: 'todo',
-    tags: [],
     mailbox_names: JSON.stringify(['INBOX']),
     folder_type: 'inbox',
   };

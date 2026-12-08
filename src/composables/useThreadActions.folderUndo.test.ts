@@ -32,7 +32,7 @@ function thread(folder: string): Thread {
     id: 't-1', accountId: 'acc-1', subject: 'Betreff', participants: [{ name: 'S', email: 's@example.com' }],
     snippet: '', lastMessageAt: '2026-08-24T15:08:00.000Z', lastMessageAtMs: Date.parse('2026-08-24T15:08:00.000Z'),
     messageCount: 1, unreadCount: 0, hasAttachments: false, workflowState: 'inbox', priority: 0,
-    mailboxNames: [folder], tags: [],
+    mailboxNames: [folder],
   };
 }
 
@@ -40,7 +40,7 @@ function wireRow(folder: string) {
   return {
     id: 't-1', account_id: 'acc-1', subject: 'Betreff', snippet: '', participants: '[]',
     last_message_date: '2026-08-24T15:08:00.000Z', message_count: 1, unread_count: 0, is_starred: false,
-    is_muted: false, workflow_state: 'inbox', tags: [], mailbox_names: JSON.stringify([folder]), has_attachments: false, priority: 0,
+    is_muted: false, workflow_state: 'inbox', mailbox_names: JSON.stringify([folder]), has_attachments: false, priority: 0,
   };
 }
 

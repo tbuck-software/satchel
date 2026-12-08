@@ -39,7 +39,6 @@ function thread(id: string, overrides: Partial<Thread> = {}): Thread {
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: [],
     ...overrides,
   };
 }

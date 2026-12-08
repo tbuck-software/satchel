@@ -1293,7 +1293,6 @@ export function toThreadModel(input: BackendThread, accounts: readonly Account[]
     priority: normalizePriority(input.priority),
     boardPosition: input.board_position ?? undefined,
     mailboxNames,
-    tags: input.tags ?? [],
     assignee: input.assignee ?? undefined,
     sharedWith: input.shared_with ?? [],
     category: (input.category ?? null) as Thread['category'],

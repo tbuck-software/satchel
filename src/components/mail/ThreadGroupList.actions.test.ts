@@ -21,7 +21,6 @@ describe('thread group list action context', () => {
       workflowState: 'inbox' as const,
       priority: 1 as const,
       mailboxNames: ['INBOX'],
-      tags: [],
     };
     const wrapper = shallowMount(ThreadGroupList, {
       props: {
@@ -99,7 +98,6 @@ describe('thread group list action context', () => {
       workflowState: 'inbox' as const,
       priority: 2 as const,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
     const wrapper = shallowMount(ThreadGroupList, {
       props: {

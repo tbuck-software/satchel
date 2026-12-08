@@ -76,7 +76,6 @@ function loadedThread(id: string): Thread {
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

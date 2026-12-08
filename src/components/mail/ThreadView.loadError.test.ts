@@ -53,7 +53,6 @@ vi.mock('@/stores/threads', () => ({
       unreadCount: 0,
       isStarred: false,
       isMuted: false,
-      tags: [],
       workflowState: 'inbox',
     }],
     find(this: { threads: Array<{ id: string }> }, id: string) {

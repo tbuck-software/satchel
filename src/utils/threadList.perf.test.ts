@@ -36,7 +36,6 @@ function seedThread(index: number, senderIndex: number, priority: 0 | 1 | 2 = 0)
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

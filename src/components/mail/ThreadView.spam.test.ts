@@ -11,7 +11,6 @@ const harness = vi.hoisted(() => {
     unreadCount: 1,
     isStarred: false,
     isMuted: false,
-    tags: [],
     workflowState: 'inbox',
     likelySpam: true,
   };

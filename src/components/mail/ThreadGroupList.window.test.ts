@@ -12,7 +12,7 @@ function rows(start: number, count = 2000): ThreadListEntry[] {
       id, accountId: 'a', subject: id, participants: [], snippet: '',
       lastMessageAt: '2026-01-01', lastMessageAtMs: 0, messageCount: 1,
       unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1,
-      mailboxNames: [], tags: [],
+      mailboxNames: [],
     } } as ThreadListEntry;
   });
 }

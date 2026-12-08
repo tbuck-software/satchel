@@ -85,7 +85,6 @@ function seedThreads(count: number): Thread[] {
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   }));
 }
 

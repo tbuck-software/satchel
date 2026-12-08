@@ -6,7 +6,7 @@ import type { Thread } from '@/types/mail';
 const row = (id: string): Thread => ({ id, accountId: 'acc', subject: id, snippet: '',
   participants: [{ name: 'Sender', email: 'a@example.com' }], sentParticipants: [],
   lastMessageAt: '2026-08-01', lastMessageAtMs: 0, messageCount: 1, unreadCount: 2,
-  hasAttachments: false, workflowState: 'inbox', priority: 1, mailboxNames: ['INBOX'], tags: [] });
+  hasAttachments: false, workflowState: 'inbox', priority: 1, mailboxNames: ['INBOX'] });
 
 it('keeps raw rows and the array when a snapshot is unchanged', () => {
   const collection = createThreadCollection([row('a'), row('b')]);
