@@ -21,7 +21,9 @@ pub use reads::{
 use search_pred::{
     parse_search_query, push_branch_filters, resolve_accounts, uses_cc, ParsedSearchQuery, Pred,
 };
-pub use search_pred::{remote_search_query, RemoteAccount, RemoteDialect};
+pub use search_pred::{
+    plan_remote_search, RemoteAccount, RemoteDialect, RemoteRequest, RemoteSearch,
+};
 pub use sent::{
     ReplyThreadContext, SentAttachmentMetadata, SentMessageError, SentMessageRecord,
     SentMessageRepository, SentMessageWriteRequest,

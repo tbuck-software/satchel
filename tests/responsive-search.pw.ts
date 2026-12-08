@@ -52,3 +52,11 @@ test('tablet search pages beyond fifty results, retries a failed page and preser
   expect(await page.locator('.search-scroll').evaluate((element) => element.scrollTop)).toBeCloseTo(scroll, 0);
   await expect(page).toHaveURL(/global=1/);
 });
+
+test('server search says which operators an account could not check', async ({ page }, testInfo) => {
+  await page.goto('/search?q=needle%20is%3Aread&global=1&mockServerSearch=1');
+  await page.getByRole('button', { name: 'Search on the server', exact: true }).click();
+  await expect(page.getByText('other@example.com: the server cannot search by is:read.', { exact: false })).toBeVisible();
+  await expect(page.getByText('No further results on the server.')).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('server-search-note.png') });
+});

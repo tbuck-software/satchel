@@ -555,3 +555,122 @@ async fn fetching_evicted_body_preserves_identity_and_local_state() {
         .unwrap();
     assert_eq!(local.hits[0].id, "m-1");
 }
+
+#[tokio::test]
+async fn conditions_the_provider_cannot_check_are_reported_without_a_request() {
+    use crate::commands::server_search::{server_search_impl, ServerSearchInput};
+
+    let pool = pool().await;
+    seed_account(&pool).await;
+    sqlx::query("UPDATE accounts SET provider = 'outlook' WHERE id = 'acc-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The account has no tokens: any request would fail.
+    let result = server_search_impl(
+        &pool,
+        &ServerSearchInput {
+            account_id: "acc-1".into(),
+            query: "is:read list:dev invoice".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.hits.is_empty());
+    assert_eq!(result.unsupported, ["is:read", "list:"]);
+}
+
+/// A Gmail API with `Satchel/Done` as `Label_7`; `done` carries it, `open`
+/// does not. Returns its base URL and the request paths it saw.
+async fn fake_gmail() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or_default().to_string();
+            let body = if path.starts_with("/labels") {
+                r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"}]}"#
+            } else if path.starts_with("/messages?") && path.contains("labelIds=Label_7") {
+                r#"{"messages":[{"id":"done"}]}"#
+            } else if path.starts_with("/messages?") {
+                r#"{"messages":[{"id":"done"},{"id":"open"}]}"#
+            } else {
+                r#"{}"#
+            };
+            log.lock().unwrap().push(path);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    (base, seen)
+}
+
+#[tokio::test]
+async fn gmail_workflow_conditions_use_label_ids() {
+    use crate::commands::server_search::gmail_search;
+    use satchel_core::db::messages::RemoteRequest;
+
+    let (base, seen) = fake_gmail().await;
+    let ids = |hits: Vec<crate::commands::server_search::ServerSearchHit>| {
+        hits.into_iter().map(|h| h.remote_id).collect::<Vec<_>>()
+    };
+
+    let required = RemoteRequest {
+        query: "invoice".into(),
+        labels: vec!["Satchel/Done"],
+        excluded_labels: vec![],
+    };
+    gmail_search(&base, "token", &[required]).await.unwrap();
+    let list = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|path| path.starts_with("/messages?"))
+        .cloned()
+        .unwrap();
+    assert!(list.contains("labelIds=Label_7"), "{list}");
+    assert!(list.contains("q=invoice"), "{list}");
+
+    seen.lock().unwrap().clear();
+    let excluded = RemoteRequest {
+        excluded_labels: vec!["Satchel/Done"],
+        ..Default::default()
+    };
+    let hits = gmail_search(&base, "token", &[excluded]).await.unwrap();
+    assert_eq!(ids(hits), ["open"]);
+    // The excluded message is not even fetched.
+    assert!(!seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.contains("q=") || path.starts_with("/messages/done")));
+
+    // No mail carries a label the mailbox does not have.
+    seen.lock().unwrap().clear();
+    let missing = RemoteRequest {
+        labels: vec!["Satchel/Snoozed"],
+        ..Default::default()
+    };
+    assert!(gmail_search(&base, "token", &[missing])
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(seen.lock().unwrap().as_slice(), ["/labels"]);
+}

@@ -39,6 +39,7 @@ const harness = vi.hoisted(() => ({
     serverLoading: Ref<boolean>;
     serverError: Ref<string>;
     serverQueried: Ref<boolean>;
+    serverNotes: Ref<string[]>;
     fetchingHitId: Ref<string>;
     canSearchServer: Ref<boolean>;
     searchServer: ReturnType<typeof vi.fn>;
@@ -160,6 +161,7 @@ function mountView(query: Record<string, string> = { q: 'invoice' }) {
     serverLoading: ref(false),
     serverError: ref(''),
     serverQueried: ref(false),
+    serverNotes: ref([]),
     fetchingHitId: ref(''),
     canSearchServer: ref(false),
     searchServer: vi.fn(),
@@ -512,6 +514,11 @@ describe('server search failures', () => {
     harness.serverState!.serverError.value = '';
     await nextTick();
     expect(wrapper.text()).toContain('No further results on the server.');
+    // A server that could not check the query has not shown there is nothing.
+    harness.serverState!.serverNotes.value = ['one@example.com: the server cannot search by is:read.'];
+    await nextTick();
+    expect(wrapper.text()).toContain('cannot search by is:read');
+    expect(wrapper.text()).not.toContain('No further results on the server.');
     wrapper.unmount();
   });
 });

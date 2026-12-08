@@ -44,6 +44,8 @@ export function useServerSearch(options: {
   const serverLoading = ref(false);
   const serverError = ref('');
   const serverQueried = ref(false);
+  /** Per account: operators its server could not check. */
+  const unsupported = ref<Record<string, string[]>>({});
   /** Account-scoped key of the hit currently being downloaded. */
   const fetchingHitId = ref('');
 
@@ -62,6 +64,13 @@ export function useServerSearch(options: {
     ),
   );
 
+  const serverNotes = computed(() => serverAccounts.value.flatMap((account) => {
+    const operators = unsupported.value[account.id];
+    return operators?.length
+      ? [t('search.server.localOnly', { account: account.email || account.id, operators: operators.join(', ') })]
+      : [];
+  }));
+
   const canSearchServer = computed(
     () => backendCommandsAvailable() && serverAccounts.value.length > 0,
   );
@@ -78,6 +87,7 @@ export function useServerSearch(options: {
     serverError.value = '';
     serverQueried.value = false;
     serverLoading.value = false;
+    unsupported.value = {};
     fetchingHitId.value = '';
   }
 
@@ -107,7 +117,8 @@ export function useServerSearch(options: {
         const account = requestedAccounts[index]!;
         if (response.status === 'fulfilled') {
           serverHits.value = serverHits.value.filter(entry => entry.accountId !== account.id)
-            .concat(response.value.map(hit => ({ accountId: account.id, hit })));
+            .concat(response.value.hits.map(hit => ({ accountId: account.id, hit })));
+          unsupported.value = { ...unsupported.value, [account.id]: response.value.unsupported };
           serverQueried.value = true;
         } else {
           failures.push({ accountId: account.id, reason: response.reason });
@@ -165,6 +176,7 @@ export function useServerSearch(options: {
     serverLoading,
     serverError,
     serverQueried,
+    serverNotes,
     fetchingHitId,
     canSearchServer,
     searchServer,

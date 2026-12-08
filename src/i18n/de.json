@@ -2668,6 +2668,7 @@
       "fetching": "Wird geladen …",
       "hint": "Findet Mails, die in der lokalen Suche fehlen, auch wenn ihr Inhalt nur auf dem Server liegt.",
       "hitCount": "{count} Server-Treffer | {count} Server-Treffer",
+      "localOnly": "{account}: Der Server kann nicht nach {operators} suchen. Dieser Teil erfasst nur Mails auf diesem Gerät.",
       "noMore": "Keine weiteren Treffer auf dem Server.",
       "note": "Server-Treffer: Klicken, um die Nachricht zu laden und zu öffnen.",
       "partialFailed": "Einige Konten konnten nicht durchsucht werden: {accounts}. Erneut versuchen, um diese Konten zu durchsuchen.",

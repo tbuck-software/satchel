@@ -45,6 +45,10 @@ function hit(remoteId: string) {
   };
 }
 
+function found(...hits: ReturnType<typeof hit>[]) {
+  return { hits, unsupported: [] as string[] };
+}
+
 function account(id: string, provider: string) {
   return { id, provider };
 }
@@ -73,7 +77,7 @@ beforeEach(() => {
     ],
   });
   harness.native.mockReturnValue(true);
-  harness.search.mockImplementation(async ({ accountId }: { accountId: string }) => [hit(accountId)]);
+  harness.search.mockImplementation(async ({ accountId }: { accountId: string }) => found(hit(accountId)));
   harness.fetch.mockResolvedValue({ message_id: 'message-1', thread_id: 'thread-1' });
   harness.threads.ensureThreadLoaded.mockResolvedValue(undefined);
 });
@@ -137,11 +141,11 @@ describe('useServerSearch', () => {
     expect(actions.serverError.value).toContain('as soon as the network is back');
     expect(actions.serverQueried.value).toBe(true);
 
-    let retry!: (hits: ReturnType<typeof hit>[]) => void;
+    let retry!: (result: ReturnType<typeof found>) => void;
     harness.search.mockReturnValueOnce(new Promise(resolve => { retry = resolve; }));
     const searching = actions.searchServer();
     expect(actions.serverHits.value.map(entry => entry.accountId)).toEqual(['outlook-1']);
-    retry([hit('recovered')]);
+    retry(found(hit('recovered')));
     await searching;
     expect(actions.serverError.value).toBe('');
     expect(actions.serverHits.value.map(entry => entry.accountId)).toEqual(['outlook-1', 'gmail-1']);
@@ -155,7 +159,7 @@ describe('useServerSearch', () => {
     expect(actions.serverError.value).toBe('Server search failed. Check the connection and the sign-in.');
     expect(actions.serverQueried.value).toBe(false);
     expect(actions.serverHits.value).toEqual([]);
-    harness.search.mockResolvedValue([]);
+    harness.search.mockResolvedValue(found());
     await actions.searchServer();
     expect(actions.serverQueried.value).toBe(true);
     expect(actions.serverError.value).toBe('');
@@ -163,7 +167,7 @@ describe('useServerSearch', () => {
   });
 
   it('removes only the selected account hit when remote IDs collide', async () => {
-    harness.search.mockResolvedValue([hit('same-id')]);
+    harness.search.mockResolvedValue(found(hit('same-id')));
     const { actions } = setup();
     await actions.searchServer();
     const opening = actions.openServerHit(actions.serverHits.value[0]!);
@@ -240,6 +244,21 @@ describe('useServerSearch', () => {
     expect(retry.fetchingHitId.value).toBe('');
   });
 
+  it('says per account which operators its server could not check', async () => {
+    harness.search.mockImplementation(async ({ accountId }: { accountId: string }) => ({
+      hits: [],
+      unsupported: accountId === 'outlook-1' ? ['is:read', 'list:'] : [],
+    }));
+    const { query, actions } = setup();
+    await actions.searchServer();
+    expect(actions.serverNotes.value).toEqual([
+      'outlook-1: the server cannot search by is:read, list:. That part only covers mail on this device.',
+    ]);
+
+    query.value = 'receipt';
+    expect(actions.serverNotes.value).toEqual([]);
+  });
+
   it('drops server results when the query changes', async () => {
     const { query, actions } = setup();
     await actions.searchServer();
@@ -254,7 +273,7 @@ describe('useServerSearch', () => {
   });
 
   it('drops a response when the searchable account scope changes', async () => {
-    let finishSearch!: (hits: ReturnType<typeof hit>[]) => void;
+    let finishSearch!: (result: ReturnType<typeof found>) => void;
     harness.accounts.accounts = [account('shared-account', 'gmail')];
     harness.search.mockReturnValueOnce(
       new Promise((resolve) => { finishSearch = resolve; }),
@@ -272,7 +291,7 @@ describe('useServerSearch', () => {
     expect(actions.serverHits.value).toEqual([]);
     expect(actions.serverQueried.value).toBe(false);
 
-    finishSearch([hit('stale-gmail-hit')]);
+    finishSearch(found(hit('stale-gmail-hit')));
     await searching;
 
     expect(actions.serverHits.value).toEqual([]);
@@ -281,7 +300,7 @@ describe('useServerSearch', () => {
   });
 
   it('drops a search response when the query changes before watchers flush', async () => {
-    let finishSearch!: (hits: ReturnType<typeof hit>[]) => void;
+    let finishSearch!: (result: ReturnType<typeof found>) => void;
     harness.accounts.accounts = [account('gmail-1', 'gmail')];
     harness.search.mockReturnValueOnce(
       new Promise((resolve) => { finishSearch = resolve; }),
@@ -294,7 +313,7 @@ describe('useServerSearch', () => {
     });
 
     query.value = 'receipt';
-    finishSearch([hit('stale-invoice-hit')]);
+    finishSearch(found(hit('stale-invoice-hit')));
     await searching;
 
     expect(actions.serverHits.value).toEqual([]);
@@ -303,7 +322,7 @@ describe('useServerSearch', () => {
   });
 
   it.each(['query', 'accountFilter', 'accounts'] as const)('ignores late mixed responses after %s changes and a newer search finishes', async (change) => {
-    let finish!: (hits: ReturnType<typeof hit>[]) => void;
+    let finish!: (result: ReturnType<typeof found>) => void;
     let fail!: (error: Error) => void;
     harness.search.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
       .mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
@@ -314,7 +333,7 @@ describe('useServerSearch', () => {
     if (change === 'accounts') harness.accounts.accounts = [account('new-account', 'gmail')];
     await actions.searchServer();
     const currentHits = [...actions.serverHits.value];
-    finish([hit('stale')]);
+    finish(found(hit('stale')));
     fail(new Error('network is unreachable'));
     await oldSearch;
     expect(actions.serverHits.value).toEqual(currentHits);
@@ -328,9 +347,9 @@ describe('useServerSearch', () => {
   });
 
   it('keeps a newer search busy when stale success and failure responses finish', async () => {
-    let finishOld!: (hits: ReturnType<typeof hit>[]) => void;
+    let finishOld!: (result: ReturnType<typeof found>) => void;
     let failOld!: (error: Error) => void;
-    let finishNew!: (hits: ReturnType<typeof hit>[]) => void;
+    let finishNew!: (result: ReturnType<typeof found>) => void;
     harness.search.mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; }))
       .mockReturnValueOnce(new Promise((_resolve, reject) => { failOld = reject; }))
       .mockReturnValueOnce(new Promise(resolve => { finishNew = resolve; }));
@@ -338,13 +357,13 @@ describe('useServerSearch', () => {
     const oldSearch = actions.searchServer();
     query.value = 'receipt';
     const newSearch = actions.searchServer();
-    finishOld([hit('stale')]);
+    finishOld(found(hit('stale')));
     failOld(new Error('network is unreachable'));
     await oldSearch;
     expect(actions.serverLoading.value).toBe(true);
     expect(actions.serverError.value).toBe('');
     expect(actions.serverHits.value).toEqual([]);
-    finishNew([hit('current')]);
+    finishNew(found(hit('current')));
     await newSearch;
     expect(actions.serverLoading.value).toBe(false);
     expect(actions.serverHits.value[0]!.hit.remote_id).toBe('current');

@@ -3,7 +3,8 @@ use sqlx::SqlitePool;
 
 use satchel_core::db::data_repairs::{is_pending, run_repair, CC_INDEX};
 use satchel_core::db::messages::{
-    remote_search_query, MessageSearchRepository, RemoteAccount, RemoteDialect, SearchQuery,
+    plan_remote_search, MessageSearchRepository, RemoteAccount, RemoteDialect, RemoteRequest,
+    RemoteSearch, SearchQuery,
 };
 use satchel_core::db::threads::{ThreadListRequest, ThreadListScope, ThreadRepository};
 
@@ -2306,15 +2307,15 @@ async fn a_sixteen_way_mixed_query_plans_without_scanning_attachments() {
     );
 }
 
-fn remote(
+fn remote_plan(
     raw: &str,
     dialect: RemoteDialect,
     email: &str,
     name: &str,
     label: Option<&str>,
     workflow_labels: bool,
-) -> Option<String> {
-    remote_search_query(
+) -> RemoteSearch {
+    plan_remote_search(
         raw,
         dialect,
         &RemoteAccount {
@@ -2324,6 +2325,23 @@ fn remote(
             workflow_labels,
         },
     )
+}
+
+/// The text of a plan that needs no label condition.
+fn remote(
+    raw: &str,
+    dialect: RemoteDialect,
+    email: &str,
+    name: &str,
+    label: Option<&str>,
+    workflow_labels: bool,
+) -> Option<String> {
+    let mut requests = remote_plan(raw, dialect, email, name, label, workflow_labels).requests;
+    assert!(requests.len() <= 1, "{requests:?}");
+    requests.pop().map(|request| {
+        assert!(request.labels.is_empty() && request.excluded_labels.is_empty());
+        request.query
+    })
 }
 
 #[test]
@@ -2376,21 +2394,71 @@ fn unverifiable_alternatives_are_dropped_not_widened() {
 }
 
 #[test]
-fn gmail_workflow_state_uses_satchel_labels_only_when_authoritative() {
+fn gmail_workflow_state_selects_satchel_labels_only_when_authoritative() {
     use RemoteDialect::Gmail;
-    let with = remote("is:done invoice", Gmail, "a@b.test", "A", None, true);
-    assert_eq!(with.as_deref(), Some("label:satchel-done invoice"));
-    // Gmail's own snoozed state is never passed on.
-    let snoozed = remote("is:snoozed invoice", Gmail, "a@b.test", "A", None, true).unwrap();
-    assert!(!snoozed.contains("is:snoozed"), "{snoozed}");
+    let plan = |q, labels| remote_plan(q, Gmail, "a@b.test", "A", None, labels);
+    // The label name is never spelled in `q`.
     assert_eq!(
-        remote("is:done invoice", Gmail, "a@b.test", "A", None, false),
-        None
+        plan("is:done invoice", true).requests,
+        [RemoteRequest {
+            query: "invoice".into(),
+            labels: vec!["Satchel/Done"],
+            excluded_labels: vec![],
+        }]
     );
     assert_eq!(
-        remote("is:snoozed", Gmail, "a@b.test", "A", None, false),
-        None
+        plan("-in:snoozed", true).requests,
+        [RemoteRequest {
+            query: String::new(),
+            labels: vec![],
+            excluded_labels: vec!["Satchel/Snoozed"],
+        }]
     );
+    // A label cannot be one side of a textual `OR`: it gets its own request.
+    assert_eq!(
+        plan("(is:done invoice) OR receipt OR offer", true).requests,
+        [
+            RemoteRequest {
+                query: "(receipt) OR (offer)".into(),
+                ..Default::default()
+            },
+            RemoteRequest {
+                query: "invoice".into(),
+                labels: vec!["Satchel/Done"],
+                excluded_labels: vec![],
+            },
+        ]
+    );
+    for q in ["is:done invoice", "is:snoozed"] {
+        let local_only = plan(q, false);
+        assert!(local_only.requests.is_empty(), "{q}");
+        assert_eq!(local_only.unsupported.len(), 1, "{q}");
+    }
+}
+
+#[test]
+fn conditions_a_provider_cannot_check_are_named() {
+    use RemoteDialect::{Gmail, Graph};
+    let graph = |q| remote_plan(q, Graph, "a@b.test", "A", None, false);
+    let plan = graph("is:read list:dev in:inbox invoice");
+    assert!(plan.requests.is_empty());
+    assert_eq!(plan.unsupported, ["is:read", "list:", "in:inbox"]);
+    // The rest of an `OR` is still asked, and the dropped part is still named.
+    let plan = graph("(is:unread invoice) OR (is:starred) OR receipt");
+    assert_eq!(plan.requests.len(), 1);
+    assert_eq!(plan.requests[0].query, "receipt");
+    assert_eq!(plan.unsupported, ["is:unread", "is:starred"]);
+    assert_eq!(
+        graph("after:2026-03-01T10:00:00Z x").unsupported,
+        ["after:"]
+    );
+    // Another account's alternative says nothing about this one.
+    assert!(graph("is:read account:elsewhere").unsupported.is_empty());
+    assert_eq!(
+        remote_plan("in:todo x", Gmail, "a@b.test", "A", None, true).unsupported,
+        ["in:todo"]
+    );
+    assert!(graph("from:bob invoice").unsupported.is_empty());
 }
 
 #[test]

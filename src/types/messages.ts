@@ -10,6 +10,7 @@ import type { UnsubscribeMail as WireUnsubscribeMail } from '../services/backend
 import type { AttachmentDto as WireAttachmentDto } from '../services/backend/generated/app/commands/attachments/AttachmentDto';
 import type { DownloadAttachmentResult as WireDownloadAttachmentResult } from '../services/backend/generated/app/commands/attachments/DownloadAttachmentResult';
 import type { ServerSearchHit as WireServerSearchHit } from '../services/backend/generated/app/commands/server_search/ServerSearchHit';
+import type { ServerSearchResult as WireServerSearchResult } from '../services/backend/generated/app/commands/server_search/ServerSearchResult';
 import type { LoadedMessageBody as WireLoadedMessageBody } from '../services/backend/generated/app/commands/message_body/LoadedMessageBody';
 import type { InlineCacheProgress as WireInlineCacheProgress } from '../services/backend/generated/app/commands/inline_cache/InlineCacheProgress';
 import type { InlineCacheStatus as WireInlineCacheStatus } from '../services/backend/generated/app/commands/inline_cache/InlineCacheStatus';
@@ -37,6 +38,8 @@ export type BackendAttachmentDto = OptionalWireFields<WireAttachmentDto, 'filena
 export type BackendDownloadAttachmentResult = OptionalWireFields<WireDownloadAttachmentResult, 'cached_path'>;
 
 export type BackendServerSearchHit = OptionalWireFields<WireServerSearchHit, 'date'>;
+
+export type BackendServerSearchResult = WireServerSearchResult;
 
 export type BackendLoadedMessageBody = WireLoadedMessageBody;
 

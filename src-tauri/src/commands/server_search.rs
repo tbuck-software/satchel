@@ -2,7 +2,7 @@
 //! For IMAP we already have the local FTS5 index, plus a basic IMAP SEARCH path
 //! in providers/imap.rs. This command unifies the surface for the frontend.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
@@ -15,7 +15,7 @@ use crate::sync::{
     gmail_reconcile::ensure_gmail_archive_folder, message_ingest::upsert_provider_message,
 };
 use crate::utils::oauth::{access_token_from_account_config, OAuthProvider};
-use satchel_core::db::messages::{remote_search_query, RemoteAccount, RemoteDialect};
+use satchel_core::db::messages::{plan_remote_search, RemoteAccount, RemoteDialect, RemoteRequest};
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -39,16 +39,40 @@ pub struct ServerSearchHit {
     pub date: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_search/")
+)]
+pub struct ServerSearchResult {
+    pub hits: Vec<ServerSearchHit>,
+    /// Operators the provider cannot check; that part was not asked.
+    pub unsupported: Vec<String>,
+}
+
+const GMAIL_API_BASE: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+const SEARCH_LIMIT: usize = 30;
+/// The most ids `messages.list` returns in one page.
+const GMAIL_PAGE_MAX: usize = 500;
+
 #[tauri::command]
 pub async fn server_search(
     pool: tauri::State<'_, SqlitePool>,
     input: ServerSearchInput,
-) -> CommandResult<Vec<ServerSearchHit>> {
+) -> CommandResult<ServerSearchResult> {
+    server_search_impl(pool.inner(), &input).await
+}
+
+pub(crate) async fn server_search_impl(
+    pool: &SqlitePool,
+    input: &ServerSearchInput,
+) -> CommandResult<ServerSearchResult> {
     let row: (String, String, String, String, Option<String>) = sqlx::query_as(
         "SELECT provider, config, email, display_name, label FROM accounts WHERE id = ? LIMIT 1",
     )
     .bind(&input.account_id)
-    .fetch_one(pool.inner())
+    .fetch_one(pool)
     .await
     .map_err(|err| err.to_string())?;
     let (provider, stored_config, email, display_name, label) = row;
@@ -58,7 +82,7 @@ pub async fn server_search(
         "SELECT EXISTS (SELECT 1 FROM account_workflow_sync WHERE account_id = ? AND mode = 'local_only')",
     )
     .bind(&input.account_id)
-    .fetch_one(pool.inner())
+    .fetch_one(pool)
     .await
     .map_err(|err| err.to_string())?;
     let account = RemoteAccount {
@@ -75,13 +99,17 @@ pub async fn server_search(
     // For IMAP the local FTS index already covers everything the server
     // knows. Returning empty keeps the frontend on local results.
     let Some(dialect) = dialect else {
-        return Ok(Vec::new());
+        return Ok(ServerSearchResult::default());
     };
-    let Some(provider_query) = remote_search_query(&input.query, dialect, &account) else {
-        return Ok(Vec::new());
-    };
+    let plan = plan_remote_search(&input.query, dialect, &account);
+    if plan.requests.is_empty() {
+        return Ok(ServerSearchResult {
+            hits: Vec::new(),
+            unsupported: plan.unsupported,
+        });
+    }
     let config = crate::utils::oauth::refresh_account_config(
-        pool.inner(),
+        pool,
         &input.account_id,
         &provider,
         &stored_config,
@@ -89,13 +117,23 @@ pub async fn server_search(
     .await
     .map_err(|err| err.encoded())?;
     let hits = match dialect {
-        RemoteDialect::Gmail => gmail_search(&config, &provider_query).await?,
-        RemoteDialect::Graph => outlook_search(&config, &provider_query).await?,
+        RemoteDialect::Gmail => {
+            let token = access_token_from_account_config(OAuthProvider::Gmail, &config)
+                .await
+                .map_err(|err| err.encoded())?;
+            gmail_search(GMAIL_API_BASE, &token, &plan.requests).await?
+        }
+        // Graph has no label conditions, so there is only ever one request.
+        RemoteDialect::Graph => outlook_search(&config, &plan.requests[0].query).await?,
     };
     // Retained headers need not match locally when their bodies were evicted.
-    drop_local_query_matches(pool.inner(), &input.account_id, &input.query, hits)
+    let hits = drop_local_query_matches(pool, &input.account_id, &input.query, hits)
         .await
-        .map_err(CommandError::from)
+        .map_err(CommandError::from)?;
+    Ok(ServerSearchResult {
+        hits,
+        unsupported: plan.unsupported,
+    })
 }
 
 /// Removes hits only when the same message matches the local query.
@@ -311,18 +349,65 @@ pub(crate) async fn resolve_target_folder(
     inbox.ok_or_else(|| "no local folder available for the fetched message".to_string())
 }
 
-async fn gmail_search(
-    config_json: &crate::commands::accounts::AccountConfig,
-    query: &str,
-) -> Result<Vec<ServerSearchHit>, String> {
-    let token = access_token_from_account_config(OAuthProvider::Gmail, config_json)
+/// Label ids by name, needed only for requests with a label condition.
+async fn gmail_label_ids(
+    api_base: &str,
+    token: &str,
+    requests: &[RemoteRequest],
+) -> Result<HashMap<String, String>, String> {
+    if requests
+        .iter()
+        .all(|r| r.labels.is_empty() && r.excluded_labels.is_empty())
+    {
+        return Ok(HashMap::new());
+    }
+    let response = satchel_core::utils::http::client()
+        .get(format!("{api_base}/labels"))
+        .bearer_auth(token)
+        .send()
         .await
-        .map_err(|err| err.encoded())?;
-    let client = satchel_core::utils::http::client();
-    let list = client
-        .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
-        .bearer_auth(&token)
-        .query(&[("q", query), ("maxResults", "30")])
+        .map_err(|err| format!("gmail label list failed: {err}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "gmail label list failed with status {}",
+            response.status()
+        ));
+    }
+    let payload: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|err| format!("gmail label list parse failed: {err}"))?;
+    Ok(payload["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| {
+            Some((
+                label["name"].as_str()?.to_string(),
+                label["id"].as_str()?.to_string(),
+            ))
+        })
+        .collect())
+}
+
+/// One page of matching message ids, newest first.
+async fn gmail_list_ids(
+    api_base: &str,
+    token: &str,
+    query: &str,
+    label_ids: &[&str],
+    limit: usize,
+) -> Result<Vec<String>, String> {
+    let limit = limit.to_string();
+    let mut params = vec![("maxResults", limit.as_str())];
+    if !query.is_empty() {
+        params.push(("q", query));
+    }
+    params.extend(label_ids.iter().map(|id| ("labelIds", *id)));
+    let list = satchel_core::utils::http::client()
+        .get(format!("{api_base}/messages"))
+        .bearer_auth(token)
+        .query(&params)
         .send()
         .await
         .map_err(|err| format!("gmail search list failed: {err}"))?;
@@ -335,64 +420,106 @@ async fn gmail_search(
         .json()
         .await
         .map_err(|err| format!("gmail search parse failed: {err}"))?;
+    Ok(payload["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["id"].as_str().map(str::to_string))
+        .collect())
+}
 
-    let ids: Vec<String> = payload
-        .get("messages")
-        .and_then(|m| m.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("id").and_then(|v| v.as_str().map(str::to_string)))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mut hits = Vec::with_capacity(ids.len());
-    for id in ids {
-        let detail = client
-            .get(format!(
-                "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
-            ))
-            .bearer_auth(&token)
-            .query(&[
-                ("format", "metadata"),
-                ("metadataHeaders", "From"),
-                ("metadataHeaders", "Subject"),
-                ("metadataHeaders", "Date"),
-            ])
-            .send()
-            .await
-            .map_err(|err| format!("gmail message get failed: {err}"))?;
-        if !detail.status().is_success() {
+pub(crate) async fn gmail_search(
+    api_base: &str,
+    token: &str,
+    requests: &[RemoteRequest],
+) -> Result<Vec<ServerSearchHit>, String> {
+    let client = satchel_core::utils::http::client();
+    let label_ids = gmail_label_ids(api_base, token, requests).await?;
+    let mut hits: Vec<ServerSearchHit> = Vec::new();
+    let mut seen = HashSet::new();
+    for request in requests {
+        // A label the mailbox does not have is on no message.
+        let required: Option<Vec<&str>> = request
+            .labels
+            .iter()
+            .map(|name| label_ids.get(*name).map(String::as_str))
+            .collect();
+        let Some(required) = required else {
             continue;
+        };
+        // `labelIds` cannot exclude, so the excluded matches are listed and
+        // subtracted. Exact for the newest `GMAIL_PAGE_MAX` matches.
+        let mut excluded = HashSet::new();
+        for id in request
+            .excluded_labels
+            .iter()
+            .filter_map(|name| label_ids.get(*name))
+        {
+            let mut labels = required.clone();
+            labels.push(id);
+            excluded.extend(
+                gmail_list_ids(api_base, token, &request.query, &labels, GMAIL_PAGE_MAX).await?,
+            );
         }
-        let v: serde_json::Value = detail.json().await.unwrap_or(serde_json::Value::Null);
-        let snippet = v
-            .get("snippet")
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .to_string();
-        let mut subject = String::new();
-        let mut from = String::new();
-        let mut date = None;
-        if let Some(headers) = v.pointer("/payload/headers").and_then(|h| h.as_array()) {
-            for header in headers {
-                let name = header.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let value = header.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                match name.to_ascii_lowercase().as_str() {
-                    "subject" => subject = value.to_string(),
-                    "from" => from = value.to_string(),
-                    "date" => date = Some(value.to_string()),
-                    _ => {}
+        let limit = if excluded.is_empty() {
+            SEARCH_LIMIT
+        } else {
+            GMAIL_PAGE_MAX
+        };
+        let ids = gmail_list_ids(api_base, token, &request.query, &required, limit).await?;
+        for id in ids
+            .into_iter()
+            .filter(|id| !excluded.contains(id))
+            .take(SEARCH_LIMIT)
+        {
+            if seen.contains(&id) {
+                continue;
+            }
+            let detail = client
+                .get(format!("{api_base}/messages/{id}"))
+                .bearer_auth(token)
+                .query(&[
+                    ("format", "metadata"),
+                    ("metadataHeaders", "From"),
+                    ("metadataHeaders", "Subject"),
+                    ("metadataHeaders", "Date"),
+                ])
+                .send()
+                .await
+                .map_err(|err| format!("gmail message get failed: {err}"))?;
+            if !detail.status().is_success() {
+                continue;
+            }
+            let v: serde_json::Value = detail.json().await.unwrap_or(serde_json::Value::Null);
+            let snippet = v
+                .get("snippet")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut subject = String::new();
+            let mut from = String::new();
+            let mut date = None;
+            if let Some(headers) = v.pointer("/payload/headers").and_then(|h| h.as_array()) {
+                for header in headers {
+                    let name = header.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                    let value = header.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    match name.to_ascii_lowercase().as_str() {
+                        "subject" => subject = value.to_string(),
+                        "from" => from = value.to_string(),
+                        "date" => date = Some(value.to_string()),
+                        _ => {}
+                    }
                 }
             }
+            seen.insert(id.clone());
+            hits.push(ServerSearchHit {
+                remote_id: id,
+                subject,
+                snippet,
+                from,
+                date,
+            });
         }
-        hits.push(ServerSearchHit {
-            remote_id: id,
-            subject,
-            snippet,
-            from,
-            date,
-        });
     }
     Ok(hits)
 }
@@ -411,7 +538,7 @@ async fn outlook_search(
         .get("https://graph.microsoft.com/v1.0/me/messages")
         .query(&[
             ("$search", format!("\"{escaped}\"")),
-            ("$top", "30".to_string()),
+            ("$top", SEARCH_LIMIT.to_string()),
             (
                 "$select",
                 "id,subject,bodyPreview,from,receivedDateTime".to_string(),
