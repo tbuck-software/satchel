@@ -1282,8 +1282,13 @@ async fn persist_provider_message(
             sqlx::query("INSERT OR IGNORE INTO ingest_effects (message_id, thread_id, account_id, run_rules, created_at) VALUES (?, ?, ?, 1, ?)")
                     .bind(&message_id).bind(&thread_id).bind(account_id).bind(&now)
                     .execute(&mut **tx).await.map_err(|error| error.to_string())?;
-        } else if satchel_core::rules::has_filed_mark(&message.satchel_marks)
-            && !matches!(folder_type, "sent" | "drafts" | "spam" | "trash")
+        } else if !matches!(folder_type, "sent" | "drafts" | "spam" | "trash")
+            && (satchel_core::rules::has_filed_mark(&message.satchel_marks)
+                || satchel_core::server_rules::remote::store::rule_files_into(
+                    tx, account_id, folder_id,
+                )
+                .await
+                .map_err(|error| error.to_string())?)
         {
             // Satchel's server script filed it away from the Inbox. The
             // rules that run only here have not seen it yet; the ones the
@@ -3023,6 +3028,55 @@ mod tests {
         .await
         .unwrap();
         tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mail_a_provider_rule_files_still_meets_the_local_rules() {
+        let pool = ingest_pool().await;
+        for (id, name) in [("bills", "Bills"), ("other", "Other")] {
+            sqlx::query(
+                "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+                 VALUES (?, 'account', ?, ?, 'custom', ?, '', '')",
+            )
+            .bind(id).bind(name).bind(name).bind(name)
+            .execute(&pool).await.unwrap();
+        }
+        // A rule the person chose to run at the provider moves into Bills; a local-only
+        // rule that sets the priority has not seen that mail yet.
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, run_on_server, created_at, updated_at) VALUES ('mover', 'Bills', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"move_to_folder:bills\"]', 1, 2, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('prio', 'Prioritise', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"set_priority:2\"]', 1, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, updated_at) VALUES ('account', 'mover', 'remote-1', 'fp', '')")
+            .execute(&pool).await.unwrap();
+        let mut filed = envelope("filed");
+        filed.from_address = "billing@shop.test".into();
+        filed.date_rfc3339 = "2026-01-02T03:00:00Z".into();
+        persist_new(&pool, "bills", "custom", &filed).await;
+        let mut elsewhere = envelope("elsewhere");
+        elsewhere.from_address = "billing@shop.test".into();
+        elsewhere.date_rfc3339 = "2026-01-02T04:00:00Z".into();
+        persist_new(&pool, "other", "custom", &elsewhere).await;
+        let pending: Vec<String> =
+            sqlx::query_scalar("SELECT message_id FROM ingest_effects WHERE run_rules = 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "only mail that landed in a folder a provider rule files into"
+        );
+        super::replay_ingest_effects(&pool, "account")
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads WHERE priority = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]

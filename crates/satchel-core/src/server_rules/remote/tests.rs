@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::json;
 
@@ -28,186 +28,208 @@ fn folders() -> BTreeMap<String, FolderRef> {
     ])
 }
 
-fn gmail(rule: &RuleSpec, forwards: &[&str]) -> Mapped {
+fn on(kind: ApiKind, rule: &RuleSpec) -> Mapped {
     let folders = folders();
-    let verified: BTreeSet<String> = forwards.iter().map(|a| a.to_string()).collect();
     map_rule(
         rule,
         &ApiTarget {
-            kind: ApiKind::Gmail,
+            kind,
             account_id: "acc",
             folders: &folders,
-            forward_addresses: Some(&verified),
         },
     )
+}
+
+fn gmail(rule: &RuleSpec) -> Mapped {
+    on(ApiKind::Gmail, rule)
 }
 
 fn graph(rule: &RuleSpec) -> Mapped {
-    let folders = folders();
-    map_rule(
-        rule,
-        &ApiTarget {
-            kind: ApiKind::Graph,
-            account_id: "acc",
-            folders: &folders,
-            forward_addresses: None,
-        },
-    )
+    on(ApiKind::Graph, rule)
 }
 
 #[test]
-fn gmail_maps_conditions_and_the_supported_actions() {
+fn gmail_maps_a_sender_address_and_the_supported_actions() {
     let spec = rule(
-        json!({"from_contains": "billing@shop.test", "subject_contains": "invoice due", "body_contains": "IBAN"}),
+        json!({"from_contains": "billing@shop.test"}),
         &["mark_read", "star", "move_to_folder:f-bills"],
     );
     assert_eq!(
-        gmail(&spec, &[]),
+        gmail(&spec),
         Mapped::Remote(json!({
-            "criteria": {"from": "billing@shop.test", "subject": "\"invoice due\"", "query": "IBAN"},
+            "criteria": {"from": "billing@shop.test"},
             "action": {"addLabelIds": ["Label_7", "STARRED"], "removeLabelIds": ["INBOX", "UNREAD"]}
         }))
     );
 }
 
 #[test]
-fn gmail_matches_any_condition_with_one_or_group() {
-    let spec = rule(
-        json!({"from_contains": "a@x.test", "to_contains": "me", "match": "any"}),
-        &["mark_read"],
-    );
-    let Mapped::Remote(body) = gmail(&spec, &[]) else {
-        panic!("maps")
+fn a_gmail_condition_that_matches_differently_keeps_the_rule_local() {
+    let local = |config: Value, detail: &str| {
+        assert_eq!(
+            gmail(&rule(config, &["mark_read"])),
+            Mapped::Local(LocalReason::Condition(detail.into()))
+        );
     };
-    assert_eq!(body["criteria"], json!({"query": "{from:a@x.test to:me}"}));
-    // One condition is the same either way.
-    let single = rule(
-        json!({"from_contains": "a@x.test", "match": "any"}),
-        &["mark_read"],
+    // Gmail words, not parts of words.
+    local(json!({"from_contains": "shop"}), "substring");
+    local(
+        json!({"from_contains": "a@x.test", "subject_contains": "invoice"}),
+        "substring",
     );
-    let Mapped::Remote(body) = gmail(&single, &[]) else {
-        panic!("maps")
-    };
-    assert_eq!(body["criteria"], json!({"from": "a@x.test"}));
+    // `to` includes Bcc, Satchel looks at To and Cc.
+    local(json!({"to_contains": "me@home.test"}), "recipient");
+    // A query searches the whole message.
+    local(json!({"body_contains": "IBAN"}), "body");
 }
 
 #[test]
-fn gmail_forwards_only_to_a_verified_address() {
-    let spec = rule(json!({"from_contains": "a"}), &["forward:Me@Home.test"]);
-    assert_eq!(
-        gmail(&spec, &[]),
-        Mapped::Local(LocalReason::Action("forward_unverified".into()))
-    );
-    let Mapped::Remote(body) = gmail(&spec, &["me@home.test"]) else {
-        panic!("maps")
-    };
-    assert_eq!(body["action"], json!({"forward": "Me@Home.test"}));
-    // Without a copy kept there is no filter action for it.
-    let no_copy = rule(
-        json!({"from_contains": "a"}),
-        &["forward_no_copy:me@home.test"],
-    );
-    assert_eq!(
-        gmail(&no_copy, &["me@home.test"]),
-        Mapped::Local(LocalReason::Action("forward_no_copy".into()))
-    );
+fn a_rule_that_forwards_never_maps() {
+    for action in ["forward:me@home.test", "forward_no_copy:me@home.test"] {
+        let spec = rule(json!({"from_contains": "a@x.test"}), &["mark_read", action]);
+        let kind = action.split(':').next().unwrap().to_string();
+        assert_eq!(
+            gmail(&spec),
+            Mapped::Local(LocalReason::Action(kind.clone()))
+        );
+        assert_eq!(graph(&spec), Mapped::Local(LocalReason::Action(kind)));
+    }
 }
 
 #[test]
 fn what_neither_provider_can_say_keeps_the_rule_local() {
     for action in ["set_state:done", "set_priority:2", "set_category:updates"] {
-        let spec = rule(json!({"from_contains": "a"}), &["mark_read", action]);
+        let spec = rule(json!({"from_contains": "a@x.test"}), &["mark_read", action]);
         let kind = action.split(':').next().unwrap().to_string();
         assert_eq!(
-            gmail(&spec, &[]),
+            gmail(&spec),
             Mapped::Local(LocalReason::Action(kind.clone()))
         );
         assert_eq!(graph(&spec), Mapped::Local(LocalReason::Action(kind)));
     }
+    let from = json!({"from_contains": "a@x.test"});
     // A folder that is a place of the provider itself.
-    let inbox = rule(json!({"from_contains": "a"}), &["move_to_folder:f-inbox"]);
-    assert_eq!(gmail(&inbox, &[]), Mapped::Local(LocalReason::Folder));
-    let starred = rule(json!({"from_contains": "a"}), &["move_to_folder:f-starred"]);
-    assert_eq!(gmail(&starred, &[]), Mapped::Local(LocalReason::Folder));
-    let gone = rule(json!({"from_contains": "a"}), &["move_to_folder:missing"]);
-    assert_eq!(gmail(&gone, &[]), Mapped::Local(LocalReason::Folder));
+    let inbox = rule(from.clone(), &["move_to_folder:f-inbox"]);
+    assert_eq!(gmail(&inbox), Mapped::Local(LocalReason::Folder));
+    let starred = rule(from.clone(), &["move_to_folder:f-starred"]);
+    assert_eq!(gmail(&starred), Mapped::Local(LocalReason::Folder));
+    let gone = rule(from.clone(), &["move_to_folder:missing"]);
+    assert_eq!(gmail(&gone), Mapped::Local(LocalReason::Folder));
     assert_eq!(graph(&gone), Mapped::Local(LocalReason::Folder));
     // Quotes have no faithful form.
-    let quoted = rule(json!({"subject_contains": "say \"hi\""}), &["mark_read"]);
+    let quoted = rule(
+        json!({"from_contains": "a@x.test", "subject_contains": "say \"hi\""}),
+        &["mark_read"],
+    );
     assert_eq!(
-        gmail(&quoted, &[]),
+        gmail(&quoted),
+        Mapped::Local(LocalReason::Condition("characters".into()))
+    );
+    assert_eq!(
+        graph(&quoted),
         Mapped::Local(LocalReason::Condition("characters".into()))
     );
     // Only receiving mail is a trigger.
-    let mut timed = rule(json!({"from_contains": "a"}), &["mark_read"]);
+    let mut timed = rule(from, &["mark_read"]);
     timed.trigger_type = "on_schedule".into();
     assert_eq!(graph(&timed), Mapped::Local(LocalReason::Trigger));
 }
 
 #[test]
-fn graph_maps_one_rule_and_refuses_star_and_any() {
+fn graph_maps_one_rule_and_refuses_star_any_body_and_loose_senders() {
     let spec = rule(
-        json!({"from_contains": "shop.test", "subject_contains": "invoice"}),
-        &[
-            "mark_read",
-            "move_to_folder:f-bills",
-            "forward:me@home.test",
-        ],
+        json!({"from_contains": "billing@shop.test", "subject_contains": "invoice"}),
+        &["mark_read", "move_to_folder:f-bills"],
     );
     assert_eq!(
         graph(&spec),
         Mapped::Remote(json!({
             "displayName": "Satchel: Invoices",
             "isEnabled": true,
-            "conditions": {"senderContains": ["shop.test"], "subjectContains": ["invoice"]},
-            "actions": {
-                "markAsRead": true,
-                "moveToFolder": "Label_7",
-                "forwardTo": [{"emailAddress": {"address": "me@home.test"}}]
-            }
+            "conditions": {"senderContains": ["billing@shop.test"], "subjectContains": ["invoice"]},
+            "actions": {"markAsRead": true, "moveToFolder": "Label_7"}
         }))
     );
-    let star = rule(json!({"from_contains": "a"}), &["star"]);
+    let star = rule(json!({"from_contains": "a@x.test"}), &["star"]);
     assert_eq!(
         graph(&star),
         Mapped::Local(LocalReason::Action("star".into()))
     );
     let any = rule(
-        json!({"from_contains": "a", "to_contains": "b", "match": "any"}),
+        json!({"from_contains": "a@x.test", "to_contains": "b@x.test", "match": "any"}),
         &["mark_read"],
     );
     assert_eq!(
         graph(&any),
         Mapped::Local(LocalReason::Condition("any".into()))
     );
+    let body = rule(json!({"body_contains": "IBAN"}), &["mark_read"]);
+    assert_eq!(
+        graph(&body),
+        Mapped::Local(LocalReason::Condition("body".into()))
+    );
+    // Display names are matched there, the address only here.
+    let loose = rule(json!({"from_contains": "shop"}), &["mark_read"]);
+    assert_eq!(
+        graph(&loose),
+        Mapped::Local(LocalReason::Condition("substring".into()))
+    );
 }
 
 #[test]
-fn canonical_forms_ignore_what_the_provider_adds() {
-    let ours = json!({"criteria": {"from": "a"}, "action": {"addLabelIds": ["B", "A"]}});
+fn canonical_forms_ignore_what_the_provider_adds_and_nothing_else() {
+    let ours = json!({"criteria": {"from": "a@x.test"}, "action": {"addLabelIds": ["B", "A"]}});
     let theirs = json!({
-        "id": "ANe1", "criteria": {"from": "a", "hasAttachment": false, "size": 0, "sizeComparison": "unspecified"},
+        "id": "ANe1", "criteria": {"from": "a@x.test", "hasAttachment": false, "size": 0, "sizeComparison": "unspecified"},
         "action": {"addLabelIds": ["A", "B"]}
     });
     assert_eq!(
         canonical(ApiKind::Gmail, &ours),
         canonical(ApiKind::Gmail, &theirs)
     );
-    let ours = json!({"displayName": "Satchel: x", "conditions": {"senderContains": ["a"]},
-        "actions": {"forwardTo": [{"emailAddress": {"address": "Me@Home.test"}}]}});
+    // A filter edited at Gmail differs, in any field.
+    for edited in [
+        json!({"criteria": {"from": "a@x.test", "hasAttachment": true}, "action": {"addLabelIds": ["A", "B"]}}),
+        json!({"criteria": {"from": "a@x.test", "negatedQuery": "x"}, "action": {"addLabelIds": ["A", "B"]}}),
+        json!({"criteria": {"from": "a@x.test"}, "action": {"addLabelIds": ["A", "B"], "forward": "x@y.test"}}),
+        json!({"criteria": {"from": "a@x.test"}, "action": {"addLabelIds": ["A", "B"], "removeLabelIds": ["INBOX"]}}),
+    ] {
+        assert_ne!(
+            canonical(ApiKind::Gmail, &ours),
+            canonical(ApiKind::Gmail, &edited)
+        );
+    }
+
+    let ours = json!({"displayName": "Satchel: x", "isEnabled": true,
+        "conditions": {"senderContains": ["A@x.test"]}, "actions": {"markAsRead": true}});
     let theirs = json!({"id": "AQ=", "sequence": 3, "isReadOnly": false, "hasError": false,
-        "displayName": "Satchel: x", "conditions": {"senderContains": ["a"], "hasAttachments": false},
-        "actions": {"forwardTo": [{"emailAddress": {"name": "Me", "address": "me@home.test"}}], "stopProcessingRules": false}});
+        "displayName": "Satchel: x", "isEnabled": true,
+        "conditions": {"senderContains": ["a@x.test"], "hasAttachments": false},
+        "actions": {"markAsRead": true, "stopProcessingRules": false}});
     assert_eq!(
         canonical(ApiKind::Graph, &ours),
         canonical(ApiKind::Graph, &theirs)
     );
+    // Switched off, broken, narrowed by an exception, an action added: all drift.
+    for edited in [
+        json!({"displayName": "Satchel: x", "isEnabled": false, "conditions": {"senderContains": ["a@x.test"]}, "actions": {"markAsRead": true}}),
+        json!({"displayName": "Satchel: x", "isEnabled": true, "hasError": true, "conditions": {"senderContains": ["a@x.test"]}, "actions": {"markAsRead": true}}),
+        json!({"displayName": "Satchel: x", "isEnabled": true, "conditions": {"senderContains": ["a@x.test"]}, "exceptions": {"subjectContains": ["no"]}, "actions": {"markAsRead": true}}),
+        json!({"displayName": "Satchel: x", "isEnabled": true, "conditions": {"senderContains": ["a@x.test"]}, "actions": {"markAsRead": true, "delete": true}}),
+        json!({"displayName": "Satchel: x", "isEnabled": true, "conditions": {"senderContains": ["a@x.test"]}, "actions": {"markAsRead": true, "stopProcessingRules": true}}),
+        json!({"displayName": "Satchel: x", "isEnabled": true, "conditions": {"senderContains": ["a@x.test"], "importance": "high"}, "actions": {"markAsRead": true}}),
+    ] {
+        assert_ne!(
+            canonical(ApiKind::Graph, &ours),
+            canonical(ApiKind::Graph, &edited)
+        );
+    }
 }
 
 #[test]
 fn foreign_rules_name_what_satchel_cannot_say() {
     let filter = json!({"criteria": {"from": "a@x.test", "hasAttachment": true, "size": 5000000},
-        "action": {"addLabelIds": ["Label_7", "STARRED"], "removeLabelIds": ["INBOX"]}});
+        "action": {"addLabelIds": ["Label_7", "STARRED"], "removeLabelIds": ["INBOX"], "forward": "me@home.test"}});
     let described = describe(ApiKind::Gmail, "f1", &filter, &folders());
     assert!(!described.fully_mappable());
     let kinds: Vec<_> = described
@@ -222,9 +244,16 @@ fn foreign_rules_name_what_satchel_cannot_say() {
     let actions: Vec<_> = described
         .actions
         .iter()
-        .map(|f| (f.kind.as_str(), f.value.as_deref()))
+        .map(|f| (f.kind.as_str(), f.value.as_deref(), f.mappable))
         .collect();
-    assert_eq!(actions, [("move_to_folder", Some("Bills")), ("star", None)]);
+    assert_eq!(
+        actions,
+        [
+            ("move_to_folder", Some("Bills"), true),
+            ("star", None, true),
+            ("forward", Some("me@home.test"), false)
+        ]
+    );
 
     let rule = json!({"displayName": "Newsletters", "isEnabled": false,
         "conditions": {"senderContains": ["news"], "importance": "high"},
@@ -248,7 +277,7 @@ fn provider_answers_become_message_keys() {
         matches!(failure("gmail", "x", 403, "Insufficient Permission"),
         SyncError::Permanent(key) if key == SCOPE_MISSING)
     );
-    assert!(matches!(failure("gmail", "x", 400, "Invalid forwarding"),
+    assert!(matches!(failure("gmail", "x", 400, "Invalid filter"),
         SyncError::Permanent(key) if key == REMOTE_REJECTED));
     assert!(failure("gmail", "x", 429, "slow").is_rate_limited());
     assert!(!failure("outlook", "x", 503, "down").is_permanent());
@@ -257,4 +286,150 @@ fn provider_answers_become_message_keys() {
         "backend.errors.serverRules.syncFailed"
     );
     assert!(safe_id("ANe1Bm-x_9=") && !safe_id("a/b") && !safe_id(""));
+}
+
+// The same cases run against the mock backend (src/services/backend/mock.api-rules.test.ts):
+// what it calls server-capable must be what this code maps.
+const CASES: &str = include_str!("../../../tests/fixtures/server_rule_cases.json");
+
+fn case_folders(cases: &Value) -> BTreeMap<String, FolderRef> {
+    cases["folders"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(token, parts)| {
+            (
+                token.clone(),
+                FolderRef {
+                    remote_id: parts[0].as_str().unwrap().into(),
+                    folder_type: parts[1].as_str().unwrap().into(),
+                    name: parts[2].as_str().unwrap().into(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn case_rule(id: &str, trigger: &str, config: &Value, actions: &Value) -> RuleSpec {
+    RuleSpec {
+        id: id.into(),
+        name: id.into(),
+        trigger_type: trigger.into(),
+        trigger_config: config.to_string(),
+        actions: actions.to_string(),
+        account_id: Some("acc".into()),
+    }
+}
+
+fn kind_of(provider: &Value) -> ApiKind {
+    match provider.as_str().unwrap() {
+        "gmail" => ApiKind::Gmail,
+        _ => ApiKind::Graph,
+    }
+}
+
+fn reason_json(reason: &LocalReason) -> Value {
+    serde_json::to_value(reason).unwrap()
+}
+
+fn expected_reason(expect: &Value) -> Value {
+    let reason = &expect["reason"];
+    match reason["detail"].as_str() {
+        Some(detail) => json!({"kind": reason["kind"], "detail": detail}),
+        None => json!({"kind": reason["kind"]}),
+    }
+}
+
+#[test]
+fn the_shared_mapping_cases_hold() {
+    let cases: Value = serde_json::from_str(CASES).unwrap();
+    let folders = case_folders(&cases);
+    for case in cases["mapping"].as_array().unwrap() {
+        let trigger = case["trigger_type"].as_str().unwrap_or("on_receive");
+        let spec = case_rule("r1", trigger, &case["config"], &case["actions"]);
+        let target = ApiTarget {
+            kind: kind_of(&case["provider"]),
+            account_id: "acc",
+            folders: &folders,
+        };
+        let name = case["name"].as_str().unwrap();
+        match (map_rule(&spec, &target), case["expect"]["kind"].as_str()) {
+            (Mapped::Remote(_), Some("server")) => {}
+            (Mapped::Local(reason), Some("local")) => {
+                assert_eq!(
+                    reason_json(&reason),
+                    expected_reason(&case["expect"]),
+                    "{name}"
+                )
+            }
+            (other, _) => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_shared_plan_cases_hold() {
+    let cases: Value = serde_json::from_str(CASES).unwrap();
+    let folders = case_folders(&cases);
+    for case in cases["plans"].as_array().unwrap() {
+        let specs: Vec<(RuleSpec, bool)> = case["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    case_rule(
+                        r["id"].as_str().unwrap(),
+                        "on_receive",
+                        &r["config"],
+                        &r["actions"],
+                    ),
+                    r["opted"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        let pairs: Vec<(&RuleSpec, bool)> = specs.iter().map(|(r, o)| (r, *o)).collect();
+        let target = ApiTarget {
+            kind: kind_of(&case["provider"]),
+            account_id: "acc",
+            folders: &folders,
+        };
+        let planned = plan(&pairs, &target);
+        let name = case["name"].as_str().unwrap();
+        let expect = case["expect"].as_object().unwrap();
+        assert_eq!(planned.len(), expect.len(), "{name}");
+        for (id, mapped) in planned {
+            let want = &expect[&id];
+            match (&mapped, want.as_str()) {
+                (Mapped::Remote(body), Some("server")) => {
+                    assert!(
+                        body["actions"]["stopProcessingRules"].is_null(),
+                        "{name}: {id}"
+                    )
+                }
+                (Mapped::Remote(body), Some("server+stop")) => assert_eq!(
+                    body["actions"]["stopProcessingRules"],
+                    json!(true),
+                    "{name}: {id}"
+                ),
+                (Mapped::Local(reason), None) => {
+                    assert_eq!(&reason_json(reason), want, "{name}: {id}")
+                }
+                (other, _) => panic!("{name}: {id}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn sender_values_are_disjoint_only_when_no_address_can_hold_both() {
+    let a = rule(json!({"from_contains": "a@x.test"}), &["mark_read"]);
+    let b = rule(json!({"from_contains": "b@x.test"}), &["mark_read"]);
+    let tail = rule(json!({"from_contains": "ba@x.test"}), &["mark_read"]);
+    let subject = rule(json!({"subject_contains": "x"}), &["mark_read"]);
+    assert!(!may_overlap(&a, &b));
+    assert!(may_overlap(&a, &a));
+    // Satchel matches parts of the address: "ba@x.test" contains "a@x.test".
+    assert!(may_overlap(&a, &tail));
+    assert!(may_overlap(&a, &subject));
 }

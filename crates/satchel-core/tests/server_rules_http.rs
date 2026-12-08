@@ -1,5 +1,5 @@
 //! Gmail filters and Outlook inbox rules over HTTP, against fake APIs
-//! (ADR 0025). The API bases are process-wide variables, so the two tests
+//! (ADR 0026). The API bases are process-wide variables, so the two tests
 //! use different ones and each keeps to a single function.
 
 use std::sync::{Arc, Mutex};
@@ -100,13 +100,6 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
                 "200 OK",
                 json!({"filter": [{"id": "ANe1", "criteria": {"from": "a@x.test"}, "action": {"removeLabelIds": ["INBOX"]}}]}),
             ),
-            ("GET", "/settings/forwardingAddresses") => (
-                "200 OK",
-                json!({"forwardingAddresses": [
-                    {"forwardingEmail": "Me@Home.test", "verificationStatus": "accepted"},
-                    {"forwardingEmail": "pending@home.test", "verificationStatus": "pending"}
-                ]}),
-            ),
             ("POST", "/settings/filters") => match request.body["criteria"]["from"].as_str() {
                 Some("rejected") => (
                     "400 Bad Request",
@@ -131,15 +124,6 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
     let listed = provider.list_server_rules().await.expect("list");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, "ANe1");
-    assert_eq!(
-        provider
-            .verified_forward_addresses()
-            .await
-            .expect("forwards"),
-        Some(vec!["me@home.test".to_string()]),
-        "a pending address is not verified"
-    );
-
     let body =
         json!({"criteria": {"from": "billing@x.test"}, "action": {"addLabelIds": ["Label_7"]}});
     assert_eq!(
@@ -195,9 +179,33 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
 async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
     let base = Arc::new(Mutex::new(String::new()));
     let next_link = base.clone();
+    // `pages`, `endless` (no list ever ends) or `elsewhere` (the next page is
+    // on another origin).
+    let mode = Arc::new(Mutex::new("pages"));
+    let list_mode = mode.clone();
+    let stranger = Arc::new(Mutex::new(String::new()));
+    let stranger_link = stranger.clone();
     let route: Route = Arc::new(move |request| {
         let rules = "/me/mailFolders/inbox/messageRules";
+        let mode = *list_mode.lock().unwrap();
         match (request.method.as_str(), request.path.as_str()) {
+            ("GET", path) if path.starts_with(rules) && mode == "endless" => {
+                let page: u32 = path
+                    .split("page=")
+                    .nth(1)
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+                (
+                    "200 OK",
+                    json!({"value": [{"id": format!("AQ{page}"), "sequence": page}],
+                        "@odata.nextLink": format!("{}{rules}?page={}", next_link.lock().unwrap(), page + 1)}),
+                )
+            }
+            ("GET", path) if path == rules && mode == "elsewhere" => (
+                "200 OK",
+                json!({"value": [{"id": "AQ1"}],
+                    "@odata.nextLink": format!("{}{rules}?page=2", stranger_link.lock().unwrap())}),
+            ),
             ("GET", path) if path == rules => (
                 "200 OK",
                 json!({"value": [{"id": "AQ1", "displayName": "Mine", "sequence": 2}],
@@ -224,6 +232,8 @@ async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
     });
     let (address, requests) = spawn(route).await;
     *base.lock().unwrap() = address.clone();
+    let (other, other_requests) = spawn(Arc::new(|_| ("200 OK", json!({"value": []})))).await;
+    *stranger.lock().unwrap() = other.replace("127.0.0.1", "localhost");
     std::env::set_var("SATCHEL_GRAPH_API_BASE", &address);
     let provider = OutlookProvider::from_account_config(&AccountConfig::from_plaintext(CONFIG));
 
@@ -273,6 +283,22 @@ async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
                 .unwrap_err()
         ),
         "backend.errors.serverRules.scopeMissing"
+    );
+
+    // A list that never ends is a failure, never a short list taken for all.
+    *mode.lock().unwrap() = "endless";
+    let error = provider.list_server_rules().await.unwrap_err();
+    assert!(
+        permanent(error).contains("page limit"),
+        "reaching the bound must not look like success"
+    );
+    // A page link that leaves the Graph origin is not followed with the token.
+    *mode.lock().unwrap() = "elsewhere";
+    let error = provider.list_server_rules().await.unwrap_err();
+    assert!(permanent(error).contains("origin"));
+    assert!(
+        other_requests.lock().unwrap().is_empty(),
+        "no request, and so no bearer token, went to the other origin"
     );
     std::env::remove_var("SATCHEL_GRAPH_API_BASE");
 }

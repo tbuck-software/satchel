@@ -955,6 +955,7 @@ pub fn run() {
             commands::server_rules::enable_api_server_rules,
             commands::server_rules::disable_api_server_rules,
             commands::server_rules::sync_api_server_rules,
+            commands::server_rules::resolve_api_server_rule,
             commands::webhooks::list_webhooks,
             commands::webhooks::upsert_webhook,
             commands::webhooks::delete_webhook,

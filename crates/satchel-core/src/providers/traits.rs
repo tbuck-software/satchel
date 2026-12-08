@@ -908,12 +908,6 @@ pub trait MailProvider: Send + Sync {
         ))
     }
 
-    /// Addresses a rule may forward to without further consent (Gmail: the
-    /// verified forwarding addresses). `None`: the provider does not limit it.
-    async fn verified_forward_addresses(&self) -> SyncResult<Option<Vec<String>>> {
-        Ok(None)
-    }
-
     /// Start a long-lived IDLE loop on the given folder. Returns the join-handle's
     /// inner result; implementations are expected to manage their own reconnect logic.
     /// Default impl is a no-op so providers can opt in (used by IMAP, not Gmail/Outlook).

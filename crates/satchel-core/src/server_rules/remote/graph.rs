@@ -2,7 +2,10 @@
 //!
 //! All conditions of one Outlook rule must hold, so a rule that matches on
 //! *any* of several conditions stays local: splitting it into one rule each
-//! would run its move and forward once per matching condition.
+//! would run its move once per matching condition. Sender and recipient
+//! values must hold an `@`: Outlook also matches display names there, Satchel
+//! the address only. Body text matching differs too, and a rule that forwards
+//! stays local (ADR 0026).
 
 use std::collections::BTreeMap;
 
@@ -45,12 +48,21 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
             return Mapped::Local(LocalReason::Condition("characters".into()));
         }
     }
+    if conditions.body.is_some() {
+        return Mapped::Local(LocalReason::Condition("body".into()));
+    }
+    if [&conditions.from, &conditions.to]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.contains('@'))
+    {
+        return Mapped::Local(LocalReason::Condition("substring".into()));
+    }
     let mut condition = Map::new();
     for (key, value) in [
         ("senderContains", &conditions.from),
         ("recipientContains", &conditions.to),
         ("subjectContains", &conditions.subject),
-        ("bodyContains", &conditions.body),
     ] {
         if let Some(value) = value {
             condition.insert(key.into(), json!([value]));
@@ -63,22 +75,15 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
                 action.insert("markAsRead".into(), Value::Bool(true));
             }
             RuleAction::MoveToFolder(id) => {
-                let Some(folder) = target.folders.get(id).filter(|f| !f.remote_id.is_empty())
-                else {
+                let Some(folder) = target.folders.get(id).filter(|f| {
+                    !f.remote_id.is_empty()
+                        && !matches!(f.folder_type.as_str(), "inbox" | "sent" | "drafts")
+                }) else {
                     return Mapped::Local(LocalReason::Folder);
                 };
                 action.insert(
                     "moveToFolder".into(),
                     Value::String(folder.remote_id.clone()),
-                );
-            }
-            RuleAction::Forward {
-                to,
-                keep_copy: true,
-            } => {
-                action.insert(
-                    "forwardTo".into(),
-                    json!([{ "emailAddress": { "address": to.trim() } }]),
                 );
             }
             other => return Mapped::Local(LocalReason::Action(other.kind().to_string())),
@@ -93,62 +98,59 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     }))
 }
 
-fn sorted_strings(value: &Value) -> Value {
-    let mut items: Vec<String> = value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    items.sort();
-    json!(items)
-}
-
-fn forward_addresses(value: &Value) -> Vec<String> {
-    let mut addresses: Vec<String> = value
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item["emailAddress"]["address"].as_str())
-                .map(|address| address.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    addresses.sort();
-    addresses
-}
-
+/// Everything a rule does, normalized: every condition, exception and action
+/// it holds, whether it is on, and whether Outlook flags it as broken, so a
+/// rule edited, switched off or broken on the provider differs. Arrays are
+/// sorted; empty and `false` values Outlook fills in are left out. The
+/// sequence is not part of it: [`super::sync`] checks the order.
 pub(super) fn canonical(body: &Value) -> Value {
-    let mut condition = Map::new();
-    if let Some(object) = body["conditions"].as_object() {
-        for (key, value) in object {
+    fn clean(value: &Value) -> Value {
+        let mut out = Map::new();
+        for (key, value) in value.as_object().into_iter().flatten() {
             let empty = value.is_null()
+                || value == &Value::Bool(false)
                 || value.as_array().is_some_and(Vec::is_empty)
-                || value == &Value::Bool(false);
-            if !empty {
-                condition.insert(key.clone(), sorted_strings(value));
+                || value.as_object().is_some_and(Map::is_empty);
+            if empty {
+                continue;
             }
+            let value = match value {
+                Value::Array(items) => {
+                    let mut items: Vec<Value> = items
+                        .iter()
+                        .map(|item| match item {
+                            Value::String(text) => Value::String(text.to_lowercase()),
+                            other => lower_addresses(other),
+                        })
+                        .collect();
+                    items.sort_by_key(Value::to_string);
+                    Value::Array(items)
+                }
+                Value::Object(_) => clean(value),
+                other => other.clone(),
+            };
+            out.insert(key.clone(), value);
         }
+        Value::Object(out)
     }
-    let mut action = Map::new();
-    if body["actions"]["markAsRead"].as_bool() == Some(true) {
-        action.insert("markAsRead".into(), Value::Bool(true));
-    }
-    if let Some(folder) = body["actions"]["moveToFolder"].as_str() {
-        action.insert("moveToFolder".into(), Value::String(folder.to_string()));
-    }
-    let forward = forward_addresses(&body["actions"]["forwardTo"]);
-    if !forward.is_empty() {
-        action.insert("forwardTo".into(), json!(forward));
+    fn lower_addresses(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| (key.clone(), lower_addresses(value)))
+                    .collect(),
+            ),
+            Value::String(text) => Value::String(text.to_lowercase()),
+            other => other.clone(),
+        }
     }
     json!({
         "displayName": body["displayName"].as_str().unwrap_or_default(),
-        "conditions": condition,
-        "actions": action,
+        "isEnabled": body["isEnabled"].as_bool().unwrap_or(true),
+        "hasError": body["hasError"].as_bool().unwrap_or(false),
+        "conditions": clean(&body["conditions"]),
+        "exceptions": clean(&body["exceptions"]),
+        "actions": clean(&body["actions"]),
     })
 }
 
@@ -231,8 +233,14 @@ pub(super) fn describe(
                 ));
             }
             ("forwardTo", value) => {
-                let to = forward_addresses(value).join(", ");
-                actions.push(Fact::new("forward", Some(to), true));
+                let to = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item["emailAddress"]["address"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                actions.push(Fact::new("forward", Some(to), false));
             }
             ("delete", Value::Bool(true)) => actions.push(Fact::new("delete", None, false)),
             (other, value) => {

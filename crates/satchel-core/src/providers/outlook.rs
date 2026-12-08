@@ -25,6 +25,23 @@ const GRAPH_BASE_DEFAULT: &str = "https://graph.microsoft.com/v1.0";
 ///
 /// Read per call rather than cached so a test can point the provider at a local
 /// fake; nothing in production sets the variable.
+/// Pages of inbox rules one listing reads (a mailbox holds a few hundred
+/// rules at most; a page holds up to a few dozen).
+const RULE_PAGE_LIMIT: usize = 200;
+
+/// Whether `url` is on the origin of `base`: a page link is followed with the
+/// bearer token only if it points back at Graph.
+fn same_origin(base: &str, url: &str) -> bool {
+    match (Url::parse(base), Url::parse(url)) {
+        (Ok(base), Ok(url)) => {
+            base.scheme() == url.scheme()
+                && base.host_str() == url.host_str()
+                && base.port_or_known_default() == url.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
 fn graph_api_base() -> String {
     crate::utils::environment::debug_env("SATCHEL_GRAPH_API_BASE")
         .map(|value| value.trim().trim_end_matches('/').to_string())
@@ -1348,13 +1365,19 @@ impl MailProvider for OutlookProvider {
     ) -> crate::sync::errors::SyncResult<Vec<crate::providers::traits::RemoteRule>> {
         let token = self.access_token().await?;
         let mut rules = Vec::new();
-        let mut url = Some(format!(
-            "{}/me/mailFolders/inbox/messageRules",
-            graph_api_base()
-        ));
-        // Pages are bounded: a mailbox holds a few hundred rules at most.
-        for _ in 0..20 {
-            let Some(next) = url.take() else { break };
+        let base = graph_api_base();
+        let mut url = Some(format!("{base}/me/mailFolders/inbox/messageRules"));
+        // A bound against a server that never ends the list: reaching it is
+        // a failure, never a short list taken for the whole one.
+        for _ in 0..RULE_PAGE_LIMIT {
+            let Some(next) = url.take() else {
+                return Ok(rules);
+            };
+            if !same_origin(&base, &next) {
+                return Err(crate::sync::errors::SyncError::Permanent(
+                    "outlook rules list: next page is not on the Graph origin".into(),
+                ));
+            }
             let response = self
                 .client
                 .get(&next)
@@ -1373,6 +1396,11 @@ impl MailProvider for OutlookProvider {
                 ));
             }
             url = crate::server_rules::remote::graph::parse_rules(&text, &mut rules)?;
+        }
+        if url.is_some() {
+            return Err(crate::sync::errors::SyncError::Permanent(
+                "outlook rules list exceeded the page limit".into(),
+            ));
         }
         Ok(rules)
     }

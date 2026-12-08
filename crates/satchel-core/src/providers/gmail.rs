@@ -2428,38 +2428,6 @@ impl MailProvider for GmailProvider {
         ))
     }
 
-    async fn verified_forward_addresses(
-        &self,
-    ) -> crate::sync::errors::SyncResult<Option<Vec<String>>> {
-        let token = self.access_token().await?;
-        let client = crate::utils::http::client();
-        let response = send_with_rate_limit_retry(
-            &self.request_quota(&token),
-            || {
-                client
-                    .get(format!("{}/settings/forwardingAddresses", gmail_api_base()))
-                    .bearer_auth(&token)
-            },
-            "forwarding addresses list",
-            cost::SETTINGS_READ,
-        )
-        .await
-        .map_err(crate::server_rules::remote::reclassify)?;
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(crate::server_rules::remote::failure(
-                "gmail",
-                "forwarding addresses list",
-                status.as_u16(),
-                &text,
-            ));
-        }
-        Ok(Some(
-            crate::server_rules::remote::gmail::parse_forwarding_addresses(&text),
-        ))
-    }
-
     async fn create_folder(&self, path: &str) -> crate::sync::errors::SyncResult<()> {
         let name = path.trim();
         if name.is_empty() {

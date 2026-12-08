@@ -28,6 +28,9 @@ pub struct RuleDto {
     /// Forwards left to the server because the rule ran there when the mail
     /// arrived.
     pub server_forward_skips: i64,
+    /// The person chose to run the rule at the Gmail or Outlook provider, in
+    /// addition to here. Sieve accounts ignore it.
+    pub run_on_server: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -44,6 +47,8 @@ pub struct UpsertRuleInput {
     pub priority: i64,
     #[serde(default)]
     pub account_id: Option<String>,
+    #[serde(default)]
+    pub run_on_server: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +70,7 @@ struct RuleRow {
     priority: i64,
     account_id: Option<String>,
     forward_paused_at: Option<String>,
+    run_on_server: i64,
 }
 
 impl RuleRow {
@@ -81,7 +87,7 @@ impl RuleRow {
 }
 
 const RULE_COLUMNS: &str = "id, name, description, trigger_type, trigger_config, actions, \
-    is_active, priority, account_id, forward_paused_at";
+    is_active, priority, account_id, forward_paused_at, run_on_server";
 
 #[derive(Debug, Default, FromRow)]
 struct ThreadRuleContext {
@@ -140,13 +146,9 @@ pub async fn upsert_rule(
     pool: tauri::State<'_, SqlitePool>,
     input: UpsertRuleInput,
 ) -> CommandResult<RuleDto> {
-    let rule = upsert_rule_inner(pool.inner(), input).await?;
+    let queue = crate::sync::queue_worker::app_queue();
+    let rule = upsert_rule_queued(pool.inner(), &queue, input).await?;
     spawn_server_rules_push(pool.inner().clone());
-    crate::commands::server_rules::request_api_sync_for_rules(
-        pool.inner(),
-        &crate::sync::queue_worker::app_queue(),
-    )
-    .await;
     Ok(rule)
 }
 
@@ -172,14 +174,47 @@ pub(crate) fn spawn_server_rules_push(pool: SqlitePool) {
     });
 }
 
+/// Save a rule and queue the server-rules sync of every Gmail or Outlook
+/// account that holds copies, in one transaction: the change and the request
+/// to carry it out are both durable or neither is.
+pub async fn upsert_rule_queued(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    input: UpsertRuleInput,
+) -> Result<RuleDto, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let rule = upsert_rule_in(&mut tx, input).await?;
+    satchel_core::server_rules::remote::store::request_sync_for_changed_rules_in_transaction(
+        &mut tx, queue,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    queue.wake_worker();
+    Ok(rule)
+}
+
 pub async fn upsert_rule_inner(
     pool: &SqlitePool,
+    input: UpsertRuleInput,
+) -> Result<RuleDto, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let rule = upsert_rule_in(&mut tx, input).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(rule)
+}
+
+async fn upsert_rule_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mut input: UpsertRuleInput,
 ) -> Result<RuleDto, String> {
     validate_rule(&mut input)?;
-    let mut conn = pool.acquire().await.map_err(|error| error.to_string())?;
-    validate_rule_targets(&mut conn, &input).await?;
-    drop(conn);
+    validate_rule_targets(tx, &input).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let id = input
         .id
@@ -190,8 +225,8 @@ pub async fn upsert_rule_inner(
     let actions = serde_json::to_string(&input.actions).map_err(|err| err.to_string())?;
 
     sqlx::query(
-        "INSERT INTO rules (id, name, description, is_active, priority, trigger_type, trigger_config, actions, account_id, last_triggered, trigger_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+        "INSERT INTO rules (id, name, description, is_active, priority, trigger_type, trigger_config, actions, account_id, run_on_server, last_triggered, trigger_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              description = excluded.description,
@@ -201,6 +236,7 @@ pub async fn upsert_rule_inner(
              trigger_config = excluded.trigger_config,
              actions = excluded.actions,
              account_id = excluded.account_id,
+             run_on_server = excluded.run_on_server,
              updated_at = excluded.updated_at",
     )
     .bind(&id)
@@ -212,9 +248,10 @@ pub async fn upsert_rule_inner(
     .bind(&trigger_config)
     .bind(&actions)
     .bind(&input.account_id)
+    .bind(i64::from(input.run_on_server))
     .bind(&now)
     .bind(&now)
-    .execute(pool)
+    .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
 
@@ -230,26 +267,34 @@ pub async fn upsert_rule_inner(
         account_id: input.account_id,
         forward_paused_at: None,
         server_forward_skips: 0,
+        run_on_server: input.run_on_server,
     })
 }
 
 #[tauri::command]
 pub async fn delete_rule(pool: tauri::State<'_, SqlitePool>, rule_id: String) -> CommandResult<()> {
+    let queue = crate::sync::queue_worker::app_queue();
+    let mut tx = pool
+        .inner()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
     let changed = sqlx::query("DELETE FROM rules WHERE id = ?")
         .bind(rule_id.trim())
-        .execute(pool.inner())
+        .execute(&mut *tx)
         .await
         .map_err(|err| err.to_string())?
         .rows_affected();
     if changed == 0 {
         return Err("rule not found".into());
     }
-    spawn_server_rules_push(pool.inner().clone());
-    crate::commands::server_rules::request_api_sync_for_rules(
-        pool.inner(),
-        &crate::sync::queue_worker::app_queue(),
+    satchel_core::server_rules::remote::store::request_sync_for_changed_rules_in_transaction(
+        &mut tx, &queue,
     )
-    .await;
+    .await?;
+    tx.commit().await.map_err(|err| err.to_string())?;
+    queue.wake_worker();
+    spawn_server_rules_push(pool.inner().clone());
     Ok(())
 }
 
@@ -530,44 +575,6 @@ async fn server_forward_since(
     to: &str,
     ctx: &ThreadRuleContext,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
-    let sieve = sieve_forward_since(tx, account_id, rule_id, to, ctx).await?;
-    let api = api_forward_since(tx, account_id, rule_id, to, ctx).await?;
-    Ok([sieve, api].into_iter().flatten().min())
-}
-
-/// The same for a Gmail filter or Outlook rule Satchel created (ADR 0025).
-async fn api_forward_since(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: &str,
-    rule_id: &str,
-    to: &str,
-    ctx: &ThreadRuleContext,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
-    let live =
-        satchel_core::server_rules::remote::store::live_forward(&mut **tx, account_id, rule_id)
-            .await
-            .map_err(|error| error.to_string())?;
-    Ok(live
-        .filter(|forward| forward.to.trim().eq_ignore_ascii_case(to.trim()))
-        .filter(|forward| {
-            let config = serde_json::from_str::<serde_json::Value>(&forward.trigger_config)
-                .unwrap_or_default();
-            matches_rule(&forward.trigger_type, &config, ctx)
-        })
-        .map(|forward| {
-            chrono::DateTime::parse_from_rfc3339(&forward.since)
-                .map(|since| since.with_timezone(&chrono::Utc))
-                .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
-        }))
-}
-
-async fn sieve_forward_since(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: &str,
-    rule_id: &str,
-    to: &str,
-    ctx: &ThreadRuleContext,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT pushed_forwards, possibly_live_rules FROM managesieve_accounts WHERE account_id = ?",
     )
@@ -816,6 +823,7 @@ fn to_rule_dto(row: RuleRow) -> RuleDto {
         account_id: row.account_id,
         forward_paused_at: row.forward_paused_at,
         server_forward_skips: 0,
+        run_on_server: row.run_on_server == 1,
     }
 }
 
@@ -1314,6 +1322,7 @@ mod tests {
             is_active: false,
             priority: 0,
             account_id: None,
+            run_on_server: false,
         };
         let mut mixed = input(&["add_tag:billing", "forward:a@example.test"]);
         super::validate_rule(&mut mixed).unwrap();
@@ -1452,24 +1461,6 @@ mod tests {
             0,
             "the new version may run there"
         );
-        assert_eq!(outcome(&pool).await, "skipped_server_live");
-    }
-
-    #[tokio::test]
-    async fn a_forward_a_gmail_filter_or_outlook_rule_may_run_stays_with_the_provider() {
-        let pool = seeded(&[("fwd", r#"["forward:books@example.test"]"#, None)]).await;
-        sqlx::query(
-            "INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, forward_to,
-                 forward_trigger_type, forward_trigger_config, forward_since, updated_at)
-             VALUES ('acc', 'fwd', NULL, '', 'Books@Example.test', 'on_receive', ?, ?, '2026-01-01')",
-        )
-        .bind(CONFIG)
-        .bind("2026-05-01T00:00:00+00:00")
-        .execute(&pool)
-        .await
-        .unwrap();
-        run(&pool).await;
-        assert_eq!(count(&pool, FORWARDS).await, 0, "possibly live there");
         assert_eq!(outcome(&pool).await, "skipped_server_live");
     }
 
@@ -1640,6 +1631,7 @@ mod tests {
                 is_active: rule.is_active,
                 priority: rule.priority,
                 account_id: rule.account_id,
+                run_on_server: false,
             },
         )
         .await
@@ -1789,6 +1781,7 @@ mod tests {
             is_active: true,
             priority: 0,
             account_id: account.map(String::from),
+            run_on_server: false,
         };
         let error = |result: Result<super::RuleDto, String>| result.unwrap_err();
         assert_eq!(

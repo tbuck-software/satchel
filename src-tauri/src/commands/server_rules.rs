@@ -92,6 +92,26 @@ pub struct RulePlacementDto {
     pub actions: Vec<ActionPlacementDto>,
     /// Provider refusals of this rule, per account.
     pub errors: Vec<RuleServerErrorDto>,
+    /// A copy at the provider needs the person (changed there, or unclear
+    /// which rule is Satchel's), per account.
+    pub conflicts: Vec<RuleConflictDto>,
+    /// An enabled Gmail or Outlook account is in the rule's scope, so the
+    /// rule can be chosen to run on the server.
+    pub api_eligible: bool,
+    /// Why the rule cannot run on the server of such an account.
+    pub api_unsupported: Option<LocalReasonDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct RuleConflictDto {
+    pub account_id: String,
+    /// `drifted` or `unresolved`.
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,7 +136,7 @@ pub struct ActionPlacementDto {
 )]
 pub struct ServerRulesOverviewDto {
     pub accounts: Vec<ServerRulesAccountDto>,
-    /// Gmail and Outlook accounts, whose rules run on the provider (ADR 0025).
+    /// Gmail and Outlook accounts, whose rules run on the provider (ADR 0026).
     pub api_accounts: Vec<ApiRulesAccountDto>,
     pub rules: Vec<RulePlacementDto>,
 }
@@ -170,9 +190,26 @@ pub struct ApiRulesAccountDto {
     /// A message key. `backend.errors.serverRules.scopeMissing` means the
     /// account has to grant the permission again.
     pub last_error: Option<String>,
-    /// Gmail: the verified forwarding addresses.
-    pub forward_addresses: Vec<String>,
+    /// Turned off, but the provider has not confirmed that every copy is
+    /// gone.
+    pub cleanup_pending: bool,
+    /// Copies that need the person: changed at the provider, or unclear.
+    pub conflicts: Vec<ApiRuleConflictDto>,
     pub foreign_rules: Vec<ForeignRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct ApiRuleConflictDto {
+    pub rule_id: String,
+    /// The local rule's name; `None` when it is gone.
+    pub rule_name: Option<String>,
+    /// `drifted` or `unresolved`.
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,11 +366,34 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
     }
     let api = api_overview(pool, &rules).await?;
     let mut errors = api.errors;
+    let mut conflicts = api.conflicts;
+    let facts: std::collections::HashMap<String, (bool, Option<LocalReasonDto>)> = api
+        .placements
+        .iter()
+        .map(|placed| {
+            (
+                placed.placement.rule_id.clone(),
+                (placed.eligible, placed.unsupported.clone().map(reason_dto)),
+            )
+        })
+        .collect();
     let sieve = service::placements(&rules, &states, &folders);
-    let placements = remote::sync::merge_placements(sieve, api.placements)
-        .into_iter()
-        .map(|placement| RulePlacementDto {
+    let placements = remote::sync::merge_placements(
+        sieve,
+        api.placements
+            .into_iter()
+            .map(|placed| placed.placement)
+            .collect(),
+    )
+    .into_iter()
+    .map(|placement| {
+        let (api_eligible, api_unsupported) =
+            facts.get(&placement.rule_id).cloned().unwrap_or_default();
+        RulePlacementDto {
             errors: errors.remove(&placement.rule_id).unwrap_or_default(),
+            conflicts: conflicts.remove(&placement.rule_id).unwrap_or_default(),
+            api_eligible,
+            api_unsupported,
             rule_id: placement.rule_id,
             server_account_ids: placement.server_account_ids,
             local_reason: placement.local_reason.map(reason_dto),
@@ -356,8 +416,9 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
                     },
                 })
                 .collect(),
-        })
-        .collect();
+        }
+    })
+    .collect();
     Ok(ServerRulesOverviewDto {
         api_accounts: api.accounts,
         accounts: states
@@ -533,8 +594,9 @@ pub async fn push_vacation(
 
 struct ApiOverview {
     accounts: Vec<ApiRulesAccountDto>,
-    placements: Vec<service::RulePlacement>,
+    placements: Vec<api_sync::ApiRulePlacement>,
     errors: std::collections::HashMap<String, Vec<RuleServerErrorDto>>,
+    conflicts: std::collections::HashMap<String, Vec<RuleConflictDto>>,
 }
 
 fn foreign_dto(rule: ForeignRule) -> ForeignRuleDto {
@@ -571,9 +633,15 @@ async fn api_overview(
     .await
     .map_err(db_error)?;
     let links = api_store::all_links(pool).await.map_err(db_error)?;
+    let opted = api_store::opted_in_rule_ids(pool).await.map_err(db_error)?;
+    let names: std::collections::HashMap<&str, &str> = rules
+        .iter()
+        .map(|rule| (rule.id.as_str(), rule.name.as_str()))
+        .collect();
     let mut contexts = Vec::new();
     let mut dtos = Vec::new();
     let mut errors: std::collections::HashMap<String, Vec<RuleServerErrorDto>> = Default::default();
+    let mut conflicts: std::collections::HashMap<String, Vec<RuleConflictDto>> = Default::default();
     for (id, display_name, email, provider) in accounts {
         let Some(kind) = ApiKind::for_provider(&provider) else {
             continue;
@@ -587,6 +655,7 @@ async fn api_overview(
             .filter(|link| link.account_id == id)
             .cloned()
             .collect();
+        let mut account_conflicts = Vec::new();
         for link in &account_links {
             if let Some(key) = &link.last_error {
                 errors
@@ -596,6 +665,30 @@ async fn api_overview(
                         account_id: id.clone(),
                         message_key: key.clone(),
                     });
+            }
+            if let Some(conflict) = &link.conflict {
+                // A restore the person asked for is on its way, not a conflict.
+                let kind = if conflict == api_store::CONFLICT_UNRESOLVED {
+                    "unresolved"
+                } else {
+                    "drifted"
+                };
+                if conflict != api_store::CONFLICT_RESTORE {
+                    conflicts
+                        .entry(link.rule_id.clone())
+                        .or_default()
+                        .push(RuleConflictDto {
+                            account_id: id.clone(),
+                            kind: kind.into(),
+                        });
+                    account_conflicts.push(ApiRuleConflictDto {
+                        rule_id: link.rule_id.clone(),
+                        rule_name: names
+                            .get(link.rule_id.as_str())
+                            .map(|name| name.to_string()),
+                        kind: kind.into(),
+                    });
+                }
             }
         }
         let folders = if state.enabled {
@@ -613,13 +706,14 @@ async fn api_overview(
             synced_rule_count: u32::try_from(
                 account_links
                     .iter()
-                    .filter(|link| link.remote_id.is_some())
+                    .filter(|link| link.remote_id.is_some() && link.conflict.is_none())
                     .count(),
             )
             .unwrap_or(u32::MAX),
             last_sync_at: state.last_sync_at.clone(),
             last_error: state.last_error.clone(),
-            forward_addresses: state.forward_addresses.clone(),
+            cleanup_pending: !state.enabled && account_links.iter().any(|link| link.holds_copy()),
+            conflicts: account_conflicts,
             foreign_rules: state
                 .foreign_rules
                 .iter()
@@ -636,8 +730,9 @@ async fn api_overview(
     }
     Ok(ApiOverview {
         accounts: dtos,
-        placements: api_sync::placements(rules, &contexts),
+        placements: api_sync::placements(rules, &opted, &contexts),
         errors,
+        conflicts,
     })
 }
 
@@ -702,6 +797,63 @@ pub async fn sync_api_server_rules(
     account_id: String,
 ) -> CommandResult<ServerRulesOverviewDto> {
     request_api_sync(pool.inner(), &state.queue, &account_id, None).await
+}
+
+/// A sign-in was renewed: an account that was waiting for it to remove
+/// copies (or to carry out a change) picks that up again, whatever state the
+/// person asked for.
+pub async fn resume_after_reauth(
+    pool: &SqlitePool,
+    queue: &satchel_core::sync::queue::SyncQueue,
+    account_id: &str,
+) {
+    let waiting = match pool.acquire().await {
+        Ok(mut conn) => api_store::accounts_to_sync(&mut conn)
+            .await
+            .map(|accounts| accounts.iter().any(|id| id == account_id))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    if waiting {
+        if let Err(error) = api_store::request_sync(pool, queue, account_id, None).await {
+            tracing::warn!(%error, "server rules sync could not be queued after sign-in");
+        }
+    }
+}
+
+/// Decide about a copy that needs the person: `restore` puts Satchel's
+/// version back, `release` stops managing it and leaves the rule at the
+/// provider as it is.
+#[tauri::command]
+pub async fn resolve_api_server_rule(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    rule_id: String,
+    resolution: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    let resolution = match resolution.as_str() {
+        "restore" => api_store::Resolution::Restore,
+        "release" => api_store::Resolution::Release,
+        _ => return Err(CommandError::new("backend.errors.serverRules.noConflict")),
+    };
+    require_api_account(pool.inner(), &account_id).await?;
+    let found = api_store::resolve_conflict(
+        pool.inner(),
+        &state.queue,
+        &account_id,
+        &rule_id,
+        resolution,
+    )
+    .await
+    .map_err(|error| {
+        tracing::warn!(%error, "server rules resolution could not be queued");
+        CommandError::new("backend.errors.serverRules.persistence")
+    })?;
+    if !found {
+        return Err(CommandError::new("backend.errors.serverRules.noConflict"));
+    }
+    overview(pool.inner()).await
 }
 
 /// Rules changed: every account with server rules on syncs.

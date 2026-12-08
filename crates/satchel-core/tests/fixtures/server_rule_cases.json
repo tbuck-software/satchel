@@ -1,0 +1,954 @@
+{
+ "folders": {
+  "@bills": [
+   "Label_7",
+   "custom",
+   "Bills"
+  ],
+  "@receipts": [
+   "Label_8",
+   "custom",
+   "Receipts"
+  ],
+  "@inbox": [
+   "INBOX",
+   "inbox",
+   "Inbox"
+  ]
+ },
+ "mapping": [
+  {
+   "name": "gmail: a full sender address with a move",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "billing@shop.test"
+   },
+   "actions": [
+    "mark_read",
+    "move_to_folder:@bills"
+   ],
+   "expect": {
+    "kind": "server"
+   }
+  },
+  {
+   "name": "gmail: forwarding never runs on the server",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward:me@home.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "forward"
+    }
+   }
+  },
+  {
+   "name": "gmail: a forward without a copy stays local too",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward_no_copy:me@home.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "forward_no_copy"
+    }
+   }
+  },
+  {
+   "name": "gmail: a quote in a value has no faithful form",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test",
+    "subject_contains": "say \"hi\""
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "characters"
+    }
+   }
+  },
+  {
+   "name": "gmail: workflow state lives in Satchel",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "set_state:done"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "set_state"
+    }
+   }
+  },
+  {
+   "name": "gmail: the inbox is no move target",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "move_to_folder:@inbox"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "folder",
+     "detail": null
+    }
+   }
+  },
+  {
+   "name": "gmail: a folder the account lacks",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "move_to_folder:@missing"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "folder",
+     "detail": null
+    }
+   }
+  },
+  {
+   "name": "gmail: only receiving mail is a trigger",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "trigger",
+     "detail": null
+    }
+   },
+   "trigger_type": "on_schedule"
+  },
+  {
+   "name": "gmail: a body condition is a different search",
+   "provider": "gmail",
+   "config": {
+    "body_contains": "invoice"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "body"
+    }
+   }
+  },
+  {
+   "name": "gmail: a sender that is not an address matches differently",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "shop"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "substring"
+    }
+   }
+  },
+  {
+   "name": "outlook: a full sender address with a move",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "billing@shop.test"
+   },
+   "actions": [
+    "mark_read",
+    "move_to_folder:@bills"
+   ],
+   "expect": {
+    "kind": "server"
+   }
+  },
+  {
+   "name": "outlook: forwarding never runs on the server",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward:me@home.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "forward"
+    }
+   }
+  },
+  {
+   "name": "outlook: a forward without a copy stays local too",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward_no_copy:me@home.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "forward_no_copy"
+    }
+   }
+  },
+  {
+   "name": "outlook: a quote in a value has no faithful form",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test",
+    "subject_contains": "say \"hi\""
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "characters"
+    }
+   }
+  },
+  {
+   "name": "outlook: workflow state lives in Satchel",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "set_state:done"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "set_state"
+    }
+   }
+  },
+  {
+   "name": "outlook: the inbox is no move target",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "move_to_folder:@inbox"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "folder",
+     "detail": null
+    }
+   }
+  },
+  {
+   "name": "outlook: a folder the account lacks",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "move_to_folder:@missing"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "folder",
+     "detail": null
+    }
+   }
+  },
+  {
+   "name": "outlook: only receiving mail is a trigger",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "trigger",
+     "detail": null
+    }
+   },
+   "trigger_type": "on_schedule"
+  },
+  {
+   "name": "outlook: a body condition is a different search",
+   "provider": "outlook",
+   "config": {
+    "body_contains": "invoice"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "body"
+    }
+   }
+  },
+  {
+   "name": "outlook: a sender that is not an address matches differently",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "shop"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "substring"
+    }
+   }
+  },
+  {
+   "name": "gmail: a recipient condition includes Bcc there",
+   "provider": "gmail",
+   "config": {
+    "to_contains": "me@home.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "recipient"
+    }
+   }
+  },
+  {
+   "name": "gmail: a subject is matched by words there",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test",
+    "subject_contains": "invoice"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "substring"
+    }
+   }
+  },
+  {
+   "name": "gmail: a star is a label",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "star"
+   ],
+   "expect": {
+    "kind": "server"
+   }
+  },
+  {
+   "name": "outlook: a subject is a substring there too",
+   "provider": "outlook",
+   "config": {
+    "subject_contains": "invoice due"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "server"
+   }
+  },
+  {
+   "name": "outlook: a recipient address",
+   "provider": "outlook",
+   "config": {
+    "to_contains": "me@home.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "server"
+   }
+  },
+  {
+   "name": "outlook: a recipient that is not an address matches display names",
+   "provider": "outlook",
+   "config": {
+    "to_contains": "home"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "substring"
+    }
+   }
+  },
+  {
+   "name": "outlook: any of several conditions",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test",
+    "subject_contains": "b",
+    "match": "any"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "any"
+    }
+   }
+  },
+  {
+   "name": "outlook: Outlook has no star",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "star"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "star"
+    }
+   }
+  }
+ ],
+ "plans": [
+  {
+   "name": "gmail: moves from different senders do not interfere",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "b@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server",
+    "r2": "server"
+   }
+  },
+  {
+   "name": "outlook: moves from different senders do not interfere",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "b@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server",
+    "r2": "server"
+   }
+  },
+  {
+   "name": "gmail: the lower of two moves for one sender stays local",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server",
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "gmail: and the other way round",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server",
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "gmail: a flag next to a higher move still runs there",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "star"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server",
+    "r2": "server"
+   }
+  },
+  {
+   "name": "outlook: a move-only rule below another is ordered by stopping the first",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server+stop",
+    "r2": "server"
+   }
+  },
+  {
+   "name": "outlook: and the other way round",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server+stop",
+    "r2": "server"
+   }
+  },
+  {
+   "name": "outlook: a lower move that also marks read stays local",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "mark_read",
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server",
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "outlook: a flag below a stopping move stays local",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r3",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "mark_read"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": "server+stop",
+    "r2": "server",
+    "r3": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "gmail: a higher move that is not on the server keeps the lower one local",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": false
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "gmail: a higher move Satchel cannot map keeps the lower one local",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "set_state:done",
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": {
+     "kind": "action",
+     "detail": "set_state"
+    },
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "gmail: a rule the person did not choose is not planned",
+   "provider": "gmail",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "mark_read"
+     ],
+     "opted": false
+    }
+   ],
+   "expect": {}
+  },
+  {
+   "name": "outlook: a higher move that is not on the server keeps the lower one local",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@bills"
+     ],
+     "opted": false
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "outlook: a higher move Satchel cannot map keeps the lower one local",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "set_state:done",
+      "move_to_folder:@bills"
+     ],
+     "opted": true
+    },
+    {
+     "id": "r2",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "move_to_folder:@receipts"
+     ],
+     "opted": true
+    }
+   ],
+   "expect": {
+    "r1": {
+     "kind": "action",
+     "detail": "set_state"
+    },
+    "r2": {
+     "kind": "condition",
+     "detail": "overlap"
+    }
+   }
+  },
+  {
+   "name": "outlook: a rule the person did not choose is not planned",
+   "provider": "outlook",
+   "rules": [
+    {
+     "id": "r1",
+     "config": {
+      "from_contains": "a@x.test"
+     },
+     "actions": [
+      "mark_read"
+     ],
+     "opted": false
+    }
+   ],
+   "expect": {}
+  }
+ ]
+}

@@ -1122,6 +1122,7 @@ async fn vet_import_row(
                 is_active,
                 priority: priority.unwrap_or(0),
                 account_id: text(row, "account_id"),
+                run_on_server: false,
             };
             if crate::commands::rules::validate_rule(&mut input).is_err()
                 || crate::commands::rules::validate_rule_targets(conn, &input)
@@ -3410,6 +3411,7 @@ mod tests {
                 is_active: true,
                 priority: 5000,
                 account_id: Some("account".into()),
+                run_on_server: false,
             },
         )
         .await

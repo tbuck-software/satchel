@@ -1,16 +1,18 @@
 //! Satchel rules as Gmail filters (`users.settings.filters`).
 //!
-//! Gmail applies every filter that matches, in no order, and takes no "stop":
-//! a message that matches two rules that each move it gets both labels, where
-//! Satchel files it once. Its `from`/`to`/`subject` criteria match words, not
-//! parts of words. Both are shown to the person (ADR 0025).
+//! Gmail applies every filter that matches, in no order, and takes no "stop",
+//! and its criteria match words, `to` includes Bcc and a query searches the
+//! whole message. Satchel matches parts of the stored address, subject and
+//! body, so only a sender given as a full address says the same on both sides:
+//! every other condition keeps the rule local (ADR 0026). A rule that
+//! forwards stays local too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
 use super::{
-    plain_value, read_actions, read_conditions, ApiTarget, Conditions, Fact, FolderRef,
+    is_address, plain_value, read_actions, read_conditions, ApiTarget, Fact, FolderRef,
     ForeignRule, Mapped,
 };
 use crate::providers::traits::RemoteRule;
@@ -48,39 +50,6 @@ fn term(field: Option<&str>, value: &str) -> String {
     }
 }
 
-fn criteria(conditions: &Conditions) -> Value {
-    let mut criteria = Map::new();
-    let fields = [
-        ("from", &conditions.from),
-        ("to", &conditions.to),
-        ("subject", &conditions.subject),
-    ];
-    if conditions.any && conditions.count() > 1 {
-        // One OR group in the query: the criteria fields themselves are ANDed.
-        let mut terms: Vec<String> = fields
-            .iter()
-            .filter_map(|(field, value)| value.as_deref().map(|value| term(Some(field), value)))
-            .collect();
-        if let Some(body) = &conditions.body {
-            terms.push(term(None, body));
-        }
-        criteria.insert(
-            "query".into(),
-            Value::String(format!("{{{}}}", terms.join(" "))),
-        );
-        return Value::Object(criteria);
-    }
-    for (field, value) in fields {
-        if let Some(value) = value {
-            criteria.insert(field.into(), Value::String(term(None, value)));
-        }
-    }
-    if let Some(body) = &conditions.body {
-        criteria.insert("query".into(), Value::String(term(None, body)));
-    }
-    Value::Object(criteria)
-}
-
 pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     let conditions = match read_conditions(rule) {
         Ok(conditions) => conditions,
@@ -103,9 +72,20 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
             return Mapped::Local(LocalReason::Condition("characters".into()));
         }
     }
+    if conditions.to.is_some() {
+        return Mapped::Local(LocalReason::Condition("recipient".into()));
+    }
+    if conditions.body.is_some() {
+        return Mapped::Local(LocalReason::Condition("body".into()));
+    }
+    let Some(from) = conditions.from.as_deref().filter(|from| is_address(from)) else {
+        return Mapped::Local(LocalReason::Condition("substring".into()));
+    };
+    if conditions.subject.is_some() {
+        return Mapped::Local(LocalReason::Condition("substring".into()));
+    }
     let mut add: BTreeSet<String> = BTreeSet::new();
     let mut remove: BTreeSet<String> = BTreeSet::new();
-    let mut forward: Option<String> = None;
     for action in &actions {
         match action {
             RuleAction::MarkRead => {
@@ -127,18 +107,6 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
                 add.insert(folder.remote_id.clone());
                 remove.insert("INBOX".into());
             }
-            RuleAction::Forward {
-                to,
-                keep_copy: true,
-            } => {
-                let known = target
-                    .forward_addresses
-                    .is_some_and(|known| known.contains(&to.trim().to_ascii_lowercase()));
-                if !known {
-                    return Mapped::Local(LocalReason::Action("forward_unverified".into()));
-                }
-                forward = Some(to.trim().to_string());
-            }
             other => return Mapped::Local(LocalReason::Action(other.kind().to_string())),
         }
     }
@@ -149,53 +117,38 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     if !remove.is_empty() {
         action.insert("removeLabelIds".into(), json!(remove));
     }
-    if let Some(to) = forward {
-        action.insert("forward".into(), Value::String(to));
-    }
-    Mapped::Remote(json!({ "criteria": criteria(&conditions), "action": action }))
+    Mapped::Remote(json!({ "criteria": { "from": term(None, from) }, "action": action }))
 }
 
-/// Criteria and action with their label lists sorted: what a filter does.
+/// Everything a filter does, normalized: every criterion and action it
+/// holds (so a filter edited on the provider differs), label lists sorted, and
+/// the `false`/`0`/empty values Gmail fills in for what was not asked left out.
 pub(super) fn canonical(body: &Value) -> Value {
-    let sorted = |value: &Value| -> Value {
-        let mut items: Vec<String> = value
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        items.sort();
-        items.dedup();
-        json!(items)
-    };
-    let mut action = Map::new();
-    for key in ["addLabelIds", "removeLabelIds"] {
-        let labels = sorted(&body["action"][key]);
-        if labels.as_array().is_some_and(|labels| !labels.is_empty()) {
-            action.insert(key.into(), labels);
-        }
-    }
-    if let Some(to) = body["action"]["forward"].as_str() {
-        action.insert("forward".into(), Value::String(to.to_ascii_lowercase()));
-    }
-    let mut criteria = Map::new();
-    if let Some(object) = body["criteria"].as_object() {
-        for (key, value) in object {
-            // Gmail fills in `false` and `0` for what was not asked.
+    let clean = |value: &Value| -> Value {
+        let mut out = Map::new();
+        for (key, value) in value.as_object().into_iter().flatten() {
             let empty = value.is_null()
                 || value == &Value::Bool(false)
                 || value.as_i64() == Some(0)
                 || value.as_str().is_some_and(str::is_empty)
-                || key == "sizeComparison" && body["criteria"]["size"].as_i64().unwrap_or(0) == 0;
-            if !empty {
-                criteria.insert(key.clone(), value.clone());
+                || value.as_array().is_some_and(Vec::is_empty);
+            if empty || (key == "sizeComparison" && value.as_str() == Some("unspecified")) {
+                continue;
             }
+            let value = match value.as_array() {
+                Some(items) => {
+                    let mut items: Vec<Value> = items.clone();
+                    items.sort_by_key(Value::to_string);
+                    items.dedup();
+                    Value::Array(items)
+                }
+                None => value.clone(),
+            };
+            out.insert(key.clone(), value);
         }
-    }
-    json!({ "criteria": criteria, "action": action })
+        Value::Object(out)
+    };
+    json!({ "criteria": clean(&body["criteria"]), "action": clean(&body["action"]) })
 }
 
 pub fn parse_filters(body: &str) -> SyncResult<Vec<RemoteRule>> {
@@ -215,22 +168,6 @@ pub fn parse_filters(body: &str) -> SyncResult<Vec<RemoteRule>> {
                 .collect()
         })
         .unwrap_or_default())
-}
-
-pub fn parse_forwarding_addresses(body: &str) -> Vec<String> {
-    serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| {
-            value["forwardingAddresses"].as_array().map(|addresses| {
-                addresses
-                    .iter()
-                    .filter(|address| address["verificationStatus"].as_str() == Some("accepted"))
-                    .filter_map(|address| address["forwardingEmail"].as_str())
-                    .map(|address| address.trim().to_ascii_lowercase())
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
 }
 
 fn label_fact(id: &str, folders: &BTreeMap<String, FolderRef>) -> String {
@@ -309,7 +246,7 @@ pub(super) fn describe(
         });
     }
     if let Some(to) = body["action"]["forward"].as_str() {
-        actions.push(Fact::new("forward", Some(to.to_string()), true));
+        actions.push(Fact::new("forward", Some(to.to_string()), false));
     }
     ForeignRule {
         remote_id: id.to_string(),

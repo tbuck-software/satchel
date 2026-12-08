@@ -1,18 +1,20 @@
 //! Server-side rules on API accounts: Gmail filters and Outlook inbox rules
-//! (ADR 0025).
+//! (ADR 0026).
 //!
 //! Satchel's rules map onto the provider's own rule model where it says the
 //! same thing; a rule with anything the provider cannot express stays local
 //! whole and says why ([`LocalReason`]). What the provider holds besides
 //! Satchel's copies is listed read-only ([`ForeignRule`]) and never touched.
 //! Every change goes out through the sync queue ([`sync`]), never inline.
+//! A rule runs on the server only when the person chose that for it, and a
+//! rule that forwards never does (ADR 0026).
 
 pub mod gmail;
 pub mod graph;
 pub mod store;
 pub mod sync;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -52,9 +54,6 @@ pub struct ApiTarget<'a> {
     pub account_id: &'a str,
     /// Local folder id -> folder.
     pub folders: &'a BTreeMap<String, FolderRef>,
-    /// Lower-cased verified forwarding addresses; `None` when the provider
-    /// does not limit forwarding (Outlook).
-    pub forward_addresses: Option<&'a BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,12 +279,122 @@ pub(crate) fn safe_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '=' | '.' | '~'))
 }
 
-/// The one forward of a rule, if it has one.
-pub(crate) fn forward_of(actions: &[RuleAction]) -> Option<(&str, bool)> {
-    actions.iter().find_map(|action| match action {
-        RuleAction::Forward { to, keep_copy } => Some((to.as_str(), *keep_copy)),
-        _ => None,
-    })
+/// A full address: the one shape of a sender value both providers match the
+/// way Satchel does (the stored address), rather than as words or display
+/// names.
+pub(crate) fn is_address(value: &str) -> bool {
+    let mut parts = value.split('@');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(local), Some(domain), None) => {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && !value.chars().any(char::is_whitespace)
+        }
+        _ => false,
+    }
+}
+
+/// Whether one message can match both rules. Only two sender values that no
+/// single address can contain together are known to be disjoint: a substring
+/// match in a subject, body or recipient list can always hit both.
+pub(crate) fn may_overlap(a: &RuleSpec, b: &RuleSpec) -> bool {
+    let (Ok(a), Ok(b)) = (read_conditions(a), read_conditions(b)) else {
+        return true;
+    };
+    if (a.any && a.count() > 1) || (b.any && b.count() > 1) {
+        return true;
+    }
+    let (Some(x), Some(y)) = (&a.from, &b.from) else {
+        return true;
+    };
+    let (x, y) = (x.to_lowercase(), y.to_lowercase());
+    let (Some((lx, dx)), Some((ly, dy))) = (x.split_once('@'), y.split_once('@')) else {
+        return true;
+    };
+    if dx.contains('@') || dy.contains('@') {
+        return true;
+    }
+    let local = lx.ends_with(ly) || ly.ends_with(lx);
+    let domain = dx.starts_with(dy) || dy.starts_with(dx);
+    local && domain
+}
+
+fn moves(rule: &RuleSpec) -> bool {
+    serde_json::from_str::<Vec<String>>(&rule.actions)
+        .unwrap_or_default()
+        .iter()
+        .any(|action| matches!(RuleAction::parse(action), Some(RuleAction::MoveToFolder(_))))
+}
+
+fn only_moves(rule: &RuleSpec) -> bool {
+    read_actions(rule)
+        .is_ok_and(|actions| matches!(actions.as_slice(), [RuleAction::MoveToFolder(_)]))
+}
+
+/// The rules of one account in local priority order, with whether the person
+/// chose to run each on the server. Returns the mapping of the chosen ones,
+/// in order, after the provider-wide effects of Satchel's first-match move:
+/// a lower rule that moves while a higher one may too stays local unless the
+/// provider can express the order (Outlook: `stopProcessingRules`, for rules
+/// that do nothing but move). Gmail has no order, so such a rule stays local.
+pub fn plan(rules: &[(&RuleSpec, bool)], target: &ApiTarget<'_>) -> Vec<(String, Mapped)> {
+    let count = rules.len();
+    let mut mapped: Vec<Mapped> = rules
+        .iter()
+        .map(|(rule, _)| map_rule(rule, target))
+        .collect();
+    let moving: Vec<bool> = rules.iter().map(|(rule, _)| moves(rule)).collect();
+    let mut run = vec![false; count];
+    let mut stop = vec![false; count];
+    for j in 0..count {
+        if !rules[j].1 || matches!(mapped[j], Mapped::Local(_)) {
+            continue;
+        }
+        if moving[j] {
+            let higher: Vec<usize> = (0..j)
+                .filter(|&i| moving[i] && may_overlap(rules[i].0, rules[j].0))
+                .collect();
+            if !higher.is_empty() {
+                let expressible = target.kind == ApiKind::Graph
+                    && only_moves(rules[j].0)
+                    && higher.iter().all(|&i| run[i]);
+                if !expressible {
+                    mapped[j] = Mapped::Local(LocalReason::Condition("overlap".into()));
+                    continue;
+                }
+                for &i in &higher {
+                    stop[i] = true;
+                }
+            }
+        }
+        run[j] = true;
+    }
+    if target.kind == ApiKind::Graph {
+        for j in 0..count {
+            if run[j]
+                && !moving[j]
+                && (0..j).any(|i| stop[i] && run[i] && may_overlap(rules[i].0, rules[j].0))
+            {
+                mapped[j] = Mapped::Local(LocalReason::Condition("overlap".into()));
+                run[j] = false;
+            }
+        }
+        for i in 0..count {
+            if run[i] && stop[i] {
+                if let Mapped::Remote(body) = &mut mapped[i] {
+                    body["actions"]["stopProcessingRules"] = Value::Bool(true);
+                }
+            }
+        }
+    }
+    rules
+        .iter()
+        .zip(mapped)
+        .filter(|((_, chosen), _)| *chosen)
+        .map(|((rule, _), mapped)| (rule.id.clone(), mapped))
+        .collect()
 }
 
 #[cfg(test)]
