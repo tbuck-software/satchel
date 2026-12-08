@@ -136,7 +136,7 @@ pub fn run() {
     // the commands remain registered on every platform.
     let builder = builder.plugin(commands::mobile_notifications::init());
 
-    // Android's Share sheet; the command answers "nothing pending" elsewhere.
+    // The mobile Share sheet; the command answers "nothing pending" on desktop.
     let builder = builder.plugin(commands::share_target::init());
 
     // Same arrangement for the foreground service that keeps IMAP IDLE alive on

@@ -160,6 +160,33 @@ publication still requires successful validation.
    automatically signs and submits to `notarytool`; logs land in
    `target/release/bundle/macos/notarization.log`.
 
+## iOS signing and the Share Extension
+
+iOS has no release workflow; `.github/workflows/ios.yml` only builds for the
+simulator, which needs no provisioning. The Xcode project is regenerated, so
+after every `pnpm tauri ios init` run `node scripts/apply-ios-integration.mjs`:
+it adds the Share Extension target, embeds it in the app and puts both into the
+App Group the shared content travels through.
+
+For a device or App Store build, register under one Apple Developer team:
+
+| Kind | Identifier | Capability |
+|---|---|---|
+| App ID (app) | `de.tbuck.satchel` | App Groups |
+| App ID (extension) | `de.tbuck.satchel.share` | App Groups |
+| App Group | `group.de.tbuck.satchel` | assigned to both App IDs |
+
+Set `APPLE_DEVELOPMENT_TEAM` (or `bundle.iOS.developmentTeam`) before running the
+integration script: Tauri signs only the app target, the script gives the
+extension the same team. Automatic signing then creates both provisioning
+profiles. With manual signing, each App ID needs its own profile, and the export
+options must list both under `provisioningProfiles`. A profile without the App
+Group builds but leaves Satchel unable to see anything shared with it.
+
+iOS gives a share extension no supported way to open its app, so Satchel does
+not try: the extension confirms that the content is saved and asks the user to
+open Satchel, which picks it up on launch, resume or focus.
+
 ## Scheduled desktop releases
 
 The `Desktop releases` workflow builds `main` of `tbuck-software/satchel`:

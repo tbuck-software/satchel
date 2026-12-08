@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
@@ -79,6 +79,14 @@ export function hookExportProblems(image, exported) {
     .map((name) => `${image} does not export _${name}`);
 }
 
+/**
+ * Where the app bundle carries the Share Extension.
+ * @param {Record<string, string>} settings
+ */
+export function shareExtension(settings) {
+  return join(settings.BUILT_PRODUCTS_DIR ?? '', dirname(settings.EXECUTABLE_PATH ?? ''), 'PlugIns', 'SatchelShare.appex');
+}
+
 /** @param {string} image */
 async function imageExports(image) {
   const listing = spawn('xcrun', ['dyld_info', '-exports', image], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -100,6 +108,8 @@ export async function verifyIosHookExports(xcodebuildArgs) {
   ));
   const image = codeImage(settings, existsSync);
   if (!existsSync(image)) throw new Error(`no built image at ${image}`);
+  const extension = shareExtension(settings);
+  if (!existsSync(join(extension, 'Info.plist'))) throw new Error(`the app carries no Share Extension at ${extension}`);
   console.log(`Checking native notification hook exports in ${image}`);
   const problems = hookExportProblems(image, await imageExports(image));
   if (problems.length) throw new Error(problems.join('\n'));
