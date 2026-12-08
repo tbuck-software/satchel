@@ -1157,11 +1157,12 @@ impl SyncQueue {
              last_error, next_retry_at, scheduled_for, submission_started_at, rate_limit_rounds,
              (SELECT error FROM restored_queue_failures WHERE queue_id = sync_queue.id) AS pre_restore_error
              FROM sync_queue WHERE status = 'failed'
-               AND (action_type IN (?, ?) OR (action_type = ? AND last_error = ?))
+               AND (action_type IN (?, ?, ?) OR (action_type = ? AND last_error = ?))
              ORDER BY created_at LIMIT 200",
         )
         .bind(crate::sync::remote_mutations::ACTION_REMOTE_MUTATION)
         .bind(ACTION_SYNC_DRAFT)
+        .bind(crate::contact_cards::writeback::ACTION_CONTACT_WRITE)
         .bind(ACTION_RULE_FORWARD)
         .bind(OUTGOING_SEND_HELD_ERROR_KEY)
         .fetch_all(pool)
@@ -1175,11 +1176,33 @@ impl SyncQueue {
         pool: &SqlitePool,
         id: &str,
     ) -> Result<bool, String> {
+        let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+        let changed = Self::requeue_failed_on(&mut conn, id).await?;
+        if changed {
+            self.wake_worker();
+        }
+        Ok(changed)
+    }
+
+    /// The same requeue inside the caller's transaction, so a row and the state
+    /// that depends on it change together. The worker is woken after commit.
+    pub async fn requeue_failed_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        id: &str,
+    ) -> Result<bool, String> {
+        Self::requeue_failed_on(tx, id).await
+    }
+
+    async fn requeue_failed_on(
+        conn: &mut sqlx::SqliteConnection,
+        id: &str,
+    ) -> Result<bool, String> {
         let changed = sqlx::query(
             "UPDATE sync_queue SET status = 'pending', retry_count = 0, next_retry_at = NULL, last_error = NULL,
              updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE id = ? AND status = 'failed'
-               AND (action_type IN (?, ?) OR (action_type = ? AND last_error = ?))
+               AND (action_type IN (?, ?, ?) OR (action_type = ? AND last_error = ?))
                AND COALESCE(last_error, '') <> ?",
         )
         .bind(Utc::now().to_rfc3339())
@@ -1187,16 +1210,14 @@ impl SyncQueue {
         .bind(id)
         .bind(crate::sync::remote_mutations::ACTION_REMOTE_MUTATION)
         .bind(ACTION_SYNC_DRAFT)
+        .bind(crate::contact_cards::writeback::ACTION_CONTACT_WRITE)
         .bind(ACTION_RULE_FORWARD)
         .bind(OUTGOING_SEND_HELD_ERROR_KEY)
         .bind(crate::sync::errors::IMAP_MOVE_COPY_NEEDS_REVIEW)
-        .execute(pool)
+        .execute(conn)
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();
-        if changed > 0 {
-            self.wake_worker();
-        }
         Ok(changed > 0)
     }
 

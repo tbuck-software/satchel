@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { defineComponent } from 'vue';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
@@ -13,7 +13,11 @@ const harness = vi.hoisted(() => ({
       email: string;
       display_name?: string | null;
       notes?: string | null;
+      card_id?: string | null;
     }>,
+    get byEmail() {
+      return new Map(this.contacts.map((contact) => [contact.email.trim().toLowerCase(), contact]));
+    },
     loaded: true,
     loading: false,
     error: null as unknown,
@@ -31,7 +35,22 @@ const harness = vi.hoisted(() => ({
   settings: {
     pinnedContacts: [] as string[],
   },
+  confirmAndDelete: vi.fn().mockResolvedValue(true),
+  cards: {
+    cards: [] as Array<Record<string, unknown>>,
+    get byId() {
+      return new Map(this.cards.map((card) => [card.id as string, card]));
+    },
+    destinations: [] as Array<Record<string, unknown>>,
+    error: null as unknown,
+    loading: false,
+    load: vi.fn().mockResolvedValue(undefined),
+    start: vi.fn(),
+    stop: vi.fn(),
+  },
 }));
+vi.mock('@/stores/contactCards', () => ({ useContactCardsStore: () => harness.cards }));
+vi.mock('@/composables/useContactCardDelete', () => ({ useContactCardDelete: () => ({ confirmAndDelete: harness.confirmAndDelete }) }));
 
 vi.mock('@/stores/ui', () => ({ useUiStore: () => ({ openSettings: harness.openSettings }) }));
 
@@ -73,13 +92,27 @@ const AvatarStub = defineComponent({
   template: '<span data-test="avatar" :data-name="name" :data-email="email" />',
 });
 
+const PersonSheetStub = defineComponent({
+  name: 'PersonProfileSheet',
+  props: { person: { type: Object, required: true }, cardId: { type: String, default: null }, open: Boolean },
+  template: '<aside data-test="sheet" :data-card-id="cardId" :data-email="person.email" />',
+});
+
+const card = (id: string, over: Record<string, unknown> = {}) => ({
+  id, sync_state: 'synced', provider: 'local', account_id: null,
+  fields: { display_name: null, emails: [], phones: [], addresses: [], categories: [], organization: null, job_title: null },
+  ...over,
+});
+
 function render() {
   return mount(ContactsView, {
     global: {
       stubs: {
         PaneHeader: PaneHeaderStub,
-        AddContactDialog: true,
         Avatar: AvatarStub,
+        ContactEditorDialog: true,
+        ContactTransferDialog: true,
+        PersonProfileSheet: PersonSheetStub,
       },
     },
   });
@@ -98,6 +131,89 @@ describe('ContactsView', () => {
     harness.threads.allContactSummaries = [];
     harness.threads.openContact.mockReset();
     harness.settings.pinnedContacts = [];
+    harness.cards.cards = [];
+    harness.cards.destinations = [];
+    harness.cards.error = null;
+    harness.cards.load.mockClear();
+    harness.confirmAndDelete.mockClear();
+  });
+
+  it('shows a person with several addresses once and finds them by a secondary address or phone', async () => {
+    harness.addressBook.contacts = [
+      { email: 'work@example.com', display_name: 'Pat Doe', notes: null, card_id: 'card-1' },
+      { email: 'home@example.com', display_name: 'Pat Doe', notes: null, card_id: 'card-1' },
+    ];
+    harness.cards.cards = [{
+      id: 'card-1', sync_state: 'synced', provider: 'local',
+      fields: {
+        organization: 'Initech',
+        emails: [{ value: 'work@example.com', primary: true }, { value: 'home@example.com', primary: false }],
+        phones: [{ value: '+49 30 1234', kind: 'work' }], addresses: [], categories: [],
+      },
+    }];
+    const wrapper = render();
+    expect(wrapper.findAll('.contact-row')).toHaveLength(1);
+    await wrapper.get('input').setValue('home@');
+    expect(wrapper.findAll('.contact-row')).toHaveLength(1);
+    await wrapper.get('input').setValue('1234');
+    expect(wrapper.findAll('.contact-row')).toHaveLength(1);
+    await wrapper.get('input').setValue('nobody');
+    expect(wrapper.findAll('.contact-row')).toHaveLength(0);
+  });
+
+  it('lists a card with only a phone number and opens it by card id', async () => {
+    harness.cards.cards = [card('card-7', {
+      fields: { display_name: 'Phone Only', emails: [], phones: [{ value: '+49 30 99', kind: null }], addresses: [], categories: [] },
+    })];
+    const wrapper = render();
+    const rows = wrapper.findAll('.contact-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.attributes('data-page-row')).toBe('card-7');
+    await rows[0]!.trigger('click');
+    await flushPromises();
+    expect(harness.threads.openContact).not.toHaveBeenCalled();
+    const sheet = wrapper.get('[data-test="sheet"]');
+    expect(sheet.attributes('data-card-id')).toBe('card-7');
+    expect(sheet.attributes('data-email')).toBe('');
+  });
+
+  it('keeps two cards with the same name apart and says which account each lives in', () => {
+    harness.cards.destinations = [
+      { account_id: 'a1', email: 'work@corp.test', provider: 'google', can_write: true },
+      { account_id: 'a2', email: 'me@home.test', provider: 'graph', can_write: true },
+    ];
+    const fields = (email: string) => ({
+      display_name: 'Pat', emails: [{ value: email, primary: true }], phones: [], addresses: [], categories: [],
+    });
+    harness.cards.cards = [
+      card('card-a', { account_id: 'a1', provider: 'google', fields: fields('pat@corp.test') }),
+      card('card-b', { account_id: 'a2', provider: 'graph', fields: fields('pat@home.test') }),
+    ];
+    const rows = render().findAll('.contact-row');
+    expect(rows.map((row) => row.attributes('data-page-row'))).toEqual(['card-a', 'card-b']);
+    expect(rows[0]!.text()).toContain('work@corp.test');
+    expect(rows[1]!.text()).toContain('me@home.test');
+  });
+
+  it('keys a card row by its card id and not by an address', () => {
+    harness.addressBook.contacts = [{ email: 'pat@example.com', display_name: 'Pat', card_id: 'card-3' }];
+    harness.cards.cards = [card('card-3', {
+      fields: { display_name: 'Pat', emails: [{ value: 'pat@example.com', primary: true }], phones: [], addresses: [], categories: [] },
+    })];
+    const rows = render().findAll('.contact-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.attributes('data-page-row')).toBe('card-3');
+  });
+
+  it('shows a failed card read with a retry instead of an empty list', async () => {
+    harness.cards.error = new Error('backend.errors.contactPersistenceFailed');
+    const wrapper = render();
+    expect(wrapper.find('.empty').exists()).toBe(false);
+    const state = wrapper.get('[role="alert"]');
+    expect(state.text()).toContain('The address book could not be loaded.');
+    harness.cards.load.mockClear();
+    await state.get('button').trigger('click');
+    expect(harness.cards.load).toHaveBeenCalledOnce();
   });
 
   it('offers address-book setup from the header and empty state, and opens contact creation', async () => {
@@ -110,7 +226,11 @@ describe('ContactsView', () => {
     await actions[0]!.trigger('click');
     expect(harness.openSettings).toHaveBeenCalledTimes(2);
     await actions[1]!.trigger('click');
-    expect(wrapper.findComponent({ name: 'AddContactDialog' }).exists()).toBe(true);
+    await flushPromises();
+    expect(wrapper.findComponent({ name: 'ContactTransferDialog' }).exists()).toBe(true);
+    await actions[2]!.trigger('click');
+    await flushPromises();
+    expect(wrapper.findComponent({ name: 'ContactEditorDialog' }).exists()).toBe(true);
   });
 
   it('normalizes and deduplicates email keys while preserving address-book names and notes', () => {

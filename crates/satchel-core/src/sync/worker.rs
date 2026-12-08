@@ -162,6 +162,9 @@ pub async fn settle_action(
         queue
             .mark_failed_permanent(pool, &action.id, &error)
             .await?;
+        if action.action_type == crate::contact_cards::writeback::ACTION_CONTACT_WRITE {
+            crate::contact_cards::writeback::on_action_failed(pool, action, &error).await;
+        }
         return Ok(Outcome::Failed { error });
     }
     let delay = if rate_limited {

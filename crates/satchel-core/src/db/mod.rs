@@ -9,6 +9,7 @@ pub mod body_window;
 pub mod calendar;
 pub mod chats;
 pub mod connection_state;
+pub mod contact_cards;
 pub mod contacts;
 pub mod content_eviction;
 pub mod data_repairs;

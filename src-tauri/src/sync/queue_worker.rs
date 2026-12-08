@@ -137,6 +137,16 @@ impl ActionExecutor for TauriExecutor {
             ACTION_SYNC_DRAFT => {
                 execute_queued_draft_sync(&self.pool, &self.state.queue, action).await
             }
+            satchel_core::contact_cards::writeback::ACTION_CONTACT_WRITE => {
+                let result = satchel_core::contact_cards::writeback::execute_contact_write(
+                    &self.pool,
+                    &satchel_core::contact_cards::writeback::Endpoints::default(),
+                    action,
+                )
+                .await;
+                let _ = self.app.emit("contacts:changed", ());
+                result
+            }
             satchel_core::sync::queue::ACTION_RULE_FORWARD => {
                 crate::sync::rule_forward::execute_rule_forward(
                     &self.pool,

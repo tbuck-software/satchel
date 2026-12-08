@@ -33,6 +33,7 @@ const GROUPWARE_CALENDAR_SYNC_ERROR_KEY: &str = "backend.errors.groupwareCalenda
 const GROUPWARE_CONTACT_SYNC_ERROR_KEY: &str = "backend.errors.groupwareContactSyncFailed";
 const GROUPWARE_TASK_SYNC_ERROR_KEY: &str = "backend.errors.groupwareTaskSyncFailed";
 
+pub mod contacts;
 pub mod tasks;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -480,20 +481,30 @@ async fn sync_carddav(
     account_id: &str,
     config: &DavConfig,
 ) -> Result<(usize, usize), String> {
+    let started_at = chrono::Utc::now().to_rfc3339();
     let collections = discover_collections(client, config, DavKind::AddressBook).await?;
     let mut synced = 0;
     let mut address_book = Vec::new();
+    let mut cards = Vec::new();
+    let mut skipped = Vec::new();
     for collection in &collections {
-        let vcards = fetch_addressbook_vcards(client, config, collection).await?;
-        for vcard in &vcards {
-            let parsed = parse_vcard(vcard);
+        let entries = fetch_addressbook_vcards(client, config, collection).await?;
+        cards.extend(entries.iter().filter_map(contacts::entry_to_card));
+        skipped.extend(
+            entries
+                .iter()
+                .filter_map(contacts::entry_href_if_unreadable),
+        );
+        for entry in &entries {
+            let parsed = parse_vcard(&entry.data);
             address_book.extend(parsed.emails.iter().cloned());
             for email in parsed.emails {
                 if upsert_carddav_contact(
                     pool,
                     &email,
                     parsed.display_name.as_deref(),
-                    parsed.note.as_deref(),
+                    // The server's note belongs to the card; a personal note is the user's.
+                    None,
                 )
                 .await?
                 {
@@ -501,6 +512,19 @@ async fn sync_carddav(
                 }
             }
         }
+    }
+    // Every collection was read: the cards replace the previous ones too.
+    if let Err(error) = crate::contact_cards::sync::apply_pull_listing(
+        pool,
+        account_id,
+        crate::contact_cards::CardProvider::Carddav,
+        cards,
+        skipped,
+        &started_at,
+    )
+    .await
+    {
+        tracing::warn!(error = ?error, "CardDAV card persistence failed");
     }
     // Every collection was read: the list replaces the previous one, so a
     // contact deleted on the server stops making its sender known.
@@ -525,7 +549,7 @@ async fn fetch_addressbook_vcards(
     client: &reqwest::Client,
     config: &DavConfig,
     collection: &DavCollection,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<contacts::CardEntry>, String> {
     let report = Method::from_bytes(b"REPORT").unwrap();
     if let Ok(xml) = dav_xml_request(
         client,
@@ -537,7 +561,7 @@ async fn fetch_addressbook_vcards(
     )
     .await
     {
-        return Ok(extract_address_data(&xml));
+        return Ok(contacts::extract_entries(&xml, &collection.href));
     }
     if let Ok(xml) = dav_xml_request(
         client,
@@ -549,7 +573,7 @@ async fn fetch_addressbook_vcards(
     )
     .await
     {
-        return Ok(extract_address_data(&xml));
+        return Ok(contacts::extract_entries(&xml, &collection.href));
     }
     fetch_vcards_via_multiget(client, config, collection).await
 }
@@ -558,7 +582,7 @@ async fn fetch_vcards_via_multiget(
     client: &reqwest::Client,
     config: &DavConfig,
     collection: &DavCollection,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<contacts::CardEntry>, String> {
     let propfind = Method::from_bytes(b"PROPFIND").unwrap();
     let listing = dav_xml_request(
         client,
@@ -596,7 +620,7 @@ async fn fetch_vcards_via_multiget(
             &addressbook_multiget_body(chunk),
         )
         .await?;
-        vcards.extend(extract_address_data(&xml));
+        vcards.extend(contacts::extract_entries(&xml, &collection.href));
     }
     Ok(vcards)
 }
@@ -614,13 +638,6 @@ fn addressbook_multiget_body(hrefs: &[Url]) -> String {
     }
     body.push_str("\n</c:addressbook-multiget>");
     body
-}
-
-fn extract_address_data(xml: &str) -> Vec<String> {
-    xml_elements(xml, "response")
-        .into_iter()
-        .filter_map(|response| xml_text(&response, "address-data"))
-        .collect()
 }
 
 async fn upsert_carddav_contact(
@@ -917,15 +934,9 @@ pub async fn free_busy(
     if !status.is_success() {
         return Err(dav_status_error("CalDAV free/busy", response).await);
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("CalDAV free/busy read failed: {err}"))?;
-    if bytes.len() > MAX_DAV_RESPONSE_BYTES {
-        return Err("DAV response exceeds the 50 MB safety limit".to_string());
-    }
-    let xml = String::from_utf8(bytes.to_vec())
-        .map_err(|_| "DAV response is not valid UTF-8".to_string())?;
+    let bytes = read_dav_body(response, "CalDAV free/busy").await?;
+    let xml =
+        String::from_utf8(bytes).map_err(|_| "DAV response is not valid UTF-8".to_string())?;
     Ok(ProviderAnswers {
         known: parse_schedule_response(&xml, addresses),
         ..ProviderAnswers::default()
@@ -1153,21 +1164,33 @@ async fn dav_xml_request(
     if !response.status().is_success() {
         return Err(dav_status_error("DAV request", response).await);
     }
-    let bytes = response
-        .bytes()
+    let bytes = read_dav_body(response, "DAV").await?;
+    String::from_utf8(bytes).map_err(|_| "DAV response is not valid UTF-8".to_string())
+}
+
+/// A DAV answer, streamed up to the safety bound.
+async fn read_dav_body(response: reqwest::Response, context: &str) -> Result<Vec<u8>, String> {
+    crate::utils::http::read_limited(response, MAX_DAV_RESPONSE_BYTES)
         .await
-        .map_err(|err| format!("DAV response read failed: {err}"))?;
-    if bytes.len() > MAX_DAV_RESPONSE_BYTES {
-        return Err("DAV response exceeds the 50 MB safety limit".to_string());
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "DAV response is not valid UTF-8".to_string())
+        .map_err(|error| match error {
+            crate::utils::http::LimitedReadError::TooLarge => {
+                "DAV response exceeds the 50 MB safety limit".to_string()
+            }
+            crate::utils::http::LimitedReadError::Transport(error) => {
+                format!("{context} response read failed: {error}")
+            }
+        })
 }
 
 /// The status and the size of the answer, never its text: these errors are
 /// logged, and a server's error page can echo attendees, paths or tokens.
 async fn dav_status_error(context: &str, response: reqwest::Response) -> String {
     let status = response.status();
-    let length = response.bytes().await.map_or(0, |body| body.len());
+    // Only the size is reported: count up to a small bound instead of buffering the page.
+    let length = match crate::utils::http::read_limited(response, 64 * 1024).await {
+        Ok(body) => body.len(),
+        Err(_) => 64 * 1024,
+    };
     format!("{context} failed with status {status} ({length} bytes of response)")
 }
 

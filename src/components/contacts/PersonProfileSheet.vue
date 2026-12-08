@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
-import { computed, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { ChevronLeft } from 'lucide';
 import { useRouter } from 'vue-router';
 import type { Participant, Thread } from '@/types/mail';
@@ -21,6 +21,12 @@ import Avatar from '@/components/common/Avatar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import BottomSheet from '@/components/ui/BottomSheet.vue';
+import ContactSyncNotice from '@/components/contacts/ContactSyncNotice.vue';
+import { useContactCardsStore } from '@/stores/contactCards';
+import { useContactCardDelete } from '@/composables/useContactCardDelete';
+import { cardTitle } from '@/utils/contactCardTitle';
+
+const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
 import { useI18n } from 'vue-i18n';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { useConfirm } from '@/composables/useConfirm';
@@ -29,6 +35,8 @@ import { useVipSender } from '@/composables/useVipSender';
 const props = defineProps<{
   open: boolean;
   person: Participant;
+  /** The person's card when the caller knows it; otherwise it is found by address. */
+  cardId?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -41,10 +49,12 @@ const { t } = useI18n();
 const { ask } = useConfirm();
 const accounts = useAccountsStore();
 const contacts = useContactsStore();
+const cards = useContactCardsStore();
 const listSearch = useListSearchStore();
 const settings = useSettingsStore();
 const threads = useThreadsStore();
 const toast = useToast();
+const { confirmAndDelete } = useContactCardDelete();
 
 /** What dragging the contact onto the open draft does, from the keyboard. */
 function addToDraft() {
@@ -52,13 +62,21 @@ function addToDraft() {
   emit('dismiss');
 }
 const notes = ref('');
+const editing = ref(false);
 const saving = ref(false);
 const saveError = ref('');
 
 const normalizedEmail = computed(() => props.person.email.trim().toLowerCase());
 const contact = computed(() => contacts.findByEmail(normalizedEmail.value));
+const cardId = computed(() => props.cardId ?? contact.value?.card_id ?? null);
+const card = computed(() => (cardId.value ? cards.byId.get(cardId.value) ?? null : null));
+// Opened from a message the card list may not be read yet: fetch this one by id.
+watch(cardId, (id) => { if (id && !cards.byId.has(id)) void cards.loadCard(id); }, { immediate: true });
+// A card that is known but not here yet (loading, or failed) must not be answered with the
+// plain-contact delete: that would leave the card, and its server copy, behind.
+const cardUnavailable = computed(() => !!cardId.value && !card.value);
 const displayName = computed(() =>
-  contact.value?.display_name?.trim() || props.person.name.trim() || props.person.email,
+  (card.value && cardTitle(card.value.fields)) || contact.value?.display_name?.trim() || props.person.name.trim() || props.person.email,
 );
 
 function includesPerson(thread: Thread): boolean {
@@ -93,6 +111,19 @@ async function toggleVip() {
     toast.error(backendErrorLabel(err));
   }
 }
+const details = computed(() => {
+  const fields = card.value?.fields;
+  if (!fields) return [];
+  const rows: Array<{ key: string; label: string; value: string }> = [];
+  const work = [fields.job_title, fields.organization].filter(Boolean).join(', ');
+  if (work) rows.push({ key: 'work', label: t('contacts.editor.sectionWork'), value: work });
+  for (const email of fields.emails.filter((item) => item.value.trim().toLowerCase() !== normalizedEmail.value)) {
+    rows.push({ key: `e-${email.value}`, label: t('contacts.add.email'), value: email.value });
+  }
+  for (const phone of fields.phones) rows.push({ key: `p-${phone.value}`, label: t('contacts.editor.phone'), value: phone.value });
+  if (fields.birthday) rows.push({ key: 'bday', label: t('contacts.fields.birthday'), value: fields.birthday });
+  return rows;
+});
 const pinned = computed(() => settings.pinnedContacts.includes(normalizedEmail.value));
 
 watch(
@@ -135,6 +166,12 @@ function openThread(threadId: string) {
 }
 
 async function deletePerson() {
+  if (cardUnavailable.value) return;
+  // A card goes whole, from its provider too; its confirmation says so.
+  if (card.value) {
+    if (await confirmAndDelete(card.value)) emit('dismiss');
+    return;
+  }
   if (!contact.value) return;
   const confirmed = await ask({
     title: t('contacts.profile.deleteTitle'),
@@ -183,7 +220,7 @@ async function blockPerson() {
           <Avatar :name="displayName" :email="props.person.email" :size="58" />
           <div class="person-profile__identity">
             <h2>{{ displayName }}</h2>
-            <p>{{ props.person.email }}</p>
+            <p v-if="props.person.email">{{ props.person.email }}</p>
           </div>
         </header>
 
@@ -193,23 +230,35 @@ async function blockPerson() {
           <span v-if="accountNames.length">{{ accountNames.join(', ') }}</span>
         </div>
 
+        <ContactSyncNotice v-if="card" :card="card" />
+
         <div class="person-profile__actions">
           <AppButton v-if="openDraftTarget?.canAddRecipients()" variant="primary" @click="addToDraft">{{ $t('composeDrop.add') }}</AppButton>
-          <AppButton variant="soft" @click="showAllMail">{{ $t('contacts.profile.allMail') }}</AppButton>
-          <AppButton variant="ghost" @click="void copyAddress()">{{ $t('contacts.profile.copyAddress') }}</AppButton>
-          <AppButton variant="ghost" @click="settings.togglePinnedContact(props.person.email)">
-            {{ pinned ? $t('contacts.profile.unpin') : $t('contacts.profile.pin') }}
-          </AppButton>
-          <AppButton variant="ghost" :disabled="!vip.known.value" @click="void toggleVip()">
-            {{ vip.isVip.value ? $t('contacts.profile.unvip') : $t('contacts.profile.vip') }}
-          </AppButton>
-          <AppButton variant="danger" @click="void blockPerson()">{{ $t('common.block') }}</AppButton>
-          <AppButton v-if="contact" variant="danger" @click="void deletePerson()">
+          <template v-if="props.person.email">
+            <AppButton variant="soft" @click="showAllMail">{{ $t('contacts.profile.allMail') }}</AppButton>
+            <AppButton variant="ghost" @click="void copyAddress()">{{ $t('contacts.profile.copyAddress') }}</AppButton>
+            <AppButton variant="ghost" @click="settings.togglePinnedContact(props.person.email)">
+              {{ pinned ? $t('contacts.profile.unpin') : $t('contacts.profile.pin') }}
+            </AppButton>
+            <AppButton variant="ghost" :disabled="!vip.known.value" @click="void toggleVip()">
+              {{ vip.isVip.value ? $t('contacts.profile.unvip') : $t('contacts.profile.vip') }}
+            </AppButton>
+            <AppButton variant="danger" @click="void blockPerson()">{{ $t('common.block') }}</AppButton>
+          </template>
+          <AppButton variant="soft" @click="editing = true">{{ $t('contacts.profile.edit') }}</AppButton>
+          <AppButton v-if="contact || card || cardId" variant="danger" :disabled="cardUnavailable" @click="void deletePerson()">
             {{ $t('contacts.profile.delete') }}
           </AppButton>
         </div>
 
-        <section class="person-profile__notes">
+        <dl v-if="details.length" class="person-profile__details">
+          <div v-for="row in details" :key="row.key">
+            <dt>{{ row.label }}</dt>
+            <dd>{{ row.value }}</dd>
+          </div>
+        </dl>
+
+        <section v-if="props.person.email" class="person-profile__notes">
           <div>
             <h3>{{ $t('contacts.profile.notesHeading') }}</h3>
             <span>{{ $t('contacts.profile.notesHint') }}</span>
@@ -243,6 +292,12 @@ async function blockPerson() {
         </section>
       </article>
     </BottomSheet>
+    <ContactEditorDialog
+      v-if="editing"
+      :card-id="cardId"
+      :seed="{ display_name: displayName, emails: props.person.email ? [{ value: props.person.email, kind: null, primary: true }] : [] }"
+      @dismiss="editing = false"
+    />
   </Teleport>
 </template>
 
@@ -281,6 +336,11 @@ async function blockPerson() {
 }
 
 .person-profile__actions { display: flex; flex-wrap: wrap; gap: 7px; }
+
+.person-profile__details { margin: var(--space-xs) 0 0; }
+.person-profile__details > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--space-md); padding: var(--space-xs) 0; font-size: var(--font-size-sm); }
+.person-profile__details dt { color: var(--text-tertiary); }
+.person-profile__details dd { margin: 0; overflow-wrap: anywhere; color: var(--text-primary); }
 
 .person-profile__notes,
 .person-profile__recent {

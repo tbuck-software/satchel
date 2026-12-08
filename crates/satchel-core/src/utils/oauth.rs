@@ -14,6 +14,10 @@ use sha2::{Digest, Sha256};
 
 pub const GOOGLE_MAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 pub const GOOGLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/contacts.readonly";
+/// Create, change and delete contacts. Requested on its own, when someone first
+/// edits a Google contact, so accounts that only read their address book are
+/// never asked.
+pub const GOOGLE_CONTACTS_WRITE_SCOPE: &str = "https://www.googleapis.com/auth/contacts";
 pub const GOOGLE_OTHER_CONTACTS_SCOPE: &str =
     "https://www.googleapis.com/auth/contacts.other.readonly";
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.readonly";
@@ -23,6 +27,9 @@ pub const GOOGLE_CALENDAR_WRITE_SCOPE: &str = "https://www.googleapis.com/auth/c
 /// Read and write the signed-in user's Outlook calendars. Requested only when
 /// someone connects the calendar, so a mail-only sign-in never asks for it.
 pub const OUTLOOK_CALENDAR_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
+
+/// Write access to Outlook contacts; replaces `Contacts.Read` once granted.
+pub const OUTLOOK_CONTACTS_WRITE_SCOPE: &str = "https://graph.microsoft.com/Contacts.ReadWrite";
 
 /// Scopes every Outlook sign-in asks for: identity, refresh, mail and contacts.
 const OUTLOOK_BASE_SCOPES: [&str; 7] = [
@@ -53,6 +60,9 @@ pub enum OAuthPurpose {
     /// Calendar write access on top of the read grant.
     #[serde(rename = "calendar_write")]
     CalendarWrite,
+    /// Contact write access on top of the read grant.
+    #[serde(rename = "contacts_write")]
+    ContactsWrite,
 }
 
 impl OAuthPurpose {
@@ -60,6 +70,7 @@ impl OAuthPurpose {
         match value.unwrap_or("mail") {
             "mail" => Ok(Self::Mail),
             "contacts" => Ok(Self::Contacts),
+            "contacts_write" => Ok(Self::ContactsWrite),
             "calendar" => Ok(Self::Calendar),
             "calendar_write" => Ok(Self::CalendarWrite),
             _ => Err("unsupported OAuth purpose".into()),
@@ -88,6 +99,7 @@ pub fn configure_google_grants(
         .unwrap_or_default();
     for scope in [
         GOOGLE_CONTACTS_SCOPE,
+        GOOGLE_CONTACTS_WRITE_SCOPE,
         GOOGLE_OTHER_CONTACTS_SCOPE,
         GOOGLE_CALENDAR_SCOPE,
         GOOGLE_CALENDAR_WRITE_SCOPE,
@@ -98,6 +110,8 @@ pub fn configure_google_grants(
             || matches!(
                 (purpose, scope),
                 (OAuthPurpose::Contacts, GOOGLE_CONTACTS_SCOPE)
+                    | (OAuthPurpose::ContactsWrite, GOOGLE_CONTACTS_SCOPE)
+                    | (OAuthPurpose::ContactsWrite, GOOGLE_CONTACTS_WRITE_SCOPE)
                     | (OAuthPurpose::Calendar, GOOGLE_CALENDAR_SCOPE)
                     | (OAuthPurpose::CalendarWrite, GOOGLE_CALENDAR_SCOPE)
                     | (OAuthPurpose::CalendarWrite, GOOGLE_CALENDAR_WRITE_SCOPE)
@@ -127,6 +141,13 @@ pub fn configure_outlook_grants(
     ) || previously_granted
     {
         config.scopes.push(OUTLOOK_CALENDAR_SCOPE);
+    }
+    let contacts_write_granted = previous
+        .filter(|stored| stored.client_id.as_deref() == Some(&config.client_id))
+        .and_then(|stored| outlook_scope_in(stored.scope.as_deref(), OUTLOOK_CONTACTS_WRITE_SCOPE))
+        .unwrap_or(false);
+    if purpose == OAuthPurpose::ContactsWrite || contacts_write_granted {
+        config.scopes.push(OUTLOOK_CONTACTS_WRITE_SCOPE);
     }
 }
 
@@ -166,6 +187,11 @@ pub fn validate_outlook_grant(
     token: &OAuthTokenPayload,
     request: &OAuthGrantRequest,
 ) -> Result<(), &'static str> {
+    if request.purpose == OAuthPurpose::ContactsWrite
+        && outlook_scope_in(token.scope.as_deref(), OUTLOOK_CONTACTS_WRITE_SCOPE) != Some(true)
+    {
+        return Err("backend.errors.oauthContactsWritePermissionRequired");
+    }
     // A response that names no scopes proves no calendar access either.
     if matches!(
         request.purpose,
@@ -201,6 +227,18 @@ pub fn google_calendar_read_granted(config_json: &str) -> Option<bool> {
     )
 }
 
+/// Whether the stored Google grant lets us read contacts: the read-only scope
+/// or the full one. None means an older token did not record its grants.
+pub fn google_contacts_read_granted(config_json: &str) -> Option<bool> {
+    let stored = load_stored_oauth(config_json).ok()?;
+    let scopes = stored.scope?;
+    Some(
+        scopes
+            .split_whitespace()
+            .any(|scope| scope == GOOGLE_CONTACTS_SCOPE || scope == GOOGLE_CONTACTS_WRITE_SCOPE),
+    )
+}
+
 /// A token response may omit scope only when it equals the authorization request.
 pub fn validate_google_grant(
     token: &mut OAuthTokenPayload,
@@ -217,6 +255,9 @@ pub fn validate_google_grant(
     match request.purpose {
         OAuthPurpose::Contacts if !has(GOOGLE_CONTACTS_SCOPE) => {
             Err("backend.errors.oauthContactsPermissionRequired")
+        }
+        OAuthPurpose::ContactsWrite if !has(GOOGLE_CONTACTS_WRITE_SCOPE) => {
+            Err("backend.errors.oauthContactsWritePermissionRequired")
         }
         OAuthPurpose::Calendar if !has(GOOGLE_CALENDAR_SCOPE) => {
             Err("backend.errors.oauthCalendarPermissionRequired")
@@ -1527,6 +1568,92 @@ mod tests {
         assert_eq!(
             OAuthPurpose::parse(Some("calendar_write")),
             Ok(OAuthPurpose::CalendarWrite)
+        );
+    }
+
+    #[test]
+    fn contacts_write_is_requested_on_top_of_the_read_grant_and_kept_afterwards() {
+        let mut client =
+            OAuthProvider::Gmail.build_config("desktop".into(), None, loopback_redirect_uri(1));
+        configure_google_grants(&mut client, OAuthPurpose::ContactsWrite, None);
+        assert_eq!(
+            client.scopes,
+            [
+                GOOGLE_MAIL_SCOPE,
+                GOOGLE_CONTACTS_SCOPE,
+                GOOGLE_CONTACTS_WRITE_SCOPE
+            ]
+        );
+        let stored = load_stored_oauth(&serde_json::json!({"oauth": {
+            "client_id": "desktop",
+            "scope": format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CONTACTS_SCOPE} {GOOGLE_CONTACTS_WRITE_SCOPE}")
+        }}).to_string()).unwrap();
+        configure_google_grants(&mut client, OAuthPurpose::Mail, Some(&stored));
+        assert_eq!(
+            client.scopes,
+            [
+                GOOGLE_MAIL_SCOPE,
+                GOOGLE_CONTACTS_SCOPE,
+                GOOGLE_CONTACTS_WRITE_SCOPE
+            ]
+        );
+        // The read grant alone never asks for write access.
+        let read_only = load_stored_oauth(&serde_json::json!({"oauth": {
+            "client_id": "desktop", "scope": format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CONTACTS_SCOPE}")
+        }}).to_string()).unwrap();
+        configure_google_grants(&mut client, OAuthPurpose::Contacts, Some(&read_only));
+        assert_eq!(client.scopes, [GOOGLE_MAIL_SCOPE, GOOGLE_CONTACTS_SCOPE]);
+    }
+
+    #[test]
+    fn outlook_contacts_write_is_added_only_on_request_or_when_granted() {
+        let mut client =
+            OAuthProvider::Outlook.build_config("desktop".into(), None, loopback_redirect_uri(1));
+        configure_outlook_grants(&mut client, OAuthPurpose::Mail, None);
+        assert!(!client.scopes.contains(&OUTLOOK_CONTACTS_WRITE_SCOPE));
+        configure_outlook_grants(&mut client, OAuthPurpose::ContactsWrite, None);
+        assert!(client.scopes.contains(&OUTLOOK_CONTACTS_WRITE_SCOPE));
+        let stored = load_stored_oauth(
+            &serde_json::json!({"oauth": {
+                "client_id": "desktop", "scope": "Mail.ReadWrite contacts.readwrite"
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        configure_outlook_grants(&mut client, OAuthPurpose::Mail, Some(&stored));
+        assert!(client.scopes.contains(&OUTLOOK_CONTACTS_WRITE_SCOPE));
+    }
+
+    #[test]
+    fn a_contacts_write_consent_without_the_write_scope_is_refused() {
+        let request = OAuthGrantRequest {
+            purpose: OAuthPurpose::ContactsWrite,
+            scopes: vec![GOOGLE_MAIL_SCOPE.into(), GOOGLE_CONTACTS_WRITE_SCOPE.into()],
+        };
+        let mut token = OAuthTokenPayload {
+            access_token: "access".into(),
+            refresh_token: None,
+            token_type: None,
+            scope: Some(format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CONTACTS_SCOPE}")),
+            expires_at: None,
+        };
+        assert_eq!(
+            validate_google_grant(&mut token, &request),
+            Err("backend.errors.oauthContactsWritePermissionRequired")
+        );
+        token.scope = Some(format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CONTACTS_WRITE_SCOPE}"));
+        assert_eq!(validate_google_grant(&mut token, &request), Ok(()));
+        let outlook = OAuthTokenPayload {
+            scope: Some("Contacts.Read".into()),
+            ..token.clone()
+        };
+        assert_eq!(
+            validate_outlook_grant(&outlook, &request),
+            Err("backend.errors.oauthContactsWritePermissionRequired")
+        );
+        assert_eq!(
+            OAuthPurpose::parse(Some("contacts_write")),
+            Ok(OAuthPurpose::ContactsWrite)
         );
     }
 }

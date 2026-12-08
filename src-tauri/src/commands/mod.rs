@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod categories;
 pub mod chats;
 pub mod connection;
+pub mod contact_cards;
 pub mod contacts;
 pub mod crash;
 pub mod diagnostics;

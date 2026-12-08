@@ -132,7 +132,11 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * main 219.7 → 220.2, viewer 130.8 → 133.0 KiB. No application code moved.
  * Main 222 KiB since 2026-12-08: the thread store keeps list reads from
  * publishing rows a local write changed meanwhile (per-row generations,
- * fetch ordering, Undo restore retry); 220.6 → 221.8 KiB. */
+ * fetch ordering, Undo restore retry); 220.6 → 221.8 KiB.
+ * Main 222.0 KiB since 2026-12-08: the contact-card errors the queue or OAuth
+ * recovery can raise at any time (write failed, permission, not found, too
+ * large) ship in the startup catalogue; dialog-only ones load with their
+ * dialog. 221.8 → 222.0 KiB. The card code itself stays in lazy chunks. */
 const budgets = {
   'index.html': { entryGzip: 108 * 1024, initialGzip: 222 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },

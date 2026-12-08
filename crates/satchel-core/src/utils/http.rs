@@ -267,3 +267,37 @@ mod tests {
         assert!(result.unwrap().unwrap_err().is_timeout());
     }
 }
+
+/// Why a bounded read stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitedReadError {
+    TooLarge,
+    Transport(String),
+}
+
+/// Read a response body up to `max_bytes`, refusing a larger one. Streams the
+/// body, so an oversized answer is dropped when it crosses the bound instead
+/// of after it has all been buffered.
+pub async fn read_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, LimitedReadError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(LimitedReadError::TooLarge);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| LimitedReadError::Transport(error.without_url().to_string()))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(LimitedReadError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
