@@ -8,8 +8,7 @@ import UniformTypeIdentifiers
 ///     share-inbox/<token>/0, 1, …    staged files
 ///     share-inbox/<token>/share.json written last: its presence publishes the share
 ///     share-inbox/claimed-<token>/   the share the app is reading: never evicted
-///     share-inbox/evicted-<token>/   being removed
-///     share-inbox/dropped-<token>    an evicted share the app has not reported yet
+///     share-inbox/dropped-<token>/   an evicted share the app has not reported yet
 ///
 /// The app and the extension are separate processes. Both take a queued share by
 /// renaming its directory, so whoever renames first owns it and the other moves on.
@@ -19,7 +18,6 @@ enum ShareStaging {
     static let metadata = "share.json"
     static let droppedPrefix = "dropped-"
     static let claimedPrefix = "claimed-"
-    static let evictedPrefix = "evicted-"
 }
 
 /// Mirrors `ShareLimits` on Android and `src/utils/attachmentLimits.ts`.
@@ -91,7 +89,8 @@ final class ShareDraft {
     private var used = 0
     private var slots = 0
     private var omitted = 0
-    /// Test hook: runs between choosing a share to evict and taking it.
+    /// Test hooks: before counting reads a share, and before eviction takes one.
+    var willCount: ((URL) -> Void)?
     var willEvict: ((URL) -> Void)?
 
     init(container: URL) throws {
@@ -262,35 +261,59 @@ final class ShareDraft {
         return try? JSONDecoder().decode(StagedShare.self, from: data)
     }
 
+    /// Published shares by token, or `nil` when one moved while being counted.
+    private func live() -> [String: (folder: URL, share: StagedShare)]? {
+        var found: [String: (folder: URL, share: StagedShare)] = [:]
+        for folder in Self.contents(of: inbox) where !folder.lastPathComponent.hasPrefix(ShareStaging.droppedPrefix) {
+            willCount?(folder)
+            if let share = Self.published(folder) {
+                found[share.token] = (folder, share)
+            } else if !FileManager.default.fileExists(atPath: folder.path) {
+                return nil
+            }
+        }
+        return found
+    }
+
+    /// Counts afresh for every victim: the app may be claiming and removing meanwhile.
     private func evict() {
-        let manager = FileManager.default
-        let queued = Self.contents(of: inbox)
-            .filter { !$0.lastPathComponent.hasPrefix(ShareStaging.evictedPrefix) }
-            .compactMap { folder in Self.published(folder).map { (folder: folder, share: $0) } }
-            .filter { $0.share.token != token }
-        var excess = queued.count + 1 - ShareLimits.maxQueued
-        let evictable = queued
-            .filter { !$0.folder.lastPathComponent.hasPrefix(ShareStaging.claimedPrefix) }
-            .sorted { ($0.share.createdAt, $0.share.token) < ($1.share.createdAt, $1.share.token) }
-        for old in evictable where excess > 0 {
+        var refused: Set<String> = [token]
+        while true {
+            guard let queued = live() else { continue }
+            guard queued.count > ShareLimits.maxQueued else { return }
+            let oldest = queued.values
+                .filter { !$0.folder.lastPathComponent.hasPrefix(ShareStaging.claimedPrefix) }
+                .filter { !refused.contains($0.share.token) }
+                .min { ($0.share.createdAt, $0.share.token) < ($1.share.createdAt, $1.share.token) }
+            guard let old = oldest else { return }
             willEvict?(old.folder)
-            let doomed = inbox.appendingPathComponent(ShareStaging.evictedPrefix + old.share.token)
-            // Fails when the app claimed it meanwhile: the next oldest goes instead.
-            guard rename(old.folder.path, doomed.path) == 0 else { continue }
-            try? manager.removeItem(at: doomed)
-            let marker = inbox.appendingPathComponent(ShareStaging.droppedPrefix + old.share.token)
-            _ = manager.createFile(atPath: marker.path, contents: nil)
-            excess -= 1
+            let record = inbox.appendingPathComponent(ShareStaging.droppedPrefix + old.share.token)
+            // The rename is the eviction and its record at once. It fails when
+            // the app claimed the share first.
+            guard rename(old.folder.path, record.path) == 0 else {
+                refused.insert(old.share.token)
+                continue
+            }
+            Self.empty(record)
+        }
+    }
+
+    private static func empty(_ record: URL) {
+        for item in contents(of: record) {
+            try? FileManager.default.removeItem(at: item)
         }
     }
 
     /// Leftovers of an extension that died. Published shares wait for the app.
     private static func sweepAbandoned(in inbox: URL, now: Date = Date()) {
-        for folder in contents(of: inbox) where !folder.lastPathComponent.hasPrefix(ShareStaging.droppedPrefix) {
+        for folder in contents(of: inbox) {
+            if folder.lastPathComponent.hasPrefix(ShareStaging.droppedPrefix) {
+                empty(folder)
+                continue
+            }
             let modified = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            let evicted = folder.lastPathComponent.hasPrefix(ShareStaging.evictedPrefix)
             guard let modified, now.timeIntervalSince(modified) > ShareLimits.staleAfter,
-                  evicted || published(folder) == nil else { continue }
+                  published(folder) == nil else { continue }
             try? FileManager.default.removeItem(at: folder)
         }
     }

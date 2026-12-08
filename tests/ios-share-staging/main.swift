@@ -142,14 +142,16 @@ do {
     check(entries(inbox(group)) == expected.sorted(), "queue \(entries(inbox(group)))")
 
     let old = Date(timeIntervalSinceNow: -2 * ShareLimits.staleAfter)
-    for name in ["abandoned", ShareStaging.evictedPrefix + "left"] {
-        let folder = inbox(group).appendingPathComponent(name)
-        try! manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        try! manager.setAttributes([.modificationDate: old], ofItemAtPath: folder.path)
-    }
+    let abandoned = inbox(group).appendingPathComponent("abandoned")
+    try! manager.createDirectory(at: abandoned, withIntermediateDirectories: true)
+    try! manager.setAttributes([.modificationDate: old], ofItemAtPath: abandoned.path)
+    // An extension that died mid-eviction: the record stays, its content goes.
+    let record = inbox(group).appendingPathComponent(dropped(tokens[0])[0])
+    check(manager.createFile(atPath: record.appendingPathComponent("0").path, contents: Data(count: 1)), "leftover")
     try! manager.setAttributes([.modificationDate: old], ofItemAtPath: inbox(group).appendingPathComponent(tokens[6]).path)
     try! ShareDraft(container: group).discard()
     check(entries(inbox(group)) == expected.sorted(), "sweep \(entries(inbox(group)))")
+    check(entries(record).isEmpty, "a dropped share kept its content")
 }
 
 // A sixth share arrives while the app is between peeking and reading the oldest.
@@ -175,6 +177,42 @@ do {
     }
     let expected = [ShareStaging.claimedPrefix + tokens[0], tokens[2], tokens[3], tokens[4], sixth] + dropped(tokens[1])
     check(entries(inbox(group)) == expected.sorted(), "race \(entries(inbox(group)))")
+}
+
+// The queue falls back under its cap while eviction is under way.
+do {
+    let group = container("drained")
+    let tokens = (0..<5).map { queued(group, "share \($0)", at: $0 + 1) }
+    var acknowledged = false
+    let sixth = queued(group, "sixth", at: 6) { _ in
+        if acknowledged { return }
+        acknowledged = true
+        for token in tokens.prefix(2) {
+            claim(inbox(group).appendingPathComponent(token))
+            try! manager.removeItem(at: inbox(group).appendingPathComponent(ShareStaging.claimedPrefix + token))
+        }
+    }
+    let expected = Array(tokens.dropFirst(2)) + [sixth]
+    check(entries(inbox(group)) == expected.sorted(), "a share was dropped with room left: \(entries(inbox(group)))")
+}
+
+// The app claims a share between its listing and the read of its metadata.
+do {
+    let group = container("counting")
+    let tokens = (0..<5).map { queued(group, "share \($0)", at: $0 + 1) }
+    let draft = try! ShareDraft(container: group)
+    draft.addText("sixth")
+    var claimed = false
+    draft.willCount = { folder in
+        if !claimed && folder.lastPathComponent == tokens[0] {
+            claim(folder)
+            claimed = true
+        }
+    }
+    _ = try! draft.publish(title: nil, contentText: nil, now: Date(timeIntervalSince1970: 6))
+    check(claimed, "the claim never happened")
+    let expected = [ShareStaging.claimedPrefix + tokens[0], tokens[2], tokens[3], tokens[4], draft.token] + dropped(tokens[1])
+    check(entries(inbox(group)) == expected.sorted(), "the claimed share was not counted: \(entries(inbox(group)))")
 }
 
 // share.json stays inside the reader's limit whatever the characters are.
@@ -284,14 +322,67 @@ do {
     check(failed.rejected.map(\.reason) == ["readFailed"] && failed.text == nil, "failed text \(failed)")
 }
 
-// A path the sender only names is not opened.
+// A file URL beside a text preview of the same invitation or mail.
+func staged(_ share: StagedShare, in group: Int) -> Data {
+    let folder = inbox(scratch.appendingPathComponent("provider-\(group)")).appendingPathComponent(share.token)
+    return try! Data(contentsOf: folder.appendingPathComponent(share.files[0].path))
+}
+
+do {
+    for (name, mime) in [("invite.ics", "text/calendar"), ("message.eml", "message/rfc822"), ("notes.txt", "text/plain")] {
+        let file = scratch.appendingPathComponent("real/\(name)")
+        try! manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let bytes = Data("the file \(name)".utf8)
+        try! bytes.write(to: file)
+        for suggested in [name, nil] {
+            let provider = NSItemProvider(item: file as NSURL, typeIdentifier: UTType.fileURL.identifier)
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { done in
+                done(Data("a preview".utf8), nil)
+                return nil
+            }
+            provider.suggestedName = suggested
+            let share = collected(provider, access: { _ in true })
+            check(share.files.map(\.name) == [name] && share.files[0].mimeType == mime, "\(name): \(share)")
+            check(staged(share, in: group) == bytes, "\(name): the preview was staged")
+        }
+    }
+
+    // Without a grant, a preview never stands in for a calendar or mail file,
+    // while a text file's own representation still does.
+    for name in ["invite.ics", "message.eml", "notes.txt"] {
+        let file = scratch.appendingPathComponent("real/\(name)")
+        let provider = NSItemProvider(item: file as NSURL, typeIdentifier: UTType.fileURL.identifier)
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { done in
+            done(Data("a representation".utf8), nil)
+            return nil
+        }
+        provider.suggestedName = name
+        let share = collected(provider, access: { _ in false })
+        if name == "notes.txt" {
+            check(share.files.map(\.name) == [name] && staged(share, in: group) == Data("a representation".utf8), "text file \(share)")
+        } else {
+            check(share.files.isEmpty && share.rejected.map(\.reason) == ["readFailed"], "\(name) from a preview: \(share)")
+        }
+    }
+}
+
+// A file offered by URL alone is read once its scope opens.
+do {
+    let file = source("real/only.bin", bytes: 7)
+    let share = collected(NSItemProvider(item: file as NSURL, typeIdentifier: UTType.fileURL.identifier), access: { _ in true })
+    check(share.files.map(\.name) == ["only.bin"] && staged(share, in: group).count == 7, "file URL alone \(share)")
+}
+
+// A path the sender only names is not opened. The host process is not sandboxed,
+// so "no scope", which iOS reports for such a URL, is stated here.
 do {
     let secret = source("secret.txt", bytes: 4)
     let asText = NSItemProvider(item: secret.absoluteString as NSString, typeIdentifier: UTType.fileURL.identifier)
     let asBytes = offering([(UTType.fileURL.identifier, Data(secret.absoluteString.utf8))])
     let asLink = NSItemProvider(item: secret.absoluteString as NSString, typeIdentifier: UTType.url.identifier)
     let unscoped = NSItemProvider(item: secret as NSURL, typeIdentifier: UTType.fileURL.identifier)
-    for (provider, access) in [(asText, nil), (asBytes, nil), (asLink, nil), (unscoped, { (_: URL) in false })] as [(NSItemProvider, ((URL) -> Bool)?)] {
+    let unopened: (URL) -> Bool = { _ in false }
+    for (provider, access) in [(asText, nil), (asBytes, unopened), (asLink, nil), (unscoped, unopened)] as [(NSItemProvider, ((URL) -> Bool)?)] {
         let share = collected(provider, access: access)
         check(share.files.isEmpty && share.rejected.map(\.reason) == ["readFailed"], "path was read: \(share)")
     }

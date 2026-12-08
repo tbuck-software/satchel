@@ -133,6 +133,14 @@ mod app_group {
         mut share: NativeShare,
     ) -> io::Result<NativeShare> {
         let directory = root.join(format!("{CLAIMED_PREFIX}{token}"));
+        share.queued = names(root)?
+            .iter()
+            .filter_map(|name| {
+                let waiting = name.strip_prefix(CLAIMED_PREFIX).unwrap_or(name);
+                (is_token(waiting) && root.join(name).join(METADATA).is_file())
+                    .then(|| waiting.to_owned())
+            })
+            .collect();
         // Eviction reports move into the head, so acknowledging it drops exactly
         // those that were handed over.
         for marker in entries
@@ -216,6 +224,7 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 struct NativeShare {
     pending: bool,
     token: Option<String>,
+    queued: Vec<String>,
     omitted: u32,
     dropped_shares: u32,
     subject: Option<String>,
@@ -289,6 +298,9 @@ pub struct SharedContent {
     omitted_files: u32,
     /// Queued shares evicted before this one arrived.
     dropped_shares: u32,
+    /// Every share waiting, this one included: a new token means another arrived.
+    /// Android names only this one and announces new shares itself.
+    queued: Vec<String>,
 }
 
 fn rejected(name: &str, reason: &str, used_bytes: u64) -> RejectedShareFile {
@@ -355,8 +367,15 @@ fn load(root: &Path, native: NativeShare, grants: &ReadGrants) -> SharedContent 
             Err(reason) => rejections.push(rejected(&name, reason, used)),
         }
     }
+    let token = native.token.unwrap_or_default();
+    let queued = if native.queued.is_empty() {
+        vec![token.clone()]
+    } else {
+        native.queued
+    };
     SharedContent {
-        token: native.token.unwrap_or_default(),
+        token,
+        queued,
         subject: native.subject,
         text: native.text,
         to: native.to,
@@ -504,6 +523,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(shared.text.as_deref(), Some("hello"));
         assert_eq!(shared.token, "t-1");
+        assert_eq!(shared.queued, ["t-1"]);
         assert_eq!((shared.omitted_files, shared.dropped_shares), (0, 0));
     }
 
@@ -587,7 +607,34 @@ mod tests {
 
     /// What the extension may remove: shares nobody has claimed.
     fn evict(root: &Path, token: &str) {
-        let _ = std::fs::rename(root.join(token), root.join(format!("evicted-{token}")));
+        let _ = std::fs::rename(root.join(token), root.join(format!("dropped-{token}")));
+    }
+
+    #[test]
+    fn a_share_evicted_by_a_dying_extension_is_still_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        publish(&root, FIRST, 1);
+        publish(&root, SECOND, 2);
+        // Renamed, then nothing else happened: its files are still in the record.
+        evict(&root, FIRST);
+        let shared = peek(&root).unwrap();
+        assert_eq!((shared.token.as_str(), shared.dropped_shares), (SECOND, 1));
+        app_group::acknowledge(&root, SECOND).unwrap();
+        assert!(peek(&root).is_none());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_peek_names_every_waiting_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        publish(&root, FIRST, 1);
+        assert_eq!(peek(&root).unwrap().queued, [FIRST]);
+        publish(&root, SECOND, 2);
+        let mut queued = peek(&root).unwrap().queued;
+        queued.sort();
+        assert_eq!(queued, [FIRST, SECOND]);
     }
 
     #[test]
