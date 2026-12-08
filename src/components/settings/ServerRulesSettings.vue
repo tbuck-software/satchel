@@ -270,8 +270,9 @@ defineExpose({ load });
       </div>
 
       <!-- Autoconfig pointed somewhere else than the mail domain: ask first. -->
-      <div v-if="state.suggested_host && !state.enabled" class="setting-row setting-row--single">
+      <div v-if="state.suggested_host && !state.enabled" class="setting-row setting-row--single banner-row">
         <AppBanner
+          variant="card"
           tone="info"
           :title="$t('settings.serverRules.suggestedTitle', { host: state.suggested_host, port: state.suggested_port ?? 4190 })"
           :detail="$t('settings.serverRules.suggestedDetail')"
@@ -285,8 +286,9 @@ defineExpose({ load });
       </div>
 
       <!-- The person's own script is active: nothing was written; they pick. -->
-      <div v-if="state.consent_script" class="setting-row setting-row--single">
+      <div v-if="state.consent_script" class="setting-row setting-row--single banner-row">
         <AppBanner
+          variant="card"
           tone="warning"
           :title="$t('settings.serverRules.consentTitle', { script: state.consent_script })"
           :detail="state.include_available
@@ -375,6 +377,8 @@ defineExpose({ load });
 .badge--available { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
 .badge--attention { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); }
 .scripts { display: grid; gap: var(--space-sm); }
+.setting-row.setting-row--single.scripts > .script-list { justify-self: stretch; }
+.setting-row.setting-row--single.banner-row > :last-child { justify-self: stretch; }
 .script-list { display: grid; gap: var(--space-sm); min-width: 0; margin: 0; padding: 0; list-style: none; }
 .script {
   display: grid;
