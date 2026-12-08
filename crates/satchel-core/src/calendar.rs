@@ -227,6 +227,11 @@ pub async fn save_event(
         {
             return Err(CalendarError::EventChanged.into());
         }
+        if input.scope == RecurrenceScope::Following && existing.event.source != "local" {
+            return Err(SaveError::Validation(
+                "backend.errors.calendarFollowingRemoteUnsupported",
+            ));
+        }
         match existing.event.source.as_str() {
             "outlook" => return outlook::save_edit(pool, &plan, existing).await,
             "google" => return google::save_edit(pool, &plan, existing).await,
@@ -241,7 +246,14 @@ pub async fn save_event(
         return outlook::save_new(pool, &plan).await;
     } else if crate::providers::google_calendar::write::write_granted(&account.config) {
         return google::save_new(pool, &plan).await;
-    } else if crate::providers::google_calendar::write::calendar_connected(&account.config) {
+    } else if crate::providers::google_calendar::write::calendar_connected(&account.config)
+        || crate::providers::google_calendar::write::legacy_mirror(
+            pool,
+            &input.account_id,
+            &account.config,
+        )
+        .await
+    {
         // Saving to the local calendar instead would hide the event from the
         // user's Google calendar without a word.
         return Err(SaveError::Validation(
@@ -262,6 +274,12 @@ pub async fn save_event(
         if ics_series::is_series(original, &existing.event.uid)? {
             return caldav_series::save_edit(pool, queue, &account, &plan, existing, original)
                 .await;
+        }
+        if plan.occurrence.is_some() {
+            // An occurrence id of something that does not repeat.
+            return Err(SaveError::Validation(
+                "backend.errors.calendarOccurrenceInvalid",
+            ));
         }
         let mut patched = ics::patch_event(
             original,
@@ -522,6 +540,11 @@ pub async fn delete_event(
         .event_edit_state(&remote.account_id, row_id)
         .await?
         .ok_or(CalendarError::EventNotFound)?;
+    if scope == Some(RecurrenceScope::Following) && remote.source != "local" {
+        return Err(SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported",
+        ));
+    }
     match remote.source.as_str() {
         // Provider rows are single instances: an omitted scope stays on this one.
         "outlook" => {
@@ -664,6 +687,12 @@ fn expand_series(
                     row.starts_at = occurrence.starts_at;
                     row.ends_at = occurrence.ends_at;
                 }
+                // An override is a complete VEVENT: its alarms, none included,
+                // are the occurrence's own.
+                if let Some(block) = occurrence.override_event.as_deref() {
+                    row.reminders_json =
+                        Some(reminders::to_json(&reminders::parse_event_alarms(block)));
+                }
                 if let Some(fields) = replaced {
                     if let Some(title) = fields.summary {
                         row.title = title;
@@ -703,6 +732,33 @@ pub async fn respond_to_event(
             "backend.errors.calendarEditUnsupported",
         )),
     }
+}
+
+/// An occurrence as the grid shows it and as the editor returns it.
+pub(crate) struct Shown {
+    pub shown: (DateTime<Utc>, DateTime<Utc>),
+    pub edited: (DateTime<Utc>, DateTime<Utc>),
+}
+
+/// The master's start and end after an edit of one shown occurrence applies
+/// to the whole series. The edit is what differs from the occurrence as
+/// shown (which may have been moved), never from the start it replaced.
+pub(crate) fn rescheduled_master(
+    master: (DateTime<Utc>, DateTime<Utc>),
+    edit: &Shown,
+    zone: Option<Tz>,
+) -> Result<(DateTime<Utc>, DateTime<Utc>), SaveError> {
+    let span = master.1.signed_duration_since(master.0)
+        + (edit.edited.1.signed_duration_since(edit.edited.0)
+            - edit.shown.1.signed_duration_since(edit.shown.0));
+    let start = match zone {
+        Some(zone) => shifted_wall(master.0, edit.shown.0, edit.edited.0, zone)?,
+        None => shifted(master.0, edit.shown.0, edit.edited.0)?,
+    };
+    let end = start
+        .checked_add_signed(span)
+        .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))?;
+    Ok((start, end))
 }
 
 /// `starts` moved by the same step as `from` to `to`, checked: an occurrence
@@ -822,6 +878,16 @@ pub(crate) struct NewSeries<'a> {
     pub reminders: &'a [i64],
 }
 
+/// The year a rule's last occurrence falls in (UNTIL), or a decade on for a
+/// series that has no end the rule states.
+fn series_last_year(rrule: &str, first: i32) -> i32 {
+    rrule
+        .split(';')
+        .find_map(|part| part.strip_prefix("UNTIL="))
+        .and_then(|until| until.get(..4)?.parse().ok())
+        .unwrap_or(first + 10)
+}
+
 pub(crate) fn build_request_ics(
     uid: &str,
     title: &str,
@@ -845,7 +911,11 @@ pub(crate) fn build_request_ics(
         // The zone's rules travel with the series, so every client reads the same wall clock.
         use chrono::Datelike;
         let year = starts_at.with_timezone(&series.zone).year();
-        for line in vtimezone::vtimezone_lines(series.zone, series.zone.name(), year) {
+        let last = series
+            .rrule
+            .as_deref()
+            .map_or(year, |rule| series_last_year(rule, year));
+        for line in vtimezone::vtimezone_lines(series.zone, series.zone.name(), year, last) {
             ics.push_str(&line);
             ics.push_str("\r\n");
         }

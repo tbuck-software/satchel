@@ -41,6 +41,8 @@ pub struct DueReminder {
 #[derive(sqlx::FromRow)]
 struct Candidate {
     id: String,
+    account_id: String,
+    uid: String,
     title: String,
     location: Option<String>,
     starts_at: String,
@@ -57,7 +59,7 @@ struct Start {
     starts_at: String,
     ends_at: String,
     event_id: String,
-    /// The occurrence's own alarms, when its override VEVENT carries any.
+    /// The occurrence's own alarms when it has an override VEVENT (possibly none).
     alarms: Option<Vec<i64>>,
 }
 
@@ -74,10 +76,10 @@ fn instant(text: &str, all_day: bool) -> Option<DateTime<Utc>> {
         .map(|time| time.with_timezone(&Utc))
 }
 
-/// The alarms an override VEVENT carries itself; `None` when it has none.
-fn override_alarms(block: &str) -> Option<Vec<i64>> {
-    let minutes = reminders::parse_event_alarms(block);
-    (!minutes.is_empty()).then_some(minutes)
+/// The alarms an override VEVENT carries itself. An override is a complete
+/// VEVENT: without VALARMs it means "no reminder", not "the master's".
+fn override_alarms(block: &str) -> Vec<i64> {
+    reminders::parse_event_alarms(block)
 }
 
 fn is_series_source(source: &str) -> bool {
@@ -114,10 +116,7 @@ fn starts(row: &Candidate, now: DateTime<Utc>) -> Vec<Start> {
                     at: instant(&occurrence.starts_at, all_day)?,
                     event_id: series::occurrence_id(&row.id, &key),
                     key,
-                    alarms: occurrence
-                        .override_event
-                        .as_deref()
-                        .and_then(override_alarms),
+                    alarms: occurrence.override_event.as_deref().map(override_alarms),
                     starts_at: occurrence.starts_at,
                     ends_at: occurrence.ends_at,
                 })
@@ -145,9 +144,11 @@ async fn claim_row(
     now: DateTime<Utc>,
     due: &mut Vec<DueReminder>,
 ) -> Result<(), CalendarError> {
-    let Some(stored) = reminders::from_json(row.reminders_json.as_deref()) else {
-        return Ok(());
-    };
+    // A series may carry alarms on its overrides only.
+    let stored = reminders::from_json(row.reminders_json.as_deref()).unwrap_or_default();
+    // One delivery per account, UID, occurrence and lead time, whichever copy
+    // of the event (provider mirror or imported invitation) is asked.
+    let log_id = format!("{}\u{1f}{}", row.account_id, row.uid);
     let shown = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let retry_before = (now - Duration::seconds(RETRY_AFTER_SECONDS))
         .format("%Y-%m-%dT%H:%M:%SZ")
@@ -171,7 +172,7 @@ async fn claim_row(
                  WHERE calendar_reminder_log.delivered_at IS NULL
                    AND calendar_reminder_log.shown_at < ?",
             )
-            .bind(&row.id)
+            .bind(&log_id)
             .bind(&start.key)
             .bind(lead)
             .bind(&shown)
@@ -189,7 +190,7 @@ async fn claim_row(
                     all_day: row.all_day == 1,
                     minutes: *lead,
                     claimed: vec![ClaimKey {
-                        log_id: row.id.clone(),
+                        log_id: log_id.clone(),
                         occurrence_at: start.key.clone(),
                         minutes: *lead,
                     }],
@@ -220,7 +221,7 @@ pub async fn claim_due(
     let (mut at, mut id) = (String::new(), String::new());
     loop {
         let rows: Vec<Candidate> = sqlx::query_as(
-            "SELECT id, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
+            "SELECT id, account_id, uid, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
              FROM calendar_events
              WHERE reminders_json IS NOT NULL AND reminders_json NOT IN ('[]', '')
                AND starts_at >= ? AND starts_at < ? AND (starts_at, id) > (?, ?)
@@ -250,10 +251,10 @@ pub async fn claim_due(
     let mut after = String::new();
     loop {
         let rows: Vec<Candidate> = sqlx::query_as(
-            "SELECT id, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
+            "SELECT id, account_id, uid, title, location, starts_at, ends_at, all_day, reminders_json, raw_ics, source
              FROM calendar_events
-             WHERE reminders_json IS NOT NULL AND reminders_json NOT IN ('[]', '')
-               AND source IN ('local', 'caldav') AND raw_ics LIKE '%RRULE%'
+             WHERE source IN ('local', 'caldav') AND raw_ics LIKE '%RRULE%'
+               AND (COALESCE(reminders_json, '[]') NOT IN ('[]', '') OR raw_ics LIKE '%RECURRENCE-ID%')
                AND starts_at < ? AND id > ?
                AND COALESCE(response_status, '') <> 'declined'
              ORDER BY id LIMIT ?",
@@ -279,12 +280,13 @@ pub async fn claim_due(
     let mut after = String::new();
     loop {
         let rows: Vec<Candidate> = sqlx::query_as(
-            "SELECT i.id AS id, COALESCE(i.summary, '') AS title, i.location AS location,
+            "SELECT i.id AS id, i.account_id AS account_id, i.uid AS uid, COALESCE(i.summary, '') AS title, i.location AS location,
                     i.starts_at AS starts_at, COALESCE(i.ends_at, i.starts_at) AS ends_at,
                     i.all_day AS all_day, NULL AS reminders_json, i.raw_ics AS raw_ics,
                     'invite' AS source
              FROM calendar_invites i
              WHERE i.rsvp_status IN ('accepted', 'tentative')
+               AND COALESCE(i.cancelled, 0) = 0
                AND i.starts_at IS NOT NULL AND i.starts_at < ?
                AND (i.starts_at >= ? OR i.raw_ics LIKE '%RRULE%')
                AND i.raw_ics LIKE '%BEGIN:VALARM%'
@@ -409,6 +411,23 @@ mod tests {
         DateTime::parse_from_rfc3339(text)
             .unwrap()
             .with_timezone(&Utc)
+    }
+
+    /// A series row as the CalDAV sync stores it: the reminders are what
+    /// the master VEVENT carries, nothing else.
+    async fn store_series(pool: &SqlitePool, id: &str, raw: &str) {
+        let projected = reminders::to_json(&reminders::parse_valarms(raw));
+        let mut row = event(
+            id,
+            "2026-12-01T10:00:00Z",
+            "2026-12-01T11:00:00Z",
+            Some(raw),
+        );
+        row.reminders_json = Some(&projected);
+        CalendarRepository::new(pool)
+            .upsert_event(row)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -590,16 +609,8 @@ mod tests {
     #[tokio::test]
     async fn an_override_with_its_own_alarm_replaces_the_masters() {
         let pool = pool().await;
-        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261208T100000Z\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Standup\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        CalendarRepository::new(&pool)
-            .upsert_event(event(
-                "s",
-                "2026-12-01T10:00:00Z",
-                "2026-12-01T11:00:00Z",
-                Some(raw),
-            ))
-            .await
-            .unwrap();
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261208T100000Z\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Standup\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        store_series(&pool, "s", raw).await;
         // The override's own 30 minutes fires ...
         let due = claim_due(&pool, at("2026-12-08T09:31:00Z")).await.unwrap();
         assert_eq!(due.len(), 1);
@@ -615,6 +626,87 @@ mod tests {
         // The next day still uses the master's alarm.
         let next = claim_due(&pool, at("2026-12-09T09:46:00Z")).await.unwrap();
         assert_eq!(next[0].minutes, 15);
+    }
+
+    const OVERRIDE: &str = "BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261208T100000Z\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Standup\r\n";
+
+    #[tokio::test]
+    async fn a_series_whose_master_has_no_alarm_still_fires_for_an_override_that_has_one() {
+        let pool = pool().await;
+        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n{OVERRIDE}BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        store_series(&pool, "s", &raw).await;
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT reminders_json FROM calendar_events WHERE id = 's'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some("[]"));
+        let due = claim_due(&pool, at("2026-12-08T09:31:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].minutes, 30);
+        // Other days have no alarm at all.
+        assert!(claim_due(&pool, at("2026-12-09T09:31:00Z"))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_override_without_alarms_silences_its_occurrence_only() {
+        let pool = pool().await;
+        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n{OVERRIDE}END:VEVENT\r\nEND:VCALENDAR\r\n");
+        store_series(&pool, "s", &raw).await;
+        // The overridden day says "no reminder" ...
+        assert!(claim_due(&pool, at("2026-12-08T09:50:00Z"))
+            .await
+            .unwrap()
+            .is_empty());
+        // ... the day after still follows the master.
+        let next = claim_due(&pool, at("2026-12-09T09:50:00Z")).await.unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].minutes, 15);
+    }
+
+    #[tokio::test]
+    async fn an_invitation_delivered_once_does_not_fire_again_from_a_provider_copy() {
+        let pool = pool().await;
+        invite(&pool, "accepted", "twin").await;
+        let first = claim_due(&pool, at("2026-12-08T09:51:00Z")).await.unwrap();
+        assert_eq!(first.len(), 1);
+        mark_delivered(&pool, &first[0], at("2026-12-08T09:51:01Z"))
+            .await
+            .unwrap();
+        // The calendar syncs the same event later, with the same alarm.
+        let mut copy = event(
+            "provider-copy",
+            "2026-12-08T10:00:00Z",
+            "2026-12-08T11:00:00Z",
+            None,
+        );
+        copy.uid = "twin";
+        copy.reminders_json = Some("[10]");
+        CalendarRepository::new(&pool)
+            .upsert_event(copy)
+            .await
+            .unwrap();
+        assert!(claim_due(&pool, at("2026-12-08T09:52:00Z"))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_invitation_stays_quiet() {
+        let pool = pool().await;
+        invite(&pool, "accepted", "gone").await;
+        sqlx::query("UPDATE calendar_invites SET cancelled = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(claim_due(&pool, at("2026-12-08T09:51:00Z"))
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

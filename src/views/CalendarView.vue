@@ -255,12 +255,30 @@ async function respond(item: CalendarItem, response: 'accepted' | 'declined' | '
     tentative: t('calendar.toast.tentative'),
   } as const;
   try {
-    if (item.kind === 'event') await invites.respondToEvent(item.id, response);
+    if (item.kind === 'event') await respondToEventWithGrant(item.id, response);
     else await invites.respond(item.id, response);
     selected.value = null;
     toast.success(labels[response]);
   } catch (err) {
+    await reloadAfterRemoteConflict(err);
     toast.error(t('calendar.toast.rsvpFailed', { error: backendErrorLabel(err) }));
+  }
+}
+
+/** An answer that finds Google write access missing offers the consent, then retries once. */
+async function respondToEventWithGrant(id: string, response: 'accepted' | 'declined' | 'tentative') {
+  try {
+    await invites.respondToEvent(id, response);
+  } catch (err) {
+    const accountId = invites.events.find((event) => event.id === id)?.account_id;
+    if (backendErrorKey(err) !== WRITE_ACCESS_MISSING || !accountId) throw err;
+    const confirmed = await ask({
+      title: t('calendar.writeAccess.confirmTitle'),
+      body: t('calendar.writeAccess.confirmBody'),
+      confirmLabel: t('calendar.writeAccess.grant'),
+    });
+    if (!confirmed || !await grantWriteAccess(accountId)) throw err;
+    await invites.respondToEvent(id, response);
   }
 }
 
@@ -282,7 +300,7 @@ async function removeItem(item: CalendarItem) {
   // One occurrence of a series asks which part to delete instead of yes/no.
   let scope: RecurrenceScope | undefined;
   if (item.occurrence) {
-    const picked = await scopeQuestion.ask('delete');
+    const picked = await scopeQuestion.ask('delete', invites.events.find((event) => event.id === item.id)?.source);
     if (!picked) {
       selected.value = shown;
       return;
@@ -423,13 +441,13 @@ const newEventAccountId = computed(() =>
   accounts.emailAccounts[0]?.id);
 
 /**
- * New events of a connected Outlook calendar keep their guests only with
- * invitations on: Exchange mails everyone on an event's list.
+ * New events of a connected Outlook or Google calendar keep their guests only
+ * with invitations on: both mail everyone on an event's list.
  */
 const guestsNeedInvites = computed(() => {
   const accountId = newEventAccountId.value;
   return Boolean(accountId) && invites.sources.some(
-    (source) => source.source === 'outlook' && source.account_id === accountId);
+    (source) => (source.source === 'outlook' || source.source === 'google') && source.account_id === accountId);
 });
 
 /** The account the open editor's event belongs to, or goes to when new. */

@@ -795,9 +795,10 @@ pub(super) fn spelling_of(raw: &str, uid: &str) -> Result<Spelling, SaveError> {
     Resource::parse(raw, uid)?.spelling()
 }
 
-/// Whether the resource holds a series (an RRULE on its master).
+/// Whether the resource holds a recurrence set (RRULE or RDATE on its master).
 pub(super) fn is_series(raw: &str, uid: &str) -> Result<bool, SaveError> {
-    Ok(Resource::parse(raw, uid)?.rrule().is_some())
+    let resource = Resource::parse(raw, uid)?;
+    Ok(resource.rrule().is_some() || resource.field("RDATE").is_some())
 }
 
 /// The resource with its master repeating by `rrule` (a value, without `RRULE:`).

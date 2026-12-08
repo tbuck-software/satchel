@@ -1283,7 +1283,9 @@ pub async fn create_event(
     create_event_in(pool, account_id, None, fields, invite).await
 }
 
-/// Create an event in `calendar_id`, or the default calendar.
+/// Create an event in `calendar_id`, or the default calendar. The client's
+/// `transactionId` makes Graph answer a repeated POST (a throttling retry)
+/// with the event it already made.
 pub async fn create_event_in(
     pool: &SqlitePool,
     account_id: &str,
@@ -1291,34 +1293,14 @@ pub async fn create_event_in(
     fields: &EventFields<'_>,
     invite: &[String],
 ) -> Result<WrittenEvent, WriteError> {
-    create_event_with(
-        pool,
-        account_id,
-        calendar_id,
-        fields,
-        invite,
-        &uuid::Uuid::new_v4().to_string(),
-    )
-    .await
-}
-
-/// Like [`create_event_in`], with the client's `transactionId`: Graph answers
-/// a repeated one with the event it already made, so a retry cannot duplicate.
-pub async fn create_event_with(
-    pool: &SqlitePool,
-    account_id: &str,
-    calendar_id: Option<&str>,
-    fields: &EventFields<'_>,
-    invite: &[String],
-    transaction_id: &str,
-) -> Result<WrittenEvent, WriteError> {
+    let transaction_id = uuid::Uuid::new_v4().to_string();
     let graph = connect_for_write(pool, account_id).await?;
     let calendar_id = match calendar_id {
         Some(id) => id.to_string(),
         None => graph.default_calendar_id().await?,
     };
     let url = graph.url(&["me", "calendars", &calendar_id, "events"])?;
-    let body = create_body(fields, invite, transaction_id);
+    let body = create_body(fields, invite, &transaction_id);
     let response = send_waiting_out_throttling(
         || {
             graph
@@ -1442,8 +1424,20 @@ pub struct SeriesMaster {
     pub event: MirroredEvent,
     /// Graph's `recurrence` object of the master.
     pub recurrence: Value,
-    /// The start an instance replaced (`originalStart`); `None` for a master.
-    pub original_start: Option<chrono::DateTime<chrono::Utc>>,
+    /// The zone the master was written in (`originalStartTimeZone`), a fallback
+    /// for a recurrence that names none.
+    pub original_zone: Option<String>,
+}
+
+impl SeriesMaster {
+    /// The zone the series' wall clock lives in; `None` when none is named or
+    /// the name is not known.
+    pub fn zone(&self) -> Option<chrono_tz::Tz> {
+        self.recurrence["range"]["recurrenceTimeZone"]
+            .as_str()
+            .or(self.original_zone.as_deref())
+            .and_then(crate::calendar::zones::iana)
+    }
 }
 
 /// The series `remote_id` is an occurrence of (or the event itself, when it is
@@ -1456,7 +1450,7 @@ pub async fn series_master(
     let graph = connect_for_write(pool, account_id).await?;
     let mut url = graph.url(&["me", "events", remote_id])?;
     url.query_pairs_mut()
-        .append_pair("$select", "id,type,seriesMasterId,originalStart");
+        .append_pair("$select", "id,type,seriesMasterId");
     let response = send_waiting_out_throttling(
         || graph.request(reqwest::Method::GET, url.clone()),
         "calendar series",
@@ -1464,10 +1458,6 @@ pub async fn series_master(
     .await?;
     let response = accepted(response, "calendar series").await?;
     let head: Value = parse(response, "calendar series").await?;
-    let original_start = head["originalStart"]
-        .as_str()
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at| at.with_timezone(&chrono::Utc));
     let master_id = match head["type"].as_str() {
         Some("seriesMaster") => remote_id.to_string(),
         _ => match head["seriesMasterId"].as_str() {
@@ -1484,6 +1474,7 @@ pub async fn series_master(
     let response = accepted(response, "calendar series master").await?;
     let value: Value = parse(response, "calendar series master").await?;
     let recurrence = value["recurrence"].clone();
+    let original_zone = value["originalStartTimeZone"].as_str().map(str::to_string);
     let event: GraphEvent = serde_json::from_value(value).map_err(|error| {
         SyncError::Transient(format!("outlook series master unreadable: {error}"))
     })?;
@@ -1493,40 +1484,8 @@ pub async fn series_master(
     Ok(Some(SeriesMaster {
         event,
         recurrence,
-        original_start,
+        original_zone,
     }))
-}
-
-/// How many occurrences of a series start in `[from, before)`.
-pub async fn occurrences_before(
-    pool: &SqlitePool,
-    account_id: &str,
-    master_id: &str,
-    from: chrono::DateTime<chrono::Utc>,
-    before: chrono::DateTime<chrono::Utc>,
-) -> Result<usize, WriteError> {
-    let graph = connect_for_write(pool, account_id).await?;
-    let mut url = graph.url(&["me", "events", master_id, "instances"])?;
-    url.query_pairs_mut()
-        .append_pair("startDateTime", &graph_time(from))
-        .append_pair("endDateTime", &graph_time(before))
-        .append_pair("$select", "id")
-        .append_pair("$top", "500");
-    let mut count = 0;
-    loop {
-        let response = send_waiting_out_throttling(
-            || graph.request(reqwest::Method::GET, url.clone()),
-            "calendar instances",
-        )
-        .await?;
-        let response = accepted(response, "calendar instances").await?;
-        let page: Page<Value> = parse(response, "calendar instances").await?;
-        count += page.value.len();
-        match page.next_link {
-            Some(next) => url = graph.follow(&next)?,
-            None => return Ok(count),
-        }
-    }
 }
 
 async fn written(

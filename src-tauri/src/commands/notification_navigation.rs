@@ -20,6 +20,8 @@ pub enum NotificationAction {
     Reply,
     /// Show the chat conversation (its own composer).
     Chat,
+    /// Open the calendar event `thread_id` names (a calendar reminder click).
+    Calendar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,6 +89,18 @@ pub fn focus_target(app: &tauri::AppHandle, target: NotificationTarget) {
     }
 }
 
+/// A calendar reminder click rides the same pending slot; `thread_id` holds the event id.
+pub fn focus_calendar_event(app: &tauri::AppHandle, event_id: String) {
+    focus_target(
+        app,
+        NotificationTarget {
+            thread_id: event_id,
+            message_id: None,
+            action: NotificationAction::Calendar,
+        },
+    );
+}
+
 /// Consume a cold-start click and switch subsequent clicks to the live event feed.
 #[tauri::command]
 pub fn take_pending_notification_thread() -> Option<NotificationTarget> {
@@ -118,6 +132,20 @@ mod tests {
         let live = NotificationTarget::open("live".into());
         assert_eq!(navigation.publish(live.clone()), Some(live));
         assert_eq!(navigation.take(), None);
+    }
+
+    #[test]
+    fn a_calendar_click_before_readiness_keeps_its_action() {
+        let mut navigation = PendingNavigation::default();
+        navigation.publish(NotificationTarget {
+            thread_id: "ev#occ:2026-12-08T10:00:00Z".into(),
+            message_id: None,
+            action: NotificationAction::Calendar,
+        });
+        assert_eq!(
+            navigation.take().unwrap().action,
+            NotificationAction::Calendar
+        );
     }
 
     #[test]

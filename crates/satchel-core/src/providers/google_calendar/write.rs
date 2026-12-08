@@ -12,13 +12,31 @@ use super::{api_base, map_event, CalendarMeta, MappedEvent};
 use crate::calendar::reminders;
 use crate::db::calendar::GoogleCalendarEvent;
 use crate::utils::oauth::{
-    access_token_from_account_config, google_scope_granted, OAuthProvider,
+    access_token_from_account_config, google_scope_granted, OAuthProvider, GOOGLE_CALENDAR_SCOPE,
     GOOGLE_CALENDAR_WRITE_SCOPE,
 };
 
-/// Whether this Gmail config holds the grant for writing events.
+/// Whether this Gmail config holds the grants for writing events: the events
+/// scope, and the read scope the mirror needs to show the result.
 pub fn write_granted(config_json: &str) -> bool {
     google_scope_granted(config_json, GOOGLE_CALENDAR_WRITE_SCOPE) == Some(true)
+        && google_scope_granted(config_json, GOOGLE_CALENDAR_SCOPE) == Some(true)
+}
+
+/// A Gmail account whose token never recorded its grants, which already
+/// mirrors a Google calendar: it must be asked for write access, not have
+/// its new events kept locally.
+pub async fn legacy_mirror(pool: &SqlitePool, account_id: &str, config_json: &str) -> bool {
+    let gmail = crate::utils::oauth::load_stored_oauth(config_json)
+        .ok()
+        .and_then(|stored| stored.provider)
+        .is_some_and(|provider| provider.eq_ignore_ascii_case(OAuthProvider::Gmail.as_str()));
+    gmail
+        && crate::utils::oauth::google_calendar_read_granted(config_json).is_none()
+        && crate::db::calendar::CalendarRepository::new(pool)
+            .has_google_mirror(account_id)
+            .await
+            .unwrap_or(false)
 }
 
 /// Whether this is a Gmail account that syncs its Google calendar (read access
@@ -222,6 +240,7 @@ pub struct Session {
     client: reqwest::Client,
     base: String,
     token: String,
+    own: Vec<String>,
 }
 
 impl Session {
@@ -239,11 +258,15 @@ impl Session {
         let token = access_token_from_account_config(OAuthProvider::Gmail, &config)
             .await
             .map_err(|error| WriteError::Remote(error.encoded()))?;
+        let own = crate::calendar::availability::account_addresses(pool, account_id)
+            .await
+            .map_err(|error| WriteError::Remote(error.to_string()))?;
         Ok(Self {
             account_id: account_id.to_string(),
             client: crate::utils::http::client(),
             base: api_base(),
             token,
+            own,
         })
     }
 
@@ -254,7 +277,13 @@ impl Session {
             client: reqwest::Client::new(),
             base,
             token: "calendar-token".into(),
+            own: Vec::new(),
         }
+    }
+
+    /// The account's own addresses, for reading attendee entries.
+    pub(crate) fn own(&self) -> &[String] {
+        &self.own
     }
 
     fn events_url(
@@ -318,7 +347,7 @@ impl Session {
         let value = self.send(request).await?.ok_or_else(|| {
             WriteError::Remote("google calendar answered without an event".into())
         })?;
-        written(&self.account_id, &value, calendar_id, fallback)
+        written(&self.account_id, &value, calendar_id, fallback, &self.own)
     }
 
     /// The account's primary calendar and the reminders it gives events by default.
@@ -335,31 +364,6 @@ impl Session {
             return Err(WriteError::Forbidden);
         }
         Ok((entry.id.clone(), entry.default_minutes()))
-    }
-
-    /// How many occurrences of a series start in `[from, before)`.
-    pub async fn occurrences_before(
-        &self,
-        calendar_id: &str,
-        event_id: &str,
-        from: DateTime<Utc>,
-        before: DateTime<Utc>,
-    ) -> Result<usize, WriteError> {
-        let mut url = self.events_url(calendar_id, Some(event_id), &[])?;
-        url.path_segments_mut()
-            .map_err(|_| WriteError::Remote("invalid calendar URL".into()))?
-            .push("instances");
-        url.query_pairs_mut()
-            .append_pair("timeMin", &from.to_rfc3339_opts(SecondsFormat::Secs, true))
-            .append_pair(
-                "timeMax",
-                &before.to_rfc3339_opts(SecondsFormat::Secs, true),
-            )
-            .append_pair("maxResults", "2500");
-        let value = self.send(self.client.get(url)).await?.ok_or_else(|| {
-            WriteError::Remote("google calendar answered without instances".into())
-        })?;
-        Ok(value["items"].as_array().map_or(0, Vec::len))
     }
 
     /// The event as Google has it.
@@ -390,7 +394,7 @@ impl Session {
                 // A retry of a create that went through: the id is ours.
                 let id = body["id"].as_str().unwrap_or_default();
                 let value = self.get(calendar_id, id).await?;
-                written(&self.account_id, &value, calendar_id, fallback)
+                written(&self.account_id, &value, calendar_id, fallback, &self.own)
             }
             other => other,
         }
@@ -505,6 +509,7 @@ pub(crate) fn written(
     value: &Value,
     calendar_id: &str,
     fallback: &[i64],
+    own: &[String],
 ) -> Result<WrittenEvent, WriteError> {
     let event: super::GoogleEvent = serde_json::from_value(value.clone()).map_err(|error| {
         WriteError::Remote(format!("google calendar answer unreadable: {error}"))
@@ -515,6 +520,7 @@ pub(crate) fn written(
         writable: true,
         // The answer says `useDefault` without the numbers; keep what is stored.
         default_reminders: fallback.to_vec(),
+        own: own.to_vec(),
     };
     let event = map_event(account_id, &calendar, event).ok_or_else(|| {
         WriteError::Remote("google calendar returned an event without a start".into())

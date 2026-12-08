@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import ModalShell from '@/components/ui/ModalShell.vue';
 import { useDismissableOnTop } from '@/composables/useDismissable';
@@ -9,7 +9,11 @@ import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecur
 const { state, answer } = useRecurrenceScope();
 const choice = ref<RecurrenceScope>('this');
 
-const SCOPES: RecurrenceScope[] = ['this', 'following', 'all'];
+// Only local calendars split a series: a remote split would need a persisted
+// two-phase operation (docs/adr/0025-serie-ab-hier-nur-lokal.md).
+const scopes = computed<RecurrenceScope[]>(() => (
+  state.pending?.source === 'local' ? ['this', 'following', 'all'] : ['this', 'all']
+));
 
 watch(() => state.pending, (pending) => {
   if (pending) choice.value = 'this';
@@ -34,7 +38,7 @@ useDismissableOnTop(() => state.pending !== null, () => answer(null));
         </h2>
         <fieldset class="scope__options">
           <legend class="scope__legend">{{ $t('calendar.scope.legend') }}</legend>
-          <label v-for="scope in SCOPES" :key="scope" class="scope__option">
+          <label v-for="scope in scopes" :key="scope" class="scope__option">
             <input
               v-model="choice"
               type="radio"
@@ -49,9 +53,6 @@ useDismissableOnTop(() => state.pending !== null, () => answer(null));
               <small v-if="scope === 'this'">{{ $t('calendar.scope.thisHint') }}</small>
               <small v-else-if="scope === 'following'">{{ $t('calendar.scope.followingHint') }}</small>
               <small v-else>{{ $t('calendar.scope.allHint') }}</small>
-              <small
-                v-if="scope === 'following' && state.pending.action === 'edit' && (state.pending.source === 'google' || state.pending.source === 'outlook')"
-              >{{ $t('calendar.scope.followingCaveat') }}</small>
             </span>
           </label>
         </fieldset>

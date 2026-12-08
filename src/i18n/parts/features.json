@@ -143,7 +143,6 @@
         "thisHint": "Only the occurrence you opened.",
         "following": "This and following events",
         "followingHint": "This occurrence and every later one.",
-        "followingCaveat": "Google and Outlook start a new series from here: guest replies and changes to individual later events start over.",
         "all": "All events",
         "allHint": "The whole series, past and future."
       },
@@ -656,7 +655,6 @@
         "thisHint": "Nur der geöffnete Termin.",
         "following": "Dieser und alle folgenden Termine",
         "followingHint": "Dieser Termin und jeder spätere.",
-        "followingCaveat": "Google und Outlook beginnen hier eine neue Serie: Antworten der Gäste und Änderungen einzelner späterer Termine beginnen von vorn.",
         "all": "Alle Termine",
         "allHint": "Die ganze Serie, vergangene und künftige."
       },

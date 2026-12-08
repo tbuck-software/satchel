@@ -23,8 +23,8 @@ describe('recurrence scope dialog', () => {
     expect(wrapper!.find('.scope').exists()).toBe(false);
   });
 
-  it('offers the three scopes with the occurrence preselected and answers the pick', async () => {
-    const answer = useRecurrenceScope().ask('edit');
+  it('offers the three scopes of a local calendar with the occurrence preselected and answers the pick', async () => {
+    const answer = useRecurrenceScope().ask('edit', 'local');
     await wrapper!.vm.$nextTick();
     const radios = wrapper!.findAll('input[type="radio"]');
     expect(radios.map((radio) => (radio.element as HTMLInputElement).value)).toEqual(['this', 'following', 'all']);
@@ -35,14 +35,25 @@ describe('recurrence scope dialog', () => {
     expect(wrapper!.find('.scope').exists()).toBe(false);
   });
 
+  it('offers only this and all for a remote calendar, and when the source is unknown', async () => {
+    for (const source of ['caldav', 'google', 'outlook', undefined]) {
+      const answer = useRecurrenceScope().ask('edit', source);
+      await wrapper!.vm.$nextTick();
+      expect(wrapper!.findAll('input[type="radio"]').map((radio) => (radio.element as HTMLInputElement).value))
+        .toEqual(['this', 'all']);
+      useRecurrenceScope().answer(null);
+      await answer;
+    }
+  });
+
   it('answers this for a plain confirm and starts from this again on the next question', async () => {
-    const first = useRecurrenceScope().ask('delete');
+    const first = useRecurrenceScope().ask('delete', 'local');
     await wrapper!.vm.$nextTick();
     await wrapper!.findAll('input[type="radio"]')[2]!.setValue(true);
     useRecurrenceScope().answer('all');
     await expect(first).resolves.toBe('all');
 
-    const second = useRecurrenceScope().ask('delete');
+    const second = useRecurrenceScope().ask('delete', 'local');
     await wrapper!.vm.$nextTick();
     expect((wrapper!.findAll('input[type="radio"]')[0]!.element as HTMLInputElement).checked).toBe(true);
     await wrapper!.find('form').trigger('submit');

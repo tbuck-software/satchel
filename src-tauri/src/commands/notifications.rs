@@ -454,20 +454,71 @@ fn escape_body_markup(text: &str) -> String {
 }
 
 pub fn show_notification(app: &AppHandle, title: &str, body: &str) {
-    show_notification_with_id(app, title, body, None);
+    if let Err(err) = show_notification_with_id(app, title, body, None) {
+        tracing::warn!(target: "notify", "failed: {err}");
+    }
 }
 
 /// Like [`show_notification`]; a given `id` replaces an earlier notification with it.
-pub fn show_notification_with_id(app: &AppHandle, title: &str, body: &str, id: Option<i32>) {
+pub fn show_notification_with_id(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    id: Option<i32>,
+) -> Result<(), String> {
     let title = decode_html_entities(title);
     let body = notification_body(&decode_html_entities(body));
     let mut builder = app.notification().builder().title(&title).body(&body);
     if let Some(id) = id {
         builder = builder.id(id);
     }
-    if let Err(err) = builder.show() {
-        tracing::warn!(target: "notify", "failed: {err}");
+    builder.show().map_err(|err| err.to_string())
+}
+
+/// What became of a calendar reminder's notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderDelivery {
+    /// The system accepted it.
+    Shown,
+    /// The user refused notification permission: retrying cannot help, so the
+    /// reminder counts as handled and only the in-app toast carries it.
+    PermissionDenied,
+}
+
+/// Show a calendar reminder. On macOS in a bundled app the click comes back
+/// through `UserNotifications` with the event id (see `utils::mac_notify`);
+/// elsewhere the plugin cannot report clicks and the in-app toast opens the
+/// event. An `Err` is retryable: the caller must not mark the reminder delivered.
+pub async fn show_calendar_reminder(
+    app: &AppHandle,
+    notification_id: i32,
+    title: &str,
+    body: &str,
+    event_id: &str,
+    occurrence: &str,
+) -> Result<ReminderDelivery, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::utils::mac_notify::NativeDelivery;
+        let title = decode_html_entities(title);
+        match crate::utils::mac_notify::deliver_calendar_reminder(
+            notification_id,
+            &title,
+            body,
+            event_id,
+            occurrence,
+        )
+        .await?
+        {
+            NativeDelivery::Delivered => return Ok(ReminderDelivery::Shown),
+            NativeDelivery::PermissionDenied => return Ok(ReminderDelivery::PermissionDenied),
+            // Dev build without a bundle: the plugin shows it, without click routing.
+            NativeDelivery::NotBundled | NativeDelivery::Unavailable => {}
+        }
     }
+    let _ = (event_id, occurrence);
+    show_notification_with_id(app, title, body, Some(notification_id))?;
+    Ok(ReminderDelivery::Shown)
 }
 
 /// Show a notification for a new mail that navigates to `thread_id` when clicked.

@@ -27,5 +27,7 @@ export function hasOptionalGrant(
   if (provider === 'outlook') {
     return (purpose === 'calendar' || purpose === 'calendar_write') && scopes.some((scope) => bareScope(scope) === OUTLOOK_CALENDAR);
   }
+  // Writing events needs the read grant too: the mirror shows the result with it.
+  if (purpose === 'calendar_write') return scopes.includes(GOOGLE_SCOPES.calendar_write) && scopes.includes(GOOGLE_SCOPES.calendar);
   return scopes.includes(GOOGLE_SCOPES[purpose]);
 }

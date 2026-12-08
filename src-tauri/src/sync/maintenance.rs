@@ -307,9 +307,8 @@ pub fn spawn_task_reminder_worker(pool: SqlitePool, app: AppHandle) {
     });
 }
 
-/// Event reminders: a local notification, plus `calendar:reminder` for the
-/// window, whose toast opens the event (the notification plugin cannot report
-/// a click).
+/// Event reminders: a local notification (on macOS its click opens the event),
+/// plus `calendar:reminder` for the window, whose toast opens it elsewhere.
 pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
@@ -318,12 +317,21 @@ pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
             match satchel_core::calendar::due::claim_due(&pool, chrono::Utc::now()).await {
                 Ok(due) => {
                     for reminder in due {
-                        crate::commands::notifications::show_notification_with_id(
+                        // A notification that did not go out stays claimed and
+                        // is offered again; only a delivered one is confirmed.
+                        let shown = crate::commands::notifications::show_calendar_reminder(
                             &app,
+                            stable_notification_id(&reminder),
                             &reminder.title,
                             &calendar_reminder_body(&reminder),
-                            Some(stable_notification_id(&reminder)),
-                        );
+                            &reminder.event_id,
+                            &reminder.starts_at,
+                        )
+                        .await;
+                        if let Err(err) = &shown {
+                            warn!(target: "satchel::maintenance", "calendar reminder not shown, will retry: {err}");
+                            continue;
+                        }
                         if let Err(err) = app.emit(
                             "calendar:reminder",
                             serde_json::json!({

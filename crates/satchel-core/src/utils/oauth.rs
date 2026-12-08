@@ -221,7 +221,11 @@ pub fn validate_google_grant(
         OAuthPurpose::Calendar if !has(GOOGLE_CALENDAR_SCOPE) => {
             Err("backend.errors.oauthCalendarPermissionRequired")
         }
-        OAuthPurpose::CalendarWrite if !has(GOOGLE_CALENDAR_WRITE_SCOPE) => {
+        // Writing needs the events grant, and the mirror that shows the result
+        // needs the read grant: a consent that unticked either is not accepted.
+        OAuthPurpose::CalendarWrite
+            if !has(GOOGLE_CALENDAR_WRITE_SCOPE) || !has(GOOGLE_CALENDAR_SCOPE) =>
+        {
             Err("backend.errors.oauthCalendarPermissionRequired")
         }
         _ => Ok(()),
@@ -1506,6 +1510,12 @@ mod tests {
             scope: Some(format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_SCOPE}")),
             expires_at: None,
         };
+        assert_eq!(
+            validate_google_grant(&mut token, &request),
+            Err("backend.errors.oauthCalendarPermissionRequired")
+        );
+        // The events scope alone leaves the mirror unable to read the calendar.
+        token.scope = Some(format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CALENDAR_WRITE_SCOPE}"));
         assert_eq!(
             validate_google_grant(&mut token, &request),
             Err("backend.errors.oauthCalendarPermissionRequired")

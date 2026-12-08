@@ -3,9 +3,15 @@ import { useToast } from '@/composables/useToast';
 import type { CalendarReminderPayload } from '@/types/calendar';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 
+/** Show an event's day and card in the calendar. */
+export function openCalendarEvent(eventId: string, openCalendar: (route: 'calendar') => unknown) {
+  useCalendarUiStore().focusEvent(eventId);
+  void openCalendar('calendar');
+}
+
 /**
- * The in-app toast of a reminder. The native notification's click is not
- * observable through the plugin, so this toast is the way to open the event.
+ * The in-app toast of a reminder. Outside a bundled macOS app the native
+ * notification's click is not observable, so this toast opens the event.
  */
 export function showCalendarReminder(
   reminder: CalendarReminderPayload,
@@ -19,10 +25,7 @@ export function showCalendarReminder(
     timeout: 20_000,
     action: {
       label: t('calendar.reminders.open'),
-      handler: () => {
-        useCalendarUiStore().focusEvent(reminder.event_id);
-        void openCalendar('calendar');
-      },
+      handler: () => openCalendarEvent(reminder.event_id, openCalendar),
     },
   });
 }

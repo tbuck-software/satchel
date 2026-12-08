@@ -34,7 +34,7 @@ async function chatsRouteReady(router: Router): Promise<boolean> {
 }
 
 /**
- * A click on a desktop banner. `reply` opens the reply composer for exactly
+ * A click on a desktop banner. `calendar` opens the reminded event, `reply` opens the reply composer for exactly
  * the announced message, `chat` the chat conversation when Chats is on; no
  * text ever travels with it.
  */
@@ -44,6 +44,12 @@ export async function openNotificationTarget(
   target: BackendNotificationTarget,
 ) {
   const id = target.thread_id;
+  if (target.action === 'calendar') {
+    // Strings and store load with the first calendar click, not at startup.
+    const { openCalendarEvent } = await import('@/utils/calendarReminderToast');
+    openCalendarEvent(id, (name) => router.push({ name }));
+    return;
+  }
   if (target.action === 'chat' && await chatsRouteReady(router)) {
     await router.push({ name: 'chats', query: { thread: id } });
     return;

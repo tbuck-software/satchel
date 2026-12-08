@@ -1020,8 +1020,8 @@ export function useAppBootstrap(): void {
             }),
           },
           {
-            // The native notification's click is not observable through the
-            // plugin, so the in-app toast is the way to open the event.
+            // Elsewhere the click is not observable through the plugin, so
+            // the in-app toast is the way to open the event.
             name: 'calendar:reminder',
             register: () => mod.listen<CalendarReminderPayload>('calendar:reminder', async (event) => {
               const reminder = event.payload;

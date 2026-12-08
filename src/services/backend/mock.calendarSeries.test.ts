@@ -74,6 +74,15 @@ describe('mock calendar series', () => {
     expect((await series('All')).map((row) => row.starts_at)).toEqual(['2030-03-04T10:00:00Z', '2030-03-05T10:00:00Z']);
   });
 
+  it('renames a series from a moved occurrence without moving the series', async () => {
+    await save({ recurrence: { frequency: 'daily', interval: 1, weekdays: [], until: null, count: 3 } });
+    const [first, second] = await series('Standup');
+    await save({ id: second!.id, title: 'Standup', starts_at: '2030-03-05T11:00:00Z', ends_at: '2030-03-05T11:30:00Z', scope: 'this' });
+    const moved = (await events()).find((event) => event.id === second!.id)!;
+    await save({ id: moved.id, title: 'Renamed', starts_at: moved.starts_at, ends_at: moved.ends_at, scope: 'all' });
+    expect((await series('Renamed')).find((row) => row.id === first!.id)!.starts_at).toBe(first!.starts_at);
+  });
+
   it('shifts a whole series by the clicked occurrence and keeps all-day dates whole', async () => {
     await save({ all_day: true, starts_at: '2030-03-04', ends_at: '2030-03-05',
       recurrence: { frequency: 'daily', interval: 2, weekdays: [], until: null, count: 3 } });
@@ -145,16 +154,58 @@ describe('mock Google calendar write access', () => {
     expect(await sendCommand('respond_to_calendar_event', { id: alias.id, response: 'declined' }))
       .toMatchObject({ response_status: 'declined' });
     const delegated = (await events()).find((event) => event.title === 'Board (delegated)')!;
+    // The account is no guest there; the owner's entry is not its own.
+    expect(delegated.response_status).toBeNull();
     await expect(sendCommand('respond_to_calendar_event', { id: delegated.id, response: 'accepted' }))
       .rejects.toThrow('calendarEventReadOnly');
   });
 
-  it('keeps Google instances as rows: this changes one, following changes the later ones', async () => {
+  it('keeps Google instances as rows: this changes one, all changes the series, following is refused', async () => {
     await sync();
     await grantWrite();
-    const [first, second] = await series('Design review');
-    await sendCommand('delete_calendar_event', { id: second!.id, scope: 'following' });
-    expect((await series('Design review')).map((row) => row.id)).toEqual([first!.id]);
+    const [first, second, third] = await series('Design review');
+    await expect(sendCommand('delete_calendar_event', { id: second!.id, scope: 'following' }))
+      .rejects.toThrow('calendarFollowingRemoteUnsupported');
+    await expect(save({ id: second!.id, account_id: 'acc-google', title: 'Renamed', starts_at: second!.starts_at,
+      ends_at: second!.ends_at, scope: 'following', attendees: ['lena@example.com'] }))
+      .rejects.toThrow('calendarFollowingRemoteUnsupported');
+    expect((await series('Design review'))).toHaveLength(3);
+    // An omitted scope stays on the one instance, as in the backend.
+    await sendCommand('delete_calendar_event', { id: second!.id });
+    expect((await series('Design review')).map((row) => row.id)).toEqual([first!.id, third!.id]);
+    await sendCommand('delete_calendar_event', { id: first!.id, scope: 'all' });
+    expect(await series('Design review')).toHaveLength(0);
+  });
+
+  it('still splits a local series: this and following exists for local calendars only', async () => {
+    await save({ recurrence: { frequency: 'daily', interval: 1, weekdays: [], until: null, count: 3 } });
+    const rows = await series('Standup');
+    await sendCommand('delete_calendar_event', { id: rows[1]!.id, scope: 'following' });
+    expect(await series('Standup')).toHaveLength(1);
+  });
+
+  it('drops the guests of a new Google event that sends no invitations', async () => {
+    await sync();
+    await grantWrite();
+    const quiet = await save({ account_id: 'acc-google', title: 'Quiet', attendees: ['a@example.com'], send_invites: false });
+    expect(JSON.parse(quiet.attendees_json)).toEqual([]);
+    const loud = await save({ account_id: 'acc-google', title: 'Loud', attendees: ['a@example.com'], send_invites: true });
+    expect(JSON.parse(loud.attendees_json)).toEqual(['a@example.com']);
+  });
+
+  it('shows no answer on a delegated calendar, so there is nothing to answer', async () => {
+    await sync();
+    const delegated = (await events()).find((event) => event.title === 'Board (delegated)')!;
+    expect(delegated.response_status).toBeNull();
+  });
+
+  it('does not count the events grant alone as write access', async () => {
+    await sync();
+    const flow = await sendCommand<{ state: string }>('start_oauth_flow', {
+      input: { account_id: 'acc-google', provider: 'gmail', purpose: 'calendar' },
+    });
+    await sendCommand('poll_oauth_flow', { input: { state: flow.state } });
+    await expect(save({ account_id: 'acc-google', title: 'Read only' })).rejects.toThrow('googleCalendarWriteAccessMissing');
   });
 
   it('refuses the write grant for Outlook, where calendar access is one grant', async () => {

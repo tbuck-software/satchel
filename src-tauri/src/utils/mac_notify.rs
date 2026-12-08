@@ -48,6 +48,9 @@ const CATEGORY_MAIL_COMPOSER: &str = "satchel.mail.composer";
 /// The same actions without Reply, for alerts from sources nobody can answer
 /// (feeds, webhooks): their senders are synthetic.
 const CATEGORY_MAIL_NO_REPLY: &str = "satchel.mail.noreply";
+/// Calendar reminders: no quick actions, but their own category so a click
+/// can tell them from mail.
+const CATEGORY_CALENDAR: &str = "satchel.calendar";
 
 const ACTION_ARCHIVE: &str = "satchel.archive";
 const ACTION_TRASH: &str = "satchel.trash";
@@ -68,6 +71,10 @@ const USER_INFO_REPLY_TARGET: &str = "reply_target";
 /// Prefix of the request identifier, which names the message on banners
 /// delivered before `message_id` travelled in `userInfo`.
 const REQUEST_ID_PREFIX: &str = "satchel-mail:";
+/// `userInfo` keys of a calendar reminder: the event row (or occurrence) id and
+/// the occurrence's start.
+const USER_INFO_CALENDAR_EVENT: &str = "calendar_event_id";
+const USER_INFO_CALENDAR_OCCURRENCE: &str = "calendar_occurrence";
 
 /// Set once the delegate is installed. Delivery before that point would drop
 /// clicks on the floor, so [`deliver`] refuses to run until it is true.
@@ -167,7 +174,7 @@ pub fn init(app: AppHandle) {
         center.setDelegate(Some(protocol));
         std::mem::forget(delegate);
 
-        center.setNotificationCategories(&mail_category());
+        center.setNotificationCategories(&categories());
 
         let options = UNAuthorizationOptions::Alert
             | UNAuthorizationOptions::Sound
@@ -186,11 +193,23 @@ pub fn init(app: AppHandle) {
     }
 }
 
+/// Every category the app registers.
+fn categories() -> Retained<NSSet<UNNotificationCategory>> {
+    let calendar = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str(CATEGORY_CALENDAR),
+        &NSArray::from_retained_slice(&[]),
+        &NSArray::from_retained_slice(&[]),
+        UNNotificationCategoryOptions::empty(),
+    );
+    let [with_reply, with_composer, without_reply] = mail_categories();
+    NSSet::from_retained_slice(&[with_reply, with_composer, without_reply, calendar])
+}
+
 /// The quick actions shown on a mail notification.
 ///
 /// `Destructive` paints the delete action red; none carry `Foreground`, so
 /// acting on a mail never yanks the app in front of whatever the user is doing.
-fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
+fn mail_categories() -> [Retained<UNNotificationCategory>; 3] {
     let strings = crate::commands::ui_strings::current();
     let action = |id: &str, title: &str, options: UNNotificationActionOptions| {
         UNNotificationAction::actionWithIdentifier_title_options(
@@ -246,7 +265,7 @@ fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
     let with_composer = category(CATEGORY_MAIL_COMPOSER, &[reply_open, done, read, trash]);
     let [done, read, trash] = quick();
     let without_reply = category(CATEGORY_MAIL_NO_REPLY, &[done, read, trash]);
-    NSSet::from_retained_slice(&[with_reply, with_composer, without_reply])
+    [with_reply, with_composer, without_reply]
 }
 
 /// Outcome of one native delivery attempt.
@@ -269,8 +288,7 @@ pub fn refresh_category() {
     if !is_bundled() || !READY.load(Ordering::Acquire) {
         return;
     }
-    UNUserNotificationCenter::currentNotificationCenter()
-        .setNotificationCategories(&mail_category());
+    UNUserNotificationCenter::currentNotificationCenter().setNotificationCategories(&categories());
 }
 
 fn native_unavailable() -> Option<NativeDelivery> {
@@ -470,6 +488,49 @@ pub async fn deliver(
     completion.await
 }
 
+/// Deliver a calendar reminder. Its `userInfo` names the event (the id of an
+/// occurrence already carries the occurrence) and the delegate opens it on click.
+/// `notification_id` is stable per reminder, so a retry replaces the banner.
+pub async fn deliver_calendar_reminder(
+    notification_id: i32,
+    title: &str,
+    body: &str,
+    event_id: &str,
+    occurrence: &str,
+) -> Result<NativeDelivery, String> {
+    if let Some(unavailable) = native_unavailable() {
+        return Ok(unavailable);
+    }
+    let completion = {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setCategoryIdentifier(&NSString::from_str(CATEGORY_CALENDAR));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let keys = [
+            &*NSString::from_str(USER_INFO_CALENDAR_EVENT),
+            &*NSString::from_str(USER_INFO_CALENDAR_OCCURRENCE),
+        ];
+        let values = [
+            &*NSString::from_str(event_id),
+            &*NSString::from_str(occurrence),
+        ];
+        let user_info: Retained<NSDictionary> = unsafe {
+            Retained::cast_unchecked(NSDictionary::from_slices::<NSString>(&keys, &values))
+        };
+        // SAFETY: the dictionary holds only property-list types, as the framework
+        // requires for `userInfo`.
+        unsafe { content.setUserInfo(&user_info) };
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&format!("satchel-calendar:{notification_id}")),
+            &content,
+            None,
+        );
+        submit(request)
+    };
+    completion.await
+}
+
 /// List the platform requests we can reconcile by message ID. Generic app
 /// alerts and the non-message burst summary deliberately do not share this prefix.
 pub async fn active_mail_event_ids() -> Vec<String> {
@@ -566,11 +627,23 @@ fn handle_response(response: &UNNotificationResponse) {
     };
 
     let user_info = response.notification().request().content().userInfo();
-    let key = NSString::from_str(USER_INFO_THREAD_ID);
-    let thread_id = user_info
-        .objectForKey(&key)
-        .and_then(|value| value.downcast::<NSString>().ok())
-        .map(|value| value.to_string());
+    let info_string = |name: &str| {
+        user_info
+            .objectForKey(&NSString::from_str(name))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string())
+    };
+    // SAFETY: reading framework string constants.
+    let default_action =
+        unsafe { objc2_user_notifications::UNNotificationDefaultActionIdentifier.to_string() };
+    if let Some(event_id) = info_string(USER_INFO_CALENDAR_EVENT).filter(|id| !id.is_empty()) {
+        if response.actionIdentifier().to_string() == default_action {
+            crate::commands::tray::show_main(app);
+            crate::commands::notification_navigation::focus_calendar_event(app, event_id);
+        }
+        return;
+    }
+    let thread_id = info_string(USER_INFO_THREAD_ID);
     let Some(thread_id) = thread_id.filter(|id| !id.is_empty()) else {
         return;
     };
@@ -604,9 +677,6 @@ fn handle_response(response: &UNNotificationResponse) {
         .map(|typed| typed.userText().to_string());
 
     let action = response.actionIdentifier().to_string();
-    // SAFETY: reading framework string constants.
-    let default_action =
-        unsafe { objc2_user_notifications::UNNotificationDefaultActionIdentifier.to_string() };
 
     match action.as_str() {
         ACTION_ARCHIVE => run_thread_action(app.clone(), thread_id, ThreadAction::Archive),

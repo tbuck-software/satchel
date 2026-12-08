@@ -69,6 +69,7 @@ export const LAZY_COMMAND_KEYS = {
   // Only the calendar's own writes can fail with these.
   'backend.errors.calendarOccurrenceInvalid': 'src/views/CalendarView.vue',
   'backend.errors.calendarScopeRequired': 'src/views/CalendarView.vue',
+  'backend.errors.calendarFollowingRemoteUnsupported': 'src/views/CalendarView.vue',
   'backend.errors.calendarRecurrenceInvalid': 'src/views/CalendarView.vue',
   'backend.errors.calendarReminderInvalid': 'src/views/CalendarView.vue',
   'backend.errors.calendarTimeZoneInvalid': 'src/views/CalendarView.vue',

@@ -87,6 +87,65 @@ const WINDOWS: &[(&str, &str)] = &[
     ("New Zealand Standard Time", "Pacific/Auckland"),
     ("Tonga Standard Time", "Pacific/Tongatapu"),
     ("Samoa Standard Time", "Pacific/Apia"),
+    ("Aleutian Standard Time", "America/Adak"),
+    ("Altai Standard Time", "Asia/Barnaul"),
+    ("Astrakhan Standard Time", "Europe/Astrakhan"),
+    ("Aus Central W. Standard Time", "Australia/Eucla"),
+    ("Bahia Standard Time", "America/Bahia"),
+    ("Belarus Standard Time", "Europe/Minsk"),
+    ("Bougainville Standard Time", "Pacific/Bougainville"),
+    ("Cuba Standard Time", "America/Havana"),
+    ("Easter Island Standard Time", "Pacific/Easter"),
+    ("Haiti Standard Time", "America/Port-au-Prince"),
+    ("Kaliningrad Standard Time", "Europe/Kaliningrad"),
+    ("Libya Standard Time", "Africa/Tripoli"),
+    ("Lord Howe Standard Time", "Australia/Lord_Howe"),
+    ("Magadan Standard Time", "Asia/Magadan"),
+    ("Marquesas Standard Time", "Pacific/Marquesas"),
+    ("Mauritius Standard Time", "Indian/Mauritius"),
+    ("Mongolia Standard Time", "Asia/Ulaanbaatar"),
+    ("Ulaanbaatar Standard Time", "Asia/Ulaanbaatar"),
+    ("W. Mongolia Standard Time", "Asia/Hovd"),
+    ("N. Central Asia Standard Time", "Asia/Novosibirsk"),
+    ("North Asia East Standard Time", "Asia/Irkutsk"),
+    ("North Asia Standard Time", "Asia/Krasnoyarsk"),
+    ("North Korea Standard Time", "Asia/Pyongyang"),
+    ("Omsk Standard Time", "Asia/Omsk"),
+    ("Paraguay Standard Time", "America/Asuncion"),
+    ("Qyzylorda Standard Time", "Asia/Qyzylorda"),
+    ("Russia Time Zone 3", "Europe/Samara"),
+    ("Russia Time Zone 10", "Asia/Srednekolymsk"),
+    ("Russia Time Zone 11", "Asia/Kamchatka"),
+    ("Saint Pierre Standard Time", "America/Miquelon"),
+    ("Sakhalin Standard Time", "Asia/Sakhalin"),
+    ("Sao Tome Standard Time", "Africa/Sao_Tome"),
+    ("Saratov Standard Time", "Europe/Saratov"),
+    ("Sudan Standard Time", "Africa/Khartoum"),
+    ("South Sudan Standard Time", "Africa/Juba"),
+    ("Tocantins Standard Time", "America/Araguaina"),
+    ("Tomsk Standard Time", "Asia/Tomsk"),
+    ("Transbaikal Standard Time", "Asia/Chita"),
+    ("Turks And Caicos Standard Time", "America/Grand_Turk"),
+    ("UTC+12", "Etc/GMT-12"),
+    ("UTC+13", "Etc/GMT-13"),
+    ("UTC-02", "Etc/GMT+2"),
+    ("UTC-08", "Etc/GMT+8"),
+    ("UTC-09", "Etc/GMT+9"),
+    ("Vladivostok Standard Time", "Asia/Vladivostok"),
+    ("Volgograd Standard Time", "Europe/Volgograd"),
+    ("Yakutsk Standard Time", "Asia/Yakutsk"),
+    ("Yukon Standard Time", "America/Whitehorse"),
+    ("Montevideo Standard Time", "America/Montevideo"),
+    ("Kamchatka Standard Time", "Asia/Kamchatka"),
+    ("Line Islands Standard Time", "Pacific/Kiritimati"),
+    ("Chatham Islands Standard Time", "Pacific/Chatham"),
+    ("Fiji Standard Time", "Pacific/Fiji"),
+    ("Norfolk Standard Time", "Pacific/Norfolk"),
+    ("Magallanes Standard Time", "America/Punta_Arenas"),
+    ("Central Brazilian Standard Time", "America/Cuiaba"),
+    ("Eastern Standard Time (Mexico)", "America/Cancun"),
+    ("Mountain Standard Time (Mexico)", "America/Mazatlan"),
+    ("Jordan Standard Time", "Asia/Amman"),
 ];
 
 /// The IANA spelling of a zone name; Windows names and a leading solidus
@@ -128,5 +187,21 @@ mod tests {
         );
         assert_eq!(iana("Europe/Paris"), Some(chrono_tz::Europe::Paris));
         assert_eq!(iana("Nowhere Standard Time"), None);
+        // Zones the first table lacked, among them the one a review found.
+        for name in [
+            "Lord Howe Standard Time",
+            "Aus Central W. Standard Time",
+            "Chatham Islands Standard Time",
+            "Easter Island Standard Time",
+            "Russia Time Zone 3",
+            "Sudan Standard Time",
+            "Yukon Standard Time",
+        ] {
+            assert!(iana(name).is_some(), "{name}");
+        }
+        assert_eq!(
+            iana("Lord Howe Standard Time"),
+            Some(chrono_tz::Australia::Lord_Howe)
+        );
     }
 }

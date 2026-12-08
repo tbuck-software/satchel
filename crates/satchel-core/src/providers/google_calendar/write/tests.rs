@@ -417,7 +417,7 @@ async fn an_alias_of_the_account_may_answer_but_a_delegated_calendar_owner_may_n
 }
 
 #[tokio::test]
-async fn the_primary_calendar_and_the_occurrences_before_a_split_are_read() {
+async fn the_primary_calendar_is_read() {
     let fake = Fake::start(|request| {
         if request.target.contains("calendarList/primary") {
             (
@@ -435,19 +435,6 @@ async fn the_primary_calendar_and_the_occurrences_before_a_split_are_read() {
     let session = fake.session();
     let (id, defaults) = session.primary().await.unwrap();
     assert_eq!((id.as_str(), defaults), ("me@example.com", vec![30]));
-    let before = session
-        .occurrences_before(
-            "cal",
-            "evt",
-            at("2026-12-01T08:00:00Z"),
-            at("2026-12-04T08:00:00Z"),
-        )
-        .await
-        .unwrap();
-    assert_eq!(before, 3);
-    let request = &fake.requests()[1];
-    assert!(request.target.contains("/events/evt/instances?"));
-    assert!(request.target.contains("timeMax=2026-12-04T08%3A00%3A00Z"));
 }
 
 #[test]
@@ -457,6 +444,10 @@ fn only_the_write_scope_unlocks_writes() {
     };
     assert!(!write_granted(&config(
         "https://www.googleapis.com/auth/calendar.readonly"
+    )));
+    // Events alone cannot be mirrored back: the read scope is needed as well.
+    assert!(!write_granted(&config(
+        "https://www.googleapis.com/auth/calendar.events"
     )));
     assert!(write_granted(&config(
         "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events"

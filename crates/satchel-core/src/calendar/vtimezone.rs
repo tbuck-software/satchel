@@ -90,14 +90,47 @@ fn by_day(date: NaiveDate) -> String {
     }
 }
 
-/// The lines of a VTIMEZONE (BEGIN to END) for `zone`, with the rules of `year`.
-pub(crate) fn vtimezone_lines(zone: Tz, tzid: &str, year: i32) -> Vec<String> {
+/// What makes two years' transitions the same yearly rule.
+fn signature(change: &Transition) -> (u32, String, String, i32, i32, bool) {
+    let local = (change.at + Duration::seconds(i64::from(change.from))).naive_utc();
+    (
+        local.month(),
+        by_day(local.date()),
+        local.format("%H%M%S").to_string(),
+        change.from,
+        change.to,
+        change.daylight,
+    )
+}
+
+/// Whether every year from `first` to `last` changes offset twice, on the same
+/// weekday rule and at the same time: only then is a yearly RRULE true.
+fn is_stable(zone: Tz, first: i32, last: i32) -> bool {
+    let reference: Vec<_> = transitions(zone, first).iter().map(signature).collect();
+    reference.len() == 2
+        && (first + 1..=last).all(|year| {
+            transitions(zone, year)
+                .iter()
+                .map(signature)
+                .eq(reference.iter().cloned())
+        })
+}
+
+/// The lines of a VTIMEZONE (BEGIN to END) for `zone` covering `first_year` to
+/// `last_year`. A zone with a stable yearly rule gets RRULEs; any other gets its
+/// transitions listed one by one, so no rule claims what the zone does not do.
+pub(crate) fn vtimezone_lines(
+    zone: Tz,
+    tzid: &str,
+    first_year: i32,
+    last_year: i32,
+) -> Vec<String> {
     let mut lines = vec![
         "BEGIN:VTIMEZONE".to_string(),
         format!("TZID:{tzid}"),
         format!("{GENERATED_MARK}:1"),
     ];
-    let changes = transitions(zone, year);
+    let last_year = last_year.max(first_year);
     let component =
         |kind: &str, start: &str, from: i32, to: i32, name: &str, rule: Option<String>| {
             let mut part = vec![
@@ -115,45 +148,52 @@ pub(crate) fn vtimezone_lines(zone: Tz, tzid: &str, year: i32) -> Vec<String> {
             part.push(format!("END:{kind}"));
             part
         };
-    if changes.is_empty() {
-        let jan = Utc
-            .with_ymd_and_hms(year, 1, 1, 0, 0, 0)
-            .single()
-            .unwrap_or_else(Utc::now);
-        let (offset, _, name) = offset_at(zone, jan);
+    let jan = Utc
+        .with_ymd_and_hms(first_year, 1, 1, 0, 0, 0)
+        .single()
+        .unwrap_or_else(Utc::now);
+    let (initial, _, initial_name) = offset_at(zone, jan);
+    let changes: Vec<Transition> = (first_year..=last_year)
+        .flat_map(|year| transitions(zone, year))
+        .collect();
+    let stable = !changes.is_empty() && is_stable(zone, first_year, last_year.max(first_year + 10));
+    if changes.is_empty() || !stable {
+        // The offset the zone starts the range with, then each change as listed.
         lines.extend(component(
             "STANDARD",
             "19700101T000000",
-            offset,
-            offset,
-            &name,
+            initial,
+            initial,
+            &initial_name,
             None,
         ));
+    }
+    let listed: Vec<&Transition> = if stable {
+        changes.iter().take(2).collect()
     } else {
-        // Two changes a year repeat as yearly rules; anything else stays as listed.
-        let yearly = changes.len() == 2;
-        for change in &changes {
-            let local = (change.at + Duration::seconds(i64::from(change.from))).naive_utc();
-            let rule = yearly.then(|| {
-                format!(
-                    "FREQ=YEARLY;BYMONTH={};BYDAY={}",
-                    local.month(),
-                    by_day(local.date())
-                )
-            });
-            lines.extend(component(
-                if change.daylight {
-                    "DAYLIGHT"
-                } else {
-                    "STANDARD"
-                },
-                &local.format("%Y%m%dT%H%M%S").to_string(),
-                change.from,
-                change.to,
-                &change.name,
-                rule,
-            ));
-        }
+        changes.iter().collect()
+    };
+    for change in listed {
+        let local = (change.at + Duration::seconds(i64::from(change.from))).naive_utc();
+        let rule = stable.then(|| {
+            format!(
+                "FREQ=YEARLY;BYMONTH={};BYDAY={}",
+                local.month(),
+                by_day(local.date())
+            )
+        });
+        lines.extend(component(
+            if change.daylight {
+                "DAYLIGHT"
+            } else {
+                "STANDARD"
+            },
+            &local.format("%Y%m%dT%H%M%S").to_string(),
+            change.from,
+            change.to,
+            &change.name,
+            rule,
+        ));
     }
     lines.push("END:VTIMEZONE".to_string());
     lines
@@ -163,26 +203,79 @@ pub(crate) fn vtimezone_lines(zone: Tz, tzid: &str, year: i32) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn components(lines: &[String]) -> Vec<(String, String, String, String, bool)> {
+        // (kind, from, to, dtstart, has rrule) per component.
+        let text = lines.join("\n");
+        text.split("BEGIN:")
+            .skip(2)
+            .map(|block| {
+                let value = |name: &str| {
+                    block
+                        .lines()
+                        .find_map(|line| line.strip_prefix(&format!("{name}:")))
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                (
+                    block.lines().next().unwrap().to_string(),
+                    value("TZOFFSETFROM"),
+                    value("TZOFFSETTO"),
+                    value("DTSTART"),
+                    block.contains("RRULE:"),
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn berlin_gets_its_two_yearly_rules() {
-        let text = vtimezone_lines(chrono_tz::Europe::Berlin, "Europe/Berlin", 2026).join("\n");
+        let text =
+            vtimezone_lines(chrono_tz::Europe::Berlin, "Europe/Berlin", 2026, 2027).join("\n");
         assert!(text.contains("BEGIN:DAYLIGHT\nDTSTART:20260329T020000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\nTZNAME:CEST\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU"));
         assert!(text.contains("BEGIN:STANDARD\nDTSTART:20261025T030000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100\nTZNAME:CET\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU"));
     }
 
     #[test]
     fn a_zone_without_daylight_saving_has_one_standard_component() {
-        let text = vtimezone_lines(chrono_tz::Asia::Tokyo, "Asia/Tokyo", 2026).join("\n");
+        let text = vtimezone_lines(chrono_tz::Asia::Tokyo, "Asia/Tokyo", 2026, 2027).join("\n");
         assert_eq!(text.matches("BEGIN:STANDARD").count(), 1);
         assert!(!text.contains("DAYLIGHT"));
+        assert!(!text.contains("RRULE"));
         assert!(text.contains("TZOFFSETTO:+0900"));
     }
 
     #[test]
     fn the_us_rules_count_weekdays_from_the_start_of_the_month() {
-        let text =
-            vtimezone_lines(chrono_tz::America::New_York, "America/New_York", 2026).join("\n");
+        let text = vtimezone_lines(chrono_tz::America::New_York, "America/New_York", 2026, 2027)
+            .join("\n");
         assert!(text.contains("BYMONTH=3;BYDAY=2SU"));
         assert!(text.contains("BYMONTH=11;BYDAY=1SU"));
+    }
+
+    #[test]
+    fn a_zone_whose_dates_move_gets_its_transitions_listed_not_a_rule() {
+        // Morocco leaves summer time around Ramadan, on dates that change every year.
+        let lines = vtimezone_lines(
+            chrono_tz::Africa::Casablanca,
+            "Africa/Casablanca",
+            2026,
+            2027,
+        );
+        let parts = components(&lines);
+        assert!(!lines.iter().any(|line| line.starts_with("RRULE")));
+        assert!(parts.iter().all(|part| !part.4));
+        // The range's starting offset, then every change of both years.
+        let expected = transitions(chrono_tz::Africa::Casablanca, 2026).len()
+            + transitions(chrono_tz::Africa::Casablanca, 2027).len();
+        assert!(expected >= 4, "{expected}");
+        assert_eq!(parts.len(), expected + 1);
+        // Each component starts where the previous one ended.
+        for pair in parts.windows(2) {
+            assert_eq!(pair[0].2, pair[1].1, "{parts:?}");
+        }
+        // The two years do not share their dates.
+        let dates: Vec<&String> = parts.iter().skip(1).map(|part| &part.3).collect();
+        assert!(dates.iter().any(|date| date.starts_with("2026")));
+        assert!(dates.iter().any(|date| date.starts_with("2027")));
     }
 }

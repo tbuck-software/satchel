@@ -809,6 +809,17 @@ impl<'a> CalendarRepository<'a> {
             .await
     }
 
+    /// Whether the account has any event mirrored from Google Calendar.
+    pub async fn has_google_mirror(&self, account_id: &str) -> Result<bool, CalendarError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM calendar_events WHERE account_id = ? AND source = 'google' LIMIT 1",
+        )
+        .bind(account_id)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Resources of local and CalDAV events that repeat, by row id.
     pub async fn series_resources(
         &self,

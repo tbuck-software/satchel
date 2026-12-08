@@ -1,4 +1,5 @@
 use super::*;
+use crate::accounts::encrypt_account_config as seal;
 
 async fn pool() -> SqlitePool {
     crate::utils::crypto::seed_master_key_for_tests();
@@ -65,6 +66,7 @@ async fn title_edit_preserves_recurrence_alarms_exceptions_and_participation() {
         .unwrap();
     let mut edit = input();
     edit.title = "New title".into();
+    edit.scope = RecurrenceScope::All;
     save_event(&pool, &SyncQueue::new(), edit).await.unwrap();
     let edited = raw(&pool).await;
     for property in ["RRULE:FREQ=DAILY;COUNT=3", "EXDATE;TZID=Europe/Berlin:20260329T110000", "BEGIN:VALARM", "SEQUENCE:9", "ORGANIZER;CN=\"Original organizer\";SENT-BY=\"mailto:delegate@example.com\":mailto:me@example.com", "ATTENDEE;CN=Guest;PARTSTAT=ACCEPTED;RSVP=FALSE:mailto:guest@example.com", "X-VENDOR;TYPE=custom:keep\r\n continuation", "RECURRENCE-ID;TZID=Europe/Berlin:20260330T110000", "SUMMARY:Exception", "DTSTART;TZID=Europe/Berlin:20260328T110000"] {
@@ -173,6 +175,7 @@ async fn unsupported_edits_leave_the_original_resource_untouched() {
         .unwrap();
     let mut edit = input();
     edit.starts_at = "2026-03-28T09:00:00Z".into();
+    edit.scope = RecurrenceScope::All;
     assert!(matches!(
         save_event(&pool, &SyncQueue::new(), edit).await,
         Err(SaveError::Validation(
@@ -181,6 +184,7 @@ async fn unsupported_edits_leave_the_original_resource_untouched() {
     ));
     let mut edit = input();
     edit.attendees.clear();
+    edit.scope = RecurrenceScope::All;
     assert!(matches!(
         save_event(&pool, &SyncQueue::new(), edit).await,
         Err(SaveError::Validation(
@@ -1234,6 +1238,56 @@ async fn a_new_event_of_a_google_calendar_without_write_access_is_not_saved_loca
     assert_eq!(stored, 0);
 }
 
+/// A Gmail account from before grants were recorded: no scope in its token.
+async fn legacy_google_pool(mirrored: bool) -> SqlitePool {
+    let pool = pool().await;
+    let body =
+        serde_json::json!({ "oauth": { "provider": "gmail", "access_token": "t" } }).to_string();
+    let sealed = seal("a", &body).unwrap();
+    sqlx::query("UPDATE accounts SET provider = 'gmail', config = ? WHERE id = 'a'")
+        .bind(sealed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    if mirrored {
+        sqlx::query(
+            "INSERT INTO calendar_events (id, account_id, uid, title, starts_at, ends_at, all_day, attendees_json, source, created_at, updated_at)
+             VALUES ('g1', 'a', 'g1@google.com', 'Mirrored', '2031-01-01T10:00:00Z', '2031-01-01T11:00:00Z', 0, '[]', 'google', 'now', 'now')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool
+}
+
+#[tokio::test]
+async fn a_legacy_google_account_with_a_mirror_is_asked_for_consent_not_saved_locally() {
+    let pool = legacy_google_pool(true).await;
+    let mut event = input();
+    event.id = None;
+    assert!(matches!(
+        save_event(&pool, &SyncQueue::new(), event).await,
+        Err(SaveError::Validation(
+            "backend.errors.googleCalendarWriteAccessMissing"
+        ))
+    ));
+    let local: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM calendar_events WHERE source = 'local'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(local, 0);
+}
+
+#[tokio::test]
+async fn a_legacy_gmail_account_without_a_mirror_still_saves_locally() {
+    let pool = legacy_google_pool(false).await;
+    let mut event = input();
+    event.id = None;
+    save_event(&pool, &SyncQueue::new(), event).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_gmail_account_without_a_calendar_keeps_saving_locally() {
     let pool = google_pool("https://www.googleapis.com/auth/gmail.modify").await;
@@ -1320,48 +1374,124 @@ async fn remote_series(pool: &SqlitePool, server: &str, input: EventInput) {
 }
 
 #[tokio::test]
-async fn a_continuation_is_created_in_the_collection_of_the_series_it_came_from() {
+async fn a_caldav_series_is_never_split_and_nothing_reaches_the_server() {
     let pool = pool().await;
-    let (server, log) = dav_recorder(vec![201, 204]).await;
+    let (server, log) = dav_recorder(vec![]).await;
     remote_series(&pool, &server, series_input(4)).await;
+    let before = series_raw(&pool).await;
     let events = listed(&pool).await;
     let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
     edit.title = "Renamed".into();
-    save_event(&pool, &SyncQueue::new(), edit).await.unwrap();
-    let requests = log.lock().unwrap().clone();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].starts_with("PUT /work/"), "{}", requests[0]);
-    assert!(requests[0]
-        .to_ascii_lowercase()
-        .contains("if-none-match: *"));
-    assert!(requests[1].starts_with("PUT /work/series.ics "));
-    assert!(requests[1]
-        .to_ascii_lowercase()
-        .contains("if-match: \"v1\""));
+    assert!(matches!(
+        save_event(&pool, &SyncQueue::new(), edit).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported"
+        ))
+    ));
+    assert!(matches!(
+        delete_event(
+            &pool,
+            &SyncQueue::new(),
+            &events[1].id,
+            Some(RecurrenceScope::Following)
+        )
+        .await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported"
+        ))
+    ));
+    assert!(log.lock().unwrap().is_empty());
+    assert_eq!(series_raw(&pool).await, before);
+    assert_eq!(listed(&pool).await.len(), 4);
 }
 
 #[tokio::test]
-async fn a_split_that_cannot_end_the_old_series_takes_the_new_one_back() {
+async fn a_single_event_scope_never_reaches_the_series_master() {
     let pool = pool().await;
-    let (server, log) = dav_recorder(vec![201, 412, 204, 201, 412, 204]).await;
-    remote_series(&pool, &server, series_input(4)).await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
     let before = series_raw(&pool).await;
-    for _ in 0..2 {
-        let events = listed(&pool).await;
-        let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
-        edit.title = "Renamed".into();
-        assert!(save_event(&pool, &SyncQueue::new(), edit).await.is_err());
-    }
-    let requests = log.lock().unwrap().clone();
-    assert_eq!(requests.len(), 6);
-    // The continuation made by the first attempt is deleted again ...
-    assert!(requests[2].starts_with("DELETE /work/"), "{}", requests[2]);
-    // ... and the retry creates the very same resource, not a second one.
-    let first = requests[0].lines().next().unwrap();
-    assert_eq!(first, requests[3].lines().next().unwrap());
-    // Nothing local changed: still the one series, as it was.
+    let master: String = sqlx::query_scalar("SELECT id FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // An explicit This on the bare master id is an error, not the series.
+    assert!(matches!(
+        delete_event(&pool, &queue, &master, Some(RecurrenceScope::This)).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarOccurrenceInvalid"
+        ))
+    ));
+    // An edit without an occurrence is an error unless it says All.
+    let events = listed(&pool).await;
+    let mut bare = occurrence(&events, 1, RecurrenceScope::This);
+    bare.id = Some(master.clone());
+    bare.title = "Hijacked".into();
+    assert!(matches!(
+        save_event(&pool, &queue, bare.clone()).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarOccurrenceInvalid"
+        ))
+    ));
     assert_eq!(series_raw(&pool).await, before);
-    assert_eq!(listed(&pool).await.len(), 4);
+    bare.scope = RecurrenceScope::All;
+    bare.starts_at = events[0].starts_at.clone();
+    bare.ends_at = events[0].ends_at.clone();
+    save_event(&pool, &queue, bare).await.unwrap();
+    assert!(series_raw(&pool).await.contains("SUMMARY:Hijacked"));
+}
+
+#[tokio::test]
+async fn a_set_of_extra_dates_is_a_series_for_the_scope_rules() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(1)).await.unwrap();
+    let raw = series_raw(&pool)
+        .await
+        .replace("RRULE:FREQ=DAILY;COUNT=1\r\n", "RDATE:20310101T080000Z\r\n");
+    assert!(raw.contains("RDATE:"));
+    sqlx::query("UPDATE calendar_events SET raw_ics = ?")
+        .bind(&raw)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let id: String = sqlx::query_scalar("SELECT id FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        delete_event(&pool, &queue, &id, Some(RecurrenceScope::This)).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarOccurrenceInvalid"
+        ))
+    ));
+    assert_eq!(series_raw(&pool).await, raw);
+}
+
+#[tokio::test]
+async fn renaming_a_moved_occurrence_for_all_does_not_move_the_series() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
+    let events = listed(&pool).await;
+    let master_start = events[0].starts_at.clone();
+    let planned_second = events[1].starts_at.clone();
+    // The second occurrence moves two hours later, on its own.
+    let mut moved = occurrence(&events, 1, RecurrenceScope::This);
+    let later = DateTime::parse_from_rfc3339(&moved.starts_at).unwrap() + Duration::hours(2);
+    moved.starts_at = later.to_rfc3339();
+    moved.ends_at = (later + Duration::minutes(30)).to_rfc3339();
+    save_event(&pool, &queue, moved).await.unwrap();
+    let events = listed(&pool).await;
+    assert_ne!(events[1].starts_at, planned_second);
+    // Renaming it for the whole series keeps the series where it was.
+    let mut rename = occurrence(&events, 1, RecurrenceScope::All);
+    rename.title = "Renamed".into();
+    rename.expected_updated_at = None;
+    save_event(&pool, &queue, rename).await.unwrap();
+    let after = listed(&pool).await;
+    assert_eq!(after[0].starts_at, master_start);
+    assert_eq!(after[0].title, "Renamed");
 }
 
 #[tokio::test]

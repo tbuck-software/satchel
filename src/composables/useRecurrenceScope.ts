@@ -7,7 +7,7 @@ export type RecurrenceScopeAction = 'edit' | 'delete';
 
 interface PendingScope {
   action: RecurrenceScopeAction;
-  /** The event's provider; a split loses different things on each. */
+  /** The event's source; "this and following" is offered for `local` only. */
   source?: string;
   resolve: (scope: RecurrenceScope | null) => void;
 }

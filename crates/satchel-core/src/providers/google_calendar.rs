@@ -125,6 +125,7 @@ pub(crate) struct GoogleEvent {
 struct GoogleOrganizer {
     #[serde(rename = "self", default)]
     is_self: bool,
+    email: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -203,15 +204,28 @@ pub(crate) struct CalendarMeta {
     pub writable: bool,
     /// Reminders of the calendar, for events that follow them.
     pub default_reminders: Vec<i64>,
+    /// The account's own addresses (address and aliases). Google's `self` flag
+    /// names the calendar's owner, who is somebody else on a delegated calendar.
+    pub own: Vec<String>,
 }
 
 impl CalendarMeta {
-    fn of(entry: &CalendarListEntry) -> Self {
+    fn of(entry: &CalendarListEntry, own: &[String]) -> Self {
         Self {
             id: entry.id.clone(),
             writable: entry.writable(),
             default_reminders: entry.default_minutes(),
+            own: own.to_vec(),
         }
+    }
+
+    /// Whether `email` is one of the account's own addresses.
+    fn owns(&self, email: Option<&str>) -> bool {
+        email.is_some_and(|email| {
+            self.own
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(email.trim()))
+        })
     }
 }
 
@@ -246,6 +260,9 @@ pub async fn sync_account(pool: &SqlitePool, account_id: &str) -> Result<usize, 
     let time_max = (now + chrono::Duration::days(WINDOW_FUTURE_DAYS)).to_rfc3339();
 
     let calendars = select_calendars(fetch_calendar_list(&client, &token).await?);
+    let own = crate::calendar::availability::account_addresses(pool, account_id)
+        .await
+        .map_err(|err| err.to_string())?;
 
     let mut events: Vec<MappedEvent> = Vec::new();
     for calendar in &calendars {
@@ -261,7 +278,8 @@ pub async fn sync_account(pool: &SqlitePool, account_id: &str) -> Result<usize, 
             )
             .await?;
             for item in page.items {
-                if let Some(mapped) = map_event(account_id, &CalendarMeta::of(calendar), item) {
+                if let Some(mapped) = map_event(account_id, &CalendarMeta::of(calendar, &own), item)
+                {
                     events.push(mapped);
                 }
             }
@@ -597,8 +615,15 @@ pub(crate) fn map_event(
         .and_then(normalize_time)
         .unwrap_or_else(|| starts_at.clone());
     // A meeting the account declined stays on its calendar but takes no time.
+    let is_own = |attendee: &GoogleAttendee| {
+        if calendar.own.is_empty() {
+            attendee.is_self
+        } else {
+            calendar.owns(attendee.email.as_deref())
+        }
+    };
     let declined = event.attendees.iter().any(|attendee| {
-        attendee.is_self && attendee.response_status.as_deref() == Some("declined")
+        is_own(attendee) && attendee.response_status.as_deref() == Some("declined")
     });
     let transparent = declined || event.transparency.as_deref() == Some("transparent");
     // Only the organizer changes an event, unless guests may; birthdays and
@@ -617,12 +642,15 @@ pub(crate) fn map_event(
     let own_answer = event
         .attendees
         .iter()
-        .find(|attendee| attendee.is_self)
+        .find(|attendee| is_own(attendee))
         .and_then(|attendee| attendee.response_status.clone());
-    let organizes = event
-        .organizer
-        .as_ref()
-        .is_some_and(|organizer| organizer.is_self);
+    let organizes = event.organizer.as_ref().is_some_and(|organizer| {
+        if calendar.own.is_empty() {
+            organizer.is_self
+        } else {
+            calendar.owns(organizer.email.as_deref())
+        }
+    });
     let reminders = crate::calendar::reminders::from_google(
         event.reminders.as_ref(),
         &calendar.default_reminders,
@@ -989,6 +1017,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_account_is_found_by_its_addresses_not_by_the_calendars_self_flag() {
+        // A delegated calendar: `self` is its owner, who declined; the account
+        // (an alias of it) is a guest of its own and accepted.
+        let event = |attendees: &str| -> GoogleEvent {
+            serde_json::from_str(&format!(
+                r#"{{"id":"d","start":{{"dateTime":"2026-07-14T16:00:00Z"}},
+                    "organizer":{{"email":"boss@example.com","self":true}},
+                    "attendees":{attendees}}}"#
+            ))
+            .unwrap()
+        };
+        let mut delegate = meta("boss@example.com");
+        delegate.own = vec!["me@example.com".into(), "me+work@example.com".into()];
+        let owner_declined =
+            event(r#"[{"email":"boss@example.com","self":true,"responseStatus":"declined"}]"#);
+        let mapped = map_event("acc", &delegate, owner_declined).unwrap();
+        // Not the account's answer: nothing to show, and its time stays busy.
+        assert_eq!(mapped.response_status, None);
+        assert!(!mapped.transparent);
+
+        let alias_guest = event(
+            r#"[{"email":"boss@example.com","self":true,"responseStatus":"declined"},
+                {"email":"ME+work@example.com","responseStatus":"accepted"}]"#,
+        );
+        let mapped = map_event("acc", &delegate, alias_guest).unwrap();
+        assert_eq!(mapped.response_status.as_deref(), Some("accepted"));
+        assert!(!mapped.transparent);
+
+        let alias_declined = event(r#"[{"email":"me@example.com","responseStatus":"declined"}]"#);
+        let mapped = map_event("acc", &delegate, alias_declined).unwrap();
+        assert_eq!(mapped.response_status.as_deref(), Some("declined"));
+        assert!(mapped.transparent);
+    }
+
     fn entry(id: &str, primary: bool, selected: bool) -> CalendarListEntry {
         CalendarListEntry {
             id: id.into(),
@@ -1006,6 +1069,7 @@ mod tests {
             id: id.into(),
             writable: true,
             default_reminders: vec![10],
+            own: Vec::new(),
         }
     }
 

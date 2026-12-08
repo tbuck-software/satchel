@@ -12,6 +12,9 @@ describe('hasOptionalGrant', () => {
     const readOnly = ['https://www.googleapis.com/auth/calendar.readonly'];
     expect(hasOptionalGrant('gmail', 'calendar_write', readOnly)).toBe(false);
     expect(hasOptionalGrant('gmail', 'calendar_write', [...readOnly, 'https://www.googleapis.com/auth/calendar.events'])).toBe(true);
+    // The events grant alone cannot be mirrored back, so it does not count.
+    expect(hasOptionalGrant('gmail', 'calendar_write', ['https://www.googleapis.com/auth/calendar.events'])).toBe(false);
+    expect(hasOptionalGrant('gmail', 'calendar_write', null)).toBe(false);
   });
 
   it('matches Outlook calendar access with or without the Graph prefix', () => {

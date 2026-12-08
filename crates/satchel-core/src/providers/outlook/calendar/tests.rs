@@ -1940,6 +1940,7 @@ fn series_master_event() -> Value {
     );
     master["body"] = json!({ "contentType": "text", "content": "" });
     master["type"] = json!("seriesMaster");
+    master["originalStartTimeZone"] = json!("UTC");
     master["recurrence"] = json!({
         "pattern": { "type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"] },
         "range": { "type": "noEnd", "startDate": "2026-07-07" },
@@ -2028,33 +2029,99 @@ async fn moving_all_occurrences_moves_the_series_master_by_the_same_step() {
 }
 
 #[tokio::test]
-async fn editing_this_and_the_following_ends_the_old_series_and_starts_a_new_one() {
+async fn this_and_the_following_is_refused_for_an_outlook_calendar() {
     let (pool, id, graph) = series_fixture().await;
-    crate::calendar::save_event(
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(matches!(
+        crate::calendar::save_event(
+            &pool,
+            &queue,
+            series_edit(&id, crate::calendar::RecurrenceScope::Following),
+        )
+        .await,
+        Err(crate::calendar::SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported"
+        ))
+    ));
+    assert!(matches!(
+        crate::calendar::delete_event(
+            &pool,
+            &queue,
+            &id,
+            Some(crate::calendar::RecurrenceScope::Following)
+        )
+        .await,
+        Err(crate::calendar::SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported"
+        ))
+    ));
+    assert!(graph.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_series_with_an_unknown_zone_is_not_rescheduled_by_guessing() {
+    let (pool, id, graph) = series_fixture().await;
+    graph.reroute(|request, _| {
+        let target = request.target.as_str();
+        match (request.method.as_str(), target) {
+            ("GET", t) if t.starts_with("/v1.0/me/events/occ-1?") => reply(
+                200,
+                json!({ "id": "occ-1", "type": "occurrence", "seriesMasterId": "master-1" }),
+            ),
+            ("GET", "/v1.0/me/events/master-1") => {
+                let mut master = series_master_event();
+                master["originalStartTimeZone"] = json!("Atlantis Standard Time");
+                master["recurrence"]["range"]["recurrenceTimeZone"] =
+                    json!("Atlantis Standard Time");
+                reply(200, master)
+            }
+            _ => reply(404, json!({})),
+        }
+    });
+    let result = crate::calendar::save_event(
         &pool,
         &crate::sync::queue::SyncQueue::new(),
-        series_edit(&id, crate::calendar::RecurrenceScope::Following),
+        series_edit(&id, crate::calendar::RecurrenceScope::All),
     )
+    .await;
+    assert!(matches!(
+        result,
+        Err(crate::calendar::SaveError::Validation(
+            "backend.errors.calendarTimeZoneInvalid"
+        ))
+    ));
+    assert!(graph
+        .requests()
+        .iter()
+        .all(|request| request.method == "GET"));
+}
+
+#[tokio::test]
+async fn renaming_a_moved_occurrence_for_all_leaves_the_master_start_alone() {
+    let (pool, id, graph) = series_fixture().await;
+    // The mirrored occurrence was moved from Tuesday to Wednesday.
+    sqlx::query(
+        "UPDATE calendar_events SET starts_at = '2026-07-15T14:00:00Z', ends_at = '2026-07-15T15:00:00Z' WHERE id = ?",
+    )
+    .bind(&id)
+    .execute(&pool)
     .await
     .unwrap();
-    let requests = graph.requests();
-    let post = requests
-        .iter()
-        .position(|request| request.method == "POST")
+    let mut edit = series_edit(&id, crate::calendar::RecurrenceScope::All);
+    edit.title = "Renamed".into();
+    edit.starts_at = "2026-07-15T14:00:00Z".into();
+    edit.ends_at = "2026-07-15T15:00:00Z".into();
+    crate::calendar::save_event(&pool, &crate::sync::queue::SyncQueue::new(), edit)
+        .await
         .unwrap();
-    let patch = requests
-        .iter()
-        .position(|request| request.method == "PATCH")
+    let patch = graph
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "PATCH")
         .unwrap();
-    // The new series exists before the old one is cut short.
-    assert!(post < patch);
-    let range = &requests[post].body["recurrence"]["range"];
-    assert_eq!(range["type"], "noEnd");
-    assert_eq!(range["startDate"], "2026-07-14");
-    let cut = &requests[patch].body["recurrence"]["range"];
-    assert_eq!(cut["type"], "endDate");
-    assert_eq!(cut["startDate"], "2026-07-07");
-    assert_eq!(cut["endDate"], "2026-07-13");
+    assert_eq!(patch.body["subject"], "Renamed");
+    assert_eq!(patch.body.get("start"), None);
+    assert_eq!(patch.body.get("end"), None);
 }
 
 #[tokio::test]
@@ -2100,112 +2167,4 @@ async fn deleting_one_occurrence_deletes_only_that_occurrence() {
         .iter()
         .any(|request| request.method == "DELETE" && request.target == "/v1.0/me/events/occ-1"));
     assert!(rows(&pool).await.is_empty());
-}
-
-#[tokio::test]
-async fn a_failed_split_takes_the_new_series_back_and_a_retry_reuses_its_transaction() {
-    let (pool, id, graph) = series_fixture().await;
-    graph.reroute(|request, _| {
-        let target = request.target.as_str();
-        match (request.method.as_str(), target) {
-            ("GET", t) if t.starts_with("/v1.0/me/events/occ-1?") => reply(
-                200,
-                json!({ "id": "occ-1", "type": "occurrence", "seriesMasterId": "master-1" }),
-            ),
-            ("GET", t) if t.starts_with("/v1.0/me/events/master-1?") => {
-                reply(200, json!({ "changeKey": "master-1-1" }))
-            }
-            ("GET", "/v1.0/me/events/master-1") => reply(200, series_master_event()),
-            ("PATCH", "/v1.0/me/events/master-1") => reply(500, json!({})),
-            ("POST", t) if t.ends_with("/events") => reply(
-                201,
-                event(
-                    "new-1",
-                    "Weekly",
-                    "2026-07-14T15:00:00",
-                    "2026-07-14T16:00:00",
-                ),
-            ),
-            ("GET", t) if t.starts_with("/v1.0/me/events/new-1?") => {
-                reply(200, json!({ "changeKey": "new-1-1" }))
-            }
-            ("DELETE", "/v1.0/me/events/new-1") => reply(204, Value::Null),
-            _ => reply(404, json!({})),
-        }
-    });
-    let queue = crate::sync::queue::SyncQueue::new();
-    for _ in 0..2 {
-        assert!(crate::calendar::save_event(
-            &pool,
-            &queue,
-            series_edit(&id, crate::calendar::RecurrenceScope::Following),
-        )
-        .await
-        .is_err());
-    }
-    let requests = graph.requests();
-    let transactions: Vec<_> = requests
-        .iter()
-        .filter(|request| request.method == "POST")
-        .map(|request| request.body["transactionId"].clone())
-        .collect();
-    assert_eq!(transactions.len(), 2);
-    assert_eq!(transactions[0], transactions[1]);
-    assert!(transactions[0].is_string());
-    let deleted = requests
-        .iter()
-        .filter(|request| request.method == "DELETE" && request.target == "/v1.0/me/events/new-1")
-        .count();
-    assert_eq!(deleted, 2);
-}
-
-#[tokio::test]
-async fn the_split_boundary_is_the_start_a_moved_instance_replaced() {
-    let (pool, id, graph) = series_fixture().await;
-    graph.reroute(|request, _| {
-        let target = request.target.as_str();
-        match (request.method.as_str(), target) {
-            ("GET", t) if t.starts_with("/v1.0/me/events/occ-1?") => reply(
-                200,
-                json!({
-                    "id": "occ-1", "type": "occurrence", "seriesMasterId": "master-1",
-                    "originalStart": "2026-07-14T14:00:00Z",
-                }),
-            ),
-            ("GET", t) if t.starts_with("/v1.0/me/events/master-1?") => {
-                reply(200, json!({ "changeKey": "master-1-1" }))
-            }
-            ("GET", "/v1.0/me/events/master-1") => reply(200, series_master_event()),
-            ("PATCH", "/v1.0/me/events/master-1") => reply(200, series_master_event()),
-            ("POST", t) if t.ends_with("/events") => reply(
-                201,
-                event(
-                    "new-1",
-                    "Weekly",
-                    "2026-07-15T14:00:00",
-                    "2026-07-15T15:00:00",
-                ),
-            ),
-            _ => reply(404, json!({})),
-        }
-    });
-    // The mirrored row says Wednesday: the instance was moved off Tuesday.
-    sqlx::query("UPDATE calendar_events SET starts_at = '2026-07-15T14:00:00Z' WHERE id = ?")
-        .bind(&id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut edit = series_edit(&id, crate::calendar::RecurrenceScope::Following);
-    edit.starts_at = "2026-07-15T14:00:00Z".into();
-    edit.ends_at = "2026-07-15T15:00:00Z".into();
-    crate::calendar::save_event(&pool, &crate::sync::queue::SyncQueue::new(), edit)
-        .await
-        .unwrap();
-    let cut = graph
-        .requests()
-        .into_iter()
-        .find(|request| request.method == "PATCH")
-        .unwrap();
-    // Cut before the Tuesday the instance replaced, not before Wednesday.
-    assert_eq!(cut.body["recurrence"]["range"]["endDate"], "2026-07-13");
 }
