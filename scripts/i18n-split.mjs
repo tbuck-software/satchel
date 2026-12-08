@@ -77,6 +77,20 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',
   'backend.errors.calendarEventReadOnly': 'src/views/CalendarView.vue',
   'backend.errors.calendarRichDescriptionReadOnly': 'src/views/CalendarView.vue',
+  // Every caller sits behind the profile sheet: the contacts view, the editor, the import dialog.
+  'backend.errors.contactAccountUnsupported': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactAddressBookReadOnly': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactConflictUnresolved': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactEmailInUse': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactEmpty': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactExportFormatInvalid': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactGraphAddressLimit': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactGraphEmailLimit': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactNotFound': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactTooLarge': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactWriteFailed': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.contactsWritePermissionRequired': 'src/components/contacts/PersonProfileSheet.vue',
+  'backend.errors.oauthContactsWritePermissionRequired': 'src/components/contacts/PersonProfileSheet.vue',
 };
 
 /**

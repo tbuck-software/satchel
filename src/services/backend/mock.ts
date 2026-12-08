@@ -2972,15 +2972,11 @@ const handlers: Record<string, Handler> = {
     if (!isContactEmail(email)) throw new Error('backend.errors.contactEmailInvalid');
     const previous = contacts.find((contact) => contact.email === email);
     const now = new Date().toISOString();
-    // An address of a card is edited through the card, as in Rust.
-    const card = previous?.card_id ? contactCardMock.cards.find((item) => item.id === previous.card_id) : undefined;
-    if (previous && card) {
-      contactCardMock.save({ id: card.id, fields: {
-        ...card.fields,
-        display_name: input.display_name?.trim() || card.fields.display_name,
-        notes: input.notes?.trim() || card.fields.notes,
-      } });
-      return { ...contacts.find((contact) => contact.email === email)! };
+    // A card's name is edited through the card; the row keeps only the personal note, as in Rust.
+    if (previous?.card_id) {
+      previous.notes = input.notes?.trim() || previous.notes;
+      previous.updated_at = now;
+      return { ...previous };
     }
     if (previous) {
       previous.display_name = input.display_name?.trim() || previous.display_name;
