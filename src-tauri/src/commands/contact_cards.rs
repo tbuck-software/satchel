@@ -156,6 +156,7 @@ impl From<CardError> for CommandError {
             CardError::AccountUnsupported => Self::new("backend.errors.contactAccountUnsupported"),
             CardError::WritePermissionRequired => Self::new(writeback::WRITE_PERMISSION_KEY),
             CardError::ConflictUnresolved => Self::new("backend.errors.contactConflictUnresolved"),
+            CardError::Stale => Self::new("backend.errors.contactChangedMeanwhile"),
             CardError::ProviderLimit(key) => Self::new(&key),
             CardError::Queue(error) => {
                 tracing::error!(%error, "contact write could not be queued");

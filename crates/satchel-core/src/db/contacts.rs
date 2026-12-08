@@ -119,6 +119,9 @@ pub type ContactAvatarSource = AvatarSource;
 pub enum ContactError {
     #[error("contact email is invalid")]
     InvalidEmail,
+    /// The row belongs to an address-book card, which is deleted as a whole.
+    #[error("contact belongs to an address-book card")]
+    BelongsToCard,
     #[error("contact persistence failed")]
     Persistence(#[source] sqlx::Error),
 }
@@ -294,11 +297,25 @@ impl<'a> ContactRepository<'a> {
             .map_err(Into::into)
     }
 
+    /// A row linked to a card is never deleted here, even when a pull linked it
+    /// after the caller looked: the condition is part of the delete.
     pub async fn delete(&self, id: &str) -> Result<(), ContactError> {
-        sqlx::query("DELETE FROM contacts WHERE id = ?")
+        let removed = sqlx::query("DELETE FROM contacts WHERE id = ? AND card_id IS NULL")
             .bind(id)
             .execute(self.pool)
-            .await?;
+            .await?
+            .rows_affected();
+        if removed == 0 {
+            let linked: Option<String> =
+                sqlx::query_scalar("SELECT card_id FROM contacts WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(self.pool)
+                    .await?
+                    .flatten();
+            if linked.is_some() {
+                return Err(ContactError::BelongsToCard);
+            }
+        }
         Ok(())
     }
 

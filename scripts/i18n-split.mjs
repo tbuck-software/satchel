@@ -84,6 +84,8 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.contactGraphEmailLimit': 'src/components/contacts/ContactEditorDialog.vue',
   'backend.errors.contactGraphAddressLimit': 'src/components/contacts/ContactEditorDialog.vue',
   'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
+  'backend.errors.contactCreateUncertain': 'src/views/ContactsView.vue',
+  'backend.errors.contactChangedMeanwhile': 'src/components/contacts/ContactEditorDialog.vue',
 };
 
 /**

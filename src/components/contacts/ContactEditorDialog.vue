@@ -64,14 +64,18 @@ onMounted(async () => {
 const saving = ref(false);
 const allowing = ref(false);
 
-const isNew = computed(() => !card.value);
+// The id this editor was opened with decides edit or create, never what the store holds now.
+const openedId = props.cardId ?? null;
+const isNew = computed(() => !openedId);
+/** The card was removed while the form was open: saving would have to create it again. */
+const gone = computed(() => !!openedId && !loading.value && !missing.value && !card.value);
 const blocked = computed(() => card.value?.sync_state === 'conflict');
 const target = computed(() => {
   const id = isNew.value ? destination.value : card.value?.account_id;
   return id ? cards.destinations.find((item) => item.account_id === id) ?? null : null;
 });
 const needsPermission = computed(() => !!target.value && !target.value.can_write);
-const canSave = computed(() => !saving.value && !loading.value && !missing.value && !blocked.value && !needsPermission.value);
+const canSave = computed(() => !saving.value && !loading.value && !missing.value && !gone.value && !blocked.value && !needsPermission.value);
 const providerKey = computed(() => (isNew.value ? target.value?.provider : card.value?.provider) ?? 'local');
 // Google groups are not written back, so the field would promise what is not kept.
 const showGroups = computed(() => providerKey.value !== 'google');
@@ -90,8 +94,8 @@ function setPrimary(index: number) {
   form.value.emails.forEach((item, i) => { item.primary = i === index; });
 }
 function removeEmail(index: number) {
-  const [gone] = form.value.emails.splice(index, 1);
-  if (gone?.primary && form.value.emails[0]) form.value.emails[0].primary = true;
+  const [removed] = form.value.emails.splice(index, 1);
+  if (removed?.primary && form.value.emails[0]) form.value.emails[0].primary = true;
 }
 function addEmail() {
   form.value.emails.push({ value: '', kind: null, primary: false });
@@ -150,6 +154,10 @@ function changedGroups(next: CardFields): string[] {
 const hasName = computed(() => [form.value.display_name, form.value.given_name, form.value.family_name].some((value) => value?.trim()));
 
 async function save() {
+  if (gone.value) {
+    toast.error(t('contacts.editor.notFound'));
+    return;
+  }
   if (!canSave.value) return;
   const fields = toPayload();
   const changed = isNew.value ? null : changedGroups(fields);
@@ -160,7 +168,7 @@ async function save() {
   saving.value = true;
   try {
     const saved = await cards.save({
-      id: card.value?.id ?? null,
+      id: openedId,
       accountId: isNew.value ? destination.value || null : null,
       fields,
       changed,
@@ -186,7 +194,7 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
     <form class="editor" @submit.prevent="save">
       <ContactSyncNotice v-if="card" :card="card" @changed="emit('dismiss')" />
       <p v-if="loading" role="status">{{ t('common.loading') }}</p>
-      <AppBanner v-if="missing" tone="danger" variant="card" :title="t('contacts.editor.notFound')" />
+      <AppBanner v-if="missing || gone" tone="danger" variant="card" :title="t('contacts.editor.notFound')" />
 
       <label v-if="isNew && cards.destinations.length">
         {{ t('contacts.editor.saveTo') }}
@@ -206,7 +214,7 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
         </template>
       </AppBanner>
 
-      <fieldset :disabled="saving || blocked || loading || missing">
+      <fieldset :disabled="saving || blocked || loading || missing || gone">
         <SectionHeading :label="t('contacts.fields.display_name')" />
         <label>{{ t('contacts.add.name') }}<input v-model="form.display_name" autocomplete="name" /></label>
         <div class="row2">

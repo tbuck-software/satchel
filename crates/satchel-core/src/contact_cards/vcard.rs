@@ -673,6 +673,28 @@ pub fn write_vcard(
     finish(&lines)
 }
 
+/// A header for a property whose value is rewritten as UTF-8 text: the old
+/// `ENCODING` and `CHARSET` describe the bytes that are being replaced.
+fn plain_header(header: &str) -> String {
+    split_unquoted(header, ';')
+        .into_iter()
+        .enumerate()
+        .filter(|(index, part)| {
+            *index == 0
+                || !matches!(
+                    part.split_once('=')
+                        .map_or(*part, |(key, _)| key)
+                        .trim()
+                        .to_ascii_uppercase()
+                        .as_str(),
+                    "ENCODING" | "CHARSET" | "QUOTED-PRINTABLE"
+                )
+        })
+        .map(|(_, part)| part)
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// The header of a rewritten property: its group and the parameters that say
 /// something other than the type, with the new type.
 fn retyped(line: &Line, version: VcardVersion, kind: Option<&str>, primary: bool) -> String {
@@ -812,11 +834,17 @@ pub fn patch_vcard(raw: &str, base: &CardFields, fields: &CardFields) -> Option<
             parts[5] = set(&address.postal_code);
             parts[6] = set(&address.country);
             let header = if line.kind() == address.kind {
-                line.header.clone()
+                plain_header(&line.header)
             } else {
                 retyped(line, version, address.kind.as_deref(), false)
             };
             out.push(text(format!("{header}:{}", parts.join(";"))));
+        }
+        // A line with nothing the editor shows (a PO box only) is not the user's to drop.
+        for (line, address) in old.iter().zip(&stored) {
+            if address.is_empty() {
+                out.push(line.raw.clone());
+            }
         }
     };
 
@@ -834,20 +862,32 @@ pub fn patch_vcard(raw: &str, base: &CardFields, fields: &CardFields) -> Option<
                 parts.resize(parts.len().max(5), String::new());
                 parts[0] = escape(fields.family_name.as_deref().unwrap_or(""));
                 parts[1] = escape(fields.given_name.as_deref().unwrap_or(""));
-                out.push(text(format!("{}:{}", line.header, parts.join(";"))));
+                out.push(text(format!(
+                    "{}:{}",
+                    plain_header(&line.header),
+                    parts.join(";")
+                )));
             }
             "ORG" if changes.organization && !org_done => {
                 org_done = true;
                 let mut parts = raw_components(&line.value, ';');
                 parts[0] = escape(fields.organization.as_deref().unwrap_or(""));
                 if parts.iter().any(|part| !part.is_empty()) {
-                    out.push(text(format!("{}:{}", line.header, parts.join(";"))));
+                    out.push(text(format!(
+                        "{}:{}",
+                        plain_header(&line.header),
+                        parts.join(";")
+                    )));
                 }
             }
             "TITLE" if changes.organization && !title_done => {
                 title_done = true;
                 if let Some(title) = &fields.job_title {
-                    out.push(text(format!("{}:{}", line.header, escape(title))));
+                    out.push(text(format!(
+                        "{}:{}",
+                        plain_header(&line.header),
+                        escape(title)
+                    )));
                 }
             }
             "BDAY" if changes.birthday && !bday_done => {
@@ -859,7 +899,11 @@ pub fn patch_vcard(raw: &str, base: &CardFields, fields: &CardFields) -> Option<
             "NOTE" if changes.notes && !note_done => {
                 note_done = true;
                 if let Some(notes) = &fields.notes {
-                    out.push(text(format!("{}:{}", line.header, escape(notes))));
+                    out.push(text(format!(
+                        "{}:{}",
+                        plain_header(&line.header),
+                        escape(notes)
+                    )));
                 }
             }
             "CATEGORIES" if changes.categories => {
@@ -1259,5 +1303,44 @@ mod tests {
         assert!(out.contains("2 Second St"));
         assert!(!out.contains("1 First St"));
         assert_eq!(out.matches("ADR").count(), 1);
+    }
+
+    #[test]
+    fn a_po_box_only_address_survives_an_edit_of_another_address() {
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u\r\nFN:Ada\r\nADR;TYPE=work:Box 7;;;;;;\r\nADR;TYPE=home:;;1 Main St;Town;;;DE\r\nEND:VCARD\r\n";
+        let base = parse_vcards_bytes(raw.as_bytes()).cards.remove(0).fields;
+        assert_eq!(base.addresses.len(), 1, "the PO box has no editable form");
+        let mut next = base.clone();
+        next.addresses[0].city = Some("Village".into());
+        let out = patch_vcard(raw, &base, &next).unwrap();
+        assert!(out.contains("ADR;TYPE=work:Box 7;;;;;;"), "{out}");
+        assert!(out.contains("Village") && !out.contains("Town"), "{out}");
+        assert_eq!(out.matches("ADR").count(), 2);
+    }
+
+    #[test]
+    fn a_rewritten_quoted_printable_property_is_written_as_plain_utf8() {
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u\r\nFN:Ada\r\nNOTE;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:Gate=3D42\r\nORG;ENCODING=QUOTED-PRINTABLE:Caf=C3=A9;Unit =3D 1\r\nTEL:+49 1\r\nEND:VCARD\r\n";
+        let base = parse_vcards_bytes(raw.as_bytes()).cards.remove(0).fields;
+        assert_eq!(base.notes.as_deref(), Some("Gate=42"));
+        let mut next = base.clone();
+        next.notes = Some("Gate=42 and more".into());
+        next.organization = Some("Café AG".into());
+        let out = patch_vcard(raw, &base, &next).unwrap();
+        for line in out
+            .lines()
+            .filter(|l| l.starts_with("NOTE") || l.starts_with("ORG"))
+        {
+            let header = line.split(':').next().unwrap().to_ascii_uppercase();
+            assert!(
+                !header.contains("ENCODING") && !header.contains("CHARSET"),
+                "{line}"
+            );
+        }
+        assert!(out.contains("NOTE:Gate=42 and more"), "{out}");
+        assert!(out.contains("ORG:Café AG;Unit = 1"), "{out}");
+        // The parser reads back what was written.
+        let back = parse_vcards_bytes(out.as_bytes()).cards.remove(0).fields;
+        assert_eq!(back.notes.as_deref(), Some("Gate=42 and more"));
     }
 }

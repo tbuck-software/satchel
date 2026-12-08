@@ -592,6 +592,14 @@ pub fn google_update_body(
                 item
             })
             .collect();
+        let mut items = items;
+        // An address with nothing the editor shows (a PO box only) is not the user's to drop.
+        items.extend(
+            old.iter()
+                .zip(&stored)
+                .filter(|(_, address)| address.is_empty())
+                .map(|(item, _)| writable(item)),
+        );
         body.insert("addresses".into(), Value::Array(items));
         mask.push("addresses");
     }

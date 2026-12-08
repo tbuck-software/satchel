@@ -193,4 +193,16 @@ describe('ContactEditorDialog', () => {
     expect(harness.warning).toHaveBeenCalledWith(expect.stringContaining('changed on the server'));
     expect(harness.success).not.toHaveBeenCalled();
   });
+
+  it('does not create the card again when it was deleted while the form was open', async () => {
+    const wrapper = storeWith('local', null);
+    const store = useContactCardsStore();
+    await wrapper.get('input[autocomplete=name]').setValue('Pat Q');
+    store.cards = [];
+    await flushPromises();
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(harness.save).not.toHaveBeenCalled();
+    expect(harness.error).toHaveBeenCalledWith(expect.stringContaining('could not be found'));
+  });
 });

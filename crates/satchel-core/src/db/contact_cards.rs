@@ -32,6 +32,9 @@ pub enum CardError {
     /// Edits wait until the user picks a side.
     #[error("contact conflict is unresolved")]
     ConflictUnresolved,
+    /// The form was opened on an older version of a card this device has saved since.
+    #[error("contact was changed since it was opened")]
+    Stale,
     /// A limit the account's provider has that this edit would break; a message key.
     #[error("contact exceeds a provider limit")]
     ProviderLimit(String),
@@ -996,7 +999,7 @@ pub async fn find_pending_create(
 ) -> Result<Option<ContactCard>, CardError> {
     let id: Option<String> = sqlx::query_scalar(
         "SELECT id FROM contact_cards WHERE account_id = ? AND create_key = ?
-           AND remote_id IS NULL AND create_sent_at IS NOT NULL",
+           AND remote_id IS NULL AND create_payload IS NOT NULL",
     )
     .bind(account_id)
     .bind(key)
@@ -1015,6 +1018,34 @@ pub enum Adopted {
     Same,
     /// It is not: the card waits for the user to pick a side.
     Conflict,
+}
+
+/// Keeping the local version after a change on the server: the baseline is the
+/// version the server holds now, so every field where this device differs is
+/// sent, and the server's other edits to those fields are overwritten knowingly.
+pub async fn rebase_on_conflict(conn: &mut SqliteConnection, id: &str) -> Result<(), CardError> {
+    sqlx::query(
+        "UPDATE contact_cards SET base_json = conflict_json
+         WHERE id = ? AND sync_state = 'conflict' AND conflict_kind = 'changed'
+           AND pending_op = 'upsert' AND conflict_json IS NOT NULL",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The server refused the create outright, or the user asked for another try:
+/// the next attempt may send. The payload stays, so an earlier attempt is
+/// still looked for first.
+pub async fn release_create(conn: &mut SqliteConnection, id: &str) -> Result<(), CardError> {
+    sqlx::query(
+        "UPDATE contact_cards SET create_sent_at = NULL WHERE id = ? AND remote_id IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// The server holds this card already (a create whose answer was lost, or a
@@ -1042,28 +1073,39 @@ pub async fn adopt_found(
     .bind(&card.id)
     .execute(&mut *conn)
     .await?;
+    if !crate::contact_cards::payload_matches(&sent, &found.fields) {
+        // Someone edited the copy our create left: nothing is deleted or
+        // overwritten on a guess, whatever this card was about to do.
+        set_conflict(
+            conn,
+            &card.id,
+            "changed",
+            Some((&found.fields, found.etag.as_deref(), found.raw.as_deref())),
+        )
+        .await?;
+        // A create still in flight must not mark the card synced over the conflict.
+        sqlx::query("UPDATE contact_cards SET revision = revision + 1 WHERE id = ?")
+            .bind(&card.id)
+            .execute(&mut *conn)
+            .await?;
+        return Ok(Adopted::Conflict);
+    }
     if card.pending_op == "delete" {
         if let Some(account) = &card.account_id {
             add_tombstone(conn, account, &found.remote_id).await?;
         }
-        return Ok(Adopted::Same);
-    }
-    if crate::contact_cards::payload_matches(&sent, &found.fields) {
-        return Ok(Adopted::Same);
-    }
-    set_conflict(
-        conn,
-        &card.id,
-        "changed",
-        Some((&found.fields, found.etag.as_deref(), found.raw.as_deref())),
-    )
-    .await?;
-    // A create still in flight must not mark the card synced over the conflict.
-    sqlx::query("UPDATE contact_cards SET revision = revision + 1 WHERE id = ?")
+    } else if card.sync_state == "failed" && card.fields == sent {
+        // An uncertain create the server did complete: nothing is left to send.
+        sqlx::query(
+            "UPDATE contact_cards SET sync_state = 'synced', sync_error = NULL, synced_at = ?
+             WHERE id = ? AND sync_state = 'failed'",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
         .bind(&card.id)
         .execute(&mut *conn)
         .await?;
-    Ok(Adopted::Conflict)
+    }
+    Ok(Adopted::Same)
 }
 
 /// Whether a delete decided here still keeps `remote_id` from coming back.

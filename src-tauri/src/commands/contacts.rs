@@ -587,17 +587,6 @@ async fn prepare_contact_avatar_override(
 
 #[tauri::command]
 pub async fn delete_contact(pool: tauri::State<'_, SqlitePool>, id: String) -> CommandResult<()> {
-    // A card's address is deleted by deleting the card, with its write-back;
-    // a plain delete must not quietly leave the card or the server copy behind.
-    let card_id: Option<String> = sqlx::query_scalar("SELECT card_id FROM contacts WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(pool.inner())
-        .await
-        .map_err(|error| CommandError::from(ContactError::Persistence(error)))?
-        .flatten();
-    if card_id.is_some() {
-        return Err(CommandError::new("backend.errors.contactBelongsToCard"));
-    }
     ContactRepository::new(pool.inner())
         .delete(&id)
         .await
@@ -1246,6 +1235,7 @@ impl From<ContactError> for CommandError {
     fn from(error: ContactError) -> Self {
         match error {
             ContactError::InvalidEmail => Self::new("backend.errors.contactEmailInvalid"),
+            ContactError::BelongsToCard => Self::new("backend.errors.contactBelongsToCard"),
             ContactError::Persistence(error) => {
                 tracing::error!(error = ?error, "contact persistence failed");
                 Self::new("backend.errors.contactPersistenceFailed")

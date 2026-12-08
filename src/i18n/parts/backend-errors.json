@@ -358,6 +358,8 @@
         "contactTooLarge": "This contact is too large for the address book to accept.",
         "contactAddressBookReadOnly": "This address book is read-only.",
         "contactWriteFailed": "The provider did not accept the change.",
+        "contactCreateUncertain": "The provider did not confirm that the contact was created. It may exist already, and sending it again could create a duplicate.",
+        "contactChangedMeanwhile": "This contact was changed while the form was open. Close it and open the contact again.",
         "contactExportFormatInvalid": "That export format is not supported."
       }
     }
@@ -721,6 +723,8 @@
         "contactTooLarge": "Dieser Kontakt ist zu groß für das Adressbuch.",
         "contactAddressBookReadOnly": "Dieses Adressbuch ist schreibgeschützt.",
         "contactWriteFailed": "Der Anbieter hat die Änderung nicht angenommen.",
+        "contactCreateUncertain": "Der Anbieter hat nicht bestätigt, dass der Kontakt angelegt wurde. Er könnte schon existieren, und erneutes Senden könnte ein Duplikat erzeugen.",
+        "contactChangedMeanwhile": "Dieser Kontakt wurde geändert, während das Formular offen war. Schließe es und öffne den Kontakt erneut.",
         "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt."
       }
     }

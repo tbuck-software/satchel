@@ -30,6 +30,9 @@ pub const ACTION_CONTACT_WRITE: &str = "contact_write";
 
 /// Message keys that reach the user from a failed write.
 pub const WRITE_PERMISSION_KEY: &str = "backend.errors.contactsWritePermissionRequired";
+/// The create's outcome is unknown; retrying may make a second card. Shown with Retry.
+pub const CREATE_UNCERTAIN_KEY: &str = "backend.errors.contactCreateUncertain";
+
 const ATTEMPTS: usize = 3;
 
 #[derive(Debug, Clone)]
@@ -240,13 +243,14 @@ pub async fn save_card(
     validate_for_provider(provider, &fields).map_err(CardError::ProviderLimit)?;
 
     let stale = match (&current, &input.base) {
-        (Some(card), Some(base)) if !local && card.remote_id.is_some() => {
-            base.revision != card.revision
-        }
+        (Some(card), Some(base)) => base.revision != card.revision,
         _ => false,
     };
     let id = match current {
-        Some(card) if stale => {
+        // A synced card the server's state moved under: the edit is kept apart.
+        Some(card)
+            if stale && !local && card.remote_id.is_some() && card.sync_state == "synced" =>
+        {
             let server = card.base.clone().unwrap_or_else(|| card.fields.clone());
             store::update_fields(&mut tx, &card.id, &fields, "conflict", true).await?;
             store::park_changed(&mut tx, &card.id, &server).await?;
@@ -254,6 +258,9 @@ pub async fn save_card(
             tx.commit().await?;
             return get_card(pool, &card.id).await;
         }
+        // Anything else saved since is this device's own version: a form opened
+        // on an older one must not replace it.
+        Some(_) if stale => return Err(CardError::Stale),
         Some(card) => {
             store::update_fields(&mut tx, &card.id, &fields, state, true).await?;
             retire_failed_rows(&mut tx, &card.id).await?;
@@ -301,19 +308,27 @@ pub async fn save_card(
 /// stays hidden until that has run, so a failed or contested delete can still
 /// be answered. A tombstone keeps the next pull from bringing it back.
 pub async fn delete_card(pool: &SqlitePool, queue: &SyncQueue, id: &str) -> Result<(), CardError> {
-    let card = get_card(pool, id).await?;
-    let on_server =
-        card.account_id.is_some() && (card.remote_id.is_some() || card.create_sent_at.is_some());
+    let account = get_card(pool, id).await?.account_id;
+    let permitted = match &account {
+        Some(account) => Some(account_target(pool, account).await.map(|target| target.1)),
+        None => None,
+    };
+    // Decided in one write transaction: a create that was claimed since is on
+    // its way to the server and needs a remote delete; one not claimed cannot
+    // be claimed once the row is gone.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let card = store::get(&mut tx, id).await?.ok_or(CardError::NotFound)?;
+    let on_server = card.remote_id.is_some() || card.create_payload.is_some();
     let Some(account) = card.account_id.clone().filter(|_| on_server) else {
-        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         store::delete(&mut tx, id).await?;
         tx.commit().await?;
         return Ok(());
     };
-    if !account_target(pool, &account).await?.1 {
-        return Err(CardError::WritePermissionRequired);
+    match permitted {
+        Some(Ok(true)) => {}
+        Some(Ok(false)) | None => return Err(CardError::WritePermissionRequired),
+        Some(Err(error)) => return Err(error),
     }
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     store::mark_deleting(&mut tx, id).await?;
     if let Some(remote_id) = &card.remote_id {
         store::add_tombstone(&mut tx, &account, remote_id).await?;
@@ -372,6 +387,13 @@ pub async fn resolve_conflict(
         // The server dropped the card and so is the user's wish: accept it.
         (false, true) => store::delete(&mut tx, id).await?,
         (true, false) => {
+            if deleting {
+                if let (Some(account), Some(remote_id)) = (&card.account_id, &card.remote_id) {
+                    store::add_tombstone(&mut tx, account, remote_id).await?;
+                }
+            } else {
+                store::rebase_on_conflict(&mut tx, id).await?;
+            }
             store::set_pending(&mut tx, id).await?;
             let payload = if deleting {
                 ContactWritePayload::Delete { card_id: id.into() }
@@ -447,6 +469,10 @@ pub async fn retry_card(
     if !store::set_pending(&mut tx, id).await? {
         // Settled by something else meanwhile.
         return get_card(pool, id).await;
+    }
+    // The user chose to send again, knowing an earlier attempt may have arrived.
+    if card.remote_id.is_none() && card.pending_op == "upsert" {
+        store::release_create(&mut tx, id).await?;
     }
     let failed: Option<String> = sqlx::query_scalar(
         "SELECT id FROM sync_queue WHERE action_type = ? AND status = 'failed'
@@ -911,14 +937,18 @@ async fn create_step(
     };
     drop(conn);
     // An earlier attempt may have arrived without its answer: look before repeating.
-    let retry = card.create_sent_at.is_some();
-    if retry {
+    if card.create_payload.is_some() {
         if let Some(found) = session
             .find_created(client, &key, card.create_href.as_deref())
             .await
             .map_err(sync_error)?
         {
             return adopt(pool, card, &found).await;
+        }
+        // Not there, but the attempt's outcome is unknown. Only the user's own
+        // retry (which releases it) sends again; a pull that finds it adopts it.
+        if card.create_sent_at.is_some() {
+            return Err(SyncError::Permanent(CREATE_UNCERTAIN_KEY.into()));
         }
     }
     let href = session
@@ -933,7 +963,7 @@ async fn create_step(
         card.revision,
         &card.fields,
         href.as_deref(),
-        retry,
+        false,
     )
     .await
     .map_err(card_error)?;
@@ -967,7 +997,13 @@ async fn create_step(
             Some(found) => adopt(pool, card, &found).await,
             None => Err(sync_error(RemoteError::Conflict)),
         },
-        Err(error) => Err(sync_error(error)),
+        // A timeout or a lost answer: the server may have made the card.
+        Err(RemoteError::Transient(_)) => Err(SyncError::Permanent(CREATE_UNCERTAIN_KEY.into())),
+        // Refused outright: nothing was created, so a later send is a first one.
+        Err(error) => {
+            let _ = store::release_create(&mut conn, &card.id).await;
+            Err(sync_error(error))
+        }
     }
 }
 
@@ -1148,22 +1184,22 @@ async fn delete_step(
     client: &reqwest::Client,
     card: &ContactCard,
 ) -> SyncResult<Step> {
-    // A create whose answer was lost may have left a card behind: find it first.
-    let found;
+    // A create whose answer was lost may have left a card behind: find it
+    // first, and treat it like any other copy of ours (a changed one is a conflict).
     let (remote_id, etag, base) = match &card.remote_id {
         Some(remote_id) => (remote_id.clone(), card.etag.clone(), card.base.clone()),
         None => {
-            let (true, Some(key)) = (card.create_sent_at.is_some(), &card.create_key) else {
+            let (true, Some(key)) = (card.create_payload.is_some(), &card.create_key) else {
                 return finish_delete(pool, card).await;
             };
-            found = session
+            return match session
                 .find_created(client, key, card.create_href.as_deref())
                 .await
-                .map_err(sync_error)?;
-            match found {
-                Some(found) => (found.remote_id, found.etag, Some(found.fields)),
-                None => return finish_delete(pool, card).await,
-            }
+                .map_err(sync_error)?
+            {
+                Some(found) => adopt(pool, card, &found).await,
+                None => finish_delete(pool, card).await,
+            };
         }
     };
     let remote = match session.get(client, &remote_id).await {
