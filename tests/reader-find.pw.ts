@@ -195,6 +195,16 @@ test('finds an attachment by its name and by the text in it, and says which file
   await expect(card).not.toHaveAttribute('data-find-current', '');
 });
 
+test('keeps the find buttons beside the field on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/thread/th-1');
+  await expect(page.locator('h1', { hasText: 'Staging login 500 after deployment' })).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('ControlOrMeta+F');
+  const field = await bar(page).getByRole('searchbox').boundingBox();
+  const close = await bar(page).getByRole('button', { name: 'Close find' }).boundingBox();
+  expect(close!.y).toBeLessThan(field!.y + field!.height);
+});
+
 test('reading a folded message for Find fetches no remote image', async ({ page }) => {
   const remote: string[] = [];
   page.on('request', (request) => {

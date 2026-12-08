@@ -108,8 +108,9 @@ defineExpose({ focus });
   box-shadow: var(--shadow-dropdown);
 }
 
+/* Zero basis: only the file line below may wrap, never the buttons. */
 .thread-find__field {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
 }
 
