@@ -20,13 +20,21 @@ const SKIPPED = new Set(['chore', 'ci', 'test']);
 // GitHub rejects release bodies over 125000 characters.
 const MAX_LENGTH = 100_000;
 
+// A code span, a backtick run that opens none, "<", or a mention.
+const MARKUP = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(`+)|<|(?<!\w)@[\w/-]+(?:\.[\w-]+)*/g;
+
 /**
  * Commit text must neither open an HTML comment (the notes carry the source
  * marker) nor notify whoever an `@word` happens to name.
  * @param {string} text
  */
 function inert(text) {
-  return text.replace(/</g, '&lt;').replace(/(^|[^\w`])(@[\w/-]+(?:\.[\w-]+)*)(?!`)/g, '$1`$2`');
+  return text.replace(MARKUP, (match, span, loose) => {
+    // Entities show literally inside code, but the marker is matched in the raw body.
+    if (span) return match.replaceAll('<!--', '<! --');
+    if (loose) return '\\`'.repeat(loose.length);
+    return match === '<' ? '&lt;' : `\`${match}\``;
+  });
 }
 
 /** @param {Commit[]} commits */
