@@ -2811,8 +2811,8 @@ const handlers: Record<string, Handler> = {
       opened.push(key.id);
     }
     if (opened.length === 0) {
-      if (targets.length === 0) throw new Error('backend.errors.pgpNoPrivateKeys');
-      throw new Error(passphrase ? 'backend.errors.pgpPassphraseMismatch' : 'backend.errors.pgpStoredPassphraseRejected');
+      if (passphrase) throw new Error('backend.errors.pgpPassphraseMismatch');
+      throw new Error(targets.length === 0 ? 'backend.errors.pgpNoPrivateKeys' : 'backend.errors.pgpStoredPassphraseRejected');
     }
     return { unlocked: opened.length, key_ids: opened };
   },
