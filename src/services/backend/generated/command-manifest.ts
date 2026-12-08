@@ -60,6 +60,17 @@ export default {
                 }
             }
         },
+        "ack_pending_share": {
+            "kind": "object",
+            "fields": {
+                "token": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "acknowledge_app_update_flush": {
             "kind": "object",
             "fields": {
@@ -2780,6 +2791,10 @@ export default {
             "fields": {}
         },
         "take_pending_open_with": {
+            "kind": "object",
+            "fields": {}
+        },
+        "take_pending_share": {
             "kind": "object",
             "fields": {}
         },

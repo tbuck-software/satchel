@@ -16,6 +16,7 @@ import type { ConnectionStateDto as WireConnectionStateDto } from './generated/a
 import type { CrashEntry as WireCrashEntry } from './generated/app/commands/crash/CrashEntry';
 import type { BackgroundSyncStatus as WireBackgroundSyncStatus } from './generated/app/commands/background_sync/BackgroundSyncStatus';
 import type { PendingMobileNotification as WirePendingMobileNotification } from './generated/app/commands/mobile_notifications/PendingMobileNotification';
+import type { SharedContent as WireSharedContent } from './generated/app/commands/share_target/SharedContent';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 
@@ -349,4 +350,17 @@ import type { RelayAction } from './generated/app/commands/relay_push/RelayActio
 
 export function backendRelayPush(action: RelayAction, id?: string): Promise<RelayStatus> {
   return invoke<RelayStatus>('relay_push', { action, id: id ?? null });
+}
+
+
+export type BackendSharedContent = WireSharedContent;
+
+/** The share at the head of the native queue, left there until acknowledged; `null` when none. */
+export async function backendTakePendingShare(): Promise<BackendSharedContent | null> {
+  return invoke<BackendSharedContent | null>('take_pending_share');
+}
+
+/** The composer has the share: the native side drops it. Unknown or repeated tokens succeed. */
+export async function backendAckPendingShare(token: string): Promise<void> {
+  return invoke<void>('ack_pending_share', { token });
 }

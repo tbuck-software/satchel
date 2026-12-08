@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
+import type { BackendOutgoingAttachment } from '@/types/composer';
 
 export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
 
@@ -15,6 +16,8 @@ export interface ComposerRequest {
   subject?: string;
   body?: string;
   bodyHtml?: string | null;
+  /** Files that arrive with the request, such as a share from another app. */
+  attachments?: BackendOutgoingAttachment[];
   /**
    * `body` is text the user wrote outside the composer, such as a notification
    * reply, and exists nowhere else until it is saved. The host asks and saves
@@ -129,6 +132,7 @@ export const useComposerStore = defineStore('composer', () => {
       subject: next.subject ?? '',
       body: next.body ?? '',
       bodyHtml: next.bodyHtml ?? null,
+      ...(next.attachments?.length ? { attachments: [...next.attachments] } : {}),
       ...(next.unsavedBody ? { unsavedBody: true } : {}),
       ...(next.replyToMessageId ? { replyToMessageId: next.replyToMessageId } : {}),
     };

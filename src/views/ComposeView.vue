@@ -102,6 +102,7 @@ const props = withDefaults(defineProps<{
   initialBodyUnsaved?: boolean;
   initialBodyHtml?: string | null;
   initialReplyToMessageId?: string | null;
+  initialAttachments?: BackendOutgoingAttachment[];
 }>(), {
   embedded: false,
   mode: 'new',
@@ -115,6 +116,7 @@ const props = withDefaults(defineProps<{
   initialBodyUnsaved: false,
   initialBodyHtml: null,
   initialReplyToMessageId: null,
+  initialAttachments: () => [],
 });
 
 const emit = defineEmits<{
@@ -165,7 +167,12 @@ useTextareaAutosize({ element: writingTextarea, input: writingText });
 useTextareaAutosize({ element: historyTextarea, input: historyText });
 const contextThreadId = ref<string | null>(props.threadId);
 const replyToMessageId = ref<string | null>(null);
-const attachments = ref<BackendOutgoingAttachment[]>([]);
+const attachments = ref<BackendOutgoingAttachment[]>([...props.initialAttachments]);
+
+/** Text or files the request brought that exist nowhere else yet. */
+function startsWithUnsavedContent() {
+  return props.initialBodyUnsaved && (Boolean(props.initialBody.trim()) || props.initialAttachments.length > 0);
+}
 const sending = ref(false);
 const discarding = ref(false);
 const status = ref<ComposerStatus | null>(null);
@@ -597,7 +604,7 @@ const {
   buildInput: () => (activeAccount.value || missingBackupSender.value !== null) && !draftLoadFailed.value
     ? composerDraftInput(currentDraftState())
     : null,
-  initialContentUnsaved: () => props.initialBodyUnsaved && Boolean(props.initialBody.trim()),
+  initialContentUnsaved: () => startsWithUnsavedContent(),
   canSave: () => missingBackupSender.value === null,
   hasMeaningfulContent: hasDraftContent,
   drafts: draftsStore,
@@ -1010,7 +1017,7 @@ onMounted(async () => {
     }
     captureCloseBaseline();
     initialized.value = true;
-    if (props.initialBodyUnsaved && props.initialBody.trim()) localBackup.keep();
+    if (startsWithUnsavedContent()) localBackup.keep();
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }
@@ -1034,7 +1041,9 @@ function sameBackupText(a: ComposerBackupContent, b: ComposerBackupContent) {
 const backupOffer = ref<ComposerBackup | null>(null);
 
 function offerLocalBackup() {
-  const blankNew = startsInRecipients.value && !props.initialSubject && !props.initialBody;
+  // A share's files belong to this composer, not to whichever orphan is lying around.
+  const blankNew = startsInRecipients.value && !props.initialSubject && !props.initialBody
+    && props.initialAttachments.length === 0;
   if (!draftId.value && !blankNew) return;
   const orphan = localBackup.findOrphan(draftId.value);
   if (!orphan) return;

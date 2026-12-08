@@ -28,6 +28,20 @@ describe('composer store', () => {
     });
   });
 
+  it('carries shared attachments into the open request, copied', async () => {
+    const composer = useComposerStore();
+    const shared = [{ filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', inline: false }];
+
+    await composer.open({ mode: 'new', body: 'see attached', attachments: shared, unsavedBody: true });
+    shared.pop();
+
+    expect(composer.request?.attachments).toHaveLength(1);
+    expect(composer.request?.unsavedBody).toBe(true);
+    composer.close();
+    await composer.openEmail(['a@example.org']);
+    expect(composer.request).not.toHaveProperty('attachments');
+  });
+
   it('carries a rescued outbox message with its copies and its HTML body', () => {
     const composer = useComposerStore();
 

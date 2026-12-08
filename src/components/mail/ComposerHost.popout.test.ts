@@ -61,6 +61,7 @@ vi.mock('@/views/ComposeView.vue', () => ({
 
 import ComposerHost from './ComposerHost.vue';
 import { useComposerStore } from '@/stores/composer';
+import { useUiStore } from '@/stores/ui';
 
 async function mountOpenComposer() {
   const wrapper = mount(ComposerHost, { attachTo: document.body });
@@ -213,6 +214,49 @@ describe('a second composer request while one is open', () => {
     expect(composeView.persistDraft).toHaveBeenCalledTimes(1);
     expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
     expect(useComposerStore().request?.mode).toBe('forward');
+    wrapper.unmount();
+  });
+
+  const sharedPdf = [{ filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false }];
+
+  it('saves a file-only share on Back before the composer closes', async () => {
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedBody: true });
+    await flushPromises();
+
+    expect(useUiStore().dismissTopmostOverlay()).toBe(true);
+    await flushPromises();
+
+    expect(composeView.persistDraft).toHaveBeenCalledTimes(1);
+    expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
+    expect(useComposerStore().isOpen).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('keeps a file-only share open when its draft cannot be saved on Back', async () => {
+    composeView.persistDraft.mockResolvedValue(null);
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedBody: true });
+    await flushPromises();
+
+    useUiStore().dismissTopmostOverlay();
+    await flushPromises();
+
+    expect(useComposerStore().isOpen).toBe(true);
+    expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it('asks before another request replaces a file-only share, and saves it', async () => {
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedBody: true });
+    await flushPromises();
+
+    await expect(useComposerStore().openWithOutcome({ mode: 'forward', threadId: 'thread-2' })).resolves.toBe('opened');
+
+    expect(confirm.decide).toHaveBeenCalledTimes(1);
+    expect(composeView.persistDraft).toHaveBeenCalledTimes(1);
+    expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
