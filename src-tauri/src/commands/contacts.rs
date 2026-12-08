@@ -54,6 +54,7 @@ pub struct ContactDto {
     pub frequency: i64,
     pub last_contacted: Option<String>,
     pub notes: Option<String>,
+    pub card_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -71,6 +72,7 @@ impl From<ContactRecord> for ContactDto {
             frequency: record.frequency,
             last_contacted: record.last_contacted,
             notes: record.notes,
+            card_id: record.card_id,
             created_at: record.created_at,
             updated_at: record.updated_at,
         }
@@ -524,9 +526,49 @@ pub async fn search_contacts(
 
 #[tauri::command]
 pub async fn upsert_contact(
+    state: tauri::State<'_, crate::AppState>,
     pool: tauri::State<'_, SqlitePool>,
     input: ContactInput,
 ) -> CommandResult<ContactDto> {
+    // An address that belongs to a card is edited through the card, so the
+    // change is queued for the provider and not overwritten by the next pull.
+    if let Some(email) = normalize_email(&input.email) {
+        let repository = ContactRepository::new(pool.inner());
+        if let Some(card_id) = repository
+            .find_by_email(&email)
+            .await?
+            .and_then(|contact| contact.card_id)
+        {
+            let card =
+                satchel_core::contact_cards::writeback::get_card(pool.inner(), &card_id).await?;
+            let mut fields = card.fields;
+            if let Some(name) = input
+                .display_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+            {
+                fields.display_name = Some(name);
+            }
+            if let Some(notes) = input.notes.clone() {
+                fields.notes = Some(notes);
+            }
+            satchel_core::contact_cards::writeback::save_card(
+                pool.inner(),
+                &state.queue,
+                satchel_core::contact_cards::writeback::SaveCard {
+                    id: Some(card_id),
+                    account_id: None,
+                    fields,
+                },
+            )
+            .await?;
+            return repository
+                .get_by_email(&email)
+                .await
+                .map(Into::into)
+                .map_err(Into::into);
+        }
+    }
     ContactRepository::new(pool.inner())
         .upsert(ContactUpsertRequest {
             id: input.id,
@@ -572,7 +614,26 @@ async fn prepare_contact_avatar_override(
 }
 
 #[tauri::command]
-pub async fn delete_contact(pool: tauri::State<'_, SqlitePool>, id: String) -> CommandResult<()> {
+pub async fn delete_contact(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    id: String,
+) -> CommandResult<()> {
+    // The row of a card's address takes the whole card with it.
+    let card_id: Option<String> = sqlx::query_scalar("SELECT card_id FROM contacts WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(pool.inner())
+        .await
+        .map_err(|error| CommandError::from(ContactError::Persistence(error)))?
+        .flatten();
+    if let Some(card_id) = card_id {
+        return Ok(satchel_core::contact_cards::writeback::delete_card(
+            pool.inner(),
+            &state.queue,
+            &card_id,
+        )
+        .await?);
+    }
     ContactRepository::new(pool.inner())
         .delete(&id)
         .await
@@ -635,6 +696,18 @@ pub async fn sync_provider_address_books(pool: &SqlitePool) -> Result<usize, Acc
                     store_provider_address_book(pool, provider, &account.id, emails).await;
                     refreshed += 1;
                 }
+                // The whole cards, so a contact can be edited and written back.
+                if let Err(error) = satchel_core::contact_cards::sync::pull_oauth_account(
+                    pool,
+                    &account.id,
+                    provider,
+                    &satchel_core::contact_cards::writeback::Endpoints::default(),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, account_id = %account.id,
+                        "contact card refresh failed");
+                }
             }
             Err(error) => {
                 tracing::warn!(error = %error, account_id = %account.id,
@@ -671,10 +744,7 @@ async fn fetch_current_contacts(
 ) -> Result<(String, ProviderContacts), String> {
     let config = current.await.map_err(|err| err.encoded())?;
     if matches!(provider, OAuthProvider::Gmail)
-        && crate::utils::oauth::google_scope_granted(
-            &config,
-            crate::utils::oauth::GOOGLE_CONTACTS_SCOPE,
-        ) == Some(false)
+        && crate::utils::oauth::google_contacts_read_granted(&config) == Some(false)
     {
         // Access to contacts was withdrawn: stop counting what it once showed.
         return Ok((
