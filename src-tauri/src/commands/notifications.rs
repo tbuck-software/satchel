@@ -923,6 +923,17 @@ async fn claim_mail_notifications(
         trim_notification_outbox(pool).await;
     }
     expire_policy_backlog(pool, &now).await?;
+    // With notifications off nothing may wait for a later banner, so the rows a
+    // session cutoff would skip are claimed now and settled as declined.
+    let preferences = load_preferences(pool).await;
+    let cutoff = match cutoff {
+        SessionCutoff::Skip(_)
+            if !preferences.enabled || preferences.scope.eq_ignore_ascii_case("off") =>
+        {
+            SessionCutoff::None
+        }
+        other => other,
+    };
     if let SessionCutoff::Dismiss(session_started_at) = cutoff {
         sqlx::query(
         "UPDATE notification_outbox
@@ -1709,6 +1720,46 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn mail_arriving_while_notifications_are_off_is_never_posted_later() {
+        let pool = notification_pool(None).await;
+        setting(&pool, "notifications.enabled", "false").await;
+        let date = (chrono::Utc::now() - chrono::TimeDelta::minutes(1)).to_rfc3339();
+        insert_message(&pool, "cold", &date).await;
+        // The headless worker claims the row (webhooks need it) and settles it.
+        let shown = super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap();
+        assert!(shown.is_empty(), "no banner while off");
+        assert_eq!(reason_of(&pool, "cold").await, reason::SETTING_DISABLED);
+
+        setting(&pool, "notifications.enabled", "true").await;
+        assert!(super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+        let (left,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM notification_outbox WHERE state IN ('pending', 'dispatching')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "nothing waits for a later banner");
+    }
+
+    #[tokio::test]
+    async fn foreground_reconciliation_claims_the_catchup_the_cutoff_skips_while_off() {
+        let start = "2026-10-12T10:00:00Z";
+        let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
+        insert_message(&pool, "catchup", "2026-10-12T09:59:59Z").await;
+        setting(&pool, "notifications.scope", "off").await;
+        let claimed = claim_mail_notifications(&pool, None, SessionCutoff::Skip(start))
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 1, "published to automations");
+        assert!(claimed[0].suppressed.is_some(), "but without a banner");
     }
 
     #[tokio::test]

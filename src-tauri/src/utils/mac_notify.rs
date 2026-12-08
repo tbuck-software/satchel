@@ -736,8 +736,8 @@ enum ThreadAction {
 fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
     tauri::async_runtime::spawn(async move {
         use crate::commands::threads::{
-            archive_threads_inner, set_threads_read, trash_threads, ThreadIdsInput,
-            UpdateThreadsReadInput,
+            archive_threads_inner, committed_changes, set_threads_read, trash_threads,
+            ThreadIdsInput, UpdateThreadsReadInput,
         };
 
         let pool = app.state::<sqlx::SqlitePool>();
@@ -748,32 +748,34 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
             ThreadAction::Archive => {
                 archive_threads_inner(&pool, &state, ThreadIdsInput { thread_ids: ids })
                     .await
-                    .map(|_| ())
+                    .map(|outcome| committed_changes(&outcome.committed))
             }
             ThreadAction::Trash => trash_threads(pool, state, ThreadIdsInput { thread_ids: ids })
                 .await
-                .map(|_| ()),
-            ThreadAction::MarkRead => {
-                set_threads_read(
-                    pool,
-                    state,
-                    UpdateThreadsReadInput {
-                        thread_ids: ids,
-                        is_read: true,
-                    },
-                )
-                .await
-            }
+                .map(|receipt| committed_changes(&receipt.committed)),
+            ThreadAction::MarkRead => set_threads_read(
+                pool,
+                state,
+                UpdateThreadsReadInput {
+                    thread_ids: ids,
+                    is_read: true,
+                },
+            )
+            .await
+            .map(|()| Vec::new()),
         };
 
         match result {
-            Ok(()) => {
+            Ok(changes) => {
                 dismiss_threads(vec![thread_id.clone()]);
-                // Through the bus so webhooks and plugins hear it; no state is
-                // claimed, since it would have to be read after the commit.
-                app.state::<crate::AppState>().events.publish(
-                    crate::events::bus::AppEvent::ThreadsUpdated(vec![thread_id.clone()]),
-                );
+                // Through the bus so webhooks and plugins hear it, with the
+                // state the operation committed. A read mark has no state.
+                let event = if changes.is_empty() {
+                    crate::events::bus::AppEvent::ThreadsUpdated(vec![thread_id.clone()])
+                } else {
+                    crate::events::bus::AppEvent::ThreadsChanged(changes)
+                };
+                app.state::<crate::AppState>().events.publish(event);
             }
             Err(err) => {
                 tracing::error!(target: "notify", "quick action failed: {err}");

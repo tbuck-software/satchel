@@ -442,7 +442,7 @@ pub(crate) async fn archive_threads_inner(
     pool: &SqlitePool,
     state: &AppState,
     input: ThreadIdsInput,
-) -> CommandResult<Vec<String>> {
+) -> CommandResult<satchel_core::mail_actions::MoveOutcome> {
     // A move a later batch stopped still archived its first batches; the
     // quick action reports those, so their `thread:updated` goes out.
     let outcome = satchel_core::mail_actions::move_threads_reporting(
@@ -459,7 +459,22 @@ pub(crate) async fn archive_threads_inner(
             "Done from a notification archived only part of its threads"
         );
     }
-    Ok(outcome.queued)
+    Ok(outcome)
+}
+
+/// The bus announcement for threads a move committed, with the state it left them in.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn committed_changes(
+    committed: &[satchel_core::mail_actions::CommittedThread],
+) -> Vec<crate::events::bus::ThreadChange> {
+    committed
+        .iter()
+        .map(|thread| crate::events::bus::ThreadChange {
+            id: thread.thread_id.clone(),
+            workflow_state: Some(thread.workflow_state.clone()),
+            snooze_until: thread.snooze_until.clone(),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -918,7 +933,7 @@ mod tests {
         .expect("fixture");
         let state = AppState::default();
 
-        archive_threads_inner(
+        let outcome = archive_threads_inner(
             &pool,
             &state,
             ThreadIdsInput {
@@ -927,6 +942,22 @@ mod tests {
         )
         .await
         .expect("archive");
+        // What the macOS action publishes: the state the archive committed.
+        let announced = committed_changes(&outcome.committed);
+        assert_eq!(
+            announced
+                .iter()
+                .map(|c| (
+                    c.id.as_str(),
+                    c.workflow_state.as_deref(),
+                    c.snooze_until.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("thread-a", Some("done"), None),
+                ("thread-b", Some("done"), None)
+            ]
+        );
 
         let states: Vec<(String, String)> =
             sqlx::query_as("SELECT id, COALESCE(workflow_state, '') FROM threads ORDER BY id")
@@ -1007,7 +1038,16 @@ mod tests {
         .await;
         satchel_core::mail_actions::set_move_batch_threads_for_tests(None);
 
-        let queued = queued.expect("the first batch committed");
+        let outcome = queued.expect("the first batch committed");
+        // Only the batch that committed is announced.
+        assert_eq!(
+            committed_changes(&outcome.committed)
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["thread-a"]
+        );
+        let queued = outcome.queued;
         let queued_threads: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT thread FROM (
                  SELECT COALESCE(json_extract(payload, '$.workflow_thread_id'), t.value ->> '$.thread_id') AS thread

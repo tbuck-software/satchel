@@ -256,27 +256,35 @@ const folderChoices = computed(() => {
 });
 
 function senderList(): string[] {
-  return form.value.senders.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
+  return form.value.senders.split('\n').map((entry) => entry.trim()).filter(Boolean);
 }
 
 const sameSet = (left: string[], right: string[]) =>
   left.length === right.length && [...left].sort().join('\n') === [...right].sort().join('\n');
+
+/**
+ * Whether the filter fields differ from what is stored, or an unreadable one
+ * was repaired. Only then is a filter sent; an unrelated save leaves it alone.
+ */
+const filterEdited = computed(() => {
+  const stored = editing.value;
+  if (!stored) return true;
+  const filter = filterOf(stored);
+  if (filter === null) return !filterUnreadable.value;
+  return filterUnreadable.value
+    || !sameSet(form.value.accountIds, filter.account_ids)
+    || !sameSet(form.value.folderIds, filter.folders)
+    || !sameSet(senderList(), filter.senders);
+});
 
 /** The test posts with what is stored, so unsaved edits to any of it must be saved first. */
 const testNeedsSave = computed(() => {
   const stored = editing.value;
   if (!stored) return false;
   const secretChanged = dropSecret.value || (Boolean(freshSecret.value) && sign.value && !freshSecretStored.value);
-  const filter = filterOf(stored);
-  const filterChanged = filter === null
-    ? !filterUnreadable.value
-    : filterUnreadable.value
-      || !sameSet(form.value.accountIds, filter.account_ids)
-      || !sameSet(form.value.folderIds, filter.folders)
-      || !sameSet(senderList(), filter.senders);
   return form.value.url.trim() !== stored.url
     || secretChanged
-    || filterChanged
+    || filterEdited.value
     || !sameSet(form.value.events, eventList(stored))
     || form.value.includePreview !== (stored.include_preview !== 0);
 });
@@ -298,7 +306,9 @@ async function save() {
       // A stored secret stays unless it is replaced or dropped here.
       secret: sign.value ? freshSecret.value ?? undefined : undefined,
       clearSecret: dropSecret.value || undefined,
-      filter: { account_ids: form.value.accountIds, senders: senderList(), folders: form.value.folderIds },
+      ...(filterEdited.value
+        ? { filter: { account_ids: form.value.accountIds, senders: senderList(), folders: form.value.folderIds } }
+        : {}),
       includePreview: form.value.includePreview,
     });
     await load();

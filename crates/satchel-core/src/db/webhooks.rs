@@ -33,8 +33,12 @@ enum SenderRule {
 
 fn parse_sender_rule(raw: &str) -> Option<SenderRule> {
     let value = raw.trim().to_lowercase();
-    let usable =
-        |part: &str| !part.is_empty() && !part.contains(char::is_whitespace) && !part.contains('@');
+    // Stray delimiters (`@example.org,`) make a rule unreadable, not a domain.
+    let usable = |part: &str| {
+        !part.is_empty()
+            && !part.contains(char::is_whitespace)
+            && !part.contains(['@', ',', ';', '<', '>', '"'])
+    };
     if let Some(domain) = value.strip_prefix('@') {
         return usable(domain).then(|| SenderRule::Domain(domain.to_owned()));
     }
@@ -442,7 +446,7 @@ impl<'a> WebhookRepository<'a> {
         let now = chrono::Utc::now();
         let result = sqlx::query(
             "DELETE FROM webhook_deliveries
-             WHERE (status = 'delivered' AND updated_at < ?)
+             WHERE (status IN ('delivered', 'superseded') AND updated_at < ?)
                 OR (status = 'failed' AND updated_at < ?)",
         )
         .bind((now - chrono::Duration::days(7)).to_rfc3339())
@@ -690,12 +694,29 @@ impl<'a> WebhookRepository<'a> {
     /// deleted or rewritten meanwhile is never sent from this batch.
     pub async fn load_due(&self) -> Result<Vec<DueWebhookDelivery>, WebhookError> {
         let now = chrono::Utc::now();
-        // A claim left behind by a crash mid-request is retried.
+        // A claim left behind by a crash mid-request is retried, unless the
+        // webhook's settings moved on meanwhile: then it is superseded, not
+        // left pending where nothing would ever take it.
+        let stale = (now - chrono::Duration::minutes(10)).to_rfc3339();
+        for (status, matches) in [("pending", "="), ("superseded", "<>")] {
+            sqlx::query(&format!(
+                "UPDATE webhook_deliveries SET status = '{status}', updated_at = ?
+                 WHERE status = 'sending' AND updated_at < ?
+                   AND config_revision {matches} (SELECT config_revision FROM local_webhooks
+                                                   WHERE id = webhook_id)"
+            ))
+            .bind(now.to_rfc3339())
+            .bind(&stale)
+            .execute(self.pool)
+            .await?;
+        }
         sqlx::query(
-            "UPDATE webhook_deliveries SET status = 'pending'
-             WHERE status = 'sending' AND updated_at < ?",
+            "UPDATE webhook_deliveries SET status = 'superseded', updated_at = ?
+             WHERE status = 'pending'
+               AND config_revision <> (SELECT config_revision FROM local_webhooks
+                                       WHERE id = webhook_id)",
         )
-        .bind((now - chrono::Duration::minutes(10)).to_rfc3339())
+        .bind(now.to_rfc3339())
         .execute(self.pool)
         .await?;
         sqlx::query_as::<_, DueWebhookDeliveryRow>(

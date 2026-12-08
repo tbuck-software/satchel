@@ -1103,7 +1103,7 @@ async fn a_pending_delivery_of_an_older_revision_is_superseded_at_the_claim() {
 }
 
 #[tokio::test]
-async fn a_delimiter_only_sender_rule_stays_unreadable_through_a_rename() {
+async fn a_sender_rule_with_stray_delimiters_stays_unreadable_through_a_rename() {
     let pool = pool().await;
     let repo = WebhookRepository::new(&pool);
     let saved = repo
@@ -1116,7 +1116,10 @@ async fn a_delimiter_only_sender_rule_stays_unreadable_through_a_rename() {
         ))
         .await
         .unwrap();
-    set_filter(&pool, &saved.id, r#"{"senders":[","]}"#).await;
+    assert!(WebhookFilter::parse(r#"{"senders":["@example.org,"]}"#).is_none());
+    assert!(WebhookFilter::parse(r#"{"senders":["a@example.org;"]}"#).is_none());
+    assert!(WebhookFilter::parse(r#"{"senders":["@example.org"]}"#).is_some());
+    set_filter(&pool, &saved.id, r#"{"senders":["@example.org,"]}"#).await;
     let listed = repo.list().await.unwrap();
     assert!(listed[0].filter.is_none(), "reported as unreadable");
 
@@ -1133,6 +1136,7 @@ async fn a_delimiter_only_sender_rule_stays_unreadable_through_a_rename() {
     let listed = repo.list().await.unwrap();
     assert_eq!(listed[0].name, "renamed");
     assert!(listed[0].filter.is_none());
+    assert_eq!(listed[0].filter_json, r#"{"senders":["@example.org,"]}"#);
     repo.enqueue_deliveries(
         "message.received",
         "k",
@@ -1141,4 +1145,69 @@ async fn a_delimiter_only_sender_rule_stays_unreadable_through_a_rename() {
     .await
     .unwrap();
     assert!(payloads(&pool, &saved.id).await.is_empty());
+}
+
+#[tokio::test]
+async fn crash_recovery_supersedes_a_claim_whose_settings_changed_and_prunes_it() {
+    let pool = pool().await;
+    insert_webhook(&pool, "wh", "https://h.example/in", "[]", 1, None, "t").await;
+    insert_delivery(
+        &pool,
+        "same",
+        "wh",
+        0,
+        "sending",
+        "2020-01-01",
+        "2020-01-01",
+    )
+    .await;
+    insert_delivery(
+        &pool,
+        "moved",
+        "wh",
+        0,
+        "sending",
+        "2020-01-01",
+        "2020-01-01",
+    )
+    .await;
+    sqlx::query("UPDATE webhook_deliveries SET config_revision = 4 WHERE id = 'moved'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE local_webhooks SET config_revision = 4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE webhook_deliveries SET config_revision = 3 WHERE id = 'same'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let repo = WebhookRepository::new(&pool);
+    // `same` was built for revision 3, `moved` for the current 4: the older
+    // one is the stale one.
+    let due = repo.load_due().await.unwrap();
+    assert_eq!(
+        due.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["moved"]
+    );
+    let status = |id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT status FROM webhook_deliveries WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(status("same").await, "superseded");
+    assert_eq!(status("moved").await, "pending");
+    // Nothing is left behind as pending for a revision that is gone, and the
+    // superseded row ages out with the delivered ones.
+    sqlx::query("UPDATE webhook_deliveries SET updated_at = '2020-01-01' WHERE id = 'same'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(repo.prune().await.unwrap(), 1);
 }
