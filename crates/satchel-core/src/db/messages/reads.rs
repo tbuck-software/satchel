@@ -47,6 +47,7 @@ struct StoredMessagePreviewRow {
     date: Option<String>,
     is_read: Option<i64>,
     is_draft: Option<i64>,
+    source_kind: Option<String>,
 }
 
 /// Read data needed by the app to map and render a full message.
@@ -101,6 +102,8 @@ pub struct MessagePreviewRecord {
     pub date: Option<String>,
     pub is_read: Option<i64>,
     pub is_draft: Option<i64>,
+    /// `rss`, `script` or `webhook` for items from a source; `None` for mail.
+    pub source_kind: Option<String>,
 }
 
 impl From<StoredMessageRow> for MessageReadRecord {
@@ -151,6 +154,7 @@ impl From<StoredMessagePreviewRow> for MessagePreviewRecord {
             date: row.date,
             is_read: row.is_read,
             is_draft: row.is_draft,
+            source_kind: row.source_kind,
         }
     }
 }
@@ -168,9 +172,9 @@ const MESSAGE_READ_PROJECTION: &str = "messages.id, messages.remote_uidvalidity,
 /// The preview projection intentionally leaves out bodies and every unbounded
 /// payload, `source_payload` included: the only consumer renders it next to a
 /// loaded body, and it arrives with that body.
-const MESSAGE_PREVIEW_COLUMNS: &str = "id, remote_uidvalidity, thread_id, subject, snippet, from_address, from_name, to_addresses, cc_addresses, reply_to, date, is_read, is_draft";
+const MESSAGE_PREVIEW_COLUMNS: &str = "id, remote_uidvalidity, thread_id, subject, snippet, from_address, from_name, to_addresses, cc_addresses, reply_to, date, is_read, is_draft, source_kind";
 
-const MESSAGE_PREVIEW_PROJECTION: &str = "messages.id, messages.remote_uidvalidity, messages.thread_id, messages.subject, messages.snippet, messages.from_address, messages.from_name, messages.to_addresses, messages.cc_addresses, messages.reply_to, messages.date, messages.is_read, CASE WHEN messages.is_draft = 1 AND LOWER(TRIM(folders.folder_type)) <> 'trash' THEN 1 ELSE 0 END AS is_draft";
+const MESSAGE_PREVIEW_PROJECTION: &str = "messages.id, messages.remote_uidvalidity, messages.thread_id, messages.subject, messages.snippet, messages.from_address, messages.from_name, messages.to_addresses, messages.cc_addresses, messages.reply_to, messages.date, messages.is_read, CASE WHEN messages.is_draft = 1 AND LOWER(TRIM(folders.folder_type)) <> 'trash' THEN 1 ELSE 0 END AS is_draft, (SELECT a.kind FROM accounts a WHERE a.id = messages.account_id AND a.kind <> 'email') AS source_kind";
 
 /// Computes the identity used to collapse provider copies of one message.
 /// Synthetic IMAP Message-IDs are local implementation details, so they fall
