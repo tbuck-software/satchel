@@ -1,0 +1,162 @@
+{
+  "en": {
+    "backend": {
+      "errors": {
+        "oauthRulesPermissionRequired": "The permission to manage server rules was not granted. Allow it to run rules on the provider's server.",
+        "serverRules": {
+          "scopeMissing": "The provider needs your permission to manage rules. Grant it in the account's sign-in.",
+          "remoteRejected": "The provider rejected this rule.",
+          "syncFailed": "The rules could not be sent to the provider. Satchel tries again.",
+          "unsupported": "This account's provider has no server rules."
+        }
+      }
+    },
+    "settings": {
+      "apiRules": {
+        "title": "Server rules",
+        "hint": "Run your rules at the provider, so they also work while Satchel is closed.",
+        "gmailHint": "Gmail filters match whole words, not parts of words, and Gmail applies every filter that matches: a mail that two moving rules match gets both labels.",
+        "outlookHint": "Outlook rules need every condition to match, so a rule that matches on any of several conditions stays in Satchel. Starring and moving without a copy stay in Satchel too.",
+        "status": {
+          "off": "Off",
+          "active": "Active",
+          "syncing": "Syncing",
+          "permission": "Needs permission",
+          "failed": "Failed"
+        },
+        "synced": "{count} rules run at the provider",
+        "lastSync": "Synced {time}",
+        "turnOn": "Turn on",
+        "turnOff": "Turn off",
+        "syncNow": "Sync now",
+        "permissionTitle": "Satchel needs permission to manage your rules",
+        "permissionDetail": "Sign in again and allow rule management. Nothing else about the account changes.",
+        "grant": "Grant permission",
+        "forwardsVerified": "Rules can forward to the addresses Gmail has verified: {addresses}.",
+        "forwardsNone": "Gmail has no verified forwarding address, so rules that forward stay in Satchel. Add one in Gmail's settings first.",
+        "foreignTitle": "Other rules at the provider",
+        "foreignHint": "Created elsewhere. Satchel lists them and leaves them as they are.",
+        "unnamed": "Unnamed rule",
+        "disabled": "Off",
+        "notInSatchel": "Satchel rules cannot say this",
+        "notInSatchelNote": "Parts marked in colour cannot be a Satchel rule.",
+        "fact": {
+          "from": "From",
+          "to": "To",
+          "subject": "Subject",
+          "body": "Body",
+          "query": "Search",
+          "negatedQuery": "Not matching",
+          "hasAttachment": "Has an attachment",
+          "excludeChats": "Not chats",
+          "size": "Size",
+          "exceptions": "With exceptions",
+          "importance": "Importance",
+          "other": "{name}",
+          "move_to_folder": "Move to",
+          "label": "Add label",
+          "star": "Star",
+          "markRead": "Mark read",
+          "archive": "Skip the inbox",
+          "delete": "Delete",
+          "spam": "Mark as spam",
+          "important": "Mark important",
+          "notImportant": "Never important",
+          "neverSpam": "Never spam",
+          "category": "Category",
+          "removeLabel": "Remove label",
+          "forward": "Forward to",
+          "stopProcessingRules": "Stop processing rules"
+        }
+      },
+      "rules": {
+        "placement": {
+          "refused": "{account} refused this rule: {reason}",
+          "reasonForwardUnverified": "Gmail forwards only to verified forwarding addresses; this address is not one.",
+          "reasonAnyCondition": "Outlook rules need every condition to match; “any of” runs only in Satchel.",
+          "reasonCharacters": "Quotes and backslashes cannot be sent to the provider, so this rule runs only in Satchel."
+        }
+      }
+    }
+  },
+  "de": {
+    "backend": {
+      "errors": {
+        "oauthRulesPermissionRequired": "Die Berechtigung für Serverregeln wurde nicht erteilt. Erlaube sie, damit Regeln beim Anbieter laufen.",
+        "serverRules": {
+          "scopeMissing": "Der Anbieter braucht deine Erlaubnis, Regeln zu verwalten. Erteile sie in der Anmeldung des Kontos.",
+          "remoteRejected": "Der Anbieter hat diese Regel abgelehnt.",
+          "syncFailed": "Die Regeln konnten nicht an den Anbieter gesendet werden. Satchel versucht es erneut.",
+          "unsupported": "Der Anbieter dieses Kontos kennt keine Serverregeln."
+        }
+      }
+    },
+    "settings": {
+      "apiRules": {
+        "title": "Serverregeln",
+        "hint": "Führe deine Regeln beim Anbieter aus, damit sie auch bei geschlossenem Satchel greifen.",
+        "gmailHint": "Gmail-Filter treffen auf ganze Wörter, nicht auf Wortteile, und Gmail wendet jeden passenden Filter an: Eine Mail, die zwei verschiebende Regeln trifft, bekommt beide Labels.",
+        "outlookHint": "Outlook-Regeln verlangen, dass alle Bedingungen zutreffen; eine Regel mit „eine von mehreren“ bleibt in Satchel. Sternen und Verschieben ohne Kopie bleiben ebenfalls in Satchel.",
+        "status": {
+          "off": "Aus",
+          "active": "Aktiv",
+          "syncing": "Gleicht ab",
+          "permission": "Braucht Erlaubnis",
+          "failed": "Fehlgeschlagen"
+        },
+        "synced": "{count} Regeln laufen beim Anbieter",
+        "lastSync": "Abgeglichen {time}",
+        "turnOn": "Einschalten",
+        "turnOff": "Ausschalten",
+        "syncNow": "Jetzt abgleichen",
+        "permissionTitle": "Satchel braucht die Erlaubnis, deine Regeln zu verwalten",
+        "permissionDetail": "Melde dich neu an und erlaube die Regelverwaltung. Sonst ändert sich nichts am Konto.",
+        "grant": "Erlaubnis erteilen",
+        "forwardsVerified": "Regeln können an Adressen weiterleiten, die Gmail bestätigt hat: {addresses}.",
+        "forwardsNone": "Gmail kennt keine bestätigte Weiterleitungsadresse; Regeln mit Weiterleitung bleiben daher in Satchel. Lege zuerst in den Gmail-Einstellungen eine an.",
+        "foreignTitle": "Andere Regeln beim Anbieter",
+        "foreignHint": "Anderswo angelegt. Satchel zeigt sie an und lässt sie unverändert.",
+        "unnamed": "Regel ohne Namen",
+        "disabled": "Aus",
+        "notInSatchel": "Das können Satchel-Regeln nicht ausdrücken",
+        "notInSatchelNote": "Farbig markierte Teile können keine Satchel-Regel sein.",
+        "fact": {
+          "from": "Von",
+          "to": "An",
+          "subject": "Betreff",
+          "body": "Text",
+          "query": "Suche",
+          "negatedQuery": "Trifft nicht zu",
+          "hasAttachment": "Hat einen Anhang",
+          "excludeChats": "Keine Chats",
+          "size": "Größe",
+          "exceptions": "Mit Ausnahmen",
+          "importance": "Wichtigkeit",
+          "other": "{name}",
+          "move_to_folder": "Verschieben nach",
+          "label": "Label hinzufügen",
+          "star": "Sternen",
+          "markRead": "Als gelesen markieren",
+          "archive": "Posteingang überspringen",
+          "delete": "Löschen",
+          "spam": "Als Spam markieren",
+          "important": "Als wichtig markieren",
+          "notImportant": "Nie wichtig",
+          "neverSpam": "Nie Spam",
+          "category": "Kategorie",
+          "removeLabel": "Label entfernen",
+          "forward": "Weiterleiten an",
+          "stopProcessingRules": "Weitere Regeln nicht anwenden"
+        }
+      },
+      "rules": {
+        "placement": {
+          "refused": "{account} hat diese Regel abgelehnt: {reason}",
+          "reasonForwardUnverified": "Gmail leitet nur an bestätigte Weiterleitungsadressen weiter; diese Adresse gehört nicht dazu.",
+          "reasonAnyCondition": "Outlook-Regeln verlangen, dass alle Bedingungen zutreffen; „eine von“ läuft nur in Satchel.",
+          "reasonCharacters": "Anführungszeichen und Backslashes lassen sich nicht an den Anbieter senden; die Regel läuft nur in Satchel."
+        }
+      }
+    }
+  }
+}

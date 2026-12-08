@@ -204,7 +204,24 @@ function refreshPlacementsSoon() {
 
 onBeforeUnmount(() => window.clearTimeout(placementTimer));
 
-const serverRulesOn = computed(() => serverRules.value?.accounts.some((account) => account.enabled) ?? false);
+const serverRulesOn = computed(() => (serverRules.value?.accounts.some((account) => account.enabled) ?? false)
+  || (serverRules.value?.api_accounts.some((account) => account.enabled) ?? false));
+
+function accountName(id: string): string {
+  const overview = serverRules.value;
+  return overview?.accounts.find((account) => account.account_id === id)?.display_name
+    ?? overview?.api_accounts.find((account) => account.account_id === id)?.display_name
+    ?? id;
+}
+
+/** What the provider said about a rule it refused, per account. */
+function serverErrors(rule: BackendRule): string[] {
+  const placement = serverRules.value?.rules.find((entry) => entry.rule_id === rule.id);
+  return (placement?.errors ?? []).map((entry) => t('settings.rules.placement.refused', {
+    account: accountName(entry.account_id),
+    reason: backendErrorLabel({ key: entry.message_key }),
+  }));
+}
 
 interface RuleBadge { server: boolean; label: string; title: string }
 
@@ -212,9 +229,7 @@ function placementBadge(rule: BackendRule): RuleBadge | null {
   if (!serverRulesOn.value || !rule.is_active) return null;
   const placement = serverRules.value?.rules.find((entry) => entry.rule_id === rule.id);
   if (placement && placement.server_account_ids.length > 0) {
-    const names = placement.server_account_ids
-      .map((id) => serverRules.value?.accounts.find((account) => account.account_id === id)?.display_name ?? id)
-      .join(', ');
+    const names = placement.server_account_ids.map(accountName).join(', ');
     return {
       server: true,
       label: t('settings.rules.placement.server'),
@@ -237,6 +252,9 @@ function localReason(placement: Placement | undefined): string {
 
 function reasonText(reason: LocalReason): string {
   if (reason.kind === 'folder') return t('settings.ruleActions.reasonFolder');
+  if (reason.kind === 'action' && reason.detail === 'forward_unverified') {
+    return t('settings.rules.placement.reasonForwardUnverified');
+  }
   if (reason.kind === 'action') {
     const kind = reason.detail as ActionKind | null;
     const action = kind && kind in actionLabels.value ? actionLabels.value[kind] : reason.detail ?? '';
@@ -245,6 +263,8 @@ function reasonText(reason: LocalReason): string {
   if (reason.kind === 'extension') {
     return t('settings.rules.placement.reasonExtension', { extension: reason.detail ?? '' });
   }
+  if (reason.kind === 'condition' && reason.detail === 'any') return t('settings.rules.placement.reasonAnyCondition');
+  if (reason.kind === 'condition' && reason.detail === 'characters') return t('settings.rules.placement.reasonCharacters');
   if (reason.kind === 'condition') return t('settings.rules.placement.reasonCondition');
   return t('settings.rules.placement.reasonOther');
 }
@@ -584,6 +604,9 @@ onMounted(() => {
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
             <AppButton size="sm" @click="void resumeForwarding(rule)">{{ $t('settings.ruleActions.forwardResume') }}</AppButton>
+          </p>
+          <p v-for="refusal in serverErrors(rule)" :key="refusal" role="alert" class="rule-notice" data-testid="rule-server-error">
+            {{ refusal }}
           </p>
           <p v-if="rule.server_forward_skips > 0" class="field-hint" data-testid="rule-server-skips">
             {{ $t('settings.ruleActions.serverSkips', rule.server_forward_skips) }}

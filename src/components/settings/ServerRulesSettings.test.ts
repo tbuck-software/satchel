@@ -60,7 +60,7 @@ beforeEach(() => {
 });
 
 it('turns server rules on without taking over another script', async () => {
-  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [account()], rules: [] });
+  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [account()], api_accounts: [], rules: [] });
   backend.backendEnableServerRules.mockResolvedValue({
     accounts: [account({ enabled: true, consent_script: 'roundcube' })],
     rules: [],
@@ -109,7 +109,7 @@ it('offers no wrapper when the server lacks include, and keeps rules local on re
     accounts: [account({ enabled: true, consent_script: 'main', include_available: false })],
     rules: [],
   });
-  backend.backendDisableServerRules.mockResolvedValue({ accounts: [account()], rules: [] });
+  backend.backendDisableServerRules.mockResolvedValue({ accounts: [account()], api_accounts: [], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
   expect(wrapper.findAll('button').some((b) => b.text() === 'Run both')).toBe(false);
@@ -155,7 +155,7 @@ it('signs in to a server on another domain only after the person accepts it', as
     accounts: [account({ availability: 'unavailable', suggested_host: 'sieve.hoster.net', suggested_port: 4190, suggested_tls: 'starttls' })],
     rules: [],
   });
-  backend.backendSetServerRulesEndpoint.mockResolvedValue({ accounts: [account()], rules: [] });
+  backend.backendSetServerRulesEndpoint.mockResolvedValue({ accounts: [account()], api_accounts: [], rules: [] });
   backend.backendDetectServerRules.mockResolvedValue({ accounts: [account({ host: 'sieve.hoster.net', source: 'override' })], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
@@ -190,7 +190,7 @@ it('offers a turn-off without the server only after a failed one, and asks first
   });
   backend.backendDisableServerRules
     .mockRejectedValueOnce(new Error('unreachable'))
-    .mockResolvedValueOnce({ accounts: [account()], rules: [] });
+    .mockResolvedValueOnce({ accounts: [account()], api_accounts: [], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
   const force = 'Turn off without contacting the server';

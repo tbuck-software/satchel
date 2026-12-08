@@ -106,6 +106,7 @@ it('marks each active rule as running on the server or staying local, with the r
   ]);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [{ account_id: 'acc', display_name: 'Work', email: 'me@example.com', enabled: true, server_active: true }],
+    api_accounts: [],
     rules: [
       { rule_id: 'r-server', server_account_ids: ['acc'], local_reason: null, pending: false },
       { rule_id: 'r-local', server_account_ids: [], local_reason: { kind: 'action', detail: 'set_state' }, pending: false },
@@ -124,7 +125,7 @@ it('shows no placement badges while no account has server rules on', async () =>
   backend.backendListRules.mockResolvedValue([
     { id: 'r', name: 'Any', priority: 0, is_active: true, trigger_config: { from_contains: 'x' }, actions: ['mark_read'] },
   ]);
-  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [{ account_id: 'acc', enabled: false }], rules: [] });
+  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [{ account_id: 'acc', enabled: false }], api_accounts: [], rules: [] });
   const wrapper = mount(RuleBuilder);
   await flushPromises();
   expect(wrapper.find('[data-testid="rule-placement"]').exists()).toBe(false);
@@ -207,6 +208,7 @@ it('marks each saved action as running on the server, pending or staying local',
   }]);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [{ account_id: 'work', display_name: 'Work', email: 'me@work.example.test', enabled: true, server_active: true }],
+    api_accounts: [],
     rules: [{
       rule_id: 'r', server_account_ids: [], pending: false,
       local_reason: null,

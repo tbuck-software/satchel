@@ -1,12 +1,20 @@
 import type { ServerRulesOverviewDto as WireServerRulesOverviewDto } from './generated/app/commands/server_rules/ServerRulesOverviewDto';
 import type { ServerRulesAccountDto as WireServerRulesAccountDto } from './generated/app/commands/server_rules/ServerRulesAccountDto';
 import type { RulePlacementDto as WireRulePlacementDto } from './generated/app/commands/server_rules/RulePlacementDto';
+import type { ApiRulesAccountDto as WireApiRulesAccountDto } from './generated/app/commands/server_rules/ApiRulesAccountDto';
+import type { ForeignRuleDto as WireForeignRuleDto } from './generated/app/commands/server_rules/ForeignRuleDto';
+import type { RuleFactDto as WireRuleFactDto } from './generated/app/commands/server_rules/RuleFactDto';
 import { invoke } from './core';
 
 /** Server-side rules (ManageSieve) of every IMAP account, and where each rule runs. */
 export type BackendServerRulesOverview = WireServerRulesOverviewDto;
 export type BackendServerRulesAccount = WireServerRulesAccountDto;
 export type BackendRulePlacement = WireRulePlacementDto;
+/** A Gmail or Outlook account whose rules can run on the provider (ADR 0025). */
+export type BackendApiRulesAccount = WireApiRulesAccountDto;
+/** A rule the provider holds that Satchel did not create. */
+export type BackendForeignRule = WireForeignRuleDto;
+export type BackendRuleFact = WireRuleFactDto;
 
 /**
  * What to do when another Sieve script is active on the server: `ask` never
@@ -54,4 +62,24 @@ export async function backendEnableServerRules(
  */
 export async function backendDisableServerRules(accountId: string, force = false): Promise<BackendServerRulesOverview> {
   return invoke<BackendServerRulesOverview>('disable_server_rules', { accountId, force });
+}
+
+/**
+ * Run the rules of a Gmail or Outlook account on the provider. The account
+ * needs the extra permission first (`startReauth(id, 'rules')`); the change
+ * is queued, and a sync that finds the permission missing says so in
+ * `last_error`.
+ */
+export async function backendEnableApiServerRules(accountId: string): Promise<BackendServerRulesOverview> {
+  return invoke<BackendServerRulesOverview>('enable_api_server_rules', { accountId });
+}
+
+/** Remove Satchel's copies from the provider; rules it holds otherwise stay. */
+export async function backendDisableApiServerRules(accountId: string): Promise<BackendServerRulesOverview> {
+  return invoke<BackendServerRulesOverview>('disable_api_server_rules', { accountId });
+}
+
+/** Sync again now, after a failure or to read the provider's rules anew. */
+export async function backendSyncApiServerRules(accountId: string): Promise<BackendServerRulesOverview> {
+  return invoke<BackendServerRulesOverview>('sync_api_server_rules', { accountId });
 }

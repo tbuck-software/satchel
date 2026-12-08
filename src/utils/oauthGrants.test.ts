@@ -25,4 +25,12 @@ describe('hasOptionalGrant', () => {
     // Outlook contacts are part of the sign-in, not an optional grant.
     expect(hasOptionalGrant('outlook', 'contacts', ['Contacts.Read'])).toBe(false);
   });
+
+  it('knows the server rules grants of both providers', () => {
+    expect(hasOptionalGrant('gmail', 'rules', ['https://www.googleapis.com/auth/gmail.settings.basic'])).toBe(true);
+    expect(hasOptionalGrant('gmail', 'rules', ['https://www.googleapis.com/auth/gmail.modify'])).toBe(false);
+    expect(hasOptionalGrant('outlook', 'rules', ['https://graph.microsoft.com/MailboxSettings.ReadWrite'])).toBe(true);
+    expect(hasOptionalGrant('outlook', 'rules', ['https://graph.microsoft.com/Calendars.ReadWrite'])).toBe(false);
+    expect(hasOptionalGrant('outlook', 'rules', null)).toBe(false);
+  });
 });
