@@ -446,8 +446,12 @@ async fn a_create_carries_a_durable_marker_then_updates_through_the_returned_sou
     let requests = seen.lock().unwrap().clone();
     let marker: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
     assert_eq!(
-        marker["userDefined"][0]["value"].as_str(),
+        marker["clientData"][0]["value"].as_str(),
         card.create_key.as_deref()
+    );
+    assert!(
+        marker.get("userDefined").is_none(),
+        "no field the contact's page shows"
     );
     let patch: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
     assert_eq!(patch["metadata"]["sources"][0]["etag"], "e1");
@@ -2528,4 +2532,69 @@ async fn a_plain_delete_cannot_remove_an_address_a_card_owns() {
         .await
         .unwrap()
         .is_some());
+}
+
+// ------------------------------------------------------------ the marker --
+
+#[test]
+fn a_create_marker_is_read_from_client_data_and_from_the_shown_field() {
+    for extra in [
+        serde_json::json!({"clientData": [{"key": "satchelId", "value": "k1"}]}),
+        serde_json::json!({"userDefined": [{"key": "Satchel ID", "value": "k1"}]}),
+    ] {
+        assert_eq!(
+            remote_of(&person_json("Ada", "e1", extra))
+                .create_key
+                .as_deref(),
+            Some("k1")
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_shown_marker_moves_to_client_data_with_the_next_edit() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let raw = person_json(
+        "Ada",
+        "e1",
+        serde_json::json!({"userDefined": [
+            {"key": "Satchel ID", "value": "k1"}, {"key": "Locker", "value": "12"},
+        ]}),
+    );
+    let id = synced_google_card(&pool, &raw).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.notes = Some("hello".into())
+    })
+    .await;
+    // What the whole person holds besides: data the older read never asked for.
+    let full = person_json(
+        "Ada",
+        "e1",
+        serde_json::json!({
+            "userDefined": [{"key": "Satchel ID", "value": "k1"}, {"key": "Locker", "value": "12"}],
+            "clientData": [{"key": "otherApp", "value": "keep", "metadata": {}}],
+        }),
+    );
+    let (url, seen) = fake(vec![
+        reply(200, &full),
+        reply(200, &person("Ada", None, "e2")),
+    ])
+    .await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let requests = seen.lock().unwrap().clone();
+    assert!(requests[1]
+        .target
+        .contains("updatePersonFields=biographies%2CclientData%2CuserDefined"));
+    let patch: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(
+        patch["userDefined"],
+        serde_json::json!([{"key": "Locker", "value": "12"}])
+    );
+    assert_eq!(
+        patch["clientData"],
+        serde_json::json!([
+            {"key": "otherApp", "value": "keep"}, {"key": "satchelId", "value": "k1"},
+        ])
+    );
 }

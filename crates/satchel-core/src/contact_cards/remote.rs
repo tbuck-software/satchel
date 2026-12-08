@@ -27,10 +27,14 @@ pub const GOOGLE_PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 
 /// What a read asks for. `metadata` carries the source etag an update needs,
-/// `userDefined` the marker a create leaves for finding it again.
+/// `clientData` the marker a create leaves for finding it again (`userDefined`
+/// only for the one earlier versions left there).
 const GOOGLE_READ_FIELDS: &str =
-    "metadata,names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,userDefined";
-const GOOGLE_MARKER_KEY: &str = "Satchel ID";
+    "metadata,names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,userDefined,clientData";
+/// In `clientData`, which Google Contacts does not show.
+const GOOGLE_MARKER_KEY: &str = "satchelId";
+/// A custom field the contact's page showed; moved on the next write.
+const GOOGLE_SHOWN_MARKER_KEY: &str = "Satchel ID";
 /// A named property of our own, so a create can be found again by its key.
 const GRAPH_MARKER_ID: &str = "String {00020329-0000-0000-C000-000000000046} Name SatchelCreateKey";
 /// Expanded on every read so the create marker comes back with the contact.
@@ -178,12 +182,20 @@ fn google_etag(person: &Value) -> Option<String> {
         .or_else(|| text(person, "etag"))
 }
 
-fn google_marker(person: &Value) -> Option<String> {
-    person["userDefined"]
+fn keyed_value(person: &Value, list: &str, key: &str) -> Option<String> {
+    person[list]
         .as_array()?
         .iter()
-        .find(|item| item["key"] == GOOGLE_MARKER_KEY)
+        .find(|item| item["key"] == key)
         .and_then(|item| text(item, "value"))
+}
+
+fn google_shown_marker(person: &Value) -> Option<String> {
+    keyed_value(person, "userDefined", GOOGLE_SHOWN_MARKER_KEY)
+}
+
+fn google_marker(person: &Value) -> Option<String> {
+    keyed_value(person, "clientData", GOOGLE_MARKER_KEY).or_else(|| google_shown_marker(person))
 }
 
 pub fn google_person_to_card(person: &Value) -> Option<RemoteCard> {
@@ -417,7 +429,7 @@ pub fn google_create_body(fields: &CardFields, create_key: &str) -> Value {
         );
     }
     body.insert(
-        "userDefined".into(),
+        "clientData".into(),
         json!([{ "key": GOOGLE_MARKER_KEY, "value": create_key }]),
     );
     Value::Object(body)
@@ -631,6 +643,23 @@ pub fn google_update_body(
     if mask.is_empty() {
         return None;
     }
+    if let Some(marker) = google_shown_marker(raw) {
+        let others = |list: &str, key: &str| -> Vec<Value> {
+            existing(list)
+                .iter()
+                .filter(|item| item["key"] != key)
+                .map(writable)
+                .collect()
+        };
+        let mut data = others("clientData", GOOGLE_MARKER_KEY);
+        data.push(json!({ "key": GOOGLE_MARKER_KEY, "value": marker }));
+        body.insert("clientData".into(), Value::Array(data));
+        body.insert(
+            "userDefined".into(),
+            Value::Array(others("userDefined", GOOGLE_SHOWN_MARKER_KEY)),
+        );
+        mask.extend(["clientData", "userDefined"]);
+    }
     // Google compares this with the contact's current source etag.
     let source = google_source(raw)?;
     body.insert(
@@ -734,13 +763,14 @@ impl GoogleClient<'_> {
         let mut person: Value = serde_json::from_str(raw)
             .map_err(|_| RemoteError::Permanent("stored contact was unreadable".into()))?;
         // A listing stops at 100 emails or phones: a person at that count may
-        // have more, so read the whole person before rewriting such a list.
+        // have more, so read the whole person before rewriting such a list. A
+        // copy with the shown marker was read without `clientData`.
         let at_cap = ["emailAddresses", "phoneNumbers"].iter().any(|key| {
             person[*key]
                 .as_array()
                 .is_some_and(|l| l.len() >= GOOGLE_LISTING_CAP)
         });
-        if at_cap {
+        if at_cap || google_shown_marker(&person).is_some() {
             let full = self.get(remote_id).await?;
             let full: Value = full
                 .raw
