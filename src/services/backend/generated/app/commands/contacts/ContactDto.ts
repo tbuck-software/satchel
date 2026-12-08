@@ -10,6 +10,7 @@ export type ContactDto = {
     frequency: number;
     last_contacted: string | null;
     notes: string | null;
+    card_id: string | null;
     created_at: string;
     updated_at: string;
 };

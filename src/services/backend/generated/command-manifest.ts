@@ -525,6 +525,17 @@ export default {
                 }
             }
         },
+        "delete_contact_card": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "delete_draft": {
             "kind": "object",
             "fields": {
@@ -857,6 +868,23 @@ export default {
                 }
             }
         },
+        "export_contacts": {
+            "kind": "object",
+            "fields": {
+                "format": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "path": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "export_mailbox": {
             "kind": "object",
             "fields": {
@@ -1092,6 +1120,26 @@ export default {
                 }
             }
         },
+        "import_contacts_vcard": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "path": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "import_ics": {
             "kind": "object",
             "fields": {
@@ -1296,6 +1344,14 @@ export default {
                     }
                 }
             }
+        },
+        "list_contact_cards": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_contact_destinations": {
+            "kind": "object",
+            "fields": {}
         },
         "list_contacts": {
             "kind": "object",
@@ -2028,6 +2084,23 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "resolve_contact_card_conflict": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keepLocal": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "resolve_message_link": {
             "kind": "object",
             "fields": {
@@ -2131,6 +2204,17 @@ export default {
                 }
             }
         },
+        "retry_contact_card": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "retry_failed_sync_actions": {
             "kind": "object",
             "fields": {}
@@ -2203,6 +2287,18 @@ export default {
         "runtime_capabilities": {
             "kind": "object",
             "fields": {}
+        },
+        "save_contact_card": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::contact_cards::SaveContactCardInput"
+                    }
+                }
+            }
         },
         "save_draft": {
             "kind": "object",
@@ -3845,6 +3941,36 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::contact_cards::SaveContactCardInput": {
+            "kind": "object",
+            "fields": {
+                "account_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "fields": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "core::contact_cards::CardFields"
+                    }
+                },
+                "id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -6667,6 +6793,218 @@ export default {
                         "item": {
                             "kind": "value"
                         }
+                    }
+                }
+            }
+        },
+        "core::contact_cards::CardAddress": {
+            "kind": "object",
+            "fields": {
+                "city": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "country": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "kind": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "postal_code": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "region": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "street": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
+        "core::contact_cards::CardEmail": {
+            "kind": "object",
+            "fields": {
+                "kind": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "primary": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "value": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "core::contact_cards::CardFields": {
+            "kind": "object",
+            "fields": {
+                "addresses": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "core::contact_cards::CardAddress"
+                        }
+                    }
+                },
+                "birthday": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "categories": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "display_name": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "emails": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "core::contact_cards::CardEmail"
+                        }
+                    }
+                },
+                "family_name": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "given_name": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "job_title": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "notes": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "organization": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "phones": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "core::contact_cards::CardPhone"
+                        }
+                    }
+                }
+            }
+        },
+        "core::contact_cards::CardPhone": {
+            "kind": "object",
+            "fields": {
+                "kind": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "value": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }

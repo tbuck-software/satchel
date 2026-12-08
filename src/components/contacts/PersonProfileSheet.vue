@@ -21,6 +21,8 @@ import Avatar from '@/components/common/Avatar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import BottomSheet from '@/components/ui/BottomSheet.vue';
+import ContactEditorDialog from '@/components/contacts/ContactEditorDialog.vue';
+import { useContactCardsStore } from '@/stores/contactCards';
 import { useI18n } from 'vue-i18n';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { useConfirm } from '@/composables/useConfirm';
@@ -41,6 +43,7 @@ const { t } = useI18n();
 const { ask } = useConfirm();
 const accounts = useAccountsStore();
 const contacts = useContactsStore();
+const cards = useContactCardsStore();
 const listSearch = useListSearchStore();
 const settings = useSettingsStore();
 const threads = useThreadsStore();
@@ -52,6 +55,7 @@ function addToDraft() {
   emit('dismiss');
 }
 const notes = ref('');
+const editing = ref(false);
 const saving = ref(false);
 const saveError = ref('');
 
@@ -93,6 +97,20 @@ async function toggleVip() {
     toast.error(backendErrorLabel(err));
   }
 }
+const card = computed(() => (contact.value?.card_id ? cards.byId.get(contact.value.card_id) ?? null : null));
+const details = computed(() => {
+  const fields = card.value?.fields;
+  if (!fields) return [];
+  const rows: Array<{ key: string; label: string; value: string }> = [];
+  const work = [fields.job_title, fields.organization].filter(Boolean).join(', ');
+  if (work) rows.push({ key: 'work', label: t('contacts.editor.sectionWork'), value: work });
+  for (const email of fields.emails.filter((item) => item.value !== normalizedEmail.value)) {
+    rows.push({ key: `e-${email.value}`, label: t('contacts.add.email'), value: email.value });
+  }
+  for (const phone of fields.phones) rows.push({ key: `p-${phone.value}`, label: t('contacts.editor.phone'), value: phone.value });
+  if (fields.birthday) rows.push({ key: 'bday', label: t('contacts.fields.birthday'), value: fields.birthday });
+  return rows;
+});
 const pinned = computed(() => settings.pinnedContacts.includes(normalizedEmail.value));
 
 watch(
@@ -204,10 +222,18 @@ async function blockPerson() {
             {{ vip.isVip.value ? $t('contacts.profile.unvip') : $t('contacts.profile.vip') }}
           </AppButton>
           <AppButton variant="danger" @click="void blockPerson()">{{ $t('common.block') }}</AppButton>
+          <AppButton variant="soft" @click="editing = true">{{ $t('contacts.profile.edit') }}</AppButton>
           <AppButton v-if="contact" variant="danger" @click="void deletePerson()">
             {{ $t('contacts.profile.delete') }}
           </AppButton>
         </div>
+
+        <dl v-if="details.length" class="person-profile__details">
+          <div v-for="row in details" :key="row.key">
+            <dt>{{ row.label }}</dt>
+            <dd>{{ row.value }}</dd>
+          </div>
+        </dl>
 
         <section class="person-profile__notes">
           <div>
@@ -243,6 +269,12 @@ async function blockPerson() {
         </section>
       </article>
     </BottomSheet>
+    <ContactEditorDialog
+      v-if="editing"
+      :card-id="card?.id ?? null"
+      :seed="{ display_name: displayName, emails: [{ value: props.person.email, kind: null, primary: true }] }"
+      @dismiss="editing = false"
+    />
   </Teleport>
 </template>
 
@@ -281,6 +313,11 @@ async function blockPerson() {
 }
 
 .person-profile__actions { display: flex; flex-wrap: wrap; gap: 7px; }
+
+.person-profile__details { margin: 4px 0 0; }
+.person-profile__details > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 5px 0; font-size: var(--font-size-sm); }
+.person-profile__details dt { color: var(--text-tertiary); }
+.person-profile__details dd { margin: 0; overflow-wrap: anywhere; color: var(--text-primary); }
 
 .person-profile__notes,
 .person-profile__recent {

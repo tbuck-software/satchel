@@ -46,6 +46,7 @@ import {
 } from '@/data/mock';
 import type { Account, Message, Thread } from '@/types/mail';
 import type { BackendContact } from '@/types/contacts';
+import { createContactCardHandlers } from './mockContactCards';
 import type { BackendDraft, BackendSignature, BackendResolvedSignature } from '@/types/composer';
 import type { BackendMessage, BackendMessageBody, BackendUnsubscribeMail } from '@/types/messages';
 import type { BackendCalendarEvent, BackendCalendarInvite, BackendCalendarSource } from '@/types/calendar';
@@ -1305,6 +1306,8 @@ const outlookMailScopes = ['openid', 'email', 'profile', 'offline_access',
 const outlookCalendarScope = 'https://graph.microsoft.com/Calendars.ReadWrite';
 const googleCalendarReadScope = 'https://www.googleapis.com/auth/calendar.readonly';
 const googleCalendarWriteScope = 'https://www.googleapis.com/auth/calendar.events';
+const outlookContactsWriteScope = 'https://graph.microsoft.com/Contacts.ReadWrite';
+const googleContactsWriteScope = 'https://www.googleapis.com/auth/contacts';
 const oauthScopes = new Map<string, string[]>();
 const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
 function defaultScopes(accountId: string): string[] {
@@ -1316,6 +1319,11 @@ function oauthStatus(accountId: string) {
   return { account_id: accountId, provider: account?.provider ?? 'gmail', connected: true,
     has_refresh_token: true, expires_at: null, granted_scopes: oauthScopes.get(accountId) ?? defaultScopes(accountId) };
 }
+const contactCardMock = createContactCardHandlers({
+  contacts,
+  accounts: () => accounts,
+  scopes: (accountId) => oauthScopes.get(accountId) ?? defaultScopes(accountId),
+});
 
 /*
  * `?mockOutlookCalendar` adds an Outlook account that signed in for mail
@@ -1707,7 +1715,8 @@ const handlers: Record<string, Handler> = {
     const optional = input.purpose === 'calendar'
       ? (outlook ? outlookCalendarScope : googleCalendarReadScope)
       : input.purpose === 'calendar_write' ? googleCalendarWriteScope
-      : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly' : null;
+      : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly'
+        : input.purpose === 'contacts_write' ? (outlook ? outlookContactsWriteScope : googleContactsWriteScope) : null;
     if (optional && !scopes.includes(optional)) scopes.push(optional);
     // Google's write consent also keeps the read grant the mirror needs.
     if (!outlook && input.purpose === 'calendar_write' && !scopes.includes(googleCalendarReadScope)) {
@@ -2949,6 +2958,7 @@ const handlers: Record<string, Handler> = {
     event.updated_at = new Date().toISOString();
     return { ...event };
   },
+  ...contactCardMock.handlers,
   list_contacts: () => sortedContacts().slice(0, 500),
   search_contacts: ({ query, limit }) => {
     const term = String(query ?? '').trim().toLowerCase();
@@ -2962,6 +2972,16 @@ const handlers: Record<string, Handler> = {
     if (!isContactEmail(email)) throw new Error('backend.errors.contactEmailInvalid');
     const previous = contacts.find((contact) => contact.email === email);
     const now = new Date().toISOString();
+    // An address of a card is edited through the card, as in Rust.
+    const card = previous?.card_id ? contactCardMock.cards.find((item) => item.id === previous.card_id) : undefined;
+    if (previous && card) {
+      contactCardMock.save({ id: card.id, fields: {
+        ...card.fields,
+        display_name: input.display_name?.trim() || card.fields.display_name,
+        notes: input.notes?.trim() || card.fields.notes,
+      } });
+      return { ...contacts.find((contact) => contact.email === email)! };
+    }
     if (previous) {
       previous.display_name = input.display_name?.trim() || previous.display_name;
       previous.notes = input.notes?.trim() || previous.notes;
@@ -2981,6 +3001,8 @@ const handlers: Record<string, Handler> = {
   },
   delete_contact: ({ id }) => {
     const index = contacts.findIndex((contact) => contact.id === id);
+    const cardId = index >= 0 ? contacts[index]!.card_id : null;
+    if (cardId) return contactCardMock.deleteCard(cardId);
     if (index >= 0) contacts.splice(index, 1);
   },
   sync_local_contact_avatars: () => 0,

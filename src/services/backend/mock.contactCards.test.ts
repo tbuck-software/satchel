@@ -1,0 +1,55 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BackendContact, BackendContactCard, BackendContactDestination, CardFields } from '@/types/contacts';
+
+beforeEach(() => vi.resetModules());
+
+const fields = (over: Partial<CardFields> = {}): CardFields => ({
+  display_name: 'Pat Doe', given_name: null, family_name: null, organization: null, job_title: null,
+  birthday: null, notes: null, emails: [{ value: 'pat@example.test', kind: 'work', primary: true }],
+  phones: [], addresses: [], categories: [], ...over,
+});
+const save = (sendCommand: typeof import('./mock').sendCommand, input: object) =>
+  sendCommand('save_contact_card', { input }) as Promise<BackendContactCard>;
+
+describe('mock contact cards', () => {
+  it('autocompletes over every address of a card', async () => {
+    const { sendCommand } = await import('./mock');
+    await save(sendCommand, {
+      id: null, account_id: null,
+      fields: fields({ emails: [
+        { value: 'pat@example.test', kind: 'work', primary: true },
+        { value: 'pat.private@example.test', kind: 'home', primary: false },
+      ] }),
+    });
+    const hits = await sendCommand<BackendContact[]>('search_contacts', { query: 'pat.private' });
+    expect(hits.map((hit) => hit.email)).toEqual(['pat.private@example.test']);
+    expect(hits[0]!.card_id).toBeTruthy();
+  });
+
+  it('keeps an address with one card and unlinks it when the card goes', async () => {
+    const { sendCommand } = await import('./mock');
+    const first = await save(sendCommand, { id: null, account_id: null, fields: fields() });
+    await expect(save(sendCommand, { id: null, account_id: null, fields: fields({ display_name: 'Other' }) }))
+      .rejects.toThrow('backend.errors.contactEmailInUse');
+    await sendCommand('delete_contact_card', { id: first.id });
+    expect(await sendCommand('search_contacts', { query: 'pat@example.test' })).toEqual([]);
+  });
+
+  it('refuses a provider card until the write grant exists', async () => {
+    const { sendCommand } = await import('./mock');
+    const destinations = await sendCommand<BackendContactDestination[]>('list_contact_destinations');
+    const blocked = destinations.find((item) => !item.can_write);
+    if (!blocked) return;
+    await expect(save(sendCommand, { id: null, account_id: blocked.account_id, fields: fields() }))
+      .rejects.toThrow('backend.errors.contactsWritePermissionRequired');
+  });
+
+  it('round-trips an export through the grant-checked commands', async () => {
+    const { sendCommand } = await import('./mock');
+    await save(sendCommand, { id: null, account_id: null, fields: fields() });
+    const path = await sendCommand<string>('choose_save_path', { suggestedName: 'c.vcf', filterName: 'v', extensions: ['vcf'] });
+    const result = await sendCommand<{ count: number }>('export_contacts', { path, format: 'vcard3' });
+    expect(result.count).toBe(1);
+  });
+});

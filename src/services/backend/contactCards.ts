@@ -1,0 +1,59 @@
+import { invoke } from './core';
+import type {
+  BackendContactCard,
+  BackendContactDestination,
+  BackendContactImportResult,
+  CardFields,
+} from '@/types/contacts';
+
+export type {
+  BackendContactCard,
+  BackendContactDestination,
+  BackendContactImportResult,
+  CardAddress,
+  CardEmail,
+  CardFields,
+  CardPhone,
+} from '@/types/contacts';
+
+export async function backendListContactCards(): Promise<BackendContactCard[]> {
+  return invoke<BackendContactCard[]>('list_contact_cards');
+}
+
+/** Accounts that hold contacts, and whether this device may write them. */
+export async function backendListContactDestinations(): Promise<BackendContactDestination[]> {
+  return invoke<BackendContactDestination[]>('list_contact_destinations');
+}
+
+export async function backendSaveContactCard(input: {
+  id?: string | null;
+  /** Where a new card is created; none keeps it on this device. */
+  accountId?: string | null;
+  fields: CardFields;
+}): Promise<BackendContactCard> {
+  return invoke<BackendContactCard>('save_contact_card', {
+    input: { id: input.id ?? null, account_id: input.accountId ?? null, fields: input.fields },
+  });
+}
+
+export async function backendDeleteContactCard(id: string): Promise<void> {
+  return invoke<void>('delete_contact_card', { id });
+}
+
+export async function backendResolveContactCardConflict(id: string, keepLocal: boolean): Promise<BackendContactCard> {
+  return invoke<BackendContactCard>('resolve_contact_card_conflict', { id, keepLocal });
+}
+
+export async function backendRetryContactCard(id: string): Promise<BackendContactCard> {
+  return invoke<BackendContactCard>('retry_contact_card', { id });
+}
+
+export async function backendImportContactsVcard(path: string, accountId?: string | null): Promise<BackendContactImportResult> {
+  return invoke<BackendContactImportResult>('import_contacts_vcard', { path, accountId: accountId ?? null });
+}
+
+export type ContactExportFormat = 'vcard3' | 'vcard4' | 'csv';
+
+export async function backendExportContacts(path: string, format: ContactExportFormat): Promise<{ count: number }> {
+  return invoke<{ count: number }>('export_contacts', { path, format });
+}

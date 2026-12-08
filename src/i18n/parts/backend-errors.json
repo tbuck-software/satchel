@@ -344,7 +344,18 @@
         "taskListNameRequired": "A list needs a name.",
         "taskChanged": "This task changed in the meantime.",
         "taskPersistenceFailed": "The task could not be saved.",
-        "taskCompletedInvalid": "The completion time could not be read."
+        "taskCompletedInvalid": "The completion time could not be read.",
+        "contactNotFound": "This contact no longer exists.",
+        "contactEmailInUse": "{email} already belongs to another contact.",
+        "contactEmpty": "Add a name or an email address.",
+        "contactAccountUnsupported": "This account has no address book Satchel can write to.",
+        "contactConflictUnresolved": "This contact changed on the server. Choose a version before editing it.",
+        "contactsWritePermissionRequired": "Satchel may not change the contacts of this account yet. Allow editing and try again.",
+        "oauthContactsWritePermissionRequired": "Permission to change contacts was not granted. Allow it in the sign-in window and try again.",
+        "contactGraphEmailLimit": "Outlook keeps at most three email addresses per contact.",
+        "contactAddressBookReadOnly": "This address book is read-only.",
+        "contactWriteFailed": "The provider did not accept the change.",
+        "contactExportFormatInvalid": "That export format is not supported."
       }
     }
   },
@@ -693,7 +704,18 @@
         "taskListNameRequired": "Eine Liste braucht einen Namen.",
         "taskChanged": "Diese Aufgabe wurde inzwischen geändert.",
         "taskPersistenceFailed": "Die Aufgabe konnte nicht gespeichert werden.",
-        "taskCompletedInvalid": "Der Erledigt-Zeitpunkt ist nicht lesbar."
+        "taskCompletedInvalid": "Der Erledigt-Zeitpunkt ist nicht lesbar.",
+        "contactNotFound": "Dieser Kontakt existiert nicht mehr.",
+        "contactEmailInUse": "{email} gehört bereits zu einem anderen Kontakt.",
+        "contactEmpty": "Gib einen Namen oder eine E-Mail-Adresse an.",
+        "contactAccountUnsupported": "Dieses Konto hat kein Adressbuch, in das Satchel schreiben kann.",
+        "contactConflictUnresolved": "Dieser Kontakt hat sich auf dem Server geändert. Wähle zuerst eine Fassung.",
+        "contactsWritePermissionRequired": "Satchel darf die Kontakte dieses Kontos noch nicht ändern. Erlaube das Bearbeiten und versuche es erneut.",
+        "oauthContactsWritePermissionRequired": "Die Erlaubnis, Kontakte zu ändern, wurde nicht erteilt. Erlaube sie im Anmeldefenster und versuche es erneut.",
+        "contactGraphEmailLimit": "Outlook speichert höchstens drei E-Mail-Adressen pro Kontakt.",
+        "contactAddressBookReadOnly": "Dieses Adressbuch ist schreibgeschützt.",
+        "contactWriteFailed": "Der Anbieter hat die Änderung nicht angenommen.",
+        "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt."
       }
     }
   }

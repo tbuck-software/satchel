@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import AddContactDialog from '@/components/contacts/AddContactDialog.vue';
+import ContactEditorDialog from '@/components/contacts/ContactEditorDialog.vue';
+import ContactTransferDialog from '@/components/contacts/ContactTransferDialog.vue';
 import ListRowButton from '@/components/ui/ListRowButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import { computed, nextTick, onMounted, ref } from 'vue';
-import { Pin, Settings, UserPlus, Users } from 'lucide';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { ArrowDownUp, Pin, Settings, UserPlus, Users } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import Avatar from '@/components/common/Avatar.vue';
 import ErrorState from '@/components/ui/ErrorState.vue';
@@ -20,6 +21,7 @@ import {
   type ContactsSection,
 } from '@/components/contacts/contactNavigation';
 import { useContactsStore } from '@/stores/contacts';
+import { useContactCardsStore } from '@/stores/contactCards';
 import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import { useI18n } from 'vue-i18n';
@@ -38,6 +40,9 @@ interface ContactRow {
   context: string;
   meta: string;
   pinned: boolean;
+  /** Other addresses, phones and the company, so search finds the person by them. */
+  searchText: string;
+  syncState: string | null;
 }
 
 const route = useRoute();
@@ -45,16 +50,49 @@ const router = useRouter();
 const { locale, t } = useI18n();
 const threads = useThreadsStore();
 const addressBook = useContactsStore();
+const cards = useContactCardsStore();
 const settings = useSettingsStore();
 const ui = useUiStore();
 const toast = useToast();
 const { ask } = useConfirm();
 const addingContact = ref(false);
+const transferring = ref(false);
 const search = ref('');
 
 onMounted(() => {
   if (!addressBook.loaded) void addressBook.load();
+  void cards.load().catch((error) => console.warn('contact cards failed to load', error));
+  void cards.start();
 });
+onBeforeUnmount(() => cards.stop());
+
+/** Every address of a card points at its primary one, so a person is one row. */
+const canonicalEmail = computed(() => {
+  const map = new Map<string, string>();
+  for (const card of cards.cards) {
+    const primary = (card.fields.emails.find((item) => item.primary) ?? card.fields.emails[0])?.value.trim().toLowerCase();
+    if (!primary) continue;
+    for (const item of card.fields.emails) map.set(item.value.trim().toLowerCase(), primary);
+  }
+  return map;
+});
+const canonical = (email: string) => canonicalEmail.value.get(email) ?? email;
+const cardByEmail = computed(() => {
+  const map = new Map<string, (typeof cards.cards)[number]>();
+  for (const card of cards.cards) {
+    for (const item of card.fields.emails) map.set(item.value.trim().toLowerCase(), card);
+  }
+  return map;
+});
+function cardSearchText(email: string): string {
+  const fields = cardByEmail.value.get(email)?.fields;
+  if (!fields) return '';
+  return [
+    ...fields.emails.map((item) => item.value),
+    ...fields.phones.map((item) => item.value),
+    fields.organization, fields.job_title,
+  ].filter(Boolean).join(' ');
+}
 
 const activeSection = computed(() => resolveContactsSection(route.query.section));
 const frequentContacts = computed(() => threads.allContactSummaries);
@@ -64,21 +102,26 @@ const rowsByEmail = computed(() => {
 
   for (const contact of addressBook.contacts) {
     const email = contact.email.trim().toLowerCase();
-    if (!isContactEmail(email)) continue;
+    if (!isContactEmail(email) || canonical(email) !== email) continue;
+    const card = cardByEmail.value.get(email);
     rows.set(email, {
       email,
-      name: contactLabel(contact.display_name, email),
+      name: contactLabel(card?.fields.display_name ?? contact.display_name, email),
       context: contact.notes?.trim() || '',
       meta: t('contacts.meta.addressBook'),
       pinned: settings.pinnedContacts.includes(email),
+      searchText: cardSearchText(email),
+      syncState: card && card.sync_state !== 'synced' && card.sync_state !== 'local' ? card.sync_state : null,
     });
   }
 
   for (const contact of frequentContacts.value) {
-    const email = contact.email.trim().toLowerCase();
+    const email = canonical(contact.email.trim().toLowerCase());
     if (!isContactEmail(email)) continue;
     const previous = rows.get(email);
     rows.set(email, {
+      searchText: previous?.searchText ?? '',
+      syncState: previous?.syncState ?? null,
       email,
       name: previous?.name && previous.name !== contactFallbackName(email)
         ? previous.name
@@ -98,6 +141,8 @@ const rowsByEmail = computed(() => {
       context: '',
       meta: t('contacts.meta.pinned'),
       pinned: true,
+      searchText: '',
+      syncState: null,
     });
   }
 
@@ -107,7 +152,7 @@ const rowsByEmail = computed(() => {
 function rowsInOrder(emails: string[]): ContactRow[] {
   const seen = new Set<string>();
   return emails.flatMap((email) => {
-    const normalized = email.trim().toLowerCase();
+    const normalized = canonical(email.trim().toLowerCase());
     if (!normalized || seen.has(normalized)) return [];
     seen.add(normalized);
     const row = rowsByEmail.value.get(normalized);
@@ -139,7 +184,7 @@ const showSource = computed(() =>
 const contactGroups = computed(() => {
   const query = search.value.trim().toLocaleLowerCase(locale.value);
   const contacts = visibleContacts.value
-    .filter((contact) => [contact.name, contact.email, contact.context]
+    .filter((contact) => [contact.name, contact.email, contact.context, contact.searchText]
       .some((value) => value.toLocaleLowerCase(locale.value).includes(query)))
     .sort((left, right) => left.name.localeCompare(right.name, locale.value, { sensitivity: 'base' }));
   const groups = new Map<string, ContactRow[]>();
@@ -201,6 +246,12 @@ async function deleteContact(email: string) {
   }
 }
 
+function syncTag(state: string): string {
+  if (state === 'conflict') return t('contacts.sync.tagConflict');
+  if (state === 'failed') return t('contacts.sync.tagFailed');
+  return t('contacts.sync.tagPending');
+}
+
 const scrollRef = ref<HTMLElement | null>(null);
 const profilePerson = ref<Participant | null>(null);
 /** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
@@ -244,6 +295,10 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
           <template #icon><AppIcon :icon="Settings" /></template>
           <span class="contact-settings-label">{{ t('contacts.addressBookSettings') }}</span>
         </AppButton>
+        <AppButton variant="secondary" size="sm" @click="transferring = true">
+          <template #icon><AppIcon :icon="ArrowDownUp" /></template>
+          <span class="contact-settings-label">{{ t('contacts.transfer.open') }}</span>
+        </AppButton>
         <!-- On the phone a + in the app bar, as in iOS Contacts; the pill
              crowded the title row. -->
         <IconButton
@@ -284,7 +339,8 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
               <strong>{{ contact.name }}</strong>
               <span class="contact-email">{{ contact.email }}</span>
             </span>
-            <span v-if="contact.pinned || showSource" class="row-meta">
+            <span v-if="contact.pinned || showSource || contact.syncState" class="row-meta">
+              <span v-if="contact.syncState" class="source-tag source-tag--state">{{ syncTag(contact.syncState) }}</span>
               <span v-if="contact.pinned" :aria-label="t('nav.contactPinned')">
                 <AppIcon size="sm" :icon="Pin" />
               </span>
@@ -319,7 +375,8 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
         </template>
       </EmptyState>
     </div>
-    <AddContactDialog v-if="addingContact" @dismiss="addingContact = false" />
+    <ContactEditorDialog v-if="addingContact" @dismiss="addingContact = false" />
+    <ContactTransferDialog v-if="transferring" @dismiss="transferring = false" />
     <PersonProfileSheet
       v-if="profilePerson"
       open

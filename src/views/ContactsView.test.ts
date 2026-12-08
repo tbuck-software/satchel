@@ -31,7 +31,14 @@ const harness = vi.hoisted(() => ({
   settings: {
     pinnedContacts: [] as string[],
   },
+  cards: {
+    cards: [] as Array<Record<string, unknown>>,
+    load: vi.fn().mockResolvedValue(undefined),
+    start: vi.fn(),
+    stop: vi.fn(),
+  },
 }));
+vi.mock('@/stores/contactCards', () => ({ useContactCardsStore: () => harness.cards }));
 
 vi.mock('@/stores/ui', () => ({ useUiStore: () => ({ openSettings: harness.openSettings }) }));
 
@@ -78,7 +85,8 @@ function render() {
     global: {
       stubs: {
         PaneHeader: PaneHeaderStub,
-        AddContactDialog: true,
+        ContactEditorDialog: true,
+        ContactTransferDialog: true,
         Avatar: AvatarStub,
       },
     },
@@ -98,6 +106,30 @@ describe('ContactsView', () => {
     harness.threads.allContactSummaries = [];
     harness.threads.openContact.mockReset();
     harness.settings.pinnedContacts = [];
+    harness.cards.cards = [];
+  });
+
+  it('shows a person with several addresses once and finds them by a secondary address or phone', async () => {
+    harness.addressBook.contacts = [
+      { email: 'work@example.com', display_name: 'Pat Doe', notes: null },
+      { email: 'home@example.com', display_name: 'Pat Doe', notes: null },
+    ];
+    harness.cards.cards = [{
+      id: 'card-1', sync_state: 'synced', provider: 'local',
+      fields: {
+        organization: 'Initech',
+        emails: [{ value: 'work@example.com', primary: true }, { value: 'home@example.com', primary: false }],
+        phones: [{ value: '+49 30 1234', kind: 'work' }], addresses: [], categories: [],
+      },
+    }];
+    const wrapper = render();
+    expect(wrapper.findAll('.contact-row')).toHaveLength(1);
+    await wrapper.get('input').setValue('home@');
+    expect(wrapper.findAll('.contact-row')).toHaveLength(1);
+    await wrapper.get('input').setValue('1234');
+    expect(wrapper.findAll('.contact-row')).toHaveLength(1);
+    await wrapper.get('input').setValue('nobody');
+    expect(wrapper.findAll('.contact-row')).toHaveLength(0);
   });
 
   it('offers address-book setup from the header and empty state, and opens contact creation', async () => {
@@ -110,7 +142,9 @@ describe('ContactsView', () => {
     await actions[0]!.trigger('click');
     expect(harness.openSettings).toHaveBeenCalledTimes(2);
     await actions[1]!.trigger('click');
-    expect(wrapper.findComponent({ name: 'AddContactDialog' }).exists()).toBe(true);
+    expect(wrapper.findComponent({ name: 'ContactTransferDialog' }).exists()).toBe(true);
+    await actions[2]!.trigger('click');
+    expect(wrapper.findComponent({ name: 'ContactEditorDialog' }).exists()).toBe(true);
   });
 
   it('normalizes and deduplicates email keys while preserving address-book names and notes', () => {
