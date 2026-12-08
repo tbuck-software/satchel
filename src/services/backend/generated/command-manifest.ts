@@ -60,6 +60,17 @@ export default {
                 }
             }
         },
+        "ack_pending_share": {
+            "kind": "object",
+            "fields": {
+                "token": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "acknowledge_app_update_flush": {
             "kind": "object",
             "fields": {

@@ -2,6 +2,10 @@
 import type { OutgoingAttachmentInput } from "../messages/OutgoingAttachmentInput";
 import type { RejectedShareFile } from "./RejectedShareFile";
 export type SharedContent = {
+    /**
+     * Names the share for `ack_pending_share`.
+     */
+    token: string;
     subject: string | null;
     text: string | null;
     to: Array<string>;
