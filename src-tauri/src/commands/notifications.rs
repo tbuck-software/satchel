@@ -2307,20 +2307,17 @@ mod tests {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "m", &fresh()).await;
         setting(&pool, "notifications.scope", "off").await;
-        // The event the bridge forwards carries the verdict, not a missing event.
-        let events = EventBus::new(16);
-        let mut rx = events.subscribe();
-        let published = publish_pending_mail_notifications(&pool, &events, None)
+        // Claimed like any other mail, so webhooks hear it; the verdict only
+        // declines the banner. No session cutoff: the test does not own the
+        // process-wide session start.
+        let claimed = claim_mail_notifications(&pool, None, SessionCutoff::None)
             .await
             .unwrap();
-        assert_eq!(published, 1, "automations still hear the mail");
-        match rx.try_recv() {
-            Ok(AppEvent::NewMail { declined, .. }) => assert_eq!(
-                declined.as_deref(),
-                Some("setting_disabled: notifications.scope=off")
-            ),
-            other => panic!("expected NewMail, got {other:?}"),
-        }
+        assert_eq!(claimed.len(), 1, "automations still hear the mail");
+        assert_eq!(
+            claimed[0].suppressed.as_deref(),
+            Some("setting_disabled: notifications.scope=off")
+        );
         assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
     }
 
