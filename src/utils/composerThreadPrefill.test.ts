@@ -77,7 +77,6 @@ describe('composer thread prefill', () => {
       message('own', {
         from: { name: 'Me', email: 'me@example.com' },
         subject: 'Re: Project update',
-        targetMissing: false,
       }),
     ];
 
