@@ -2932,7 +2932,6 @@ const handlers: Record<string, Handler> = {
     pgpDefaults.set(address, key.id);
     return null;
   },
-  choose_save_path: () => null,
   credentials_status: () => ({
     total_accounts: accounts.length,
     encrypted_accounts: accounts.length,

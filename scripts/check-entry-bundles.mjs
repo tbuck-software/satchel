@@ -136,9 +136,12 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * Main 222.0 KiB since 2026-12-08: the contact-card errors the queue or OAuth
  * recovery can raise at any time (write failed, permission, not found, too
  * large) ship in the startup catalogue; dialog-only ones load with their
- * dialog. 221.8 → 222.0 KiB. The card code itself stays in lazy chunks. */
+ * dialog. 221.8 → 222.0 KiB. The card code itself stays in lazy chunks.
+ * Main 224 KiB since 2026-12-08: the PGP sender checks ship their backend.*
+ * error messages in the startup catalogue and the backend client gains two
+ * identity commands; 222.0 → 223.5 KiB, German catalogue 35.7 KiB. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 222 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'index.html': { entryGzip: 108 * 1024, initialGzip: 224 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
   'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
@@ -152,7 +155,7 @@ const budgets = {
 // IMAP draft and deletion recovery and held Outbox actions share startup
 // error messages. With both locales the largest initial load is 219.3 KiB
 // gzip, and the German catalogue reaches 35.3 KiB after idle prefetch.
-const CATALOGUE_AFTER_PREFETCH_GZIP = 35.5 * 1024;
+const CATALOGUE_AFTER_PREFETCH_GZIP = 36 * 1024;
 
 /**
  * @param {string} entry
