@@ -135,7 +135,7 @@ pub async fn load_global(pool: &SqlitePool) -> Result<GlobalNotifyPrefs, sqlx::E
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.trim().to_ascii_lowercase())
     };
-    let flag = |key: &str| get(key).map_or(true, |v| matches!(v.as_str(), "1" | "true" | "yes"));
+    let flag = |key: &str| get(key).is_none_or(|v| matches!(v.as_str(), "1" | "true" | "yes"));
     Ok(GlobalNotifyPrefs {
         enabled: flag("notifications.enabled"),
         scope: get("notifications.scope")
