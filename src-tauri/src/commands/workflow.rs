@@ -715,6 +715,7 @@ mod tests {
             target_remote_ids_before: Some(Vec::new()),
             target_uidvalidity_before: Some(1),
             target_uidnext_before: None,
+            target_copyuid: Vec::new(),
             projection_completed: false,
         })
         .expect("payload");
@@ -1141,6 +1142,68 @@ mod tests {
                 .await
                 .expect("source count");
         assert_eq!(source_exists, 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_copy_of_the_message_in_the_new_uids_blocks_the_undo_remap() {
+        let pool = seeded_pool().await;
+        sqlx::query(
+            "UPDATE messages
+             SET message_id_header = '<moved@example.com>', subject = 'Subject', raw_size = 42
+             WHERE id = 'message-inbox'",
+        )
+        .execute(&pool)
+        .await
+        .expect("source identity");
+        let now = chrono::Utc::now().to_rfc3339();
+        for (id, uid) in [("ours", "909"), ("another-clients", "910")] {
+            sqlx::query(
+                "INSERT INTO messages
+                 (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread',
+                         'sender@example.com', '[]', ?, ?, '<moved@example.com>',
+                         'Subject', 42, ?, ?)",
+            )
+            .bind(id)
+            .bind(&now)
+            .bind(uid)
+            .bind(&now)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .expect("target copy");
+        }
+        let refs = vec![crate::providers::traits::MessageRef {
+            remote_id: "101".into(),
+            source_folder: Some("INBOX".into()),
+            source_uidvalidity: None,
+        }];
+
+        let error = finalize_imap_workflow_target_projection(
+            &pool,
+            "account",
+            "thread",
+            &refs,
+            "archive",
+            &HashSet::from(["909".to_string(), "910".to_string()]),
+        )
+        .await
+        .expect_err("two eligible copies are ambiguous");
+        assert!(error.contains("did not find moved message"), "{error}");
+        assert!(error.contains("unambiguously"), "{error}");
+
+        // With the server's COPYUID naming the one copy, it is exact.
+        finalize_imap_workflow_target_projection(
+            &pool,
+            "account",
+            "thread",
+            &refs,
+            "archive",
+            &HashSet::from(["909".to_string()]),
+        )
+        .await
+        .expect("a single named copy remaps");
     }
 
     #[tokio::test]

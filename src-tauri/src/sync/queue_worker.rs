@@ -105,6 +105,16 @@ pub fn spawn_queue_worker(state: AppState, pool: SqlitePool, app: AppHandle) {
     });
 }
 
+/// A released flag write may leave the optimistic local flag unconfirmed
+/// (STORE refused, modseq unchanged): void incremental flag baselines.
+async fn release_flag_write(pool: &SqlitePool, action: &QueuedAction) {
+    if action.action_type == ACTION_REMOTE_MUTATION && action.payload["kind"] == "flags" {
+        if let Err(error) = satchel_core::sync::flag_epoch::bump(pool, &action.account_id).await {
+            tracing::warn!(account_id = %action.account_id, %error, "flag epoch bump failed");
+        }
+    }
+}
+
 struct TauriExecutor {
     pool: SqlitePool,
     state: AppState,
@@ -167,6 +177,7 @@ impl ActionExecutor for TauriExecutor {
         match outcome {
             Ok(Outcome::Completed) => {
                 self.state.events.publish(AppEvent::SyncCompleted);
+                release_flag_write(&self.pool, action).await;
                 if action.action_type == ACTION_SEND_MESSAGE {
                     let _ = self.app.emit("outbox:sent", serde_json::json!({"queued_id": action.id, "action_type": action.action_type}));
                 } else if action.action_type == ACTION_REMOTE_MUTATION {
@@ -191,6 +202,7 @@ impl ActionExecutor for TauriExecutor {
                 let _ = self.app.emit("outbox:retry", serde_json::json!({"queued_id": action.id, "retry_count": retry_count, "next_retry_at": next_at.to_rfc3339(), "error": error}));
             }
             Ok(Outcome::Failed { error }) => {
+                release_flag_write(&self.pool, action).await;
                 if matches!(
                     error.as_str(),
                     satchel_core::sync::errors::IMAP_UID_EXPUNGE_UNSUPPORTED

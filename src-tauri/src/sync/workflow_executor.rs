@@ -10,7 +10,7 @@ use crate::sync::imap_workflow_target::{
     reconcile_exact_imap_workflow_target, snapshot_imap_source_generations,
     snapshot_imap_target_before, validate_imap_source_generations, TargetBefore,
 };
-use crate::sync::remote_mutations::{execute_remote_mutation, RemoteMutationPayload};
+use crate::sync::remote_mutations::{execute_remote_mutation_with_receipt, RemoteMutationPayload};
 use crate::sync::thread_resolution::refresh_provider_thread_projection;
 use crate::AppState;
 use crate::{
@@ -297,9 +297,11 @@ pub(crate) async fn execute_queued_remote_mutation(
             *was_started = true;
         }
     }
-    if !skip_provider_call {
-        execute_remote_mutation(pool, &action.account_id, provider_payload).await?;
-    }
+    let receipt = if skip_provider_call {
+        Default::default()
+    } else {
+        execute_remote_mutation_with_receipt(pool, &action.account_id, provider_payload).await?
+    };
 
     if let Some((
         thread_id,
@@ -323,6 +325,13 @@ pub(crate) async fn execute_queued_remote_mutation(
                 "provider_move_completed",
                 true.into(),
             )?;
+            if !receipt.copies.is_empty() {
+                set_workflow_payload_field(
+                    &mut execution_payload,
+                    "target_copyuid",
+                    serde_json::to_value(&receipt.copies).map_err(|err| err.to_string())?,
+                )?;
+            }
             persist_workflow_move_payload(pool, action, &execution_payload).await?;
         }
 
@@ -343,6 +352,13 @@ pub(crate) async fn execute_queued_remote_mutation(
                     return Err("IMAP workflow move has no pre-move target UID snapshot".into());
                 }
             };
+            let copies: Vec<crate::providers::traits::CopiedUid> = execution_payload
+                .get("target_copyuid")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|err| format!("decode target_copyuid: {err}"))?
+                .unwrap_or_default();
             reconcile_exact_imap_workflow_target(
                 pool,
                 app,
@@ -353,6 +369,7 @@ pub(crate) async fn execute_queued_remote_mutation(
                 &target_folder_type,
                 &target_remote_folder_id,
                 target_before,
+                &copies,
                 // A legacy row may have reached provider completion before
                 // UIDVALIDITY was persisted. Generation zero forces the safe,
                 // unambiguous identity-reconciliation path without resubmitting.
@@ -673,6 +690,7 @@ mod tests {
             target_remote_ids_before: None,
             target_uidvalidity_before: None,
             target_uidnext_before: None,
+            target_copyuid: Vec::new(),
             projection_completed: false,
         })
         .expect("payload");

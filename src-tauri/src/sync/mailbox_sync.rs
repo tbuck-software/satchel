@@ -280,6 +280,9 @@ const FULL_FLAG_SYNC_HOURS: i64 = 24;
 struct FlagBaselineState {
     uidvalidity: u32,
     modseq: u64,
+    /// `flag_epoch` when the snapshot began; a later bump voids the baseline.
+    #[serde(default)]
+    epoch: i64,
     /// When flags were last read in full (RFC 3339).
     full_at: String,
 }
@@ -290,9 +293,13 @@ impl ImapSyncState {
     fn flag_baseline(
         &self,
         folder: &str,
+        epoch: i64,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<crate::providers::traits::FlagBaseline> {
         let known = self.flag_baselines.get(folder)?;
+        if known.epoch != epoch {
+            return None;
+        }
         let full_at = chrono::DateTime::parse_from_rfc3339(&known.full_at).ok()?;
         (now.signed_duration_since(full_at) < chrono::Duration::hours(FULL_FLAG_SYNC_HOURS))
             .then_some(crate::providers::traits::FlagBaseline {
@@ -309,9 +316,13 @@ impl ImapSyncState {
         uidvalidity: Option<u32>,
         modseq: Option<u64>,
         incremental: bool,
+        epoch: i64,
+        deferred: bool,
         now: chrono::DateTime<chrono::Utc>,
     ) {
-        let (Some(uidvalidity), Some(modseq)) = (uidvalidity, modseq) else {
+        // A skipped row owed a flag read: keep no baseline, so the next
+        // snapshot reads every flag again.
+        let (Some(uidvalidity), Some(modseq), false) = (uidvalidity, modseq, deferred) else {
             self.flag_baselines.remove(folder);
             return;
         };
@@ -324,6 +335,7 @@ impl ImapSyncState {
             FlagBaselineState {
                 uidvalidity,
                 modseq,
+                epoch,
                 full_at,
             },
         );
@@ -517,10 +529,12 @@ async fn reconcile_folder_snapshot(
     state.pending_snapshots.insert(remote_folder_id.to_string());
     persist_sync_cursors(pool, account_id, state, queue, None).await?;
     let now = chrono::Utc::now();
+    // Read before the snapshot: a flag write released meanwhile bumps it.
+    let epoch = satchel_core::sync::flag_epoch::read(pool, account_id).await?;
     let Some(flag_snapshot) = provider
         .sync_message_state_snapshot_since(
             remote_folder_id,
-            state.flag_baseline(remote_folder_id, now),
+            state.flag_baseline(remote_folder_id, epoch, now),
         )
         .await
         .map_err(|error| error.to_string())?
@@ -531,7 +545,9 @@ async fn reconcile_folder_snapshot(
         snapshot,
         highest_modseq,
         incremental,
+        vanished,
     } = flag_snapshot;
+    let mut flags_deferred = false;
     let (progress, skipped_stale_generation) =
         if context.account.provider.eq_ignore_ascii_case("gmail") {
             (
@@ -548,15 +564,32 @@ async fn reconcile_folder_snapshot(
                 )
                 .await?;
             }
-            let changes = reconcile_imap_folder_snapshot(
-                pool,
-                account_id,
-                context.folder_id,
-                remote_folder_id,
-                &snapshot.states,
-                snapshot.remote_uidvalidity,
-            )
-            .await?;
+            let changes = match vanished.as_ref() {
+                Some(vanished) => {
+                    satchel_core::sync::folder_reconcile::reconcile_imap_folder_delta(
+                        pool,
+                        account_id,
+                        context.folder_id,
+                        remote_folder_id,
+                        &snapshot.states,
+                        &vanished.iter().cloned().collect(),
+                        snapshot.remote_uidvalidity,
+                    )
+                    .await?
+                }
+                None => {
+                    reconcile_imap_folder_snapshot(
+                        pool,
+                        account_id,
+                        context.folder_id,
+                        remote_folder_id,
+                        &snapshot.states,
+                        snapshot.remote_uidvalidity,
+                    )
+                    .await?
+                }
+            };
+            flags_deferred = changes.flags_deferred;
             let markers_applied =
                 satchel_core::sync::workflow_markers::reconcile_remote_workflow_markers(
                     pool,
@@ -611,6 +644,8 @@ async fn reconcile_folder_snapshot(
             snapshot.remote_uidvalidity,
             highest_modseq,
             incremental,
+            epoch,
+            flags_deferred,
             now,
         );
         if let Some(owed) = completed.snapshot_resolutions.get(remote_folder_id) {

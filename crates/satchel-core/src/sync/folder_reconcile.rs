@@ -26,6 +26,10 @@ pub struct ImapSnapshotChanges {
     /// nothing was removed. Visible to the caller because a folder that keeps
     /// skipping its reconciliation is a fault worth seeing.
     pub skipped_stale_generation: bool,
+    /// A row the server reported flags for was skipped (its own queued
+    /// mutation still owned it). An incremental baseline must not advance
+    /// past it: the next snapshot would never see that UID again.
+    pub flags_deferred: bool,
 }
 
 /// Which queued mutations count as still owning a message.
@@ -495,6 +499,51 @@ pub async fn reconcile_imap_folder_snapshot(
     remote_states: &[RemoteMessageState],
     snapshot_uidvalidity: Option<u32>,
 ) -> Result<ImapSnapshotChanges, String> {
+    reconcile_imap_folder(
+        pool,
+        account_id,
+        folder_id,
+        remote_folder_id,
+        remote_states,
+        None,
+        snapshot_uidvalidity,
+    )
+    .await
+}
+
+/// The QRESYNC form of [`reconcile_imap_folder_snapshot`]: `changed` holds only
+/// messages whose flags moved, and absence proves nothing; a row goes away
+/// only when its UID is among `vanished`.
+pub async fn reconcile_imap_folder_delta(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_id: &str,
+    remote_folder_id: &str,
+    changed: &[RemoteMessageState],
+    vanished: &HashSet<String>,
+    snapshot_uidvalidity: Option<u32>,
+) -> Result<ImapSnapshotChanges, String> {
+    reconcile_imap_folder(
+        pool,
+        account_id,
+        folder_id,
+        remote_folder_id,
+        changed,
+        Some(vanished),
+        snapshot_uidvalidity,
+    )
+    .await
+}
+
+async fn reconcile_imap_folder(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_id: &str,
+    remote_folder_id: &str,
+    remote_states: &[RemoteMessageState],
+    vanished: Option<&HashSet<String>>,
+    snapshot_uidvalidity: Option<u32>,
+) -> Result<ImapSnapshotChanges, String> {
     let remote_by_id = remote_states
         .iter()
         .map(|state| (state.remote_id.as_str(), state))
@@ -539,14 +588,28 @@ pub async fn reconcile_imap_folder_snapshot(
     for (message_id, thread_id, remote_id, is_read, is_starred, stored_marker, is_draft) in
         local_rows
     {
-        if pending_refs.contains(&(normalized_folder.clone(), remote_id.clone())) {
-            continue;
-        }
-        if is_draft && crate::drafts::has_pending_upload(&mut tx, account_id, &message_id).await? {
+        let owned = pending_refs.contains(&(normalized_folder.clone(), remote_id.clone()))
+            || (is_draft
+                && crate::drafts::has_pending_upload(&mut tx, account_id, &message_id).await?);
+        if owned {
+            let flagged = remote_by_id
+                .get(remote_id.as_str())
+                .is_some_and(|remote| remote.is_read.is_some() || remote.is_starred.is_some());
+            // A vanished UID is reported once; a full presence list repeats it.
+            if flagged || vanished.is_some_and(|gone| gone.contains(&remote_id)) {
+                changes.flags_deferred = true;
+            }
             continue;
         }
 
-        if let Some(remote) = remote_by_id.get(remote_id.as_str()) {
+        let gone = vanished.map(|gone| gone.contains(&remote_id));
+        if gone == Some(false) && !remote_by_id.contains_key(remote_id.as_str()) {
+            continue;
+        }
+        if let Some(remote) = remote_by_id
+            .get(remote_id.as_str())
+            .filter(|_| gone != Some(true))
+        {
             // An observation, not a decision: the thread-level rule (and its
             // guard for unsent local changes) runs on the caller's side.
             // `NULL` is no marker: a mailbox without markers writes nothing.
@@ -1081,7 +1144,8 @@ pub fn folder_snapshot_due(
 mod tests {
     use super::{
         folder_snapshot_due, is_snooze_folder, reconcile_external_workflow_states,
-        reconcile_imap_folder_snapshot, reconcile_missing_remote_folders, should_snapshot_folder,
+        reconcile_imap_folder_delta, reconcile_imap_folder_snapshot,
+        reconcile_missing_remote_folders, should_snapshot_folder,
     };
     use crate::providers::{folder_mapping::provider_folder_type, traits::RemoteMessageState};
     use crate::sync::remote_mutations::RemoteMutationPayload;
@@ -1664,6 +1728,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_qresync_delta_removes_only_vanished_uids_and_updates_changed_flags() {
+        let pool = snapshot_pool(Some(111)).await;
+        let mut changed = snapshot_states(&["1"]);
+        changed[0].is_read = Some(true);
+        let vanished = HashSet::from(["3".to_string()]);
+
+        let changes = reconcile_imap_folder_delta(
+            &pool,
+            "account",
+            "folder",
+            "INBOX",
+            &changed,
+            &vanished,
+            Some(111),
+        )
+        .await
+        .unwrap();
+
+        // UID 2 is absent from the delta and survives: absence proves nothing.
+        assert_eq!(changes.flag_threads, HashSet::from(["thread-1".into()]));
+        assert_eq!(
+            changes.relocated_threads,
+            HashSet::from(["thread-3".into()])
+        );
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT remote_id FROM messages ORDER BY remote_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, ["1", "2"]);
+    }
+
+    #[tokio::test]
     async fn imap_flag_changes_report_the_thread_and_commit_with_its_projection() {
         let pool = snapshot_pool(Some(111)).await;
         let mut states = snapshot_states(&["1", "3"]);
@@ -1748,6 +1845,10 @@ mod tests {
                 .await
                 .unwrap();
         assert!(held.flag_threads.is_empty() && held.relocated_threads.is_empty());
+        assert!(
+            held.flags_deferred,
+            "a skipped row with server flags must hold the baseline back"
+        );
 
         sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?")
             .bind("backend.errors.imapFlagStoreRefused")

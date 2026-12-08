@@ -1,6 +1,6 @@
 use super::security::MailSecurity;
 pub use super::smtp::{send_via_smtp, send_via_smtp_returning_wire_copy, SmtpRuntimeConfig};
-use super::traits::{FlagBaseline, FlagSnapshot};
+use super::traits::{CopiedUid, FlagBaseline, FlagSnapshot, MoveReceipt};
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
     types::{
@@ -211,13 +211,15 @@ where
     ids.ok_or_else(|| format!("imap {operation} returned no SEARCH data"))
 }
 
-/// Sorted UIDs at or above `uid_next`. `n:*` always answers with the highest
-/// UID even when it is below `n`, hence the filter.
+/// Sorted UIDs at or above `uid_next`, or `None` when the server's answer
+/// cannot be decoded (the pinned parser has no ESEARCH). `n:*` always answers
+/// with the highest UID even below `n`, hence the filter. Only a decoded
+/// empty result is an empty range.
 async fn search_uids_from<T>(
     session: &mut async_imap::Session<T>,
     uid_next: u32,
     duration: Duration,
-) -> Result<Vec<u32>, String>
+) -> Result<Option<Vec<u32>>, String>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
@@ -230,12 +232,64 @@ where
     .await
     {
         Ok(found) => found,
-        Err(error) if error.ends_with("returned no SEARCH data") => Default::default(),
+        Err(error) if is_unreadable_search(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
     let mut uids: Vec<u32> = found.into_iter().filter(|uid| *uid >= uid_next).collect();
     uids.sort_unstable();
-    Ok(uids)
+    Ok(Some(uids))
+}
+
+/// The SEARCH reply could not be read at all: an ESEARCH line the parser
+/// rejects, or a tagged OK with no SEARCH data.
+fn is_unreadable_search(error: &str) -> bool {
+    error.ends_with("returned no SEARCH data") || error.to_ascii_uppercase().contains("\"* ESEARCH")
+}
+
+/// `COPYUID` answers collected from the responses of one MOVE or COPY.
+fn collect_copyuid<'a>(
+    folder: &'a str,
+    receipt: &'a mut MoveReceipt,
+) -> impl FnMut(&Response<'_>) + 'a {
+    use async_imap::imap_proto::types::UidSetMember;
+    fn expand(members: &[UidSetMember]) -> Vec<u32> {
+        members
+            .iter()
+            .flat_map(|member| match member {
+                UidSetMember::Uid(uid) => *uid..=*uid,
+                UidSetMember::UidRange(range) => range.clone(),
+            })
+            .collect()
+    }
+    move |response| {
+        let code = match response {
+            Response::Data { code, .. } | Response::Done { code, .. } => code,
+            _ => return,
+        };
+        if let Some(ResponseCode::CopyUid(uidvalidity, sources, targets)) = code {
+            let (sources, targets) = (expand(sources), expand(targets));
+            if sources.len() == targets.len() {
+                receipt
+                    .copies
+                    .extend(
+                        sources
+                            .into_iter()
+                            .zip(targets)
+                            .map(|(source, target)| CopiedUid {
+                                source_folder: folder.to_string(),
+                                source_uid: source.to_string(),
+                                target_uid: target.to_string(),
+                                target_uidvalidity: *uidvalidity,
+                            }),
+                    );
+            }
+        }
+    }
+}
+
+/// A mailbox name as one quoted IMAP string.
+fn quoted_mailbox(name: &str) -> String {
+    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 async fn checked_list<T>(
@@ -345,12 +399,7 @@ where
         Ok(ids) => ids,
         // The pinned parser cannot decode ESEARCH from pure IMAP4rev2.
         // Its decoder keeps the unparsed response, so the fallback reconnects.
-        Err(error)
-            if error.ends_with("returned no SEARCH data")
-                || error.to_ascii_uppercase().contains("\"* ESEARCH") =>
-        {
-            return Ok(None)
-        }
+        Err(error) if is_unreadable_search(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
     let mut uids = ids.into_iter().collect::<Vec<_>>();
@@ -396,6 +445,85 @@ where
         }
     }
     Ok(Some(states))
+}
+
+/// What `SELECT (QRESYNC ...)` reported since the baseline.
+#[derive(Debug, Default)]
+struct QresyncRead {
+    exists: u32,
+    uidvalidity: Option<u32>,
+    highest_modseq: Option<u64>,
+    permanent_flags: Vec<String>,
+    /// Expunged since the baseline (`VANISHED (EARLIER)`).
+    vanished: Vec<u32>,
+    /// Messages whose flags changed since the baseline.
+    changed: std::collections::HashMap<u32, SyncFetch>,
+}
+
+/// Resume a folder from `baseline` in one round trip (RFC 7162): the server
+/// lists what vanished and what changed instead of every UID. Returns `None`
+/// when the folder is another generation, so the caller reads it in full.
+async fn select_qresync<T>(
+    session: &mut async_imap::Session<T>,
+    folder: &str,
+    baseline: FlagBaseline,
+    duration: Duration,
+) -> Result<Option<QresyncRead>, String>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::types::MailboxDatum;
+    timeout(
+        duration,
+        read_checked_command(session, "ENABLE QRESYNC", |_| {}),
+    )
+    .await
+    .map_err(|_| "imap ENABLE QRESYNC timed out".to_string())?
+    .map_err(|error| format!("imap ENABLE QRESYNC failed: {error}"))?;
+    let mut read = QresyncRead::default();
+    let command = format!(
+        "SELECT {} (QRESYNC ({} {}))",
+        quoted_mailbox(folder),
+        baseline.uidvalidity,
+        baseline.modseq
+    );
+    timeout(
+        duration,
+        read_checked_command(session, &command, |response| match response {
+            Response::Vanished { uids, .. } => {
+                read.vanished
+                    .extend(uids.iter().flat_map(|range| range.clone()));
+            }
+            Response::Fetch(..) => {
+                if let Some(entry) = SyncFetch::from_response(response) {
+                    if let Some(uid) = entry.uid.filter(|_| entry.raw_flags.is_some()) {
+                        read.changed.insert(uid, entry);
+                    }
+                }
+            }
+            Response::MailboxData(MailboxDatum::Exists(count)) => read.exists = *count,
+            Response::Data {
+                code: Some(code), ..
+            } => match code {
+                ResponseCode::UidValidity(value) => read.uidvalidity = Some(*value),
+                ResponseCode::HighestModSeq(value) => read.highest_modseq = Some(*value),
+                ResponseCode::PermanentFlags(flags) => {
+                    read.permanent_flags = flags.iter().map(ToString::to_string).collect();
+                }
+                _ => {}
+            },
+            _ => {}
+        }),
+    )
+    .await
+    .map_err(|_| format!("imap SELECT {folder} timed out"))?
+    .map_err(|error| format!("imap SELECT {folder} failed: {error}"))?;
+    // A lower modseq means the counter was reset: nothing here is a delta.
+    Ok((read.uidvalidity == Some(baseline.uidvalidity)
+        && read
+            .highest_modseq
+            .is_some_and(|value| value >= baseline.modseq))
+    .then_some(read))
 }
 
 /// A sequence-number fallback for servers whose SEARCH reply cannot be read.
@@ -1372,11 +1500,25 @@ impl ImapProvider {
             .as_ref()
             .is_some_and(|config| is_gmail_imap_host(&config.host));
         let mut session = self.login_session().await?;
-        let condstore = timeout(Self::op_timeout(), session.capabilities())
+        let capabilities = timeout(Self::op_timeout(), session.capabilities())
             .await
             .map_err(|_| "imap CAPABILITY timed out".to_string())?
-            .map_err(|err| format!("imap CAPABILITY failed: {err}"))?
-            .has_str("CONDSTORE");
+            .map_err(|err| format!("imap CAPABILITY failed: {err}"))?;
+        let condstore = capabilities.has_str("CONDSTORE");
+        if let Some(known) = baseline.filter(|_| capabilities.has_str("QRESYNC")) {
+            match select_qresync(&mut session, folder, known, Self::op_timeout()).await {
+                Ok(Some(read)) => {
+                    let _ = timeout(Self::op_timeout(), session.logout()).await;
+                    return Ok(Some(qresync_snapshot(read, gmail_free, known)));
+                }
+                // Another generation, or a server that mishandles QRESYNC:
+                // read the folder in full on a clean session.
+                Ok(None) | Err(_) => {
+                    drop(session);
+                    session = self.login_session().await?;
+                }
+            }
+        }
         let select = if condstore {
             timeout(Self::op_timeout(), session.select_condstore(folder)).await
         } else {
@@ -1450,6 +1592,7 @@ impl ImapProvider {
             highest_modseq,
             // The sequence fallback after an ESEARCH reply reads every flag.
             incremental: incremental && !fell_back,
+            vanished: None,
         }))
     }
 
@@ -1853,20 +1996,25 @@ impl ImapProvider {
         session: &mut async_imap::Session<T>,
         grouped: std::collections::HashMap<String, UidMutationGroup>,
         target: &str,
-    ) -> SyncResult<()>
+    ) -> SyncResult<MoveReceipt>
     where
         T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
     {
         let mut uid_expunge = None;
+        let mut receipt = crate::providers::traits::MoveReceipt::default();
         for (folder, group) in grouped {
             let mailbox = Self::select_for_mutation(session, &folder).await?;
             group.validate_generation(&folder, mailbox.uid_validity)?;
 
             for chunk in Self::uid_chunks(&group.uids) {
                 let uid_set = Self::uid_ranges(&chunk);
-                let move_result = timeout(Self::op_timeout(), session.uid_mv(&uid_set, target))
-                    .await
-                    .map_err(|_| "imap UID MOVE timed out".to_string())?;
+                let command = format!("UID MOVE {uid_set} {}", quoted_mailbox(target));
+                let move_result = timeout(
+                    Self::op_timeout(),
+                    read_checked_command(session, &command, collect_copyuid(&folder, &mut receipt)),
+                )
+                .await
+                .map_err(|_| "imap UID MOVE timed out".to_string())?;
 
                 if let Err(error) = move_result {
                     // Only a declined MOVE is a case for COPY. A broken exchange
@@ -1875,12 +2023,20 @@ impl ImapProvider {
                     if !is_server_rejection(&error) {
                         return Err(format!("imap UID MOVE failed: {error}").into());
                     }
-                    Self::copy_and_remove_source(session, &chunk, target, &mut uid_expunge).await?;
+                    Self::copy_and_remove_source(
+                        session,
+                        &folder,
+                        &chunk,
+                        target,
+                        &mut uid_expunge,
+                        &mut receipt,
+                    )
+                    .await?;
                 }
             }
         }
 
-        Ok(())
+        Ok(receipt)
     }
 
     async fn delete_messages_on_session<T>(
@@ -1946,9 +2102,11 @@ impl ImapProvider {
     /// inspect if the verdict or source cleanup is unknown.
     async fn copy_and_remove_source<T>(
         session: &mut async_imap::Session<T>,
+        folder: &str,
         uids: &[u32],
         target: &str,
         uid_expunge: &mut Option<bool>,
+        receipt: &mut MoveReceipt,
     ) -> SyncResult<()>
     where
         T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
@@ -1965,7 +2123,13 @@ impl ImapProvider {
             SyncError::Permanent(IMAP_MOVE_COPY_NEEDS_REVIEW.into())
         };
         let uid_set = Self::uid_ranges(uids);
-        match timeout(Self::op_timeout(), session.uid_copy(&uid_set, target)).await {
+        let command = format!("UID COPY {uid_set} {}", quoted_mailbox(target));
+        match timeout(
+            Self::op_timeout(),
+            read_checked_command(session, &command, collect_copyuid(folder, receipt)),
+        )
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error))
                 if is_server_rejection(&error)
@@ -2718,6 +2882,9 @@ impl MailProvider for ImapProvider {
             })?;
         let uids = search_uids_from(&mut session, uid_next, Self::op_timeout()).await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
+        let Some(uids) = uids else {
+            return Ok(None);
+        };
         Ok(Some((
             uidvalidity,
             uids.into_iter().map(|uid| uid.to_string()).collect(),
@@ -2946,23 +3113,33 @@ impl MailProvider for ImapProvider {
 
     async fn move_messages(
         &self,
-        _messages: &[MessageRef],
-        _target: &str,
+        messages: &[MessageRef],
+        target: &str,
     ) -> crate::sync::errors::SyncResult<()> {
-        let target = _target.trim();
+        self.move_messages_with_receipt(messages, target)
+            .await
+            .map(|_| ())
+    }
+
+    async fn move_messages_with_receipt(
+        &self,
+        messages: &[MessageRef],
+        target: &str,
+    ) -> crate::sync::errors::SyncResult<MoveReceipt> {
+        let target = target.trim();
         if target.is_empty() {
             return Err("imap move target is empty".into());
         }
 
-        let grouped = Self::message_refs_by_folder(_messages)?;
+        let grouped = Self::message_refs_by_folder(messages)?;
         if grouped.is_empty() {
-            return Ok(());
+            return Ok(MoveReceipt::default());
         }
 
         let mut session = self.login_session().await?;
-        Self::move_messages_on_session(&mut session, grouped, target).await?;
+        let receipt = Self::move_messages_on_session(&mut session, grouped, target).await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
-        Ok(())
+        Ok(receipt)
     }
 
     async fn delete_messages(
@@ -3162,11 +3339,28 @@ impl MailProvider for ImapProvider {
         folder: &str,
         on_event: IdleCallback,
     ) -> crate::sync::errors::SyncResult<()> {
+        // The sender stays alive for the call, so this receiver never fires.
+        let (_keep, never) = tokio::sync::watch::channel(false);
+        self.idle_until_shutdown(folder, on_event, never).await
+    }
+
+    async fn idle_until_shutdown(
+        &self,
+        folder: &str,
+        on_event: IdleCallback,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> crate::sync::errors::SyncResult<()> {
         let mut reconnect = IdleReconnectBackoff::default();
         // One connection serves every round: IDLE is ended with DONE and
         // issued again on the same session. Only a failed round drops it.
         let mut live: Option<async_imap::Session<TlsStream<TcpStream>>> = None;
         loop {
+            if *shutdown.borrow() {
+                if let Some(session) = live.take() {
+                    end_idle_session(session).await;
+                }
+                return Ok(());
+            }
             let session = match live.take() {
                 Some(session) => session,
                 None => {
@@ -3193,21 +3387,40 @@ impl MailProvider for ImapProvider {
                 .map_err(|_| "imap IDLE init timed out".to_string())?
                 .map_err(|error| format!("imap IDLE init failed: {error}"))?;
 
-            // Refresh well under the 29-minute server timeout. The library
-            // skips untagged `* OK` keepalives itself.
+            // The library restarts its own timer on every `* OK` keepalive, so
+            // the refresh deadline is enforced outside it.
             let round = {
                 let (wait, _interrupt) = handle.wait_with_timeout(IDLE_REFRESH);
-                classify_idle_round(wait.await)
+                bounded_idle_wait(IDLE_REFRESH, &mut shutdown, wait).await
             };
+            let stopping = round == IdleRound::Shutdown;
 
-            // Always end the IDLE before issuing any other command.
-            match timeout(Self::op_timeout(), handle.done()).await {
-                Ok(Ok(session)) if round != IdleRound::Dropped => live = Some(session),
-                Ok(Ok(mut session)) => {
-                    let _ = timeout(Self::op_timeout(), session.logout()).await;
+            // Always end the IDLE before issuing any other command. A round
+            // is healthy only when DONE hands back a reusable session: a BYE
+            // reads as pushed data, and DONE then fails.
+            let done_wait = if stopping {
+                IDLE_SHUTDOWN_STEP
+            } else {
+                Self::op_timeout()
+            };
+            let mut healthy = false;
+            match timeout(done_wait, handle.done()).await {
+                Ok(Ok(session)) if round == IdleRound::Dropped => {
+                    end_idle_session(session).await;
+                }
+                Ok(Ok(session)) if stopping => {
+                    end_idle_session(session).await;
+                    return Ok(());
+                }
+                Ok(Ok(session)) => {
+                    healthy = true;
+                    live = Some(session);
                 }
                 Ok(Err(error)) => tracing::warn!(target: "idle", %error, "IDLE done failed"),
                 Err(_) => tracing::warn!(target: "idle", "IDLE done timed out"),
+            }
+            if stopping {
+                return Ok(());
             }
 
             // Fire the callback after every round, not only on a server event:
@@ -3218,7 +3431,7 @@ impl MailProvider for ImapProvider {
 
             // Only a round the connection did not survive backs off; mail
             // arriving seconds into a round is a healthy round.
-            let delay = reconnect.after_round(round != IdleRound::Dropped);
+            let delay = reconnect.after_round(healthy);
             tokio::time::sleep(delay).await;
             if delay > IDLE_RECONNECT_BASE {
                 // Mail delivered during the wait raises no IDLE event on
@@ -3238,6 +3451,31 @@ enum IdleRound {
     Refresh,
     /// The stream ended or errored: the connection is unusable.
     Dropped,
+    /// The caller asked the loop to stop.
+    Shutdown,
+}
+
+/// Wait for one IDLE round, but never past `deadline` and not past a shutdown.
+async fn bounded_idle_wait(
+    deadline: Duration,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    wait: impl std::future::Future<Output = async_imap::error::Result<IdleResponse>>,
+) -> IdleRound {
+    tokio::select! {
+        result = tokio::time::timeout(deadline, wait) => match result {
+            Ok(response) => classify_idle_round(response),
+            Err(_) => IdleRound::Refresh,
+        },
+        _ = shutdown.wait_for(|stop| *stop) => IdleRound::Shutdown,
+    }
+}
+
+/// How long each of DONE and LOGOUT may take once a shutdown was asked for.
+const IDLE_SHUTDOWN_STEP: Duration = Duration::from_secs(3);
+
+/// Say goodbye on a session that is out of IDLE, without waiting long.
+async fn end_idle_session(mut session: async_imap::Session<TlsStream<TcpStream>>) {
+    let _ = timeout(IDLE_SHUTDOWN_STEP, session.logout()).await;
 }
 
 /// Satchel never interrupts a wait itself, so `ManualInterrupt` is the
@@ -5461,6 +5699,31 @@ fn extracted_fallback_could_help(parsed: &ParsedBody) -> bool {
 }
 
 /// What a mailbox says about Satchel's keywords, for the account verdict.
+/// A QRESYNC read as a snapshot: changed flags plus the vanished UIDs.
+fn qresync_snapshot(read: QresyncRead, gmail_free: bool, known: FlagBaseline) -> FlagSnapshot {
+    let flags: Vec<Flag<'_>> = read
+        .permanent_flags
+        .iter()
+        .map(|flag| Flag::from(flag.as_str()))
+        .collect();
+    let mut changed: Vec<u32> = read.changed.keys().copied().collect();
+    changed.sort_unstable();
+    FlagSnapshot {
+        snapshot: crate::providers::traits::RemoteMessageStateSnapshot {
+            states: changed
+                .iter()
+                .map(|uid| state_from_flags(*uid, read.changed.get(uid)))
+                .collect(),
+            remote_uidvalidity: Some(known.uidvalidity),
+            custom_keywords: Some(keyword_support(gmail_free, &flags)),
+        },
+        // A reset counter would show as a lower value: keep the baseline then.
+        highest_modseq: read.highest_modseq.filter(|value| *value >= known.modseq),
+        incremental: true,
+        vanished: Some(read.vanished.iter().map(u32::to_string).collect()),
+    }
+}
+
 fn keyword_support(
     gmail_free: bool,
     permanent_flags: &[async_imap::types::Flag<'_>],
@@ -8318,9 +8581,187 @@ Content-Type: text/html\r\n\r\n\
         ])
         .await;
         let none = super::search_uids_from(&mut session, 40, Duration::from_secs(2)).await;
-        assert_eq!(none.unwrap(), Vec::<u32>::new());
+        assert_eq!(none.unwrap(), Some(Vec::<u32>::new()));
         let found = super::search_uids_from(&mut session, 40, Duration::from_secs(2)).await;
-        assert_eq!(found.unwrap(), vec![40, 41, 52]);
+        assert_eq!(found.unwrap(), Some(vec![40, 41, 52]));
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_esearch_reply_is_unknown_not_empty() {
+        let (mut session, server) = scripted_mailbox(vec![(
+            "UID SEARCH UID 40:*".into(),
+            "* ESEARCH UID ALL 41,52\r\n".into(),
+            "OK searched",
+        )])
+        .await;
+        let found = super::search_uids_from(&mut session, 40, Duration::from_secs(2)).await;
+        assert_eq!(found.unwrap(), None, "must not read as an empty range");
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_search_without_data_is_unknown_not_empty() {
+        let (mut session, server) = scripted_mailbox(vec![(
+            "UID SEARCH UID 40:*".into(),
+            String::new(),
+            "OK searched",
+        )])
+        .await;
+        let found = super::search_uids_from(&mut session, 40, Duration::from_secs(2)).await;
+        assert_eq!(found.unwrap(), None, "must not read as an empty range");
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_wait_ends_at_its_own_deadline_however_often_the_server_answers() {
+        let (_keep, mut never) = tokio::sync::watch::channel(false);
+        // A wait that never resolves stands in for a library timer that every
+        // `* OK` keepalive restarts.
+        let round = super::bounded_idle_wait(
+            Duration::from_secs(25 * 60),
+            &mut never,
+            std::future::pending(),
+        )
+        .await;
+        assert_eq!(round, super::IdleRound::Refresh);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_ends_an_idle_wait_at_once() {
+        let (stop, mut shutdown) = tokio::sync::watch::channel(false);
+        let waiting = tokio::spawn(async move {
+            super::bounded_idle_wait(
+                Duration::from_secs(25 * 60),
+                &mut shutdown,
+                std::future::pending(),
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        stop.send(true).unwrap();
+        assert_eq!(waiting.await.unwrap(), super::IdleRound::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn qresync_returns_what_vanished_and_what_changed() {
+        let (mut session, server) = scripted_mailbox(vec![
+            (
+                "ENABLE QRESYNC".into(),
+                "* ENABLED QRESYNC\r\n".into(),
+                "OK enabled",
+            ),
+            (
+                "SELECT \"INBOX\" (QRESYNC (7 100))".into(),
+                concat!(
+                    "* 12 EXISTS\r\n",
+                    "* OK [UIDVALIDITY 7] ok\r\n",
+                    "* OK [HIGHESTMODSEQ 140] ok\r\n",
+                    "* OK [PERMANENTFLAGS (\\Seen \\Flagged \\*)] ok\r\n",
+                    "* VANISHED (EARLIER) 41:43,50\r\n",
+                    "* 3 FETCH (UID 44 MODSEQ (120) FLAGS (\\Seen))\r\n",
+                )
+                .into(),
+                "OK [READ-WRITE] selected",
+            ),
+        ])
+        .await;
+        let baseline = crate::providers::traits::FlagBaseline {
+            uidvalidity: 7,
+            modseq: 100,
+        };
+        let read = super::select_qresync(&mut session, "INBOX", baseline, Duration::from_secs(2))
+            .await
+            .unwrap()
+            .expect("same generation");
+        assert_eq!(read.vanished, [41, 42, 43, 50]);
+        assert_eq!(read.exists, 12);
+        assert_eq!(read.highest_modseq, Some(140));
+        assert_eq!(read.changed.keys().copied().collect::<Vec<_>>(), [44]);
+        let snapshot = super::qresync_snapshot(read, true, baseline);
+        assert_eq!(
+            snapshot.vanished.as_deref(),
+            Some(&["41".to_string(), "42".into(), "43".into(), "50".into()][..])
+        );
+        assert_eq!(snapshot.snapshot.states.len(), 1);
+        assert_eq!(snapshot.snapshot.states[0].is_read, Some(true));
+        assert_eq!(snapshot.highest_modseq, Some(140));
+        drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn qresync_on_another_generation_or_a_reset_counter_is_not_a_delta() {
+        for select in [
+            "* OK [UIDVALIDITY 8] new\r\n* OK [HIGHESTMODSEQ 140] ok\r\n",
+            "* OK [UIDVALIDITY 7] same\r\n* OK [HIGHESTMODSEQ 3] counter reset\r\n",
+        ] {
+            let (mut session, server) = scripted_mailbox(vec![
+                (
+                    "ENABLE QRESYNC".into(),
+                    "* ENABLED QRESYNC\r\n".into(),
+                    "OK enabled",
+                ),
+                (
+                    "SELECT \"INBOX\" (QRESYNC (7 100))".into(),
+                    select.into(),
+                    "OK [READ-WRITE] selected",
+                ),
+            ])
+            .await;
+            let baseline = crate::providers::traits::FlagBaseline {
+                uidvalidity: 7,
+                modseq: 100,
+            };
+            let read =
+                super::select_qresync(&mut session, "INBOX", baseline, Duration::from_secs(2))
+                    .await
+                    .unwrap();
+            assert!(read.is_none(), "{select}");
+            drop(session);
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_move_reports_where_each_message_landed() {
+        let (mut session, server) = scripted_mailbox(vec![(
+            "UID MOVE 7,9:10 \"Target\"".into(),
+            "* OK [COPYUID 38505 7,9:10 304,319:320] Moved\r\n".into(),
+            "OK moved",
+        )])
+        .await;
+        let mut receipt = crate::providers::traits::MoveReceipt::default();
+        super::read_checked_command(
+            &mut session,
+            "UID MOVE 7,9:10 \"Target\"",
+            super::collect_copyuid("INBOX", &mut receipt),
+        )
+        .await
+        .unwrap();
+        let landed: Vec<_> = receipt
+            .copies
+            .iter()
+            .map(|copy| {
+                (
+                    copy.source_uid.as_str(),
+                    copy.target_uid.as_str(),
+                    copy.target_uidvalidity,
+                )
+            })
+            .collect();
+        assert_eq!(
+            landed,
+            [
+                ("7", "304", 38505),
+                ("9", "319", 38505),
+                ("10", "320", 38505)
+            ]
+        );
+        assert_eq!(receipt.copies[0].source_folder, "INBOX");
         drop(session);
         server.await.unwrap();
     }
@@ -8680,9 +9121,16 @@ Content-Type: text/html\r\n\r\n\
         let (mut session, server) = scripted_mailbox(script).await;
         let mut uid_expunge = None;
         for uid in [7, 8] {
-            ImapProvider::copy_and_remove_source(&mut session, &[uid], "Target", &mut uid_expunge)
-                .await
-                .unwrap();
+            ImapProvider::copy_and_remove_source(
+                &mut session,
+                "INBOX",
+                &[uid],
+                "Target",
+                &mut uid_expunge,
+                &mut crate::providers::traits::MoveReceipt::default(),
+            )
+            .await
+            .unwrap();
         }
         drop(session);
         server.await.unwrap();
@@ -8735,9 +9183,16 @@ Content-Type: text/html\r\n\r\n\
             ("UID COPY 7 \"Target\"".into(), String::new(), "NO denied"),
         ])
         .await;
-        let error = ImapProvider::copy_and_remove_source(&mut session, &[7], "Target", &mut None)
-            .await
-            .unwrap_err();
+        let error = ImapProvider::copy_and_remove_source(
+            &mut session,
+            "INBOX",
+            &[7],
+            "Target",
+            &mut None,
+            &mut crate::providers::traits::MoveReceipt::default(),
+        )
+        .await
+        .unwrap_err();
         assert!(error.is_permanent());
         assert_eq!(error.encoded(), super::IMAP_MOVE_COPY_REFUSED);
         drop(session);
@@ -8757,9 +9212,11 @@ Content-Type: text/html\r\n\r\n\
         for uid in [7, 8] {
             let error = ImapProvider::copy_and_remove_source(
                 &mut session,
+                "INBOX",
                 &[uid],
                 "Target",
                 &mut uid_expunge,
+                &mut crate::providers::traits::MoveReceipt::default(),
             )
             .await
             .unwrap_err();

@@ -48,6 +48,22 @@ pub struct FlagBaseline {
     pub modseq: u64,
 }
 
+/// Where one moved message landed, as the server reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopiedUid {
+    pub source_folder: String,
+    pub source_uid: String,
+    pub target_uid: String,
+    /// UIDVALIDITY of the target folder for `target_uid`.
+    pub target_uidvalidity: u32,
+}
+
+/// The `COPYUID` answers of one move. Empty when the server sent none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoveReceipt {
+    pub copies: Vec<CopiedUid>,
+}
+
 /// A folder snapshot and what it says about the next one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagSnapshot {
@@ -58,6 +74,9 @@ pub struct FlagSnapshot {
     /// Flags were read only for messages changed since the baseline; the
     /// other states carry presence alone.
     pub incremental: bool,
+    /// QRESYNC: the UIDs expunged since the baseline. When set, `snapshot`
+    /// lists only messages whose flags changed, not every message present.
+    pub vanished: Option<Vec<String>>,
 }
 
 /// A presence/flag snapshot plus the identity generation in which its remote
@@ -714,6 +733,7 @@ pub trait MailProvider: Send + Sync {
                 snapshot,
                 highest_modseq: None,
                 incremental: false,
+                vanished: None,
             }))
     }
     /// Resolve an account-wide ID absent from a folder snapshot. `None` is
@@ -769,6 +789,16 @@ pub trait MailProvider: Send + Sync {
         Ok(WorkflowMarkerReport::refused(targets.len()))
     }
     async fn move_messages(&self, messages: &[MessageRef], target: &str) -> SyncResult<()>;
+    /// `move_messages`, plus the destination UIDs the server reported in
+    /// `COPYUID` (RFC 4315). Providers without UIDs keep this default.
+    async fn move_messages_with_receipt(
+        &self,
+        messages: &[MessageRef],
+        target: &str,
+    ) -> SyncResult<MoveReceipt> {
+        self.move_messages(messages, target).await?;
+        Ok(MoveReceipt::default())
+    }
     async fn delete_messages(&self, messages: &[MessageRef]) -> SyncResult<()>;
 
     /// Create a remote folder/label. `path` is the full remote path using the
@@ -849,6 +879,21 @@ pub trait MailProvider: Send + Sync {
     /// Default impl is a no-op so providers can opt in (used by IMAP, not Gmail/Outlook).
     async fn idle(&self, _folder: &str, _on_event: IdleCallback) -> SyncResult<()> {
         Ok(())
+    }
+
+    /// [`idle`](Self::idle) that also ends cleanly, with `Ok`, once `shutdown`
+    /// turns true: the connection gets a bounded DONE and LOGOUT instead of
+    /// being dropped mid-command. The default cannot do that and just races.
+    async fn idle_until_shutdown(
+        &self,
+        folder: &str,
+        on_event: IdleCallback,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> SyncResult<()> {
+        tokio::select! {
+            result = self.idle(folder, on_event) => result,
+            _ = shutdown.wait_for(|stop| *stop) => Ok(()),
+        }
     }
 }
 

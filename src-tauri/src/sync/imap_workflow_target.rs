@@ -16,13 +16,15 @@ use crate::providers::cursor::backfill_pending;
 use crate::providers::{
     provider_for_account,
     traits::{
-        MailProvider, MessageEnvelope, MessageRef, RemoteMessageRemoval, SyncBatch, SyncCheckpoint,
+        CopiedUid, MailProvider, MessageEnvelope, MessageRef, RemoteMessageRemoval, SyncBatch,
+        SyncCheckpoint,
     },
 };
 use crate::AppState;
 
 use super::folder_reconcile::{
     reconcile_imap_folder_snapshot, reconcile_remote_message_removals, reset_local_provider_folder,
+    reset_local_provider_folder_with_generation,
 };
 use super::mailbox_sync::stored_body_window_days;
 use super::message_ingest::upsert_provider_message;
@@ -281,6 +283,108 @@ pub(crate) fn source_generations_match(
     })
 }
 
+/// The destination UIDs `COPYUID` named, when it covered every moved message
+/// and agreed on one target generation.
+pub(crate) fn landed_copies(
+    refs: &[MessageRef],
+    copies: &[CopiedUid],
+) -> Option<(u32, HashSet<String>)> {
+    let generation = copies.first()?.target_uidvalidity;
+    if copies
+        .iter()
+        .any(|copy| copy.target_uidvalidity != generation)
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    for message in refs {
+        let folder = message.source_folder.as_deref().map(str::trim)?;
+        let copy = copies.iter().find(|copy| {
+            copy.source_folder.trim() == folder && copy.source_uid == message.remote_id
+        })?;
+        ids.insert(copy.target_uid.clone());
+    }
+    Some((generation, ids))
+}
+
+/// A destination folder is rebuilt when the server's generation moved since
+/// the move was queued, or when local rows belong to another generation than
+/// the server's now (the reset happened before the first observation).
+pub(crate) fn needs_rebuild(
+    before: u32,
+    current: u32,
+    stored: Option<u32>,
+    local_has_rows: bool,
+) -> bool {
+    current != before
+        || match stored {
+            Some(stored) => stored != current,
+            None => local_has_rows,
+        }
+}
+
+async fn stored_local_generation(
+    pool: &SqlitePool,
+    local_folder_id: &str,
+) -> Result<Option<u32>, String> {
+    Ok(
+        sqlx::query_scalar::<_, Option<i64>>("SELECT uidvalidity FROM folders WHERE id = ?")
+            .bind(local_folder_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|err| err.to_string())?
+            .flatten()
+            .and_then(|value| u32::try_from(value).ok()),
+    )
+}
+
+async fn local_folder_has_remote_rows(
+    pool: &SqlitePool,
+    local_folder_id: &str,
+) -> Result<bool, String> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ? AND remote_id IS NOT NULL)",
+    )
+    .bind(local_folder_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// One page of a destination rebuild must belong to the generation the rebuild
+/// reset the folder to.
+fn ensure_page_generation(batch: &SyncBatch, uidvalidity: u32) -> Result<(), String> {
+    if batch.remote_uidvalidity != Some(uidvalidity)
+        || batch
+            .messages
+            .iter()
+            .any(|message| message.remote_uidvalidity != Some(uidvalidity))
+    {
+        return Err("IMAP target generation changed during its full rebuild".to_string());
+    }
+    Ok(())
+}
+
+/// The checkpoint for the page after one that ended at `next`, or `None` when
+/// the download is complete. A cursor seen twice means no progress.
+pub(crate) fn next_page_checkpoint(
+    next: Option<String>,
+    seen: &mut HashSet<String>,
+) -> Result<Option<SyncCheckpoint>, String> {
+    let Some(cursor) = next else {
+        return Ok(None);
+    };
+    if !backfill_pending(&cursor) {
+        return Ok(None);
+    }
+    if !seen.insert(cursor.clone()) {
+        return Err("IMAP target backfill cursor stopped making progress".to_string());
+    }
+    Ok(Some(SyncCheckpoint {
+        cursor: Some(cursor),
+    }))
+}
+
 /// IMAP UIDs are mailbox-local. Keep the source projection in place while the
 /// exact destination mailbox is fetched, then remove it only after the moved
 /// message has landed locally with its new destination UID.
@@ -294,6 +398,7 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
     target_folder_type: &str,
     target_remote_folder_id: &str,
     target_before: &TargetBefore,
+    copies: &[CopiedUid],
     target_uidvalidity_before: u32,
     source_uidvalidity_before: &HashMap<String, u32>,
     action_id: &str,
@@ -320,47 +425,151 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
 
     // No regular account filter is involved here: Done must fetch Archive even
     // when the user's ordinary IMAP mode intentionally syncs only Inbox/Aside.
-    // `known_new_ids` is the proof of what the move added; `None` across a
-    // generation change. `target_snapshot` stays `None` on the UIDNEXT path,
-    // where nothing reads the whole folder.
+    //
+    // `known_new_ids` proves what the move added; `None` across a generation
+    // change. `target_snapshot` stays `None` unless a full read was needed.
     let mut target_snapshot = None;
-    let (current_target_uidvalidity, known_new_ids) = match target_before {
-        TargetBefore::UidNext(uid_next) => {
-            let (validity, ids) = provider
-                .uids_from(target_remote_folder_id, *uid_next)
-                .await?
-                .ok_or_else(|| "IMAP target folder did not provide new UIDs".to_string())?;
-            let ids = (validity == target_uidvalidity_before).then(|| ids.into_iter().collect());
-            (validity, ids)
+    let landed = landed_copies(refs, copies);
+    // COPYUID names the exact copies. It holds only while the folder still has
+    // the generation it was issued under.
+    let landed = match landed {
+        Some((uidvalidity, ids)) => {
+            let still_valid = match provider.folder_uid_cursor(target_remote_folder_id).await? {
+                Some(cursor) => cursor.uidvalidity == uidvalidity,
+                None => true,
+            };
+            still_valid.then_some((uidvalidity, ids))
         }
-        TargetBefore::Ids(before_ids) => {
-            let snapshot = provider
-                .sync_message_state_snapshot(target_remote_folder_id)
-                .await?
-                .ok_or_else(|| "IMAP target folder did not provide a UID snapshot".to_string())?;
-            let validity = snapshot.remote_uidvalidity.ok_or_else(|| {
-                "IMAP target folder did not provide UIDVALIDITY for reconciliation".to_string()
-            })?;
-            let ids = proven_new_imap_target_ids(
-                target_uidvalidity_before,
-                validity,
-                before_ids,
-                &snapshot.states,
-            );
-            target_snapshot = Some(snapshot);
-            (validity, ids)
+        None => None,
+    };
+    let (current_target_uidvalidity, known_new_ids) = if let Some((validity, ids)) = landed {
+        (
+            validity,
+            (validity == target_uidvalidity_before).then_some(ids),
+        )
+    } else {
+        match target_before {
+            TargetBefore::UidNext(uid_next) => {
+                match provider
+                    .uids_from(target_remote_folder_id, *uid_next)
+                    .await?
+                {
+                    Some((validity, ids)) => (
+                        validity,
+                        (validity == target_uidvalidity_before).then(|| ids.into_iter().collect()),
+                    ),
+                    // The server's SEARCH reply cannot be read: UIDs only grow
+                    // within a generation, so the snapshot says the same.
+                    None => {
+                        let snapshot = provider
+                            .sync_message_state_snapshot(target_remote_folder_id)
+                            .await?
+                            .ok_or_else(|| {
+                                "IMAP target folder did not provide a UID snapshot".to_string()
+                            })?;
+                        let validity = snapshot.remote_uidvalidity.ok_or_else(|| {
+                            "IMAP target folder did not provide UIDVALIDITY for reconciliation"
+                                .to_string()
+                        })?;
+                        let ids = (validity == target_uidvalidity_before).then(|| {
+                            snapshot
+                                .states
+                                .iter()
+                                .filter(|state| {
+                                    state
+                                        .remote_id
+                                        .parse::<u32>()
+                                        .is_ok_and(|uid| uid >= *uid_next)
+                                })
+                                .map(|state| state.remote_id.clone())
+                                .collect()
+                        });
+                        target_snapshot = Some(snapshot);
+                        (validity, ids)
+                    }
+                }
+            }
+            TargetBefore::Ids(before_ids) => {
+                let snapshot = provider
+                    .sync_message_state_snapshot(target_remote_folder_id)
+                    .await?
+                    .ok_or_else(|| {
+                        "IMAP target folder did not provide a UID snapshot".to_string()
+                    })?;
+                let validity = snapshot.remote_uidvalidity.ok_or_else(|| {
+                    "IMAP target folder did not provide UIDVALIDITY for reconciliation".to_string()
+                })?;
+                let ids = proven_new_imap_target_ids(
+                    target_uidvalidity_before,
+                    validity,
+                    before_ids,
+                    &snapshot.states,
+                );
+                target_snapshot = Some(snapshot);
+                (validity, ids)
+            }
         }
     };
-    let generation_changed = current_target_uidvalidity != target_uidvalidity_before;
-    let complete_batch = if generation_changed {
-        let provider_for_fetch = Arc::clone(&provider);
-        let folder_for_fetch = target_remote_folder_id.to_string();
-        let complete_batch = fetch_complete_imap_target(move |checkpoint| {
-            let provider = Arc::clone(&provider_for_fetch);
-            let folder = folder_for_fetch.clone();
-            async move { provider.sync_messages(&folder, checkpoint).await }
-        })
-        .await?;
+
+    // Both server observations can agree on a generation the local rows never
+    // saw: the folder reset before the first one. The stored generation is the
+    // witness, and only a reset recorded together with it makes the rows safe.
+    let stored_generation = stored_local_generation(pool, &local_folder_id).await?;
+    let local_has_rows = match stored_generation {
+        Some(_) => false,
+        None => local_folder_has_remote_rows(pool, &local_folder_id).await?,
+    };
+    let rebuild = needs_rebuild(
+        target_uidvalidity_before,
+        current_target_uidvalidity,
+        stored_generation,
+        local_has_rows,
+    );
+
+    let mut reset_threads = HashSet::new();
+    let complete_batch = if rebuild {
+        if stored_generation != Some(current_target_uidvalidity) {
+            reset_threads = reset_local_provider_folder_with_generation(
+                pool,
+                account_id,
+                &local_folder_id,
+                current_target_uidvalidity,
+                &chrono::Utc::now().to_rfc3339(),
+            )
+            .await?;
+        }
+        // Page by page, each page ingested before the next is asked for.
+        let mut checkpoint = SyncCheckpoint { cursor: None };
+        let mut seen_cursors = HashSet::new();
+        loop {
+            let batch = provider
+                .sync_messages(target_remote_folder_id, checkpoint)
+                .await?;
+            ensure_page_generation(&batch, current_target_uidvalidity)?;
+            reconcile_remote_message_removals(pool, account_id, &batch.removals).await?;
+            let next_cursor = batch.next.cursor.clone();
+            for message in batch.messages {
+                upsert_provider_message(
+                    app,
+                    pool,
+                    "imap",
+                    account_id,
+                    &email,
+                    &display_name,
+                    &config,
+                    &local_folder_id,
+                    target_remote_folder_id,
+                    target_folder_type,
+                    &message,
+                    Some(&state.events),
+                )
+                .await?;
+            }
+            match next_page_checkpoint(next_cursor, &mut seen_cursors)? {
+                Some(next) => checkpoint = next,
+                None => break,
+            }
+        }
         let final_snapshot = provider
             .sync_message_state_snapshot(target_remote_folder_id)
             .await?
@@ -369,9 +578,9 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
             return Err("IMAP target generation changed during its full rebuild".into());
         }
         target_snapshot = Some(final_snapshot);
-        complete_batch
+        CompleteImapTargetBatch::default()
     } else {
-        fetch_new_imap_target_messages(
+        let batch = fetch_new_imap_target_messages(
             known_new_ids.clone(),
             current_target_uidvalidity,
             |remote_ids| {
@@ -393,17 +602,18 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
                 }
             },
         )
-        .await?
+        .await?;
+        reset_threads = validate_generation_then_reset_imap_target(
+            pool,
+            account_id,
+            &local_folder_id,
+            &batch.messages,
+            current_target_uidvalidity,
+            batch.reset_folder,
+        )
+        .await?;
+        batch
     };
-    let reset_threads = validate_generation_then_reset_imap_target(
-        pool,
-        account_id,
-        &local_folder_id,
-        &complete_batch.messages,
-        current_target_uidvalidity,
-        complete_batch.reset_folder || generation_changed,
-    )
-    .await?;
     reconcile_remote_message_removals(pool, account_id, &complete_batch.removals).await?;
     for message in complete_batch.messages {
         upsert_provider_message(
@@ -422,9 +632,8 @@ pub(crate) async fn reconcile_exact_imap_workflow_target(
         )
         .await?;
     }
-    // The batch above proved every message carries this generation. Recording
-    // it lets the snapshot reconciliation below tell these UIDs apart from a
-    // later generation's instead of reading a stale or empty value.
+    // Every message above carries this generation; the snapshot below tells
+    // these UIDs apart from a later generation's.
     sqlx::query("UPDATE folders SET uidvalidity = ?, updated_at = ? WHERE id = ?")
         .bind(i64::from(current_target_uidvalidity))
         .bind(chrono::Utc::now().to_rfc3339())
@@ -637,38 +846,6 @@ where
     }
 }
 
-pub(crate) async fn fetch_complete_imap_target<F, Fut>(
-    mut fetch: F,
-) -> crate::sync::errors::SyncResult<CompleteImapTargetBatch>
-where
-    F: FnMut(SyncCheckpoint) -> Fut,
-    Fut: std::future::Future<Output = crate::sync::errors::SyncResult<SyncBatch>>,
-{
-    let mut checkpoint = SyncCheckpoint { cursor: None };
-    let mut seen_cursors = HashSet::new();
-    let mut complete = CompleteImapTargetBatch::default();
-    loop {
-        let batch = fetch(checkpoint).await?;
-        complete.reset_folder |= batch.reset_folder;
-        complete.messages.extend(batch.messages);
-        complete.removals.extend(batch.removals);
-
-        let Some(next_cursor) = batch.next.cursor else {
-            break;
-        };
-        if !backfill_pending(&next_cursor) {
-            break;
-        }
-        if !seen_cursors.insert(next_cursor.clone()) {
-            return Err("IMAP target backfill cursor stopped making progress".into());
-        }
-        checkpoint = SyncCheckpoint {
-            cursor: Some(next_cursor),
-        };
-    }
-    Ok(complete)
-}
-
 pub(crate) fn proven_new_imap_target_ids(
     before_uidvalidity: u32,
     current_uidvalidity: u32,
@@ -804,6 +981,15 @@ pub(crate) async fn verify_imap_workflow_target_projection(
     // Across a UIDVALIDITY reset there is no set-difference proof. Only a
     // complete, unambiguous one-to-one identity match is safe: an extra
     // preexisting duplicate must keep the source projection intact.
+    // With a proven set, more candidates than moved messages means a second
+    // copy (another client filed it too): remapping Undo would be a guess.
+    if eligible_target_remote_ids.is_some() && all_eligible_target_ids.len() > refs.len() {
+        return Err(format!(
+            "IMAP target reconciliation did not find moved message {} unambiguously",
+            refs.first()
+                .map_or("", |message| message.remote_id.as_str())
+        ));
+    }
     if eligible_target_remote_ids.is_none() && all_eligible_target_ids.len() != refs.len() {
         return Err(
             "IMAP target reconciliation is ambiguous after UIDVALIDITY changed".to_string(),
@@ -1082,12 +1268,12 @@ pub(crate) async fn delete_completed_imap_workflow_sources_in_transaction(
 mod tests {
     use super::refresh_provider_thread_projection;
     use super::{
-        fetch_complete_imap_target, fetch_new_imap_target_messages, proven_new_imap_target_ids,
-        reset_local_provider_folder, source_generations_match,
+        fetch_new_imap_target_messages, landed_copies, needs_rebuild, next_page_checkpoint,
+        proven_new_imap_target_ids, reset_local_provider_folder, source_generations_match,
         validate_generation_then_reset_imap_target,
     };
     use crate::providers::traits::{
-        MessageEnvelope, MessageRef, RemoteMessageState, SyncBatch, SyncCheckpoint,
+        CopiedUid, MessageEnvelope, MessageRef, RemoteMessageState, SyncBatch, SyncCheckpoint,
     };
     use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::{HashMap, HashSet};
@@ -1328,68 +1514,68 @@ mod tests {
         assert_eq!(*requests.lock().unwrap(), [None]);
     }
 
-    #[tokio::test]
-    async fn exact_imap_target_fetch_completes_every_backfill_page() {
-        let first_messages = (1..=100)
-            .map(|uid| envelope(&uid.to_string()))
-            .collect::<Vec<_>>();
-        let batches =
-            std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
-                SyncBatch {
-                    messages: first_messages,
-                    removals: Vec::new(),
-                    remote_uidvalidity: Some(7),
-                    reset_folder: true,
-                    snapshot_required: true,
-                    interruption: None,
-                    next: SyncCheckpoint {
-                        cursor: Some(
-                            serde_json::json!({
-                                "backfill_remaining_messages": 1,
-                                "backfill_total_messages": 101
-                            })
-                            .to_string(),
-                        ),
-                    },
-                },
-                SyncBatch {
-                    messages: vec![envelope("101")],
-                    removals: Vec::new(),
-                    remote_uidvalidity: Some(7),
-                    reset_folder: false,
-                    snapshot_required: true,
-                    interruption: None,
-                    next: SyncCheckpoint {
-                        cursor: Some(
-                            serde_json::json!({
-                                "backfill_remaining_messages": 0,
-                                "backfill_total_messages": 101
-                            })
-                            .to_string(),
-                        ),
-                    },
-                },
-            ])));
-        let source = std::sync::Arc::clone(&batches);
-        let complete = fetch_complete_imap_target(move |_| {
-            let batch = source.lock().expect("batch lock").pop_front();
-            async move {
-                batch.ok_or_else(|| crate::sync::errors::SyncError::from("unexpected extra page"))
-            }
+    #[test]
+    fn a_rebuild_asks_for_pages_until_the_backfill_is_done() {
+        let pending = serde_json::json!({
+            "backfill_remaining_messages": 1, "backfill_total_messages": 101
         })
-        .await
-        .expect("complete target fetch");
-
-        assert!(complete.reset_folder);
-        assert_eq!(complete.messages.len(), 101);
+        .to_string();
+        let done = serde_json::json!({
+            "backfill_remaining_messages": 0, "backfill_total_messages": 101
+        })
+        .to_string();
+        let mut seen = HashSet::new();
+        let next = next_page_checkpoint(Some(pending.clone()), &mut seen).unwrap();
         assert_eq!(
-            complete
-                .messages
-                .last()
-                .map(|message| message.remote_id.as_str()),
-            Some("101")
+            next.and_then(|checkpoint| checkpoint.cursor),
+            Some(pending.clone())
         );
-        assert!(batches.lock().expect("remaining batch lock").is_empty());
+        assert!(next_page_checkpoint(Some(done), &mut seen)
+            .unwrap()
+            .is_none());
+        assert!(next_page_checkpoint(None, &mut seen).unwrap().is_none());
+        // The same pending cursor twice is a server that makes no progress.
+        assert!(next_page_checkpoint(Some(pending), &mut seen).is_err());
+    }
+
+    #[test]
+    fn local_rows_from_another_generation_force_a_rebuild() {
+        // The server reset before both observations: they agree with each
+        // other, only the stored local generation tells.
+        assert!(needs_rebuild(9, 9, Some(7), true));
+        assert!(needs_rebuild(9, 9, None, true));
+        assert!(!needs_rebuild(9, 9, Some(9), true));
+        assert!(!needs_rebuild(9, 9, None, false));
+        assert!(needs_rebuild(9, 10, Some(10), false));
+    }
+
+    #[test]
+    fn copyuid_names_the_landed_copies_only_when_it_covers_every_ref() {
+        let refs = vec![
+            MessageRef {
+                remote_id: "7".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: Some(1),
+            },
+            MessageRef {
+                remote_id: "9".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: Some(1),
+            },
+        ];
+        let copy = |source: &str, target: &str, validity| CopiedUid {
+            source_folder: "INBOX".into(),
+            source_uid: source.into(),
+            target_uid: target.into(),
+            target_uidvalidity: validity,
+        };
+        let (validity, ids) =
+            landed_copies(&refs, &[copy("7", "304", 5), copy("9", "319", 5)]).unwrap();
+        assert_eq!(validity, 5);
+        assert_eq!(ids, HashSet::from(["304".to_string(), "319".to_string()]));
+        assert!(landed_copies(&refs, &[copy("7", "304", 5)]).is_none());
+        assert!(landed_copies(&refs, &[copy("7", "304", 5), copy("9", "319", 6)]).is_none());
+        assert!(landed_copies(&refs, &[]).is_none());
     }
 
     #[tokio::test]

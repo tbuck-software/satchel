@@ -76,6 +76,11 @@ pub enum RemoteMutationPayload {
         /// rows that carry `target_remote_ids_before` keep the set difference.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_uidnext_before: Option<u32>,
+        /// Where the server said each moved message landed (`COPYUID`),
+        /// stored with `provider_move_completed`. Names the exact copies, so a
+        /// concurrent copy of the same message cannot be mistaken for ours.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        target_copyuid: Vec<crate::providers::traits::CopiedUid>,
         /// Set atomically with deleting the old local source copies. A retry
         /// after a crash or queue-delete failure can then safely no-op.
         #[serde(default)]
@@ -237,6 +242,7 @@ impl PreparedWorkflowMove {
             target_remote_ids_before: None,
             target_uidvalidity_before: None,
             target_uidnext_before: None,
+            target_copyuid: Vec::new(),
             projection_completed: false,
         })
         .map_err(|err| err.to_string())?;
@@ -644,6 +650,29 @@ pub async fn execute_remote_mutation(
     account_id: &str,
     payload: serde_json::Value,
 ) -> crate::sync::errors::SyncResult<()> {
+    execute_remote_mutation_with_receipt(pool, account_id, payload)
+        .await
+        .map(|_| ())
+}
+
+/// `execute_remote_mutation`, returning where a workflow move's messages
+/// landed when the server said so.
+pub async fn execute_remote_mutation_with_receipt(
+    pool: &SqlitePool,
+    account_id: &str,
+    payload: serde_json::Value,
+) -> crate::sync::errors::SyncResult<crate::providers::traits::MoveReceipt> {
+    let mut receipt = crate::providers::traits::MoveReceipt::default();
+    execute_remote_mutation_inner(pool, account_id, payload, &mut receipt).await?;
+    Ok(receipt)
+}
+
+async fn execute_remote_mutation_inner(
+    pool: &SqlitePool,
+    account_id: &str,
+    payload: serde_json::Value,
+    receipt: &mut crate::providers::traits::MoveReceipt,
+) -> crate::sync::errors::SyncResult<()> {
     let mutation: RemoteMutationPayload =
         serde_json::from_value(payload).map_err(|err| format!("decode remote mutation: {err}"))?;
     let mutation = match mutation {
@@ -724,8 +753,8 @@ pub async fn execute_remote_mutation(
             ..
         } => {
             if !provider_move_completed {
-                provider
-                    .move_messages(&refs, &target_remote_folder_id)
+                *receipt = provider
+                    .move_messages_with_receipt(&refs, &target_remote_folder_id)
                     .await?;
             }
             Ok(())
@@ -1186,6 +1215,7 @@ mod tests {
             target_remote_ids_before: None,
             target_uidvalidity_before: None,
             target_uidnext_before: None,
+            target_copyuid: Vec::new(),
             projection_completed: false,
         })
         .expect("workflow payload");

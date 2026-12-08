@@ -477,27 +477,44 @@ fn old_sync_state_decodes_without_a_snapshot_obligation() {
 fn incremental_flag_baselines_expire_after_a_day_and_never_outlive_a_reset() {
     let now = chrono::Utc::now();
     let mut state = ImapSyncState::default();
-    assert!(state.flag_baseline("INBOX", now).is_none());
+    assert!(state.flag_baseline("INBOX", 0, now).is_none());
 
-    state.record_flag_baseline("INBOX", Some(7), Some(100), false, now);
-    let baseline = state.flag_baseline("INBOX", now).expect("baseline");
+    state.record_flag_baseline("INBOX", Some(7), Some(100), false, 0, false, now);
+    let baseline = state.flag_baseline("INBOX", 0, now).expect("baseline");
     assert_eq!((baseline.uidvalidity, baseline.modseq), (7, 100));
 
     // An incremental snapshot moves the modseq but keeps the last full read.
     let later = now + chrono::Duration::hours(23);
-    state.record_flag_baseline("INBOX", Some(7), Some(140), true, later);
-    assert_eq!(state.flag_baseline("INBOX", later).unwrap().modseq, 140);
+    state.record_flag_baseline("INBOX", Some(7), Some(140), true, 0, false, later);
+    assert_eq!(state.flag_baseline("INBOX", 0, later).unwrap().modseq, 140);
     let after_a_day = now + chrono::Duration::hours(25);
     assert!(
-        state.flag_baseline("INBOX", after_a_day).is_none(),
+        state.flag_baseline("INBOX", 0, after_a_day).is_none(),
         "a full flag read is due again"
     );
 
     // A server that stops reporting modseqs leaves nothing to resume from.
-    state.record_flag_baseline("INBOX", Some(7), None, false, later);
+    state.record_flag_baseline("INBOX", Some(7), None, false, 0, false, later);
     assert!(state.flag_baselines.is_empty());
     let old: ImapSyncState = serde_json::from_str(r#"{"cursors":{}}"#).unwrap();
     assert!(old.flag_baselines.is_empty());
+}
+
+#[test]
+fn a_released_flag_write_or_a_skipped_row_voids_the_incremental_baseline() {
+    let now = chrono::Utc::now();
+    let mut state = ImapSyncState::default();
+    state.record_flag_baseline("INBOX", Some(7), Some(100), false, 3, false, now);
+    assert!(state.flag_baseline("INBOX", 3, now).is_some());
+    assert!(
+        state.flag_baseline("INBOX", 4, now).is_none(),
+        "a refused STORE leaves no modseq trace; the epoch bump is the signal"
+    );
+
+    // A UID skipped for its own queued mutation is never revisited by an
+    // incremental read, so no baseline may be kept past it.
+    state.record_flag_baseline("INBOX", Some(7), Some(140), true, 3, true, now);
+    assert!(state.flag_baselines.is_empty());
 }
 
 #[test]
