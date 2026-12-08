@@ -40,7 +40,7 @@ function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome
   const open = composer.openWithOutcome;
   composer.openWithOutcome = async (request) => {
     const outcome = await open(request);
-    if (outcome === 'opened') opened.push(request);
+    if (outcome === 'opened' && request) opened.push(request);
     return outcome;
   };
   if (guard) composer.setReplaceGuard(guard);
