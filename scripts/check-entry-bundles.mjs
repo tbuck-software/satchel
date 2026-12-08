@@ -133,21 +133,12 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * Main 222 KiB since 2026-12-08: the thread store keeps list reads from
  * publishing rows a local write changed meanwhile (per-row generations,
  * fetch ordering, Undo restore retry); 220.6 → 221.8 KiB.
- * Main 222.0 KiB since 2026-12-08: the contact-card errors the queue or OAuth
- * recovery can raise at any time (write failed, permission, not found, too
- * large) ship in the startup catalogue; dialog-only ones load with their
- * dialog. 221.8 → 222.0 KiB. The card code itself stays in lazy chunks.
- * Feeds, since 2026-12-08: the Feeds list view (sidebar rows, the
- * `feeds` mail view, the delivery rule in the thread filter, source kind in
- * message previews) and the backend.* error keys of feeds and webhooks;
- * 222.0 → 222.6 KiB. Subscribing, editing, OPML and the webhook calls stay out
- * of startup (feedsManagement, sourcesAdmin and webhooksAdmin are not in the
- * backend barrel; src/stores/feeds.startup.test.ts guards it).
- * Main 224 KiB since 2026-12-08: the PGP sender checks ship their backend.*
- * error messages in the startup catalogue and the backend client gains two
- * identity commands; 222.0 → 223.5 KiB, German catalogue 35.7 KiB. */
+ * Main 225 KiB since 2026-12-08: the December feature batch (calendar
+ * reminders, contacts, feeds, notifications, PGP identities, server rules)
+ * adds its command manifest entries, startup listeners and backend.* error
+ * keys; management UIs stay lazy. 221.8 → 224.4 KiB. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 224 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'index.html': { entryGzip: 108 * 1024, initialGzip: 225 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
   'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
