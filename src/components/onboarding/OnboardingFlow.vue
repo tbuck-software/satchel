@@ -35,8 +35,9 @@ import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels
 import { useI18n } from 'vue-i18n';
 
 type Provider = 'gmail' | 'outlook' | 'imap' | 'pop3';
-type LocalService = Omit<BackendDiscoveredService, 'status'> & {
+type LocalService = Omit<BackendDiscoveredService, 'status' | 'security'> & {
   status: BackendDiscoveredService['status'] | 'checking';
+  security?: BackendDiscoveredService['security'];
 };
 type FlowStep = { step: number; label: string };
 
