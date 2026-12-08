@@ -7,9 +7,11 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useUiStore } from '@/stores/ui';
 import { useSettingsStore } from '@/stores/settings';
+import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
 import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
+import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
@@ -68,6 +70,7 @@ const scopeQuestion = useRecurrenceScope();
 const viewMode = computed(() => calendarUi.viewMode);
 const ui = useUiStore();
 const settings = useSettingsStore();
+const calendarDefaults = useCalendarDefaultsStore();
 /** The phone's month: a compact grid plus the picked day's agenda below it. */
 const phoneMonth = computed(() => ui.isMobile && viewMode.value === 'month');
 const agendaDays = computed(() => [anchor.value]);
@@ -221,7 +224,7 @@ async function quickSave(title: string) {
     endsAt: draft.end.toISOString(),
     attendees: [],
     sendInvites: false,
-    reminders: settings.defaultReminder === null ? [] : [settings.defaultReminder],
+    reminders: calendarDefaults.defaultReminder === null ? [] : [calendarDefaults.defaultReminder],
     recurrence: null,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
@@ -321,7 +324,7 @@ function isGoogleCalendarAccount(accountId: string | null | undefined): boolean 
 async function refreshWriteGrant(accountId: string | null | undefined) {
   if (!accountId || !isGoogleCalendarAccount(accountId) || writeGranted.value[accountId] !== undefined) return;
   try {
-    writeGranted.value = { ...writeGranted.value, [accountId]: await invites.calendarWriteGranted(accountId) };
+    writeGranted.value = { ...writeGranted.value, [accountId]: await calendarWriteGranted(accountId) };
   } catch {
     // Unknown stays unknown; a refused write reports the missing grant itself.
   }

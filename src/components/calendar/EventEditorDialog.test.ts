@@ -155,8 +155,8 @@ describe('reminders and recurrence', () => {
   });
 
   it('starts a new event with the default reminder', async () => {
-    const { useSettingsStore } = await import('@/stores/settings');
-    useSettingsStore().defaultReminder = 30;
+    const { useCalendarDefaultsStore } = await import('@/stores/calendarDefaults');
+    useCalendarDefaultsStore().defaultReminder = 30;
     const view = mountEditor({ ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' });
     expect((view.get('[data-testid="reminder-choice"]').element as HTMLSelectElement).value).toBe('30');
     expect((await submit(view))!.reminders).toEqual([30]);

@@ -10,7 +10,7 @@ import GoogleConnections from '@/components/settings/GoogleConnections.vue';
 import AvailabilitySettings from '@/components/settings/AvailabilitySettings.vue';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useInvitesStore } from '@/stores/invites';
-import { useSettingsStore } from '@/stores/settings';
+import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
 import { REMINDER_PRESETS } from '@/utils/reminders';
 import { reminderLabel } from '@/utils/reminderLabel';
 import {
@@ -22,7 +22,7 @@ import {
 } from '@/utils/calendarGrid';
 
 const emit = defineEmits<{ manageAccounts: [] }>();
-const settings = useSettingsStore();
+const calendarDefaults = useCalendarDefaultsStore();
 const { t } = useI18n();
 const invites = useInvitesStore();
 const calendarUi = useCalendarUiStore();
@@ -53,11 +53,11 @@ const reminderOptions = computed(() => [
   ...REMINDER_PRESETS.map((minutes) => ({ value: String(minutes), label: reminderLabel(minutes) })),
 ]);
 // A stored custom value outside the presets keeps showing as itself.
-const reminderValue = computed(() => settings.defaultReminder === null ? 'none' : String(settings.defaultReminder));
+const reminderValue = computed(() => calendarDefaults.defaultReminder === null ? 'none' : String(calendarDefaults.defaultReminder));
 
 function setDefaultReminder(event: Event) {
   const value = (event.target as HTMLSelectElement).value;
-  settings.defaultReminder = value === 'none' ? null : Number(value);
+  calendarDefaults.defaultReminder = value === 'none' ? null : Number(value);
 }
 
 async function syncNow() {

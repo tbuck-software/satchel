@@ -20,7 +20,7 @@ import { useRecurrenceScope } from '@/composables/useRecurrenceScope';
 import AppBanner from '@/components/ui/AppBanner.vue';
 import { useI18n } from 'vue-i18n';
 import { useUiStore } from '@/stores/ui';
-import { useSettingsStore } from '@/stores/settings';
+import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
 import type { RecurrenceInput } from '@/types/calendar';
 import {
   REMINDER_PRESETS,
@@ -78,7 +78,7 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 const ui = useUiStore();
-const settings = useSettingsStore();
+const calendarDefaults = useCalendarDefaultsStore();
 
 const title = ref('');
 const location = ref('');
@@ -214,7 +214,7 @@ watch(
     syncDateInputs(draft.start, draft.end, draft.allDay);
     // A new event starts with the default reminder; an edit shows what is stored.
     applyReminders(draft.id == null
-      ? (settings.defaultReminder === null ? [] : [settings.defaultReminder])
+      ? (calendarDefaults.defaultReminder === null ? [] : [calendarDefaults.defaultReminder])
       : draft.reminders ?? []);
     recurrenceFrequency.value = 'none';
     recurrenceInterval.value = '1';

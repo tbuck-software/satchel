@@ -8,16 +8,7 @@ const UNIT_MINUTES: Record<ReminderUnit, number> = { minutes: 1, hours: 60, days
 /** The longest lead the backend accepts: four weeks. */
 export const MAX_REMINDER_MINUTES = 40_320;
 
-export function parseReminders(json: string | null | undefined): number[] {
-  if (!json) return [];
-  try {
-    const parsed: unknown = JSON.parse(json);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((value): value is number => Number.isInteger(value) && value >= 0);
-  } catch {
-    return [];
-  }
-}
+export { parseReminders } from './reminderJson';
 
 export function isPresetReminder(minutes: number): boolean {
   return (REMINDER_PRESETS as readonly number[]).includes(minutes);

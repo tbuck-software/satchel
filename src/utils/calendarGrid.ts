@@ -1,7 +1,7 @@
 import type { BackendCalendarEvent, BackendCalendarInvite } from '@/services/backend';
 import { currentLocale, d, t } from '@/i18n/runtime';
 import { parseCalendarBoundary } from './calendarDates';
-import { parseReminders } from './reminders';
+import { parseReminders } from './reminderJson';
 import { inviteAcceptsResponse, isWholeInviteSeries } from './inviteMethods';
 export { parseCalendarBoundary, toDateInput } from './calendarDates';
 

@@ -17,7 +17,6 @@ const SETTINGS_STORAGE_KEYS = {
   autoDarkHtmlMails: 'satchel.autoDarkHtmlMails',
   preferPlainTextReading: 'satchel.preferPlainTextReading',
   readerZoom: 'satchel.readerZoom',
-  defaultReminder: 'satchel.calendar.defaultReminder',
   composePlainText: 'satchel.composePlainText',
   collapseQuotedHistory: 'satchel.collapseQuotedHistory',
   attachmentOpenBehavior: 'satchel.attachmentOpenBehavior',
@@ -83,19 +82,6 @@ describe('settings persistence', () => {
     settingsPersistence.readerZoom.write(125);
     expect(storage.values.get(SETTINGS_STORAGE_KEYS.onboardingComplete)).toBe('true');
     expect(storage.values.get(SETTINGS_STORAGE_KEYS.readerZoom)).toBe('125');
-  });
-
-  it('stores the default reminder as minutes, with none as the fallback', () => {
-    const storage = memoryStorage();
-    restoreProvider = setPersistenceStorageProvider(() => storage);
-    expect(settingsPersistence.defaultReminder.read()).toBeNull();
-    settingsPersistence.defaultReminder.write(15);
-    expect(storage.values.get(SETTINGS_STORAGE_KEYS.defaultReminder)).toBe('15');
-    expect(settingsPersistence.defaultReminder.read()).toBe(15);
-    settingsPersistence.defaultReminder.write(null);
-    expect(settingsPersistence.defaultReminder.read()).toBeNull();
-    storage.values.set(SETTINGS_STORAGE_KEYS.defaultReminder, '-5');
-    expect(settingsPersistence.defaultReminder.read()).toBeNull();
   });
 
   it('survives a restart with the single-key shortcuts switched off', () => {
