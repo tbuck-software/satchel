@@ -29,7 +29,8 @@ Der Host rief ausschließlich dessen ID auf, und nur für OpenPGP-Armor.
 
 - Ein in `app_settings` gespeicherter Abschaltgrund `timeouts` wird als `user`
   gelesen; das Plugin bleibt aus.
-- Die Weckfrist pro Aufruf bleibt. Eine automatische Abschaltung braucht ein
-  neues Interface selbst, falls es Hooks im Lesepfad bekommt.
+- Das Zeitlimit pro Aufruf bleibt. Bekommt ein neues Interface wieder Hooks im
+  Lesepfad, braucht es eine eigene automatische Abschaltung.
 - Wer Plugins ausliefern will, entwirft das mit 0011 neu.
-- Größe des Linux-Release-Binaries mit und ohne Runtime: `docs/RELEASE.md`.
+- Die Runtime kostete im Linux-Release-Binary 30,4 MiB, nach `strip` 21,0 MiB
+  (80,1 gegen 101,1 MiB; Messung in `docs/RELEASE.md`).

@@ -210,6 +210,15 @@ Releases carry no plugin runtime (the `plugins` Cargo feature is off, ADR 0025)
 and bundle no plugins (ADR 0030). The crates under `plugins/` are examples for
 plugins v2; CI builds them and keeps the runtime tested with `--features plugins`.
 
+What the runtime would cost, measured on 2026-12-08 on Linux x86_64 with
+rustc 1.97.1 and `tauri build --no-bundle` (the `satchel` binary alone):
+
+| Build | As built | After `strip` |
+|---|---|---|
+| Default | 106.9 MiB (112,080,912 bytes) | 80.1 MiB (83,960,776 bytes) |
+| `--features plugins` | 137.3 MiB (144,007,312 bytes) | 101.1 MiB (105,977,560 bytes) |
+| Difference | 30.4 MiB | 21.0 MiB |
+
 The next version is the next patch after the higher of the checked-in base
 version and the latest stable release. Nightlies use that version with
 `-nightly.<workflow run number>`. Source version files remain the development
