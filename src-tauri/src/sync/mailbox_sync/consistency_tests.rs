@@ -3037,3 +3037,146 @@ async fn a_generation_that_shifts_within_a_run_stops_the_snapshot_loop() {
     assert!(state.snapshot_after_batch("Aside", false, true, true));
     assert!(state.volatile_generations.is_empty());
 }
+
+fn unknown_updates(count: usize) -> Vec<crate::providers::traits::RemoteFlagUpdate> {
+    (0..count)
+        .map(|n| crate::providers::traits::RemoteFlagUpdate {
+            remote_id: format!("u{n:02}"),
+            is_read: true,
+            is_starred: false,
+            resume_cursor: Some(format!("cursor-{n:02}")),
+        })
+        .collect()
+}
+
+async fn resolve_unknown(
+    pool: &SqlitePool,
+    updates: Vec<crate::providers::traits::RemoteFlagUpdate>,
+    budget: &mut usize,
+) -> UnknownResolution {
+    let account = MailAccountRow {
+        id: "account".into(),
+        display_name: "Fixture".into(),
+        email: "me@example.test".into(),
+        provider: "gmail".into(),
+        config: "{}".into(),
+        sync_state: None,
+        outlook_immutable_ids_migrated: 1,
+        ingest_cutoff: None,
+    };
+    let gmail = crate::providers::gmail::GmailProvider::from_account_config(&config());
+    resolve_unknown_flag_messages(
+        pool,
+        &gmail,
+        &FolderIngestContext {
+            app: None,
+            events: None,
+            account: &account,
+            config: &crate::commands::accounts::AccountConfig::from_plaintext("{}"),
+            folder_id: "inbox",
+            folder_remote_id: "INBOX",
+            folder_type: "inbox",
+        },
+        updates,
+        budget,
+        &mut HashSet::new(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn stored_count(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE account_id = 'account'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn unknown_lookups_spend_one_budget_for_the_whole_account_run() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, requests, task) = server(|line, _| {
+        let id = line.split("/messages/").nth(1).unwrap()[..3].to_string();
+        ("200 OK", labelled_response(&id, &["INBOX"]))
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    let mut budget = 12;
+    // Two folders share the run's budget.
+    let first = resolve_unknown(&pool, unknown_updates(8), &mut budget).await;
+    assert!(first.unsettled.is_none());
+    let second = resolve_unknown(&pool, unknown_updates(8), &mut budget).await;
+    assert_eq!(budget, 0);
+    // The ninth lookup of the run is out of budget: resume before it.
+    assert_eq!(second.unsettled, Some((Some("cursor-04".into()), None)));
+    assert_eq!(requests.lock().unwrap().len(), 12);
+    assert_eq!(stored_count(&pool).await, 8);
+    task.abort();
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
+
+#[tokio::test]
+async fn a_failed_unknown_lookup_keeps_the_groups_already_stored() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, _requests, task) = server(|line, _| {
+        let id = line.split("/messages/").nth(1).unwrap()[..3].to_string();
+        if id == "u11" {
+            return ("400 Bad Request", "{}".into());
+        }
+        ("200 OK", labelled_response(&id, &["INBOX"]))
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    let mut budget = 50;
+    let outcome = resolve_unknown(&pool, unknown_updates(15), &mut budget).await;
+    // u00..u09 were stored as a group and u10 as the partial one before u11 failed.
+    assert_eq!(stored_count(&pool).await, 11);
+    let (resume, failure) = outcome.unsettled.expect("unsettled");
+    assert_eq!(resume.as_deref(), Some("cursor-11"));
+    assert!(failure.is_some());
+    task.abort();
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
+
+#[tokio::test]
+async fn starring_a_waiting_thread_leaves_it_waiting() {
+    use crate::providers::traits::RemoteFlagUpdate;
+    let pool = pool().await;
+    for sql in [
+        "INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, created_at, updated_at)
+         VALUES ('th', 'account', 'S', '2026-01-01', 'waiting', '2026-01-01', '2026-01-01')",
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, remote_id, from_address, to_addresses, date, is_read, is_starred, created_at, updated_at)
+         VALUES ('m1', 'account', 'inbox', 'th', 'm1', 'x@example.test', '[]', '2026-01-01', 1, 0, '2026-01-01', '2026-01-01')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let mut tx = begin_sync_write(&pool, "account").await.unwrap();
+    let applied = satchel_core::sync::folder_reconcile::apply_remote_flag_updates_in_transaction(
+        &mut tx,
+        "account",
+        &[RemoteFlagUpdate {
+            remote_id: "m1".into(),
+            is_read: true,
+            is_starred: true,
+            resume_cursor: None,
+        }],
+        "2026-06-01T00:00:00+00:00",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // The caller keeps these apart from `externally_changed_threads`.
+    assert!(applied.changed_threads.contains("th"));
+    let state: String = sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = 'th'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "waiting");
+    let starred: i64 = sqlx::query_scalar("SELECT is_starred FROM messages WHERE id = 'm1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(starred, 1);
+}

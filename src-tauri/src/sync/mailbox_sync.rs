@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::events::bus::{AppEvent, EventBus};
 use crate::providers::{
-    cursor::{backfill_pending, backfill_stats},
+    cursor::{backfill_pending, backfill_stats, history_behind},
     folder_mapping::{kind_folder_type, provider_folder_type},
     imap::{imap_checkpoint, imap_incremental_complete},
     pop3::POP3_FOLDER,
@@ -45,9 +45,12 @@ use crate::sync::thread_resolution::{
     refresh_provider_thread_projections,
 };
 
-/// Full lookups one run spends on messages a flag-only change names but this
-/// device does not hold; the rest waits for the next run.
+/// Full lookups one account run spends on messages a flag-only change names
+/// but this device does not hold; the rest waits for the next run.
 const UNKNOWN_FLAG_RESOLUTIONS_PER_RUN: usize = 50;
+
+/// Resolved messages stored together; a timeout keeps the groups already done.
+const UNKNOWN_FLAG_GROUP: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountSelection<'a> {
@@ -1187,6 +1190,97 @@ async fn ingest_messages_into_folder(
     Ok(())
 }
 
+/// Full lookups for messages a flag-only change names but this device does
+/// not hold. Spent from `budget`, which belongs to the whole account run, and
+/// stored in small groups so work done survives a later failure or timeout.
+/// `unsettled` carries the cursor to resume from and the failure, if any.
+struct UnknownResolution {
+    ingested: usize,
+    unsettled: Option<(Option<String>, Option<String>)>,
+}
+
+async fn resolve_unknown_flag_messages(
+    pool: &SqlitePool,
+    provider: &dyn crate::providers::traits::MailProvider,
+    context: &FolderIngestContext<'_>,
+    unknown: Vec<crate::providers::traits::RemoteFlagUpdate>,
+    budget: &mut usize,
+    externally_changed_threads: &mut HashSet<String>,
+) -> Result<UnknownResolution, String> {
+    let mut resolution = UnknownResolution {
+        ingested: 0,
+        unsettled: None,
+    };
+    let mut group = Vec::<MessageEnvelope>::new();
+    let mut group_resume = None::<Option<String>>;
+    for update in unknown {
+        if *budget == 0 {
+            resolution.unsettled = Some((update.resume_cursor, None));
+            break;
+        }
+        *budget -= 1;
+        group_resume.get_or_insert_with(|| update.resume_cursor.clone());
+        match provider.resolve_snapshot_message(&update.remote_id).await {
+            Ok(Some(message)) => group.push(message),
+            Ok(None) => {}
+            Err(err) => {
+                resolution.unsettled = Some((update.resume_cursor, Some(err.to_string())));
+                break;
+            }
+        }
+        if group.len() >= UNKNOWN_FLAG_GROUP {
+            if !flush_unknown_group(
+                pool,
+                context,
+                &mut group,
+                &mut resolution.ingested,
+                externally_changed_threads,
+            )
+            .await?
+            {
+                resolution.unsettled = Some((group_resume.take().flatten(), None));
+                return Ok(resolution);
+            }
+            group_resume = None;
+        }
+    }
+    if !flush_unknown_group(
+        pool,
+        context,
+        &mut group,
+        &mut resolution.ingested,
+        externally_changed_threads,
+    )
+    .await?
+        && resolution.unsettled.is_none()
+    {
+        resolution.unsettled = Some((group_resume.flatten(), None));
+    }
+    Ok(resolution)
+}
+
+/// Ingest one group; `false` when a message of it failed and must be retried.
+async fn flush_unknown_group(
+    pool: &SqlitePool,
+    context: &FolderIngestContext<'_>,
+    group: &mut Vec<MessageEnvelope>,
+    ingested: &mut usize,
+    externally_changed_threads: &mut HashSet<String>,
+) -> Result<bool, String> {
+    if group.is_empty() {
+        return Ok(true);
+    }
+    let outcome = ingest_folder_batch(
+        pool,
+        context,
+        std::mem::take(group),
+        externally_changed_threads,
+    )
+    .await?;
+    *ingested += outcome.ingested;
+    Ok(outcome.cursor_may_advance())
+}
+
 async fn ingest_folder_batch(
     pool: &SqlitePool,
     context: &FolderIngestContext<'_>,
@@ -1351,7 +1445,13 @@ async fn finalize_folder_ingest(
         return Ok(Vec::new());
     }
     let is_imap = account.provider.eq_ignore_ascii_case("imap");
-    let incremental_complete = !is_imap || next_cursor.is_some_and(imap_incremental_complete);
+    // A Gmail history run that stopped early left mail for later runs; the
+    // incoming-effects cutoff must not move past it.
+    let incremental_complete = if is_imap {
+        next_cursor.is_some_and(imap_incremental_complete)
+    } else {
+        !next_cursor.is_some_and(history_behind)
+    };
     let recovery_complete = is_imap
         && incremental_complete
         && next_cursor.is_some_and(|cursor| !backfill_pending(cursor));
@@ -1809,6 +1909,7 @@ async fn sync_one_account(
 
             let mut folders_synced = 0usize;
             let mut messages_synced = 0usize;
+            let mut unknown_flag_budget = UNKNOWN_FLAG_RESOLUTIONS_PER_RUN;
             let mut has_backfill_pending = false;
             let mut backfill_remaining_messages = 0usize;
             let mut backfill_total_messages = 0usize;
@@ -1992,24 +2093,28 @@ async fn sync_one_account(
                     tx.commit().await.map_err(|err| err.to_string())?;
                     // Only a flag change; the thread keeps the place the user gave it.
                     flag_changed_threads.extend(applied.changed_threads);
-                    // A bounded number of full lookups per run. What is not
-                    // settled leaves the cursor before its history record, and
-                    // everything fetched so far is still ingested below.
-                    let mut unsettled = None::<(Option<String>, Option<String>)>;
-                    for (index, update) in applied.unknown.into_iter().enumerate() {
-                        if index >= UNKNOWN_FLAG_RESOLUTIONS_PER_RUN {
-                            unsettled = Some((update.resume_cursor, None));
-                            break;
-                        }
-                        match provider.resolve_snapshot_message(&update.remote_id).await {
-                            Ok(Some(message)) => batch.messages.push(message),
-                            Ok(None) => {}
-                            Err(err) => {
-                                unsettled = Some((update.resume_cursor, Some(err.to_string())));
-                                break;
-                            }
-                        }
-                    }
+                    // A bounded number of full lookups per account run, stored
+                    // in groups. What is not settled leaves the cursor before
+                    // its history record.
+                    let resolution = resolve_unknown_flag_messages(
+                        pool,
+                        provider.as_ref(),
+                        &FolderIngestContext {
+                            app,
+                            events,
+                            account: &account,
+                            config: &config,
+                            folder_id: &folder_id,
+                            folder_remote_id: &folder.id,
+                            folder_type,
+                        },
+                        applied.unknown,
+                        &mut unknown_flag_budget,
+                        &mut externally_changed_threads,
+                    )
+                    .await?;
+                    messages_synced += resolution.ingested;
+                    let unsettled = resolution.unsettled;
                     if let Some((resume, failure)) = unsettled {
                         batch.next.cursor =
                             resume.or_else(|| state.cursors.get(&folder.id).cloned());
@@ -2868,6 +2973,53 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(actual, (started_at.into(), started_at.into()));
+    }
+
+    #[tokio::test]
+    async fn a_gmail_history_run_that_stopped_early_keeps_the_incoming_effects_cutoff() {
+        let pool = sync_pool().await;
+        sqlx::query("UPDATE accounts SET provider = 'gmail', incoming_effects_cutoff = '2026-10-01T00:00:00Z'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let account = MailAccountRow::load(&pool, "account")
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = super::FolderIngestOutcome::default();
+        let cutoff = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_scalar::<_, String>("SELECT incoming_effects_cutoff FROM accounts")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        // 301 messages touched, 300 handled: the rest arrives on a later run.
+        let behind = r#"{"history_id":"20","history_behind":true}"#;
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(behind),
+            Some("2026-10-12T10:00:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool.clone()).await, "2026-10-01T00:00:00Z");
+        let done = r#"{"history_id":"30"}"#;
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(done),
+            Some("2026-10-12T10:05:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool).await, "2026-10-12T10:05:00Z");
     }
 
     #[tokio::test]

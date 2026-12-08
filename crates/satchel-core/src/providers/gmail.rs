@@ -813,6 +813,14 @@ struct GmailCursorState {
     /// A history record too large for one run, and how far it got.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history_partial: Option<HistoryPartial>,
+    /// The last run stopped before the end of the history feed. Mail it left
+    /// behind must not be treated as already seen by incoming effects.
+    #[serde(default, skip_serializing_if = "is_false")]
+    history_behind: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 type ParsedGmailCursor = cursor::ParsedCursor<GmailCursorState>;
@@ -2110,18 +2118,17 @@ impl MailProvider for GmailProvider {
                                     let before = positions
                                         .get(&update.remote_id)
                                         .and_then(|index| slice.completed_through(*index).0);
-                                    update.resume_cursor = Some(match before {
-                                        None => since.cursor.clone().unwrap_or_default(),
-                                        Some(record) => {
-                                            let mut state = base_state.clone();
-                                            state.history_id = Self::newest_history_id(
-                                                state.history_id.take(),
-                                                Some(record.to_string()),
-                                            );
-                                            state.history_partial = None;
-                                            Self::finalize_cursor(state).unwrap_or_default()
-                                        }
-                                    });
+                                    let mut state = base_state.clone();
+                                    if let Some(record) = before {
+                                        state.history_id = Self::newest_history_id(
+                                            state.history_id.take(),
+                                            Some(record.to_string()),
+                                        );
+                                        state.history_partial = None;
+                                    }
+                                    state.history_behind = true;
+                                    update.resume_cursor =
+                                        Some(Self::finalize_cursor(state).unwrap_or_default());
                                 }
                                 flag_updates.extend(updates);
                                 messages.extend(page_messages);
@@ -2162,6 +2169,8 @@ impl MailProvider for GmailProvider {
                             Some(record_id.to_string()),
                         );
                     }
+                    cursor_state.history_behind =
+                        !finished_feed || slice.budget_reached || slice.partial.is_some();
                     match feed_end_history_id {
                         // The whole feed is in: only now the mailbox's current
                         // historyId authorizes progress past the last record.

@@ -40,9 +40,11 @@ describe('Sent copy setting', () => {
     const wrapper = mount(AccountSentCopySettings, { props: { accountId: 'a1' } });
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toContain('could not be loaded');
+    expect(useConnectionStore().backendErrorFor('accounts')).toBeTruthy();
     await wrapper.get('[role="alert"] button').trigger('click');
     await flushPromises();
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    expect(useConnectionStore().backendErrorFor('accounts')).toBeFalsy();
     expect(buttons(wrapper)[1]!.attributes('aria-pressed')).toBe('true');
   });
 

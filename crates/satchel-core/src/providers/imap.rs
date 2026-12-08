@@ -5993,6 +5993,24 @@ async fn file_sent_copy(
     ops.append(folder, raw).await.map_err(Into::into)
 }
 
+/// Decide from the headers of every SEARCH hit whether one is our copy. A hit
+/// whose header did not come back leaves the question open.
+fn judge_sent_candidates(raw: &[u8], uids: &[u32], entries: &[SyncFetch]) -> SentLookup {
+    for uid in uids {
+        let Some(header) = entries
+            .iter()
+            .find(|entry| entry.uid == Some(*uid))
+            .and_then(SyncFetch::header)
+        else {
+            return SentLookup::Unknown(format!("no header for UID {uid}"));
+        };
+        if same_sent_identity(raw, &String::from_utf8_lossy(header)) {
+            return SentLookup::Present;
+        }
+    }
+    SentLookup::Absent
+}
+
 /// Header values that must agree for a stored message to be our copy.
 fn same_sent_identity(ours: &[u8], stored_header: &str) -> bool {
     let head_end = ours
@@ -6034,13 +6052,19 @@ fn raw_message_id(raw: &[u8]) -> Option<String> {
     None
 }
 
-struct ImapSentOps<'a> {
-    session: &'a mut async_imap::Session<TlsStream<TcpStream>>,
+struct ImapSentOps<'a, T>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    session: &'a mut async_imap::Session<T>,
     append_timeout: Duration,
 }
 
 #[async_trait::async_trait]
-impl SentFolderOps for ImapSentOps<'_> {
+impl<T> SentFolderOps for ImapSentOps<'_, T>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
     async fn lookup(&mut self, folder: &str, raw: &[u8], message_id: &str) -> SentLookup {
         match timeout(ImapProvider::op_timeout(), self.session.select(folder)).await {
             Ok(Ok(_)) => {}
@@ -6067,26 +6091,21 @@ impl SentFolderOps for ImapSentOps<'_> {
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let entries = match collect_imap_response(
+        // The tagged status counts: a refused FETCH proves nothing.
+        let fetched = timeout(
             ImapProvider::op_timeout(),
-            self.session.uid_fetch(&set, "(BODY.PEEK[HEADER])"),
-            "UID FETCH sent copy",
+            checked_fetch(
+                self.session,
+                &format!("UID FETCH {set} (BODY.PEEK[HEADER])"),
+            ),
         )
-        .await
-        {
-            Ok(entries) => entries,
-            Err(error) => return SentLookup::Unknown(error),
+        .await;
+        let entries = match fetched {
+            Ok(Ok(entries)) => entries,
+            Ok(Err(error)) => return SentLookup::Unknown(format!("FETCH sent copy: {error}")),
+            Err(_) => return SentLookup::Unknown("FETCH sent copy timed out".into()),
         };
-        let found = entries.iter().any(|entry| {
-            entry
-                .header()
-                .is_some_and(|header| same_sent_identity(raw, &String::from_utf8_lossy(header)))
-        });
-        if found {
-            SentLookup::Present
-        } else {
-            SentLookup::Absent
-        }
+        judge_sent_candidates(raw, &uids, &entries)
     }
 
     async fn append(&mut self, folder: &str, raw: &[u8]) -> Result<(), String> {
@@ -10376,6 +10395,100 @@ Content-Type: text/html\r\n\r\n\
             self.appended += 1;
             Ok(())
         }
+    }
+
+    /// A server that answers SEARCH with UID 5 and the given FETCH reply,
+    /// and records every command it saw.
+    async fn sent_folder_server(
+        fetch_reply: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = socket.into_split();
+            let mut reader = tokio::io::BufReader::new(reader);
+            writer.write_all(b"* OK ready\r\n").await.unwrap();
+            let mut commands = Vec::new();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let command = line.trim_end().to_string();
+                let tag = command.split_whitespace().next().unwrap().to_string();
+                let verb = command
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_ascii_uppercase();
+                let reply = match verb.as_str() {
+                    "SELECT" => format!("* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-WRITE] selected\r\n"),
+                    "UID" if command.contains(" SEARCH ") => format!("* SEARCH 5\r\n{tag} OK done\r\n"),
+                    "UID" if command.contains(" FETCH ") => fetch_reply.replace("{tag}", &tag),
+                    "APPEND" => format!("{tag} NO no appends in this test\r\n"),
+                    "LOGOUT" => format!("* BYE\r\n{tag} OK bye\r\n"),
+                    _ => format!("{tag} OK done\r\n"),
+                };
+                commands.push(command);
+                writer.write_all(reply.as_bytes()).await.unwrap();
+                if verb == "LOGOUT" {
+                    break;
+                }
+            }
+            commands
+        });
+        (address, server)
+    }
+
+    async fn file_against(
+        fetch_reply: &'static str,
+        retry: bool,
+    ) -> (crate::sync::errors::SyncResult<()>, Vec<String>) {
+        let (address, server) = sent_folder_server(fetch_reply).await;
+        let mut session = chunk_session(address).await;
+        let result = {
+            let mut ops = super::ImapSentOps {
+                session: &mut session,
+                append_timeout: Duration::from_secs(5),
+            };
+            super::file_sent_copy(&mut ops, "Sent", RAW_WITH_DATE, retry).await
+        };
+        session.logout().await.unwrap();
+        (result, server.await.unwrap())
+    }
+
+    const RAW_WITH_DATE: &[u8] = b"Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\nbody";
+
+    fn appends(commands: &[String]) -> usize {
+        commands.iter().filter(|c| c.contains(" APPEND ")).count()
+    }
+
+    #[tokio::test]
+    async fn a_refused_header_fetch_never_authorises_another_append() {
+        let (result, commands) = file_against("{tag} NO refused\r\n", true).await;
+        result.expect_err("the lookup could not settle");
+        assert_eq!(appends(&commands), 0);
+    }
+
+    #[tokio::test]
+    async fn a_hit_without_a_usable_header_keeps_the_job() {
+        let (result, commands) = file_against("{tag} OK done\r\n", true).await;
+        result.expect_err("no header came back");
+        assert_eq!(appends(&commands), 0);
+    }
+
+    #[tokio::test]
+    async fn the_stored_copy_found_by_its_header_is_not_appended_again() {
+        let (result, commands) = file_against(
+            "* 1 FETCH (UID 5 BODY[HEADER] {93}\r\nMessage-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n)\r\n{tag} OK done\r\n",
+            true,
+        )
+        .await;
+        result.expect("already filed");
+        assert_eq!(appends(&commands), 0);
     }
 
     const RAW: &[u8] = b"Message-ID: <a@example.test>\r\nSubject: x\r\n\r\nbody";

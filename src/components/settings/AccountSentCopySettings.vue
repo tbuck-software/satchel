@@ -39,8 +39,10 @@ async function load() {
     const current = await backendGetAccountSentCopyMode(props.accountId);
     if (!choiceMade) mode.value = current;
     loaded.value = true;
-  } catch {
+    connection.clearBackendError('accounts');
+  } catch (failure) {
     loadFailed.value = true;
+    connection.reportBackendError('accounts', failure);
   }
 }
 

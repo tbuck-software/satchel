@@ -140,8 +140,9 @@ pub enum RemoteMutationPayload {
         raw_base64: String,
         folder_hint: Option<String>,
         /// Set by the worker before the first attempt: a later run may be
-        /// repeating an APPEND the server already stored.
-        #[serde(default)]
+        /// repeating an APPEND the server already stored. A row without it
+        /// predates the field and was queued after a failed attempt.
+        #[serde(default = "attempted_by_default")]
         attempted: bool,
     },
     /// Remove the draft of a mail that has been delivered, when the inline
@@ -151,7 +152,14 @@ pub enum RemoteMutationPayload {
         draft_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_reference: Option<crate::db::remote_content::ContentReference>,
+        /// The draft revision the send owned; a later edit is kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_revision: Option<i64>,
     },
+}
+
+fn attempted_by_default() -> bool {
+    true
 }
 
 /// Return the thread id owned by a durable remote move, regardless of the
@@ -690,6 +698,7 @@ async fn execute_remote_mutation_inner(
     if let RemoteMutationPayload::CleanupSentDraft {
         draft_id,
         draft_reference,
+        draft_revision,
     } = &mutation
     {
         return crate::drafts::cleanup_sent_draft(
@@ -698,6 +707,8 @@ async fn execute_remote_mutation_inner(
             account_id,
             draft_id,
             draft_reference.as_ref(),
+            *draft_revision,
+            None,
         )
         .await
         .map_err(Into::into);
@@ -920,17 +931,20 @@ pub async fn enqueue_sent_draft_cleanup_in_transaction(
     account_id: &str,
     draft_id: &str,
     draft_reference: Option<&crate::db::remote_content::ContentReference>,
-) -> Result<(), String> {
+    draft_revision: Option<i64>,
+) -> Result<String, String> {
     let payload = serde_json::to_value(RemoteMutationPayload::CleanupSentDraft {
         draft_id: draft_id.to_string(),
         draft_reference: draft_reference.cloned(),
+        draft_revision,
     })
     .map_err(|err| err.to_string())?;
     let action = QueuedAction::new(account_id.to_string(), ACTION_REMOTE_MUTATION, payload);
     queue
         .enqueue_in_transaction(tx, &action)
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    Ok(action.id)
 }
 
 /// Queue the Sent copy inside the transaction that records the delivery, so
@@ -1405,6 +1419,21 @@ mod tests {
             raw,
             "the queued copy has to be the bytes that went out"
         );
+    }
+
+    /// An append row written before `attempted` existed was queued after a
+    /// failed attempt, so the server may already hold the copy.
+    #[test]
+    fn a_sent_copy_job_without_the_attempt_flag_counts_as_attempted() {
+        let old = serde_json::json!({"kind": "append_sent", "raw_base64": "bWFpbA==", "folder_hint": null});
+        let RemoteMutationPayload::AppendSent { attempted, .. } =
+            serde_json::from_value(old).unwrap()
+        else {
+            panic!("not an append");
+        };
+        assert!(attempted);
+        let fresh = append_sent_action("acc-1", b"mail", None).unwrap();
+        assert_eq!(fresh.payload["attempted"], false);
     }
 
     /// Regression: the SELECT joins two tables that both have a `remote_id`

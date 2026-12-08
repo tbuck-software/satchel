@@ -2474,7 +2474,9 @@ pub(crate) async fn send_message_tracked(
     let action = build_send_action(account_id.clone(), input.clone(), scheduled_for)?;
     let queued_id = action.id.clone();
 
-    satchel_core::drafts::enqueue_send_with_draft_revision(
+    // The queued row carries the draft identity and revision the send owns;
+    // an immediate send must run that row, not the bare action.
+    let action = satchel_core::drafts::enqueue_send_with_draft_revision(
         pool,
         &state.queue,
         &action,
@@ -2763,7 +2765,13 @@ pub(crate) async fn persist_sent_message_record_in_transaction(
     let account_id = request.account_id.clone();
     let persisted = SentMessageRepository::persist_in_transaction(tx, request, reply_context)
         .await
-        .map_err(sent_persistence_error)?;
+        .map_err(|error| match error {
+            // The caller may still record the mail in a thread of its own.
+            satchel_core::db::messages::SentMessageError::ReplyThreadNotFound { .. } => {
+                CommandError::new("backend.errors.replyThreadNotFound")
+            }
+            other => sent_persistence_error(other),
+        })?;
     // A savepoint: a reminder that cannot be stored must not undo the record
     // of a mail that is already out.
     {

@@ -193,6 +193,48 @@ where
     Ok(refs)
 }
 
+/// Which flags of each remote message a queued flag change still owns:
+/// `(read, starred)` by remote id. A queued read change says nothing about the
+/// star, so the provider's star is still taken.
+async fn pending_flag_owners<'e, E>(
+    executor: E,
+    account_id: &str,
+) -> Result<std::collections::HashMap<String, (bool, bool)>, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let payloads = sqlx::query_scalar::<_, String>(
+        "SELECT payload FROM sync_queue
+         WHERE account_id = ? AND action_type = 'remote_mutation'
+           AND status IN ('pending', 'sending', 'scheduled', 'failed')
+           AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END IS 'flags'",
+    )
+    .bind(account_id)
+    .fetch_all(executor)
+    .await
+    .map_err(|err| err.to_string())?;
+    let mut owners = std::collections::HashMap::<String, (bool, bool)>::new();
+    for payload in payloads {
+        let Ok(RemoteMutationPayload::Flags {
+            refs,
+            read,
+            starred,
+            superseded,
+        }) = serde_json::from_str::<RemoteMutationPayload>(&payload)
+        else {
+            continue;
+        };
+        for (refs, flags) in super::flag_intents::batches(refs, read, starred, &superseded) {
+            for message_ref in refs {
+                let owned = owners.entry(message_ref.remote_id).or_default();
+                owned.0 |= flags.read.is_some();
+                owned.1 |= flags.starred.is_some();
+            }
+        }
+    }
+    Ok(owners)
+}
+
 /// What applying a provider's flag-only updates changed.
 #[derive(Debug, Default)]
 pub struct AppliedFlagUpdates {
@@ -218,11 +260,7 @@ pub async fn apply_remote_flag_updates_in_transaction(
     if updates.is_empty() {
         return Ok(applied);
     }
-    let owned = pending_remote_message_refs(&mut **tx, account_id, PendingMutations::FlagsOnly)
-        .await?
-        .into_iter()
-        .map(|(_, remote_id)| remote_id)
-        .collect::<HashSet<_>>();
+    let owners = pending_flag_owners(&mut **tx, account_id).await?;
     let now = chrono::Utc::now().to_rfc3339();
     for update in updates {
         let rows = sqlx::query_as::<_, (String, String, i64, i64, bool)>(
@@ -240,11 +278,18 @@ pub async fn apply_remote_flag_updates_in_transaction(
             applied.unknown.push(update.clone());
             continue;
         }
-        if owned.contains(&update.remote_id) {
-            continue;
-        }
-        let (read, starred) = (i64::from(update.is_read), i64::from(update.is_starred));
+        let (read_owned, star_owned) = owners.get(&update.remote_id).copied().unwrap_or_default();
         for (id, thread_id, was_read, was_starred, changed_since) in rows {
+            let read = if read_owned {
+                was_read
+            } else {
+                i64::from(update.is_read)
+            };
+            let starred = if star_owned {
+                was_starred
+            } else {
+                i64::from(update.is_starred)
+            };
             if changed_since || (was_read, was_starred) == (read, starred) {
                 continue;
             }
@@ -2741,5 +2786,70 @@ mod tests {
         assert_eq!(state("new").await, (0, 0), "the newer local change stays");
         assert_eq!(applied.unknown.len(), 1);
         assert_eq!(applied.unknown[0].remote_id, "absent");
+    }
+
+    #[tokio::test]
+    async fn a_queued_read_change_does_not_hide_an_independent_remote_star() {
+        use crate::providers::traits::{MessageRef, RemoteFlagUpdate};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        crate::db::init(&pool).await.expect("migrations");
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('a', 'A', 'a@example.test', 'gmail', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('inbox', 'a', 'INBOX', 'INBOX', 'inbox', 'INBOX', '2026-01-01', '2026-01-01')",
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, remote_id, from_address, to_addresses, date, is_read, is_starred, created_at, updated_at)
+             VALUES ('m1', 'a', 'inbox', 'th', 'm1', 'x@example.test', '[]', '2026-01-01', 1, 0, '2026-01-01', '2026-01-01')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect("seed");
+        }
+        // A read change is queued; the star is not ours.
+        let payload = serde_json::to_value(RemoteMutationPayload::Flags {
+            refs: vec![MessageRef {
+                remote_id: "m1".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            }],
+            read: Some(true),
+            starred: None,
+            superseded: Vec::new(),
+        })
+        .unwrap();
+        crate::sync::queue::SyncQueue::new()
+            .enqueue(
+                &pool,
+                crate::sync::queue::QueuedAction::new(
+                    "a".into(),
+                    crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+                    payload,
+                ),
+            )
+            .await
+            .unwrap();
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        super::apply_remote_flag_updates_in_transaction(
+            &mut tx,
+            "a",
+            &[RemoteFlagUpdate {
+                remote_id: "m1".into(),
+                is_read: false,
+                is_starred: true,
+                resume_cursor: None,
+            }],
+            "2026-06-01T00:00:00+00:00",
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let state: (i64, i64) =
+            sqlx::query_as("SELECT is_read, is_starred FROM messages WHERE id = 'm1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, (1, 1), "read stays ours, the remote star arrives");
     }
 }

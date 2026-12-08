@@ -705,7 +705,9 @@ pub async fn enqueue_send_with_draft(
     queue: &SyncQueue,
     action: &QueuedAction,
 ) -> DraftResult<()> {
-    enqueue_send_with_draft_revision(pool, queue, action, None).await
+    enqueue_send_with_draft_revision(pool, queue, action, None)
+        .await
+        .map(|_| ())
 }
 
 pub async fn enqueue_send_with_draft_revision(
@@ -713,7 +715,7 @@ pub async fn enqueue_send_with_draft_revision(
     queue: &SyncQueue,
     action: &QueuedAction,
     expected_revision: Option<i64>,
-) -> DraftResult<()> {
+) -> DraftResult<QueuedAction> {
     let payload: SendActionPayload =
         serde_json::from_value(action.payload.clone()).map_err(DraftError::unexpected)?;
     let mut tx = pool
@@ -741,11 +743,17 @@ pub async fn enqueue_send_with_draft_revision(
         reference.ensure_current(&mut tx).await?;
         captured.payload["draft_reference"] =
             serde_json::to_value(reference).map_err(DraftError::unexpected)?;
+        let revision: i64 = sqlx::query_scalar("SELECT draft_revision FROM messages WHERE id = ?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(DraftError::unexpected)?;
+        captured.payload["draft_revision"] = revision.into();
     }
     queue.enqueue_in_transaction(&mut tx, &captured).await?;
     tx.commit().await.map_err(DraftError::unexpected)?;
     queue.wake_worker();
-    Ok(())
+    Ok(captured)
 }
 
 pub async fn load(
@@ -1301,8 +1309,9 @@ pub async fn delete_after_send_in_transaction(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
+    revision: Option<i64>,
 ) -> Result<bool, String> {
-    if !sent_draft_is_current(tx, account_id, id, reference).await? {
+    if !sent_draft_is_current(tx, account_id, id, reference, revision).await? {
         return Ok(false);
     }
     delete_draft_in_transaction(tx, queue, id, false)
@@ -1318,12 +1327,17 @@ async fn sent_draft_is_current(
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
+    revision: Option<i64>,
 ) -> Result<bool, String> {
+    // An edit after the send was queued is newer than what was sent.
     let owned: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1)",
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ? AND account_id = ? AND is_draft = 1
+                       AND (? IS NULL OR draft_revision = ?))",
     )
     .bind(id)
     .bind(account_id)
+    .bind(revision)
+    .bind(revision)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -1339,21 +1353,30 @@ async fn sent_draft_is_current(
     })
 }
 
-/// The durable form of the cleanup: runs from the queue when the inline
-/// attempt after an accepted send could not finish.
+/// The cleanup of a delivered mail's draft, from the inline attempt or the
+/// queue. `job_id` is the durable job to remove in the same transaction.
 pub async fn cleanup_sent_draft(
     pool: &SqlitePool,
     queue: &SyncQueue,
     account_id: &str,
     id: &str,
     reference: Option<&ContentReference>,
+    revision: Option<i64>,
+    job_id: Option<&str>,
 ) -> Result<(), String> {
     let _remote_guard = lock_remote_draft_sync().await;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| error.to_string())?;
-    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference).await?;
+    delete_after_send_in_transaction(&mut tx, queue, account_id, id, reference, revision).await?;
+    if let Some(job_id) = job_id {
+        sqlx::query("DELETE FROM sync_queue WHERE id = ?")
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     tx.commit().await.map_err(|error| error.to_string())?;
     queue.wake_worker();
     Ok(())

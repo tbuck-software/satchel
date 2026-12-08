@@ -146,10 +146,11 @@ impl HistorySlice {
     }
 }
 
-/// Labels whose change never alters which folder holds a message: read and
-/// star state, and Gmail's own views, which are not places a message lives.
+/// Labels a minimal response settles completely: read and star state. Gmail's
+/// own views (IMPORTANT, CATEGORY_*) also feed stored labels, priority and
+/// category, which only a full message refreshes.
 pub(super) fn is_flag_label(label: &str) -> bool {
-    matches!(label, "UNREAD" | "STARRED" | "IMPORTANT" | "CHAT") || label.starts_with("CATEGORY_")
+    matches!(label, "UNREAD" | "STARRED")
 }
 
 #[cfg(test)]
