@@ -204,6 +204,16 @@ pub(crate) async fn chat_encryption_plan(
     recipients: &[String],
 ) -> Result<ChatEncryptionPlan, String> {
     let own_key = crate::commands::pgp::own_private_key_for(pool, app, from_address).await?;
+    chat_encryption_plan_for(pool, own_key, account_id, recipients).await
+}
+
+/// [`chat_encryption_plan`] with our key already looked up.
+pub(crate) async fn chat_encryption_plan_for(
+    pool: &SqlitePool,
+    own_key: Option<(String, String)>,
+    account_id: &str,
+    recipients: &[String],
+) -> Result<ChatEncryptionPlan, String> {
     let peers = AutocryptPeerRepository::new(pool);
     let mut recommendations = Vec::with_capacity(recipients.len());
     let mut peer_keys = Vec::with_capacity(recipients.len());
@@ -291,7 +301,7 @@ pub async fn get_chat_meta(
 }
 
 /// The outgoing message for a quick reply in `chat`.
-fn chat_reply_input(
+pub(crate) fn chat_reply_input(
     chat: &ChatThread,
     text: &str,
     allow_unsigned: bool,

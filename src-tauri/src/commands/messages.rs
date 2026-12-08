@@ -2302,42 +2302,13 @@ pub(crate) async fn send_message_tracked(
     expected_revision: Option<i64>,
     enqueued: &mut Option<String>,
 ) -> CommandResult<SendMessageResult> {
-    let mut input = input;
-    // Only Satchel's own sends (a rule's forward) are automatic.
-    input.auto_submitted = None;
-    // Any of To, Cc and Bcc is enough: all three go into the envelope.
-    let has_recipient = !normalize_recipients(&input.to)?.is_empty()
-        || !normalize_recipients(&input.cc)?.is_empty()
-        || !normalize_recipients(&input.bcc)?.is_empty();
-    if !has_recipient {
-        return Err(CommandError::from("missing recipient address"));
-    }
-    ensure_attachments_within_limit(&input.attachments)?;
-    input.from_address =
-        Some(resolve_sender(pool, &account_id, input.from_address.as_deref()).await?);
-    if mode == SendMode::Composer {
-        apply_selected_signature(pool, &account_id, &mut input).await?;
-    }
-
-    let mut scheduled_for = parse_scheduled_for(input.scheduled_for.as_deref())?;
-
-    // Honor the configurable "Undo Send" delay: when the user hasn't picked an
-    // explicit Send-Later time, defer the send by N seconds so they can hit Undo
-    // before the network call fires.
-    let undo_seconds = match mode {
-        SendMode::Composer => read_undo_send_seconds(pool).await,
-        SendMode::Immediate => 0,
-    };
-    let mut undo_delay_active = false;
-    if scheduled_for.is_none() && undo_seconds > 0 {
-        scheduled_for = Some(Utc::now() + chrono::Duration::seconds(undo_seconds));
-        undo_delay_active = true;
-    }
-
-    if input.draft_id.is_none() && scheduled_for.is_some() {
-        input.draft_id = Some(format!("draft-{}", uuid::Uuid::new_v4()));
-    }
-    let action = build_send_action(account_id.clone(), input.clone(), scheduled_for)?;
+    let BuiltSend {
+        action,
+        input,
+        scheduled_for,
+        undo_seconds,
+        undo_delay_active,
+    } = build_send(pool, &account_id, input, mode).await?;
     let queued_id = action.id.clone();
 
     // The queued row carries the draft identity and revision the send owns;
@@ -2505,6 +2476,67 @@ pub(crate) async fn send_message_tracked(
             })
         }
     }
+}
+
+/// A send checked and ready to enqueue.
+pub(crate) struct BuiltSend {
+    pub action: satchel_core::sync::queue::QueuedAction,
+    pub input: OutgoingMessageInput,
+    pub scheduled_for: Option<DateTime<Utc>>,
+    undo_seconds: i64,
+    undo_delay_active: bool,
+}
+
+/// Every check and default of a new send, up to the queue row.
+pub(crate) async fn build_send(
+    pool: &SqlitePool,
+    account_id: &str,
+    input: OutgoingMessageInput,
+    mode: SendMode,
+) -> CommandResult<BuiltSend> {
+    let mut input = input;
+    // Only Satchel's own sends (a rule's forward) are automatic.
+    input.auto_submitted = None;
+    // Any of To, Cc and Bcc is enough: all three go into the envelope.
+    let has_recipient = !normalize_recipients(&input.to)?.is_empty()
+        || !normalize_recipients(&input.cc)?.is_empty()
+        || !normalize_recipients(&input.bcc)?.is_empty();
+    if !has_recipient {
+        return Err(CommandError::from("missing recipient address"));
+    }
+    ensure_attachments_within_limit(&input.attachments)?;
+    input.from_address =
+        Some(resolve_sender(pool, account_id, input.from_address.as_deref()).await?);
+    if mode == SendMode::Composer {
+        apply_selected_signature(pool, account_id, &mut input).await?;
+    }
+
+    let mut scheduled_for = parse_scheduled_for(input.scheduled_for.as_deref())?;
+
+    // Honor the configurable "Undo Send" delay: when the user hasn't picked an
+    // explicit Send-Later time, defer the send by N seconds so they can hit Undo
+    // before the network call fires.
+    let undo_seconds = match mode {
+        SendMode::Composer => read_undo_send_seconds(pool).await,
+        SendMode::Immediate => 0,
+    };
+    let mut undo_delay_active = false;
+    if scheduled_for.is_none() && undo_seconds > 0 {
+        scheduled_for = Some(Utc::now() + chrono::Duration::seconds(undo_seconds));
+        undo_delay_active = true;
+    }
+
+    if input.draft_id.is_none() && scheduled_for.is_some() {
+        input.draft_id = Some(format!("draft-{}", uuid::Uuid::new_v4()));
+    }
+    let action = build_send_action(account_id.to_string(), input.clone(), scheduled_for)?;
+    Ok(BuiltSend {
+        action,
+        input,
+        scheduled_for,
+        undo_seconds,
+        undo_delay_active,
+    })
 }
 
 async fn read_undo_send_seconds(pool: &SqlitePool) -> i64 {

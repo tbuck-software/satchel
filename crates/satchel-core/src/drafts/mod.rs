@@ -729,12 +729,50 @@ pub async fn enqueue_send_with_draft_revision(
     action: &QueuedAction,
     expected_revision: Option<i64>,
 ) -> DraftResult<QueuedAction> {
+    enqueue_send(pool, queue, action, expected_revision, None)
+        .await?
+        .ok_or_else(|| DraftError::unexpected("unclaimed send was not enqueued"))
+}
+
+/// Enqueues `action` only if `claim_key` is not taken yet, in one transaction,
+/// so a caller that is run again cannot send twice. `None`: already taken.
+/// The setting keeps the queue id.
+pub async fn enqueue_send_once(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    action: &QueuedAction,
+    claim_key: &str,
+) -> DraftResult<Option<QueuedAction>> {
+    enqueue_send(pool, queue, action, None, Some(claim_key)).await
+}
+
+async fn enqueue_send(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    action: &QueuedAction,
+    expected_revision: Option<i64>,
+    claim_key: Option<&str>,
+) -> DraftResult<Option<QueuedAction>> {
     let payload: SendActionPayload =
         serde_json::from_value(action.payload.clone()).map_err(DraftError::unexpected)?;
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(DraftError::unexpected)?;
+    if let Some(key) = claim_key {
+        let claimed = sqlx::query(
+            "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+        )
+        .bind(key)
+        .bind(&action.id)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await
+        .map_err(DraftError::unexpected)?;
+        if claimed.rows_affected() == 0 {
+            return Ok(None);
+        }
+    }
     if let Some(id) = payload.input.draft_id.as_deref() {
         if let Some(expected) = expected_revision {
             ensure_draft_revision(&mut tx, id, expected).await?;
@@ -769,7 +807,7 @@ pub async fn enqueue_send_with_draft_revision(
     queue.enqueue_in_transaction(&mut tx, &captured).await?;
     tx.commit().await.map_err(DraftError::unexpected)?;
     queue.wake_worker();
-    Ok(captured)
+    Ok(Some(captured))
 }
 
 pub async fn load(

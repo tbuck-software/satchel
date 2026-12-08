@@ -39,6 +39,9 @@ struct NativeMailNotification<'a> {
     subject: &'a str,
     preview: &'a str,
     sound: bool,
+    /// Android only (`BannerReply`).
+    reply: &'a str,
+    reply_target: Option<&'a str>,
 }
 
 #[cfg(target_os = "ios")]
@@ -113,6 +116,8 @@ pub async fn show_mobile_mail_notification(
     preview: &str,
     thread_id: &str,
     sound: bool,
+    reply: &str,
+    reply_target: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let input = NativeMailNotification {
         event_id,
@@ -123,6 +128,8 @@ pub async fn show_mobile_mail_notification(
         subject,
         preview,
         sound,
+        reply,
+        reply_target,
     };
     app.state::<NativeMailNotifications<tauri::Wry>>()
         .0
