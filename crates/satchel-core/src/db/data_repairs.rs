@@ -224,6 +224,7 @@ pub fn registered_repairs() -> &'static [DataRepair] {
         super::attachment_flag::ATTACHMENT_CID_BOUNDARY_FLAGS,
         LIST_ID,
         crate::sync::sent_copy_jobs::APPEND_SENT_MESSAGE_IDS,
+        super::reply_headers::REPLY_HEADERS,
     ]
 }
 

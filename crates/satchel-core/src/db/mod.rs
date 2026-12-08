@@ -28,6 +28,7 @@ pub mod plugin_permissions;
 pub mod profile_lock;
 pub mod queries;
 pub mod remote_content;
+pub mod reply_headers;
 mod search_index;
 pub mod sender_preferences;
 pub mod sender_sweep;
