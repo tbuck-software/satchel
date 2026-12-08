@@ -342,22 +342,37 @@ function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
 }
 
-// Back steps out of the transfer panel and the connection step. On first run it
-// never leaves the app from a later step, even where there is nothing to undo.
+// Back goes to the previous wizard screen. On first run it never leaves the app
+// from a later step.
 useDismissable(
   () => wizardVisible.value && step.value === 1 && receiving.value,
   () => { receiving.value = false; },
 );
 useDismissable(
   () => (settings.onboardingComplete
-    ? ui.accountSetupOpen && step.value === 2 && !busy.value && !manualOauth.value
+    ? ui.accountSetupOpen && step.value === 2 && !busy.value
     : step.value > 1),
-  () => {
-    if (step.value !== 2 || busy.value || manualOauth.value) return;
-    pendingReceiveOnly.value = null;
-    step.value = 1;
-  },
+  stepBack,
 );
+
+function stepBack() {
+  if (busy.value) return;
+  if (manualOauth.value) {
+    void abandonManualOauth();
+    return;
+  }
+  if (step.value === 4) {
+    step.value = 3;
+    return;
+  }
+  // A connected account stays; its filled-in form would only add it again.
+  if (step.value === 3 && connectedEmail.value) {
+    email.value = '';
+    password.value = '';
+  }
+  pendingReceiveOnly.value = null;
+  step.value = 1;
+}
 
 /** A step swap would drop focus onto the dialog; put it on the new step instead. */
 function focusStep(panel: Element) {
@@ -760,7 +775,6 @@ async function startConnection() {
 }
 
 function skipAccount() {
-  connectedEmail.value = '';
   step.value = 3;
 }
 
