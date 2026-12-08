@@ -31,12 +31,19 @@ dasselbe heißt, und lässt den Nutzer jede Regel einzeln freigeben.
   bleibt lokal, mit eigenem Grund (`action: forward` bzw. `forward_no_copy`).
   Damit entfallen die bestätigten Gmail-Adressen, `forward_since` und die
   Doppelzustellung, die ADR 0019 verhindert.
-- **Nur gleiche Semantik.** Ganz oder gar nicht, und nur wo beide Seiten
-  dasselbe matchen: Gmail führt nur Absender als volle Adresse aus (kein
-  Betreff, kein `to`, kein Text); Outlook Absender und Empfänger mit `@`,
-  Betreff als Teilzeichenkette, keinen Text, keine Oder-Verknüpfung. Zeichen
-  ohne treue Form (`"`, `\`, Steuerzeichen) halten die Regel lokal. Jeder
-  Grund ist ein `LocalReason`, den die UI als Schlüssel übersetzt.
+- **Nur ausdrückbare Bedingungen, Gmail mit Bestätigung.** Ganz oder gar nicht:
+  Gmail führt nur Absender als volle Adresse aus (kein Betreff, kein `to`, kein
+  Text); Outlook Absender und Empfänger mit `@`, Betreff als Teilzeichenkette,
+  keinen Text, keine Oder-Verknüpfung. Zeichen ohne treue Form (`"`, `\`,
+  Steuerzeichen) halten die Regel lokal; ebenso ein Absender, der wie ein
+  Anzeigename aussieht. Jeder Grund ist ein `LocalReason`, den die UI als
+  Schlüssel übersetzt. Gmails `from` ist auch für eine volle Adresse nie
+  gleichwertig zu Satchels Teilzeichenkette (Name oder Adresse, eigene
+  Wortsuche, Plus-Adressen, Schreibweise). Das lässt sich nicht weiter
+  eingrenzen; deshalb bleibt die Ausführung bei Gmail möglich, aber nur mit
+  Bestätigung (`useConfirm`, übersetzte Erklärung) und mit der Kennzeichnung
+  „Läuft mit Gmails Abgleich“ an Regelzeile und Editor
+  (`api_inexact`, `matches_on_provider_terms`). Outlook bleibt, wie es ist.
 - **Reihenfolge der Verschiebungen.** Lokal gewinnt die erste Verschiebung nach
   Priorität. Planer (`remote::plan`): Eine tiefere verschiebende Regel, die mit
   einer höheren überlappen kann, bleibt lokal (`condition: overlap`), außer bei
@@ -46,18 +53,32 @@ dasselbe heißt, und lässt den Nutzer jede Regel einzeln freigeben.
   kennt keine Reihenfolge; `negatedQuery` hilft bei exakten Absendern nicht (die
   Überlappung ist per Adresse entschieden) und wird nicht benutzt.
 - **Eigentum.** Eine Regel gehört Satchel nur, wenn Satchel sie angelegt hat
-  oder genau eine **neue** Id nach einem verlorenen Anlegen passt: vor jedem
-  Versuch steht die Liste der entfernten Ids (`attempt_before`) neben der
-  gesendeten Kanonform (`attempt_canonical`). Vorher Vorhandenes und mehrdeutige
-  Treffer bleiben fremd und read-only; eine fremde Regel wird nie gelöscht. Ein
-  Ausschalten nach verlorenem Anlegen löst zuerst den Versuch auf, sonst steht
-  `unresolved` mit Aktion „Nicht mehr verwalten“ da – der Link verschwindet nie
-  stillschweigend.
+  oder genau eine **neue** Id nach einem verlorenen Anlegen passt. Unmittelbar
+  vor **jedem** Anlegen wird die Liste frisch und vollständig gelesen und als
+  `attempt_before` neben der gesendeten Kanonform (`attempt_canonical`)
+  gespeichert, nicht die Liste vom Beginn des Laufs. Vorher Vorhandenes und
+  Mehrdeutiges bleibt fremd und read-only; eine fremde Regel wird nie gelöscht.
+  Ein Versuch, zu dem es neue Regeln gibt, von denen keine genau passt (oder
+  mehrere), wird `unresolved` und bleibt es, bis der Nutzer ihn freigibt:
+  kein späterer Lauf übernimmt ihn von selbst, und die Bereinigung gilt nie als
+  abgeschlossen. Ein Ausschalten nach verlorenem Anlegen löst den Versuch
+  zuerst auf.
 - **Abweichung.** Verglichen wird jedes verhaltensändernde Feld (`isEnabled`,
-  Ausnahmen, nicht abbildbare Aktionen, `hasError`). Eine veränderte Kopie wird
-  `drifted`, nie als aktiv gemeldet, und bietet „Satchels Version
+  Ausnahmen, nicht abbildbare Aktionen, `hasError`) und bei Outlook die
+  bestätigte Reihenfolge (`confirmed_order`: Satchels Kopien und Regeln mit
+  `stopProcessingRules` davor). Eine veränderte Kopie wird `drifted`, nie als
+  aktiv gemeldet, und bleibt es bis zur Entscheidung: „Satchels Version
   wiederherstellen“ (`restore`) oder „Nicht mehr verwalten“ (`release`) über
-  `resolve_api_server_rule`.
+  `resolve_api_server_rule`. Vor jeder Bereinigung wird der Fingerabdruck des
+  eben gelesenen Bodys mit dem bestätigten verglichen; weicht er ab, bleibt die
+  Regel und der Konflikt wird gemeldet, auch direkt nach dem Ausschalten. Satchels
+  eigenes Neu-Sequenzieren (Prioritätswechsel) schreibt die bestätigte
+  Reihenfolge fort.
+- **Loslassen ist dauerhaft.** `release` setzt je Regel und Konto den Zustand
+  `released`; dort wird nichts mehr hochgeladen, bis die Regel neu gewählt
+  wird (Schalter aus und wieder an löscht die Marke). `run_on_server` bleibt
+  dabei unberührt: es gilt je Regel für alle Konten, die Marke je Konto, und
+  ein Loslassen bei Gmail soll Outlook nicht abschalten.
 - **Abgleich über die Warteschlange.** Jede Änderung erhöht eine Generation und
   reiht `server_rules_sync` ein (eine Zeile je Generation). Regel-Upsert und
   Sync-Anforderung laufen in **einer** Transaktion (`upsert_rule_queued`). Der
@@ -71,8 +92,9 @@ dasselbe heißt, und lässt den Nutzer jede Regel einzeln freigeben.
   gewünscht ist.
 - **Ingest.** Neue Mail (nach dem Cutoff), die in einem Ordner landet, den eine
   aktive, freigegebene Server-Regel dieses Kontos anlegt, gilt für lokale Regeln
-  als eingehend: Sie schuldet den Regeln, die nur lokal laufen, ihren ersten
-  Blick.
+  als eingehend. Bei Gmail entscheiden **alle** Labels der Mail beim ersten
+  Eintreffen (ein zweites Label eines fremden Filters verdeckt sie nicht), und
+  der Auftrag wird einmal je logische Nachricht festgehalten.
 - **Fremde Regeln bleiben unberührt.** Was nicht von einem Link stammt, wird nur
   gelistet. Outlook-Regeln von Satchel tragen das Präfix `Satchel: `.
 - **Mock-Parität.** `crates/satchel-core/tests/fixtures/server_rule_cases.json`
@@ -82,7 +104,9 @@ dasselbe heißt, und lässt den Nutzer jede Regel einzeln freigeben.
 ## Bekannte Abweichungen
 
 - Gmail führt nur Absender mit voller Adresse aus; Satchels „enthält“ ist eine
-  Teilzeichenkette, Gmails Filter matcht die Adresse exakt.
+  Teilzeichenkette, Gmails Filter matcht Name oder Adresse nach eigenen Regeln.
+  Der Nutzer bestätigt das und sieht die Kennzeichnung an der Regel.
+- Eine Verschiebung nach „Archiv“ entfernt bei Gmail nur INBOX (kein Label).
 - Fremde Regeln lassen sich nicht importieren, nur ansehen.
 - Im Mock kennt die offene Seite das Ende eines Abgleichs erst beim nächsten
   Laden (kein Tauri-Event).
