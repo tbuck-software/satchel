@@ -1334,7 +1334,11 @@ function mirrorGoogleCalendar(accountId: string): number {
   };
   // As Google reports them: a series arrives as instances sharing an id
   // prefix, an invitation carries the account's own answer.
-  const fixtures = [
+  interface GoogleFixture {
+    id: string; uid: string; title: string; start: string; end: string; series: boolean; reminders: number[];
+    response: string | null; attendees: string[]; readOnly?: number; delegated?: boolean;
+  }
+  const fixtures: GoogleFixture[] = [
     ...[1, 8, 15].map((day) => ({ id: `design-${day}`, uid: 'design-series@google.example', title: 'Design review',
       start: at(day, 14), end: at(day, 15), series: true, reminders: [10], response: 'accepted' as string | null,
       attendees: ['lena@example.com'] })),

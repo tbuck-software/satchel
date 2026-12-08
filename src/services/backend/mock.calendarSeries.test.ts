@@ -129,7 +129,7 @@ describe('mock Google calendar write access', () => {
   it('refuses a new Google event without the write grant instead of saving it locally', async () => {
     await sync();
     await expect(save({ account_id: 'acc-google' })).rejects.toThrow('googleCalendarWriteAccessMissing');
-    expect((await events()).some((event) => event.source === 'local')).toBe(false);
+    expect((await events()).some((event) => event.title === 'Standup')).toBe(false);
     await grantWrite();
     expect(await save({ account_id: 'acc-google', title: 'Synced' })).toMatchObject({ source: 'google', collection_href: 'primary' });
   });

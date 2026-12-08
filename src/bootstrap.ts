@@ -249,7 +249,7 @@ export function useAppBootstrap(): void {
   useKeyboard();
   useOverlayBackButton();
 
-  const { t, d } = useI18n();
+  const { t } = useI18n();
   const router = useRouter();
   const accountsStore = useAccountsStore();
   const accountQuotaStore = useAccountQuotaStore();
