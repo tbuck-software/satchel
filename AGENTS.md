@@ -205,7 +205,8 @@ hängt an keinem Plugin. Plugin-Tests laufen mit
 `cargo test -p satchel --features plugins --lib` (CI-Schritt, Komponenten
 vorher mit `pnpm run plugins:build`); Releases bündeln keine Plugins und
 tragen nicht das JIT-Entitlement (`Entitlements.plugins.plist` nur für
-Feature-Builds).
+Feature-Builds). Die Crates unter `plugins/` sind Beispiele für Plugins v2
+(ADR 0030), kein Produkt.
 
 ## Backend
 

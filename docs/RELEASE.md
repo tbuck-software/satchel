@@ -207,19 +207,8 @@ nightly queues instead and skips if main is already released. Stable runs are
 never cancelled.
 
 Releases carry no plugin runtime (the `plugins` Cargo feature is off, ADR 0025)
-and bundle no plugins: the workflow neither builds, signs nor verifies plugin
-packages, and `scripts/package-release-plugins.mjs` is a no-op. CI keeps the
-runtime tested with `--features plugins`.
-
-To ship plugins anyway, set `SATCHEL_RELEASE_PLUGINS=1` so
-`scripts/package-release-plugins.mjs` and `scripts/configure-release.mjs` use
-the list in `scripts/release-plugins.mjs` (today `pgp-support`), pass
-`--features plugins` to the build, and sign with `Entitlements.plugins.plist`.
-Bundled WASI plugins use a separate Ed25519 plugin signature; the secret
-`SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY` must match the public key pinned in
-`src-tauri/src/plugins/registry.rs`. Such a binary checks the packages with
-`--verify-plugin-packages <directory>`, which rejects unsigned components even
-in debug builds and expects the set named in `PluginRegistry::verify_release_packages`.
+and bundle no plugins (ADR 0030). The crates under `plugins/` are examples for
+plugins v2; CI builds them and keeps the runtime tested with `--features plugins`.
 
 The next version is the next patch after the higher of the checked-in base
 version and the latest stable release. Nightlies use that version with
@@ -385,8 +374,8 @@ callback, use `SATCHEL_ANDROID_GMAIL_REDIRECT_URI` or
 provide its public installed-app credential in
 `SATCHEL_ANDROID_GMAIL_DESKTOP_CLIENT_SECRET`.
 
-Generated dependency notices, font notices, the project license, and bundled
-WASM components are included as app resources. Each release includes its
+Generated dependency notices, font notices, and the project license are
+included as app resources. Each release includes its
 updater manifest, signatures, standalone installers, and SHA-256 checksums.
 
 ## Changelog

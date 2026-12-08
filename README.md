@@ -40,10 +40,10 @@ their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Outlook/Graph sending was rewritten to submit MIME and is **not yet
   verified against a live account.**
 - POP3 has not been verified against a live server.
-- Releases contain no plugin runtime: wasmtime is built only with
-  `--features plugins` (ADR 0025), so no plugin runs and Settings has no Plugins
-  section. The `plugins/` crates are development examples; calendar access uses
-  the built-in calendar.
+- Releases contain no plugin runtime and no plugins: wasmtime is built only with
+  `--features plugins` (ADR 0025, 0030), so no plugin runs and Settings has no
+  Plugins section. The `plugins/` crates are buildable examples for the planned
+  plugin system (ADR 0011); calendar access uses the built-in calendar.
 - PGP signing, encryption, decryption and verification are built in and need no
   plugin (RFC 3156); keys are managed in Settings → Encryption. That screen
   lists, imports, generates, unlocks and deletes keys; exporting a public key
@@ -195,5 +195,5 @@ before committing.
 - `crates/satchel-core/`: domain, database and migrations, sync, providers, MIME, crypto (no Tauri)
 - `src-tauri/`: commands, windows, platform plugins and the app-bound sync paths
 - `plugin-sdk/`: SDK crate for plugins
-- `plugins/`: plugin crates, development examples that no release ships
+- `plugins/`: example plugin crates for plugins v2, built by `pnpm run plugins:build`; no release ships them
 - `docs/archive/`: historical plans (`PLAN.md`, `IMPLEMENTATION.md`, …), kept for context only
