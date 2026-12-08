@@ -526,6 +526,7 @@
       "steps": {
         "account": "Account",
         "connection": "Connection",
+        "permissions": "Also connect",
         "preferences": "How you work",
         "done": "Done"
       },
@@ -1164,6 +1165,7 @@
       "steps": {
         "account": "Konto",
         "connection": "Verbindung",
+        "permissions": "Außerdem verbinden",
         "preferences": "Arbeitsweise",
         "done": "Fertig"
       },

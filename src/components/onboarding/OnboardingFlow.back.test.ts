@@ -14,8 +14,9 @@ vi.mock('@/services/backend', async (importOriginal) => ({
   backendSupportsNativeCommands: () => true,
   ...backend,
 }));
+const stored = vi.hoisted(() => [] as unknown[]);
 vi.mock('@/stores/accounts', () => ({
-  useAccountsStore: () => ({ accounts: [], activeAccountId: '', load: vi.fn(), setActiveAccount: vi.fn() }),
+  useAccountsStore: () => ({ accounts: stored, activeAccountId: '', load: vi.fn(), setActiveAccount: vi.fn() }),
 }));
 vi.mock('@/stores/contacts', () => ({ useContactsStore: () => ({ syncAvatars: vi.fn(), lastAvatarSyncError: '' }) }));
 vi.mock('@/stores/settings', () => ({
@@ -46,6 +47,7 @@ async function settle() {
 
 beforeEach(() => {
   overlays.length = 0;
+  stored.length = 0;
   vi.useFakeTimers();
   backend.backendListOpenOauthFlows.mockResolvedValue([]);
   backend.backendPollOauthFlow.mockResolvedValue({ status: 'pending' });
@@ -95,5 +97,26 @@ describe('Back through the first-run wizard', () => {
     await wrapper.vm.$nextTick();
     expect(backend.backendDeactivateAccount).toHaveBeenCalledWith('pending-account');
     expect(wrapper.find('.manual-card').exists()).toBe(false);
+  });
+
+  it('leaves the optional permissions for a blank first screen, not a form that adds the account again', async () => {
+    stored.push({ id: 'pending-account', email: 'person@example.test', provider: 'gmail', oauthScopes: [] });
+    backend.backendListOpenOauthFlows.mockResolvedValue([{
+      state: 'flow-1', account_id: 'pending-account', provider: 'gmail', created_account: true,
+      created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }]);
+    backend.backendPollOauthFlow.mockResolvedValue({ status: 'completed', result: { account_id: 'pending-account' } });
+    const wrapper = mount(OnboardingFlow);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(heading(wrapper)).toContain('Also connect');
+
+    expect(back()).toBe(true);
+    await wrapper.vm.$nextTick();
+    expect(heading(wrapper)).not.toContain('Also connect');
+    expect(wrapper.text()).not.toContain('Also connect');
+    const email = wrapper.find('input[type="email"]');
+    expect((email.element as HTMLInputElement).value).toBe('');
   });
 });

@@ -17,7 +17,7 @@ import {
   backendListOpenOauthFlows,
   backendPollOauthFlow,
   backendStartOauthFlow,
-  backendSupportsNativeCommands,
+  backendCommandsAvailable,
   backendSyncGroupware,
   backendTestImapConnection,
   backendTestPop3Connection,
@@ -31,6 +31,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { openOAuthAuthorizationUrl } from '@/utils/mobileOAuth';
+import { missingOffers } from '@/utils/permissionOffers';
 import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels';
 import { useI18n } from 'vue-i18n';
 import { useDismissable } from '@/composables/useDismissable';
@@ -50,8 +51,11 @@ const { t } = useI18n();
 // First run and account setup alike cover the whole app; Tab stays inside.
 const frameRef = ref<HTMLElement | null>(null);
 const trap = useFocusTrap(frameRef);
-const hasTauri = backendSupportsNativeCommands();
+const commandsAvailable = backendCommandsAvailable();
 const AccountTransfer = defineAsyncComponent(() => import('@/components/settings/AccountTransfer.vue'));
+const AlsoConnectStep = defineAsyncComponent(() => import('./AlsoConnectStep.vue'));
+/** The signed-in account that still has optional permissions to offer. */
+const permissionAccountId = ref('');
 const receiving = ref(false);
 function finishTransfer() {
   receiving.value = false;
@@ -101,18 +105,14 @@ const resuming = computed(() => resumedFlow.value !== null);
 
 const isAccountSetup = computed(() => settings.onboardingComplete && ui.accountSetupOpen);
 const wizardVisible = computed(() => !settings.onboardingComplete || ui.accountSetupOpen);
-const flowSteps = computed<FlowStep[]>(() => isAccountSetup.value
-  ? [
-      { step: 1, label: t('onboarding.steps.account') },
-      { step: 2, label: t('onboarding.steps.connection') },
-      { step: 4, label: t('onboarding.steps.done') },
-    ]
-  : [
-      { step: 1, label: t('onboarding.steps.account') },
-      { step: 2, label: t('onboarding.steps.connection') },
-      { step: 3, label: t('onboarding.steps.preferences') },
-      { step: 4, label: t('onboarding.steps.done') },
-    ]);
+/** Step 5 sits after the connection, but only for a sign-in that has something to offer. */
+const flowSteps = computed<FlowStep[]>(() => [
+  { step: 1, label: t('onboarding.steps.account') },
+  { step: 2, label: t('onboarding.steps.connection') },
+  ...(permissionAccountId.value ? [{ step: 5, label: t('onboarding.steps.permissions') }] : []),
+  ...(isAccountSetup.value ? [] : [{ step: 3, label: t('onboarding.steps.preferences') }]),
+  { step: 4, label: t('onboarding.steps.done') },
+]);
 const currentFlowIndex = computed(() => Math.max(
   flowSteps.value.findIndex((item) => item.step === step.value),
   0,
@@ -336,10 +336,21 @@ function resetWizard(startStep: number) {
   connectedEmail.value = '';
   connectedProvider.value = null;
   contactImportStatus.value = '';
+  permissionAccountId.value = '';
 }
 
 function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
+}
+
+function offerPermissions(accountId: string) {
+  const account = accounts.accounts.find((entry) => entry.id === accountId);
+  if (!account || missingOffers(account.provider, account.oauthScopes).length === 0) {
+    completeConnectionStep();
+    return;
+  }
+  permissionAccountId.value = accountId;
+  step.value = 5;
 }
 
 // Back goes to the previous wizard screen. On first run it never leaves the app
@@ -366,11 +377,12 @@ function stepBack() {
     return;
   }
   // A connected account stays; its filled-in form would only add it again.
-  if (step.value === 3 && connectedEmail.value) {
+  if ((step.value === 3 || step.value === 5) && connectedEmail.value) {
     email.value = '';
     password.value = '';
   }
   pendingReceiveOnly.value = null;
+  permissionAccountId.value = '';
   step.value = 1;
 }
 
@@ -553,7 +565,7 @@ async function finishOAuthAccount(accountId: string, seed: boolean) {
     { kind: 'smtp', label: t('onboarding.services.mailAndCalendar'), status: 'connected' },
   ];
   await new Promise<void>((resolve) => window.setTimeout(resolve, 650));
-  completeConnectionStep();
+  offerPermissions(accountId);
 }
 
 /**
@@ -632,7 +644,7 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
       { kind: 'mail', label: t('onboarding.services.secureSignIn'), status: 'connected' },
       { kind: 'smtp', label: t('onboarding.services.mailAndCalendar'), status: 'connected' },
     ];
-    completeConnectionStep();
+    offerPermissions(connectedAccountId ?? flow.account_id);
   } catch (error) {
     if (error instanceof OAuthCallbackTimeout) {
       offerManualOauth(flow.account_id, flow.state, false, created);
@@ -652,7 +664,7 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
 }
 
 onMounted(async () => {
-  if (!hasTauri || !wizardVisible.value) return;
+  if (!commandsAvailable || !wizardVisible.value) return;
   try {
     const [flow] = await backendListOpenOauthFlows();
     if (flow) await resumeOAuthFlow(flow);
@@ -750,7 +762,7 @@ async function startConnection() {
       window.clearTimeout(mxTimer);
       await lookUpMailProvider(emailDomain.value);
     }
-    if (!hasTauri) {
+    if (!commandsAvailable) {
       accounts.addAccount({
         displayName: displayName.value.trim(),
         label: accountLabel.value,
@@ -1022,6 +1034,11 @@ function finish() {
               <AppButton v-else-if="!busy && failedRequiredServices.length" class="secondary-action" @click="showAdvanced = true" variant="secondary" size="sm">{{ $t('onboarding.connection.enterServerData') }}</AppButton>
             </div>
 
+            <div v-else-if="step === 5" key="permissions" class="panel">
+              <h2 tabindex="-1">{{ $t('onboarding.steps.permissions') }}</h2>
+              <AlsoConnectStep :account-id="permissionAccountId" @done="completeConnectionStep" />
+            </div>
+
             <div v-else-if="step === 3" key="preferences" class="panel preferences-panel">
               <h2 tabindex="-1">{{ $t('onboarding.preferences.heading') }}</h2>
               <p class="panel-copy">{{ $t('onboarding.preferences.copy') }}</p>
@@ -1061,7 +1078,7 @@ function finish() {
 
               <div class="ready-actions">
                 <AppButton class="primary-action launch" @click="finish" variant="primary" size="sm">{{ isAccountSetup ? $t('onboarding.ready.toAccounts') : $t('onboarding.ready.openSatchel') }} <AppIcon size="sm" :icon="ArrowRight" /></AppButton>
-                <AppButton v-if="hasTauri && !isAccountSetup" class="text-action" :disabled="contacts.avatarSyncRunning" @click="importContactPhotos" variant="ghost" size="sm">
+                <AppButton v-if="commandsAvailable && !isAccountSetup" class="text-action" :disabled="contacts.avatarSyncRunning" @click="importContactPhotos" variant="ghost" size="sm">
                   {{ contacts.avatarSyncRunning ? $t('onboarding.ready.importingPhotos') : $t('onboarding.ready.importPhotos') }}
                 </AppButton>
                 <small v-if="contactImportStatus">{{ contactImportStatus }}</small>

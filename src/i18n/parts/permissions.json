@@ -1,0 +1,80 @@
+{
+  "en": {
+    "permissions": {
+      "offer": {
+        "calendar": {
+          "title": "Calendar",
+          "editTitle": "Calendar editing",
+          "hint": "See your events, create and change them, and answer invitations."
+        },
+        "contacts": {
+          "title": "Contacts",
+          "editTitle": "Contact editing",
+          "hint": "Use your contacts' details and edit them in Satchel."
+        },
+        "rules": {
+          "title": "Server rules",
+          "editTitle": "Server rules",
+          "hint": "Run rules on the provider's server, even while Satchel is closed. You turn them on per account later."
+        }
+      },
+      "step": {
+        "copy": "Optional. Mail works without any of these, and you can allow them later in Settings.",
+        "connect": "Connect",
+        "skip": "Skip",
+        "waiting": "Complete sign-in in your browser…",
+        "granted": "Connected",
+        "declined": "Not granted",
+        "later": "You can allow it later in Settings.",
+        "continue": "Continue"
+      },
+      "hint": {
+        "title": "New features need more permissions",
+        "detail": "{email}: {features}",
+        "grant": "Grant",
+        "waiting": "Waiting for sign-in…",
+        "notNow": "Not now",
+        "declined": "Not granted: {features}. You can allow it later in Settings."
+      }
+    }
+  },
+  "de": {
+    "permissions": {
+      "offer": {
+        "calendar": {
+          "title": "Kalender",
+          "editTitle": "Kalender bearbeiten",
+          "hint": "Termine sehen, anlegen und ändern und Einladungen beantworten."
+        },
+        "contacts": {
+          "title": "Kontakte",
+          "editTitle": "Kontakte bearbeiten",
+          "hint": "Kontaktdaten nutzen und in Satchel bearbeiten."
+        },
+        "rules": {
+          "title": "Server-Regeln",
+          "editTitle": "Server-Regeln",
+          "hint": "Regeln laufen auf dem Server des Anbieters, auch wenn Satchel geschlossen ist. Du schaltest sie später je Konto ein."
+        }
+      },
+      "step": {
+        "copy": "Optional. Mail funktioniert auch ohne, und du kannst alles später in den Einstellungen erlauben.",
+        "connect": "Verbinden",
+        "skip": "Überspringen",
+        "waiting": "Anmeldung im Browser abschließen…",
+        "granted": "Verbunden",
+        "declined": "Nicht erlaubt",
+        "later": "Du kannst es später in den Einstellungen erlauben.",
+        "continue": "Weiter"
+      },
+      "hint": {
+        "title": "Neue Funktionen brauchen weitere Berechtigungen",
+        "detail": "{email}: {features}",
+        "grant": "Erlauben",
+        "waiting": "Warte auf Anmeldung…",
+        "notNow": "Nicht jetzt",
+        "declined": "Nicht erlaubt: {features}. Du kannst es später in den Einstellungen erlauben."
+      }
+    }
+  }
+}
