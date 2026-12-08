@@ -84,6 +84,7 @@ export const KEYBINDING_SPECS: readonly KeybindingSpec[] = [
   { action: 'cleanupRule', defaultBinding: 'R', context: 'cleanup' },
   { action: 'print', defaultBinding: 'mod+p', context: 'mail' },
   { action: 'goInbox', defaultBinding: 'g i', context: 'navigation', view: 'inbox' },
+  { action: 'goFeeds', defaultBinding: 'g f', context: 'navigation', view: 'feeds' },
   { action: 'goLater', defaultBinding: 'g l', context: 'navigation', view: 'later' },
   { action: 'goAside', defaultBinding: 'g b', context: 'navigation', view: 'aside' },
   { action: 'goDone', defaultBinding: 'g e', context: 'navigation', view: 'done' },

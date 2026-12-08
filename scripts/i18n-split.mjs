@@ -93,6 +93,15 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.serverRules.scopeMissing': 'src/components/settings/ApiServerRules.vue',
   'backend.errors.serverRules.syncFailed': 'src/components/settings/ApiServerRules.vue',
   'backend.errors.serverRules.unsupported': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.webhookEventInvalid': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookFilterInvalid': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookNameInvalid': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookPersistenceFailed': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestConnect': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestFailed': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestRejected': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestTimeout': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookUrlInvalid': 'src/components/settings/WebhooksEditor.vue',
 };
 
 /**

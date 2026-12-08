@@ -35,6 +35,7 @@ import {
 } from '@/utils/notificationNavigation';
 import type { IosNotificationResponses, NotificationActionOutcome } from '@/mobile/iosNotificationResponses';
 import { useAccountsStore } from '@/stores/accounts';
+import { useFeedsStore } from '@/stores/feeds';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
 import { useAliasesStore } from '@/stores/aliases';
 import { useConnectionStore } from '@/stores/connection';
@@ -252,6 +253,7 @@ export function useAppBootstrap(): void {
   const { t } = useI18n();
   const router = useRouter();
   const accountsStore = useAccountsStore();
+  const feedsStore = useFeedsStore();
   const accountQuotaStore = useAccountQuotaStore();
   const mailboxesStore = useMailboxesStore();
   const threadsStore = useThreadsStore();
@@ -321,6 +323,9 @@ export function useAppBootstrap(): void {
       mailboxesStore.load(),
       threadsStore.load(),
     ]);
+    // Feed rows need the subscription list (delivery choice, unread counts);
+    // the sidebar that used to load it does not exist on a phone.
+    if (accountsStore.accounts.some((account) => account.kind === 'rss')) await feedsStore.load();
     if (threadsStore.activeThreadId) {
       await messagesStore.loadByThread(threadsStore.activeThreadId);
     }

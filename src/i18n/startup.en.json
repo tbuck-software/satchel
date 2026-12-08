@@ -197,10 +197,15 @@
       "exportAttachmentUnavailable": "Cannot export \"{filename}\" because its local copy is missing or cannot be verified. Download the attachment and try again.",
       "exportMailboxChanged": "Messages were removed or replaced while the export was running, so nothing was saved. Run the export again.",
       "exportOriginalUnavailable": "Cannot export \"{subject}\" because its complete original message is unavailable. Connect the account and try again. A partial message will not be exported.",
+      "feedFetchFailed": "The feed could not be fetched.",
+      "feedHttpStatus": "The feed server answered with HTTP {status}.",
       "feedLookupFailed": "The feed's host name could not be resolved.",
+      "feedNotAFeed": "This address does not serve an RSS or Atom feed.",
       "feedRedirectRejected": "The feed redirected to an address that is not allowed, or too often.",
+      "feedStorageFailed": "Articles could not be saved. Satchel tries again on the next check.",
       "feedTargetRejected": "This feed address is not allowed. Use a public http or https address.",
       "feedTimedOut": "The feed took too long to answer.",
+      "feedTooLarge": "The feed is too large.",
       "folderAccountMismatch": "Choose a folder belonging to the same account.",
       "folderContainsChildren": "The folder \"{name}\" still contains subfolders ({count}).",
       "folderContainsMessages": "The folder \"{name}\" still contains messages ({count}). Move or delete them first.",
@@ -486,8 +491,6 @@
       "updateUnavailable": "No update is available for this build.",
       "vacationPersistenceFailed": "Vacation settings could not be saved. Please try again.",
       "vacationRemoteUpdateFailed": "Vacation settings could not be updated with the provider. Please try again.",
-      "webhookPersistenceFailed": "Webhooks are currently unavailable. Please try again.",
-      "webhookUrlInvalid": "Enter an HTTPS URL or a localhost HTTP URL for the webhook.",
       "workflowInvalidTransition": "This thread can't be moved there from its current state.",
       "workflowStateChanged": "Changed elsewhere.",
       "writeDestinationNotChosen": "Satchel only writes to a location chosen in its own save dialog. Choose where to save {path} again."
@@ -678,6 +681,16 @@
       "title": "This version is too old for Satchel"
     }
   },
+  "feeds": {
+    "empty": {
+      "description": "Everything from your feeds has been read or filed. New articles appear here.",
+      "manage": "Manage feeds",
+      "title": "No new articles"
+    },
+    "nav": {
+      "all": "All feeds"
+    }
+  },
   "folders": {
     "allAccounts": "All accounts",
     "allMail": "All mail",
@@ -865,13 +878,13 @@
     "contactPinned": "Pinned",
     "contactSummary": "{name} <{email}> · one conversation | {name} <{email}> · {count} conversations",
     "contacts": "Contacts",
-    "feedsAndSources": "Feeds & sources",
     "folders": {
       "all": "All folders",
       "aside": "Set aside",
       "blocked": "Blocked",
       "done": "Done",
       "drafts": "Drafts",
+      "feeds": "Feeds",
       "inbox": "Inbox",
       "later": "Later",
       "notifications": "Notifications",
@@ -1068,19 +1081,6 @@
     },
     "smime": {
       "title": "S/MIME certificates"
-    },
-    "sources": {
-      "copiedToClipboard": "Copied to the clipboard.",
-      "copyCurl": "Copy curl",
-      "copyFailed": "Copy failed: {error}",
-      "copyUrl": "Copy URL",
-      "createToken": "Create access",
-      "identifier": "Identifier",
-      "identifierPlaceholder": "unique-source-name",
-      "title": "Feeds",
-      "tokenOnce": "Copy it now – this token is shown only once.",
-      "typeScript": "Script",
-      "typeWebhook": "Webhook"
     },
     "swipes": {
       "title": "Swipe gestures"
@@ -1479,5 +1479,8 @@
     "resizeSidebar": "Resize the sidebar",
     "send": "Send",
     "undoKeyHint": "{key} to undo"
+  },
+  "webhooks": {
+    "name": "Name"
   }
 }

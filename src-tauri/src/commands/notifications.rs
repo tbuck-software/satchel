@@ -25,8 +25,6 @@
 //!   itself.
 //! - `filter_account_inactive` — account inactive, or not `kind = 'email'`.
 //! - `filter_not_inbox` — the message's folder is not the account's Inbox.
-//! - `setting_disabled` — `notifications.enabled` off, or
-//!   `notifications.scope = 'off'`.
 //! - `filter_no_date` — the receive timestamp or fallback date does not parse.
 //! - `filter_too_old` — the arrival predates the previous successful INBOX fetch.
 //!   Mail older than that watermark by more than a day writes no row at all:
@@ -38,7 +36,7 @@
 //! - `filter_before_session` — mail predates this app session, including retries
 //!   left by the previous process. Android foreground delivery skips these rows
 //!   instead of discarding them, so WorkManager can still deliver them.
-//! - `setting_disabled` — the preference changed between ingestion and delivery.
+//! - `setting_disabled` — the preferences decline the banner; the mail is still published.
 //! - `filter_message_gone` — the message was deleted before delivery.
 //! - `filter_account_inactive`, `filter_not_inbox` — moved or disabled since.
 //! - `filter_own_sent` — reclassified since ingestion.
@@ -925,37 +923,17 @@ async fn claim_mail_notifications(
         trim_notification_outbox(pool).await;
     }
     expire_policy_backlog(pool, &now).await?;
+    // With notifications off nothing may wait for a later banner, so the rows a
+    // session cutoff would skip are claimed now and settled as declined.
     let preferences = load_preferences(pool).await;
-    if !preferences.enabled || preferences.scope.eq_ignore_ascii_case("off") {
-        let detail = if preferences.enabled {
-            "notifications.scope=off"
-        } else {
-            "notifications.enabled"
-        };
-        let dismissed = sqlx::query(
-            "UPDATE notification_outbox
-             SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
-                 delivered_at = ?, last_error = ?
-             WHERE state IN ('pending', 'dispatching')
-               AND (? IS NULL OR message_id = ?)",
-        )
-        .bind(&now)
-        .bind(reason_note(reason::SETTING_DISABLED, detail))
-        .bind(message_id)
-        .bind(message_id)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("dismiss disabled notification intents: {error}"))?
-        .rows_affected();
-        tracing::debug!(
-            target: "notify",
-            reason = reason::SETTING_DISABLED,
-            %detail,
-            dismissed,
-            "mail notifications suppressed"
-        );
-        return Ok(Vec::new());
-    }
+    let cutoff = match cutoff {
+        SessionCutoff::Skip(_)
+            if !preferences.enabled || preferences.scope.eq_ignore_ascii_case("off") =>
+        {
+            SessionCutoff::None
+        }
+        other => other,
+    };
     if let SessionCutoff::Dismiss(session_started_at) = cutoff {
         sqlx::query(
         "UPDATE notification_outbox
@@ -1745,6 +1723,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mail_arriving_while_notifications_are_off_is_never_posted_later() {
+        let pool = notification_pool(None).await;
+        setting(&pool, "notifications.enabled", "false").await;
+        let date = (chrono::Utc::now() - chrono::TimeDelta::minutes(1)).to_rfc3339();
+        insert_message(&pool, "cold", &date).await;
+        // The headless worker claims the row (webhooks need it) and settles it.
+        let shown = super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap();
+        assert!(shown.is_empty(), "no banner while off");
+        assert_eq!(reason_of(&pool, "cold").await, reason::SETTING_DISABLED);
+
+        setting(&pool, "notifications.enabled", "true").await;
+        assert!(super::pending_headless_mail_notifications(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+        let (left,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM notification_outbox WHERE state IN ('pending', 'dispatching')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0, "nothing waits for a later banner");
+    }
+
+    #[tokio::test]
+    async fn foreground_reconciliation_claims_the_catchup_the_cutoff_skips_while_off() {
+        let start = "2026-10-12T10:00:00Z";
+        let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
+        insert_message(&pool, "catchup", "2026-10-12T09:59:59Z").await;
+        setting(&pool, "notifications.scope", "off").await;
+        let claimed = claim_mail_notifications(&pool, None, SessionCutoff::Skip(start))
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 1, "published to automations");
+        assert!(claimed[0].suppressed.is_some(), "but without a banner");
+    }
+
+    #[tokio::test]
     async fn android_reopening_does_not_cancel_a_background_delivery_in_progress() {
         let start = "2026-10-12T10:00:00Z";
         let pool = notification_pool(Some("2026-10-12T09:00:00Z")).await;
@@ -2090,7 +2108,8 @@ mod tests {
             (0, 0, 0),
         )
         .await;
-        assert_eq!(reason_of(&pool, "disabled").await, reason::SETTING_DISABLED);
+        // Written anyway: webhooks hear the mail, only the banner is declined.
+        assert_eq!(outbox(&pool, "disabled").await.unwrap().0, "pending");
         exec(
             &pool,
             "UPDATE app_settings SET value = 'true' WHERE key = 'notifications.enabled'",
@@ -2107,10 +2126,7 @@ mod tests {
             (0, 0, 0),
         )
         .await;
-        assert_eq!(
-            reason_of(&pool, "scope-off").await,
-            reason::SETTING_DISABLED
-        );
+        assert_eq!(outbox(&pool, "scope-off").await.unwrap().0, "pending");
         exec(
             &pool,
             "DELETE FROM app_settings WHERE key = 'notifications.scope'",
@@ -2338,19 +2354,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatcher_dismisses_with_a_reason_when_notifications_are_switched_off() {
+    async fn switched_off_notifications_still_publish_the_mail_without_a_banner() {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "m", &fresh()).await;
         setting(&pool, "notifications.scope", "off").await;
-        assert!(pending_mail_notifications(&pool, None)
+        // Claimed like any other mail, so webhooks hear it; the verdict only
+        // declines the banner. No session cutoff: the test does not own the
+        // process-wide session start.
+        let claimed = claim_mail_notifications(&pool, None, SessionCutoff::None)
             .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(reason_of(&pool, "m").await, reason::SETTING_DISABLED);
+            .unwrap();
+        assert_eq!(claimed.len(), 1, "automations still hear the mail");
         assert_eq!(
-            outbox(&pool, "m").await.unwrap().1.as_deref(),
+            claimed[0].suppressed.as_deref(),
             Some("setting_disabled: notifications.scope=off")
         );
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
     }
 
     /// The claim still publishes mail the preferences silence, so webhooks and

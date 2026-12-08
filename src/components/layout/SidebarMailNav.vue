@@ -2,9 +2,13 @@
 import CollectionLoadState from '@/components/ui/CollectionLoadState.vue';
 import NavItem from '@/components/ui/NavItem.vue';
 import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
-import { computed, defineAsyncComponent } from 'vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import { Rss } from 'lucide';
+import { computed, defineAsyncComponent, onBeforeUnmount, watch } from 'vue';
 import { useRouter } from 'vue-router';
+import { selectMailListView } from '@/router/mailViews';
 import { useAccountsStore } from '@/stores/accounts';
+import { useFeedsStore } from '@/stores/feeds';
 import { useSmartFoldersStore } from '@/stores/smartFolders';
 import { useListSearchStore } from '@/stores/listSearch';
 import { useThreadsStore } from '@/stores/threads';
@@ -12,7 +16,7 @@ import MailboxTree from './MailboxTree.vue';
 
 /**
  * Everything the app offers for picking a mail list: accounts, the mailbox
- * sections and favourite folders, smart folders, feeds and sources.
+ * sections and favourite folders, smart folders and feeds.
  *
  * The desktop sidebar renders it in its scroll area; the phone shows the same
  * rows in the mailbox switcher sheet. `navigate` fires on every view pick so
@@ -32,13 +36,28 @@ const threads = useThreadsStore();
 const smartFolders = useSmartFoldersStore();
 const listSearch = useListSearchStore();
 
-const sourceAccounts = computed(() => accounts.accounts.filter((account) => account.kind !== 'email'));
+const feeds = useFeedsStore();
+const hasFeeds = computed(() => accounts.accounts.some((account) => account.kind === 'rss'));
+const feedsActive = computed(() =>
+  router.currentRoute.value.name === 'inbox'
+  && threads.workflowFilter === 'all'
+  && threads.mailboxFilter.kind === 'section'
+  && threads.mailboxFilter.value === 'feeds');
 
-function openSource(id: string) {
+// Unread counts come from the backend; follow the list when new items land.
+watch(hasFeeds, (present) => { if (present) void feeds.load(); }, { immediate: true });
+let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+watch(() => threads.threads, () => {
+  if (!hasFeeds.value) return;
+  if (reloadTimer) clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => { reloadTimer = null; void feeds.load(); }, 400);
+});
+onBeforeUnmount(() => { if (reloadTimer) clearTimeout(reloadTimer); });
+
+/** `null` is every feed; an id narrows the list to that feed. */
+function openFeeds(id: string | null) {
   emit('navigate');
-  accounts.setActiveAccount(id);
-  threads.workflowFilter = 'all';
-  threads.setMailboxFilter({ kind: 'section', value: 'inbox' });
+  selectMailListView('feeds', { account: id ?? '' });
   void router.push({ name: 'inbox' });
 }
 
@@ -82,11 +101,26 @@ function openSmartFolder(query: string) {
     </NavItem>
   </nav>
 
-  <!-- Feeds and other non-mail sources -->
-  <nav v-if="sourceAccounts.length" class="grid gap-1 px-2 py-3 border-t border-border-muted">
-    <span class="text-2xs font-bold uppercase tracking-[0.08em] text-tertiary px-2">{{ $t('nav.feedsAndSources') }}</span>
-    <NavItem v-for="source in sourceAccounts" :key="source.id" :label="source.displayName" :class="{'nav-item--scope':accounts.activeAccountId===source.id}" :aria-current="accounts.activeAccountId===source.id||undefined" @click="openSource(source.id)">
-      <template #icon><span class="source-orb" :style="{background:source.color}" /></template>
+  <!-- Feeds: subscriptions triaged like mail, but kept out of the Inbox by default -->
+  <nav v-if="feeds.items.length" class="grid gap-0.5 px-3 pb-2 pt-5" :aria-label="$t('nav.folders.feeds')">
+    <span class="text-2xs font-semibold text-tertiary px-3 mb-1">{{ $t('nav.folders.feeds') }}</span>
+    <NavItem
+      :label="$t('feeds.nav.all')"
+      :active="feedsActive && !accounts.activeAccountId"
+      :count="feeds.unreadTotal"
+      @click="openFeeds(null)"
+    >
+      <template #icon><AppIcon :icon="Rss" /></template>
+    </NavItem>
+    <NavItem
+      v-for="feed in feeds.items"
+      :key="feed.id"
+      :label="feed.display_name"
+      :active="feedsActive && accounts.activeAccountId === feed.id"
+      :count="feed.unread_count"
+      @click="openFeeds(feed.id)"
+    >
+      <template #icon><span class="source-orb" :style="{ background: feed.color ?? undefined }" /></template>
     </NavItem>
   </nav>
 </template>

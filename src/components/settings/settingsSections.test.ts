@@ -194,7 +194,7 @@ describe('sections folded into others', () => {
     expect(resolveSettingsSection('pgp')).toBe('encryption');
     expect(resolveSettingsSection('backup')).toBe('storage');
     expect(resolveSettingsSection('images')).toBe('senders');
-    expect(resolveSettingsSection('sources')).toBe('accounts');
+    expect(resolveSettingsSection('sources')).toBe('feeds');
     expect(resolveSettingsSection('sending')).toBe('composing');
     expect(resolveSettingsSection('tray')).toBe('general');
     expect(resolveSettingsSection('nonsense')).toBe('general');

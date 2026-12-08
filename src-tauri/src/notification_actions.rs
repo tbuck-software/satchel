@@ -287,31 +287,8 @@ async fn execute_background_mail_sync_inner(
         .await
         .map_err(|error| format!("prepare Satchel database: {error}"))?;
 
-    let enabled = read_background_notification_setting(&pool, "notifications.enabled")
-        .await?
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
-        .unwrap_or(true);
-    let scope = read_background_notification_setting(&pool, "notifications.scope")
-        .await?
-        .unwrap_or_else(|| "inbox".to_string());
-    if !enabled || scope.eq_ignore_ascii_case("off") {
-        return Ok(BackgroundMailSyncResult {
-            dismiss_event_ids: crate::commands::notifications::stale_mail_notification_ids(
-                &pool,
-                active_event_ids,
-            )
-            .await?,
-            notifications: Vec::new(),
-            retry: false,
-            error: None,
-        });
-    }
-
+    // Notification preferences are not checked here: every new mail is still
+    // claimed (webhooks need the event) and settled as declined when they are off.
     let sync_result =
         crate::providers::gmail::as_background(crate::sync::mailbox_sync::sync_mailboxes(
             &pool,
@@ -380,17 +357,6 @@ async fn acknowledge_background_mail_notifications(
     let database = open_background_database(database_path).await?;
     let pool = database.pool.clone();
     crate::commands::notifications::record_android_worker_outcomes(&pool, acknowledgements).await
-}
-
-async fn read_background_notification_setting(
-    pool: &SqlitePool,
-    key: &str,
-) -> Result<Option<String>, String> {
-    sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| format!("load background notification setting: {error}"))
 }
 
 pub(crate) async fn execute_notification_action_inner(

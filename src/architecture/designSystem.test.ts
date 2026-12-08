@@ -118,11 +118,6 @@ const KNOWN_RAW_COLORS: KnownViolation[] = [
     reason: 'White-alpha selection fills.',
   },
   {
-    file: 'src/components/settings/SourceManager.vue',
-    count: 1,
-    reason: 'Default calendar-source colour; belongs in a shared palette.',
-  },
-  {
     file: 'src/components/settings/SwipeSettings.vue',
     count: 1,
     reason: 'Preview-card shadow; --shadow-md covers it.',
@@ -135,7 +130,7 @@ const KNOWN_RAW_COLORS: KnownViolation[] = [
 ];
 
 // Only ever lower this. See KNOWN_RAW_COLORS.
-const MAX_KNOWN_RAW_COLORS = 8;
+const MAX_KNOWN_RAW_COLORS = 7;
 
 // ---------------------------------------------------------------------------
 // Rule 2 — no Tailwind default palette, only the classes bridged in tailwind.css.

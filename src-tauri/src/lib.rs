@@ -451,7 +451,14 @@ pub fn run() {
                                 "syncing": event_sync_activity.is_syncing(),
                             }));
                         }
-                        AppEvent::ThreadsUpdated(ids) => {
+                        AppEvent::ThreadsUpdated(_) | AppEvent::ThreadsChanged(_) => {
+                            let ids: Vec<String> = match &event {
+                                AppEvent::ThreadsUpdated(ids) => ids.clone(),
+                                AppEvent::ThreadsChanged(changes) => {
+                                    changes.iter().map(|change| change.id.clone()).collect()
+                                }
+                                _ => Vec::new(),
+                            };
                             let _ = event_app.emit("thread:updated", serde_json::json!({ "thread_ids": ids }));
                             if let Err(error) = commands::mobile_notifications::reconcile_mail_notifications(
                                 &event_app,
@@ -811,6 +818,9 @@ pub fn run() {
             commands::sources::delete_source,
             commands::sources::poll_source,
             commands::sources::import_opml,
+            commands::sources::export_opml,
+            commands::sources::update_source,
+            commands::sources::preview_feed,
             commands::plugins::list_plugins,
             commands::plugins::open_plugins_folder,
             commands::plugins::set_plugin_permission,
@@ -962,6 +972,8 @@ pub fn run() {
             commands::webhooks::list_webhooks,
             commands::webhooks::upsert_webhook,
             commands::webhooks::delete_webhook,
+            commands::webhooks::list_webhook_deliveries,
+            commands::webhooks::test_webhook,
             commands::unsubscribe::unsubscribe,
             commands::attachments::list_attachments_for_messages,
             commands::attachments::download_attachment,

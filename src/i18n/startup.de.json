@@ -197,10 +197,15 @@
       "exportAttachmentUnavailable": "\"{filename}\" kann nicht exportiert werden, weil die lokale Kopie fehlt oder nicht verifiziert werden kann. Lade den Anhang herunter und versuche es erneut.",
       "exportMailboxChanged": "Während des Exports wurden Nachrichten entfernt oder ersetzt, deshalb wurde nichts gespeichert. Starte den Export erneut.",
       "exportOriginalUnavailable": "\"{subject}\" kann nicht exportiert werden, weil die vollständige Originalnachricht nicht verfügbar ist. Verbinde das Konto und versuche es erneut. Es wird keine unvollständige Nachricht exportiert.",
+      "feedFetchFailed": "Der Feed konnte nicht abgerufen werden.",
+      "feedHttpStatus": "Der Feed-Server antwortete mit HTTP {status}.",
       "feedLookupFailed": "Der Hostname des Feeds ließ sich nicht auflösen.",
+      "feedNotAFeed": "Diese Adresse liefert keinen RSS- oder Atom-Feed.",
       "feedRedirectRejected": "Der Feed leitete auf eine nicht erlaubte Adresse oder zu oft weiter.",
+      "feedStorageFailed": "Artikel konnten nicht gespeichert werden. Satchel versucht es bei der nächsten Prüfung erneut.",
       "feedTargetRejected": "Diese Feed-Adresse ist nicht erlaubt. Verwende eine öffentliche http- oder https-Adresse.",
       "feedTimedOut": "Der Feed hat zu lange nicht geantwortet.",
+      "feedTooLarge": "Der Feed ist zu groß.",
       "folderAccountMismatch": "Wähle einen Ordner desselben Kontos.",
       "folderContainsChildren": "Der Ordner \"{name}\" enthält noch Unterordner ({count}).",
       "folderContainsMessages": "Der Ordner \"{name}\" enthält noch Nachrichten ({count}). Verschiebe oder lösche sie zuerst.",
@@ -486,8 +491,6 @@
       "updateUnavailable": "Für diesen Build ist kein Update verfügbar.",
       "vacationPersistenceFailed": "Die Abwesenheitseinstellungen konnten nicht gespeichert werden. Bitte versuche es erneut.",
       "vacationRemoteUpdateFailed": "Die Abwesenheitseinstellungen konnten beim Anbieter nicht aktualisiert werden. Bitte versuche es erneut.",
-      "webhookPersistenceFailed": "Webhooks sind momentan nicht verfügbar. Bitte versuche es erneut.",
-      "webhookUrlInvalid": "Gib für den Webhook eine HTTPS-URL oder eine lokale HTTP-URL ein.",
       "workflowInvalidTransition": "Diese Unterhaltung lässt sich aus ihrem aktuellen Zustand nicht dorthin verschieben.",
       "workflowStateChanged": "Anderswo geändert.",
       "writeDestinationNotChosen": "Satchel schreibt nur an einen Ort, der im eigenen Speicherdialog gewählt wurde. Bitte den Speicherort für {path} erneut wählen."
@@ -678,6 +681,16 @@
       "title": "Diese Version ist zu alt für Satchel"
     }
   },
+  "feeds": {
+    "empty": {
+      "description": "Alles aus deinen Feeds ist gelesen oder abgelegt. Neue Artikel erscheinen hier.",
+      "manage": "Feeds verwalten",
+      "title": "Keine neuen Artikel"
+    },
+    "nav": {
+      "all": "Alle Feeds"
+    }
+  },
   "folders": {
     "allAccounts": "Alle Konten",
     "allMail": "All Mail",
@@ -865,13 +878,13 @@
     "contactPinned": "Angeheftet",
     "contactSummary": "{name} <{email}> · eine Unterhaltung | {name} <{email}> · {count} Unterhaltungen",
     "contacts": "Kontakte",
-    "feedsAndSources": "Feeds & Quellen",
     "folders": {
       "all": "Alle Ordner",
       "aside": "Beiseitegelegt",
       "blocked": "Blockiert",
       "done": "Erledigt",
       "drafts": "Entwürfe",
+      "feeds": "Feeds",
       "inbox": "Inbox",
       "later": "Später",
       "notifications": "Benachrichtigungen",
@@ -1068,19 +1081,6 @@
     },
     "smime": {
       "title": "S/MIME-Zertifikate"
-    },
-    "sources": {
-      "copiedToClipboard": "In die Zwischenablage kopiert.",
-      "copyCurl": "curl kopieren",
-      "copyFailed": "Kopieren fehlgeschlagen: {error}",
-      "copyUrl": "URL kopieren",
-      "createToken": "Zugang erzeugen",
-      "identifier": "Kennung",
-      "identifierPlaceholder": "eindeutiger-quellenname",
-      "title": "Feeds",
-      "tokenOnce": "Jetzt kopieren – dieser Token wird nur einmal angezeigt.",
-      "typeScript": "Script",
-      "typeWebhook": "Webhook"
     },
     "swipes": {
       "title": "Wischgesten"
@@ -1479,5 +1479,8 @@
     "resizeSidebar": "Seitenleistenbreite ändern",
     "send": "Senden",
     "undoKeyHint": "{key} macht rückgängig"
+  },
+  "webhooks": {
+    "name": "Name"
   }
 }

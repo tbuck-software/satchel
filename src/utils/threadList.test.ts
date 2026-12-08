@@ -14,6 +14,7 @@ import {
   PHONE_PRIORITY_CARD_MAX_THREADS,
   compareLaterThreads,
   isNewSenderThread,
+  matchesMailboxFilter,
   PRIORITY_CARD_MAX_THREADS,
   threadSentParticipants,
 } from './threadList';
@@ -484,5 +485,15 @@ describe('Later', () => {
     const rows = [later('waiting', { workflowState: 'waiting' })];
 
     expect(buildLaterSections(rows).map((section) => section.key)).toEqual(['later-waiting']);
+  });
+});
+
+describe('the Feeds list', () => {
+  it('keeps a feed article that sits in a Feed folder and drops a finished one', () => {
+    const feeds = { kind: 'section', value: 'feeds' } as const;
+    const article = thread({ id: 'a', participants: [], mailboxNames: ['Feed'] });
+
+    expect(matchesMailboxFilter(article, feeds)).toBe(true);
+    expect(matchesMailboxFilter({ ...article, workflowState: 'done' }, feeds)).toBe(false);
   });
 });

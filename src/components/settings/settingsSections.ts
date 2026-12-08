@@ -17,6 +17,8 @@ import {
   MoveHorizontal,
   Palmtree,
   Puzzle,
+  Rss,
+  Webhook,
   Signature,
   SlidersHorizontal,
   SquarePen,
@@ -34,6 +36,7 @@ import { supportsDesktopBackgroundControls } from '@/utils/runtimeCapabilities';
 export type SettingsSection =
   | 'general'
   | 'accounts'
+  | 'feeds'
   | 'notifications'
   | 'composing'
   | 'signatures'
@@ -48,6 +51,7 @@ export type SettingsSection =
   | 'calendar'
   | 'contacts'
   | 'shortcuts'
+  | 'webhooks'
   | 'plugins'
   | 'storage'
   | 'diagnostics'
@@ -67,7 +71,7 @@ const MOVED_SECTIONS: Record<string, SettingsSection> = {
   spam: 'senders',
   data: 'storage',
   backup: 'storage',
-  sources: 'accounts',
+  sources: 'feeds',
   'provider-features': 'accounts',
   tray: 'general',
   'mobile-sync': 'notifications',
@@ -119,12 +123,12 @@ interface SettingsSectionGroupDefinition {
  * "Advanced", and the list needed a scroll before Sending.
  */
 const BASE_GROUPS: SettingsSectionGroupDefinition[] = [
-  { id: 'essentials', items: ['general', 'accounts', 'notifications'] },
+  { id: 'essentials', items: ['general', 'accounts', 'feeds', 'notifications'] },
   { id: 'writing', items: ['composing', 'signatures', 'templates', 'aliases', 'vacation'] },
   { id: 'organising', items: ['rules', 'smart-folders', 'swipes'] },
   { id: 'privacy', items: ['senders', 'encryption'] },
   { id: 'people', items: ['calendar', 'contacts'] },
-  { id: 'app', items: ['shortcuts', 'plugins', 'storage', 'diagnostics', 'labs', 'about'] },
+  { id: 'app', items: ['shortcuts', 'webhooks', 'plugins', 'storage', 'diagnostics', 'labs', 'about'] },
 ];
 
 export const settingsSectionIcons: Record<SettingsSection, IconNode> = {
@@ -135,6 +139,8 @@ export const settingsSectionIcons: Record<SettingsSection, IconNode> = {
   notifications: Bell,
   shortcuts: Keyboard,
   accounts: Mail,
+  feeds: Rss,
+  webhooks: Webhook,
   contacts: Users,
   signatures: Signature,
   aliases: AtSign,

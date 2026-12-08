@@ -38,6 +38,18 @@ pub struct TrashReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-types", ts(optional))]
     pub stopped_early: Option<StoppedEarly>,
+    /// Workflow state each moved thread was left in, as committed. For the event bus only.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    pub committed: Vec<CommittedThread>,
+}
+
+/// A thread's workflow state as one committed move left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedThread {
+    pub thread_id: String,
+    pub workflow_state: String,
+    pub snooze_until: Option<String>,
 }
 
 /// A bulk move a later batch stopped. The batches before stay applied, with
@@ -60,6 +72,7 @@ pub struct StoppedEarly {
 pub struct MoveOutcome {
     pub queued: Vec<String>,
     pub stopped_early: Option<StoppedEarly>,
+    pub committed: Vec<CommittedThread>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -697,6 +710,7 @@ pub async fn move_threads_reporting(
         .map(|(queued, receipt)| MoveOutcome {
             queued,
             stopped_early: receipt.stopped_early,
+            committed: receipt.committed,
         })
 }
 
@@ -785,6 +799,7 @@ async fn move_threads_with_receipt(
             run.receipt.undo_thread_ids.len(),
             run.receipt.permanently_deleted.len(),
             run.receipt.queued_deletions.len(),
+            run.receipt.committed.len(),
         );
         match run.batch(pool, queue, &unique, batch, position, last).await {
             Ok(()) => applied += batch.len(),
@@ -794,6 +809,7 @@ async fn move_threads_with_receipt(
                 run.receipt.undo_thread_ids.truncate(noted.1);
                 run.receipt.permanently_deleted.truncate(noted.2);
                 run.receipt.queued_deletions.truncate(noted.3);
+                run.receipt.committed.truncate(noted.4);
                 tracing::warn!(
                     applied,
                     remaining = unique.len() - applied,
@@ -1287,6 +1303,15 @@ impl<'a> BulkMove<'a> {
             .execute(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
+        }
+        for (ids, state) in [(to_inbox, "inbox"), (to_done, "done")] {
+            self.receipt
+                .committed
+                .extend(ids.into_iter().map(|thread_id| CommittedThread {
+                    thread_id,
+                    workflow_state: state.to_string(),
+                    snooze_until: None,
+                }));
         }
         crate::db::threads::refresh_thread_projections_batch_tx(tx, &refresh, now)
             .await

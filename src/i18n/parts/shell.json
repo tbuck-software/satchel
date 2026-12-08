@@ -206,7 +206,6 @@
       "contactPinned": "Pinned",
       "contactSummary": "{name} <{email}> · one conversation | {name} <{email}> · {count} conversations",
       "contacts": "Contacts",
-      "feedsAndSources": "Feeds & sources",
       "folderBrowser": {
         "addFavorite": "Add to favourites",
         "close": "Close folder picker",
@@ -228,6 +227,7 @@
         "blocked": "Blocked",
         "done": "Done",
         "drafts": "Drafts",
+        "feeds": "Feeds",
         "inbox": "Inbox",
         "notifications": "Notifications",
         "outbox": "Outbox",
@@ -720,7 +720,6 @@
       "contactPinned": "Angeheftet",
       "contactSummary": "{name} <{email}> · eine Unterhaltung | {name} <{email}> · {count} Unterhaltungen",
       "contacts": "Kontakte",
-      "feedsAndSources": "Feeds & Quellen",
       "folderBrowser": {
         "addFavorite": "Zu Favoriten hinzufügen",
         "close": "Ordnerauswahl schließen",
@@ -741,6 +740,7 @@
         "aside": "Beiseitegelegt",
         "blocked": "Blockiert",
         "done": "Erledigt",
+        "feeds": "Feeds",
         "drafts": "Entwürfe",
         "inbox": "Inbox",
         "notifications": "Benachrichtigungen",

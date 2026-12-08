@@ -154,6 +154,9 @@ pub struct MessageDto {
     pub auth_dkim: Option<String>,
     pub auth_dmarc: Option<String>,
     pub source_payload: Option<String>,
+    /// Preview-only: the kind of source an item came from, which the preview
+    /// cannot read off the payload it leaves out.
+    pub source_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -764,6 +767,7 @@ fn map_stored_message_row(row: MessageReadRecord) -> MessageDto {
         auth_dkim: row.auth_dkim.filter(|_| auth_verified),
         auth_dmarc: row.auth_dmarc.filter(|_| auth_verified),
         source_payload: row.source_payload,
+        source_kind: None,
     }
 }
 
@@ -2111,6 +2115,7 @@ fn map_message_preview_row(row: MessagePreviewRecord) -> MessageDto {
         auth_dkim: None,
         auth_dmarc: None,
         source_payload: None,
+        source_kind: row.source_kind,
     }
 }
 
@@ -3190,6 +3195,7 @@ mod tests {
             date: None,
             is_read: Some(1),
             is_draft: Some(draft),
+            source_kind: None,
         };
         let rows = vec![
             row("m1", 0),
@@ -3503,6 +3509,7 @@ mod tests {
             date: None,
             is_read: None,
             is_draft: None,
+            source_kind: None,
         });
 
         let switched_off = super::apply_message_plugins(

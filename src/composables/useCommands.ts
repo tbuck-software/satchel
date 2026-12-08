@@ -34,6 +34,7 @@ import { offersNotSpam } from '@/utils/threadList';
 /** The glyph each view wears in the sidebar, by route or section id. */
 const VIEW_ICONS: Partial<Record<string, CommandIconName>> = {
   inbox: 'inbox',
+  feeds: 'feed',
   later: 'clock',
   aside: 'aside',
   done: 'done',
