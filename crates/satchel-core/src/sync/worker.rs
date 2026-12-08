@@ -157,8 +157,12 @@ pub async fn settle_action(
     let rate_limit_rounds = action
         .rate_limit_rounds
         .saturating_add(u32::from(rate_limited));
+    // A Sent folder that stays unreadable is held for the user after a few
+    // tries, outside the active queue, instead of retrying for ever.
+    let unverified_for_good = error == super::errors::SENT_COPY_UNVERIFIED
+        && retry_count >= super::errors::MAX_SENT_COPY_VERIFICATIONS;
     // Elapsed attempts do not make a network outage permanent.
-    if failure.is_permanent() || rate_limit_rounds > MAX_RATE_LIMIT_ROUNDS {
+    if failure.is_permanent() || unverified_for_good || rate_limit_rounds > MAX_RATE_LIMIT_ROUNDS {
         queue
             .mark_failed_permanent(pool, &action.id, &error)
             .await?;
@@ -502,6 +506,49 @@ mod tests {
             .await
             .expect("migrations");
         pool
+    }
+
+    #[tokio::test]
+    async fn an_unverifiable_sent_copy_is_held_after_a_few_tries_with_its_payload() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let mut action = QueuedAction::new(
+            "acc-1".into(),
+            crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+            serde_json::json!({"kind": "append_sent", "attempted": true, "raw_base64": "AA=="}),
+        );
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        let mut held_after = None;
+        for round in 1..=crate::sync::errors::MAX_SENT_COPY_VERIFICATIONS + 2 {
+            let outcome = settle_action(
+                &pool,
+                &queue,
+                &action,
+                Err(SyncError::Transient(
+                    crate::sync::errors::SENT_COPY_UNVERIFIED.into(),
+                )),
+            )
+            .await
+            .unwrap();
+            if matches!(outcome, Outcome::Failed { .. }) {
+                held_after = Some(round);
+                break;
+            }
+            action.retry_count = round;
+        }
+        assert_eq!(
+            held_after,
+            Some(crate::sync::errors::MAX_SENT_COPY_VERIFICATIONS)
+        );
+        let (status, error, payload): (String, String, String) =
+            sqlx::query_as("SELECT status, last_error, payload FROM sync_queue WHERE id = ?")
+                .bind(&action.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(error, crate::sync::errors::SENT_COPY_UNVERIFIED);
+        assert!(payload.contains("raw_base64") && payload.contains("\"attempted\":true"));
     }
 
     /// Settle the same action over and over, always rate-limited, and report

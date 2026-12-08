@@ -12,6 +12,11 @@ pub type SyncResult<T> = Result<T, SyncError>;
 pub const IMAP_UID_EXPUNGE_UNSUPPORTED: &str = "backend.errors.imapUidExpungeUnsupported";
 pub const IMAP_MOVE_COPY_REFUSED: &str = "backend.errors.imapMoveCopyRefused";
 
+/// The Sent folder could not be checked for our copy, so filing it again might
+/// duplicate it. Retried a few times, then held for the user.
+pub const SENT_COPY_UNVERIFIED: &str = "backend.errors.sentCopyUnverified";
+pub const MAX_SENT_COPY_VERIFICATIONS: u32 = 5;
+
 /// Replaying an IMAP COPY may duplicate messages in the destination.
 /// The source folder's UIDVALIDITY moved since the move was queued: its UIDs
 /// may name other messages now, so no retry can make the move safe.

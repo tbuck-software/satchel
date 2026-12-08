@@ -69,6 +69,13 @@ describe('outboxActionLabel', () => {
     expect(outboxRetryLabel('send_message', 'pending')).toBe('Send now');
     expect(outboxRetryLabel('remote_mutation', 'failed')).toBe('Try again');
   });
+
+  it('lets the user settle a Sent copy that could not be verified', () => {
+    const held = 'backend.errors.sentCopyUnverified';
+    expect(outboxActionCanBeCancelled('remote_mutation', 'failed', 'append_sent', held)).toBe(true);
+    expect(syncActionDiscardHintKey('remote_mutation', 'append_sent', held)).toBe('outbox.unverifiedSentCopyHint');
+    expect(outboxRetryLabel('remote_mutation', 'failed', held)).toBe('File again');
+  });
 });
 
 describe('outboxErrorLabel', () => {

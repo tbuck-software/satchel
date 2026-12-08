@@ -20,6 +20,7 @@ import {
   outboxErrorLabel,
   outboxIsOverdue,
   outboxRetryLabel,
+  isUnverifiedSentCopy,
   outboxStatusLabel,
   outboxStatusTone,
   outboxTimeLabel,
@@ -249,10 +250,11 @@ async function cancel(item: BackendOutboxItem) {
   if (busy.value.has(item.id)) return;
   busy.value = new Set(busy.value).add(item.id);
   try {
+    const unverified = isUnverifiedSentCopy(item.last_error);
     if (item.mutation_kind === 'append_sent' && !await ask({
-      title: t('outbox.heldSentCopyDiscardTitle'),
-      body: t('outbox.heldSentCopyDiscardBody'),
-      confirmLabel: t('common.discard'),
+      title: t(unverified ? 'outbox.unverifiedSentCopyDiscardTitle' : 'outbox.heldSentCopyDiscardTitle'),
+      body: t(unverified ? 'outbox.unverifiedSentCopyDiscardBody' : 'outbox.heldSentCopyDiscardBody'),
+      confirmLabel: t(unverified ? 'outbox.unverifiedSentCopyDiscard' : 'common.discard'),
       tone: 'danger',
     })) return;
     await outbox.cancel(item.id);
@@ -408,7 +410,7 @@ usePageListKeys({
                     <IconButton
                       v-if="canRetry(item)"
                       size="sm"
-                      :title="outboxRetryLabel(item.action_type, item.status)"
+                      :title="outboxRetryLabel(item.action_type, item.status, item.last_error)"
                       :disabled="busy.has(item.id)"
                       @click.stop="retry(item)"
                     >
@@ -446,7 +448,7 @@ usePageListKeys({
                     :disabled="busy.has(item.id)"
                     @click.stop="retry(item)"
                   >
-                    {{ outboxRetryLabel(item.action_type, item.status) }}
+                    {{ outboxRetryLabel(item.action_type, item.status, item.last_error) }}
                   </AppButton>
                   <AppButton
                     v-if="canDiscard(item)"
@@ -493,7 +495,7 @@ usePageListKeys({
               :disabled="busy.has(selectedItem.id)"
               @click="retry(selectedItem)"
             >
-              {{ outboxRetryLabel(selectedItem.action_type, selectedItem.status) }}
+              {{ outboxRetryLabel(selectedItem.action_type, selectedItem.status, selectedItem.last_error) }}
             </AppButton>
             <AppButton
               v-if="outboxActionCanBeReopenedAsDraft(selectedItem.action_type, selectedItem.status)"

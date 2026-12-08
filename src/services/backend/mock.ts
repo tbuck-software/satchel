@@ -2586,7 +2586,8 @@ const handlers: Record<string, Handler> = {
   discard_failed_sync_action: (payload) => {
     const index = outbox.findIndex((item) => item.id === payload.id && item.action_type !== 'send_message'
       && item.status === 'failed' && (item.mutation_kind !== 'append_sent'
-        || item.last_error === 'backend.errors.sentCopyHeldAfterRestore'));
+        || item.last_error === 'backend.errors.sentCopyHeldAfterRestore'
+        || item.last_error === 'backend.errors.sentCopyUnverified'));
     if (index < 0) throw new Error('backend.errors.outboxActionCannotBeDiscarded');
     outbox.splice(index, 1);
   },
@@ -2606,7 +2607,8 @@ const handlers: Record<string, Handler> = {
     const failed = outbox.filter((item) =>
       item.action_type !== 'send_message'
       && item.status === 'failed'
-      && item.last_error !== 'backend.errors.sentCopyHeldAfterRestore');
+      && item.last_error !== 'backend.errors.sentCopyHeldAfterRestore'
+      && item.last_error !== 'backend.errors.sentCopyUnverified');
     for (const item of failed) {
       item.status = 'pending';
       item.retry_count = 0;

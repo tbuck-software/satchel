@@ -195,7 +195,9 @@ pub struct SyncQueue {
 }
 
 impl SyncQueue {
-    /// One head per account. A mutation awaiting retry cannot be overtaken by
+    /// One head per account, plus one for the Sent-copy lane: filing a copy
+    /// touches only the Sent folder, so it neither waits behind nor holds up
+    /// moves and flags. A mutation awaiting retry cannot be overtaken by
     /// a later mutation using identities it is about to change. Due sends may
     /// still take priority; future scheduled sends do not block the account.
     pub async fn ready_account_heads(
@@ -206,7 +208,12 @@ impl SyncQueue {
         let rows = sqlx::query_as::<_, QueueRow>(
             "WITH heads AS (
                 SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY account_id ORDER BY
+                    PARTITION BY account_id,
+                        CASE WHEN action_type = 'remote_mutation'
+                              AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END
+                                  IN ('append_sent', 'cleanup_sent_draft')
+                             THEN 1 ELSE 0 END
+                    ORDER BY
                     CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 WHEN 'server_rules_sync' THEN 0 ELSE 1 END,
                     rowid
                 ) AS position
@@ -1204,11 +1211,16 @@ impl SyncQueue {
     ) -> Result<bool, String> {
         let changed = sqlx::query(
             "UPDATE sync_queue SET status = 'pending', retry_count = 0, next_retry_at = NULL, last_error = NULL,
+             payload = CASE WHEN last_error = ? AND json_valid(payload)
+                            THEN json_set(payload, '$.attempted', json('false')) ELSE payload END,
              updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE id = ? AND status = 'failed'
                AND (action_type IN (?, ?, ?) OR (action_type = ? AND last_error = ?))
                AND COALESCE(last_error, '') <> ?",
         )
+        // "File again": the user has looked at Sent, so no lookup stands in
+        // the way of the append.
+        .bind(crate::sync::errors::SENT_COPY_UNVERIFIED)
         .bind(Utc::now().to_rfc3339())
         .bind(Utc::now().timestamp_millis())
         .bind(id)
@@ -1245,7 +1257,7 @@ impl SyncQueue {
              SET status = 'pending', retry_count = 0, next_retry_at = NULL,
                  last_error = NULL, updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE action_type IN (?, ?) AND status = 'failed'
-               AND COALESCE(last_error, '') NOT IN (?, ?)
+               AND COALESCE(last_error, '') NOT IN (?, ?, ?)
              RETURNING id",
         )
         .bind(&now)
@@ -1254,6 +1266,7 @@ impl SyncQueue {
         .bind(ACTION_SYNC_DRAFT)
         .bind(crate::sync::errors::IMAP_MOVE_COPY_NEEDS_REVIEW)
         .bind(SENT_COPY_HELD_ERROR_KEY)
+        .bind(crate::sync::errors::SENT_COPY_UNVERIFIED)
         .fetch_all(pool)
         .await
         .map_err(|err| err.to_string())?;
@@ -2319,6 +2332,85 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].status, "pending");
         assert!(visible[0].next_retry_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_sent_copy_in_backoff_does_not_hold_up_later_mutations() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let append = QueuedAction::new(
+            "acc-1".into(),
+            "remote_mutation",
+            serde_json::json!({"kind": "append_sent", "attempted": true}),
+        );
+        let flags = QueuedAction::new(
+            "acc-1".into(),
+            "remote_mutation",
+            serde_json::json!({"kind": "flags"}),
+        );
+        queue.enqueue(&pool, append.clone()).await.unwrap();
+        queue.enqueue(&pool, flags.clone()).await.unwrap();
+        let later = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        sqlx::query("UPDATE sync_queue SET next_retry_at = ? WHERE id = ?")
+            .bind(&later)
+            .bind(&append.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ready = queue.ready_account_heads(&pool).await.unwrap();
+        assert_eq!(
+            ready.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec![flags.id.as_str()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_unverified_sent_copy_can_be_filed_again_or_discarded() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let key = crate::sync::errors::SENT_COPY_UNVERIFIED;
+        let make = |id: &str| {
+            let mut action = QueuedAction::new(
+                "acc-1".into(),
+                "remote_mutation",
+                serde_json::json!({"kind": "append_sent", "attempted": true, "raw_base64": "AA=="}),
+            );
+            action.id = id.into();
+            action
+        };
+        queue.enqueue(&pool, make("again")).await.unwrap();
+        queue.enqueue(&pool, make("gone")).await.unwrap();
+        sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = ?")
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Held rows stay out of "retry everything".
+        assert_eq!(
+            queue.requeue_failed_remote_mutations(&pool).await.unwrap(),
+            0
+        );
+        assert_eq!(
+            queue.list_failed_sync_actions(&pool).await.unwrap().len(),
+            2
+        );
+        assert!(queue
+            .requeue_failed_sync_action(&pool, "again")
+            .await
+            .unwrap());
+        let payload: String =
+            sqlx::query_scalar("SELECT payload FROM sync_queue WHERE id = 'again'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["attempted"], false);
+        assert_eq!(payload["raw_base64"], "AA==");
+        assert!(
+            crate::mail_actions::discard_failed_sync_action(&pool, "gone")
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

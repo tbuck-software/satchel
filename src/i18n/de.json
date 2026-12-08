@@ -527,7 +527,7 @@
       "senderSweepSenderInvalid": "Das ist keine Absenderadresse.",
       "senderSweepTrashNeedsAge": "Eine Regel, die Mails in den Papierkorb verschiebt, braucht ein Alter von mindestens einem Tag.",
       "sentCopyHeldAfterRestore": "Kopie nach Wiederherstellung oder Import angehalten. Prüfe vor dem nächsten Versuch den Ordner „Gesendet“.",
-      "sentCopyUnverified": "Die Nachricht wurde gesendet, aber Satchel konnte nicht feststellen, ob ihre Kopie schon im Ordner Gesendet liegt. Die Prüfung wird wiederholt; sende sie nicht erneut.",
+      "sentCopyUnverified": "Die Nachricht wurde gesendet, aber Satchel konnte nicht feststellen, ob ihre Kopie schon im Ordner Gesendet liegt. Satchel prüft mehrmals und hält den Eintrag dann im Postausgang zur Entscheidung an. Sende sie nicht erneut.",
       "sentMessagePersistenceFailed": "Die Nachricht wurde gesendet, aber der lokale Gesendet-Eintrag konnte nicht gespeichert werden. Sende sie nicht erneut.",
       "sentMessagePostProcessingFailed": "Die Nachricht wurde gesendet, aber die lokale Nachbereitung konnte nicht abgeschlossen werden. Sende sie nicht erneut.",
       "serverHostAndPortRequired": "Gib Serveradresse und Port ein.",
@@ -2511,6 +2511,7 @@
       "recipientRejected": "Der Server hat einen Empfänger abgelehnt. Bitte die Adressen prüfen.",
       "technical": "Technische Details"
     },
+    "fileSentCopyAgain": "Erneut ablegen",
     "heldSentCopyDiscardBody": "Dieser Eintrag enthält möglicherweise die einzige Kopie der gesendeten E-Mail. Beim Verwerfen wird sie unwiderruflich aus dem Postausgang gelöscht.",
     "heldSentCopyDiscardTitle": "Angehaltene Kopie der gesendeten E-Mail verwerfen?",
     "loadFailed": "Der Postausgang konnte nicht geladen werden.",
@@ -2551,7 +2552,11 @@
       "scheduledFor": "Geplant für",
       "started": "Gestartet"
     },
-    "title": "Postausgang"
+    "title": "Postausgang",
+    "unverifiedSentCopyDiscard": "Schon in „Gesendet“, verwerfen",
+    "unverifiedSentCopyDiscardBody": "Dieser Eintrag enthält womöglich die einzige Kopie der gesendeten E-Mail. Verwirf ihn nur, wenn du die E-Mail im Ordner „Gesendet“ gesehen hast.",
+    "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
+    "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, ob diese gesendete E-Mail schon im Ordner „Gesendet“ liegt. Liegt sie dort, verwirf diesen Eintrag; sonst lege sie erneut ab."
   },
   "search": {
     "accountScope": "Konto: {account}",

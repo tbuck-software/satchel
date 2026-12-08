@@ -923,7 +923,7 @@ struct FlatSmtpConfig {
     from_address: Option<String>,
     sent_copy: Option<SentCopyMode>,
 }
-crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address; secret: password });
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address, sent_copy; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 struct NestedImapConfig {
@@ -960,7 +960,7 @@ pub enum SentCopyMode {
     /// Never: the server files it.
     Skip,
 }
-crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp; secret: password });
+crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp, sent_copy; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct ImapProvider {
@@ -5976,7 +5976,7 @@ async fn file_sent_copy(
     if retry {
         let Some(id) = raw_message_id(raw) else {
             return Err(SyncError::Permanent(
-                "backend.errors.sentCopyUnverified".into(),
+                crate::sync::errors::SENT_COPY_UNVERIFIED.into(),
             ));
         };
         match ops.lookup(folder, raw, &id).await {
@@ -5985,7 +5985,7 @@ async fn file_sent_copy(
             SentLookup::Unknown(reason) => {
                 tracing::warn!("sent copy lookup inconclusive: {reason}");
                 return Err(SyncError::Transient(
-                    "backend.errors.sentCopyUnverified".into(),
+                    crate::sync::errors::SENT_COPY_UNVERIFIED.into(),
                 ));
             }
         }
@@ -5993,38 +5993,64 @@ async fn file_sent_copy(
     ops.append(folder, raw).await.map_err(Into::into)
 }
 
-/// Decide from the headers of every SEARCH hit whether one is our copy. A hit
-/// whose header did not come back leaves the question open.
+/// What a stored header says about whether it is our copy.
+#[derive(Debug, PartialEq, Eq)]
+enum Evidence {
+    Match,
+    Mismatch,
+    /// A header we carry is missing from the stored one and none disagrees.
+    Insufficient,
+}
+
+/// Judge every SEARCH hit. A confirmed match wins; otherwise any hit that
+/// could not be judged (no header, or one without `Date`/`From`) leaves the
+/// question open, so only definite mismatches mean the copy is absent.
 fn judge_sent_candidates(raw: &[u8], uids: &[u32], entries: &[SyncFetch]) -> SentLookup {
+    let mut open = None;
     for uid in uids {
-        let Some(header) = entries
+        let header = entries
             .iter()
             .find(|entry| entry.uid == Some(*uid))
-            .and_then(SyncFetch::header)
-        else {
-            return SentLookup::Unknown(format!("no header for UID {uid}"));
+            .and_then(SyncFetch::header);
+        let Some(header) = header else {
+            open.get_or_insert_with(|| format!("no header for UID {uid}"));
+            continue;
         };
-        if same_sent_identity(raw, &String::from_utf8_lossy(header)) {
-            return SentLookup::Present;
+        match sent_evidence(raw, &String::from_utf8_lossy(header)) {
+            Evidence::Match => return SentLookup::Present,
+            Evidence::Mismatch => {}
+            Evidence::Insufficient => {
+                open.get_or_insert_with(|| format!("incomplete header for UID {uid}"));
+            }
         }
     }
-    SentLookup::Absent
+    match open {
+        Some(reason) => SentLookup::Unknown(reason),
+        None => SentLookup::Absent,
+    }
 }
 
 /// Header values that must agree for a stored message to be our copy.
-fn same_sent_identity(ours: &[u8], stored_header: &str) -> bool {
+fn sent_evidence(ours: &[u8], stored_header: &str) -> Evidence {
     let head_end = ours
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
         .unwrap_or(ours.len());
     let ours = String::from_utf8_lossy(&ours[..head_end]).into_owned();
-    ["Message-ID", "Date", "From"]
-        .iter()
-        .all(|name| match parse_raw_header_value(&ours, name) {
-            None => true,
-            Some(ours) => parse_raw_header_value(stored_header, name)
-                .is_some_and(|theirs| theirs.trim().eq_ignore_ascii_case(ours.trim())),
-        })
+    let mut evidence = Evidence::Match;
+    for name in ["Message-ID", "Date", "From"] {
+        let Some(ours) = parse_raw_header_value(&ours, name) else {
+            continue;
+        };
+        match parse_raw_header_value(stored_header, name) {
+            None => evidence = Evidence::Insufficient,
+            Some(theirs) if !theirs.trim().eq_ignore_ascii_case(ours.trim()) => {
+                return Evidence::Mismatch;
+            }
+            Some(_) => {}
+        }
+    }
+    evidence
 }
 
 /// The `Message-ID` of a raw message, from the header block only.
@@ -10536,15 +10562,85 @@ Content-Type: text/html\r\n\r\n\
 
     #[test]
     fn a_stored_message_must_match_the_copy_beyond_its_message_id() {
+        use super::Evidence::*;
         let ours = b"Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\nbody";
-        assert!(super::same_sent_identity(
-            ours,
-            "Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\nX-Other: 1\r\n\r\n"
+        assert_eq!(
+            super::sent_evidence(
+                ours,
+                "Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\nX-Other: 1\r\n\r\n"
+            ),
+            Match
+        );
+        assert_eq!(
+            super::sent_evidence(
+                ours,
+                "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n"
+            ),
+            Mismatch
+        );
+        // Missing headers prove nothing, unless another one disagrees.
+        assert_eq!(
+            super::sent_evidence(ours, "Message-ID: <a@example.test>\r\n\r\n"),
+            Insufficient
+        );
+        assert_eq!(
+            super::sent_evidence(
+                ours,
+                "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\n\r\n"
+            ),
+            Mismatch
+        );
+    }
+
+    fn fetched(uid: u32, header: &str) -> super::SyncFetch {
+        super::SyncFetch {
+            uid: Some(uid),
+            header: Some(header.as_bytes().to_vec()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_confirmed_match_wins_over_an_incomplete_candidate_and_any_doubt_means_unknown() {
+        use super::SentLookup::*;
+        let ours = RAW_WITH_DATE;
+        let partial = fetched(4, "Message-ID: <a@example.test>\r\n\r\n");
+        let other = fetched(
+            6,
+            "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n",
+        );
+        let ours_stored = fetched(
+            5,
+            "Message-ID: <a@example.test>\r\nDate: Mon, 1 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n",
+        );
+        assert!(matches!(
+            super::judge_sent_candidates(ours, &[4, 5], &[partial, ours_stored]),
+            Present
         ));
-        assert!(!super::same_sent_identity(
-            ours,
-            "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n"
+        let partial = fetched(4, "Message-ID: <a@example.test>\r\n\r\n");
+        assert!(matches!(
+            super::judge_sent_candidates(ours, &[6, 4], &[other, partial]),
+            Unknown(_)
         ));
+        let other = fetched(
+            6,
+            "Message-ID: <a@example.test>\r\nDate: Tue, 2 Jan 2026 10:00:00 +0000\r\nFrom: me@example.test\r\n\r\n",
+        );
+        assert!(matches!(
+            super::judge_sent_candidates(ours, &[6], &[other]),
+            Absent
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_hit_with_only_a_message_id_never_authorises_another_append() {
+        let (result, commands) = file_against(
+            "* 1 FETCH (UID 5 BODY[HEADER] {32}\r\nMessage-ID: <a@example.test>\r\n\r\n)\r\n{tag} OK done\r\n",
+            true,
+        )
+        .await;
+        result.expect_err("the header cannot confirm the copy");
+        assert_eq!(appends(&commands), 0);
     }
 
     #[test]

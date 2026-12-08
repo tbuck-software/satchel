@@ -72,6 +72,12 @@ const MUTATION_KEYS: Record<string, string> = {
 };
 
 const HELD_SENT_COPY_ERROR = 'backend.errors.sentCopyHeldAfterRestore';
+const UNVERIFIED_SENT_COPY_ERROR = 'backend.errors.sentCopyUnverified';
+
+/** A Sent copy held because the Sent folder could not be checked for it. */
+export function isUnverifiedSentCopy(lastError?: string | null): boolean {
+  return lastError === UNVERIFIED_SENT_COPY_ERROR;
+}
 
 const OVERDUE_KEY = 'outbox.time.overdueSince';
 
@@ -97,7 +103,8 @@ export function outboxActionCanBeCancelled(
   lastError?: string | null,
 ): boolean {
   if (isSyncAction(actionType)) {
-    return status === 'failed' && (mutationKind !== 'append_sent' || lastError === HELD_SENT_COPY_ERROR);
+    return status === 'failed' && (mutationKind !== 'append_sent' || lastError === HELD_SENT_COPY_ERROR
+      || isUnverifiedSentCopy(lastError));
   }
   // Only mail that is known not to have reached the provider may be discarded.
   return actionType === 'send_message' && ['pending', 'scheduled', 'failed'].includes(status);
@@ -112,6 +119,7 @@ export function syncActionDiscardHintKey(
   if (actionType === 'sync_draft') return 'outbox.draftDiscardHint';
   if (actionType !== 'remote_mutation') return null;
   if (mutationKind === 'append_sent') {
+    if (isUnverifiedSentCopy(lastError)) return 'outbox.unverifiedSentCopyHint';
     return lastError === HELD_SENT_COPY_ERROR ? 'outbox.heldSentCopyDiscardBody' : 'outbox.sentCopyHint';
   }
   if (mutationKind === 'delete' || mutationKind === 'delete_draft') return 'outbox.deleteDiscardHint';
@@ -147,7 +155,8 @@ export function outboxActionCanBeReopenedAsDraft(actionType: string, status: str
     && (status === 'failed' || status === 'delivery_unknown');
 }
 
-export function outboxRetryLabel(actionType: string, status: string): string {
+export function outboxRetryLabel(actionType: string, status: string, lastError?: string | null): string {
+  if (isUnverifiedSentCopy(lastError)) return t('outbox.fileSentCopyAgain');
   if (actionType !== 'send_message') return t('common.retry');
   return t(status === 'failed' ? 'outbox.retry.again' : 'outbox.retry.now');
 }

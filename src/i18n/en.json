@@ -527,7 +527,7 @@
       "senderSweepSenderInvalid": "That is not a sender address.",
       "senderSweepTrashNeedsAge": "A rule that moves mail to Trash needs an age of at least one day.",
       "sentCopyHeldAfterRestore": "Saving a copy to Sent was paused after restore or import. Check Sent before retrying.",
-      "sentCopyUnverified": "The message was sent, but Satchel could not tell whether its copy is already in the Sent folder. It will check again; do not send it again.",
+      "sentCopyUnverified": "The message was sent, but Satchel could not tell whether its copy is already in the Sent folder. It checks a few times, then keeps the entry in the Outbox for you to decide. Do not send it again.",
       "sentMessagePersistenceFailed": "The message was sent, but its local Sent record could not be saved. Do not send it again.",
       "sentMessagePostProcessingFailed": "The message was sent, but its local follow-up could not be completed. Do not send it again.",
       "serverHostAndPortRequired": "Enter both a server host and port.",
@@ -2511,6 +2511,7 @@
       "recipientRejected": "The server rejected a recipient. Please check the addresses.",
       "technical": "Technical details"
     },
+    "fileSentCopyAgain": "File again",
     "heldSentCopyDiscardBody": "This outbox entry may contain the only copy of the sent email. Discarding it permanently deletes that copy from the Outbox.",
     "heldSentCopyDiscardTitle": "Discard the held Sent copy?",
     "loadFailed": "The outbox could not be loaded.",
@@ -2551,7 +2552,11 @@
       "scheduledFor": "Scheduled for",
       "started": "Started"
     },
-    "title": "Outbox"
+    "title": "Outbox",
+    "unverifiedSentCopyDiscard": "Already in Sent, discard",
+    "unverifiedSentCopyDiscardBody": "This entry may hold the only copy of the sent email. Discard it only if you have seen the email in the Sent folder.",
+    "unverifiedSentCopyDiscardTitle": "Already in Sent? Discard this entry",
+    "unverifiedSentCopyHint": "Satchel could not confirm whether this sent email is already in the Sent folder. If it is there, discard this entry; if not, file it again."
   },
   "search": {
     "accountScope": "Account: {account}",

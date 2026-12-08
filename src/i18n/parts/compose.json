@@ -395,7 +395,12 @@
       "draftDiscardHint": "Discard stops uploading this draft. The draft stays on this device.",
       "heldSentCopyDiscardTitle": "Discard the held Sent copy?",
       "heldSentCopyDiscardBody": "This outbox entry may contain the only copy of the sent email. Discarding it permanently deletes that copy from the Outbox.",
-      "sentCopyHint": "This sent email may exist only in this entry, so it can be retried but not discarded."
+      "sentCopyHint": "This sent email may exist only in this entry, so it can be retried but not discarded.",
+      "unverifiedSentCopyHint": "Satchel could not confirm whether this sent email is already in the Sent folder. If it is there, discard this entry; if not, file it again.",
+      "unverifiedSentCopyDiscardTitle": "Already in Sent? Discard this entry",
+      "unverifiedSentCopyDiscardBody": "This entry may hold the only copy of the sent email. Discard it only if you have seen the email in the Sent folder.",
+      "unverifiedSentCopyDiscard": "Already in Sent, discard",
+      "fileSentCopyAgain": "File again"
     }
   },
   "de": {
@@ -794,7 +799,12 @@
       "draftDiscardHint": "Verwerfen beendet das Hochladen dieses Entwurfs. Der Entwurf bleibt auf diesem Gerät.",
       "heldSentCopyDiscardTitle": "Angehaltene Kopie der gesendeten E-Mail verwerfen?",
       "heldSentCopyDiscardBody": "Dieser Eintrag enthält möglicherweise die einzige Kopie der gesendeten E-Mail. Beim Verwerfen wird sie unwiderruflich aus dem Postausgang gelöscht.",
-      "sentCopyHint": "Diese gesendete E-Mail liegt womöglich nur in diesem Eintrag vor. Deshalb lässt sich der Eintrag erneut versuchen, aber nicht verwerfen."
+      "sentCopyHint": "Diese gesendete E-Mail liegt womöglich nur in diesem Eintrag vor. Deshalb lässt sich der Eintrag erneut versuchen, aber nicht verwerfen.",
+      "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, ob diese gesendete E-Mail schon im Ordner „Gesendet“ liegt. Liegt sie dort, verwirf diesen Eintrag; sonst lege sie erneut ab.",
+      "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
+      "unverifiedSentCopyDiscardBody": "Dieser Eintrag enthält womöglich die einzige Kopie der gesendeten E-Mail. Verwirf ihn nur, wenn du die E-Mail im Ordner „Gesendet“ gesehen hast.",
+      "unverifiedSentCopyDiscard": "Schon in „Gesendet“, verwerfen",
+      "fileSentCopyAgain": "Erneut ablegen"
     }
   }
 }
