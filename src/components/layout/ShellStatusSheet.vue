@@ -14,6 +14,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import { X } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
 import AccountReauthBanner from '@/components/settings/AccountReauthBanner.vue';
+import PermissionHint from '@/components/settings/PermissionHint.vue';
 import ConnectionBanner from './ConnectionBanner.vue';
 import { useAccountsStore } from '@/stores/accounts';
 import { useConnectionStore } from '@/stores/connection';
@@ -63,6 +64,7 @@ watch(() => props.open, async (open) => {
         </div>
         <div class="status-sheet__notices">
           <AccountReauthBanner v-if="reauthNeeded" variant="card" />
+          <PermissionHint v-else />
           <ConnectionBanner variant="card" :host="false" />
           <AppBanner
             v-if="failureCount > 0"

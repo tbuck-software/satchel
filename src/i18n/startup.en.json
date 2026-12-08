@@ -729,16 +729,6 @@
       "smtp": "Send email"
     }
   },
-  "permissions": {
-    "hint": {
-      "declined": "Not granted: {features}. You can allow it later in Settings.",
-      "detail": "{email}: {features}",
-      "grant": "Grant",
-      "notNow": "Not now",
-      "title": "New features need more permissions",
-      "waiting": "Waiting for sign-in…"
-    }
-  },
   "settings": {
     "accounts": {
       "names": {

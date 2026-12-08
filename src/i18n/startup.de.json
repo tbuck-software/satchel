@@ -729,16 +729,6 @@
       "smtp": "E-Mail senden"
     }
   },
-  "permissions": {
-    "hint": {
-      "declined": "Nicht erlaubt: {features}. Du kannst es später in den Einstellungen erlauben.",
-      "detail": "{email}: {features}",
-      "grant": "Erlauben",
-      "notNow": "Nicht jetzt",
-      "title": "Neue Funktionen brauchen weitere Berechtigungen",
-      "waiting": "Warte auf Anmeldung…"
-    }
-  },
   "settings": {
     "accounts": {
       "names": {
