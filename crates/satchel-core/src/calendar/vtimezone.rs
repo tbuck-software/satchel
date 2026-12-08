@@ -156,7 +156,12 @@ pub(crate) fn vtimezone_lines(
     let changes: Vec<Transition> = (first_year..=last_year)
         .flat_map(|year| transitions(zone, year))
         .collect();
-    let stable = !changes.is_empty() && is_stable(zone, first_year, last_year.max(first_year + 10));
+    let stable = !changes.is_empty()
+        && is_stable(
+            zone,
+            first_year,
+            last_year.max(first_year + 10).min(2037.max(first_year)),
+        );
     if changes.is_empty() || !stable {
         // The offset the zone starts the range with, then each change as listed.
         lines.extend(component(

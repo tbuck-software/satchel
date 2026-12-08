@@ -7,14 +7,12 @@ use sqlx::SqlitePool;
 
 use super::ics_series::{self, OccurrenceFields};
 use super::{
-    ics, mirror_puts, put_resource, rescheduled_master, time_text, Plan, Put, RecurrenceScope, Row,
-    SaveError, Shown,
+    carried, ics, mirror_puts, put_resource, rescheduled_master, shown_occurrence, time_text, Plan,
+    Put, RecurrenceScope, Row, SaveError, Shown, Values,
 };
 use crate::db::accounts::CalendarAccountConnection;
 use crate::db::calendar::{CalendarEventEditState, CalendarEventRecord};
 use crate::sync::queue::SyncQueue;
-
-const NOT_FOUND: &str = "backend.errors.calendarEventNotFound";
 
 fn master_start(event: &CalendarEventRecord) -> Result<DateTime<Utc>, SaveError> {
     super::parse_calendar_time(&event.starts_at, event.all_day == 1)
@@ -61,8 +59,10 @@ pub(super) async fn save_edit(
         None => RecurrenceScope::All,
     };
     let displayed = ics_series::find_occurrence(raw, occurrence);
+    // The occurrence must still be in the resource (generated or overridden):
+    // a stale id never reaches an override or an EXDATE.
     if plan.occurrence.is_some() && displayed.is_none() && scope != RecurrenceScope::All {
-        return Err(SaveError::Validation(NOT_FOUND));
+        return Err(SaveError::Validation(OCCURRENCE_INVALID));
     }
     let reminders = plan.reminders.as_deref();
     match scope {
@@ -98,34 +98,54 @@ pub(super) async fn save_edit(
         RecurrenceScope::All => {
             // The edit is measured against the occurrence as shown, which may
             // have been moved; its original start only identifies it.
-            let all_day = event.all_day == 1;
-            let (shown_start, shown_end) = match &displayed {
-                Some(shown) => (
-                    super::parse_calendar_time(&shown.starts_at, all_day)?,
-                    super::parse_calendar_time(&shown.ends_at, all_day)?,
-                ),
-                None => (first, super::parse_calendar_time(&event.ends_at, all_day)?),
+            let shown_row = displayed
+                .as_ref()
+                .map(|shown| shown_occurrence(event, shown));
+            let master_all_day = event.all_day == 1;
+            let master_end = super::parse_calendar_time(&event.ends_at, master_all_day)?;
+            let (shown_start, shown_end) = match &shown_row {
+                Some(shown) => {
+                    let day = shown.all_day == 1;
+                    (
+                        super::parse_calendar_time(&shown.starts_at, day)?,
+                        super::parse_calendar_time(&shown.ends_at, day)?,
+                    )
+                }
+                None => (first, master_end),
             };
             let zone = match ics_series::spelling_of(raw, &event.uid)? {
                 ics_series::Spelling::Zone(zone, _) => Some(zone),
                 _ => None,
             };
             let (start, end) = rescheduled_master(
-                (first, super::parse_calendar_time(&event.ends_at, all_day)?),
+                (first, master_end),
                 &Shown {
                     shown: (shown_start, shown_end),
                     edited: (plan.starts_at, plan.ends_at),
                 },
                 zone,
             )?;
-            let ics = ics::patch_event(raw, event, input, start, end, &account.email, true)?;
+            // Only what the edit changed against the occurrence goes to the master.
+            let master_values = Values::of(event);
+            let shown_values = shown_row
+                .as_ref()
+                .map_or_else(|| Values::of(event), Values::of);
+            let kept = carried(plan, &shown_values, &master_values);
+            let mut master_input = input.clone();
+            master_input.title.clone_from(&kept.title);
+            master_input.description.clone_from(&kept.description);
+            master_input.location.clone_from(&kept.location);
+            master_input.all_day = kept.all_day;
+            master_input.reminders = kept.reminders.clone();
+            let ics =
+                ics::patch_event(raw, event, &master_input, start, end, &account.email, true)?;
             let row = Row {
-                title: plan.title,
-                description: input.description.as_deref(),
-                location: input.location.as_deref(),
-                starts_at: time_text(start, input.all_day),
-                ends_at: time_text(end, input.all_day),
-                all_day: input.all_day,
+                title: &kept.title,
+                description: kept.description.as_deref(),
+                location: kept.location.as_deref(),
+                starts_at: time_text(start, kept.all_day),
+                ends_at: time_text(end, kept.all_day),
+                all_day: kept.all_day,
                 attendees_json: event.attendees_json.clone(),
             };
             put_resource(
@@ -232,7 +252,12 @@ pub(super) async fn delete(
             _ => Err(SaveError::Validation(OCCURRENCE_INVALID)),
         };
     };
-    let ics = match effective_scope(scope, occurrence, first) {
+    let effective = effective_scope(scope, occurrence, first);
+    // A stale occurrence id never becomes an EXDATE or a split.
+    if effective != RecurrenceScope::All && ics_series::find_occurrence(raw, occurrence).is_none() {
+        return Err(SaveError::Validation(OCCURRENCE_INVALID));
+    }
+    let ics = match effective {
         RecurrenceScope::All => return Ok(false),
         RecurrenceScope::This => {
             ics_series::require_organizer(raw, &event.uid, &account.email)?;

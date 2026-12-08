@@ -9,8 +9,8 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use super::{
-    normalize_attendees, parse_calendar_time, rescheduled_master, Plan, RecurrenceScope, SaveError,
-    Shown,
+    carried, normalize_attendees, parse_calendar_time, provider_scope, rescheduled_master, Plan,
+    RecurrenceScope, SaveError, Shown, Values,
 };
 use crate::calendar::reminders;
 use crate::db::calendar::{
@@ -26,7 +26,6 @@ const NO_WRITE_ACCESS: &str = "backend.errors.googleCalendarWriteAccessMissing";
 const READ_ONLY: &str = "backend.errors.calendarEventReadOnly";
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 const UNAVAILABLE: &str = "backend.errors.calendarRemoteUnavailable";
-
 async fn resync(pool: &SqlitePool, account_id: &str) {
     if let Err(error) = crate::providers::google_calendar::sync_account(pool, account_id).await {
         tracing::warn!(%error, account_id, "Google calendar resync after a write failed");
@@ -140,6 +139,12 @@ pub(super) async fn save_new(
     };
     let event = mirror(pool, account_id, &written, None).await?;
     if recurrence.is_some() {
+        // Until the occurrences are read, the row is the series' master and
+        // may only be changed or deleted as a whole.
+        let event = CalendarRepository::new(pool)
+            .mark_series_master(account_id, &event.id)
+            .await
+            .map_err(SaveError::RemoteCommittedLocalFailed)?;
         // The mirror holds occurrences; only a read brings them.
         resync(pool, account_id).await;
         if let Ok(first) = CalendarRepository::new(pool)
@@ -148,6 +153,7 @@ pub(super) async fn save_new(
         {
             return Ok(first);
         }
+        return Ok(event);
     }
     Ok(event)
 }
@@ -163,6 +169,7 @@ pub(super) async fn save_edit(
     if event.read_only == 1 {
         return Err(SaveError::Validation(READ_ONLY));
     }
+    let scope = provider_scope(event.recurrence_instance, Some(plan.input.scope))?;
     let old_attendees: Vec<String> =
         serde_json::from_str(&event.attendees_json).unwrap_or_default();
     if normalize_attendees(&old_attendees) != plan.attendees {
@@ -173,11 +180,6 @@ pub(super) async fn save_edit(
     let stored = reminders::from_json(event.reminders_json.as_deref()).unwrap_or_default();
     let own_start = parse_calendar_time(&event.starts_at, event.all_day == 1)?;
     let notify = plan.input.send_invites;
-    let scope = if event.recurrence_instance == 1 {
-        plan.input.scope
-    } else {
-        RecurrenceScope::This
-    };
     if scope == RecurrenceScope::This {
         let recurrence = plan.rrule().map(|rule| vec![format!("RRULE:{rule}")]);
         let fields = fields(
@@ -256,7 +258,30 @@ pub(super) async fn save_edit(
         rich_description: mapped.rich_description,
         reminders: reminders::from_json(mapped.reminders_json.as_deref()),
     };
-    let fields = fields(plan, start, end, None, zone);
+    // Only what the edit changed against the occurrence goes to the master.
+    let kept = carried(
+        plan,
+        &Values::of(event),
+        &Values {
+            title: mapped.title.clone(),
+            description: mapped.description.clone(),
+            location: mapped.location.clone(),
+            all_day: mapped.all_day,
+            reminders: reminders::from_json(mapped.reminders_json.as_deref()).unwrap_or_default(),
+        },
+    );
+    let fields = EventFields {
+        title: &kept.title,
+        description: kept.description.as_deref(),
+        location: kept.location.as_deref(),
+        starts_at: start,
+        ends_at: end,
+        all_day: kept.all_day,
+        zone,
+        attendees: &plan.attendees,
+        reminders: kept.reminders.as_deref(),
+        recurrence: None,
+    };
     if api::changes_rich_description(&master_view, &fields) {
         return Err(SaveError::Validation(
             "backend.errors.calendarRichDescriptionReadOnly",
@@ -350,21 +375,17 @@ pub(super) async fn delete(
     pool: &SqlitePool,
     remote: &CalendarEventSyncState,
     edit: &CalendarEventEditState,
-    scope: RecurrenceScope,
+    scope: Option<RecurrenceScope>,
 ) -> Result<(), SaveError> {
     if remote.read_only == 1 {
         return Err(SaveError::Validation(READ_ONLY));
     }
     let account_id = &remote.account_id;
+    let scope = provider_scope(edit.event.recurrence_instance, scope)?;
     let (event_id, calendar_id) = remote_ids(edit)?;
     let session = connect(pool, account_id).await?;
     let notify = serde_json::from_str::<Vec<Value>>(&edit.event.attendees_json)
         .is_ok_and(|guests| !guests.is_empty());
-    let scope = if edit.event.recurrence_instance == 1 {
-        scope
-    } else {
-        RecurrenceScope::This
-    };
     if scope == RecurrenceScope::This {
         if let Err(error) = session
             .delete(

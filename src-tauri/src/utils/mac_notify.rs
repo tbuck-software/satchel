@@ -639,7 +639,10 @@ fn handle_response(response: &UNNotificationResponse) {
     if let Some(event_id) = info_string(USER_INFO_CALENDAR_EVENT).filter(|id| !id.is_empty()) {
         if response.actionIdentifier().to_string() == default_action {
             crate::commands::tray::show_main(app);
-            crate::commands::notification_navigation::focus_calendar_event(app, event_id);
+            let starts_at = info_string(USER_INFO_CALENDAR_OCCURRENCE).filter(|at| !at.is_empty());
+            crate::commands::notification_navigation::focus_calendar_event(
+                app, event_id, starts_at,
+            );
         }
         return;
     }

@@ -289,21 +289,17 @@ fn recurrence_key(line: &str) -> Option<String> {
     crate::email::calendar::normalize_ics_dt(value, tzid.as_deref(), value.len() == 8)
 }
 
-/// The occurrence of the series that starts, or started, at `at`.
+/// The occurrence of the series that starts, or started, at `at`. An override
+/// is found by its RECURRENCE-ID, wherever it was moved to.
 pub(super) fn find_occurrence(raw: &str, at: DateTime<Utc>) -> Option<RecurrenceOccurrence> {
     let wanted = key(at);
+    if let Some(moved) = crate::email::calendar::override_by_recurrence_id(raw, &wanted) {
+        return Some(moved);
+    }
     let after = at.checked_sub_signed(Duration::days(2))?;
     recurrence_occurrences_within(raw, after, 200, 730)?
         .into_iter()
-        .find(|occurrence| {
-            occurrence
-                .override_event
-                .as_deref()
-                .map(|block| crate::email::calendar::override_fields(block).recurrence_id)
-                .unwrap_or_else(|| Some(occurrence.starts_at.clone()))
-                .as_deref()
-                == Some(wanted.as_str())
-        })
+        .find(|occurrence| occurrence.override_event.is_none() && occurrence.starts_at == wanted)
 }
 
 /// Leave one occurrence out of the series (EXDATE), dropping its override.

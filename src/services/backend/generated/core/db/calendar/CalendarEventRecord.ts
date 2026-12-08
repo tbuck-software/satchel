@@ -17,7 +17,8 @@ export type CalendarEventRecord = {
      */
     read_only: number;
     /**
-     * 1 for one occurrence of a recurring series.
+     * 1 for one occurrence of a recurring series; 2 for a series' master that
+     * is mirrored as it is because its occurrences have not been read yet.
      */
     recurrence_instance: number;
     /**

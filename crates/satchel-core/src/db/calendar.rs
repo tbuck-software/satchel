@@ -65,7 +65,8 @@ pub struct CalendarEventRecord {
     pub collection_href: Option<String>,
     /// 1 when the provider does not let this account change the event.
     pub read_only: i64,
-    /// 1 for one occurrence of a recurring series.
+    /// 1 for one occurrence of a recurring series; 2 for a series' master that
+    /// is mirrored as it is because its occurrences have not been read yet.
     pub recurrence_instance: i64,
     /// 1 when the description is formatted text the editor cannot keep.
     pub rich_description: i64,
@@ -669,6 +670,23 @@ impl<'a> CalendarRepository<'a> {
         .fetch_optional(&mut *connection)
         .await?
         .ok_or(CalendarError::EventNotFound)
+    }
+
+    /// Mark a stored provider row as the master of a series (see
+    /// `CalendarEventRecord::recurrence_instance`): it may only be changed as a whole.
+    pub async fn mark_series_master(
+        &self,
+        account_id: &str,
+        id: &str,
+    ) -> Result<CalendarEventRecord, CalendarError> {
+        sqlx::query(
+            "UPDATE calendar_events SET recurrence_instance = 2 WHERE account_id = ? AND id = ?",
+        )
+        .bind(account_id)
+        .bind(id)
+        .execute(self.pool)
+        .await?;
+        self.get_event(account_id, id).await
     }
 
     pub async fn get_event(

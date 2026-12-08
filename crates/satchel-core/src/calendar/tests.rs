@@ -1679,3 +1679,271 @@ async fn a_weekly_series_across_daylight_saving_keeps_its_local_time_through_edi
         "{shifted}"
     );
 }
+
+/// A mirrored provider row that stands for a whole series, as a failed follow-up sync leaves it.
+async fn provider_master(pool: &SqlitePool, source: &str) -> String {
+    sqlx::query("INSERT INTO calendar_events (id, account_id, uid, title, starts_at, ends_at, all_day, attendees_json, source, remote_href, collection_href, recurrence_instance, created_at, updated_at)
+         VALUES ('m1', 'a', 'm1@x', 'Series', '2031-01-01T10:00:00Z', '2031-01-01T11:00:00Z', 0, '[]', ?, 'm1/primary', 'primary', 0, 'now', 'now')")
+        .bind(source)
+        .execute(pool)
+        .await
+        .unwrap();
+    let marked = CalendarRepository::new(pool)
+        .mark_series_master("a", "m1")
+        .await
+        .unwrap();
+    assert_eq!(marked.recurrence_instance, 2);
+    marked.id
+}
+
+#[tokio::test]
+async fn a_provider_series_master_is_only_changed_or_deleted_as_a_whole() {
+    for source in ["google", "outlook"] {
+        let pool = pool().await;
+        let queue = SyncQueue::new();
+        let id = provider_master(&pool, source).await;
+        for scope in [
+            None,
+            Some(RecurrenceScope::This),
+            Some(RecurrenceScope::Following),
+        ] {
+            let error = delete_event(&pool, &queue, &id, scope).await.unwrap_err();
+            let expected = match scope {
+                None => "backend.errors.calendarScopeRequired",
+                Some(RecurrenceScope::Following) => {
+                    "backend.errors.calendarFollowingRemoteUnsupported"
+                }
+                _ => "backend.errors.calendarOccurrenceInvalid",
+            };
+            assert!(
+                matches!(error, SaveError::Validation(key) if key == expected),
+                "{source} {scope:?}: {error}"
+            );
+        }
+        // The default scope of an edit is one event: refused as well.
+        let mut edit = input();
+        edit.id = Some(id.clone());
+        edit.attendees.clear();
+        let error = save_event(&pool, &queue, edit).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SaveError::Validation("backend.errors.calendarOccurrenceInvalid")
+            ),
+            "{source}: {error}"
+        );
+        // The row is still there.
+        assert!(CalendarRepository::new(&pool)
+            .get_event("a", &id)
+            .await
+            .is_ok());
+    }
+}
+
+#[tokio::test]
+async fn a_stale_occurrence_id_never_reaches_an_override_an_exdate_or_the_resource() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(4)).await.unwrap();
+    let events = listed(&pool).await;
+    let master: String = sqlx::query_scalar("SELECT id FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let before = series_raw(&pool).await;
+    // One hour off the series: not a member.
+    let first = DateTime::parse_from_rfc3339(&events[1].starts_at)
+        .unwrap()
+        .with_timezone(&Utc);
+    let stale = series::occurrence_id(
+        &master,
+        &(first + Duration::hours(1))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+    );
+    let mut edit = occurrence(&events, 1, RecurrenceScope::This);
+    edit.id = Some(stale.clone());
+    edit.expected_updated_at = None;
+    assert!(matches!(
+        save_event(&pool, &queue, edit).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarOccurrenceInvalid"
+        ))
+    ));
+    for scope in [RecurrenceScope::This, RecurrenceScope::Following] {
+        assert!(matches!(
+            delete_event(&pool, &queue, &stale, Some(scope)).await,
+            Err(SaveError::Validation(
+                "backend.errors.calendarOccurrenceInvalid"
+            ))
+        ));
+    }
+    assert_eq!(series_raw(&pool).await, before);
+    assert_eq!(listed(&pool).await.len(), 4);
+
+    // An occurrence id of an event that no longer repeats never deletes it.
+    save_event(&pool, &queue, {
+        let mut single = input();
+        single.id = None;
+        single
+    })
+    .await
+    .unwrap();
+    let single: String = sqlx::query_scalar("SELECT id FROM calendar_events WHERE id <> ?")
+        .bind(&master)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let id = series::occurrence_id(&single, "2026-03-28T10:00:00Z");
+    assert!(matches!(
+        delete_event(&pool, &queue, &id, Some(RecurrenceScope::This)).await,
+        Err(SaveError::Validation(
+            "backend.errors.calendarOccurrenceInvalid"
+        ))
+    ));
+    assert!(CalendarRepository::new(&pool)
+        .get_event("a", &single)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn all_events_carries_only_what_the_edit_changed_not_the_occurrences_exceptions() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    let mut series = series_input(3);
+    series.location = Some("Room A".into());
+    save_event(&pool, &queue, series).await.unwrap();
+    let events = listed(&pool).await;
+    // The second occurrence meets in Room B.
+    let mut exception = occurrence(&events, 1, RecurrenceScope::This);
+    exception.location = Some("Room B".into());
+    save_event(&pool, &queue, exception).await.unwrap();
+    let events = listed(&pool).await;
+    assert_eq!(events[1].location.as_deref(), Some("Room B"));
+    // Renaming that occurrence for everyone leaves the master in Room A.
+    let mut rename = occurrence(&events, 1, RecurrenceScope::All);
+    rename.location = events[1].location.clone();
+    rename.title = "Renamed".into();
+    rename.expected_updated_at = None;
+    save_event(&pool, &queue, rename).await.unwrap();
+    let after = listed(&pool).await;
+    assert_eq!(after[0].title, "Renamed");
+    assert_eq!(after[0].location.as_deref(), Some("Room A"));
+    assert_eq!(after[2].location.as_deref(), Some("Room A"));
+    assert_eq!(after[1].location.as_deref(), Some("Room B"));
+}
+
+#[tokio::test]
+async fn an_occurrence_moved_earlier_can_still_be_renamed() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(6)).await.unwrap();
+    let events = listed(&pool).await;
+    // The fifth occurrence moves back to the day of the second, an hour later.
+    let mut moved = occurrence(&events, 4, RecurrenceScope::This);
+    let target = DateTime::parse_from_rfc3339(&events[1].starts_at).unwrap() + Duration::hours(1);
+    moved.starts_at = target.to_rfc3339();
+    moved.ends_at = (target + Duration::minutes(30)).to_rfc3339();
+    save_event(&pool, &queue, moved).await.unwrap();
+    let events = listed(&pool).await;
+    let shown = events
+        .iter()
+        .find(|event| {
+            event.starts_at
+                == target
+                    .with_timezone(&Utc)
+                    .to_rfc3339()
+                    .replace("+00:00", "Z")
+        })
+        .expect("the moved occurrence is listed at its new time")
+        .clone();
+    let mut rename = EventInput {
+        id: Some(shown.id.clone()),
+        title: "Renamed".into(),
+        starts_at: shown.starts_at.clone(),
+        ends_at: shown.ends_at.clone(),
+        scope: RecurrenceScope::This,
+        reminders: None,
+        recurrence: None,
+        ..series_input(1)
+    };
+    rename.expected_updated_at = None;
+    save_event(&pool, &queue, rename).await.unwrap();
+    let after = listed(&pool).await;
+    let renamed = after.iter().find(|event| event.id == shown.id).unwrap();
+    assert_eq!(renamed.title, "Renamed");
+    assert_eq!(renamed.starts_at, shown.starts_at);
+}
+
+#[tokio::test]
+async fn a_timed_override_of_an_all_day_series_is_listed_as_timed() {
+    let pool = pool().await;
+    create_event(&pool, input()).await;
+    let day = (Utc::now() + Duration::days(3)).date_naive();
+    let (first, second, third) = (day, day + Duration::days(1), day + Duration::days(2));
+    let date = |day: chrono::NaiveDate| day.format("%Y%m%d").to_string();
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART;VALUE=DATE:{}\r\nDTEND;VALUE=DATE:{}\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Offsite\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;VALUE=DATE:{}\r\nDTSTART:{}T140000Z\r\nDTEND:{}T150000Z\r\nSUMMARY:Offsite\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        date(first),
+        date(second),
+        date(second),
+        date(second),
+        date(second),
+    );
+    sqlx::query("UPDATE calendar_events SET uid = 's', all_day = 1, starts_at = ?, ends_at = ?, raw_ics = ? WHERE id = 'event'")
+        .bind(first.to_string())
+        .bind(second.to_string())
+        .bind(&raw)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let events = listed(&pool).await;
+    assert_eq!(events.len(), 3);
+    let flags: Vec<(i64, String)> = events
+        .iter()
+        .map(|event| (event.all_day, event.starts_at.clone()))
+        .collect();
+    assert_eq!(flags[0], (1, first.to_string()));
+    assert_eq!(flags[1], (0, format!("{second}T14:00:00Z")));
+    assert_eq!(flags[2], (1, third.to_string()));
+}
+
+#[test]
+fn a_finite_series_gets_a_timezone_through_its_last_occurrence() {
+    assert_eq!(series_last_year("FREQ=YEARLY;COUNT=20", 2026), 2045);
+    assert_eq!(series_last_year("FREQ=DAILY;COUNT=800", 2026), 2029);
+    assert_eq!(
+        series_last_year("FREQ=WEEKLY;INTERVAL=2;COUNT=60", 2026),
+        2029
+    );
+    assert_eq!(
+        series_last_year("FREQ=YEARLY;UNTIL=20400101T000000Z", 2026),
+        2040
+    );
+    // A series that never ends keeps the decade.
+    assert_eq!(series_last_year("FREQ=DAILY", 2026), 2036);
+
+    let zone = chrono_tz::Africa::Casablanca;
+    let start = Utc.with_ymd_and_hms(2026, 3, 1, 9, 0, 0).unwrap();
+    let ics = build_request_ics(
+        "u@x",
+        "Yearly",
+        None,
+        None,
+        start,
+        start + Duration::hours(1),
+        false,
+        "me@example.com",
+        None,
+        &[],
+        &NewSeries {
+            rrule: Some("FREQ=YEARLY;COUNT=20".into()),
+            zone,
+            reminders: &[],
+        },
+    );
+    let timezone = &ics[ics.find("BEGIN:VTIMEZONE").unwrap()..ics.find("END:VTIMEZONE").unwrap()];
+    assert!(!timezone.contains("RRULE"), "{timezone}");
+    assert!(timezone.contains("DTSTART:2037"), "{timezone}");
+}

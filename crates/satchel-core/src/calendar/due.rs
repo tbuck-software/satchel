@@ -59,6 +59,8 @@ struct Start {
     starts_at: String,
     ends_at: String,
     event_id: String,
+    /// An override may be a date where its series has times, or the reverse.
+    all_day: bool,
     /// The occurrence's own alarms when it has an override VEVENT (possibly none).
     alarms: Option<Vec<i64>>,
 }
@@ -113,7 +115,8 @@ fn starts(row: &Candidate, now: DateTime<Utc>) -> Vec<Start> {
                     .and_then(|block| crate::email::calendar::override_fields(block).recurrence_id)
                     .unwrap_or_else(|| occurrence.starts_at.clone());
                 Some(Start {
-                    at: instant(&occurrence.starts_at, all_day)?,
+                    at: instant(&occurrence.starts_at, occurrence.all_day)?,
+                    all_day: occurrence.all_day,
                     event_id: series::occurrence_id(&row.id, &key),
                     key,
                     alarms: occurrence.override_event.as_deref().map(override_alarms),
@@ -130,6 +133,7 @@ fn starts(row: &Candidate, now: DateTime<Utc>) -> Vec<Start> {
             starts_at: row.starts_at.clone(),
             ends_at: row.ends_at.clone(),
             event_id: row.id.clone(),
+            all_day,
             alarms: None,
         }],
         None => Vec::new(),
@@ -187,7 +191,7 @@ async fn claim_row(
                     location: row.location.clone(),
                     starts_at: start.starts_at.clone(),
                     ends_at: start.ends_at.clone(),
-                    all_day: row.all_day == 1,
+                    all_day: start.all_day,
                     minutes: *lead,
                     claimed: vec![ClaimKey {
                         log_id: log_id.clone(),
@@ -306,7 +310,9 @@ pub async fn claim_due(
         let full = rows.len() as i64 == BATCH;
         for mut row in rows {
             let alarms = reminders::parse_valarms(row.raw_ics.as_deref().unwrap_or_default());
-            if alarms.is_empty() {
+            // An override may carry the only alarms of a series.
+            let raw = row.raw_ics.as_deref().unwrap_or_default();
+            if alarms.is_empty() && !raw.contains("RECURRENCE-ID") {
                 continue;
             }
             row.reminders_json = Some(reminders::to_json(&alarms));
@@ -790,5 +796,42 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].event_id, "inv-mine");
         assert_eq!(due[0].minutes, 10);
+    }
+
+    #[tokio::test]
+    async fn an_imported_series_with_alarms_only_on_an_override_still_reminds() {
+        let pool = pool().await;
+        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:inv\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nEND:VEVENT\r\n{OVERRIDE_UID}BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", OVERRIDE_UID = OVERRIDE.replace("UID:s", "UID:inv"));
+        sqlx::query("INSERT INTO calendar_invites (id, account_id, uid, summary, starts_at, ends_at, rsvp_status, raw_ics, created_at, updated_at) VALUES ('inv-1', 'a', 'inv', 'Standup', '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z', 'accepted', ?, '', '')")
+            .bind(&raw)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let due = claim_due(&pool, at("2026-12-08T09:31:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].minutes, 30);
+        // The invitation's id and the occurrence travel in one id the UI splits.
+        assert_eq!(due[0].event_id, "inv-1#occ:2026-12-08T10:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn a_timed_override_of_an_all_day_series_fires_at_its_own_time() {
+        let pool = pool().await;
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208\r\nRRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Offsite\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;VALUE=DATE:20261209\r\nDTSTART:20261209T140000Z\r\nDTEND:20261209T150000Z\r\nSUMMARY:Offsite\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:PT0S\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let mut row = event("s", "2026-12-07", "2026-12-08", Some(raw));
+        row.all_day = true;
+        row.reminders_json = Some("[]");
+        CalendarRepository::new(&pool)
+            .upsert_event(row)
+            .await
+            .unwrap();
+        // Not at local midnight of that day ...
+        let midnight = instant("2026-12-09", true).unwrap();
+        assert!(claim_due(&pool, midnight).await.unwrap().is_empty());
+        // ... but at 14:00, as the timed occurrence it is.
+        let due = claim_due(&pool, at("2026-12-09T14:00:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(!due[0].all_day);
+        assert_eq!(due[0].starts_at, "2026-12-09T14:00:00Z");
     }
 }

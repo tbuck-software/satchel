@@ -518,6 +518,8 @@ pub async fn show_calendar_reminder(
     }
     let _ = (event_id, occurrence);
     show_notification_with_id(app, title, body, Some(notification_id))?;
+    // Known limit: on Linux the plugin cannot confirm that the notification
+    // daemon accepted it, so `Shown` there means dispatched, not displayed.
     Ok(ReminderDelivery::Shown)
 }
 

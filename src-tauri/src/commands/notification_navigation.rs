@@ -89,13 +89,14 @@ pub fn focus_target(app: &tauri::AppHandle, target: NotificationTarget) {
     }
 }
 
-/// A calendar reminder click rides the same pending slot; `thread_id` holds the event id.
-pub fn focus_calendar_event(app: &tauri::AppHandle, event_id: String) {
+/// A calendar reminder click rides the same pending slot: `thread_id` holds the
+/// event (or invitation) id and `message_id` the occurrence's displayed start.
+pub fn focus_calendar_event(app: &tauri::AppHandle, event_id: String, starts_at: Option<String>) {
     focus_target(
         app,
         NotificationTarget {
             thread_id: event_id,
-            message_id: None,
+            message_id: starts_at,
             action: NotificationAction::Calendar,
         },
     );

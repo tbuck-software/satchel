@@ -546,20 +546,24 @@ pub async fn delete_event(
         ));
     }
     match remote.source.as_str() {
-        // Provider rows are single instances: an omitted scope stays on this one.
-        "outlook" => {
-            let scope = scope.unwrap_or(RecurrenceScope::This);
-            return outlook::delete(pool, &remote, &edit, scope).await;
-        }
-        "google" => {
-            let scope = scope.unwrap_or(RecurrenceScope::This);
-            return google::delete(pool, &remote, &edit, scope).await;
-        }
+        // An omitted scope stays on one occurrence; a series master needs an explicit All.
+        "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,
+        "google" => return google::delete(pool, &remote, &edit, scope).await,
         _ => {}
     }
     if remote.source == "caldav" || remote.source == "local" {
+        let series = match edit.raw_ics.as_deref() {
+            Some(raw) => ics_series::is_series(raw, &edit.event.uid)?,
+            None => false,
+        };
+        // An occurrence id of something that no longer repeats never deletes the resource.
+        if occurrence.is_some() && !series {
+            return Err(SaveError::Validation(
+                "backend.errors.calendarOccurrenceInvalid",
+            ));
+        }
         if let Some(raw) = edit.raw_ics.as_deref() {
-            if ics_series::is_series(raw, &edit.event.uid)? {
+            if series {
                 let account = AccountRepository::new(pool)
                     .calendar_connection(&remote.account_id)
                     .await?;
@@ -657,57 +661,64 @@ fn expand_series(
     raw: &str,
     after: DateTime<Utc>,
 ) -> Option<Vec<CalendarEventRecord>> {
-    let all_day = event.all_day == 1;
     let occurrences = crate::email::calendar::recurrence_occurrences_within(
         raw,
         after,
         EXPAND_LIMIT,
         EXPAND_HORIZON_DAYS,
     )?;
-    let day = |text: &str| text.get(..10).unwrap_or(text).to_string();
     Some(
         occurrences
-            .into_iter()
-            .map(|occurrence| {
-                let replaced = occurrence
-                    .override_event
-                    .as_deref()
-                    .map(crate::email::calendar::override_fields);
-                let key = replaced
-                    .as_ref()
-                    .and_then(|fields| fields.recurrence_id.clone())
-                    .unwrap_or_else(|| occurrence.starts_at.clone());
-                let mut row = event.clone();
-                row.id = series::occurrence_id(&event.id, &key);
-                row.recurrence_instance = 1;
-                if all_day {
-                    row.starts_at = day(&occurrence.starts_at);
-                    row.ends_at = day(&occurrence.ends_at);
-                } else {
-                    row.starts_at = occurrence.starts_at;
-                    row.ends_at = occurrence.ends_at;
-                }
-                // An override is a complete VEVENT: its alarms, none included,
-                // are the occurrence's own.
-                if let Some(block) = occurrence.override_event.as_deref() {
-                    row.reminders_json =
-                        Some(reminders::to_json(&reminders::parse_event_alarms(block)));
-                }
-                if let Some(fields) = replaced {
-                    if let Some(title) = fields.summary {
-                        row.title = title;
-                    }
-                    if fields.description.is_some() {
-                        row.description = fields.description;
-                    }
-                    if fields.location.is_some() {
-                        row.location = fields.location;
-                    }
-                }
-                row
-            })
+            .iter()
+            .map(|occurrence| shown_occurrence(event, occurrence))
             .collect(),
     )
+}
+
+/// The row the grid shows for one occurrence of a series: the master's fields,
+/// replaced by what the occurrence's override says, at the override's own
+/// time and date type.
+pub(crate) fn shown_occurrence(
+    event: &CalendarEventRecord,
+    occurrence: &crate::email::calendar::RecurrenceOccurrence,
+) -> CalendarEventRecord {
+    let day = |text: &str| text.get(..10).unwrap_or(text).to_string();
+    let replaced = occurrence
+        .override_event
+        .as_deref()
+        .map(crate::email::calendar::override_fields);
+    let key = replaced
+        .as_ref()
+        .and_then(|fields| fields.recurrence_id.clone())
+        .unwrap_or_else(|| occurrence.starts_at.clone());
+    let mut row = event.clone();
+    row.id = series::occurrence_id(&event.id, &key);
+    row.recurrence_instance = 1;
+    row.all_day = i64::from(occurrence.all_day);
+    if occurrence.all_day {
+        row.starts_at = day(&occurrence.starts_at);
+        row.ends_at = day(&occurrence.ends_at);
+    } else {
+        row.starts_at = occurrence.starts_at.clone();
+        row.ends_at = occurrence.ends_at.clone();
+    }
+    // An override is a complete VEVENT: its alarms, none included, are the
+    // occurrence's own.
+    if let Some(block) = occurrence.override_event.as_deref() {
+        row.reminders_json = Some(reminders::to_json(&reminders::parse_event_alarms(block)));
+    }
+    if let Some(fields) = replaced {
+        if let Some(title) = fields.summary {
+            row.title = title;
+        }
+        if fields.description.is_some() {
+            row.description = fields.description;
+        }
+        if fields.location.is_some() {
+            row.location = fields.location;
+        }
+    }
+    row
 }
 
 /// Answer an invitation on a provider calendar as the account itself.
@@ -734,10 +745,103 @@ pub async fn respond_to_event(
     }
 }
 
+/// The scope a change to a provider row really has. A mirrored series master (2)
+/// is changed as a whole only; an occurrence (1) takes what was asked; anything
+/// else is one event.
+pub(crate) fn provider_scope(
+    instance: i64,
+    scope: Option<RecurrenceScope>,
+) -> Result<RecurrenceScope, SaveError> {
+    match (instance, scope) {
+        (2, Some(RecurrenceScope::All)) => Ok(RecurrenceScope::All),
+        (2, Some(_)) => Err(SaveError::Validation(
+            "backend.errors.calendarOccurrenceInvalid",
+        )),
+        (2, None) => Err(SaveError::Validation(
+            "backend.errors.calendarScopeRequired",
+        )),
+        (1, scope) => Ok(scope.unwrap_or(RecurrenceScope::This)),
+        _ => Ok(RecurrenceScope::This),
+    }
+}
+
 /// An occurrence as the grid shows it and as the editor returns it.
 pub(crate) struct Shown {
     pub shown: (DateTime<Utc>, DateTime<Utc>),
     pub edited: (DateTime<Utc>, DateTime<Utc>),
+}
+
+/// The text, date type and reminders of an event as a row holds them.
+pub(crate) struct Values {
+    pub title: String,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub all_day: bool,
+    pub reminders: Vec<i64>,
+}
+
+impl Values {
+    pub fn of(event: &CalendarEventRecord) -> Self {
+        Self {
+            title: event.title.clone(),
+            description: event.description.clone(),
+            location: event.location.clone(),
+            all_day: event.all_day == 1,
+            reminders: reminders::from_json(event.reminders_json.as_deref()).unwrap_or_default(),
+        }
+    }
+}
+
+/// What an edit of a shown occurrence writes to the series' master: only what
+/// differs from the occurrence as shown. Whatever the occurrence overrides
+/// (its own room, say) stays out of the master.
+pub(crate) struct Carried {
+    pub title: String,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub all_day: bool,
+    /// `None` leaves the master's reminders alone.
+    pub reminders: Option<Vec<i64>>,
+}
+
+pub(crate) fn carried(plan: &Plan<'_>, shown: &Values, master: &Values) -> Carried {
+    fn text(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|text| !text.is_empty())
+    }
+    let pick = |edited: &Option<String>, was: &Option<String>, own: &Option<String>| {
+        if text(edited.as_deref()) == text(was.as_deref()) {
+            own.clone()
+        } else {
+            edited.clone()
+        }
+    };
+    let mut wanted = plan.reminders.clone();
+    let mut was = shown.reminders.clone();
+    was.sort_unstable();
+    was.dedup();
+    if let Some(wanted) = wanted.as_mut() {
+        wanted.sort_unstable();
+        wanted.dedup();
+    }
+    Carried {
+        title: if plan.title == shown.title.trim() {
+            master.title.clone()
+        } else {
+            plan.title.to_string()
+        },
+        description: pick(
+            &plan.input.description,
+            &shown.description,
+            &master.description,
+        ),
+        location: pick(&plan.input.location, &shown.location, &master.location),
+        all_day: if plan.input.all_day == shown.all_day {
+            master.all_day
+        } else {
+            plan.input.all_day
+        },
+        reminders: wanted.filter(|wanted| *wanted != was),
+    }
 }
 
 /// The master's start and end after an edit of one shown occurrence applies
@@ -878,14 +982,34 @@ pub(crate) struct NewSeries<'a> {
     pub reminders: &'a [i64],
 }
 
-/// The year a rule's last occurrence falls in (UNTIL), or a decade on for a
-/// series that has no end the rule states.
+/// The year a rule's last occurrence falls in: from UNTIL, or from COUNT times
+/// the frequency and interval; a decade on for a series that never ends.
 fn series_last_year(rrule: &str, first: i32) -> i32 {
-    rrule
-        .split(';')
-        .find_map(|part| part.strip_prefix("UNTIL="))
-        .and_then(|until| until.get(..4)?.parse().ok())
-        .unwrap_or(first + 10)
+    let part = |name: &str| {
+        rrule
+            .split(';')
+            .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+    };
+    if let Some(year) = part("UNTIL").and_then(|until| until.get(..4)?.parse().ok()) {
+        return year;
+    }
+    let Some(count) = part("COUNT").and_then(|count| count.parse::<i64>().ok()) else {
+        return first + 10;
+    };
+    let interval = part("INTERVAL")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let steps = (count - 1).max(0).saturating_mul(interval);
+    let years = match part("FREQ").map(str::to_ascii_uppercase).as_deref() {
+        Some("YEARLY") => steps,
+        Some("MONTHLY") => steps / 12 + 1,
+        Some("WEEKLY") => steps * 7 / 365 + 1,
+        Some("DAILY") => steps / 365 + 1,
+        _ => 10,
+    };
+    // The tz database ends in 2037; a longer series gains nothing from more.
+    first + i32::try_from(years.clamp(0, 200)).unwrap_or(200)
 }
 
 pub(crate) fn build_request_ics(

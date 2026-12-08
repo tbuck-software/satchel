@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 use super::{
-    normalize_attendees, parse_calendar_time, reminders, rescheduled_master, Plan, RecurrenceScope,
-    SaveError, Shown,
+    carried, normalize_attendees, parse_calendar_time, provider_scope, reminders,
+    rescheduled_master, Plan, RecurrenceScope, SaveError, Shown, Values,
 };
 use crate::db::calendar::{
     outlook_event_write, CalendarError, CalendarEventEditState, CalendarEventRecord,
@@ -23,7 +23,6 @@ const CHANGED_REMOTELY: &str = "backend.errors.outlookEventChangedRemotely";
 const READ_ONLY: &str = "backend.errors.calendarEventReadOnly";
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 const UNAVAILABLE: &str = "backend.errors.calendarRemoteUnavailable";
-
 async fn resync(pool: &SqlitePool, account_id: &str) {
     if let Err(error) = graph::sync_account(pool, account_id).await {
         tracing::warn!(%error, account_id, "Outlook calendar resync after a write failed");
@@ -138,7 +137,14 @@ async fn series_written(
     {
         Ok(first) => Ok(first),
         // Not read yet: show the master until the next sync replaces it.
-        Err(_) => mirror(pool, account_id, written, None).await,
+        Err(_) => {
+            let master = mirror(pool, account_id, written, None).await?;
+            // Only a series' master may stand in for its occurrences.
+            CalendarRepository::new(pool)
+                .mark_series_master(account_id, &master.id)
+                .await
+                .map_err(SaveError::RemoteCommittedLocalFailed)
+        }
     }
 }
 
@@ -160,7 +166,8 @@ pub(super) async fn save_edit(
         return Err(SaveError::Validation(UNSUPPORTED));
     }
     let (remote_id, calendar_id) = remote_ids(existing)?;
-    if event.recurrence_instance == 1 && plan.input.scope != RecurrenceScope::This {
+    let scope = provider_scope(event.recurrence_instance, Some(plan.input.scope))?;
+    if event.recurrence_instance >= 1 && scope != RecurrenceScope::This {
         if let Some(master) = master_of(pool, account_id, remote_id).await? {
             return save_series(pool, plan, existing, &master, calendar_id).await;
         }
@@ -302,7 +309,27 @@ async fn save_series(
         reminder: reminders::from_json(mapped.reminders_json.as_deref())
             .and_then(|minutes| minutes.first().copied()),
     };
+    // Only what the edit changed against the occurrence goes to the master.
+    let kept = carried(
+        plan,
+        &Values::of(event),
+        &Values {
+            title: mapped.title.clone(),
+            description: mapped.description.clone(),
+            location: mapped.location.clone(),
+            all_day: mapped.all_day,
+            reminders: reminders::from_json(mapped.reminders_json.as_deref()).unwrap_or_default(),
+        },
+    );
     let mut fields = fields(plan, start, end, recurrence);
+    fields.title = &kept.title;
+    fields.description = kept.description.as_deref();
+    fields.location = kept.location.as_deref();
+    fields.all_day = kept.all_day;
+    fields.reminder = kept
+        .reminders
+        .as_ref()
+        .map(|minutes| minutes.first().copied());
     fields.zone = Some(series_zone);
     if graph::changes_rich_description(&view, &fields) {
         return Err(SaveError::Validation(
@@ -367,18 +394,14 @@ pub(super) async fn delete(
     pool: &SqlitePool,
     remote: &CalendarEventSyncState,
     edit: &CalendarEventEditState,
-    scope: RecurrenceScope,
+    scope: Option<RecurrenceScope>,
 ) -> Result<(), SaveError> {
     if remote.read_only == 1 {
         return Err(SaveError::Validation(READ_ONLY));
     }
     let account_id = &remote.account_id;
+    let scope = provider_scope(edit.event.recurrence_instance, scope)?;
     let (remote_id, _) = remote_ids(edit)?;
-    let scope = if edit.event.recurrence_instance == 1 {
-        scope
-    } else {
-        RecurrenceScope::This
-    };
     let result = if scope == RecurrenceScope::This {
         graph::delete_event(pool, account_id, remote_id, remote.remote_etag.as_deref()).await
     } else {
