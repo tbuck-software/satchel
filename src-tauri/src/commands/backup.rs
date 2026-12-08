@@ -1079,9 +1079,13 @@ async fn vet_import_row(
     }
     match table {
         "accounts" => {
+            // Allowing a local address is a choice made on this device.
+            row.remove("feed_local_host");
             if text(row, "kind").as_deref() == Some("rss") {
-                let valid = text(row, "email")
-                    .is_some_and(|url| crate::commands::sources::validate_feed_url(&url).is_ok());
+                // A LAN feed comes along, but is not read until it is allowed.
+                let valid = text(row, "email").is_some_and(|url| {
+                    crate::commands::sources::validate_feed_url(&url, true).is_ok()
+                });
                 if !valid {
                     if let Some(id) = text(row, "id") {
                         skipped.accounts.insert(id);
@@ -3439,6 +3443,34 @@ mod tests {
                     .unwrap();
             assert!(found.is_none(), "{table}/{id} was imported");
         }
+    }
+
+    #[tokio::test]
+    async fn an_imported_feed_never_brings_a_local_network_permission() {
+        let pool = migrated_pool().await;
+        let export = export_with(vec![(
+            "accounts",
+            vec![vec![
+                ("id", Some("nas")),
+                ("display_name", Some("NAS")),
+                ("email", Some("http://192.168.1.5/feed")),
+                ("provider", Some("rss")),
+                ("kind", Some("rss")),
+                ("config", Some("{}")),
+                ("credentials_ref", Some("")),
+                ("feed_local_host", Some("192.168.1.5")),
+                ("created_at", Some("")),
+                ("updated_at", Some("")),
+            ]],
+        )]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!(outcome.rows, 1);
+        let host: Option<String> =
+            sqlx::query_scalar("SELECT feed_local_host FROM accounts WHERE id = 'nas'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(host, None);
     }
 
     #[tokio::test]

@@ -49,6 +49,7 @@ async fn source_ingest_is_idempotent_and_uses_unified_threads() {
             identity: "ci".into(),
             color: None,
             config: serde_json::json!({}),
+            allow_local_network: false,
         },
     )
     .await
@@ -109,6 +110,7 @@ async fn concurrent_source_ingest_returns_one_create_and_one_dedup() {
             identity: "concurrent-ci".into(),
             color: None,
             config: serde_json::json!({}),
+            allow_local_network: false,
         },
     )
     .await
@@ -169,6 +171,7 @@ async fn source_payload_limit_is_enforced() {
             identity: "job".into(),
             color: None,
             config: serde_json::json!({}),
+            allow_local_network: false,
         },
     )
     .await
@@ -209,6 +212,7 @@ async fn successful_webhook_ingest_publishes_the_existing_incoming_event() {
             identity: "monitoring".into(),
             color: None,
             config: serde_json::json!({"notify":true}),
+            allow_local_network: false,
         },
     )
     .await
@@ -304,6 +308,7 @@ async fn rss_initial_watermark_subsequent_item_and_conditional_get_work_end_to_e
             identity: format!("http://feed.test:{}/feed", address.port()),
             color: None,
             config: serde_json::json!({"poll_minutes":30,"notify":false}),
+            allow_local_network: false,
         },
     )
     .await
@@ -373,6 +378,7 @@ async fn feed(
             identity: "https://feed.test/rss".into(),
             color: None,
             config,
+            allow_local_network: false,
         },
     )
     .await
@@ -437,6 +443,7 @@ async fn a_new_feed_stays_out_of_the_inbox_until_asked() {
         notify: None,
         deliver_to_inbox: Some(deliver),
         paused: None,
+        allow_local_network: None,
     };
     let smart_total = |pool: sqlx::SqlitePool| async move {
         satchel_core::db::threads::ThreadRepository::new(&pool)
@@ -506,6 +513,7 @@ async fn the_list_reports_the_decrypted_settings_and_updates_keep_the_rest() {
             notify: None,
             deliver_to_inbox: None,
             paused: Some(true),
+            allow_local_network: None,
         },
     )
     .await
@@ -551,6 +559,7 @@ async fn a_malformed_item_does_not_block_the_others() {
             identity: format!("http://feed.test:{}/feed", address.port()),
             color: None,
             config: serde_json::json!({}),
+            allow_local_network: false,
         },
     )
     .await
@@ -632,6 +641,7 @@ async fn the_delivery_switch_leaves_trash_and_archive_alone() {
                 notify: None,
                 deliver_to_inbox: Some(deliver),
                 paused: None,
+                allow_local_network: None,
             },
         )
         .await
@@ -676,6 +686,7 @@ async fn concurrent_edits_of_different_fields_both_survive() {
         notify,
         deliver_to_inbox: None,
         paused,
+        allow_local_network: None,
     };
     let (a, b) = tokio::join!(
         update_source_inner(&pool, edit(Some(true), None)),
@@ -778,6 +789,7 @@ async fn a_storage_failure_keeps_the_checkpoint_so_the_next_poll_retries() {
             identity: format!("http://feed.test:{}/feed", address.port()),
             color: None,
             config: serde_json::json!({}),
+            allow_local_network: false,
         },
     )
     .await
@@ -899,4 +911,160 @@ async fn an_unreadable_config_still_announces_the_committed_article() {
     let mut rx = events.subscribe();
     publish_source_event(&pool, &events, &source.id, &article, &result).await;
     assert!(matches!(rx.try_recv(), Ok(AppEvent::ThreadsUpdated(_))));
+}
+
+/// Serves `replies` in order on loopback, one connection each.
+async fn local_server(replies: Vec<String>) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        for reply in replies {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buffer = [0u8; 2048];
+            let _ = socket.read(&mut buffer).await;
+            let _ = socket.write_all(reply.as_bytes()).await;
+        }
+    });
+    port
+}
+
+fn ok_feed() -> String {
+    let body = "<rss><channel><item><title>Local</title><guid>1</guid></item></channel></rss>";
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn redirect(location: &str) -> String {
+    format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+async fn local_feed(
+    pool: &sqlx::SqlitePool,
+    identity: String,
+    allow_local_network: bool,
+) -> Result<satchel_lib::commands::sources::SourceDto, String> {
+    create_source_inner(
+        pool,
+        None,
+        CreateSourceInput {
+            name: "NAS".into(),
+            kind: "rss".into(),
+            identity,
+            color: None,
+            config: serde_json::json!({}),
+            allow_local_network,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_loopback_feed_needs_the_opt_in_and_then_works_over_plain_http() {
+    let pool = memory_pool().await;
+    for host in ["127.0.0.1", "localhost"] {
+        let port = local_server(vec![ok_feed()]).await;
+        let url = format!("http://{host}:{port}/feed");
+        assert_eq!(
+            local_feed(&pool, url.clone(), false).await.unwrap_err(),
+            "backend.errors.feedLocalNetworkRequired"
+        );
+        let source = local_feed(&pool, url, true).await.unwrap();
+        assert!(source.allow_local_network);
+        assert_eq!(source.last_sync_error, None, "{host}");
+        assert_eq!(source.item_count, 1, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn an_allowed_local_feed_does_not_redirect_elsewhere() {
+    use satchel_lib::commands::sources::poll_source_inner;
+    let pool = memory_pool().await;
+    for (target, expected) in [
+        ("http://localhost:9/", "backend.errors.feedTargetRejected"),
+        (
+            "http://192.168.1.1/admin",
+            "backend.errors.feedTargetRejected",
+        ),
+        (
+            "http://169.254.169.254/latest/meta-data/",
+            "backend.errors.feedTargetRejected",
+        ),
+        ("file:///etc/passwd", "backend.errors.feedRedirectRejected"),
+    ] {
+        let port = local_server(vec![redirect(target), redirect(target)]).await;
+        let source = local_feed(&pool, format!("http://127.0.0.1:{port}/feed"), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            source.last_sync_error.as_deref(),
+            Some(expected),
+            "{target}"
+        );
+        assert_eq!(
+            poll_source_inner(&pool, &source.id, None)
+                .await
+                .unwrap_err(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_opt_in_can_be_taken_back_and_given_again() {
+    use satchel_lib::commands::sources::{
+        poll_source_inner, update_source_inner, UpdateSourceInput,
+    };
+    let pool = memory_pool().await;
+    let port = local_server(vec![ok_feed(), ok_feed()]).await;
+    let source = local_feed(&pool, format!("http://127.0.0.1:{port}/feed"), true)
+        .await
+        .unwrap();
+    let allow = |allow| UpdateSourceInput {
+        id: source.id.clone(),
+        name: None,
+        color: None,
+        poll_minutes: None,
+        notify: None,
+        deliver_to_inbox: None,
+        paused: None,
+        allow_local_network: Some(allow),
+    };
+    let revoked = update_source_inner(&pool, allow(false)).await.unwrap();
+    assert!(!revoked.allow_local_network);
+    assert_eq!(
+        poll_source_inner(&pool, &source.id, None)
+            .await
+            .unwrap_err(),
+        "backend.errors.feedLocalNetworkRequired"
+    );
+    let granted = update_source_inner(&pool, allow(true)).await.unwrap();
+    assert!(granted.allow_local_network);
+    poll_source_inner(&pool, &source.id, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_permission_does_not_follow_a_changed_address() {
+    use satchel_lib::commands::sources::{list_sources_inner, poll_source_inner};
+    let pool = memory_pool().await;
+    let port = local_server(vec![ok_feed()]).await;
+    let source = local_feed(&pool, format!("http://127.0.0.1:{port}/feed"), true)
+        .await
+        .unwrap();
+    // As an import over this feed would: same row, another local host.
+    sqlx::query("UPDATE accounts SET email = 'http://192.168.1.1/feed' WHERE id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!list_sources_inner(&pool).await.unwrap()[0].allow_local_network);
+    assert_eq!(
+        poll_source_inner(&pool, &source.id, None)
+            .await
+            .unwrap_err(),
+        "backend.errors.feedLocalNetworkRequired"
+    );
 }

@@ -2100,6 +2100,15 @@ export default {
         "preview_feed": {
             "kind": "object",
             "fields": {
+                "allowLocalNetwork": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "url": {
                     "required": true,
                     "shape": {
@@ -5807,6 +5816,12 @@ export default {
         "app::commands::sources::CreateSourceInput": {
             "kind": "object",
             "fields": {
+                "allow_local_network": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "color": {
                     "required": false,
                     "shape": {
@@ -5874,6 +5889,15 @@ export default {
         "app::commands::sources::UpdateSourceInput": {
             "kind": "object",
             "fields": {
+                "allow_local_network": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "color": {
                     "required": false,
                     "shape": {

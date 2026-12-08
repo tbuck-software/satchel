@@ -8,6 +8,7 @@ use crate::{
     events::bus::{AppEvent, EventBus},
     AppState,
 };
+use satchel_core::utils::public_http::{self, FeedGuard, PublicTargetError};
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -83,6 +84,8 @@ pub struct SourceDto {
     /// Whether new items also land in the Inbox, not only in Feeds.
     pub deliver_to_inbox: bool,
     pub paused: bool,
+    /// Whether the feed may be read from the local network.
+    pub allow_local_network: bool,
     pub last_sync_at: Option<String>,
     /// A message key (encoded with its parameters when it has any).
     pub last_sync_error: Option<String>,
@@ -109,6 +112,9 @@ pub struct UpdateSourceInput {
     pub deliver_to_inbox: Option<bool>,
     #[serde(default)]
     pub paused: Option<bool>,
+    /// Allows the feed's current host on the local network, or takes it back.
+    #[serde(default)]
+    pub allow_local_network: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,6 +135,8 @@ pub struct FeedPreview {
     pub feed_url: String,
     pub title: Option<String>,
     pub items: Vec<FeedPreviewItem>,
+    /// The feed was read from the local network; subscribing needs to keep that permission.
+    pub local_network: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -142,6 +150,9 @@ pub struct CreateSourceInput {
     pub color: Option<String>,
     #[serde(default)]
     pub config: serde_json::Value,
+    /// The person confirmed that this address is on their local network.
+    #[serde(default)]
+    pub allow_local_network: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -236,7 +247,7 @@ async fn load_source(pool: &SqlitePool, id: &str) -> Result<SourceDto, String> {
 }
 
 const SOURCE_SELECT: &str = "SELECT a.id, a.display_name, a.email AS identity, a.kind, a.provider,
-    a.color, a.config, a.last_sync_at, a.last_sync_error, a.last_sync_error_at,
+    a.color, a.config, a.feed_local_host, a.last_sync_at, a.last_sync_error, a.last_sync_error_at,
     (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id
        AND t.workflow_state IN ('inbox', 'todo') AND t.unread_count > 0) AS unread_count,
     (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id) AS item_count
@@ -251,6 +262,7 @@ struct SourceRow {
     provider: String,
     color: Option<String>,
     config: String,
+    feed_local_host: Option<String>,
     last_sync_at: Option<String>,
     last_sync_error: Option<String>,
     last_sync_error_at: Option<String>,
@@ -263,7 +275,11 @@ fn source_dto(row: SourceRow) -> SourceDto {
     let settings = crate::commands::accounts::decrypt_account_config(&row.id, &row.config)
         .map(|config| feed_settings(&config))
         .unwrap_or_else(|_| feed_settings("{}"));
+    let allow_local_network = row
+        .feed_local_host
+        .is_some_and(|host| Some(host) == feed_host_of(&row.identity));
     SourceDto {
+        allow_local_network,
         id: row.id,
         display_name: row.display_name,
         identity: row.identity,
@@ -338,13 +354,27 @@ pub async fn create_source(
 
 /// Scheme and literal host of a feed URL. Names are checked again, after
 /// resolution, whenever the feed is fetched.
-pub(crate) fn validate_feed_url(url: &str) -> Result<(), String> {
+pub(crate) fn validate_feed_url(url: &str, allow_local_network: bool) -> Result<(), String> {
     let url = reqwest::Url::parse(url).map_err(|_| FEED_TARGET_REJECTED.to_string())?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(FEED_TARGET_REJECTED.into());
+    match public_http::check_feed_address(&url) {
+        Err(PublicTargetError::LocalNetwork) if allow_local_network => Ok(()),
+        result => result.map_err(feed_target_error),
     }
-    satchel_core::utils::public_http::is_public_host(&url)
-        .map_err(|_| FEED_TARGET_REJECTED.to_string())
+}
+
+fn feed_target_error(error: PublicTargetError) -> String {
+    match error {
+        PublicTargetError::Rejected => FEED_TARGET_REJECTED,
+        PublicTargetError::LocalNetwork => FEED_LOCAL_NETWORK,
+        PublicTargetError::LookupFailed => FEED_LOOKUP_FAILED,
+    }
+    .to_string()
+}
+
+fn feed_host_of(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| public_http::feed_host(&url))
 }
 
 pub async fn create_source_inner(
@@ -364,8 +394,11 @@ pub async fn create_source_inner(
     if !config.is_object() {
         config = serde_json::json!({});
     }
+    let local_host = (input.kind == "rss" && input.allow_local_network)
+        .then(|| feed_host_of(&identity))
+        .flatten();
     if input.kind == "rss" {
-        validate_feed_url(&identity)?;
+        validate_feed_url(&identity, input.allow_local_network)?;
         // New feeds stay out of the Inbox unless asked.
         if let Some(object) = config.as_object_mut() {
             object
@@ -380,9 +413,9 @@ pub async fn create_source_inner(
     };
     let folder_name = FEED_FOLDER_NAME;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?)")
+    sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at,feed_local_host) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?,?)")
         .bind(&id).bind(&name).bind(&identity).bind(&input.kind).bind(&input.kind).bind(crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?)
-        .bind(format!("source://{id}")).bind(input.color.as_deref().unwrap_or("#4cd68a")).bind(&now).bind(&now)
+        .bind(format!("source://{id}")).bind(input.color.as_deref().unwrap_or("#4cd68a")).bind(&now).bind(&now).bind(local_host)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO folders (id,account_id,name,full_path,folder_type,remote_id,message_count,unread_count,sync_enabled,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,0,0,1,0,?,?)")
         .bind(&folder_id).bind(&id).bind(folder_name).bind(folder_name).bind(folder_type).bind(&id).bind(&now).bind(&now)
@@ -459,6 +492,8 @@ pub async fn import_opml(
                     "notify": input.notify,
                     "deliver_to_inbox": input.deliver_to_inbox,
                 }),
+                // A file is not the person confirming a local address.
+                allow_local_network: false,
             },
         )
         .await;
@@ -494,8 +529,8 @@ pub async fn update_source_inner(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
-    let (kind, raw): (String, String) = sqlx::query_as(
-        "SELECT kind, config FROM accounts WHERE id = ? AND kind <> 'email' AND is_active = 1",
+    let (kind, raw, identity): (String, String, String) = sqlx::query_as(
+        "SELECT kind, config, email FROM accounts WHERE id = ? AND kind <> 'email' AND is_active = 1",
     )
     .bind(&input.id)
     .fetch_one(&mut *tx)
@@ -532,6 +567,15 @@ pub async fn update_source_inner(
         .await
         .map_err(|e| e.to_string())?;
     if kind == "rss" {
+        if let Some(allow) = input.allow_local_network {
+            let host = allow.then(|| feed_host_of(&identity)).flatten();
+            sqlx::query("UPDATE accounts SET feed_local_host = ? WHERE id = ?")
+                .bind(host)
+                .bind(&input.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         if let Some(deliver) = input.deliver_to_inbox {
             // Only the synthetic folder: a trashed or archived article lives in
             // its own folder of the same account and keeps its name.
@@ -566,8 +610,21 @@ pub async fn update_source_inner(
 /// Fetches an address and says what it is, so the form can show the feed it
 /// would subscribe to. Nothing is stored.
 #[tauri::command]
-pub async fn preview_feed(url: String) -> CommandResult<FeedPreview> {
-    Ok(preview_feed_with(url.trim(), &guarded_feed_client).await?)
+pub async fn preview_feed(
+    url: String,
+    allow_local_network: Option<bool>,
+) -> CommandResult<FeedPreview> {
+    Ok(preview_feed_guarded(url.trim(), allow_local_network == Some(true)).await?)
+}
+
+async fn preview_feed_guarded(url: &str, allow_local_network: bool) -> Result<FeedPreview, String> {
+    validate_feed_url(url, allow_local_network)?;
+    let guard = FeedGuard::new(allow_local_network.then(|| feed_host_of(url)).flatten());
+    let guard = &guard;
+    let mut preview =
+        preview_feed_with(url, &move |target| guarded_feed_client(guard, target)).await?;
+    preview.local_network = guard.stayed_local();
+    Ok(preview)
 }
 
 async fn preview_feed_with<F, Fut>(url: &str, client_for: &F) -> Result<FeedPreview, String>
@@ -575,7 +632,6 @@ where
     F: Fn(reqwest::Url) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
 {
-    validate_feed_url(url)?;
     let mut feed_url = url.to_string();
     let mut document = fetch_feed_document_with(url, None, None, FEED_DEADLINE, client_for)
         .await?
@@ -584,7 +640,6 @@ where
     if entries.is_empty() && !is_feed_document(&document.body) {
         let discovered =
             discover_feed_url(url, &document.body).ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
-        validate_feed_url(&discovered)?;
         document = fetch_feed_document_with(&discovered, None, None, FEED_DEADLINE, client_for)
             .await?
             .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
@@ -596,6 +651,7 @@ where
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry_timestamp(entry)));
     Ok(FeedPreview {
+        local_network: false,
         feed_url,
         title: feed_title(&document.body),
         items: entries
@@ -1033,7 +1089,22 @@ async fn poll_rss_with_events(
     initial: bool,
     events: Option<&EventBus>,
 ) -> Result<usize, String> {
-    poll_rss_core(pool, source_id, initial, events, &guarded_feed_client).await
+    let local_host: Option<String> =
+        sqlx::query_scalar("SELECT feed_local_host FROM accounts WHERE id=?")
+            .bind(source_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| {
+                tracing::warn!(source_id, "could not read the feed source: {error}");
+                FEED_STORAGE_FAILED.to_string()
+            })?
+            .flatten();
+    let guard = FeedGuard::new(local_host);
+    let guard = &guard;
+    poll_rss_core(pool, source_id, initial, events, &move |target| {
+        guarded_feed_client(guard, target)
+    })
+    .await
 }
 
 /// Polls with a caller-supplied client per hop: the seam tests use to reach a
@@ -1127,7 +1198,6 @@ where
     if entries.is_empty() && !is_feed_document(&document.body) {
         let discovered =
             discover_feed_url(&url, &document.body).ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
-        validate_feed_url(&discovered)?;
         document = fetch_feed_document_with(&discovered, None, None, FEED_DEADLINE, client_for)
             .await?
             .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
@@ -1136,8 +1206,10 @@ where
             return Err(FEED_NOT_A_FEED.into());
         }
         effective_url = discovered;
-        sqlx::query("UPDATE accounts SET email=?,updated_at=? WHERE id=?")
+        // A permission for another host does not move with the address.
+        sqlx::query("UPDATE accounts SET email=?,feed_local_host=CASE WHEN feed_local_host=? THEN feed_local_host END,updated_at=? WHERE id=?")
             .bind(&effective_url)
+            .bind(feed_host_of(&effective_url))
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(source_id)
             .execute(pool)
@@ -1232,6 +1304,7 @@ const FEED_MAX_REDIRECTS: usize = 5;
 const FEED_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
 
 const FEED_TARGET_REJECTED: &str = "backend.errors.feedTargetRejected";
+const FEED_LOCAL_NETWORK: &str = "backend.errors.feedLocalNetworkRequired";
 const FEED_LOOKUP_FAILED: &str = "backend.errors.feedLookupFailed";
 const FEED_REDIRECT_REJECTED: &str = "backend.errors.feedRedirectRejected";
 const FEED_TIMED_OUT: &str = "backend.errors.feedTimedOut";
@@ -1240,17 +1313,14 @@ const FEED_FETCH_FAILED: &str = "backend.errors.feedFetchFailed";
 const FEED_STORAGE_FAILED: &str = "backend.errors.feedStorageFailed";
 const FEED_TOO_LARGE: &str = "backend.errors.feedTooLarge";
 
-async fn guarded_feed_client(target: reqwest::Url) -> Result<reqwest::Client, String> {
-    satchel_core::utils::public_http::public_feed_client(&target, FEED_TIMEOUT)
+async fn guarded_feed_client(
+    guard: &FeedGuard,
+    target: reqwest::Url,
+) -> Result<reqwest::Client, String> {
+    guard
+        .client(&target, FEED_TIMEOUT)
         .await
-        .map_err(|error| match error {
-            satchel_core::utils::public_http::PublicTargetError::Rejected => {
-                FEED_TARGET_REJECTED.to_string()
-            }
-            satchel_core::utils::public_http::PublicTargetError::LookupFailed => {
-                FEED_LOOKUP_FAILED.to_string()
-            }
-        })
+        .map_err(feed_target_error)
 }
 
 /// Fetches a feed, following redirects by hand: `client_for` yields a client
@@ -1989,7 +2059,8 @@ mod tests {
                         .build()
                         .map_err(|error| error.to_string());
                 }
-                satchel_core::utils::public_http::public_feed_client(&target, FEED_TIMEOUT)
+                FeedGuard::default()
+                    .client(&target, FEED_TIMEOUT)
                     .await
                     .map_err(|_| FEED_TARGET_REJECTED.to_string())
             })
@@ -2005,10 +2076,13 @@ mod tests {
             "http://169.254.169.254/latest/meta-data/".to_string(),
             "http://192.168.1.1/feed".to_string(),
         ] {
+            let guard = &FeedGuard::default();
             assert!(
-                fetch_feed_document_with(&target, None, None, FEED_DEADLINE, &guarded_feed_client)
-                    .await
-                    .is_err(),
+                fetch_feed_document_with(&target, None, None, FEED_DEADLINE, &move |target| {
+                    guarded_feed_client(guard, target)
+                })
+                .await
+                .is_err(),
                 "{target}"
             );
         }
@@ -2142,6 +2216,7 @@ mod tests {
             notify: false,
             deliver_to_inbox: false,
             paused: false,
+            allow_local_network: false,
             last_sync_at: None,
             last_sync_error: None,
             last_sync_error_at: None,

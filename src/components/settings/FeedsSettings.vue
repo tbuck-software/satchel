@@ -16,7 +16,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useFeedsStore } from '@/stores/feeds';
 import { useFeedsManagement } from '@/stores/feedsManagement';
 import { useThreadsStore } from '@/stores/threads';
-import { translateBackendError } from '@/utils/backendErrors';
+import { backendErrorKey, translateBackendError } from '@/utils/backendErrors';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { formatMoment } from '@/utils/listTime';
 
@@ -48,6 +48,29 @@ const deliveryOptions = computed(() => [
   { value: 'feed', label: t('feeds.delivery.feedOnly') },
   { value: 'inbox', label: t('feeds.delivery.feedAndInbox') },
 ]);
+
+// ── Local network ──
+/** A local address is read only after a yes, given per feed. */
+function confirmLocalNetwork(address: string): Promise<boolean> {
+  return ask({
+    title: t('feeds.local.title'),
+    body: t('feeds.local.body', { host: hostOf(address) }),
+    confirmLabel: t('feeds.local.confirm'),
+  });
+}
+
+function needsLocalNetwork(error: unknown): boolean {
+  return backendErrorKey(error) === 'backend.errors.feedLocalNetworkRequired';
+}
+
+async function previewAsking(address: string): Promise<BackendFeedPreview> {
+  try {
+    return await manage.preview(address);
+  } catch (error) {
+    if (!needsLocalNetwork(error) || !(await confirmLocalNetwork(address))) throw error;
+    return manage.preview(address, true);
+  }
+}
 
 // ── Add ──
 const adding = ref(false);
@@ -86,7 +109,7 @@ async function lookUp() {
   lookupError.value = '';
   found.value = null;
   try {
-    const preview = await manage.preview(address);
+    const preview = await previewAsking(address);
     found.value = preview;
     name.value = preview.title || new URL(preview.feed_url).hostname;
   } catch (error) {
@@ -107,6 +130,7 @@ async function subscribe() {
       pollMinutes: pollMinutes.value,
       notify: notify.value,
       deliverToInbox: deliver.value === 'inbox',
+      allowLocalNetwork: found.value.local_network,
     });
     await Promise.all([accounts.load(), threads.load()]);
     toast.success(t('feeds.subscribed', { name: feed.display_name }));
@@ -164,6 +188,13 @@ async function fetchNow(feed: BackendSource) {
   });
 }
 
+async function setLocalNetwork(feed: BackendSource, allow: boolean) {
+  if (allow && !(await confirmLocalNetwork(feed.identity))) return;
+  await change(feed, { allowLocalNetwork: allow });
+  // Clears the recorded refusal right away.
+  if (allow) await fetchNow(feed);
+}
+
 async function remove(feed: BackendSource) {
   const confirmed = await ask({
     title: t('feeds.removeTitle', { name: feed.display_name }),
@@ -179,11 +210,11 @@ async function remove(feed: BackendSource) {
   });
 }
 
-function host(feed: BackendSource): string {
+function hostOf(address: string): string {
   try {
-    return new URL(feed.identity).hostname;
+    return new URL(address).hostname;
   } catch {
-    return feed.identity;
+    return address;
   }
 }
 
@@ -198,11 +229,12 @@ function intervalLabel(minutes: number): string {
 }
 
 function summary(feed: BackendSource): string {
-  const parts = [host(feed)];
+  const parts = [hostOf(feed.identity)];
   if (feed.paused) parts.push(t('feeds.paused'));
   else parts.push(t('feeds.every', { interval: intervalLabel(feed.poll_minutes) }));
   if (feed.deliver_to_inbox) parts.push(t('feeds.delivery.inboxTag'));
   if (feed.notify) parts.push(t('feeds.notifyTag'));
+  if (feed.allow_local_network) parts.push(t('feeds.local.tag'));
   return parts.join(' · ');
 }
 
@@ -370,6 +402,14 @@ onMounted(() => {
               @update:model-value="change(feed, { paused: $event })"
             >{{ $t('feeds.pause') }}</ToggleSwitch>
           </div>
+          <div v-if="feed.allow_local_network || needsLocalNetwork(feed.last_sync_error)" class="field">
+            <ToggleSwitch
+              :model-value="feed.allow_local_network"
+              :disabled="busyIds.has(feed.id)"
+              @update:model-value="setLocalNetwork(feed, $event)"
+            >{{ $t('feeds.local.toggle') }}</ToggleSwitch>
+            <span class="setting-hint">{{ $t('feeds.local.hint') }}</span>
+          </div>
           <div class="feed-editor__actions">
             <AppButton variant="secondary" size="sm" :disabled="busyIds.has(feed.id)" @click="fetchNow(feed)">
               {{ $t('feeds.fetchNow') }}
@@ -420,6 +460,7 @@ onMounted(() => {
                 <li v-for="item in found.items" :key="item.url ?? item.title">{{ item.title }}</li>
               </ul>
               <span v-else class="setting-hint">{{ $t('feeds.noArticlesYet') }}</span>
+              <span v-if="found.local_network" class="setting-hint">{{ $t('feeds.local.preview') }}</span>
             </div>
             <label class="field">
               <span class="setting-label">{{ $t('common.name') }}</span>

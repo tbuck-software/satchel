@@ -22,6 +22,15 @@
       "paused": "paused",
       "notify": "Notify about new articles",
       "notifyTag": "notifies",
+      "local": {
+        "title": "Read from your local network?",
+        "body": "{host} is on your local network or this device. Satchel will connect there to fetch this feed. Over http the connection is not encrypted.",
+        "confirm": "Allow for this feed",
+        "toggle": "Allow reading from the local network",
+        "hint": "Only for this feed’s address. Public feeds can never redirect into your network.",
+        "preview": "This feed is read from your local network.",
+        "tag": "local network"
+      },
       "pause": "Pause this feed",
       "subscribe": "Subscribe",
       "subscribed": "Subscribed to {name}.",
@@ -188,6 +197,15 @@
       "paused": "pausiert",
       "notify": "Bei neuen Artikeln benachrichtigen",
       "notifyTag": "benachrichtigt",
+      "local": {
+        "title": "Aus deinem lokalen Netzwerk lesen?",
+        "body": "{host} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
+        "confirm": "Für diesen Feed erlauben",
+        "toggle": "Lesen aus dem lokalen Netzwerk erlauben",
+        "hint": "Gilt nur für die Adresse dieses Feeds. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
+        "preview": "Dieser Feed wird aus deinem lokalen Netzwerk gelesen.",
+        "tag": "lokales Netzwerk"
+      },
       "pause": "Diesen Feed pausieren",
       "subscribe": "Abonnieren",
       "subscribed": "{name} abonniert.",
