@@ -866,6 +866,85 @@ function restoreServerBody(message: Message): boolean {
   return true;
 }
 
+
+/* OpenPGP keys: the pane's operations work on this list, like the backend's table. */
+interface MockPgpKey {
+  id: string; label: string; key_type: 'private' | 'public'; fingerprint: string;
+  user_ids: string[];
+  /** What protects the secret key itself; empty for an unprotected one. */
+  protection: string;
+  /** The passphrase saved in the profile, if the user chose to keep one. */
+  stored: string | null;
+  can_encrypt: boolean; is_expired: boolean; created_at: string;
+}
+const pgpKeys: MockPgpKey[] = [];
+const pgpUnlocked = new Set<string>();
+const pgpDefaults = new Map<string, string>();
+
+function mockFingerprint(seed: string): string {
+  let hash = 0x811c9dc5;
+  let out = '';
+  for (let round = 0; out.length < 40; round += 1) {
+    for (const char of `${seed}:${round}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    out += hash.toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 40).toUpperCase();
+}
+
+/** Mock addresses are plain ASCII, so the identity is the lowercase address; production parses and applies IDNA. */
+function mockIdentity(address: string): string {
+  return address.trim().toLowerCase();
+}
+
+/** The mock's user IDs are `Name <address>`. */
+function mockMailboxes(userIds: string[]): string[] {
+  const out: string[] = [];
+  for (const userId of userIds) {
+    const address = /<([^<>]+)>/.exec(userId)?.[1] ?? (userId.includes('@') ? userId : '');
+    const mailbox = address ? mockIdentity(address) : '';
+    if (mailbox && !out.includes(mailbox)) out.push(mailbox);
+  }
+  return out;
+}
+
+function pgpKeyDto(key: MockPgpKey) {
+  return {
+    id: key.id, label: key.label, key_type: key.key_type, fingerprint: key.fingerprint,
+    user_ids: key.user_ids, mailboxes: mockMailboxes(key.user_ids), has_passphrase: key.stored !== null, is_unlocked: pgpUnlocked.has(key.id),
+    is_expired: key.is_expired, can_encrypt: key.can_encrypt, can_sign: key.key_type === 'private',
+    created_at: key.created_at, updated_at: key.created_at,
+  };
+}
+
+/** `btoa` only takes Latin-1; user IDs are UTF-8. */
+function utf8ToBase64(text: string): string {
+  return btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(''));
+}
+
+function mockPublicBlock(key: Pick<MockPgpKey, 'fingerprint' | 'user_ids'>): string {
+  return `-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n${utf8ToBase64(`${key.fingerprint} ${key.user_ids.join(',')}`)}\n-----END PGP PUBLIC KEY BLOCK-----\n`;
+}
+
+/** Blocks the mock recognises: `Comment: uid=`, `passphrase=`, `signing-only` and `expired` lines carry what a real key holds inside. */
+function parseMockPgpBlocks(bundle: string): Omit<MockPgpKey, 'id' | 'label' | 'created_at' | 'stored'>[] {
+  const blocks: Omit<MockPgpKey, 'id' | 'label' | 'created_at' | 'stored'>[] = [];
+  const pattern = /-----BEGIN PGP (PUBLIC|PRIVATE) KEY BLOCK-----([\s\S]*?)-----END PGP \1 KEY BLOCK-----/g;
+  for (const match of bundle.matchAll(pattern)) {
+    const body = match[2] ?? '';
+    const uid = /Comment:\s*uid=(.+)/.exec(body)?.[1]?.trim();
+    const protection = /Comment:\s*passphrase=(.+)/.exec(body)?.[1]?.trim() ?? '';
+    blocks.push({
+      key_type: match[1] === 'PRIVATE' ? 'private' : 'public',
+      fingerprint: mockFingerprint(match[0]),
+      user_ids: uid ? [uid] : [],
+      protection,
+      can_encrypt: !/Comment:\s*signing-only/.test(body),
+      is_expired: /Comment:\s*expired/.test(body),
+    });
+  }
+  return blocks;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -1820,8 +1899,9 @@ const handlers: Record<string, Handler> = {
     const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
     const platform = /Android/.test(agent) ? 'android' : /iPhone|iPad/.test(agent) ? 'ios' : 'macos';
     const mobile = platform !== 'macos';
+    // Production default: the plugin runtime is a Cargo feature that is off.
     return {
-      platform, mobile, tray: !mobile, autostart: !mobile, single_instance: !mobile, plugins: !mobile,
+      platform, mobile, tray: !mobile, autostart: !mobile, single_instance: !mobile, plugins: false,
       native_crypto: !mobile, background_sync: mobile, contacts: true, file_associations: !mobile,
       deep_links: mobile, push: mobile, directory_backup: false, document_backup: false,
     };
@@ -2730,22 +2810,127 @@ const handlers: Record<string, Handler> = {
   list_templates: () => [],
   list_aliases: () => [],
   list_smime_certificates: () => [],
-  list_pgp_keys: () => [],
-  // Only the chat fixture's own key: without a passphrase it stays locked.
+  list_pgp_keys: () => pgpKeys.map((key) => pgpKeyDto(key)),
+  // The chat fixture's own key keeps its fixed passphrase; stored keys use theirs.
   unlock_pgp_keys: (payload) => {
     const { key_id: keyId, passphrase } = input(payload) as { key_id: string | null; passphrase: string | null };
     if (keyId === MOCK_CHAT_KEY_ID && passphrase === MOCK_CHAT_KEY_PASSPHRASE) {
       chatKeyUnlocked = true;
       return { unlocked: 1, key_ids: [MOCK_CHAT_KEY_ID] };
     }
-    throw new Error(passphrase ? 'backend.errors.pgpPassphraseMismatch' : 'backend.errors.pgpNoPrivateKeys');
+    const targets = pgpKeys.filter((key) => key.key_type === 'private' && (keyId ? key.id === keyId : true));
+    const opened: string[] = [];
+    for (const key of targets) {
+      if (key.protection !== (passphrase ?? key.stored ?? '')) continue;
+      pgpUnlocked.add(key.id);
+      opened.push(key.id);
+    }
+    if (opened.length === 0) {
+      if (passphrase) throw new Error('backend.errors.pgpPassphraseMismatch');
+      throw new Error(targets.length === 0 ? 'backend.errors.pgpNoPrivateKeys' : 'backend.errors.pgpStoredPassphraseRejected');
+    }
+    return { unlocked: opened.length, key_ids: opened };
   },
   pgp_engine_status: () => ({
-    available: false, engine: 'sequoia', can_decrypt: false, can_sign: false, can_encrypt: false,
+    available: true, engine: 'rpgp', can_decrypt: true, can_sign: true, can_encrypt: true,
   }),
   reset_stored_credentials: () => {
     // The mock's key never goes missing, and production refuses a reset then too.
     throw new Error('backend.errors.credentialsResetNotNeeded');
+  },
+  validate_pgp_bundle_passphrase: (payload) => {
+    const { armored_bundle: bundle, passphrase } = input(payload) as { armored_bundle: string; passphrase: string };
+    const blocks = parseMockPgpBlocks(bundle).filter((block) => block.key_type === 'private');
+    const matching = blocks.filter((block) => block.protection === passphrase).length;
+    return { private_keys: blocks.length, matching_keys: matching, failing_keys: blocks.length - matching };
+  },
+  import_pgp_keys: (payload) => {
+    const { armored_bundle: bundle, label_prefix: prefix, passphrase } = input(payload) as {
+      armored_bundle: string; label_prefix: string | null; passphrase: string | null;
+    };
+    const blocks = parseMockPgpBlocks(bundle);
+    const imported: ReturnType<typeof pgpKeyDto>[] = [];
+    let skipped = 0;
+    for (const block of blocks) {
+      if (pgpKeys.some((key) => key.fingerprint === block.fingerprint && key.key_type === block.key_type)) {
+        skipped += 1;
+        continue;
+      }
+      const key = {
+        ...block,
+        id: `pgp-${pgpKeys.length + 1}-${block.fingerprint.slice(0, 8)}`,
+        label: `${prefix ? `${prefix} ` : ''}${block.user_ids[0] ?? block.fingerprint.slice(-8)}`,
+        stored: block.key_type === 'private' && passphrase ? passphrase : null,
+        created_at: new Date().toISOString(),
+      };
+      pgpKeys.push(key);
+      imported.push(pgpKeyDto(key));
+    }
+    const failed = blocks.length === 0 ? 1 : 0;
+    return {
+      imported, skipped, failed, detected: blocks.length,
+      failures: failed ? [{ index: 1, key: 'backend.errors.pgpKeyBlockInvalid' }] : [],
+    };
+  },
+  generate_pgp_key: (payload) => {
+    const { name, email, label, passphrase } = input(payload) as {
+      name: string; email: string; label: string | null; passphrase: string | null;
+    };
+    if (!name.trim()) throw new Error('backend.errors.pgpNameRequired');
+    if (!email.includes('@')) throw new Error('backend.errors.pgpEmailInvalid');
+    const userId = `${name.trim()} <${email.trim()}>`;
+    const fingerprint = mockFingerprint(`${userId}#${pgpKeys.length}`);
+    const secret = passphrase?.trim() ?? '';
+    const key: MockPgpKey = {
+      id: `pgp-${pgpKeys.length + 1}-${fingerprint.slice(0, 8)}`,
+      label: label?.trim() || userId,
+      key_type: 'private',
+      fingerprint,
+      user_ids: [userId],
+      protection: secret,
+      stored: secret || null,
+      can_encrypt: true,
+      is_expired: false,
+      created_at: new Date().toISOString(),
+    };
+    // Encode first: a failure must not leave a half-created key behind.
+    const publicKey = mockPublicBlock(key);
+    pgpKeys.push(key);
+    return { key: pgpKeyDto(key), public_key: publicKey, fingerprint };
+  },
+  delete_pgp_key: (payload) => {
+    const index = pgpKeys.findIndex((key) => key.id === payload.keyId);
+    if (index < 0) throw new Error('backend.errors.pgpKeyNotFound');
+    pgpKeys.splice(index, 1);
+    pgpUnlocked.delete(String(payload.keyId));
+    for (const [address, keyId] of Array.from(pgpDefaults)) if (keyId === payload.keyId) pgpDefaults.delete(address);
+    return null;
+  },
+  export_pgp_public_key: (payload) => {
+    const key = pgpKeys.find((candidate) => candidate.id === payload.keyId);
+    if (!key) throw new Error('backend.errors.pgpKeyNotFound');
+    return mockPublicBlock(key);
+  },
+  resolve_pgp_identities: (payload) => (payload.addresses as string[]).map((address) => ({
+    address: address.trim(), identity: mockIdentity(address),
+  })),
+  list_pgp_sender_identities: () => accounts
+    .filter((account) => account.kind === 'email')
+    .map((account) => ({ address: account.email, identity: mockIdentity(account.email) })),
+  list_default_pgp_keys: () => [...pgpDefaults].map(([address, key_id]) => ({ address, key_id })),
+  set_default_pgp_key: (payload) => {
+    const address = mockIdentity(String(payload.address ?? ''));
+    if (payload.keyId == null) {
+      pgpDefaults.delete(address);
+      return null;
+    }
+    const key = pgpKeys.find((candidate) => candidate.id === payload.keyId && candidate.key_type === 'private');
+    if (!key) throw new Error('backend.errors.pgpKeyNotFound');
+    if (key.is_expired || !mockMailboxes(key.user_ids).includes(address)) {
+      throw new Error('backend.errors.pgpKeyNotForAddress');
+    }
+    pgpDefaults.set(address, key.id);
+    return null;
   },
   credentials_status: () => ({
     total_accounts: accounts.length,

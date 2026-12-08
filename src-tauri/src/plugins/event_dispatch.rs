@@ -49,34 +49,38 @@ impl EventQueue {
 }
 
 pub(crate) struct EventDispatch {
-    plugins: EventQueue,
+    /// `None` in a build without the plugin runtime: nothing would consume it.
+    plugins: Option<EventQueue>,
     webhooks: EventQueue,
 }
 
 impl EventDispatch {
     pub(crate) fn spawn(runtime: Arc<PluginRuntime>, pool: SqlitePool) -> Self {
         let (plugins, mut plugin_events) = EventQueue::channel("plugins", EVENT_QUEUE_CAPACITY);
+        let plugins = cfg!(all(desktop, feature = "plugins")).then_some(plugins);
         let (webhooks, mut webhook_events) = EventQueue::channel("webhooks", EVENT_QUEUE_CAPACITY);
 
-        tauri::async_runtime::spawn(async move {
-            while let Some(event) = plugin_events.recv().await {
-                let runtime = runtime.clone();
-                // Await each job before scheduling another blocking task.
-                match tauri::async_runtime::spawn_blocking(move || {
-                    runtime.dispatch_event(event.name, &event.key, event.payload.clone())
-                })
-                .await
-                {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => {
-                        tracing::warn!(target: "events", %error, "plugin event dispatch failed")
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: "events", %error, "plugin event worker failed")
+        if plugins.is_some() {
+            tauri::async_runtime::spawn(async move {
+                while let Some(event) = plugin_events.recv().await {
+                    let runtime = runtime.clone();
+                    // Await each job before scheduling another blocking task.
+                    match tauri::async_runtime::spawn_blocking(move || {
+                        runtime.dispatch_event(event.name, &event.key, event.payload.clone())
+                    })
+                    .await
+                    {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => {
+                            tracing::warn!(target: "events", %error, "plugin event dispatch failed")
+                        }
+                        Err(error) => {
+                            tracing::warn!(target: "events", %error, "plugin event worker failed")
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
         tauri::async_runtime::spawn(async move {
             let repository = crate::db::webhooks::WebhookRepository::new(&pool);
             while let Some(event) = webhook_events.recv().await {
@@ -95,7 +99,9 @@ impl EventDispatch {
         if let Some(event) = plugin_event_payload(event) {
             let event = Arc::new(event);
             self.webhooks.enqueue(event.clone());
-            self.plugins.enqueue(event);
+            if let Some(plugins) = self.plugins.as_mut() {
+                plugins.enqueue(event);
+            }
         }
     }
 }
@@ -152,12 +158,15 @@ mod tests {
     fn a_saturated_sink_drops_the_new_event_and_resumes_after_draining() {
         let (plugins, mut plugin_events) = EventQueue::channel("plugins", 1);
         let (webhooks, mut webhook_events) = EventQueue::channel("webhooks", 2);
-        let mut dispatch = EventDispatch { plugins, webhooks };
+        let mut dispatch = EventDispatch {
+            plugins: Some(plugins),
+            webhooks,
+        };
 
         dispatch.enqueue(&AppEvent::ThreadsUpdated(vec!["first".into()]));
         dispatch.enqueue(&AppEvent::ThreadsUpdated(vec!["second".into()]));
 
-        assert!(dispatch.plugins.dropping_events);
+        assert!(dispatch.plugins.as_ref().unwrap().dropping_events);
         assert_eq!(
             plugin_events.try_recv().unwrap().key,
             "thread.updated:first"
@@ -177,6 +186,19 @@ mod tests {
             plugin_events.try_recv().unwrap().key,
             "thread.updated:third"
         );
-        assert!(!dispatch.plugins.dropping_events);
+        assert!(!dispatch.plugins.as_ref().unwrap().dropping_events);
+    }
+
+    #[cfg(not(feature = "plugins"))]
+    #[test]
+    fn a_build_without_the_runtime_keeps_webhooks_and_queues_no_plugin_work() {
+        let mut dispatch = tauri::async_runtime::block_on(async {
+            let pool = SqlitePool::connect_lazy("sqlite::memory:").unwrap();
+            EventDispatch::spawn(Arc::new(PluginRuntime::default()), pool)
+        });
+        assert!(dispatch.plugins.is_none());
+
+        dispatch.enqueue(&AppEvent::ThreadsUpdated(vec!["a".into()]));
+        assert!(!dispatch.webhooks.dropping_events);
     }
 }

@@ -117,11 +117,13 @@ the signed-build invocation above.
 ## Signing & Notarization (one-time setup)
 
 The macOS bundle enables Hardened Runtime and uses `src-tauri/Entitlements.plist`.
-Wasmtime 48 maps compiled plugin code with `mprotect`, so it needs
-`com.apple.security.cs.allow-unsigned-executable-memory`. `allow-jit` alone
-does not cover that allocation path. CI signs the existing WASM integration
-test with these entitlements and runs a real plugin under Hardened Runtime.
-Release packaging also verifies that the signed app carries the entitlement.
+The release build has no plugin runtime and needs no exceptions, so the plist
+is empty and the workflow checks the signed app carries no JIT entitlement.
+Wasmtime 48 maps compiled plugin code with `mprotect`, so a build with
+`--features plugins` needs `com.apple.security.cs.allow-unsigned-executable-memory`
+(`src-tauri/Entitlements.plugins.plist`; `allow-jit` alone does not cover that
+allocation path). CI signs the WASM integration test with that plist and runs
+a real plugin under Hardened Runtime.
 See the [Wasmtime platform discussion](https://github.com/bytecodealliance/wasmtime/issues/11989).
 
 The macOS build validates the stapled notarization ticket after packaging. If
@@ -177,21 +179,20 @@ that is still building, so the newest main is what ships. The scheduled
 nightly queues instead and skips if main is already released. Stable runs are
 never cancelled.
 
-Bundled WASI plugins use a separate Ed25519 plugin signature. The release-only
-secret `SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY` must match the public key pinned in
-`src-tauri/src/plugins/registry.rs`. After building the components,
-`scripts/package-release-plugins.mjs` signs them into `output/bundled-plugins`;
-the unsigned development manifests never enter the release bundle. Local
-packaging can use `SATCHEL_PLUGIN_SIGNING_KEY` pointing to the private PEM file.
-Only the plugins listed in `scripts/release-plugins.mjs` (today `pgp-support`)
-are signed and bundled; the other folders under `plugins/` are development
-examples and never ship. The same list drives the Tauri resource config and the
-host's expected set in `PluginRegistry::verify_release_packages`.
-Each native release binary checks these packages with
+Releases carry no plugin runtime (the `plugins` Cargo feature is off, ADR 0025)
+and bundle no plugins: the workflow neither builds, signs nor verifies plugin
+packages, and `scripts/package-release-plugins.mjs` is a no-op. CI keeps the
+runtime tested with `--features plugins`.
+
+To ship plugins anyway, set `SATCHEL_RELEASE_PLUGINS=1` so
+`scripts/package-release-plugins.mjs` and `scripts/configure-release.mjs` use
+the list in `scripts/release-plugins.mjs` (today `pgp-support`), pass
+`--features plugins` to the build, and sign with `Entitlements.plugins.plist`.
+Bundled WASI plugins use a separate Ed25519 plugin signature; the secret
+`SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY` must match the public key pinned in
+`src-tauri/src/plugins/registry.rs`. Such a binary checks the packages with
 `--verify-plugin-packages <directory>`, which rejects unsigned components even
-in debug builds. macOS repeats that check on the app, the extracted updater
-archive and the app inside the mounted DMG. Missing, unsigned or modified
-components stop publication. This check does not start the UI or open a profile.
+in debug builds and expects the set named in `PluginRegistry::verify_release_packages`.
 
 The next version is the next patch after the higher of the checked-in base
 version and the latest stable release. Nightlies use that version with

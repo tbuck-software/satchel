@@ -87,7 +87,11 @@ run('pnpm', ['run', 'plugins:build']);
 const gpg = process.env.SATCHEL_GPG_BIN || 'gpg';
 run(gpg, ['--version']);
 run('cargo', ['test', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest'], {
-  env: { ...process.env, SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1', SATCHEL_REQUIRE_GPG: '1', SATCHEL_GPG_BIN: gpg },
+  env: { ...process.env, SATCHEL_REQUIRE_GPG: '1', SATCHEL_GPG_BIN: gpg },
+});
+// The release has no plugin runtime, but the code stays under test (ADR 0025).
+run('cargo', ['test', '-p', 'satchel', '--features', 'plugins', '--lib'], {
+  env: { ...process.env, SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1' },
 });
 run('pnpm', ['run', 'build']);
 run('pnpm', ['run', 'bundle:check']);

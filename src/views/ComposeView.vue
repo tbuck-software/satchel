@@ -547,6 +547,7 @@ const {
   canSignSelected,
   canEncryptSelected,
   cryptoSign,
+  signingUnreadable,
   cryptoEncrypt,
   cryptoHint,
 } = useComposerCrypto({
@@ -709,7 +710,8 @@ const sendBlocker = computed(() => composerSendBlocker({
   attachmentCount: attachments.value.length,
   scheduledFor: scheduledFor.value,
 }, scheduleClock.now.value));
-const canSend = computed(() => sendBlocker.value === null && !draftConflict());
+// A restored signing choice stays, but nothing goes out while the keys cannot be read.
+const canSend = computed(() => sendBlocker.value === null && !draftConflict() && !signingUnreadable.value);
 const missingBackupSenderNotice = computed(() => {
   const address = missingBackupSender.value;
   if (address === null) return null;

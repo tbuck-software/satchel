@@ -5,7 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -16,6 +15,10 @@ use crate::plugins::registry::{
     default_plugin_dirs, PluginCapability, PluginDisabledReason, PluginRegistry, RegisteredPlugin,
     TimeoutStrikes,
 };
+pub use crate::plugins::wire::{
+    MessageTransformInput, MessageTransformOutput, PluginAuditRecord, PluginMetrics,
+    PluginRuntimeLimits,
+};
 
 wasmtime::component::bindgen!({
     path: "../plugin-sdk/wit",
@@ -23,28 +26,11 @@ wasmtime::component::bindgen!({
     imports: { default: trappable },
 });
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct PluginRuntimeLimits {
-    pub fuel: u64,
-    pub timeout_ms: u64,
-}
-
 fn compilation_cache(directory: PathBuf) -> Result<Cache, String> {
     let mut config = CacheConfig::new();
     config.with_directory(directory);
     config.with_files_total_size_soft_limit(256 * 1024 * 1024);
     Cache::new(config).map_err(|err| err.to_string())
-}
-
-impl Default for PluginRuntimeLimits {
-    fn default() -> Self {
-        Self {
-            fuel: 2_000_000,
-            timeout_ms: 5_000,
-        }
-    }
 }
 
 /// Upper bound for a single plugin command response handed to the frontend.
@@ -267,60 +253,6 @@ impl PluginRuntime {
             timeout_strikes: Mutex::new(TimeoutStrikes::default()),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct PluginAuditRecord {
-    pub plugin_id: String,
-    pub command: String,
-    pub capability: Option<PluginCapability>,
-    pub decision: String,
-    pub reason: Option<String>,
-    pub duration_ms: Option<u128>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct PluginMetrics {
-    pub plugin_id: String,
-    pub calls: u64,
-    pub allowed: u64,
-    pub denied: u64,
-    pub errors: u64,
-    pub timeouts: u64,
-    pub total_duration_ms: u128,
-    pub last_error: Option<String>,
-    pub last_called_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct MessageTransformInput {
-    pub subject: String,
-    pub snippet: String,
-    pub body_text: String,
-    pub body_html: Option<String>,
-    pub has_pgp_private_key: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct MessageTransformOutput {
-    pub subject: Option<String>,
-    pub snippet: Option<String>,
-    pub body_text: Option<String>,
-    pub body_html: Option<String>,
-    pub labels: Vec<String>,
-    pub pgp_state: Option<String>,
-    pub pgp_error_detail: Option<String>,
-    pub pgp_signer_name: Option<String>,
-    pub pgp_signer_fingerprint: Option<String>,
 }
 
 impl PluginRuntime {

@@ -16,7 +16,7 @@ pub struct RegisteredPlugin {
     pub enabled: bool,
     pub root_dir: PathBuf,
     pub component_path: Option<PathBuf>,
-    #[cfg(desktop)]
+    #[cfg(all(desktop, feature = "plugins"))]
     #[serde(skip)]
     #[cfg_attr(feature = "ipc-types", ts(skip))]
     pub(super) component_digest: Option<[u8; 32]>,
@@ -293,7 +293,7 @@ impl PluginRegistry {
             let component_path = resolve_component_artifact(&path, &package_name);
             let (signature_check, component_digest) =
                 verify_plugin_signature(component_path.as_deref(), signature.as_deref());
-            #[cfg(mobile)]
+            #[cfg(not(all(desktop, feature = "plugins")))]
             let _ = component_digest;
             let signature_verified = matches!(signature_check, SignatureCheck::TrustedSignature);
             let manifest_errors = validate_plugin_manifest(
@@ -313,7 +313,7 @@ impl PluginRegistry {
                 enabled,
                 root_dir: path.clone(),
                 component_path,
-                #[cfg(desktop)]
+                #[cfg(all(desktop, feature = "plugins"))]
                 component_digest,
                 api_version,
                 capabilities,
@@ -614,7 +614,7 @@ mod tests {
             enabled: manifest_errors.is_empty(),
             root_dir: PathBuf::from("/plugins/example"),
             component_path: None,
-            #[cfg(desktop)]
+            #[cfg(all(desktop, feature = "plugins"))]
             component_digest: None,
             api_version: SATCHEL_PLUGIN_API_VERSION.into(),
             capabilities: Vec::new(),

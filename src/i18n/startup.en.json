@@ -295,6 +295,7 @@
       "pgpEmailInvalid": "Enter a valid email address for the OpenPGP key.",
       "pgpEncryptFailed": "The message could not be encrypted with OpenPGP.",
       "pgpKeyBlockInvalid": "Enter a valid armored OpenPGP key.",
+      "pgpKeyNotForAddress": "This key cannot sign for that address. It needs a user ID for it and must be able to sign and encrypt.",
       "pgpKeyNotFound": "This OpenPGP key no longer exists.",
       "pgpMalformedMime": "The decrypted OpenPGP content has an incomplete or malformed MIME structure.",
       "pgpMalformedSigned": "The signature structure in the decrypted OpenPGP content is incomplete or malformed.",
@@ -310,6 +311,7 @@
       "pgpRemainingEncryption": "The decrypted OpenPGP content contains another encrypted layer that could not be opened.",
       "pgpSeveralEncryptedBlocks": "The message contains several OpenPGP blocks. Satchel decrypts only messages with a single encrypted block.",
       "pgpSignFailed": "The message could not be signed with OpenPGP.",
+      "pgpSigningKeyNotForSender": "The OpenPGP signing key no longer matches the sender address. Choose another key and send again.",
       "pgpSigningKeyUnavailable": "The selected OpenPGP signing key is unavailable or locked.",
       "pgpSmimeConflict": "PGP and S/MIME cannot be used in the same message.",
       "pgpStoredPassphraseRejected": "The stored OpenPGP passphrase was rejected.",
@@ -322,6 +324,7 @@
       "pluginNotRegistered": "The plugin \"{plugin}\" is not registered.",
       "pluginPermissionPersistenceFailed": "Plugin permissions are currently unavailable. Please try again.",
       "pluginsFolderUnavailable": "The plugins folder could not be opened.",
+      "pluginsUnavailable": "This build of Satchel does not run plugins.",
       "pop3CredentialsRejected": "No POP3 configuration accepted these credentials. Check the username or enter the server manually.",
       "pop3PlaintextRejected": "This POP3 account is set to port 110 without encryption. Satchel will not send the password unencrypted: switch the account to port 995 with TLS.",
       "queueActionFailed": "The queued action failed: {message}",
@@ -1029,6 +1032,7 @@
       "sendingTitle": "Sending"
     },
     "pgp": {
+      "keysTitle": "OpenPGP keys",
       "noPassphraseStoredEnter": "No passphrase stored. Enter the passphrase to unlock this key.",
       "title": "OpenPGP"
     },

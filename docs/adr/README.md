@@ -31,4 +31,5 @@ keine Statusquelle.
 | 0022 | Eine Antwort legt den Thread ab, Warten ist eine Bitte | teilweise ersetzt durch 0023 |
 | 0023 | Antworten und Erledigen sind getrennte Aktionen | angenommen |
 | 0024 | Übersetzung, Serienmail und Tags entfernen | angenommen |
+| 0025 | Plugin-Runtime hinter Feature-Flag | angenommen |
 | 0027 | „Dieser und die folgenden“ nur in lokalen Kalendern | angenommen |

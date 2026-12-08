@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 import { mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BackendPgpKey, BackendPlugin } from '@/services/backend';
-import { answerConfirms } from '@/test/dialogs';
+import type { BackendPlugin } from '@/services/backend';
 
-// The key list only renders once the PGP plugin is installed.
 const pgpPlugin: BackendPlugin = {
   id: 'satchel-plugin-pgp',
   version: '1.0.0',
@@ -21,20 +19,12 @@ const pgpPlugin: BackendPlugin = {
 };
 
 const backend = vi.hoisted(() => ({
-  backendErrorKey: vi.fn(() => null),
-  backendDeletePgpKey: vi.fn(),
-  backendGeneratePgpKey: vi.fn(),
-  backendImportPgpKeys: vi.fn(),
   backendListPluginAuditLog: vi.fn(async () => []),
   backendListPluginMetrics: vi.fn(async () => []),
-  backendListPgpKeys: vi.fn(),
-  backendPgpEngineStatus: vi.fn(async () => ({ engine: 'builtin', available: true })),
   backendListPlugins: vi.fn(async () => [pgpPlugin]),
   backendSetPluginEnabled: vi.fn(async () => {}),
   backendSetPluginPermission: vi.fn(),
-  backendUnlockPgpKeys: vi.fn(),
-  backendValidatePgpBundlePassphrase: vi.fn(),
-  translateBackendError: vi.fn(() => null),
+  backendOpenPluginsFolder: vi.fn(),
 }));
 const toast = vi.hoisted(() => ({
   info: vi.fn(),
@@ -50,95 +40,9 @@ vi.mock('@/stores/messages', () => ({ useMessagesStore: () => messages }));
 
 import PluginManager from './PluginManager.vue';
 
-function pgpKey(overrides: Partial<BackendPgpKey> = {}): BackendPgpKey {
-  return {
-    id: 'key-1',
-    label: 'Alex (privat)',
-    key_type: 'private',
-    fingerprint: 'AAAABBBBCCCCDDDDEEEEFFFF0000111122223333',
-    user_ids: ['alex@example.com'],
-    has_passphrase: true,
-    is_unlocked: false,
-    is_expired: false,
-    can_encrypt: true,
-    created_at: '2026-08-01T10:00:00Z',
-    updated_at: '2026-08-01T10:00:00Z',
-    ...overrides,
-  };
-}
-
-async function renderWithKey(key: BackendPgpKey) {
-  backend.backendListPgpKeys.mockResolvedValue([key]);
-  const wrapper = mount(PluginManager, { props: { only: 'pgp' as const } });
-  await vi.waitFor(() => {
-    expect(wrapper.find('.key-card').exists()).toBe(true);
-  });
-  const deleteButton = wrapper
-    .findAll('.key-card-actions button')
-    .find((button) => button.text() === 'Delete');
-  if (!deleteButton) throw new Error('no delete button');
-  return { wrapper, deleteButton };
-}
-
-describe('PluginManager PGP key deletion', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    backend.backendDeletePgpKey.mockResolvedValue(undefined);
-  });
-
-  it('deletes nothing when the confirmation is declined', async () => {
-    const confirmSpy = answerConfirms(false);
-    const { wrapper, deleteButton } = await renderWithKey(pgpKey());
-
-    await deleteButton.trigger('click');
-
-    expect(backend.backendDeletePgpKey).not.toHaveBeenCalled();
-    expect(wrapper.findAll('.key-card')).toHaveLength(1);
-    confirmSpy.stop();
-  });
-
-  it('names the fingerprint and the permanent loss before deleting a private key', async () => {
-    const confirmSpy = answerConfirms(true);
-    const { deleteButton } = await renderWithKey(pgpKey());
-
-    await deleteButton.trigger('click');
-
-    const question = confirmSpy.asked.mock.calls[0]?.[0]?.body ?? '';
-    expect(question).toContain('AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111 2222 3333');
-    expect(question).toContain('can never be opened again');
-    confirmSpy.stop();
-  });
-
-  it('deletes the confirmed key exactly once', async () => {
-    const confirmSpy = answerConfirms(true);
-    const { deleteButton } = await renderWithKey(pgpKey({ id: 'key-7' }));
-
-    await deleteButton.trigger('click');
-    await vi.waitFor(() => {
-      expect(backend.backendDeletePgpKey).toHaveBeenCalledTimes(1);
-    });
-
-    expect(backend.backendDeletePgpKey).toHaveBeenCalledWith('key-7');
-    confirmSpy.stop();
-  });
-
-  it('raises a toast when the deletion fails', async () => {
-    const confirmSpy = answerConfirms(true);
-    backend.backendDeletePgpKey.mockRejectedValue(new Error('keyring locked'));
-    const { deleteButton } = await renderWithKey(pgpKey());
-
-    await deleteButton.trigger('click');
-    await vi.waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith('Delete failed: keyring locked');
-    });
-    confirmSpy.stop();
-  });
-});
-
 describe('PluginManager capability switches', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    backend.backendListPgpKeys.mockResolvedValue([]);
   });
 
   it('names the capabilities the runtime does not enforce', async () => {
@@ -152,7 +56,7 @@ describe('PluginManager capability switches', () => {
       },
     ]);
 
-    const wrapper = mount(PluginManager, { props: { only: 'plugins' as const } });
+    const wrapper = mount(PluginManager, {  });
     await vi.waitFor(() => {
       expect(wrapper.find('.plugin-card').exists()).toBe(true);
     });
@@ -160,43 +64,6 @@ describe('PluginManager capability switches', () => {
     const text = wrapper.text();
     expect(text).toContain('Not enforced yet: network_access');
     expect(text).not.toContain('Not enforced yet: read_threads');
-  });
-});
-
-describe('OpenPGP setup', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    backend.backendListPlugins.mockResolvedValue([{ ...pgpPlugin, capabilities: ['read_threads'] }]);
-    backend.backendListPgpKeys.mockResolvedValue([pgpKey()]);
-  });
-
-  it('names a blocked message permission and offers to grant it', async () => {
-    const wrapper = mount(PluginManager, { props: { only: 'pgp' } });
-    await vi.waitFor(() => expect(wrapper.text()).toContain('Message access is blocked'));
-    const allow = wrapper.findAll('button').find((button) => button.text() === 'Allow message access');
-    expect(allow).toBeDefined();
-    await allow!.trigger('click');
-    await vi.waitFor(() => expect(backend.backendSetPluginPermission).toHaveBeenCalledWith({
-      pluginId: 'satchel-plugin-pgp', capability: 'read_threads', granted: true,
-    }));
-    await vi.waitFor(() => expect(messages.reloadPgpMessages).toHaveBeenCalled());
-  });
-
-  it('reloads cached encrypted messages when a private key is unlocked', async () => {
-    backend.backendUnlockPgpKeys.mockResolvedValue({ unlocked: 1, key_ids: ['key-1'] });
-    const { wrapper } = await renderWithKey(pgpKey());
-    const unlock = wrapper.findAll('.key-card-actions button').find((button) => button.text() === 'Unlock');
-    await unlock!.trigger('click');
-    await vi.waitFor(() => expect(messages.reloadPgpMessages).toHaveBeenCalledOnce());
-  });
-
-  it('puts existing keys before import and generation and omits plugin internals', async () => {
-    const { wrapper } = await renderWithKey(pgpKey({ is_unlocked: true }));
-    const text = wrapper.text();
-    expect(text.indexOf('Stored keys')).toBeLessThan(text.indexOf('Import keys'));
-    expect(text).not.toContain('read_threads');
-    expect(wrapper.find('.plugin-contract').exists()).toBe(false);
-    expect(text).not.toContain('Webhooks');
   });
 });
 
@@ -208,11 +75,10 @@ describe('PluginManager on/off switch', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    backend.backendListPgpKeys.mockResolvedValue([]);
   });
 
   async function renderPlugin() {
-    const wrapper = mount(PluginManager, { props: { only: 'plugins' as const } });
+    const wrapper = mount(PluginManager, {  });
     await vi.waitFor(() => {
       expect(wrapper.find('.plugin-card .plugin-enabled input').exists()).toBe(true);
     });

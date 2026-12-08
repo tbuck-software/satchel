@@ -922,6 +922,26 @@ export default {
                 }
             }
         },
+        "export_pgp_public_key": {
+            "kind": "object",
+            "fields": {
+                "keyId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "path": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "export_platform_data": {
             "kind": "object",
             "fields": {
@@ -1368,6 +1388,10 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "list_default_pgp_keys": {
+            "kind": "object",
+            "fields": {}
+        },
         "list_drafts": {
             "kind": "object",
             "fields": {}
@@ -1448,6 +1472,10 @@ export default {
             "fields": {}
         },
         "list_pgp_keys": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_pgp_sender_identities": {
             "kind": "object",
             "fields": {}
         },
@@ -2132,6 +2160,20 @@ export default {
                 }
             }
         },
+        "resolve_pgp_identities": {
+            "kind": "object",
+            "fields": {
+                "addresses": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "resolve_signature": {
             "kind": "object",
             "fields": {
@@ -2549,6 +2591,26 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::contacts::ContactAvatarOverrideInput"
+                    }
+                }
+            }
+        },
+        "set_default_pgp_key": {
+            "kind": "object",
+            "fields": {
+                "address": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keyId": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }

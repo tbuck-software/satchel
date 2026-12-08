@@ -2,6 +2,7 @@
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { pluginRuntimeAvailable } from '@/composables/pluginRuntime';
 import {
   backendExecutePluginCommand,
   backendListPlugins,
@@ -43,6 +44,12 @@ async function renderOutputs() {
 
 async function load() {
   try {
+    // A build without the plugin runtime rejects every plugin command.
+    if (!(await pluginRuntimeAvailable())) {
+      plugins.value = [];
+      outputs.value = [];
+      return;
+    }
     plugins.value = (await backendListPlugins()).filter((plugin) =>
       plugin.enabled &&
       plugin.ui_slots.includes(props.slotName) &&

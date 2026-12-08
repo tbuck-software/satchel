@@ -6,10 +6,12 @@ import { readFileSync } from 'node:fs';
 
 const listPlugins = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
 const executePlugin = vi.hoisted(() => vi.fn(async () => 'rendered'));
+const capabilities = vi.hoisted(() => vi.fn(async () => ({ plugins: true })));
 
 vi.mock('@/services/backend', () => ({
   backendListPlugins: listPlugins,
   backendExecutePluginCommand: executePlugin,
+  backendRuntimeCapabilities: capabilities,
 }));
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
@@ -26,6 +28,7 @@ describe('PluginSlotHost', () => {
     vi.resetAllMocks();
     listPlugins.mockResolvedValue([]);
     executePlugin.mockResolvedValue('rendered');
+    capabilities.mockResolvedValue({ plugins: true });
   });
 
   it.each(['calendar-sync', 'github-integration'])('does not mount unfinished %s example contributions', async (name) => {
@@ -94,5 +97,28 @@ describe('PluginSlotHost', () => {
     expect(executePlugin).toHaveBeenCalledTimes(2);
     expect(wrapper.text()).toContain('rendered');
     wrapper.unmount();
+  });
+
+  it('never asks for plugins when the build has no plugin runtime', async () => {
+    vi.resetModules();
+    capabilities.mockResolvedValue({ plugins: false });
+    const { default: Host } = await import('./PluginSlotHost.vue');
+    const wrapper = mount(Host, { props: { slotName: 'sidebar_section' } });
+    await flushPromises();
+    expect(listPlugins).not.toHaveBeenCalled();
+    expect(executePlugin).not.toHaveBeenCalled();
+    expect(wrapper.find('.plugin-slot-card').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('asks for the runtime once for all slot hosts', async () => {
+    vi.resetModules();
+    const { default: Host } = await import('./PluginSlotHost.vue');
+    const first = mount(Host, { props: { slotName: 'sidebar_section' } });
+    const second = mount(Host, { props: { slotName: 'thread_view_panel' } });
+    await flushPromises();
+    expect(capabilities).toHaveBeenCalledTimes(1);
+    first.unmount();
+    second.unmount();
   });
 });

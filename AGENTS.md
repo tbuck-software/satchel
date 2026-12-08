@@ -193,6 +193,20 @@ Submoduls) einbaut, zieht den Bootstrap wieder hinein und die Prüfung wird rot.
 `open_message_file` schreibt **nie** in die Datenbank — das ist der Unterschied
 zu `import_mbox`, das ein Konto braucht.
 
+## Plugin-Runtime (Feature `plugins`)
+
+wasmtime steckt hinter dem Cargo-Feature `plugins` von `src-tauri` und ist im
+Default-Build **aus** (ADR 0025). Ohne das Feature ist `plugins::runtime` der
+leere Stub (`runtime_mobile.rs`): dieselben Kommandos, keine Plugins,
+`execute_plugin_command` liefert `backend.errors.pluginsUnavailable`, und
+`runtime_capabilities.plugins` ist `false` — das Frontend blendet die
+Plugin-Verwaltung daraus aus. PGP ist vollständig im Prozess (ADR 0007) und
+hängt an keinem Plugin. Plugin-Tests laufen mit
+`cargo test -p satchel --features plugins --lib` (CI-Schritt, Komponenten
+vorher mit `pnpm run plugins:build`); Releases bündeln keine Plugins und
+tragen nicht das JIT-Entitlement (`Entitlements.plugins.plist` nur für
+Feature-Builds).
+
 ## Backend
 
 Zwei Crates: `crates/satchel-core` (`satchel_core`) hält Domäne, DB, Sync,
