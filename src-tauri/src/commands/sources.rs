@@ -708,18 +708,26 @@ pub async fn publish_source_event(
     let Some((kind, display_name, config)) = source else {
         return;
     };
-    let Ok(config) = crate::commands::accounts::decrypt_account_config(source_id, &config) else {
-        return;
+    // Webhooks and plugins hear every article. The feed's own toggle and the
+    // global preferences only decide whether a banner is wanted.
+    let wanted = crate::commands::accounts::decrypt_account_config(source_id, &config)
+        .is_ok_and(|config| source_should_notify(&kind, &config, item.level.as_deref()));
+    let (sound, declined) = if wanted {
+        crate::commands::notifications::banner_verdict(
+            pool,
+            source_id,
+            &format!("{kind}:{source_id}"),
+        )
+        .await
+    } else {
+        (
+            false,
+            Some(crate::commands::notifications::reason_note(
+                crate::commands::notifications::reason::SETTING_DISABLED,
+                "source.notify",
+            )),
+        )
     };
-    if !source_should_notify(&kind, &config, item.level.as_deref()) {
-        return;
-    }
-    let (sound, declined) = crate::commands::notifications::banner_verdict(
-        pool,
-        source_id,
-        &format!("{kind}:{source_id}"),
-    )
-    .await;
     events.publish(AppEvent::NewMail {
         event_id: result.message_id.clone(),
         account_id: source_id.to_string(),

@@ -25,8 +25,6 @@
 //!   itself.
 //! - `filter_account_inactive` — account inactive, or not `kind = 'email'`.
 //! - `filter_not_inbox` — the message's folder is not the account's Inbox.
-//! - `setting_disabled` — `notifications.enabled` off, or
-//!   `notifications.scope = 'off'`.
 //! - `filter_no_date` — the receive timestamp or fallback date does not parse.
 //! - `filter_too_old` — the arrival predates the previous successful INBOX fetch.
 //!   Mail older than that watermark by more than a day writes no row at all:
@@ -38,7 +36,7 @@
 //! - `filter_before_session` — mail predates this app session, including retries
 //!   left by the previous process. Android foreground delivery skips these rows
 //!   instead of discarding them, so WorkManager can still deliver them.
-//! - `setting_disabled` — the preference changed between ingestion and delivery.
+//! - `setting_disabled` — the preferences decline the banner; the mail is still published.
 //! - `filter_message_gone` — the message was deleted before delivery.
 //! - `filter_account_inactive`, `filter_not_inbox` — moved or disabled since.
 //! - `filter_own_sent` — reclassified since ingestion.
@@ -925,37 +923,6 @@ async fn claim_mail_notifications(
         trim_notification_outbox(pool).await;
     }
     expire_policy_backlog(pool, &now).await?;
-    let preferences = load_preferences(pool).await;
-    if !preferences.enabled || preferences.scope.eq_ignore_ascii_case("off") {
-        let detail = if preferences.enabled {
-            "notifications.scope=off"
-        } else {
-            "notifications.enabled"
-        };
-        let dismissed = sqlx::query(
-            "UPDATE notification_outbox
-             SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
-                 delivered_at = ?, last_error = ?
-             WHERE state IN ('pending', 'dispatching')
-               AND (? IS NULL OR message_id = ?)",
-        )
-        .bind(&now)
-        .bind(reason_note(reason::SETTING_DISABLED, detail))
-        .bind(message_id)
-        .bind(message_id)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("dismiss disabled notification intents: {error}"))?
-        .rows_affected();
-        tracing::debug!(
-            target: "notify",
-            reason = reason::SETTING_DISABLED,
-            %detail,
-            dismissed,
-            "mail notifications suppressed"
-        );
-        return Ok(Vec::new());
-    }
     if let SessionCutoff::Dismiss(session_started_at) = cutoff {
         sqlx::query(
         "UPDATE notification_outbox
@@ -2090,7 +2057,8 @@ mod tests {
             (0, 0, 0),
         )
         .await;
-        assert_eq!(reason_of(&pool, "disabled").await, reason::SETTING_DISABLED);
+        // Written anyway: webhooks hear the mail, only the banner is declined.
+        assert_eq!(outbox(&pool, "disabled").await.unwrap().0, "pending");
         exec(
             &pool,
             "UPDATE app_settings SET value = 'true' WHERE key = 'notifications.enabled'",
@@ -2107,10 +2075,7 @@ mod tests {
             (0, 0, 0),
         )
         .await;
-        assert_eq!(
-            reason_of(&pool, "scope-off").await,
-            reason::SETTING_DISABLED
-        );
+        assert_eq!(outbox(&pool, "scope-off").await.unwrap().0, "pending");
         exec(
             &pool,
             "DELETE FROM app_settings WHERE key = 'notifications.scope'",
@@ -2338,19 +2303,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatcher_dismisses_with_a_reason_when_notifications_are_switched_off() {
+    async fn switched_off_notifications_still_publish_the_mail_without_a_banner() {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "m", &fresh()).await;
         setting(&pool, "notifications.scope", "off").await;
-        assert!(pending_mail_notifications(&pool, None)
-            .await
-            .unwrap()
-            .is_empty());
-        assert_eq!(reason_of(&pool, "m").await, reason::SETTING_DISABLED);
+        let pending = pending_mail_notifications(&pool, None).await.unwrap();
+        assert_eq!(pending.len(), 1, "automations still hear the mail");
         assert_eq!(
-            outbox(&pool, "m").await.unwrap().1.as_deref(),
+            pending[0].suppressed.as_deref(),
             Some("setting_disabled: notifications.scope=off")
         );
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
+
+        // The event the bridge forwards carries the verdict, not a missing event.
+        let events = EventBus::default();
+        let mut rx = events.subscribe();
+        exec(
+            &pool,
+            "UPDATE notification_outbox SET state = 'pending', dispatch_token = NULL",
+        )
+        .await;
+        publish_pending_mail_notifications(&pool, &events, None)
+            .await
+            .unwrap();
+        match rx.try_recv() {
+            Ok(AppEvent::NewMail { declined, .. }) => assert!(declined.is_some()),
+            other => panic!("expected NewMail, got {other:?}"),
+        }
     }
 
     /// The claim still publishes mail the preferences silence, so webhooks and

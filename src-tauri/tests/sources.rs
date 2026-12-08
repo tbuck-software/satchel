@@ -708,13 +708,19 @@ async fn article_events_do_not_depend_on_the_notification_setting_and_previews_a
     while let Ok(event) = rx.try_recv() {
         match event {
             AppEvent::ThreadsUpdated(ids) => refreshed += ids.len(),
-            AppEvent::NewMail { preview, .. } => notified.push(preview),
+            AppEvent::NewMail {
+                preview, declined, ..
+            } => notified.push((preview, declined.is_none())),
             _ => {}
         }
     }
     assert_eq!(refreshed, 2, "both feeds refresh the list");
-    assert_eq!(notified.len(), 1, "only the notifying feed alerts");
-    assert!(notified[0].chars().count() <= 201);
+    // Webhooks hear both articles; the feed's toggle only allows a banner.
+    assert_eq!(notified.len(), 2, "every article produces one event");
+    assert_eq!(notified.iter().filter(|(_, banner)| *banner).count(), 1);
+    assert!(notified
+        .iter()
+        .all(|(preview, _)| preview.chars().count() <= 201));
     let snippets: Vec<String> = sqlx::query_scalar("SELECT snippet FROM threads")
         .fetch_all(&pool)
         .await
