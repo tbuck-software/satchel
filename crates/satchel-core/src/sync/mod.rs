@@ -10,6 +10,7 @@ pub mod provider_identity;
 pub mod queue;
 pub mod rate_limit_state;
 pub mod remote_mutations;
+pub mod sent_copy_jobs;
 pub mod thread_resolution;
 pub mod threading;
 pub mod worker;
