@@ -386,7 +386,7 @@
         "accountSoundLabel": "Ton für {account}",
         "accountSoundTitle": "Ton",
         "vipTitle": "VIP-Absender",
-        "vipHint": "Ihre Mails lösen überall dort einen Hinweis aus, wo „Nur VIPs“ gilt.",
+        "vipHint": "Mails dieser Absender lösen überall dort einen Hinweis aus, wo „Nur VIPs“ gilt.",
         "vipPlaceholder": "Adresse hinzufügen",
         "vipAdd": "Hinzufügen",
         "vipRemove": "Entfernen",

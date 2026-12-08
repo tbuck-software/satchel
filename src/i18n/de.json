@@ -3062,7 +3062,7 @@
       "undoOff": "Aus",
       "vipAdd": "Hinzufügen",
       "vipEmpty": "Noch keine VIP-Absender. Markiere einen im Absendermenü einer Nachricht.",
-      "vipHint": "Ihre Mails lösen überall dort einen Hinweis aus, wo „Nur VIPs“ gilt.",
+      "vipHint": "Mails dieser Absender lösen überall dort einen Hinweis aus, wo „Nur VIPs“ gilt.",
       "vipInvalid": "Gib eine vollständige E-Mail-Adresse ein.",
       "vipPlaceholder": "Adresse hinzufügen",
       "vipRemove": "Entfernen",
