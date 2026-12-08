@@ -2244,6 +2244,72 @@ async fn the_list_id_repair_reads_stored_sources_for_ids_and_sizes() {
 }
 
 #[tokio::test]
+async fn the_list_id_repair_never_stores_a_cut_header_field() {
+    use satchel_core::db::data_repairs::LIST_ID;
+    let pool = pool().await;
+    seed_account(&pool).await;
+    // `pad` bytes of header before `rest`.
+    let source = |pad: usize, rest: &str| {
+        let filler = "a".repeat(pad - "X-Pad: \r\n".len());
+        format!("X-Pad: {filler}\r\n{rest}").into_bytes()
+    };
+    let field = "List-Id: <dev.lists.example.org>\r\n\r\nbody";
+    let cases = [
+        // The first read ends after `<dev.lis`.
+        (
+            "m-cross",
+            source(64 * 1024 - "List-Id: <dev.lis".len(), field),
+        ),
+        // The field is folded across the end of the first read.
+        (
+            "m-folded",
+            source(
+                64 * 1024 - "List-Id: Dev\r\n".len(),
+                "List-Id: Dev\r\n <dev.lists.example.org>\r\n\r\nbody",
+            ),
+        ),
+        ("m-later", source(200_000, field)),
+        // A header block beyond the bound is skipped, here cut inside the field.
+        (
+            "m-huge",
+            source(1024 * 1024 - "List-Id: <dev.lis".len(), field),
+        ),
+    ];
+    for (id, bytes) in &cases {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+        sqlx::query("UPDATE messages SET original_source = ? WHERE id = ?")
+            .bind(bytes)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    run_repair(&pool, &LIST_ID, 10, None, |_| {}).await.unwrap();
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, list_id FROM messages ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let dev = Some("dev.lists.example.org".to_string());
+    assert_eq!(
+        rows,
+        [
+            ("m-cross".into(), dev.clone()),
+            ("m-folded".into(), dev.clone()),
+            ("m-huge".into(), None),
+            ("m-later".into(), dev),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn migration_0285_restarts_a_half_run_list_id_repair() {
     let pool = pool().await;
     let cursor = || async {

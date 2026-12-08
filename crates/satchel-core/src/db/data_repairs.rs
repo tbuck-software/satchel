@@ -454,8 +454,21 @@ pub const LIST_ID: DataRepair = DataRepair {
     prepare: None,
 };
 
-/// How much of a stored source is read for its header section.
+/// What is read of a stored source for its header block: usually enough, then
+/// the bound past which a row is skipped.
 const SOURCE_HEADER_BYTES: i64 = 64 * 1024;
+const SOURCE_HEADER_MAX_BYTES: i64 = 1024 * 1024;
+
+/// The header block within a source prefix of at most `limit` bytes, or `None`
+/// when the prefix ends inside it: a cut field must not be stored.
+fn header_block(prefix: &[u8], limit: i64) -> Option<&[u8]> {
+    let end = (0..prefix.len())
+        .find(|&at| prefix[at..].starts_with(b"\n\n") || prefix[at..].starts_with(b"\n\r\n"));
+    match end {
+        Some(end) => Some(&prefix[..=end]),
+        None => ((prefix.len() as i64) < limit).then_some(prefix),
+    }
+}
 
 fn list_id_block<'c>(
     connection: &'c mut SqliteConnection,
@@ -497,11 +510,23 @@ fn list_id_block<'c>(
         .await?;
         for (rowid, headers, source) in rows {
             use crate::providers::traits::list_id_from_headers;
-            // Header parsing stops at the first empty line, before the body.
-            let list_id = headers
-                .as_deref()
-                .and_then(list_id_from_headers)
-                .or_else(|| list_id_from_headers(&String::from_utf8_lossy(&source?)));
+            let from_source = |block: &[u8]| list_id_from_headers(&String::from_utf8_lossy(block));
+            let mut list_id = headers.as_deref().and_then(list_id_from_headers);
+            if let (None, Some(source)) = (&list_id, source) {
+                list_id = match header_block(&source, SOURCE_HEADER_BYTES) {
+                    Some(block) => from_source(block),
+                    None => {
+                        let longer: Vec<u8> = sqlx::query_scalar(
+                            "SELECT substr(original_source, 1, ?) FROM messages WHERE rowid = ?",
+                        )
+                        .bind(SOURCE_HEADER_MAX_BYTES)
+                        .bind(rowid)
+                        .fetch_one(&mut *connection)
+                        .await?;
+                        header_block(&longer, SOURCE_HEADER_MAX_BYTES).and_then(from_source)
+                    }
+                };
+            }
             if let Some(list_id) = list_id {
                 sqlx::query("UPDATE messages SET list_id = ? WHERE rowid = ?")
                     .bind(list_id)
