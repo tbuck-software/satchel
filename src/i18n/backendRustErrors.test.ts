@@ -52,7 +52,7 @@ const INFALLIBLE_COMMANDS = new Map<string, string>([
   // Reads a buffer the shell filled before any webview existed; there is no
   // failure mode to report.
   ['take_pending_open_with', 'Vec<String>'],
-  ['take_pending_notification_thread', 'Option<String>'],
+  ['take_pending_notification_thread', 'Option<NotificationTarget>'],
 ]);
 
 function invalidCommandErrorContracts(source: string): Array<{ name: string; result: string }> {
