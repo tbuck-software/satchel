@@ -23,6 +23,7 @@ on:
       - 'scripts/apply-ios-integration.mjs'
       - 'scripts/verify-ios-hook-exports*'
       - 'tests/ios-notification-routing/**'
+      - 'tests/ios-share-staging/**'
       - 'tests/ios-integration-generator.node.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -79,7 +80,7 @@ jobs:
       - name: Initialize the generated iOS project
         run: pnpm tauri ios init --ci
 
-      - name: Apply the native notification integration
+      - name: Apply the native iOS integration
         run: node scripts/apply-ios-integration.mjs
 
       - name: Verify generated Apple integration contracts
@@ -92,12 +93,17 @@ jobs:
           swiftc src-tauri/ios/Sources/SatchelIOS/SatchelNotificationRouting.swift tests/ios-notification-routing/main.swift -o "$RUNNER_TEMP/satchel-notification-routing"
           "$RUNNER_TEMP/satchel-notification-routing"
 
+      - name: Exercise the Share Extension's staging
+        run: |
+          swiftc src-tauri/ios/ShareExtension/ShareStaging.swift tests/ios-share-staging/main.swift -o "$RUNNER_TEMP/satchel-share-staging"
+          "$RUNNER_TEMP/satchel-share-staging" tests/ios-share-staging/share.json
+
       - name: Build for the Apple Silicon iOS simulator through Tauri
         run: pnpm tauri ios build --debug --target aarch64-sim --ci
 
       # Debug builds link the app's code into Satchel.debug.dylib and leave the
       # executable a stub; the script reads the image from xcodebuild's settings.
-      - name: Verify notification hooks are exported by the app's code image
+      - name: Verify notification hooks and the embedded Share Extension
         run: >-
           node scripts/verify-ios-hook-exports.mjs
           -workspace "$GITHUB_WORKSPACE/src-tauri/gen/apple/satchel.xcodeproj/project.xcworkspace/"

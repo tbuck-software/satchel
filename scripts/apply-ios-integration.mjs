@@ -22,6 +22,12 @@ const swiftSources = [
   "SatchelNotificationRouting.swift",
 ];
 const expectedBundleId = "de.tbuck.satchel";
+// The Share Extension. Its target name must not contain "_iOS": `tauri ios
+// build` rewrites the bundle identifier of every configuration list that does.
+const shareTarget = "satchel_ShareExtension";
+const shareSources = join(root, "src-tauri", "ios", "ShareExtension");
+const shareBundleId = `${expectedBundleId}.share`;
+const appGroup = `group.${expectedBundleId}`;
 
 /**
  * @param {string} message
@@ -82,7 +88,7 @@ function deepLinkSchemes() {
  */
 function withUrlTypes(text, schemes) {
   if (text.includes("CFBundleURLTypes")) return text;
-  const anchor = /\n( *)path: [^\n]*Info\.plist\n *properties:\n/;
+  const anchor = /\n( *)path: [^\n]*_iOS\/Info\.plist\n *properties:\n/;
   const match = text.match(anchor);
   if (!match) fail("no generated Info.plist properties block in project.yml");
   const indent = " ".repeat(match[1].length + 2);
@@ -96,12 +102,94 @@ function withUrlTypes(text, schemes) {
   return text.replace(anchor, (found) => `${found}${block}`);
 }
 
+/** The team `tauri ios build` signs the app with; it does not set it on other targets. */
+function developmentTeam() {
+  /** @type {{ bundle?: { iOS?: { developmentTeam?: string } } }} */
+  const config = JSON.parse(
+    readRequired(join(root, "src-tauri", "tauri.conf.json")),
+  );
+  return process.env.APPLE_DEVELOPMENT_TEAM || config.bundle?.iOS?.developmentTeam;
+}
+
+/**
+ * Add the Share Extension target, embed it in the app and put both into the
+ * App Group they hand shares over through.
+ * @param {string} text
+ */
+function withShareExtension(text) {
+  const group = (/** @type {string} */ indent) =>
+    `${indent}com.apple.security.application-groups:\n${indent}  - ${appGroup}\n`;
+  const entitlements = /\n {6}path: satchel_iOS\/satchel_iOS\.entitlements\n( {6}properties:\n)?/;
+  const found = text.match(entitlements);
+  if (!found) fail("no app entitlements in project.yml");
+  if (!text.includes(appGroup)) {
+    text = text.replace(entitlements, (match, properties) =>
+      `${match}${properties ? "" : "      properties:\n"}${group("        ")}`);
+  }
+
+  if (text.includes(`\n  ${shareTarget}:\n`)) return text;
+  const version = text.match(/CFBundleShortVersionString: "?([^"\n]+)"?\n/)?.[1];
+  if (!version) fail("no app version in project.yml");
+  const library = /\n {6}- framework: libapp\.a\n {8}embed: false\n/;
+  const targets = "\ntargets:\n";
+  if (!library.test(text) || !text.includes(targets))
+    fail("no app target to embed the Share Extension in");
+  text = text.replace(library, (match) =>
+    `${match}      - target: ${shareTarget}\n        embed: true\n`);
+
+  const team = developmentTeam();
+  // Counts are far past the per-share cap on purpose: above them iOS hides
+  // Satchel from the sheet instead of letting it report what was left out.
+  const block = `  ${shareTarget}:
+    type: app-extension
+    platform: iOS
+    productName: SatchelShare
+    sources:
+      - path: ../../ios/ShareExtension
+    info:
+      path: ${shareTarget}/Info.plist
+      properties:
+        CFBundleDisplayName: Satchel
+        CFBundlePackageType: XPC!
+        CFBundleShortVersionString: "${version}"
+        CFBundleVersion: "${version}"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: SatchelShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1000
+              NSExtensionActivationSupportsImageWithMaxCount: 1000
+              NSExtensionActivationSupportsMovieWithMaxCount: 1000
+              NSExtensionActivationSupportsFileWithMaxCount: 1000
+    entitlements:
+      path: ${shareTarget}/${shareTarget}.entitlements
+      properties:
+${group("        ")}    settings:
+      base:
+        PRODUCT_NAME: SatchelShare
+        PRODUCT_BUNDLE_IDENTIFIER: ${shareBundleId}
+        APPLICATION_EXTENSION_API_ONLY: true
+        SKIP_INSTALL: true
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+${team ? `        DEVELOPMENT_TEAM: ${team}\n` : ""}`;
+  return text.replace(targets, () => targets + block);
+}
+
 const schemes = deepLinkSchemes();
 let project = readRequired(projectPath);
 if (!project.includes(`PRODUCT_BUNDLE_IDENTIFIER: ${expectedBundleId}`)) {
   fail(`unexpected bundle identifier; expected ${expectedBundleId}`);
 }
 project = withUrlTypes(project, schemes);
+for (const file of ["ShareViewController.swift", "ShareStaging.swift"]) {
+  readRequired(join(shareSources, file));
+}
+if (!readRequired(join(shareSources, "ShareStaging.swift")).includes(`"${appGroup}"`))
+  fail(`ShareStaging.swift does not use the ${appGroup} App Group`);
+project = withShareExtension(project);
 writeFileSync(projectPath, project);
 
 const mainFiles = filesBelow(join(apple, "Sources"), "main.mm");
@@ -204,7 +292,7 @@ for (const scheme of schemes) {
     fail(`project.yml does not register the ${scheme} URL scheme`);
 }
 // Present once xcodegen has run; `tauri ios init` on its own leaves none.
-const plistPath = join(apple, project.match(/path: ([^\n]*Info\.plist)/)[1]);
+const plistPath = join(apple, project.match(/path: ([^\n]*_iOS\/Info\.plist)/)[1]);
 if (existsSync(plistPath)) {
   const plist = readFileSync(plistPath, "utf8");
   for (const key of ["CFBundleURLTypes", "CFBundleURLSchemes"]) {
