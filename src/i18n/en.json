@@ -5107,7 +5107,7 @@
     "secretRemove": "Remove secret",
     "secretReplace": "Replace secret",
     "secretStored": "A secret is stored. Requests are signed.",
-    "senderFilterThreads": "With a sender filter, thread changes are not sent: they do not say who wrote.",
+    "senderFilterThreads": "A thread change is sent when one of the thread’s messages is from a listed sender.",
     "sendersHint": "One address or {'@'}domain per line. Empty means every sender.",
     "sendersLabel": "Only for these senders",
     "sendersPlaceholder": "boss{'@'}example.com\n{'@'}example.org",

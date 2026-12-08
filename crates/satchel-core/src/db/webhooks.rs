@@ -17,7 +17,7 @@ pub struct WebhookFilter {
     #[serde(default)]
     pub account_ids: Vec<String>,
     /// Address or `@domain` fragments, matched case-insensitively against the
-    /// sender of a new message.
+    /// sender of a new message, or of any message in a changed thread.
     #[serde(default)]
     pub senders: Vec<String>,
     /// Folder ids; a message or thread passes when it sits in one of them.
@@ -552,15 +552,10 @@ impl<'a> WebhookRepository<'a> {
             };
             let (key, body) = match event_name {
                 "thread.updated" => {
-                    // A thread change does not say who wrote, so a sender filter cannot admit it.
-                    if !filter.senders.is_empty() {
-                        continue;
-                    }
                     let mut permitted: Vec<&ThreadState> = Vec::new();
                     for thread in &threads {
                         if filter.permits_account(&thread.account_id)
-                            && Self::thread_in_folders(&mut transaction, &thread.id, &filter)
-                                .await?
+                            && Self::thread_permitted(&mut transaction, &thread.id, &filter).await?
                         {
                             permitted.push(thread);
                         }
@@ -666,27 +661,31 @@ impl<'a> WebhookRepository<'a> {
         Ok(found.is_some())
     }
 
-    /// Whether the thread has a message in one of the filter's folders; no
-    /// folders in the filter means every thread.
-    async fn thread_in_folders(
+    /// Whether one message of the thread satisfies the folder and sender
+    /// filters together, as a new message has to. Without either, every thread
+    /// passes. A draft has no sender yet.
+    async fn thread_permitted(
         transaction: &mut sqlx::SqliteConnection,
         thread_id: &str,
         filter: &WebhookFilter,
     ) -> Result<bool, WebhookError> {
-        if filter.folders.is_empty() {
+        if filter.folders.is_empty() && filter.senders.is_empty() {
             return Ok(true);
         }
-        let found: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM messages
-             WHERE thread_id = ?
-               AND COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?))
-             LIMIT 1",
+        // Matched in Rust: SQLite lower-cases ASCII only.
+        let senders: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT from_address FROM messages
+             WHERE thread_id = ?1
+               AND (?2 OR COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?3)))
+               AND (?4 OR COALESCE(is_draft, 0) = 0)",
         )
         .bind(thread_id)
+        .bind(filter.folders.is_empty())
         .bind(serde_json::to_string(&filter.folders)?)
-        .fetch_optional(transaction)
+        .bind(filter.senders.is_empty())
+        .fetch_all(transaction)
         .await?;
-        Ok(found.is_some())
+        Ok(senders.iter().any(|from| filter.permits_sender(Some(from))))
     }
 
     /// Load due deliveries in creation order. The worker only uses them as a
@@ -965,7 +964,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // A sender filter cannot be checked on a thread batch.
+        // A thread nothing is known about has no sender to match.
         repo.enqueue_deliveries(
             "thread.updated",
             "k",
@@ -979,6 +978,125 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued(&pool).await.len(), 1);
+    }
+
+    async fn seed_thread(pool: &SqlitePool, thread: &str, messages: &[(&str, &str, i64)]) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO accounts (id, display_name, email, provider, config,
+                 credentials_ref, created_at, updated_at)
+             VALUES ('a1', 'A', 'me@mine.test', 'imap', '{}', '', '', '')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        for folder in ["inbox", "spam"] {
+            sqlx::query(
+                "INSERT OR IGNORE INTO folders (id, account_id, name, full_path, folder_type,
+                     remote_id, created_at, updated_at)
+                 VALUES (?1, 'a1', ?1, ?1, ?1, ?1, '', '')",
+            )
+            .bind(folder)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
+             VALUES (?, 'a1', 'S', '', '', '')",
+        )
+        .bind(thread)
+        .execute(pool)
+        .await
+        .unwrap();
+        for (index, (from, folder, draft)) in messages.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address,
+                     to_addresses, date, is_draft, created_at, updated_at)
+                 VALUES (?, 'a1', ?, ?, ?, '[]', '', ?, '', '')",
+            )
+            .bind(format!("{thread}-{index}"))
+            .bind(folder)
+            .bind(thread)
+            .bind(from)
+            .bind(draft)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// The thread ids each queued `thread.updated` carries.
+    async fn queued_threads(pool: &SqlitePool) -> Vec<serde_json::Value> {
+        queued(pool)
+            .await
+            .iter()
+            .map(|body| {
+                serde_json::from_str::<serde_json::Value>(body).unwrap()["thread_ids"].clone()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_sender_filter_admits_the_threads_that_sender_wrote_in() {
+        let pool = pool().await;
+        let repo = WebhookRepository::new(&pool);
+        let mut hook = request(&["thread.updated"]);
+        hook.filter = Some(WebhookFilter {
+            senders: vec!["@boss.test".into()],
+            ..Default::default()
+        });
+        repo.upsert(hook).await.unwrap();
+        seed_thread(
+            &pool,
+            "replied",
+            &[("me@mine.test", "inbox", 0), ("Ann@BOSS.test", "inbox", 0)],
+        )
+        .await;
+        seed_thread(&pool, "other", &[("x@boss.test.evil", "inbox", 0)]).await;
+        seed_thread(&pool, "draft-only", &[("me@boss.test", "inbox", 1)]).await;
+
+        repo.enqueue_deliveries(
+            "thread.updated",
+            "k",
+            &serde_json::json!({"thread_ids": ["other", "replied", "draft-only"]}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            queued_threads(&pool).await,
+            [serde_json::json!(["replied"])]
+        );
+    }
+
+    #[tokio::test]
+    async fn sender_and_folder_must_match_the_same_message() {
+        let pool = pool().await;
+        let repo = WebhookRepository::new(&pool);
+        let mut hook = request(&["thread.updated"]);
+        hook.filter = Some(WebhookFilter {
+            senders: vec!["ann@boss.test".into()],
+            folders: vec!["inbox".into()],
+            ..Default::default()
+        });
+        repo.upsert(hook).await.unwrap();
+        seed_thread(
+            &pool,
+            "split",
+            &[("ann@boss.test", "spam", 0), ("me@mine.test", "inbox", 0)],
+        )
+        .await;
+        seed_thread(&pool, "both", &[("ann@boss.test", "inbox", 0)]).await;
+
+        repo.enqueue_deliveries(
+            "thread.updated",
+            "k",
+            &serde_json::json!({"thread_ids": ["split", "both"]}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(queued_threads(&pool).await, [serde_json::json!(["both"])]);
     }
 
     #[tokio::test]

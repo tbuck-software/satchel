@@ -58,10 +58,11 @@ webhook. Webhooks that existed before this setting keep their previous
 behaviour and keep sending the preview until you switch it off; new webhooks
 start without it. For thread changes the request carries the ids of the
 threads and their new workflow state (for example done, or snoozed until a
-time), and only the threads your account and folder filters allow. Message bodies,
-attachments, recipients and credentials are never sent. A sender filter matches
-an exact address or an exact domain, and a filter that cannot be read sends
-nothing. Changing a webhook's address, secret, preview setting or filter
+time), and only the threads your account, folder and sender filters allow. Message
+bodies, attachments, recipients and credentials are never sent. A sender filter
+matches an exact address or an exact domain; for a thread change, one message of
+the thread has to match it (and sit in a listed folder, if folders are set). A
+filter that cannot be read sends nothing. Changing a webhook's address, secret, preview setting or filter
 discards deliveries still waiting for it. With a secret, requests carry an
 HMAC-SHA256 signature; the secret stays in the local database, is never shown
 again after it is created and is redacted by default in the portable settings

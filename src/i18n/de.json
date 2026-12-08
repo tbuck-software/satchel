@@ -5107,7 +5107,7 @@
     "secretRemove": "Secret entfernen",
     "secretReplace": "Secret ersetzen",
     "secretStored": "Ein Secret ist gespeichert. Anfragen werden signiert.",
-    "senderFilterThreads": "Mit Absenderfilter werden Änderungen an Unterhaltungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
+    "senderFilterThreads": "Eine Änderung an einer Unterhaltung wird gesendet, wenn eine ihrer Nachrichten von einem aufgeführten Absender stammt.",
     "sendersHint": "Eine Adresse oder {'@'}Domain pro Zeile. Leer heißt: jeder Absender.",
     "sendersLabel": "Nur für diese Absender",
     "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
