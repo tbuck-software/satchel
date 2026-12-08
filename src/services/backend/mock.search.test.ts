@@ -57,8 +57,12 @@ describe('mock message search pagination', () => {
     } });
     // Nor any mail waiting for a reply, which Later shows next to snoozed mail.
     const [waiting] = await search({ workflow_state: 'done' });
+    // Done reaches Waiting through To do, as the core's transition table has it.
     await sendCommand('transition_threads', { input: {
-      threads: [{ thread_id: waiting!.thread_id, from: 'done' }], to: 'waiting',
+      threads: [{ thread_id: waiting!.thread_id, from: 'done' }], to: 'todo',
+    } });
+    await sendCommand('transition_threads', { input: {
+      threads: [{ thread_id: waiting!.thread_id, from: 'todo' }], to: 'waiting',
     } });
     for (const scope of [
       { mailbox_kind: 'section', mailbox_value: 'inbox' },

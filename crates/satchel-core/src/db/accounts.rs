@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::{
     accounts::{decrypt_account_config, encrypt_account_config, AccountConfig},
+    providers::security::MailSecurity,
     utils::oauth::{self, OAuthIdentity, OAuthProvider, OAuthTokenPayload},
 };
 
@@ -77,6 +78,27 @@ pub struct PasswordChange {
     pub account_id: String,
     pub email: String,
     pub provider: String,
+    /// Decrypted JSON. The stored representation never leaves this repository.
+    pub config: AccountConfig,
+}
+
+/// The connection security an IMAP or POP3 account states, `None` where it
+/// leaves the choice to the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionSecurity {
+    pub incoming: Option<MailSecurity>,
+    pub smtp: Option<MailSecurity>,
+}
+
+/// A password account's config with new connection security in place, checked
+/// against the server before [`AccountRepository::store_security_change`]
+/// keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityChange {
+    pub account_id: String,
+    pub email: String,
+    pub provider: String,
+    pub security: ConnectionSecurity,
     /// Decrypted JSON. The stored representation never leaves this repository.
     pub config: AccountConfig,
 }
@@ -285,6 +307,94 @@ impl<'a> AccountRepository<'a> {
         Ok(AccountConfig::from_plaintext(serialized))
     }
 
+    /// Who files the Sent copy of a mail this IMAP account submits over SMTP.
+    pub async fn sent_copy_mode(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::providers::imap::SentCopyMode, AccountError> {
+        let stored: (String, String) =
+            sqlx::query_as("SELECT provider, config FROM accounts WHERE id = ? AND is_active = 1")
+                .bind(account_id)
+                .fetch_optional(self.pool)
+                .await?
+                .ok_or(AccountError::NotFound)?;
+        if stored.0 != IMAP_PROVIDER {
+            return Err(AccountError::NotImap);
+        }
+        wait_for_credentials().await?;
+        let config = decrypt_account_config(account_id, &stored.1)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        let value: serde_json::Value =
+            serde_json::from_str(&config).map_err(|_| AccountError::ConfigurationInvalid)?;
+        Ok(["/smtp/sent_copy", "/imap/smtp/sent_copy"]
+            .iter()
+            .find_map(|pointer| value.pointer(pointer))
+            .and_then(|mode| serde_json::from_value(mode.clone()).ok())
+            .unwrap_or_default())
+    }
+
+    /// Store `smtp.sent_copy` in the latest config; `auto` removes it.
+    pub async fn set_sent_copy_mode(
+        &self,
+        account_id: &str,
+        mode: crate::providers::imap::SentCopyMode,
+    ) -> Result<(), AccountError> {
+        wait_for_credentials().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let stored: (String, String) =
+            sqlx::query_as("SELECT provider, config FROM accounts WHERE id = ? AND is_active = 1")
+                .bind(account_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AccountError::NotFound)?;
+        if stored.0 != IMAP_PROVIDER {
+            return Err(AccountError::NotImap);
+        }
+        let current = decrypt_account_config(account_id, &stored.1)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&current).map_err(|_| AccountError::ConfigurationInvalid)?;
+        let root = value
+            .as_object_mut()
+            .ok_or(AccountError::ConfigurationInvalid)?;
+        // The inline copy would only be shadowed; drop it so there is one.
+        if let Some(inline) = root
+            .get_mut("imap")
+            .and_then(|imap| imap.get_mut("smtp"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            inline.remove("sent_copy");
+        }
+        if mode == crate::providers::imap::SentCopyMode::Auto {
+            if let Some(smtp) = root
+                .get_mut("smtp")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                smtp.remove("sent_copy");
+            }
+        } else {
+            let smtp = root
+                .entry("smtp")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .ok_or(AccountError::ConfigurationInvalid)?;
+            smtp.insert(
+                "sent_copy".into(),
+                serde_json::to_value(mode).map_err(|_| AccountError::ConfigurationInvalid)?,
+            );
+        }
+        let encrypted = encrypt_account_config(account_id, &value.to_string())
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        sqlx::query("UPDATE accounts SET config = ?, updated_at = ? WHERE id = ?")
+            .bind(encrypted)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn exists(&self, account_id: &str) -> Result<bool, AccountError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM accounts WHERE id = ?")
             .bind(account_id)
@@ -465,9 +575,48 @@ impl<'a> AccountRepository<'a> {
         connection: &mut sqlx::SqliteConnection,
         input: CreateEmailAccount,
     ) -> Result<AccountSummary, AccountError> {
-        let id = format!("acc-{}", uuid::Uuid::new_v4());
         let now = chrono::Utc::now().to_rfc3339();
         let config = input.config.unwrap_or_else(|| serde_json::json!({}));
+        // Adding the mailbox again after a credentials reset takes the old
+        // account over, so its mail stays attached. Only password setups: an
+        // OAuth setup can be cancelled afterwards, which deactivates the account,
+        // so it signs in on the existing account from the banner instead.
+        let password_based = matches!(input.provider.as_str(), IMAP_PROVIDER | POP3_PROVIDER);
+        let reset: Option<String> = if !password_based {
+            None
+        } else {
+            sqlx::query_scalar(
+                "SELECT id FROM accounts
+             WHERE kind = 'email' AND provider = ? AND lower(trim(email)) = lower(trim(?))
+               AND last_oauth_error = ?
+             ORDER BY created_at LIMIT 1",
+            )
+            .bind(&input.provider)
+            .bind(&input.email)
+            .bind(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+            .fetch_optional(&mut *connection)
+            .await?
+        };
+        if let Some(id) = reset {
+            let stored_config = encrypt_account_config(&id, &config.to_string())
+                .map_err(|detail| AccountError::CredentialAccess { detail })?;
+            return sqlx::query_as::<_, AccountSummary>(
+                "UPDATE accounts SET config = ?, is_active = 1, updated_at = ?,
+                     last_oauth_error = NULL, last_oauth_error_at = NULL
+                 WHERE id = ?
+                 RETURNING id, display_name, label, email, provider, kind, color,
+                           last_oauth_error, last_oauth_error_at, last_sync_at,
+                           sync_status, last_sync_error, last_sync_error_at,
+                           sync_progress_json, avatar",
+            )
+            .bind(stored_config)
+            .bind(&now)
+            .bind(id)
+            .fetch_one(connection)
+            .await
+            .map_err(Into::into);
+        }
+        let id = format!("acc-{}", uuid::Uuid::new_v4());
         let stored_config = encrypt_account_config(&id, &config.to_string())
             .map_err(|detail| AccountError::CredentialAccess { detail })?;
         let color = next_account_color(&mut *connection).await?;
@@ -643,6 +792,10 @@ impl<'a> AccountRepository<'a> {
              WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)",
             "DELETE FROM workflow_events
              WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)",
+            "DELETE FROM imap_flag_reads_owed WHERE account_id = ?",
+            // Rebuild markers are keyed by the local folder id.
+            "DELETE FROM app_settings WHERE key IN (
+               SELECT 'imap_target_rebuild.' || id FROM folders WHERE account_id = ?)",
             "DELETE FROM messages WHERE account_id = ?",
             "DELETE FROM folders WHERE account_id = ?",
             "DELETE FROM threads WHERE account_id = ?",
@@ -653,6 +806,12 @@ impl<'a> AccountRepository<'a> {
                 .execute(&mut *tx)
                 .await?;
         }
+
+        // The auth-park mark of src-tauri's sync::auth_park.
+        sqlx::query("DELETE FROM app_settings WHERE key = ?")
+            .bind(format!("sync.auth_parked.{account_id}"))
+            .execute(&mut *tx)
+            .await?;
 
         tx.commit().await?;
         Ok(())
@@ -717,6 +876,94 @@ impl<'a> AccountRepository<'a> {
             provider: stored.provider,
             config: AccountConfig::from_plaintext(replaced),
         })
+    }
+
+    /// The connection security an account's config states.
+    pub async fn connection_security(
+        &self,
+        account_id: &str,
+    ) -> Result<(String, ConnectionSecurity), AccountError> {
+        let (provider, config) = self.mail_config(account_id).await?;
+        let value: serde_json::Value =
+            serde_json::from_str(&config).map_err(|_| AccountError::ConfigurationInvalid)?;
+        Ok((provider.clone(), stated_security(&provider, &value)))
+    }
+
+    /// The account's config with `security` in place of the stored choice.
+    pub async fn prepare_security_change(
+        &self,
+        account_id: &str,
+        security: ConnectionSecurity,
+    ) -> Result<SecurityChange, AccountError> {
+        let stored = sqlx::query_as::<_, StoredAccountConnection>(
+            "SELECT id, email, provider, config FROM accounts
+             WHERE id = ? AND is_active = 1 LIMIT 1",
+        )
+        .bind(account_id)
+        .fetch_optional(self.pool)
+        .await?
+        .ok_or(AccountError::NotFound)?;
+        if stored.provider != IMAP_PROVIDER && stored.provider != POP3_PROVIDER {
+            return Err(AccountError::NoPassword);
+        }
+        wait_for_credentials().await?;
+        let config = decrypt_account_config(&stored.id, &stored.config)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        let replaced = config_with_security(&stored.provider, &config, security)?;
+        Ok(SecurityChange {
+            account_id: stored.id,
+            email: stored.email,
+            provider: stored.provider,
+            security,
+            config: AccountConfig::from_plaintext(replaced),
+        })
+    }
+
+    /// Write the checked choice into the latest config under a writer
+    /// reservation: only the security keys change, so a password or groupware
+    /// save that landed while the server was asked survives.
+    pub async fn store_security_change(&self, change: &SecurityChange) -> Result<(), AccountError> {
+        wait_for_credentials().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let stored: String = sqlx::query_scalar(
+            "SELECT config FROM accounts WHERE id = ? AND provider = ? AND is_active = 1",
+        )
+        .bind(&change.account_id)
+        .bind(&change.provider)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AccountError::NotFound)?;
+        let current = decrypt_account_config(&change.account_id, &stored)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        let replaced = config_with_security(&change.provider, &current, change.security)?;
+        let encrypted = encrypt_account_config(&change.account_id, &replaced)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        sqlx::query("UPDATE accounts SET config = ?, updated_at = ? WHERE id = ?")
+            .bind(encrypted)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(&change.account_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn mail_config(&self, account_id: &str) -> Result<(String, String), AccountError> {
+        let stored = sqlx::query_as::<_, StoredAccountConnection>(
+            "SELECT id, email, provider, config FROM accounts
+             WHERE id = ? AND is_active = 1 LIMIT 1",
+        )
+        .bind(account_id)
+        .fetch_optional(self.pool)
+        .await?
+        .ok_or(AccountError::NotFound)?;
+        if stored.provider != IMAP_PROVIDER && stored.provider != POP3_PROVIDER {
+            return Err(AccountError::NoPassword);
+        }
+        wait_for_credentials().await?;
+        let config = decrypt_account_config(&stored.id, &stored.config)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        Ok((stored.provider, config.as_str().to_string()))
     }
 
     /// Write the checked password into the latest config under a writer
@@ -1280,6 +1527,149 @@ fn incoming_pointer(provider: &str, config: &serde_json::Value) -> &'static str 
     }
 }
 
+/// Where the SMTP block sits, in the order `ImapProvider` and `Pop3Provider`
+/// read it: the root `smtp`, then one nested in the incoming block, else the
+/// flat `smtp_*` keys of the incoming block.
+fn smtp_pointer(incoming: &str, config: &serde_json::Value) -> String {
+    let is_object = |pointer: &str| {
+        config
+            .pointer(pointer)
+            .is_some_and(serde_json::Value::is_object)
+    };
+    if is_object("/smtp") {
+        "/smtp".to_string()
+    } else if is_object(&format!("{incoming}/smtp")) {
+        format!("{incoming}/smtp")
+    } else {
+        String::new()
+    }
+}
+
+fn read_security(block: Option<&serde_json::Value>, key: &str) -> Option<MailSecurity> {
+    block
+        .and_then(|block| block.get(key))
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
+fn stated_security(provider: &str, config: &serde_json::Value) -> ConnectionSecurity {
+    let incoming = incoming_pointer(provider, config);
+    let incoming_block = if incoming.is_empty() {
+        Some(config)
+    } else {
+        config.pointer(incoming)
+    };
+    // The provider's order for SMTP: root block, then the incoming block's own
+    // `smtp`, then the flat key.
+    let smtp_security = read_security(config.pointer("/smtp"), "security")
+        .or_else(|| read_security(config.pointer(&format!("{incoming}/smtp")), "security"))
+        .or_else(|| read_security(incoming_block, "smtp_security"));
+    ConnectionSecurity {
+        incoming: read_security(incoming_block, "security"),
+        smtp: smtp_security,
+    }
+}
+
+/// Set (or clear, for `None`) the stated security of both servers. Naming a
+/// security drops a stored `tls: false`: the two together contradict, and the
+/// stated one is the user's choice.
+fn config_with_security(
+    provider: &str,
+    config: &str,
+    security: ConnectionSecurity,
+) -> Result<String, AccountError> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(config).map_err(|_| AccountError::ConfigurationInvalid)?;
+    let incoming = incoming_pointer(provider, &value);
+    let mut smtp = smtp_pointer(incoming, &value);
+    // A POP3 account reads only a nested SMTP block: make one to hold a choice.
+    if provider == POP3_PROVIDER && smtp.is_empty() && security.smtp.is_some() {
+        value["smtp"] = serde_json::json!({});
+        smtp = "/smtp".to_string();
+    }
+    let pop3_without_smtp = provider == POP3_PROVIDER && smtp.is_empty();
+    let (smtp_key, tls_key) = if smtp.is_empty() {
+        ("smtp_security", "smtp_tls")
+    } else {
+        ("security", "tls")
+    };
+    let apply = |value: &mut serde_json::Value,
+                 pointer: &str,
+                 key: &str,
+                 tls_key: &str,
+                 choice: Option<MailSecurity>|
+     -> Result<(), AccountError> {
+        let block = if pointer.is_empty() {
+            Some(value)
+        } else {
+            value.pointer_mut(pointer)
+        }
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or(AccountError::ConfigurationInvalid)?;
+        match choice {
+            Some(choice) => {
+                block.insert(key.to_string(), serde_json::json!(choice));
+                if block.get(tls_key) == Some(&serde_json::Value::Bool(false)) {
+                    block.remove(tls_key);
+                }
+            }
+            None => {
+                block.remove(key);
+            }
+        }
+        Ok(())
+    };
+    apply(&mut value, incoming, "security", "tls", security.incoming)?;
+    let smtp_target = if smtp.is_empty() {
+        incoming
+    } else {
+        smtp.as_str()
+    };
+    if !pop3_without_smtp {
+        apply(&mut value, smtp_target, smtp_key, tls_key, security.smtp)?;
+        if security.smtp.is_none() {
+            // Automatic: no explicit mode may survive in any place the
+            // provider would inherit one from.
+            for place in [format!("{incoming}/smtp"), "/smtp".to_string()] {
+                if let Some(block) = value.pointer_mut(&place).and_then(|b| b.as_object_mut()) {
+                    block.remove("security");
+                }
+            }
+            let owner = if incoming.is_empty() {
+                Some(&mut value)
+            } else {
+                value.pointer_mut(incoming)
+            };
+            if let Some(block) = owner.and_then(serde_json::Value::as_object_mut) {
+                block.remove("smtp_security");
+            }
+        }
+        if security.smtp.is_some() {
+            // The provider falls back through every one of these for `tls`;
+            // a stale `false` in a lower one would contradict the new mode.
+            let mut places = vec![format!("{incoming}/smtp"), "/smtp".to_string()];
+            places.retain(|place| {
+                value
+                    .pointer(place)
+                    .is_some_and(serde_json::Value::is_object)
+            });
+            for place in places {
+                if let Some(block) = value.pointer_mut(&place).and_then(|b| b.as_object_mut()) {
+                    block.remove("tls");
+                }
+            }
+            let owner = if incoming.is_empty() {
+                Some(&mut value)
+            } else {
+                value.pointer_mut(incoming)
+            };
+            if let Some(block) = owner.and_then(serde_json::Value::as_object_mut) {
+                block.remove("smtp_tls");
+            }
+        }
+    }
+    Ok(value.to_string())
+}
+
 /// The new password a prepared change carries for its incoming server.
 fn incoming_password(provider: &str, config: &str) -> Result<String, AccountError> {
     let value: serde_json::Value =
@@ -1538,10 +1928,40 @@ mod tests {
                 .expect("fts before");
         assert_eq!(indexed_before, 2);
 
+        let folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE account_id = 'acc-gone' LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .expect("a seeded folder");
+        sqlx::query(
+            "INSERT INTO imap_flag_reads_owed (account_id, folder_remote_id, uid, created_at)
+             VALUES ('acc-gone', 'INBOX', 7, '')",
+        )
+        .execute(&pool)
+        .await
+        .expect("owed row");
+        sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES (?, '{}', '')")
+            .bind(format!("imap_target_rebuild.{folder_id}"))
+            .execute(&pool)
+            .await
+            .expect("marker");
+
         AccountRepository::new(&pool)
             .delete("acc-gone")
             .await
             .expect("delete account");
+
+        let marker: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM app_settings WHERE key LIKE 'imap_target_rebuild.%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(marker, 0, "a rebuild marker outlived its account");
+        assert_eq!(
+            count_for(&pool, "imap_flag_reads_owed", "account_id", "acc-gone").await,
+            0
+        );
 
         for (table, column) in [
             ("accounts", "id"),
@@ -1610,6 +2030,136 @@ mod tests {
             AccountRepository::new(&pool).delete("acc-nope").await,
             Err(AccountError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn adding_a_mailbox_again_after_a_credentials_reset_keeps_its_account() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        let repository = AccountRepository::new(&pool);
+        let input = |host: &str| CreateEmailAccount {
+            display_name: "Personal".into(),
+            label: None,
+            email: "Person@Example.test".into(),
+            provider: "imap".into(),
+            config: Some(serde_json::json!({ "imap": { "host": host, "password": "pw" } })),
+        };
+        let first = repository
+            .create_email(input("old.example.test"))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE accounts SET last_oauth_error = ? WHERE id = ?")
+            .bind(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+            .bind(&first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let again = repository
+            .create_email(input("new.example.test"))
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.last_oauth_error, None);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        let stored: String = sqlx::query_scalar("SELECT config FROM accounts WHERE id = ?")
+            .bind(&first.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let config = decrypt_account_config(&first.id, &stored).unwrap();
+        assert!(config.contains("new.example.test"));
+
+        // An OAuth setup never takes the account over: cancelling it must not
+        // be able to deactivate the existing mailbox.
+        sqlx::query("UPDATE accounts SET last_oauth_error = ?, provider = 'gmail' WHERE id = ?")
+            .bind(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+            .bind(&first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let oauth = repository
+            .create_email(CreateEmailAccount {
+                provider: "gmail".into(),
+                config: None,
+                ..input("unused.example.test")
+            })
+            .await
+            .unwrap();
+        assert_ne!(oauth.id, first.id);
+        let (active, marker): (i64, Option<String>) =
+            sqlx::query_as("SELECT is_active, last_oauth_error FROM accounts WHERE id = ?")
+                .bind(&first.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(active, 1);
+        assert_eq!(
+            marker.as_deref(),
+            Some(crate::credentials_reset::CREDENTIALS_RESET_ERROR)
+        );
+        sqlx::query("UPDATE accounts SET provider = 'imap', last_oauth_error = NULL WHERE id = ?")
+            .bind(&first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Without the reset marker the same address is simply a second account.
+        let second = repository
+            .create_email(input("other.example.test"))
+            .await
+            .unwrap();
+        assert_ne!(second.id, first.id);
+    }
+
+    #[tokio::test]
+    async fn the_sent_copy_mode_round_trips_through_the_encrypted_config() {
+        use crate::providers::imap::SentCopyMode;
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        let repository = AccountRepository::new(&pool);
+        let created = repository
+            .create_email(CreateEmailAccount {
+                display_name: "Personal".into(),
+                label: None,
+                email: "person@example.test".into(),
+                provider: "imap".into(),
+                config: Some(serde_json::json!({
+                    "imap": { "host": "imap.example.test", "password": "pw",
+                              "smtp": { "host": "smtp.example.test", "sent_copy": "skip" } }
+                })),
+            })
+            .await
+            .expect("create account");
+        assert_eq!(
+            repository.sent_copy_mode(&created.id).await.unwrap(),
+            SentCopyMode::Skip
+        );
+        repository
+            .set_sent_copy_mode(&created.id, SentCopyMode::Append)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.sent_copy_mode(&created.id).await.unwrap(),
+            SentCopyMode::Append
+        );
+        repository
+            .set_sent_copy_mode(&created.id, SentCopyMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.sent_copy_mode(&created.id).await.unwrap(),
+            SentCopyMode::Auto
+        );
+        let connection = repository
+            .load_active_imap_connection(&created.id)
+            .await
+            .expect("password and hosts survive");
+        assert!(connection.config.contains("smtp.example.test"));
     }
 
     #[tokio::test]
@@ -2408,5 +2958,89 @@ mod tests {
         assert_eq!(name("existing").await.unwrap(), "Existing");
         // The first connection still names the account after the profile.
         assert_eq!(name("fresh").await.unwrap(), "OAuth User");
+    }
+
+    #[test]
+    fn security_is_set_where_each_provider_reads_it() {
+        use MailSecurity::{Implicit, Starttls};
+        let both = |incoming, smtp| ConnectionSecurity { incoming, smtp };
+
+        // Flat IMAP: the incoming block is the root, SMTP keys are flat.
+        let flat = r#"{"host":"h","password":"p","tls":false,"smtp_host":"s"}"#;
+        let out: serde_json::Value = serde_json::from_str(
+            &config_with_security("imap", flat, both(Some(Starttls), Some(Implicit))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["security"], "starttls");
+        assert_eq!(out["smtp_security"], "implicit");
+        assert!(
+            out.get("tls").is_none(),
+            "a stated security replaces tls:false"
+        );
+        assert_eq!(out["password"], "p");
+
+        // Nested IMAP with a root smtp block.
+        let nested = r#"{"imap":{"host":"h","password":"p","security":"implicit"},"smtp":{"host":"s","tls":false}}"#;
+        let out: serde_json::Value = serde_json::from_str(
+            &config_with_security("imap", nested, both(None, Some(Starttls))).unwrap(),
+        )
+        .unwrap();
+        assert!(out["imap"].get("security").is_none(), "None is automatic");
+        assert_eq!(out["smtp"]["security"], "starttls");
+        assert!(out["smtp"].get("tls").is_none());
+
+        // POP3 without an SMTP block gets one only to hold a choice.
+        let pop3 = r#"{"pop3":{"host":"h","password":"p"}}"#;
+        let out: serde_json::Value = serde_json::from_str(
+            &config_with_security("pop3", pop3, both(Some(Implicit), None)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["pop3"]["security"], "implicit");
+        assert!(out.get("smtp").is_none());
+        let out: serde_json::Value = serde_json::from_str(
+            &config_with_security("pop3", pop3, both(None, Some(Starttls))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["smtp"]["security"], "starttls");
+
+        // What was written reads back as stated.
+        assert_eq!(stated_security("pop3", &out), both(None, Some(Starttls)));
+    }
+    #[test]
+    fn a_stated_smtp_mode_clears_every_legacy_tls_the_provider_would_inherit() {
+        let config = r#"{"imap":{"host":"h","password":"p","smtp_tls":false},"smtp":{"host":"s"}}"#;
+        let out = config_with_security(
+            "imap",
+            config,
+            ConnectionSecurity {
+                incoming: None,
+                smtp: Some(MailSecurity::Starttls),
+            },
+        )
+        .unwrap();
+        crate::providers::imap::ImapProvider::from_account_config(&out, "u")
+            .expect("the merged config must resolve");
+    }
+    #[test]
+    fn automatic_clears_an_explicit_mode_in_every_place_it_is_inherited_from() {
+        let config = r#"{"imap":{"host":"h","password":"p","smtp_security":"implicit"},"smtp":{"host":"s","security":"implicit"}}"#;
+        let stated: serde_json::Value = serde_json::from_str(config).unwrap();
+        assert_eq!(
+            stated_security("imap", &stated).smtp,
+            Some(MailSecurity::Implicit)
+        );
+        let out = config_with_security(
+            "imap",
+            config,
+            ConnectionSecurity {
+                incoming: None,
+                smtp: None,
+            },
+        )
+        .unwrap();
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(stated_security("imap", &out).smtp, None);
+        assert!(out["smtp"].get("security").is_none());
+        assert!(out["imap"].get("smtp_security").is_none());
     }
 }

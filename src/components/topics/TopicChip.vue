@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import AppButton from '@/components/ui/AppButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
 import IconButton from '@/components/ui/IconButton.vue';
+import { X } from 'lucide';
 import { useI18n } from 'vue-i18n';
 
 const { t } = useI18n();
@@ -41,7 +43,7 @@ defineEmits<{
       :aria-label="t('topics.chip.remove', { name: label })"
       @click.stop="$emit('remove')"
     >
-      ×
+      <AppIcon size="sm" :icon="X" />
     </IconButton>
   </span>
 </template>

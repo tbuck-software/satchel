@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+vi.mock('@/composables/usePageListKeys', () => ({ usePageListKeys: vi.fn() }));
 import { defineComponent, reactive } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';

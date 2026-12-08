@@ -172,12 +172,17 @@ pub fn install_tray(app: &AppHandle, pending_thread_ids: Vec<String>) -> Result<
     } else {
         default_tray_icon()
     };
-    let _tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(initial_icon.unwrap_or_else(|| Image::new_owned(vec![0; 4], 1, 1)))
-        // The compact glyph should adapt to the menu-bar appearance. The
-        // attention capsule deliberately carries its own white/brand colours,
-        // matching the treatment used by apps such as Spark.
-        .icon_as_template(!has_pending)
+    let initial_icon = initial_icon.unwrap_or_else(|| Image::new_owned(vec![0; 4], 1, 1));
+    let builder = TrayIconBuilder::with_id(TRAY_ID);
+    // The compact glyph should adapt to the menu-bar appearance. The
+    // attention capsule deliberately carries its own white/brand colours,
+    // matching the treatment used by apps such as Spark.
+    let builder = if has_pending {
+        builder.icon(initial_icon)
+    } else {
+        builder.icon_templated(initial_icon)
+    };
+    let _tray = builder
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -597,8 +602,12 @@ fn set_attention(app: &AppHandle, enabled: bool) {
     };
     if let (Some(tray), Some(icon)) = (app.tray_by_id(TRAY_ID), icon) {
         let _ = tray.set_title(None::<String>);
-        let _ = tray.set_icon(Some(icon));
-        let _ = tray.set_icon_as_template(!enabled);
+        // `set_icon_templated` sets icon and template flag in one step (no flicker).
+        let _ = if enabled {
+            tray.set_icon(Some(icon))
+        } else {
+            tray.set_icon_templated(Some(icon))
+        };
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_badge_count(None);
@@ -878,11 +887,7 @@ pub async fn act_on_tray_thread(app: AppHandle, input: TrayThreadActionInput) ->
     )
     .await
     .map_err(CommandError::from)?;
-    app.emit(
-        "thread:updated",
-        serde_json::json!({ "thread_id": thread_id }),
-    )
-    .map_err(CommandError::unexpected)
+    Ok(())
 }
 
 /// The launch agent decides; `app_settings` only remembers what we last set.

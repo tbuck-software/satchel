@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
+import type { BackendOutgoingAttachment } from '@/types/composer';
 
 export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
 
@@ -15,22 +16,16 @@ export interface ComposerRequest {
   subject?: string;
   body?: string;
   bodyHtml?: string | null;
+  /** Files that arrive with the request, such as a share from another app. */
+  attachments?: BackendOutgoingAttachment[];
   /**
    * `body` is text the user wrote outside the composer, such as a notification
    * reply, and exists nowhere else until it is saved. The host asks and saves
    * it before a replacement, even while the form reports it untouched.
    */
   unsavedBody?: boolean;
-  /**
-   * Opens the composer for a mail merge. `contacts` comes from the contacts
-   * view and becomes the recipient list; without it the composer asks.
-   */
-  mailMerge?: ComposerMailMergeSeed | null;
-}
-
-export interface ComposerMailMergeSeed {
-  contacts?: Array<{ email: string; name: string }>;
-  label?: string;
+  /** Reply to this message of the thread, not to the latest external sender. */
+  replyToMessageId?: string | null;
 }
 
 /** The message key of the heading a composer opened in `mode` carries. */
@@ -137,8 +132,9 @@ export const useComposerStore = defineStore('composer', () => {
       subject: next.subject ?? '',
       body: next.body ?? '',
       bodyHtml: next.bodyHtml ?? null,
+      ...(next.attachments?.length ? { attachments: [...next.attachments] } : {}),
       ...(next.unsavedBody ? { unsavedBody: true } : {}),
-      ...(next.mailMerge ? { mailMerge: { ...next.mailMerge, contacts: next.mailMerge.contacts?.map((c) => ({ ...c })) } } : {}),
+      ...(next.replyToMessageId ? { replyToMessageId: next.replyToMessageId } : {}),
     };
     // One request at a time, in arrival order. A second one waits for the
     // answer to the first instead of taking its question away, then meets the
@@ -216,19 +212,6 @@ export const useComposerStore = defineStore('composer', () => {
     return open({ mode: 'resend', threadId });
   }
 
-  /**
-   * Asks the open composer to start a mail merge (the palette's entry), or
-   * opens a new one that does.
-   */
-  const mailMergeRequests = ref(0);
-  function openMailMerge(seed: ComposerMailMergeSeed = {}) {
-    if (request.value && !seed.contacts) {
-      mailMergeRequests.value += 1;
-      return Promise.resolve(true);
-    }
-    return open({ mode: 'new', mailMerge: seed });
-  }
-
   function setTitle(value: string) {
     const next = value.trim();
     if (next) titleOverride.value = next;
@@ -252,8 +235,6 @@ export const useComposerStore = defineStore('composer', () => {
     openReply,
     openForward,
     openResend,
-    openMailMerge,
-    mailMergeRequests,
     setTitle,
     adoptDraftMode,
     close,

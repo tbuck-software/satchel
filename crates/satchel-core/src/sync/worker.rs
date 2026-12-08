@@ -82,6 +82,13 @@ pub async fn mark_delivered_terminal(
     Err(last_error.unwrap_or_else(|| "delivery terminalization failed".into()))
 }
 
+tokio::task_local! {
+    /// `(account id, owner token)` of the cross-process leases the running
+    /// task holds. A row of such an account is only completed while the
+    /// lease is still ours (`SyncQueue::mark_completed_if_leased`).
+    pub static LEASE_OWNERS: Vec<(String, String)>;
+}
+
 pub async fn settle_action(
     pool: &SqlitePool,
     queue: &SyncQueue,
@@ -89,8 +96,31 @@ pub async fn settle_action(
     result: SyncResult<()>,
 ) -> Result<Outcome, String> {
     let Err(failure) = result else {
-        queue.mark_completed(pool, &action.id).await?;
-        return Ok(Outcome::Completed);
+        let owner = LEASE_OWNERS
+            .try_with(|owners| {
+                owners
+                    .iter()
+                    .find(|(account, _)| *account == action.account_id)
+                    .map(|(_, token)| token.clone())
+            })
+            .ok()
+            .flatten();
+        let Some(owner) = owner else {
+            queue.mark_completed(pool, &action.id).await?;
+            return Ok(Outcome::Completed);
+        };
+        if queue
+            .mark_completed_if_leased(pool, &action.id, &action.account_id, &owner)
+            .await?
+        {
+            return Ok(Outcome::Completed);
+        }
+        // The successor settles it; this write must not.
+        return Ok(Outcome::Retry {
+            retry_count: action.retry_count,
+            next_at: Utc::now(),
+            error: super::queue::LEASE_LOST_ERROR.into(),
+        });
     };
     let error = if failure.was_delivered() {
         failure.to_string()
@@ -127,11 +157,27 @@ pub async fn settle_action(
     let rate_limit_rounds = action
         .rate_limit_rounds
         .saturating_add(u32::from(rate_limited));
+    // A Sent folder that stays unreadable is held for the user after a few
+    // tries, outside the active queue, instead of retrying for ever.
+    // Only lookups that came back unverified count; a network error between
+    // them is not evidence about the Sent folder.
+    let unverified = error == super::errors::SENT_COPY_UNVERIFIED;
+    let unverified_lookups = action
+        .payload
+        .get("unverified_lookups")
+        .and_then(|count| count.as_u64())
+        .unwrap_or(0) as u32
+        + u32::from(unverified);
+    let unverified_for_good =
+        unverified && unverified_lookups >= super::errors::MAX_SENT_COPY_VERIFICATIONS;
     // Elapsed attempts do not make a network outage permanent.
-    if failure.is_permanent() || rate_limit_rounds > MAX_RATE_LIMIT_ROUNDS {
+    if failure.is_permanent() || unverified_for_good || rate_limit_rounds > MAX_RATE_LIMIT_ROUNDS {
         queue
             .mark_failed_permanent(pool, &action.id, &error)
             .await?;
+        if action.action_type == crate::contact_cards::writeback::ACTION_CONTACT_WRITE {
+            crate::contact_cards::writeback::on_action_failed(pool, action, &error).await;
+        }
         return Ok(Outcome::Failed { error });
     }
     let delay = if rate_limited {
@@ -151,6 +197,17 @@ pub async fn settle_action(
         queue
             .mark_failed_retry(pool, &action.id, retry_count, next_at, &error)
             .await?;
+        if unverified {
+            sqlx::query(
+                "UPDATE sync_queue SET payload = json_set(payload, '$.unverified_lookups', ?)
+                 WHERE id = ? AND json_valid(payload)",
+            )
+            .bind(i64::from(unverified_lookups))
+            .bind(&action.id)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(Outcome::Retry {
         retry_count,
@@ -255,10 +312,20 @@ pub async fn drain_actions(
 
 #[async_trait]
 pub trait ActionExecutor: Send + Sync + 'static {
-    type Permit: Send + 'static;
+    type Permit: Send + Sync + 'static;
     /// Return immediately when the account is busy; never wait on its lock.
     async fn try_acquire(&self, action: &QueuedAction) -> Result<Option<Self::Permit>, String>;
     async fn execute(&self, action: &QueuedAction) -> SyncResult<()>;
+    /// Execute while `permit` is held. A permit whose exclusivity can be
+    /// taken away (Android's cross-process lease) cancels the work and fails
+    /// it as transient when that happens.
+    async fn execute_held(&self, _permit: &Self::Permit, action: &QueuedAction) -> SyncResult<()> {
+        self.execute(action).await
+    }
+    /// The cross-process lease token behind `permit`, if it has one.
+    fn lease_owner(&self, _permit: &Self::Permit) -> Option<String> {
+        None
+    }
     async fn observe(&self, action: &QueuedAction, outcome: Result<Outcome, String>);
 }
 
@@ -376,9 +443,16 @@ impl<E: ActionExecutor> QueueWorker<E> {
             let (pool, queue, executor) =
                 (self.pool.clone(), self.queue.clone(), self.executor.clone());
             self.tasks.spawn(async move {
-                let result = executor.execute(&action).await;
-                let outcome =
-                    settle_action_with_retry(&pool, &queue, &action, result.clone()).await;
+                let result = executor.execute_held(&permit, &action).await;
+                let settle = settle_action_with_retry(&pool, &queue, &action, result.clone());
+                let outcome = match executor.lease_owner(&permit) {
+                    Some(token) => {
+                        LEASE_OWNERS
+                            .scope(vec![(action.account_id.clone(), token)], settle)
+                            .await
+                    }
+                    None => settle.await,
+                };
                 drop(permit);
                 let deferred = outcome.is_err();
                 executor.observe(&action, outcome).await;
@@ -452,6 +526,105 @@ mod tests {
             .await
             .expect("migrations");
         pool
+    }
+
+    #[tokio::test]
+    async fn an_unverifiable_sent_copy_is_held_after_a_few_tries_with_its_payload() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let mut action = QueuedAction::new(
+            "acc-1".into(),
+            crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+            serde_json::json!({"kind": "append_sent", "attempted": true, "raw_base64": "AA=="}),
+        );
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        let mut held_after = None;
+        for round in 1..=crate::sync::errors::MAX_SENT_COPY_VERIFICATIONS + 2 {
+            let outcome = settle_action(
+                &pool,
+                &queue,
+                &action,
+                Err(SyncError::Transient(
+                    crate::sync::errors::SENT_COPY_UNVERIFIED.into(),
+                )),
+            )
+            .await
+            .unwrap();
+            if matches!(outcome, Outcome::Failed { .. }) {
+                held_after = Some(round);
+                break;
+            }
+            action.retry_count = round;
+            let payload: String = sqlx::query_scalar("SELECT payload FROM sync_queue WHERE id = ?")
+                .bind(&action.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            action.payload = serde_json::from_str(&payload).unwrap();
+        }
+        assert_eq!(
+            held_after,
+            Some(crate::sync::errors::MAX_SENT_COPY_VERIFICATIONS)
+        );
+        let (status, error, payload): (String, String, String) =
+            sqlx::query_as("SELECT status, last_error, payload FROM sync_queue WHERE id = ?")
+                .bind(&action.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(error, crate::sync::errors::SENT_COPY_UNVERIFIED);
+        assert!(payload.contains("raw_base64") && payload.contains("\"attempted\":true"));
+    }
+
+    #[tokio::test]
+    async fn network_errors_do_not_count_towards_holding_an_unverified_copy() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let mut action = QueuedAction::new(
+            "acc-1".into(),
+            crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+            serde_json::json!({"kind": "append_sent", "attempted": true, "raw_base64": "AA=="}),
+        );
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        // Alternate: one unverified lookup, one network error. Ten failures,
+        // but only four lookups: still not held.
+        for round in 1..=4u32 {
+            for message in [crate::sync::errors::SENT_COPY_UNVERIFIED, "network down"] {
+                let outcome = settle_action(
+                    &pool,
+                    &queue,
+                    &action,
+                    Err(SyncError::Transient(message.into())),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(outcome, Outcome::Retry { .. }), "round {round}");
+                let (payload, retries): (String, u32) =
+                    sqlx::query_as("SELECT payload, retry_count FROM sync_queue WHERE id = ?")
+                        .bind(&action.id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                action.payload = serde_json::from_str(&payload).unwrap();
+                action.retry_count = retries;
+            }
+        }
+        assert!(action.retry_count >= crate::sync::errors::MAX_SENT_COPY_VERIFICATIONS);
+        let outcome = settle_action(
+            &pool,
+            &queue,
+            &action,
+            Err(SyncError::Transient(
+                crate::sync::errors::SENT_COPY_UNVERIFIED.into(),
+            )),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, Outcome::Failed { .. }),
+            "fifth lookup holds it"
+        );
     }
 
     /// Settle the same action over and over, always rate-limited, and report

@@ -38,6 +38,18 @@ pub struct TrashReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ipc-types", ts(optional))]
     pub stopped_early: Option<StoppedEarly>,
+    /// Workflow state each moved thread was left in, as committed. For the event bus only.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    pub committed: Vec<CommittedThread>,
+}
+
+/// A thread's workflow state as one committed move left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommittedThread {
+    pub thread_id: String,
+    pub workflow_state: String,
+    pub snooze_until: Option<String>,
 }
 
 /// A bulk move a later batch stopped. The batches before stay applied, with
@@ -60,6 +72,7 @@ pub struct StoppedEarly {
 pub struct MoveOutcome {
     pub queued: Vec<String>,
     pub stopped_early: Option<StoppedEarly>,
+    pub committed: Vec<CommittedThread>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -180,13 +193,14 @@ pub async fn discard_failed_sync_action(pool: &SqlitePool, id: &str) -> Result<b
            AND (action_type = 'sync_draft' OR (action_type = ? AND last_error = ?)
                 OR (action_type = 'remote_mutation'
                     AND (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END
-                         IS NOT 'append_sent' OR last_error = ?)))
+                         IS NOT 'append_sent' OR last_error IN (?, ?))))
          RETURNING account_id, action_type, payload",
     )
     .bind(id)
     .bind(crate::sync::queue::ACTION_RULE_FORWARD)
     .bind(crate::sync::queue::OUTGOING_SEND_HELD_ERROR_KEY)
     .bind(crate::sync::queue::SENT_COPY_HELD_ERROR_KEY)
+    .bind(crate::sync::errors::SENT_COPY_UNVERIFIED)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -696,7 +710,20 @@ pub async fn move_threads_reporting(
         .map(|(queued, receipt)| MoveOutcome {
             queued,
             stopped_early: receipt.stopped_early,
+            committed: receipt.committed,
         })
+}
+
+/// Move threads into a folder under an Undo receipt, like trash and spam.
+pub async fn move_threads_to_folder_with_undo(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    ids: &[String],
+    folder_id: &str,
+) -> Result<TrashReceipt, String> {
+    move_threads_with_receipt(pool, queue, ids, MoveTarget::Folder(folder_id), true)
+        .await
+        .map(|(_, receipt)| receipt)
 }
 
 /// Threads per write transaction of a bulk move. One batch of this size
@@ -772,6 +799,7 @@ async fn move_threads_with_receipt(
             run.receipt.undo_thread_ids.len(),
             run.receipt.permanently_deleted.len(),
             run.receipt.queued_deletions.len(),
+            run.receipt.committed.len(),
         );
         match run.batch(pool, queue, &unique, batch, position, last).await {
             Ok(()) => applied += batch.len(),
@@ -781,6 +809,7 @@ async fn move_threads_with_receipt(
                 run.receipt.undo_thread_ids.truncate(noted.1);
                 run.receipt.permanently_deleted.truncate(noted.2);
                 run.receipt.queued_deletions.truncate(noted.3);
+                run.receipt.committed.truncate(noted.4);
                 tracing::warn!(
                     applied,
                     remaining = unique.len() - applied,
@@ -1180,12 +1209,14 @@ impl<'a> BulkMove<'a> {
         let now = self.now.as_str();
         if !snapshots.is_empty() {
             sqlx::query(
-                "INSERT INTO mail_action_threads (receipt_id, thread_id, account_id, workflow_state, board_column, snooze_until, action_at)
-                 SELECT ?, t.id, t.account_id, t.workflow_state, t.board_column, t.snooze_until, ?
+                "INSERT INTO mail_action_threads (receipt_id, thread_id, account_id, workflow_state, board_column, snooze_until, action_at, workflow_untouched, changed_at_before)
+                 SELECT ?, t.id, t.account_id, t.workflow_state, COALESCE(t.board_column, t.workflow_state), t.snooze_until, ?, ?, t.workflow_changed_at
                  FROM json_each(?) j JOIN threads t ON t.id = j.value ORDER BY j.key",
             )
             .bind(&self.receipt_id)
             .bind(now)
+            // A folder move leaves the workflow fields alone; Undo must too.
+            .bind(matches!(self.target, MoveTarget::Folder(_)))
             .bind(json_ids(&snapshots)?)
             .execute(&mut **tx)
             .await
@@ -1272,6 +1303,15 @@ impl<'a> BulkMove<'a> {
             .execute(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
+        }
+        for (ids, state) in [(to_inbox, "inbox"), (to_done, "done")] {
+            self.receipt
+                .committed
+                .extend(ids.into_iter().map(|thread_id| CommittedThread {
+                    thread_id,
+                    workflow_state: state.to_string(),
+                    snooze_until: None,
+                }));
         }
         crate::db::threads::refresh_thread_projections_batch_tx(tx, &refresh, now)
             .await

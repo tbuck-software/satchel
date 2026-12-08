@@ -10,6 +10,15 @@ use sqlx::SqlitePool;
 const THREAD_PAGE: i64 = 100;
 const MESSAGE_BATCH: i64 = 500;
 
+/// Eligibility of thread `t`, bound to one `cutoff`. Discovery filters by it
+/// without the writer lock; each candidate is checked again under the lock.
+const ELIGIBLE: &str = "t.workflow_state = 'done'
+     AND COALESCE(t.workflow_changed_at, t.updated_at) < ?
+     AND EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+       WHERE m.thread_id = t.id AND LOWER(TRIM(f.folder_type)) = 'trash')
+     AND NOT EXISTS (SELECT 1 FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
+       WHERE m.thread_id = t.id AND LOWER(TRIM(COALESCE(f.folder_type, ''))) <> 'trash')";
+
 #[derive(Debug)]
 pub struct TrashPurgeBatch {
     pub cursor: Option<String>,
@@ -23,12 +32,15 @@ pub async fn purge_batch(
     after: &str,
 ) -> Result<TrashPurgeBatch, ThreadError> {
     // Discovery does not hold SQLite's writer lock.
-    let candidates: Vec<(String, String)> =
-        sqlx::query_as("SELECT id, account_id FROM threads WHERE id > ? ORDER BY id LIMIT ?")
-            .bind(after)
-            .bind(THREAD_PAGE)
-            .fetch_all(pool)
-            .await?;
+    let candidates: Vec<(String, String)> = sqlx::query_as(&format!(
+        "SELECT t.id, t.account_id FROM threads t WHERE t.id > ? AND {ELIGIBLE}
+         ORDER BY t.id LIMIT ?"
+    ))
+    .bind(after)
+    .bind(cutoff)
+    .bind(THREAD_PAGE)
+    .fetch_all(pool)
+    .await?;
     let mut result = TrashPurgeBatch {
         cursor: None,
         removed_threads: 0,
@@ -41,16 +53,9 @@ pub async fn purge_batch(
     for (thread_id, account_id) in candidates {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         // Revalidate after obtaining the lock: a user may have moved the thread.
-        let eligible: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-               SELECT 1 FROM threads t WHERE t.id = ? AND t.workflow_state = 'done'
-                 AND COALESCE(t.workflow_changed_at, t.updated_at) < ?
-                 AND EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-                   WHERE m.thread_id = t.id AND LOWER(TRIM(f.folder_type)) = 'trash')
-                 AND NOT EXISTS (SELECT 1 FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
-                   WHERE m.thread_id = t.id AND LOWER(TRIM(COALESCE(f.folder_type, ''))) <> 'trash')
-             )",
-        )
+        let eligible: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM threads t WHERE t.id = ? AND {ELIGIBLE})"
+        ))
         .bind(&thread_id)
         .bind(cutoff)
         .fetch_one(&mut *tx)

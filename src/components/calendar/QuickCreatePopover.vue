@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import type { CalendarEventDraft } from '@/utils/calendarGrid';
+import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps<{
   draft: CalendarEventDraft;
   saving: boolean;
+  /** The target Google account has not granted calendar write access yet. */
+  writeAccessMissing?: boolean;
 }>();
 
 const emit = defineEmits<{
   save: [title: string];
   more: [title: string];
+  grantWrite: [];
 }>();
 
 const { d, locale, t } = useI18n();
@@ -52,6 +56,19 @@ onMounted(() => titleField.value?.focus());
       autofocus
     />
     <p class="quick-create__when">{{ whenLabel }}</p>
+    <AppBanner
+      v-if="writeAccessMissing"
+      tone="info"
+      variant="card"
+      :title="$t('calendar.writeAccess.title')"
+      :detail="$t('calendar.writeAccess.detail')"
+    >
+      <template #actions>
+        <AppButton variant="soft" size="sm" :disabled="saving" @click="emit('grantWrite')">
+          {{ $t('calendar.writeAccess.grant') }}
+        </AppButton>
+      </template>
+    </AppBanner>
     <footer class="quick-create__actions">
       <AppButton variant="ghost" size="sm" @click="emit('more', title.trim())">
         {{ $t('calendar.quick.moreOptions') }}

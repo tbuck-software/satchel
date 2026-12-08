@@ -414,7 +414,7 @@ const legend = computed(() => [
 }
 
 .cleanup-row__tag {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .cleanup-row__actions {

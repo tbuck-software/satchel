@@ -1,10 +1,19 @@
 import { t } from '@/i18n/runtime';
+import { normalizeVipAddress } from '@/utils/vipAddress';
+import { emitLocalBackendEvent } from '@/services/appEvents';
 import type { BackendTraySnapshot } from './system';
 import { MOCK_PDF_BASE64 } from './mockPdf';
+import {
+  formatBoundary,
+  parseBoundary,
+  recurrenceStarts,
+  validateRecurrence,
+  type MockRecurrence,
+} from './mockCalendarSeries';
 import { createPersistedSlot, persistence } from '@/persistence';
 import type { BackendAccountQuota, BackendAccountVisibilityPolicy } from './accounts';
 import type { BackendTask, BackendTaskList } from './tasks';
-import type { BackendSource, BackendWebhook } from './sources';
+import type { BackendFeedPreview, BackendSource, BackendWebhook, BackendWebhookDelivery } from './sources';
 import { splitSubjectPrefixes } from '@/utils/composerText';
 import { cleanContactName, isContactEmail } from '@/utils/contactIdentity';
 import { bytesToBase64 } from '@/utils/base64';
@@ -21,6 +30,7 @@ import { joinComposerTextHistory, splitComposerTextHistory, splitComposerHtmlHis
  * The fixtures live in `@/data/mock`, which nothing else may import.
  */
 import { assertCommandPayload } from './commandContract';
+import { matchesMockSearch, planIsEmpty, planMockRemoteSearch, planMockSearch, type MockSearchContext } from './mockSearch';
 import { isInvitation } from '@/utils/inviteMethods';
 import {
   mockAccounts,
@@ -37,6 +47,7 @@ import {
 } from '@/data/mock';
 import type { Account, Message, Thread } from '@/types/mail';
 import type { BackendContact } from '@/types/contacts';
+import { createContactCardHandlers } from './mockContactCards';
 import type { BackendDraft, BackendSignature, BackendResolvedSignature } from '@/types/composer';
 import type { BackendMessage, BackendMessageBody, BackendUnsubscribeMail } from '@/types/messages';
 import type { BackendCalendarEvent, BackendCalendarInvite, BackendCalendarSource } from '@/types/calendar';
@@ -58,6 +69,8 @@ type Handler = (payload: Payload) => unknown;
 /* -------------------------------------------------------------------------- */
 
 const accounts: Account[] = mockAccounts.map((account) => ({ ...account }));
+/** What the connection-security editor last saved, per account. */
+const connectionSecurity: Record<string, { incoming: string | null; smtp: string | null }> = {};
 const threads: Thread[] = mockThreads.map((thread) => ({ ...thread }));
 /** The `.eml` a dragged thread or message becomes in the composer. */
 function mockEmlAttachment(message: Message) {
@@ -88,6 +101,12 @@ const visibilitySlot = createPersistedSlot<Record<string, BackendAccountVisibili
   encode: value => JSON.stringify(value),
 });
 const visibilityPolicies = persistence.read(visibilitySlot);
+const sentCopySlot = createPersistedSlot<Record<string, 'auto' | 'append' | 'skip'>>('satchel.mock.accountSentCopy', {
+  fallback: () => ({}),
+  decode: raw => JSON.parse(raw),
+  encode: value => JSON.stringify(value),
+});
+const sentCopyModes = persistence.read(sentCopySlot);
 function defaultVisibilityPolicy(): BackendAccountVisibilityPolicy {
   return { mode: 'always', weekdays: [1, 2, 3, 4, 5], from: null, to: null, override_date: null, override_visible: null };
 }
@@ -247,6 +266,18 @@ const localOnlyWorkflowAccounts = new Map<string, string>(
   workflowSyncParam && workflowSyncReasons[workflowSyncParam] ? [['acc-work', workflowSyncReasons[workflowSyncParam]]] : [],
 );
 const trashReceipts = new Map<string, Thread[]>();
+const folderMoveReceipts = new Map<string, Array<{ thread: Thread; folders: string[] }>>();
+/** Folder receipts a later move of the same thread overtook, as the backend invalidates them. */
+const supersededReceipts = new Set<string>();
+
+function supersedeFolderReceipts(threadIds: readonly string[]) {
+  const moving = new Set(threadIds);
+  for (const [token, entries] of folderMoveReceipts) {
+    if (!entries.some((entry) => moving.has(entry.thread.id))) continue;
+    folderMoveReceipts.delete(token);
+    supersededReceipts.add(token);
+  }
+}
 let nextTrashReceipt = 0;
 
 /*
@@ -634,8 +665,130 @@ const calendarEvents: BackendCalendarEvent[] = mockCalendarEvents.map((event) =>
 const calendarInvites: BackendCalendarInvite[] = mockCalendarInvites.map((invite) => ({ ...invite }));
 const calendarSources: BackendCalendarSource[] = mockCalendarSources.map((source) => ({ ...source }));
 // Feeds and webhooks start empty, as on a fresh install.
-const sources: BackendSource[] = [];
 const webhooks: BackendWebhook[] = [];
+const webhookDeliveries = new Map<string, BackendWebhookDelivery[]>();
+
+/*
+ * Feeds are accounts of kind `rss`, like the backend keeps them. The mock
+ * fetches nothing: every feed "serves" the same dated articles, newest first.
+ * The first poll takes the newest, each later one the next, as a feed that
+ * keeps publishing would.
+ */
+interface MockFeedState {
+  poll_minutes: number;
+  notify: boolean;
+  deliver_to_inbox: boolean;
+  paused: boolean;
+  last_sync_at: string | null;
+  last_sync_error: string | null;
+  taken: number;
+}
+const feedStates = new Map<string, MockFeedState>();
+const FEED_ARTICLES = [
+  'Release notes for version 2.4', 'Why we rewrote the sync engine', 'Keyboard shortcuts you may have missed',
+  'A year of local-first mail', 'Notes from the offline-first meetup', 'Monthly changelog',
+];
+
+function feedHost(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+
+/** The public http(s) check `validate_feed_url` makes before anything is fetched. */
+function feedTargetAllowed(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (!['http:', 'https:'].includes(url.protocol)) return false;
+    const host = url.hostname;
+    return !(host === 'localhost' || host.endsWith('.local')
+      || /^(127|10)\./.test(host) || host.startsWith('192.168.') || host.startsWith('169.254.')
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]');
+  } catch {
+    return false;
+  }
+}
+
+function feedAccount(id: string): Account | undefined {
+  return accounts.find((account) => account.id === id && account.kind === 'rss');
+}
+
+function mockIngestFeedItem(accountId: string, index: number): boolean {
+  const account = feedAccount(accountId);
+  const state = feedStates.get(accountId);
+  // A host with "quiet" in its name serves a valid feed with no entries yet.
+  if (!account || !state || index >= FEED_ARTICLES.length || feedHost(account.email).includes('quiet')) return false;
+  const title = FEED_ARTICLES[index]!;
+  const when = new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString();
+  const threadId = `th-${accountId}-${index}`;
+  const url = `${account.email.replace(/\/[^/]*$/, '')}/posts/${index + 1}`;
+  const html = `<p>${title}: the short version.</p><p>Read the <a href="${url}">full article</a> for details.</p>`;
+  const author = { name: account.displayName, email: `rss:${accountId}` };
+  threads.push({
+    id: threadId, accountId, subject: title, participants: [author],
+    snippet: `${title}: the short version.`, lastMessageAt: when, sortDate: when,
+    lastMessageAtMs: Date.parse(when), messageCount: 1, unreadCount: 1, hasAttachments: false,
+    workflowState: 'inbox', priority: 0,
+    mailboxNames: ['Feed'], tags: [], category: 'updates',
+  });
+  messages[threadId] = [{
+    id: `m-${threadId}`, threadId, from: author, to: [], subject: title,
+    bodyText: `${title}: the short version.\nRead the full article for details.`, bodyHtml: html,
+    timestamp: when, isRead: false, attachments: [],
+    sourcePayload: { kind: 'rss', level: 'info', url },
+  }];
+  state.taken = Math.max(state.taken, index + 1);
+  return true;
+}
+
+/** A feed's own folder is never the Inbox by name; its delivery choice decides. */
+function threadInInbox(thread: Thread): boolean {
+  const feed = feedStates.get(thread.accountId);
+  if (feed) return feed.deliver_to_inbox;
+  return (thread.mailboxNames ?? []).some((folder) => folder.toLowerCase() === 'inbox');
+}
+
+/** Like the backend: a failed poll is recorded on the feed and then reported. */
+function mockPollFeed(accountId: string): number {
+  const state = feedStates.get(accountId);
+  const account = feedAccount(accountId);
+  if (!state || !account) throw new Error('rss source not found');
+  state.last_sync_at = new Date().toISOString();
+  if (feedHost(account.email).includes('broken')) {
+    const failure = JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } });
+    state.last_sync_error = failure;
+    throw new Error(failure);
+  }
+  state.last_sync_error = null;
+  return mockIngestFeedItem(accountId, state.taken) ? 1 : 0;
+}
+
+function sourceDto(account: Account): BackendSource {
+  const state = feedStates.get(account.id)!;
+  const own = threads.filter((thread) => thread.accountId === account.id);
+  return {
+    id: account.id, display_name: account.displayName, identity: account.email, kind: account.kind,
+    provider: account.provider, color: account.color, poll_minutes: state.poll_minutes, notify: state.notify,
+    deliver_to_inbox: state.deliver_to_inbox, paused: state.paused, last_sync_at: state.last_sync_at,
+    last_sync_error: state.last_sync_error, last_sync_error_at: state.last_sync_error ? state.last_sync_at : null,
+    unread_count: own.filter((thread) => ['inbox', 'todo'].includes(thread.workflowState) && thread.unreadCount > 0).length,
+    item_count: own.length,
+  };
+}
+
+function mockFeedPreview(url: string): BackendFeedPreview {
+  if (!feedTargetAllowed(url)) throw new Error('backend.errors.feedTargetRejected');
+  const host = feedHost(url);
+  if (host.includes('broken')) throw new Error(JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } }));
+  if (host.includes('nofeed')) throw new Error('backend.errors.feedNotAFeed');
+  const isFeed = /\.(xml|rss|atom)$|\/(feed|rss|atom)\/?$/.test(new URL(url).pathname);
+  return {
+    feed_url: isFeed ? url : `${new URL(url).origin}/feed.xml`,
+    title: `${host} blog`,
+    items: (host.includes('quiet') ? [] : FEED_ARTICLES.slice(0, 5)).map((title, index) => ({
+      title, url: `${new URL(url).origin}/posts/${index + 1}`,
+      published: new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString(),
+    })),
+  };
+}
 
 function webhookUrlValid(raw: unknown): boolean {
   try {
@@ -786,6 +939,9 @@ function messageDto(message: Message): BackendMessage {
     auth_spf: message.authSpf ?? null,
     auth_dkim: message.authDkim ?? null,
     auth_dmarc: message.authDmarc ?? null,
+    // Like the backend preview: the payload arrives with the body, only its kind travels here.
+    source_payload: null,
+    source_kind: message.sourcePayload?.kind ?? null,
   };
 }
 
@@ -807,6 +963,7 @@ function messageBodyDto(message: Message): BackendMessageBody {
     auth_spf: message.authSpf ?? null,
     auth_dkim: message.authDkim ?? null,
     auth_dmarc: message.authDmarc ?? null,
+    source_payload: message.sourcePayload ? JSON.stringify(message.sourcePayload) : null,
   };
 }
 
@@ -842,6 +999,85 @@ function restoreServerBody(message: Message): boolean {
   return true;
 }
 
+
+/* OpenPGP keys: the pane's operations work on this list, like the backend's table. */
+interface MockPgpKey {
+  id: string; label: string; key_type: 'private' | 'public'; fingerprint: string;
+  user_ids: string[];
+  /** What protects the secret key itself; empty for an unprotected one. */
+  protection: string;
+  /** The passphrase saved in the profile, if the user chose to keep one. */
+  stored: string | null;
+  can_encrypt: boolean; is_expired: boolean; created_at: string;
+}
+const pgpKeys: MockPgpKey[] = [];
+const pgpUnlocked = new Set<string>();
+const pgpDefaults = new Map<string, string>();
+
+function mockFingerprint(seed: string): string {
+  let hash = 0x811c9dc5;
+  let out = '';
+  for (let round = 0; out.length < 40; round += 1) {
+    for (const char of `${seed}:${round}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    out += hash.toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 40).toUpperCase();
+}
+
+/** Mock addresses are plain ASCII, so the identity is the lowercase address; production parses and applies IDNA. */
+function mockIdentity(address: string): string {
+  return address.trim().toLowerCase();
+}
+
+/** The mock's user IDs are `Name <address>`. */
+function mockMailboxes(userIds: string[]): string[] {
+  const out: string[] = [];
+  for (const userId of userIds) {
+    const address = /<([^<>]+)>/.exec(userId)?.[1] ?? (userId.includes('@') ? userId : '');
+    const mailbox = address ? mockIdentity(address) : '';
+    if (mailbox && !out.includes(mailbox)) out.push(mailbox);
+  }
+  return out;
+}
+
+function pgpKeyDto(key: MockPgpKey) {
+  return {
+    id: key.id, label: key.label, key_type: key.key_type, fingerprint: key.fingerprint,
+    user_ids: key.user_ids, mailboxes: mockMailboxes(key.user_ids), has_passphrase: key.stored !== null, is_unlocked: pgpUnlocked.has(key.id),
+    is_expired: key.is_expired, can_encrypt: key.can_encrypt, can_sign: key.key_type === 'private',
+    created_at: key.created_at, updated_at: key.created_at,
+  };
+}
+
+/** `btoa` only takes Latin-1; user IDs are UTF-8. */
+function utf8ToBase64(text: string): string {
+  return btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(''));
+}
+
+function mockPublicBlock(key: Pick<MockPgpKey, 'fingerprint' | 'user_ids'>): string {
+  return `-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n${utf8ToBase64(`${key.fingerprint} ${key.user_ids.join(',')}`)}\n-----END PGP PUBLIC KEY BLOCK-----\n`;
+}
+
+/** Blocks the mock recognises: `Comment: uid=`, `passphrase=`, `signing-only` and `expired` lines carry what a real key holds inside. */
+function parseMockPgpBlocks(bundle: string): Omit<MockPgpKey, 'id' | 'label' | 'created_at' | 'stored'>[] {
+  const blocks: Omit<MockPgpKey, 'id' | 'label' | 'created_at' | 'stored'>[] = [];
+  const pattern = /-----BEGIN PGP (PUBLIC|PRIVATE) KEY BLOCK-----([\s\S]*?)-----END PGP \1 KEY BLOCK-----/g;
+  for (const match of bundle.matchAll(pattern)) {
+    const body = match[2] ?? '';
+    const uid = /Comment:\s*uid=(.+)/.exec(body)?.[1]?.trim();
+    const protection = /Comment:\s*passphrase=(.+)/.exec(body)?.[1]?.trim() ?? '';
+    blocks.push({
+      key_type: match[1] === 'PRIVATE' ? 'private' : 'public',
+      fingerprint: mockFingerprint(match[0]),
+      user_ids: uid ? [uid] : [],
+      protection,
+      can_encrypt: !/Comment:\s*signing-only/.test(body),
+      is_expired: /Comment:\s*expired/.test(body),
+    });
+  }
+  return blocks;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -872,8 +1108,12 @@ function inThreadList(thread: Thread, scope: Record<string, unknown>): boolean {
   if (scope.mailbox_kind === 'chat' && !chatThreads.has(thread.id)) return false;
   if (scope.mailbox_kind === 'folder' && mailbox && !folders.includes(mailbox)) return false;
   if (scope.mailbox_kind === 'section') {
-    if (mailbox === 'inbox' && (!['inbox', 'todo'].includes(thread.workflowState)
-      || !folders.some(folder => folder.toLowerCase() === 'inbox'))) return false;
+    if (mailbox === 'feeds') {
+      // Every feed's items awaiting triage, delivered to the Inbox or not.
+      return ['inbox', 'todo'].includes(thread.workflowState)
+        && accounts.some((account) => account.id === thread.accountId && account.kind === 'rss');
+    }
+    if (mailbox === 'inbox' && (!['inbox', 'todo'].includes(thread.workflowState) || !threadInInbox(thread))) return false;
     const patterns: Record<string, RegExp> = {
       archive: /archive|archiv/i, sent: /sent/i, drafts: /draft/i,
       trash: /trash|deleted/i, spam: /spam|junk/i,
@@ -883,6 +1123,18 @@ function inThreadList(thread: Thread, scope: Record<string, unknown>): boolean {
     if (pattern && !folders.some(folder => pattern.test(folder))) return false;
   }
   return true;
+}
+
+/** What `matchesMockSearch` needs to know about one message. */
+function mockSearchContext(message: Message, thread: Thread): MockSearchContext {
+  const account = accounts.find(entry => entry.id === thread.accountId);
+  // The unsubscribe host stands in for the `List-Id` the real store keeps.
+  const listHost = message.listUnsubscribe?.match(/(?:https?:\/\/|mailto:[^@>]*@)([^/>?\s]+)/)?.[1];
+  return {
+    message, thread, listId: listHost?.toLowerCase(),
+    accountText: `${account?.email ?? ''} ${account?.displayName ?? ''} ${account?.label ?? ''}`.toLowerCase(),
+    inWorkflowFilter: (state, filter) => matchesWorkflowFilter(state as Thread['workflowState'], filter as WorkflowFilter),
+  };
 }
 
 function byDateDesc(a: Thread, b: Thread): number {
@@ -1096,6 +1348,169 @@ function runMockSweepRule(rule: MockSweepRule): string[] {
   return targets.map((target) => target.thread_id);
 }
 
+type MockScope = 'this' | 'following' | 'all';
+
+interface MockEventInput {
+  id: string | null;
+  account_id: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  starts_at: string;
+  ends_at: string;
+  all_day: boolean;
+  attendees: string[];
+  send_invites: boolean;
+  scope?: MockScope;
+  reminders?: number[] | null;
+  recurrence?: MockRecurrence | null;
+  time_zone?: string | null;
+}
+
+function normalizedGuests(guests: string[]): string[] {
+  return [...new Set(guests.map((guest) => guest.trim().toLowerCase()).filter((guest) => guest.includes('@')))].sort();
+}
+
+function mockReminders(reminders: number[] | null | undefined): string | undefined {
+  if (reminders == null) return undefined;
+  if (reminders.length > 5 || reminders.some((minutes) => !Number.isInteger(minutes) || minutes < 0 || minutes > 40_320)) {
+    throw new Error('backend.errors.calendarReminderInvalid');
+  }
+  return JSON.stringify([...new Set(reminders)].sort((a, b) => a - b));
+}
+
+/** Google refuses a write until the account has granted the events scope. */
+/** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
+const mockDelegatedEvents = new Set<string>();
+
+/** "This and following" exists for local calendars only (ADR 0027). */
+function assertMockScope(event: BackendCalendarEvent, scope: MockScope) {
+  if (scope === 'following' && event.source !== 'local') {
+    throw new Error('backend.errors.calendarFollowingRemoteUnsupported');
+  }
+}
+
+function assertMockWritable(event: BackendCalendarEvent) {
+  if (event.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
+  if (event.source === 'google' && !googleWriteGranted(event.account_id)) {
+    throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+  }
+}
+
+/** The rows a change reaches: the occurrence, it and every later one, or the series. */
+function mockScopeRows(event: BackendCalendarEvent, scope: MockScope): BackendCalendarEvent[] {
+  if (event.recurrence_instance !== 1 || scope === 'this') return [event];
+  const allDay = event.all_day === 1;
+  const pivot = parseBoundary(event.starts_at, allDay).getTime();
+  return calendarEvents
+    .filter((row) => row.account_id === event.account_id && row.uid === event.uid && row.recurrence_instance === 1)
+    .filter((row) => scope === 'all' || parseBoundary(row.starts_at, allDay).getTime() >= pivot);
+}
+
+/** The exclusive end for a start: whole days for all-day events, so DST cannot move the date. */
+function mockEndFor(start: Date, durationMs: number, allDay: boolean): Date {
+  if (!allDay) return new Date(start.getTime() + durationMs);
+  const end = new Date(start);
+  end.setDate(end.getDate() + Math.max(1, Math.round(durationMs / 86_400_000)));
+  return end;
+}
+
+function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
+  const title = input.title.trim();
+  if (!title) throw new Error('backend.errors.calendarTitleRequired');
+  const first = parseBoundary(input.starts_at, input.all_day);
+  const last = parseBoundary(input.ends_at, input.all_day);
+  if (!(last.getTime() > first.getTime())) throw new Error('backend.errors.calendarEventEndInvalid');
+  const reminders = mockReminders(input.reminders);
+  const now = new Date().toISOString();
+  const fields = { title, description: input.description, location: input.location, all_day: input.all_day ? 1 : 0,
+    updated_at: now, ...(reminders === undefined ? {} : { reminders_json: reminders }) };
+  if (input.id) {
+    const existing = calendarEvents.find((event) => event.id === input.id);
+    if (!existing) throw new Error('backend.errors.calendarEventNotFound');
+    if (existing.account_id !== input.account_id) throw new Error('backend.errors.calendarEventOwnership');
+    const scope = input.scope ?? 'this';
+    assertMockScope(existing, scope);
+    assertMockWritable(existing);
+    // As the backend: guests of a provider event are not changed from this form.
+    if ((existing.source === 'google' || existing.source === 'outlook')
+      && JSON.stringify(normalizedGuests(JSON.parse(existing.attendees_json) as string[]))
+        !== JSON.stringify(normalizedGuests(input.attendees))) {
+      throw new Error('backend.errors.calendarEditUnsupported');
+    }
+    const rows = mockScopeRows(existing, scope);
+    const allDay = input.all_day;
+    const oldStart = parseBoundary(existing.starts_at, existing.all_day === 1);
+    const duration = last.getTime() - first.getTime();
+    // A series moves by the clicked occurrence's shift; whole days stay whole days.
+    const shiftMs = first.getTime() - oldStart.getTime();
+    const splitUid = scope === 'following' && existing.recurrence_instance === 1
+      && rows.length < mockScopeRows(existing, 'all').length ? `${existing.uid}-from-${rows.length}` : null;
+    for (const row of rows) {
+      Object.assign(row, fields, splitUid ? { uid: splitUid } : {});
+      if (row === existing) {
+        row.starts_at = input.starts_at;
+        row.ends_at = input.ends_at;
+        continue;
+      }
+      const start = parseBoundary(row.starts_at, row.all_day === 1);
+      const moved = new Date(start.getTime() + shiftMs);
+      if (allDay) moved.setHours(0, 0, 0, 0);
+      row.starts_at = formatBoundary(moved, allDay);
+      row.ends_at = formatBoundary(mockEndFor(moved, duration, allDay), allDay);
+    }
+    return { ...existing };
+  }
+  const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
+    && source.account_id === input.account_id);
+  const googleSource = !outlookCalendar
+    ? calendarSources.find((source) => source.source === 'google' && source.account_id === input.account_id)
+    : undefined;
+  // As the backend: a synced Google calendar without the write grant refuses a
+  // new event instead of saving it locally behind the user's back.
+  if (googleSource && !googleWriteGranted(input.account_id)) {
+    throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+  }
+  const googleCalendar = googleSource;
+  const target = outlookCalendar ?? googleCalendar;
+  const source = outlookCalendar ? 'outlook' : googleCalendar ? 'google' : 'local';
+  // Exchange and Google keep guests only on an event that invites them.
+  const attendees = target && !input.send_invites ? [] : input.attendees;
+  const rule = input.recurrence ?? null;
+  if (rule) validateRecurrence(rule, first);
+  const starts = rule ? recurrenceStarts(first, rule) : [first];
+  if (!starts.length) throw new Error('backend.errors.calendarRecurrenceInvalid');
+  const base = `${outlookCalendar ? 'outlook-event' : googleCalendar ? 'google-event' : 'cal'}-${calendarEvents.length + 1}`;
+  const uid = `mock-${calendarEvents.length + 1}@satchel.dev`;
+  const duration = last.getTime() - first.getTime();
+  const rows = starts.map((start): BackendCalendarEvent => ({
+    // Local series carry virtual occurrence ids, provider series one row each.
+    id: !rule ? base : source === 'local' ? `${base}#occ:${formatBoundary(start, false)}` : `${base}-${start.getTime()}`,
+    account_id: input.account_id, uid, ...fields,
+    starts_at: formatBoundary(start, input.all_day),
+    ends_at: formatBoundary(mockEndFor(start, duration, input.all_day), input.all_day),
+    attendees_json: JSON.stringify(attendees), source, collection_href: target?.remote_id ?? null,
+    read_only: 0, recurrence_instance: rule ? 1 : 0, rich_description: 0,
+    reminders_json: reminders ?? '[]', response_status: null, created_at: now,
+  }));
+  calendarEvents.push(...rows);
+  return { ...rows[0]! };
+}
+
+function deleteMockCalendarEvent(id: string, scope: MockScope | null) {
+  const event = calendarEvents.find((item) => item.id === id);
+  if (!event) throw new Error('backend.errors.calendarEventNotFound');
+  // An omitted scope stays on the one event, as in the backend; only an
+  // explicit "all" takes a series.
+  scope ??= 'this';
+  assertMockScope(event, scope);
+  assertMockWritable(event);
+  const doomed = new Set(mockScopeRows(event, scope).map((row) => row.id));
+  for (let index = calendarEvents.length - 1; index >= 0; index--) {
+    if (doomed.has(calendarEvents[index]!.id)) calendarEvents.splice(index, 1);
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Command table                                                              */
 /* -------------------------------------------------------------------------- */
@@ -1105,6 +1520,12 @@ const outlookMailScopes = ['openid', 'email', 'profile', 'offline_access',
   'https://graph.microsoft.com/Contacts.Read', 'https://graph.microsoft.com/Mail.ReadWrite',
   'https://graph.microsoft.com/Mail.Send'];
 const outlookCalendarScope = 'https://graph.microsoft.com/Calendars.ReadWrite';
+const googleCalendarReadScope = 'https://www.googleapis.com/auth/calendar.readonly';
+const googleCalendarWriteScope = 'https://www.googleapis.com/auth/calendar.events';
+const outlookContactsWriteScope = 'https://graph.microsoft.com/Contacts.ReadWrite';
+const googleContactsWriteScope = 'https://www.googleapis.com/auth/contacts';
+const googleRulesScope = 'https://www.googleapis.com/auth/gmail.settings.basic';
+const outlookRulesScope = 'https://graph.microsoft.com/MailboxSettings.ReadWrite';
 const oauthScopes = new Map<string, string[]>();
 const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
 function defaultScopes(accountId: string): string[] {
@@ -1116,6 +1537,11 @@ function oauthStatus(accountId: string) {
   return { account_id: accountId, provider: account?.provider ?? 'gmail', connected: true,
     has_refresh_token: true, expires_at: null, granted_scopes: oauthScopes.get(accountId) ?? defaultScopes(accountId) };
 }
+const contactCardMock = createContactCardHandlers({
+  contacts,
+  accounts: () => accounts,
+  scopes: (accountId) => oauthScopes.get(accountId) ?? defaultScopes(accountId),
+});
 
 /*
  * `?mockOutlookCalendar` adds an Outlook account that signed in for mail
@@ -1125,6 +1551,92 @@ function oauthStatus(accountId: string) {
 if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockOutlookCalendar')) {
   accounts.push({ ...accounts[0]!, id: 'acc-outlook', displayName: 'Outlook', email: 'tom@outlook.example',
     provider: 'outlook' });
+}
+
+/* `?mockApiRuleFolders` gives every provider account folders a rule can move into. */
+if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockApiRuleFolders')) {
+  for (const account of accounts.filter((entry) => entry.provider === 'gmail' || entry.provider === 'outlook')) {
+    for (const name of ['Bills', 'Receipts', 'Newsletters', 'Archive']) {
+      threads.push({
+        id: `th-folder-${account.id}-${name}`, accountId: account.id, subject: name, participants: [],
+        snippet: '', lastMessageAt: new Date(0).toISOString(), lastMessageAtMs: 0, messageCount: 1,
+        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name], tags: [],
+      });
+    }
+  }
+}
+
+/*
+ * `?mockGoogleCalendar` adds a Google account signed in for calendar
+ * reading only: its events are mirrored, and changing them asks for the write
+ * grant, as `google::connect` does.
+ */
+if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockGoogleCalendar')) {
+  accounts.push({ ...accounts[0]!, id: 'acc-google', displayName: 'Google', email: 'tom@gmail.example',
+    provider: 'gmail' });
+  oauthScopes.set('acc-google', [googleMailScope, googleCalendarReadScope]);
+}
+
+function googleScopes(accountId: string): string[] {
+  return oauthScopes.get(accountId) ?? defaultScopes(accountId);
+}
+
+/** Writing needs the events grant and the read grant the mirror shows the result with. */
+function googleWriteGranted(accountId: string): boolean {
+  const scopes = googleScopes(accountId);
+  return scopes.includes(googleCalendarWriteScope) && scopes.includes(googleCalendarReadScope);
+}
+
+function mirrorGoogleCalendar(accountId: string): number {
+  if (!calendarSources.some((source) => source.source === 'google' && source.account_id === accountId)) {
+    calendarSources.push({ account_id: accountId, source: 'google', remote_id: 'primary', name: 'Google Calendar' });
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const at = (days: number, hours: number) => {
+    const date = new Date(today);
+    date.setDate(date.getDate() + days);
+    date.setHours(Math.floor(hours), Math.round((hours % 1) * 60));
+    return formatBoundary(date, false);
+  };
+  // As Google reports them: a series arrives as instances sharing an id
+  // prefix, an invitation carries the account's own answer.
+  interface GoogleFixture {
+    id: string; uid: string; title: string; start: string; end: string; series: boolean; reminders: number[];
+    response: string | null; attendees: string[]; readOnly?: number; delegated?: boolean;
+  }
+  const fixtures: GoogleFixture[] = [
+    ...[1, 8, 15].map((day) => ({ id: `design-${day}`, uid: 'design-series@google.example', title: 'Design review',
+      start: at(day, 14), end: at(day, 15), series: true, reminders: [10], response: 'accepted' as string | null,
+      attendees: ['lena@example.com'] })),
+    { id: 'dentist', uid: 'dentist@google.example', title: 'Dentist', start: at(2, 10), end: at(2, 11), series: false,
+      reminders: [60], response: null, attendees: [] as string[] },
+    { id: 'offsite', uid: 'offsite@google.example', title: 'Team offsite planning', start: at(3, 16), end: at(3, 17),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['lena@example.com'] },
+    // Organised by somebody else, guests may not modify: still answerable.
+    { id: 'guest', uid: 'guest@google.example', title: 'Planning (guest)', start: at(4, 9), end: at(4, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['lena@example.com'], readOnly: 1 },
+    // The invitation went to an alias of the account.
+    { id: 'alias', uid: 'alias@google.example', title: 'Invoice sync (alias)', start: at(5, 9), end: at(5, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['me+work@example.com'], readOnly: 1 },
+    // On somebody else's delegated calendar the owner is the guest, not the account: no answer of its own.
+    { id: 'delegated', uid: 'delegated@google.example', title: 'Board (delegated)', start: at(6, 9), end: at(6, 10),
+      series: false, reminders: [] as number[], response: null, attendees: [] as string[], readOnly: 1,
+      delegated: true },
+  ];
+  for (const fixture of fixtures) {
+    const id = `google-event-${accountId}-${fixture.id}`;
+    if (calendarEvents.some((event) => event.id === id)) continue;
+    calendarEvents.push({
+      id, account_id: accountId, uid: fixture.uid, title: fixture.title, description: null, location: null,
+      starts_at: fixture.start, ends_at: fixture.end, all_day: 0, attendees_json: JSON.stringify(fixture.attendees),
+      source: 'google', collection_href: 'primary', read_only: fixture.readOnly ?? 0, recurrence_instance: fixture.series ? 1 : 0,
+      rich_description: 0, reminders_json: JSON.stringify(fixture.reminders), response_status: fixture.response,
+      created_at: today.toISOString(), updated_at: today.toISOString(),
+    });
+    if (fixture.delegated) mockDelegatedEvents.add(id);
+  }
+  return calendarEvents.filter((event) => event.account_id === accountId && event.source === 'google').length;
 }
 
 function mirrorOutlookCalendar(accountId: string): number {
@@ -1296,7 +1808,7 @@ function mockFreeSlots(input: BackendFreeSlotsInput) {
 let appUpdateChannel: 'stable' | 'nightly' = 'stable';
 let notificationPreferences = {
   enabled: true,
-  scope: 'inbox' as 'all' | 'inbox' | 'off',
+  scope: 'inbox' as 'all' | 'inbox' | 'vip' | 'off',
   sound: true,
   undo_send_seconds: 5,
   trash_auto_delete_days: 30,
@@ -1304,347 +1816,11 @@ let notificationPreferences = {
   body_window_days: 0,
 };
 
+const notificationOverrides = new Map<string, { subject_id: string; enabled: boolean | null; scope: string | null; sound: boolean | null }>();
+const vipSenders = new Set<string>();
+
 /** Expired-certificate exceptions granted in this session. */
 const certificateExceptions: Array<{ account_id: string; host: string; fingerprint: string; expires_at: string; created_at: string }> = [];
-
-
-/* -------------------------------------------------------------------------- */
-/* Translation                                                                */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Translation as `commands/translation.rs` keeps it: settings, the key (only
- * whether one exists and its plan ever leaves), per-account consent, a cache
- * per message and target, and the request log. The "engine" is deterministic:
- * every text node gains a `[XX]` marker for the target language, so the
- * suite can tell a translated body from the original.
- */
-const translationState = {
-  engine: null as string | null,
-  target: null as string | null,
-  logSentText: false,
-  key: null as string | null,
-  consents: [] as Array<{ engine: string; account_id: string; granted_at: string }>,
-  cache: new Map<string, { source_language: string; body_html: string | null; body_text: string | null; created_at: string }>(),
-  log: [] as Array<{
-    id: number; created_at: string; feature: string; provider: string; model: string | null; account_id: string | null;
-    message_id: string | null; units: number; unit: string; outcome: string; sent_text: string | null;
-  }>,
-};
-let nextTranslationLog = 0;
-// `?mockTranslation=ready`: DeepL set up with a Pro key and German as the
-// target, no account allowed yet, so the reader asks before the first send.
-if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockTranslation') === 'ready') {
-  Object.assign(translationState, { engine: 'deepl', target: 'DE', key: 'mock-key' });
-}
-const MOCK_TRANSLATION_LANGUAGES = ['DE', 'EN-GB', 'EN-US', 'ES', 'FR', 'IT', 'JA', 'NL', 'PL', 'PT-BR', 'PT-PT', 'ZH-HANS'];
-
-function translationSettingsDto() {
-  const key = translationState.key;
-  return {
-    engine: translationState.engine,
-    target_language: translationState.target,
-    log_sent_text: translationState.logSentText,
-    engines: [{ id: 'deepl', has_key: key !== null, plan: key === null ? null : key.endsWith(':fx') ? 'free' : 'pro', local: false }],
-    consents: translationState.consents
-      .filter((consent) => accounts.some((account) => account.id === consent.account_id))
-      .map((consent) => ({ ...consent })),
-  };
-}
-
-function translationEngine(engine: unknown): string {
-  if (engine !== 'deepl') throw new Error('backend.errors.translation.engineUnknown');
-  return engine;
-}
-
-function translationTarget(code: unknown): string {
-  const value = String(code ?? '').trim().replace('_', '-').toUpperCase();
-  if (!/^[A-Z]{2,3}(-[A-Z0-9]{2,4})?$/.test(value)) throw new Error('backend.errors.translation.unsupportedLanguage');
-  return value;
-}
-
-function mockFindMessage(messageId: string): { message: Message; accountId: string } | null {
-  for (const [threadId, list] of Object.entries(messages)) {
-    const message = list.find((entry) => entry.id === messageId);
-    if (message) return { message, accountId: threads.find((thread) => thread.id === threadId)?.accountId ?? '' };
-  }
-  return null;
-}
-
-/** A word count, not a model: German if its common words outnumber English ones. */
-function mockDetectLanguage(text: string): string | null {
-  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
-  if (words.length < 8) return null;
-  const german = words.filter((word) => ['der', 'die', 'das', 'und', 'ist', 'nicht', 'mit', 'ich', 'sie', 'wir', 'für'].includes(word)).length;
-  const english = words.filter((word) => ['the', 'and', 'is', 'not', 'with', 'you', 'we', 'for', 'to', 'of'].includes(word)).length;
-  if (german === english) return null;
-  return german > english ? 'DE' : 'EN';
-}
-
-function mockTranslate(content: string, html: boolean, target: string): string {
-  const marker = `[${target.split('-')[0]}]`;
-  if (!html) return content.split('\n').map((line) => (line.trim() ? `${marker} ${line}` : line)).join('\n');
-  return content.replace(/>([^<]*\S[^<]*)</g, (_match, text: string) => `>${marker} ${text.trim()}<`);
-}
-
-/** The same refusals as `service::refusal`, in the same order. */
-function mockTranslationRefusal(source: ReturnType<typeof mockTranslationSource>): string | null {
-  // A free key takes no mail at all (DeepL's terms rule out personal data).
-  if (translationState.engine && translationState.key?.endsWith(':fx')) return 'backend.errors.translation.freePlanNotForMail';
-  if (source.encrypted) return 'backend.errors.translation.encrypted';
-  if (!source.html && !source.text) return 'backend.errors.translation.nothingToTranslate';
-  return null;
-}
-
-function mockTranslationSource(messageId: string) {
-  const found = mockFindMessage(messageId);
-  if (!found) throw new Error('backend.errors.translation.messageNotFound');
-  const { message } = found;
-  const html = message.bodyHtml?.trim() ? message.bodyHtml : null;
-  const text = message.bodyText?.trim() ? message.bodyText : null;
-  const encrypted = [html, text].some((value) => value?.includes('-----BEGIN PGP MESSAGE-----'));
-  return { ...found, html, text, encrypted };
-}
-
-/* -------------------------------------------------------------------------- */
-/* Mail merge                                                                 */
-/* -------------------------------------------------------------------------- */
-
-/*
- * The same rules as `satchel_core::mail_merge` (CSV reading, placeholders,
- * row plan), so the browser suite sees what the app shows. Jobs advance by
- * the clock: one copy per `delay_seconds` since the job started.
- */
-
-const MOCK_MERGE_LIMIT = 500;
-
-interface MockMergeRow { line: number | null; values: Record<string, string> }
-interface MockMergeTemplate { subject: string; body: string; body_html: string | null }
-interface MockMergeJob {
-  id: string; request_id: string | null; account_id: string; status: string; pause_reason: string | null; subject: string;
-  source_label: string; delay_seconds: number; created_at: string; updated_at: string;
-  finished_at: string | null; started_ms: number; sent_before_pause: number;
-  recipients: Array<{ id: string; position: number; email: string; status: string; error: string | null; attempts: number; sent_at: string | null }>;
-}
-
-const mergeJobs: MockMergeJob[] = [];
-let nextMergeJob = 0;
-
-function mockDecodeCsv(base64: string): { text: string; encoding: string } {
-  const binary = atob(base64);
-  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    return { text: new TextDecoder('utf-8').decode(bytes.subarray(3)), encoding: 'utf8_bom' };
-  }
-  try {
-    return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), encoding: 'utf8' };
-  } catch {
-    return { text: new TextDecoder('windows-1252').decode(bytes), encoding: 'windows1252' };
-  }
-}
-
-function mockCsvRecords(text: string, delimiter: string): Array<{ line: number; cells: string[] }> {
-  const records: Array<{ line: number; cells: string[] }> = [];
-  let cells: string[] = [];
-  let cell = '';
-  let quoted = false;
-  let line = 1;
-  let recordLine = 1;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
-    if (quoted) {
-      if (character === '"' && text[index + 1] === '"') { cell += '"'; index += 1; }
-      else if (character === '"') quoted = false;
-      else {
-        if (character === '\n') line += 1;
-        if (character !== '\r') cell += character;
-      }
-      continue;
-    }
-    if (character === '"' && cell.trim() === '') { cell = ''; quoted = true; }
-    else if (character === delimiter) { cells.push(cell); cell = ''; }
-    else if (character === '\n' || character === '\r') {
-      if (character === '\r' && text[index + 1] === '\n') index += 1;
-      cells.push(cell);
-      records.push({ line: recordLine, cells });
-      cells = []; cell = ''; line += 1; recordLine = line;
-    } else cell += character;
-  }
-  if (quoted) throw new Error('backend.errors.mailMergeCsvUnterminatedQuote');
-  if (cell || cells.length) { cells.push(cell); records.push({ line: recordLine, cells }); }
-  return records.filter((record) => record.cells.some((value) => value.trim()));
-}
-
-function mockNormalizeAddress(raw: string): string | null {
-  let candidate = raw.trim();
-  const open = candidate.lastIndexOf('<');
-  if (open >= 0 && candidate.endsWith('>')) candidate = candidate.slice(open + 1, -1).trim();
-  if (!candidate || /[\s<>,;"()[\]\\]/.test(candidate)) return null;
-  const at = candidate.lastIndexOf('@');
-  if (at <= 0) return null;
-  const local = candidate.slice(0, at);
-  const domain = candidate.slice(at + 1);
-  if (local.includes('@') || local.startsWith('.') || local.endsWith('.')) return null;
-  const labels = domain.split('.');
-  if (labels.length < 2 || labels.some((label) => !label || label.startsWith('-') || label.endsWith('-'))) return null;
-  return `${local}@${domain.toLowerCase()}`;
-}
-
-function mockParseCsv(base64: string) {
-  const { text, encoding } = mockDecodeCsv(base64);
-  if (!text.trim()) throw new Error('backend.errors.mailMergeCsvEmpty');
-  const header = text.split(/\r?\n|\r/)[0] ?? '';
-  const delimiter = [',', ';', '\t'].reduce((best, candidate) =>
-    header.split(candidate).length > header.split(best).length ? candidate : best, ',');
-  const records = mockCsvRecords(text, delimiter);
-  const head = records.shift();
-  if (!head) throw new Error('backend.errors.mailMergeCsvEmpty');
-  if (head.cells.length > 200) throw new Error('backend.errors.mailMergeCsvTooManyColumns');
-  const fields: string[] = [];
-  head.cells.forEach((raw, index) => {
-    const base = raw.replace(/[{}|]/g, '').trim() || `Column${index + 1}`;
-    let name = base;
-    for (let suffix = 2; fields.some((field) => field.toLowerCase() === name.toLowerCase()); suffix += 1) name = `${base}_${suffix}`;
-    fields.push(name);
-  });
-  const rows = records.slice(0, 5000).map((record) => ({
-    line: record.line,
-    values: Object.fromEntries(fields.map((field, index) => [field, (record.cells[index] ?? '').trim()])),
-  }));
-  if (rows.length === 0) throw new Error('backend.errors.mailMergeCsvNoRows');
-  const byHeader = fields.find((field) => ['email', 'e-mail', 'emailaddress', 'e-mailadresse', 'emailadresse', 'mail', 'mailadresse']
-    .includes(field.replace(/[\s_]/g, '').toLowerCase()));
-  const byValues = fields.find((field) => {
-    const filled = rows.slice(0, 50).map((row) => row.values[field] ?? '').filter(Boolean);
-    return filled.length > 0 && filled.every((value) => mockNormalizeAddress(value));
-  });
-  return { fields, rows, email_field: byHeader ?? byValues ?? null, delimiter, encoding, truncated: records.length > 5000 };
-}
-
-const MOCK_TOKEN = /\{\{([^{}]*)\}\}/g;
-
-/** Control characters become spaces, so a value cannot start a new header line. */
-function mockSingleLine(value: string): string {
-  return [...value].map((character) => {
-    const code = character.charCodeAt(0);
-    return code < 0x20 || code === 0x7f ? ' ' : character;
-  }).join('');
-}
-
-function mockLookup(values: Record<string, string>, name: string): string | null {
-  const wanted = name.trim().toLowerCase();
-  const hit = Object.entries(values).find(([field]) => field.trim().toLowerCase() === wanted);
-  return hit && hit[1].trim() ? hit[1] : null;
-}
-
-function mockRender(template: string, values: Record<string, string>, context: 'text' | 'html' | 'header') {
-  const missing: string[] = [];
-  const out = template.replace(MOCK_TOKEN, (whole, inner: string) => {
-    const bar = inner.indexOf('|');
-    const name = (bar >= 0 ? inner.slice(0, bar) : inner).trim();
-    if (!name) return whole;
-    const value = mockLookup(values, name);
-    if (value !== null) {
-      const trimmed = value.trim();
-      if (context === 'html') return trimmed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/\n/g, '<br>');
-      if (context === 'header') return mockSingleLine(trimmed);
-      return trimmed;
-    }
-    if (bar >= 0) {
-      const fallback = inner.slice(bar + 1);
-      return context === 'header' ? mockSingleLine(fallback) : fallback;
-    }
-    if (!missing.some((field) => field.toLowerCase() === name.toLowerCase())) missing.push(name);
-    return '';
-  });
-  return { out, missing };
-}
-
-function mockRenderMessage(template: MockMergeTemplate, values: Record<string, string>) {
-  const subject = mockRender(template.subject, values, 'header');
-  const body = mockRender(template.body, values, 'text');
-  const html = template.body_html === null ? null : mockRender(template.body_html, values, 'html');
-  const missing: string[] = [];
-  for (const field of [...subject.missing, ...body.missing, ...(html?.missing ?? [])]) {
-    if (!missing.some((name) => name.toLowerCase() === field.toLowerCase())) missing.push(field);
-  }
-  return { missing, rendered: missing.length ? null : { subject: subject.out, body: body.out, body_html: html?.out ?? null } };
-}
-
-function mockMergePlan(template: MockMergeTemplate, fields: string[], emailField: string, rows: MockMergeRow[]) {
-  const seen = new Set<string>();
-  let ready = 0;
-  const planned = rows.map((row, index) => {
-    const raw = row.values[emailField] ?? '';
-    const email = mockNormalizeAddress(raw);
-    let issue: Record<string, unknown> | null = null;
-    if (!email) issue = { kind: 'invalid_email' };
-    else if (seen.has(email.toLowerCase())) issue = { kind: 'duplicate' };
-    else {
-      seen.add(email.toLowerCase());
-      const { missing } = mockRenderMessage(template, row.values);
-      if (missing.length) issue = { kind: 'missing_values', fields: missing };
-    }
-    if (!issue) ready += 1;
-    return { index, line: row.line, email: email ?? raw.trim(), issue };
-  });
-  const unknown: string[] = [];
-  for (const text of [template.subject, template.body, template.body_html ?? '']) {
-    for (const match of text.matchAll(MOCK_TOKEN)) {
-      const name = (match[1] ?? '').split('|')[0]!.trim();
-      if (name && !fields.some((field) => field.trim().toLowerCase() === name.toLowerCase())
-        && !unknown.some((entry) => entry.toLowerCase() === name.toLowerCase())) unknown.push(name);
-    }
-  }
-  return { rows: planned, ready, unknown_fields: unknown };
-}
-
-function mockMergeDelay(accountId: string | null): number {
-  const account = accounts.find((entry) => entry.id === accountId);
-  if (!account) return 0;
-  const domain = account.email.split('@')[1]?.toLowerCase() ?? '';
-  if (account.provider === 'gmail' || domain === 'gmail.com' || domain === 'googlemail.com') return 15;
-  if (account.provider === 'outlook' || /^(outlook|hotmail|live|msn)\./.test(domain)) return 10;
-  return 20;
-}
-
-/** Moves a running job forward to what the clock says it would have sent. */
-function advanceMergeJob(job: MockMergeJob) {
-  if (job.status !== 'running') return;
-  const due = job.sent_before_pause + Math.floor((Date.now() - job.started_ms) / (job.delay_seconds * 1000)) + 1;
-  let sent = 0;
-  for (const row of job.recipients) {
-    if (row.status === 'sent') { sent += 1; continue; }
-    if (row.status !== 'pending' || sent >= due) continue;
-    row.status = 'sent';
-    row.attempts += 1;
-    row.sent_at = new Date().toISOString();
-    sent += 1;
-  }
-  if (job.recipients.every((row) => row.status !== 'pending')) {
-    job.status = 'completed';
-    job.finished_at = new Date().toISOString();
-  }
-}
-
-function mergeJobSummary(job: MockMergeJob) {
-  advanceMergeJob(job);
-  const count = (status: string) => job.recipients.filter((row) => row.status === status).length;
-  return {
-    id: job.id, account_id: job.account_id, status: job.status, pause_reason: job.pause_reason,
-    subject: job.subject, source_label: job.source_label, delay_seconds: job.delay_seconds,
-    next_send_at: job.status === 'running' ? new Date(Date.now() + job.delay_seconds * 1000).toISOString() : null,
-    created_at: job.created_at, updated_at: job.updated_at, finished_at: job.finished_at,
-    total: job.recipients.length, pending: count('pending'), queued: count('queued'), sent: count('sent'),
-    failed: count('failed'), unknown: count('unknown'), cancelled: count('cancelled'),
-  };
-}
-
-function mergeJobById(id: unknown): MockMergeJob {
-  const job = mergeJobs.find((entry) => entry.id === id);
-  if (!job) throw new Error('backend.errors.mailMergeJobNotFound');
-  return job;
-}
 
 const mockPushDevices: { id: string; name: string; state: string }[] = [];
 let pushScanStarted = 0;
@@ -1689,6 +1865,19 @@ function mockTraySnapshot(): BackendTraySnapshot {
       },
     ],
   };
+}
+
+/** Mirrors `WorkflowState::can_transition_to`. */
+function canTransition(from: WorkflowState, to: WorkflowState): boolean {
+  if (from === to || to === 'inbox' || to === 'aside' || from === 'aside') return true;
+  const allowed: Partial<Record<WorkflowState, WorkflowState[]>> = {
+    inbox: ['todo', 'done', 'waiting', 'snoozed'],
+    todo: ['waiting', 'done', 'snoozed'],
+    waiting: ['todo', 'done', 'snoozed'],
+    snoozed: ['todo', 'done'],
+    done: ['todo', 'snoozed'],
+  };
+  return allowed[from]?.includes(to) ?? false;
 }
 
 const handlers: Record<string, Handler> = {
@@ -1752,10 +1941,19 @@ const handlers: Record<string, Handler> = {
     const outlook = accounts.find((account) => account.id === input.account_id)?.provider === 'outlook';
     // Outlook's sign-in already covers contacts; the real command refuses it.
     if (outlook && input.purpose === 'contacts') throw new Error('backend.errors.oauthConfigurationInvalid');
+    // Outlook's calendar grant is read and write at once; only Google splits them.
+    if (outlook && input.purpose === 'calendar_write') throw new Error('backend.errors.oauthConfigurationInvalid');
     const optional = input.purpose === 'calendar'
-      ? (outlook ? outlookCalendarScope : 'https://www.googleapis.com/auth/calendar.readonly')
-      : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly' : null;
+      ? (outlook ? outlookCalendarScope : googleCalendarReadScope)
+      : input.purpose === 'calendar_write' ? googleCalendarWriteScope
+      : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly'
+        : input.purpose === 'contacts_write' ? (outlook ? outlookContactsWriteScope : googleContactsWriteScope)
+        : input.purpose === 'rules' ? (outlook ? outlookRulesScope : googleRulesScope) : null;
     if (optional && !scopes.includes(optional)) scopes.push(optional);
+    // Google's write consent also keeps the read grant the mirror needs.
+    if (!outlook && input.purpose === 'calendar_write' && !scopes.includes(googleCalendarReadScope)) {
+      scopes.push(googleCalendarReadScope);
+    }
     const state = `flow-${oauthFlows.size + 1}`;
     oauthFlows.set(state, { accountId: input.account_id, scopes });
     return { state, authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
@@ -1766,10 +1964,20 @@ const handlers: Record<string, Handler> = {
     const flow = oauthFlows.get(input.state);
     if (!flow) return { status: 'failed', result: null, error: 'backend.errors.oauthFlowNotFound' };
     oauthScopes.set(flow.accountId, flow.scopes);
+    mockResumeApiRules(flow.accountId);
     return { status: 'completed', result: oauthStatus(flow.accountId), error: null };
   },
-  sync_google_calendar: () => ({ accounts_checked: accounts.filter((account) => account.provider === 'gmail').length,
-    events_synced: 0, errors: [] }),
+  sync_google_calendar: () => {
+    const google = accounts.filter((account) => account.provider === 'gmail');
+    let synced = 0;
+    for (const account of google) {
+      const scopes = googleScopes(account.id);
+      if (scopes.includes(googleCalendarReadScope) || scopes.includes(googleCalendarWriteScope)) {
+        synced += mirrorGoogleCalendar(account.id);
+      }
+    }
+    return { accounts_checked: google.length, events_synced: synced, errors: [] };
+  },
   sync_outlook_calendar: (payload) => {
     const outlook = accounts.filter((account) => account.provider === 'outlook'
       && (payload.accountId == null || account.id === payload.accountId));
@@ -1808,6 +2016,29 @@ const handlers: Record<string, Handler> = {
     notificationPreferences = { ...(preferences as typeof notificationPreferences) };
     return { ...notificationPreferences };
   },
+  get_notification_overrides: () => [...notificationOverrides.values()],
+  set_notification_override: ({ value }) => {
+    const next = value as { subject_id: string; enabled: boolean | null; scope: string | null; sound: boolean | null };
+    // Same validation as `save_override`: a subject, and no per-account "all".
+    if (!String(next.subject_id ?? '').trim()) throw new Error('notification override subject must not be empty');
+    if (next.scope !== null) {
+      const scope = String(next.scope).trim().toLowerCase();
+      if (!['inbox', 'vip', 'off'].includes(scope)) throw new Error(`unknown notification scope: ${next.scope}`);
+      next.scope = scope;
+    }
+    // Like the backend, an override that inherits everything is not kept.
+    if (next.enabled === null && next.scope === null && next.sound === null) notificationOverrides.delete(next.subject_id);
+    else notificationOverrides.set(next.subject_id, { ...next });
+    return null;
+  },
+  list_vip_senders: () => [...vipSenders].sort(),
+  set_vip_sender: ({ email, isVip }) => {
+    const address = normalizeVipAddress(String(email));
+    if (!address.includes('@')) throw new Error('vip sender address is invalid');
+    if (isVip) vipSenders.add(address);
+    else vipSenders.delete(address);
+    return null;
+  },
   set_background_sync: () => null,
   tray_snapshot: mockTraySnapshot,
   open_tray_thread: () => null,
@@ -1822,8 +2053,9 @@ const handlers: Record<string, Handler> = {
     const agent = typeof navigator === 'undefined' ? '' : navigator.userAgent;
     const platform = /Android/.test(agent) ? 'android' : /iPhone|iPad/.test(agent) ? 'ios' : 'macos';
     const mobile = platform !== 'macos';
+    // Production default: the plugin runtime is a Cargo feature that is off.
     return {
-      platform, mobile, tray: !mobile, autostart: !mobile, single_instance: !mobile, plugins: !mobile,
+      platform, mobile, tray: !mobile, autostart: !mobile, single_instance: !mobile, plugins: false,
       native_crypto: !mobile, background_sync: mobile, contacts: true, file_associations: !mobile,
       deep_links: mobile, push: mobile, directory_backup: false, document_backup: false,
     };
@@ -1878,6 +2110,11 @@ const handlers: Record<string, Handler> = {
     account.senderName = nextSender;
     account.displayName = nextLabel || nextSender || account.email;
   },
+  get_account_sent_copy_mode: ({ accountId }) => sentCopyModes[accountId as string] ?? 'auto',
+  set_account_sent_copy_mode: ({ accountId, mode }) => {
+    sentCopyModes[accountId as string] = mode as 'auto' | 'append' | 'skip';
+    persistence.write(sentCopySlot, sentCopyModes);
+  },
   set_account_visibility: (payload) => {
     visibilityPolicies[payload.accountId as string] = JSON.parse(JSON.stringify(payload.policy)) as BackendAccountVisibilityPolicy;
     persistence.write(visibilitySlot, visibilityPolicies);
@@ -1891,23 +2128,29 @@ const handlers: Record<string, Handler> = {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
     return undefined;
   },
-  get_source_capabilities: () =>
-    Object.fromEntries(
-      accounts.map((account) => [
-        account.id,
-        {
-          can_reply: true,
-          can_forward: true,
-          can_compose: true,
-          has_folders: true,
-          remote_flags: true,
-          remote_archive: true,
-          remote_delete: true,
-          has_recipients: true,
-          default_notify: true,
-        },
-      ]),
-    ),
+  get_account_connection_security: ({ accountId }) => {
+    if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    return { incoming: connectionSecurity[String(accountId)]?.incoming ?? null, smtp: connectionSecurity[String(accountId)]?.smtp ?? null };
+  },
+  update_account_connection_security: ({ accountId, incoming, smtp }) => {
+    if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    connectionSecurity[String(accountId)] = { incoming: (incoming as string | null) ?? null, smtp: (smtp as string | null) ?? null };
+    return undefined;
+  },
+  // Keyed by kind (and "pop3"), like `capabilities_for`: feeds read and triage locally only.
+  get_source_capabilities: () => {
+    const email = { can_reply: true, can_forward: true, can_compose: true, has_folders: true, remote_flags: true,
+      remote_archive: true, remote_delete: true, has_recipients: true, default_notify: true };
+    const local = { can_reply: false, can_forward: false, can_compose: false, has_folders: false, remote_flags: false,
+      remote_archive: false, remote_delete: false, has_recipients: false };
+    return {
+      email,
+      pop3: { ...email, has_folders: false, remote_flags: false, remote_archive: false, remote_delete: false },
+      webhook: { ...local, default_notify: true },
+      script: { ...local, default_notify: false },
+      rss: { ...local, default_notify: false },
+    };
+  },
 
   /* --- labs ----------------------------------------------------------- */
   list_labs_flags: () => LABS_FLAG_IDS.map((id) => ({ id, enabled: Boolean(labsFlags[id]) })),
@@ -2044,7 +2287,9 @@ const handlers: Record<string, Handler> = {
   list_smart_inbox_summary: (payload) => {
     const accountId = payload.accountId as string | null | undefined;
     const inbox = threads
-      .filter((thread) => thread.workflowState === 'inbox' && (accountId ? thread.accountId === accountId : accountVisible(thread.accountId)))
+      .filter((thread) => thread.workflowState === 'inbox' && (accountId ? thread.accountId === accountId : accountVisible(thread.accountId))
+        // A feed's items stay out of the Inbox unless the feed delivers there.
+        && !(feedAccount(thread.accountId) && !threadInInbox(thread)))
       .sort(byDateDesc);
     const keys = ['priority', 'pinned', 'invitations', 'notifications', 'newsletter'] as const;
     const buckets = keys.flatMap((key) => {
@@ -2069,11 +2314,38 @@ const handlers: Record<string, Handler> = {
   },
   transition_threads: (payload) => {
     const scope = input(payload);
-    const rows = (scope.threads as Array<{ thread_id: string }>) ?? [];
+    const rows = (scope.threads as Array<{ thread_id: string; from: WorkflowState }>) ?? [];
     const applied: string[] = [];
+    const failed: Array<{ thread_id: string; code: string; found: WorkflowState | null; error: string }> = [];
     for (const row of rows) {
+      // The core validates the edge before it looks at the thread.
+      if (!canTransition(row.from, scope.to as WorkflowState)) {
+        failed.push({
+          thread_id: row.thread_id,
+          code: 'invalid_transition',
+          found: null,
+          error: 'backend.errors.workflowInvalidTransition',
+        });
+        continue;
+      }
       const thread = findThread(row.thread_id);
-      if (!thread) continue;
+      if (!thread) {
+        failed.push({ thread_id: row.thread_id, code: 'not_found', found: null, error: 'backend.errors.threadNotFound' });
+        continue;
+      }
+      // Compare-and-swap on `from`, like the core.
+      if (thread.workflowState !== row.from) {
+        failed.push({
+          thread_id: row.thread_id,
+          code: 'state_changed',
+          found: thread.workflowState,
+          error: JSON.stringify({
+            key: 'backend.errors.workflowStateChanged',
+            params: { expected: row.from, found: thread.workflowState },
+          }),
+        });
+        continue;
+      }
       thread.workflowState = scope.to as WorkflowState;
       thread.workflowChangedAt = new Date().toISOString();
       thread.snoozeUntil = (scope.snooze_until as string | null) ?? undefined;
@@ -2082,9 +2354,11 @@ const handlers: Record<string, Handler> = {
         thread.unreadCount = 0;
         for (const message of messages[thread.id] ?? []) message.isRead = true;
       }
+      // A transition changes the stamp, which ends the Undo of a folder move.
+      supersedeFolderReceipts([thread.id]);
       applied.push(thread.id);
     }
-    return { applied, failed: [] };
+    return { applied, failed };
   },
   set_threads_read: (payload) => {
     const isRead = input(payload).is_read as boolean;
@@ -2105,22 +2379,23 @@ const handlers: Record<string, Handler> = {
     const thread = findThread(payload.threadId as string);
     if (thread) thread.category = (payload.category ?? null) as Thread['category'];
   },
-  set_thread_muted: (payload) => {
-    const scope = input(payload);
-    const thread = findThread(scope.thread_id as string);
-    if (thread) thread.isMuted = scope.muted as boolean;
+  set_threads_muted: (payload) => {
+    const muted = input(payload).muted as boolean;
+    for (const id of ids(payload)) {
+      const thread = findThread(id);
+      if (!thread) continue;
+      thread.isMuted = muted;
+      // Muting reads the thread, like the backend's single transaction.
+      if (muted) {
+        thread.unreadCount = 0;
+        for (const message of messages[id] ?? []) message.isRead = true;
+      }
+    }
   },
   set_thread_priority: (payload) => {
     const scope = input(payload);
     const thread = findThread(scope.thread_id as string);
     if (thread) thread.priority = scope.priority as Thread['priority'];
-  },
-  set_thread_tags: (payload) => {
-    const tags = (input(payload).tags as string[] | undefined) ?? [];
-    for (const id of ids(payload)) {
-      const thread = findThread(id);
-      if (thread) thread.tags = [...tags];
-    }
   },
   update_thread_organization: (payload) => {
     const scope = input(payload);
@@ -2131,6 +2406,7 @@ const handlers: Record<string, Handler> = {
     thread.sharedWith = (scope.shared_with as string[] | undefined) ?? [];
   },
   trash_threads: (payload) => {
+    supersedeFolderReceipts(ids(payload));
     const removed: Thread[] = [];
     for (const id of ids(payload)) {
       const index = threads.findIndex((thread) => thread.id === id);
@@ -2142,6 +2418,10 @@ const handlers: Record<string, Handler> = {
   },
   undo_trash: (payload) => {
     const token = payload.receiptId as string;
+    if (supersededReceipts.has(token)) throw new Error('backend.errors.mailUndoUnavailable');
+    // A folder move puts the mail back where it was and leaves the workflow alone.
+    for (const entry of folderMoveReceipts.get(token) ?? []) entry.thread.mailboxNames = entry.folders;
+    folderMoveReceipts.delete(token);
     const restored = trashReceipts.get(token) ?? [];
     for (const thread of restored) if (!findThread(thread.id)) threads.push(thread);
     trashReceipts.delete(token);
@@ -2150,6 +2430,7 @@ const handlers: Record<string, Handler> = {
     spamReceiptThreads.delete(token);
   },
   mark_threads_spam: (payload) => {
+    supersedeFolderReceipts(ids(payload));
     const removed: Thread[] = [];
     for (const id of ids(payload)) {
       const index = threads.findIndex((thread) => thread.id === id);
@@ -2216,7 +2497,26 @@ const handlers: Record<string, Handler> = {
     if (mode !== 'off' && mode !== 'mark' && mode !== 'move') throw new Error('backend.errors.spamFilterUnavailable');
     spamFilterMode = mode;
   },
-  move_threads_to_folder: () => null,
+  move_threads_to_folder: (payload) => {
+    const scope = input(payload);
+    const target = String(scope.target_folder_id ?? '');
+    const name = mockFolderName(target) ?? target;
+    supersedeFolderReceipts(ids(payload));
+    const before: Array<{ thread: Thread; folders: string[] }> = [];
+    for (const id of ids(payload)) {
+      const thread = findThread(id);
+      if (!thread) continue;
+      before.push({ thread, folders: [...(thread.mailboxNames ?? [])] });
+      thread.mailboxNames = [name];
+    }
+    const token = `move-${++nextTrashReceipt}`;
+    folderMoveReceipts.set(token, before);
+    return {
+      undo_token: before.length ? token : null,
+      undo_thread_ids: before.map((entry) => entry.thread.id),
+      permanently_deleted: [],
+    };
+  },
   dismiss_mobile_notifications: () => undefined,
   get_sender_preference: (payload) => {
     const email = (payload.senderEmail as string) ?? '';
@@ -2236,7 +2536,6 @@ const handlers: Record<string, Handler> = {
       isPriority: (scope.is_priority as boolean | undefined) ?? previous.isPriority,
     });
   },
-  list_recent_transitions: () => [],
   run_rules_for_thread: () => [],
   run_rules_for_threads: () => [],
 
@@ -2335,15 +2634,23 @@ const handlers: Record<string, Handler> = {
     const account = accounts.find(account => account.id === accountId);
     if (!account) throw new Error('account not found');
     if (!['gmail', 'outlook'].includes(account.provider)) return [];
+    const query = String(request.query ?? '').trim();
+    // Eligibility comes first, as in the backend: no request, so no failure either.
+    const remote = planMockRemoteSearch(planMockSearch(query), {
+      accountText: `${account.email} ${account.displayName ?? ''} ${account.label ?? ''}`.toLowerCase(),
+      provider: account.provider as 'gmail' | 'outlook',
+      workflowLabels: account.provider === 'gmail' && !localOnlyWorkflowAccounts.has(account.id),
+    });
+    if (!remote || planIsEmpty(remote)) return [];
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockServerSearchFailure') === accountId) {
       throw new Error('network is unreachable');
     }
-    const query = String(request.query ?? '').trim().toLowerCase();
-    const local = handlers.search_message_hits!({ input: { query, account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
+    const plan = remote;
+    const local = handlers.search_message_hits!({ input: { query: String(request.query ?? '').trim(), account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
     const known = new Set(local.hits.map(hit => hit.id));
     return serverMessages.filter(entry => entry.accountId === accountId
-      && query && `${entry.message.subject} ${entry.message.bodyText}`.toLowerCase().includes(query)
-      && !known.has(entry.message.id)).map(({ remoteId, message }) => ({
+      && !known.has(entry.message.id)
+      && matchesMockSearch(plan, mockSearchContext(entry.message, entry.thread))).map(({ remoteId, message }) => ({
       remote_id: remoteId, subject: message.subject, snippet: message.bodyText,
       from: message.from.email, date: message.timestamp,
     }));
@@ -2363,30 +2670,9 @@ const handlers: Record<string, Handler> = {
   },
   search_message_hits: (payload) => {
     const request = input(payload);
-    const query = String(request.query ?? '').trim().toLowerCase();
-    const tokens = query.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
-    const notes: Array<{ operator: string; value: string }> = [];
-    const filters = tokens.map((token) => {
-      const colon = token.indexOf(':');
-      const known = ['from', 'to', 'cc', 'subject', 'tag', 'in', 'is', 'has', 'before', 'after'];
-      return colon < 0 || !known.includes(token.slice(0, colon))
-        ? { operator: '', value: token.replaceAll('"', '') }
-        : { operator: token.slice(0, colon), value: token.slice(colon + 1).replaceAll('"', '') };
-    }).filter((token) => {
-      if (!token.value) return false;
-      let valid = true;
-      if (token.operator === 'in') valid = ['inbox', 'todo', 'waiting', 'aside', 'done', 'snoozed', 'later', 'sent', 'drafts', 'trash', 'archive', 'spam'].includes(token.value);
-      if (token.operator === 'is') valid = ['unread', 'starred', 'flagged'].includes(token.value);
-      if (token.operator === 'has') valid = token.value === 'attachment';
-      if (token.operator === 'before' || token.operator === 'after') {
-        const relative = token.value.match(/^(\d+)([dwmy])$/);
-        const milliseconds = relative ? Date.now() - Number(relative[1]) * (relative[2] === 'w' ? 7 : relative[2] === 'm' ? 30 : relative[2] === 'y' ? 365 : 1) * 86_400_000 : Date.parse(token.value);
-        valid = Number.isFinite(milliseconds);
-        if (valid) token.value = new Date(milliseconds).toISOString().slice(0, 10);
-      }
-      if (!valid) notes.push({ ...token });
-      return valid;
-    });
+    const query = String(request.query ?? '').trim();
+    const plan = planMockSearch(query);
+    const notes = plan.warnings;
     const accountId = request.account_id;
     const listScope = (request.list_scope ?? null) as Record<string, unknown> | null;
     const cursor = request.cursor as { date: string; id: string } | null;
@@ -2394,25 +2680,9 @@ const handlers: Record<string, Handler> = {
     const seen = new Set<string>();
     const hits = Object.values(messages).flat().filter((message) => {
       const thread = findThread(message.threadId);
-      if (!query || !filters.some((token) => token.operator || !token.value.startsWith('-')) || !thread || (accountId ? thread.accountId !== accountId : !accountVisible(thread.accountId))) return false;
+      if (!query || planIsEmpty(plan) || !thread || (accountId ? thread.accountId !== accountId : !accountVisible(thread.accountId))) return false;
       if (listScope && !inThreadList(thread, listScope)) return false;
-      const text = `${message.subject} ${message.bodyText} ${message.from.name} ${message.from.email}`.toLowerCase();
-      return filters.every(({ operator, value }) => {
-        switch (operator) {
-          case 'subject': return message.subject.toLowerCase().includes(value);
-          case 'from': return `${message.from.name} ${message.from.email}`.toLowerCase().includes(value);
-          case 'to': return message.to.some((person) => `${person.name} ${person.email}`.toLowerCase().includes(value));
-          case 'cc': return message.cc?.some((person) => `${person.name} ${person.email}`.toLowerCase().includes(value)) ?? false;
-          case 'is': return value === 'unread' ? !message.isRead : ['starred', 'flagged'].includes(value) ? thread.isStarred : false;
-          case 'has': return value === 'attachment' && (thread.hasAttachments || message.attachments.length > 0);
-          case 'in': return ['inbox', 'todo', 'waiting', 'aside', 'done', 'snoozed', 'later'].includes(value)
-            ? matchesWorkflowFilter(thread.workflowState, value as WorkflowFilter) : thread.mailboxNames.some((name) => name.toLowerCase() === value);
-          case 'tag': return thread.tags?.some((tag) => tag.toLowerCase().includes(value)) ?? false;
-          case 'before': return message.timestamp < value;
-          case 'after': return message.timestamp > value;
-          default: return value.startsWith('-') ? !text.includes(value.slice(1)) : text.includes(value);
-        }
-      });
+      return matchesMockSearch(plan, mockSearchContext(message, thread));
     }).sort((left, right) => right.timestamp.localeCompare(left.timestamp) || right.threadId.localeCompare(left.threadId) || right.id.localeCompare(left.id))
       .filter((message) => {
         if (seen.has(message.threadId)) return false;
@@ -2445,7 +2715,8 @@ const handlers: Record<string, Handler> = {
   discard_failed_sync_action: (payload) => {
     const index = outbox.findIndex((item) => item.id === payload.id && item.action_type !== 'send_message'
       && item.status === 'failed' && (item.mutation_kind !== 'append_sent'
-        || item.last_error === 'backend.errors.sentCopyHeldAfterRestore'));
+        || item.last_error === 'backend.errors.sentCopyHeldAfterRestore'
+        || item.last_error === 'backend.errors.sentCopyUnverified'));
     if (index < 0) throw new Error('backend.errors.outboxActionCannotBeDiscarded');
     outbox.splice(index, 1);
   },
@@ -2465,7 +2736,8 @@ const handlers: Record<string, Handler> = {
     const failed = outbox.filter((item) =>
       item.action_type !== 'send_message'
       && item.status === 'failed'
-      && item.last_error !== 'backend.errors.sentCopyHeldAfterRestore');
+      && item.last_error !== 'backend.errors.sentCopyHeldAfterRestore'
+      && item.last_error !== 'backend.errors.sentCopyUnverified');
     for (const item of failed) {
       item.status = 'pending';
       item.retry_count = 0;
@@ -2698,24 +2970,134 @@ const handlers: Record<string, Handler> = {
   list_templates: () => [],
   list_aliases: () => [],
   list_smime_certificates: () => [],
-  list_pgp_keys: () => [],
-  // Only the chat fixture's own key: without a passphrase it stays locked.
+  list_pgp_keys: () => pgpKeys.map((key) => pgpKeyDto(key)),
+  // The chat fixture's own key keeps its fixed passphrase; stored keys use theirs.
   unlock_pgp_keys: (payload) => {
     const { key_id: keyId, passphrase } = input(payload) as { key_id: string | null; passphrase: string | null };
     if (keyId === MOCK_CHAT_KEY_ID && passphrase === MOCK_CHAT_KEY_PASSPHRASE) {
       chatKeyUnlocked = true;
       return { unlocked: 1, key_ids: [MOCK_CHAT_KEY_ID] };
     }
-    throw new Error(passphrase ? 'backend.errors.pgpPassphraseMismatch' : 'backend.errors.pgpNoPrivateKeys');
+    const targets = pgpKeys.filter((key) => key.key_type === 'private' && (keyId ? key.id === keyId : true));
+    const opened: string[] = [];
+    for (const key of targets) {
+      if (key.protection !== (passphrase ?? key.stored ?? '')) continue;
+      pgpUnlocked.add(key.id);
+      opened.push(key.id);
+    }
+    if (opened.length === 0) {
+      if (passphrase) throw new Error('backend.errors.pgpPassphraseMismatch');
+      throw new Error(targets.length === 0 ? 'backend.errors.pgpNoPrivateKeys' : 'backend.errors.pgpStoredPassphraseRejected');
+    }
+    return { unlocked: opened.length, key_ids: opened };
   },
   pgp_engine_status: () => ({
-    available: false, engine: 'sequoia', can_decrypt: false, can_sign: false, can_encrypt: false,
+    available: true, engine: 'rpgp', can_decrypt: true, can_sign: true, can_encrypt: true,
   }),
+  reset_stored_credentials: () => {
+    // The mock's key never goes missing, and production refuses a reset then too.
+    throw new Error('backend.errors.credentialsResetNotNeeded');
+  },
+  validate_pgp_bundle_passphrase: (payload) => {
+    const { armored_bundle: bundle, passphrase } = input(payload) as { armored_bundle: string; passphrase: string };
+    const blocks = parseMockPgpBlocks(bundle).filter((block) => block.key_type === 'private');
+    const matching = blocks.filter((block) => block.protection === passphrase).length;
+    return { private_keys: blocks.length, matching_keys: matching, failing_keys: blocks.length - matching };
+  },
+  import_pgp_keys: (payload) => {
+    const { armored_bundle: bundle, label_prefix: prefix, passphrase } = input(payload) as {
+      armored_bundle: string; label_prefix: string | null; passphrase: string | null;
+    };
+    const blocks = parseMockPgpBlocks(bundle);
+    const imported: ReturnType<typeof pgpKeyDto>[] = [];
+    let skipped = 0;
+    for (const block of blocks) {
+      if (pgpKeys.some((key) => key.fingerprint === block.fingerprint && key.key_type === block.key_type)) {
+        skipped += 1;
+        continue;
+      }
+      const key = {
+        ...block,
+        id: `pgp-${pgpKeys.length + 1}-${block.fingerprint.slice(0, 8)}`,
+        label: `${prefix ? `${prefix} ` : ''}${block.user_ids[0] ?? block.fingerprint.slice(-8)}`,
+        stored: block.key_type === 'private' && passphrase ? passphrase : null,
+        created_at: new Date().toISOString(),
+      };
+      pgpKeys.push(key);
+      imported.push(pgpKeyDto(key));
+    }
+    const failed = blocks.length === 0 ? 1 : 0;
+    return {
+      imported, skipped, failed, detected: blocks.length,
+      failures: failed ? [{ index: 1, key: 'backend.errors.pgpKeyBlockInvalid' }] : [],
+    };
+  },
+  generate_pgp_key: (payload) => {
+    const { name, email, label, passphrase } = input(payload) as {
+      name: string; email: string; label: string | null; passphrase: string | null;
+    };
+    if (!name.trim()) throw new Error('backend.errors.pgpNameRequired');
+    if (!email.includes('@')) throw new Error('backend.errors.pgpEmailInvalid');
+    const userId = `${name.trim()} <${email.trim()}>`;
+    const fingerprint = mockFingerprint(`${userId}#${pgpKeys.length}`);
+    const secret = passphrase?.trim() ?? '';
+    const key: MockPgpKey = {
+      id: `pgp-${pgpKeys.length + 1}-${fingerprint.slice(0, 8)}`,
+      label: label?.trim() || userId,
+      key_type: 'private',
+      fingerprint,
+      user_ids: [userId],
+      protection: secret,
+      stored: secret || null,
+      can_encrypt: true,
+      is_expired: false,
+      created_at: new Date().toISOString(),
+    };
+    // Encode first: a failure must not leave a half-created key behind.
+    const publicKey = mockPublicBlock(key);
+    pgpKeys.push(key);
+    return { key: pgpKeyDto(key), public_key: publicKey, fingerprint };
+  },
+  delete_pgp_key: (payload) => {
+    const index = pgpKeys.findIndex((key) => key.id === payload.keyId);
+    if (index < 0) throw new Error('backend.errors.pgpKeyNotFound');
+    pgpKeys.splice(index, 1);
+    pgpUnlocked.delete(String(payload.keyId));
+    for (const [address, keyId] of Array.from(pgpDefaults)) if (keyId === payload.keyId) pgpDefaults.delete(address);
+    return null;
+  },
+  export_pgp_public_key: (payload) => {
+    const key = pgpKeys.find((candidate) => candidate.id === payload.keyId);
+    if (!key) throw new Error('backend.errors.pgpKeyNotFound');
+    return mockPublicBlock(key);
+  },
+  resolve_pgp_identities: (payload) => (payload.addresses as string[]).map((address) => ({
+    address: address.trim(), identity: mockIdentity(address),
+  })),
+  list_pgp_sender_identities: () => accounts
+    .filter((account) => account.kind === 'email')
+    .map((account) => ({ address: account.email, identity: mockIdentity(account.email) })),
+  list_default_pgp_keys: () => [...pgpDefaults].map(([address, key_id]) => ({ address, key_id })),
+  set_default_pgp_key: (payload) => {
+    const address = mockIdentity(String(payload.address ?? ''));
+    if (payload.keyId == null) {
+      pgpDefaults.delete(address);
+      return null;
+    }
+    const key = pgpKeys.find((candidate) => candidate.id === payload.keyId && candidate.key_type === 'private');
+    if (!key) throw new Error('backend.errors.pgpKeyNotFound');
+    if (key.is_expired || !mockMailboxes(key.user_ids).includes(address)) {
+      throw new Error('backend.errors.pgpKeyNotForAddress');
+    }
+    pgpDefaults.set(address, key.id);
+    return null;
+  },
   credentials_status: () => ({
     total_accounts: accounts.length,
     encrypted_accounts: accounts.length,
     plaintext_accounts: 0,
     master_key_present: true,
+    master_key_lost: false,
     database_bytes: 0,
     restore_pending: false,
   }),
@@ -2799,9 +3181,11 @@ const handlers: Record<string, Handler> = {
   ].join('\n'),
   take_pending_notification_thread: () => null,
   consume_pending_mobile_notification: () => ({ threadId: null, actionId: null }),
+  take_pending_share: () => null,
+  ack_pending_share: () => undefined,
   // No native notification gate retains responses here.
   mobile_notification_response_handled: () => undefined,
-  list_sources: () => sources.map((source) => ({ ...source })),
+  list_sources: () => accounts.filter((account) => account.kind !== 'email').map(sourceDto),
   create_source: ({ input }) => {
     const fields = input as { name?: string; kind?: string; identity?: string; color?: string; config?: unknown };
     const name = String(fields.name ?? '').trim();
@@ -2809,38 +3193,115 @@ const handlers: Record<string, Handler> = {
     if (!name || name.length > 160) throw new Error('invalid name');
     if (!identity || identity.length > 2048) throw new Error('invalid identity');
     if (!['webhook', 'script', 'rss'].includes(String(fields.kind))) throw new Error('unsupported source kind');
-    if (fields.kind === 'rss' && !/^https?:\/\//i.test(identity)) throw new Error('feed URL must use http or https');
-    const config = fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : {};
-    const source: BackendSource = {
-      id: `src-${++sequence}`,
-      display_name: name,
-      identity,
-      kind: String(fields.kind),
-      provider: String(fields.kind),
+    if (fields.kind === 'rss' && !feedTargetAllowed(identity)) throw new Error('backend.errors.feedTargetRejected');
+    const config = (fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : {}) as Record<string, unknown>;
+    const id = `src-${++sequence}`;
+    accounts.push({
+      id, displayName: name, email: identity, provider: String(fields.kind), kind: fields.kind as Account['kind'],
       color: fields.color ?? '#4cd68a',
-      config: JSON.stringify(config),
-      sync_state: '{}',
-    };
-    sources.push(source);
-    return { ...source };
+    });
+    feedStates.set(id, {
+      poll_minutes: Math.min(1440, Math.max(5, Number(config.poll_minutes ?? 30))),
+      notify: Boolean(config.notify), deliver_to_inbox: Boolean(config.deliver_to_inbox),
+      paused: false, last_sync_at: null, last_sync_error: null, taken: 0,
+    });
+    if (fields.kind === 'rss') {
+      // The first poll of a new feed never fails the subscription; the error stays on the row.
+      try { mockPollFeed(id); } catch { /* recorded on the feed */ }
+    }
+    return sourceDto(accounts.find((account) => account.id === id)!);
+  },
+  update_source: ({ input }) => {
+    const fields = input as { id: string; name?: string | null; color?: string | null; poll_minutes?: number | null;
+      notify?: boolean | null; deliver_to_inbox?: boolean | null; paused?: boolean | null };
+    const account = accounts.find((entry) => entry.id === fields.id && entry.kind !== 'email');
+    const state = feedStates.get(fields.id);
+    if (!account || !state) throw new Error('source not found');
+    if (fields.name != null) {
+      const name = fields.name.trim();
+      if (!name || name.length > 160) throw new Error('invalid name');
+      account.displayName = name;
+    }
+    if (fields.color != null) account.color = fields.color;
+    if (fields.poll_minutes != null) state.poll_minutes = Math.min(1440, Math.max(5, fields.poll_minutes));
+    if (fields.notify != null) state.notify = fields.notify;
+    if (fields.paused != null) state.paused = fields.paused;
+    if (fields.deliver_to_inbox != null) {
+      state.deliver_to_inbox = fields.deliver_to_inbox;
+    }
+    return sourceDto(account);
   },
   delete_source: ({ sourceId }) => {
-    const index = sources.findIndex((source) => source.id === sourceId);
-    if (index >= 0) sources.splice(index, 1);
+    const index = accounts.findIndex((account) => account.id === sourceId && account.kind !== 'email');
+    if (index < 0) return;
+    accounts.splice(index, 1);
+    feedStates.delete(sourceId as string);
+    for (let i = threads.length - 1; i >= 0; i--) {
+      if (threads[i]!.accountId === sourceId) { delete messages[threads[i]!.id]; threads.splice(i, 1); }
+    }
   },
-  // The mock fetches no feeds.
-  poll_source: () => 0,
+  // Fetching on demand, like the "Fetch now" button.
+  poll_source: ({ sourceId }) => mockPollFeed(String(sourceId)),
+  preview_feed: ({ url }) => mockFeedPreview(String(url).trim()),
+  export_opml: () => accounts.filter((account) => account.kind === 'rss').length,
+  import_opml: ({ input }) => {
+    const fields = input as { opml: string; poll_minutes?: number; notify?: boolean; deliver_to_inbox?: boolean };
+    // A real XML parser, like the backend: entities decode, a DTD is refused.
+    const document = /<!DOCTYPE/i.test(fields.opml) ? null : new DOMParser().parseFromString(fields.opml, 'application/xml');
+    const outlines = [...(document?.querySelectorAll('outline') ?? [])].flatMap((outline) => {
+      const url = outline.getAttribute('xmlUrl')?.trim();
+      return url && /^https?:\/\//i.test(url)
+        ? [{ url, name: outline.getAttribute('title') || outline.getAttribute('text') || url }]
+        : [];
+    });
+    if (outlines.length === 0) throw new Error('OPML contains no feed outlines');
+    const summary = { created: 0, skipped: 0, errors: [] as string[] };
+    for (const outline of outlines) {
+      if (accounts.some((account) => account.kind === 'rss' && account.email.toLowerCase() === outline.url.toLowerCase())) {
+        summary.skipped++;
+        continue;
+      }
+      try {
+        handlers.create_source!({ input: { name: outline.name, kind: 'rss', identity: outline.url, config: {
+          poll_minutes: fields.poll_minutes ?? 30, notify: fields.notify ?? false, deliver_to_inbox: fields.deliver_to_inbox ?? false,
+        } } });
+        summary.created++;
+      } catch (error) {
+        summary.errors.push(`${outline.name}: ${String(error)}`);
+      }
+    }
+    return summary;
+  },
   list_webhooks: () => webhooks.map((webhook) => ({ ...webhook })),
   upsert_webhook: ({ input }) => {
-    const fields = input as { id?: string | null; url: string; events: string[]; enabled: boolean };
+    const fields = input as { id?: string | null; name?: string | null; url: string; events: string[]; enabled: boolean;
+      secret?: string | null; clear_secret?: boolean; filter?: { account_ids: string[]; senders: string[]; folders: string[] } | null;
+      include_preview?: boolean | null };
     if (!webhookUrlValid(fields.url)) throw new Error('backend.errors.webhookUrlInvalid');
+    if ((fields.events ?? []).some((event) => !['message.received', 'thread.updated'].includes(event))) {
+      throw new Error('backend.errors.webhookEventInvalid');
+    }
+    const listsOf = fields.filter ? [fields.filter.account_ids, fields.filter.senders, fields.filter.folders] : [];
+    if (listsOf.some((list) => list.some((entry) => entry.trim() === ''))) {
+      throw new Error('backend.errors.webhookFilterInvalid');
+    }
     const now = new Date().toISOString();
     const existing = fields.id ? webhooks.find((webhook) => webhook.id === fields.id) : undefined;
     const webhook: BackendWebhook = {
       id: existing?.id ?? fields.id ?? `wh-${++sequence}`,
+      name: fields.name?.trim() ?? existing?.name ?? '',
       url: fields.url,
       events_json: JSON.stringify(fields.events ?? []),
       enabled: fields.enabled ? 1 : 0,
+      filter: fields.filter ?? existing?.filter ?? { account_ids: [], senders: [], folders: [] },
+      filter_unreadable: fields.filter ? false : existing?.filter_unreadable ?? false,
+      include_preview: fields.include_preview == null ? existing?.include_preview ?? 0 : fields.include_preview ? 1 : 0,
+      has_secret: fields.clear_secret ? false : Boolean(fields.secret?.trim()) || (existing?.has_secret ?? false),
+      last_delivery_at: existing?.last_delivery_at ?? null,
+      last_delivery_status: existing?.last_delivery_status ?? null,
+      last_error: existing?.last_error ?? null,
+      failed_count: existing?.failed_count ?? 0,
+      pending_count: existing?.pending_count ?? 0,
       created_at: existing?.created_at ?? now,
       updated_at: now,
     };
@@ -2851,6 +3312,25 @@ const handlers: Record<string, Handler> = {
   delete_webhook: ({ id }) => {
     const index = webhooks.findIndex((webhook) => webhook.id === id);
     if (index >= 0) webhooks.splice(index, 1);
+    webhookDeliveries.delete(String(id));
+  },
+  list_webhook_deliveries: ({ id }) => [...(webhookDeliveries.get(String(id)) ?? [])],
+  // An address with "down" in its host stands for an endpoint that answers 500.
+  test_webhook: ({ id }) => {
+    const webhook = webhooks.find((entry) => entry.id === id);
+    if (!webhook) throw new Error('webhook not found');
+    const failed = new URL(webhook.url).hostname.includes('down');
+    const now = new Date().toISOString();
+    const row: BackendWebhookDelivery = {
+      id: `wd-${++sequence}`, event_name: 'webhook.test', status: failed ? 'failed' : 'delivered', attempt_count: 1,
+      last_error: failed ? 'http 500' : null, created_at: now, updated_at: now,
+    };
+    webhookDeliveries.set(webhook.id, [row, ...(webhookDeliveries.get(webhook.id) ?? [])]);
+    Object.assign(webhook, {
+      last_delivery_at: now, last_delivery_status: row.status, last_error: row.last_error,
+      failed_count: webhook.failed_count + (failed ? 1 : 0),
+    });
+    if (failed) throw new Error('backend.errors.webhookTestRejected');
   },
   list_plugins: () => [],
   list_plugin_metrics: () => [],
@@ -2896,43 +3376,30 @@ const handlers: Record<string, Handler> = {
   find_free_slots: ({ input }) => mockFreeSlots(input as BackendFreeSlotsInput),
   // Like `calendar::save_event`: an edit of an event the provider marked
   // read-only is refused before anything changes; a new event of a connected
-  // Outlook account goes to its calendar, every other one stays local.
-  create_calendar_event: ({ input: raw }) => {
-    const input = raw as { id: string | null; account_id: string; title: string; description: string | null;
-      location: string | null; starts_at: string; ends_at: string; all_day: boolean; attendees: string[];
-      send_invites: boolean };
-    const title = input.title.trim();
-    if (!title) throw new Error('backend.errors.calendarTitleRequired');
-    const now = new Date().toISOString();
-    const fields = { title, description: input.description, location: input.location, starts_at: input.starts_at,
-      ends_at: input.ends_at, all_day: input.all_day ? 1 : 0, updated_at: now };
-    if (input.id) {
-      const existing = calendarEvents.find((event) => event.id === input.id);
-      if (!existing) throw new Error('backend.errors.calendarEventNotFound');
-      if (existing.account_id !== input.account_id) throw new Error('backend.errors.calendarEventOwnership');
-      if (existing.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
-      Object.assign(existing, fields);
-      return { ...existing };
+  // Outlook account goes to its calendar, one of a Google account with write
+  // access to Google, every other one stays local.
+  create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
+  delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
+  respond_to_calendar_event: ({ id, response }) => {
+    const event = calendarEvents.find((item) => item.id === id);
+    if (!event) throw new Error('backend.errors.calendarEventNotFound');
+    if (event.source !== 'google') throw new Error('backend.errors.calendarEditUnsupported');
+    if (!['accepted', 'declined', 'tentative'].includes(String(response))) {
+      throw new Error('backend.errors.calendarEditUnsupported');
     }
-    const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
-      && source.account_id === input.account_id);
-    // Exchange keeps guests only on an event that invites them.
-    const attendees = outlookCalendar && !input.send_invites ? [] : input.attendees;
-    const event: BackendCalendarEvent = {
-      id: `${outlookCalendar ? 'outlook-event' : 'cal'}-${calendarEvents.length + 1}`, account_id: input.account_id,
-      uid: `mock-${calendarEvents.length + 1}@satchel.dev`, ...fields, attendees_json: JSON.stringify(attendees),
-      source: outlookCalendar ? 'outlook' : 'local', collection_href: outlookCalendar?.remote_id ?? null,
-      read_only: 0, recurrence_instance: 0, rich_description: 0, created_at: now,
-    };
-    calendarEvents.push(event);
+    if (!googleWriteGranted(event.account_id)) {
+      throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+    }
+    // A guest answers whatever the event lets guests modify; somebody else's
+    // delegated calendar has no entry of the account's own.
+    if (!event.response_status || mockDelegatedEvents.has(event.id)) {
+      throw new Error('backend.errors.calendarEventReadOnly');
+    }
+    event.response_status = String(response);
+    event.updated_at = new Date().toISOString();
     return { ...event };
   },
-  delete_calendar_event: ({ id }) => {
-    const index = calendarEvents.findIndex((event) => event.id === id);
-    if (index < 0) throw new Error('backend.errors.calendarEventNotFound');
-    if (calendarEvents[index]!.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
-    calendarEvents.splice(index, 1);
-  },
+  ...contactCardMock.handlers,
   list_contacts: () => sortedContacts().slice(0, 500),
   search_contacts: ({ query, limit }) => {
     const term = String(query ?? '').trim().toLowerCase();
@@ -2946,6 +3413,12 @@ const handlers: Record<string, Handler> = {
     if (!isContactEmail(email)) throw new Error('backend.errors.contactEmailInvalid');
     const previous = contacts.find((contact) => contact.email === email);
     const now = new Date().toISOString();
+    // A card's name is edited through the card; the row keeps only the personal note, as in Rust.
+    if (previous?.card_id) {
+      previous.notes = input.notes?.trim() || previous.notes;
+      previous.updated_at = now;
+      return { ...previous };
+    }
     if (previous) {
       previous.display_name = input.display_name?.trim() || previous.display_name;
       previous.notes = input.notes?.trim() || previous.notes;
@@ -2965,6 +3438,8 @@ const handlers: Record<string, Handler> = {
   },
   delete_contact: ({ id }) => {
     const index = contacts.findIndex((contact) => contact.id === id);
+    // A card's address goes with its card, through the card's delete.
+    if (index >= 0 && contacts[index]!.card_id) throw new Error('backend.errors.contactBelongsToCard');
     if (index >= 0) contacts.splice(index, 1);
   },
   sync_local_contact_avatars: () => 0,
@@ -3179,208 +3654,11 @@ const handlers: Record<string, Handler> = {
     runMockSweepRule(rule);
     return { ...rule };
   },
-  parse_mail_merge_csv: (payload) => mockParseCsv(String(input(payload).content_base64 ?? '')),
-  preview_mail_merge: (payload) => {
-    const scope = input(payload) as unknown as {
-      account_id: string | null; template: MockMergeTemplate; fields: string[]; email_field: string;
-      rows: MockMergeRow[]; index: number | null;
-    };
-    const template = { ...scope.template, body_html: scope.template.body_html ?? null };
-    const row = scope.index === null ? undefined : scope.rows[scope.index];
-    const rendered = row ? mockRenderMessage(template, row.values) : { missing: [], rendered: null };
-    return {
-      plan: mockMergePlan(template, scope.fields, scope.email_field, scope.rows),
-      rendered: rendered.rendered,
-      missing: rendered.missing,
-      max_recipients: MOCK_MERGE_LIMIT,
-      default_delay_seconds: mockMergeDelay(scope.account_id),
-    };
-  },
-  create_mail_merge_job: (payload) => {
-    const scope = input(payload) as unknown as {
-      account_id: string;
-      message: {
-        subject: string; body: string; body_html: string | null; draft_id: string | null;
-        thread_id?: string | null; reply_to_message_id?: string | null;
-      };
-      source_label: string; delay_seconds: number; fields: string[]; email_field: string; rows: MockMergeRow[];
-      request_id?: string | null;
-    };
-    const repeated = scope.request_id ? mergeJobs.find((entry) => entry.request_id === scope.request_id) : undefined;
-    if (repeated) return mergeJobSummary(repeated);
-    if (scope.message.thread_id || scope.message.reply_to_message_id) throw new Error('backend.errors.mailMergeReplyNotAllowed');
-    if (!(scope.delay_seconds >= 1 && scope.delay_seconds <= 3600)) throw new Error('backend.errors.mailMergeDelayInvalid');
-    const template = { subject: scope.message.subject, body: scope.message.body, body_html: scope.message.body_html ?? null };
-    const plan = mockMergePlan(template, scope.fields, scope.email_field, scope.rows);
-    const ready = plan.rows.filter((row) => !row.issue);
-    if (ready.length === 0) throw new Error('backend.errors.mailMergeNoRecipients');
-    if (ready.length > MOCK_MERGE_LIMIT) throw new Error('backend.errors.mailMergeTooManyRecipients');
-    const now = new Date().toISOString();
-    const job: MockMergeJob = {
-      id: `merge-${++nextMergeJob}`, request_id: scope.request_id ?? null, account_id: scope.account_id, status: 'running', pause_reason: null,
-      subject: scope.message.subject, source_label: scope.source_label, delay_seconds: scope.delay_seconds,
-      created_at: now, updated_at: now, finished_at: null, started_ms: Date.now(), sent_before_pause: 0,
-      recipients: ready.map((row, position) => ({
-        id: `merge-${nextMergeJob}-${position}`, position, email: row.email, status: 'pending', error: null, attempts: 0, sent_at: null,
-      })),
-    };
-    mergeJobs.unshift(job);
-    const draftIndex = drafts.findIndex((draft) => draft.id === scope.message.draft_id);
-    if (draftIndex >= 0) drafts.splice(draftIndex, 1);
-    return mergeJobSummary(job);
-  },
-  list_mail_merge_jobs: () => mergeJobs.map(mergeJobSummary),
-  get_mail_merge_job: (payload) => {
-    const job = mergeJobById(payload.id);
-    return { job: mergeJobSummary(job), recipients: job.recipients.map((row) => ({ ...row })) };
-  },
-  control_mail_merge_job: (payload) => {
-    const job = mergeJobById(payload.id);
-    advanceMergeJob(job);
-    const sent = job.recipients.filter((row) => row.status === 'sent').length;
-    switch (payload.action) {
-      case 'pause':
-        if (job.status !== 'running') throw new Error('backend.errors.mailMergeInvalidState');
-        job.status = 'paused';
-        break;
-      case 'resume':
-        if (job.status !== 'paused') throw new Error('backend.errors.mailMergeInvalidState');
-        job.status = 'running';
-        job.pause_reason = null;
-        job.started_ms = Date.now();
-        job.sent_before_pause = sent;
-        break;
-      case 'cancel':
-        if (job.status !== 'running' && job.status !== 'paused') throw new Error('backend.errors.mailMergeInvalidState');
-        job.status = 'cancelled';
-        job.finished_at = new Date().toISOString();
-        for (const row of job.recipients) if (row.status === 'pending') row.status = 'cancelled';
-        break;
-      case 'retry_failed': {
-        if (job.status === 'cancelled') throw new Error('backend.errors.mailMergeInvalidState');
-        for (const row of job.recipients) if (row.status === 'failed') { row.status = 'pending'; row.error = null; }
-        // Retrying is not resuming: a pause other than for failures stays.
-        if (job.status === 'paused' && job.pause_reason !== 'failures') break;
-        job.status = 'running';
-        job.pause_reason = null;
-        job.started_ms = Date.now();
-        job.sent_before_pause = sent;
-        break;
-      }
-      case 'delete': {
-        if (job.status !== 'completed' && job.status !== 'cancelled') throw new Error('backend.errors.mailMergeInvalidState');
-        mergeJobs.splice(mergeJobs.indexOf(job), 1);
-        return null;
-      }
-      default:
-        throw new Error('backend.errors.mailMergeInvalidState');
-    }
-    job.updated_at = new Date().toISOString();
-    return mergeJobSummary(job);
-  },
   delete_sweep_rule: (payload) => {
     const index = sweepRules.findIndex((rule) => rule.id === payload.ruleId);
     if (index < 0) throw new Error('backend.errors.senderSweepRuleNotFound');
     sweepRules.splice(index, 1);
   },
-  get_translation_settings: () => translationSettingsDto(),
-  save_translation_settings: (payload) => {
-    const scope = input(payload);
-    const engine = scope.engine == null || String(scope.engine).trim() === '' ? null : translationEngine(String(scope.engine).trim());
-    const target = scope.target_language == null || String(scope.target_language).trim() === ''
-      ? null
-      : translationTarget(scope.target_language);
-    Object.assign(translationState, { engine, target, logSentText: Boolean(scope.log_sent_text) });
-    if (!translationState.logSentText) translationState.log.forEach((entry) => { entry.sent_text = null; });
-    return translationSettingsDto();
-  },
-  set_translation_api_key: (payload) => {
-    const scope = input(payload);
-    translationEngine(scope.engine);
-    const key = String(scope.api_key ?? '').trim();
-    if (key && (key.length > 128 || !/^[\x21-\x7e]+$/.test(key))) throw new Error('backend.errors.translation.keyMalformed');
-    translationState.key = key || null;
-    return translationSettingsDto();
-  },
-  check_translation_engine: (payload) => {
-    translationEngine(payload.engine);
-    const key = translationState.key;
-    if (key === null) throw new Error('backend.errors.translation.keyMissing');
-    if (key.startsWith('invalid')) throw new Error('backend.errors.translation.invalidKey');
-    const used = translationState.log.reduce((sum, entry) => sum + (entry.outcome === 'ok' ? entry.units : 0), 0);
-    return { used: 12_345 + used, limit: key.endsWith(':fx') ? 500_000 : null, unit: 'characters' };
-  },
-  list_translation_languages: (payload) => {
-    translationEngine(payload.engine);
-    // `refresh` would ask DeepL; the mock's list is the same either way.
-    return MOCK_TRANSLATION_LANGUAGES.map((code) => ({ code, name: null }));
-  },
-  set_translation_consent: (payload) => {
-    const scope = input(payload);
-    const engine = translationEngine(scope.engine);
-    const accountId = String(scope.account_id ?? '').trim();
-    if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
-    translationState.consents = translationState.consents.filter(
-      (consent) => !(consent.engine === engine && consent.account_id === accountId),
-    );
-    if (scope.granted) translationState.consents.push({ engine, account_id: accountId, granted_at: new Date().toISOString() });
-    return translationSettingsDto();
-  },
-  message_translation_offer: (payload) => {
-    const scope = input(payload);
-    const target = translationTarget(scope.target_language);
-    const source = mockTranslationSource(String(scope.message_id ?? ''));
-    const detected = source.text ? mockDetectLanguage(source.text) : null;
-    const cached = translationState.cache.get(`${source.message.id}:${target}`) ?? null;
-    const engine = translationState.engine;
-    const refusal = mockTranslationRefusal(source);
-    return {
-      detected_language: detected,
-      offered: refusal === null && detected !== target.split('-')[0],
-      refusal,
-      cached: cached !== null,
-      cached_source_language: cached?.source_language ?? null,
-      consented: engine !== null && translationState.consents.some(
-        (consent) => consent.engine === engine && consent.account_id === source.accountId,
-      ),
-    };
-  },
-  translate_message: (payload) => {
-    const scope = input(payload);
-    const target = translationTarget(scope.target_language);
-    const source = mockTranslationSource(String(scope.message_id ?? ''));
-    const cacheKey = `${source.message.id}:${target}`;
-    const cached = translationState.cache.get(cacheKey);
-    if (cached) return { message_id: source.message.id, target_language: target, engine: 'deepl', ...cached, cached: true };
-    const engine = translationState.engine;
-    if (!engine) throw new Error('backend.errors.translation.notConfigured');
-    if (!translationState.key) throw new Error('backend.errors.translation.keyMissing');
-    const refusal = mockTranslationRefusal(source);
-    if (refusal) throw new Error(refusal);
-    if (!translationState.consents.some((consent) => consent.engine === engine && consent.account_id === source.accountId)) {
-      throw new Error('backend.errors.translation.consentRequired');
-    }
-    const content = (source.html ?? source.text)!;
-    const now = new Date().toISOString();
-    translationState.log.unshift({
-      id: ++nextTranslationLog, created_at: now, feature: 'translation', provider: engine, model: null,
-      account_id: source.accountId, message_id: source.message.id, units: [...content].length, unit: 'characters',
-      outcome: 'ok', sent_text: translationState.logSentText ? content : null,
-    });
-    const translation = {
-      source_language: (source.text ? mockDetectLanguage(source.text) : null) ?? 'EN',
-      body_html: source.html ? mockTranslate(source.html, true, target) : null,
-      body_text: source.html ? null : mockTranslate(content, false, target),
-      created_at: now,
-    };
-    translationState.cache.set(cacheKey, translation);
-    return { message_id: source.message.id, target_language: target, engine, ...translation, cached: false };
-  },
-  list_outbound_requests: () => translationState.log.map(({ sent_text: text, ...entry }) => ({
-    ...entry, has_sent_text: text !== null,
-  })),
-  outbound_request_text: (payload) => translationState.log.find((entry) => entry.id === payload.id)?.sent_text ?? null,
-  clear_outbound_requests: () => { translationState.log = []; },
   unsubscribe: (payload) => {
     const messageId = String(input(payload).message_id ?? '');
     const message = Object.values(messages).flat().find((entry) => entry.id === messageId);
@@ -3417,11 +3695,16 @@ const handlers: Record<string, Handler> = {
   },
   list_blocked_senders: () => [],
   list_rules: () => mockRules.map((rule) => ({ ...rule, actions: [...rule.actions] })),
-  upsert_rule: ({ input: raw }) => mockUpsertRule(raw as MockRuleInput),
+  upsert_rule: ({ input: raw }) => {
+    const rule = mockUpsertRule(raw as MockRuleInput);
+    mockQueueAllApiSyncs();
+    return rule;
+  },
   delete_rule: ({ ruleId }) => {
     const index = mockRules.findIndex((rule) => rule.id === String(ruleId));
     if (index < 0) throw new Error('rule not found');
     mockRules.splice(index, 1);
+    mockQueueAllApiSyncs();
     return null;
   },
   resume_rule_forwarding: ({ ruleId }) => {
@@ -3460,6 +3743,18 @@ const handlers: Record<string, Handler> = {
     return mockEnableServerRules(input.account_id, input.choice, input.expected_active ?? null);
   },
   disable_server_rules: ({ accountId, force }) => mockDisableServerRules(String(accountId), force === true),
+  enable_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), true),
+  disable_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), false),
+  sync_api_server_rules: ({ accountId }) => mockSetApiRules(String(accountId), null),
+  acknowledge_gmail_matching: ({ accountId }) => {
+    if (!apiAccounts().some((account) => account.id === String(accountId))) {
+      throw new Error('backend.errors.serverRules.unsupported');
+    }
+    apiState(String(accountId)).gmailAcknowledged = true;
+    return mockServerRulesOverview();
+  },
+  resolve_api_server_rule: ({ accountId, ruleId, resolution }) =>
+    mockResolveApiRule(String(accountId), String(ruleId), String(resolution)),
   list_certificate_exceptions: () => certificateExceptions.filter((exception) => Date.parse(exception.expires_at) > Date.now()),
   trust_expired_certificate: ({ input: raw }) => {
     const input = raw as { account_id: string; host: string; fingerprint: string };
@@ -3541,10 +3836,12 @@ interface MockRule {
   id: string; name: string; description: string | null; trigger_type: string;
   trigger_config: Record<string, unknown>; actions: string[]; is_active: boolean; priority: number;
   account_id: string | null;
+  run_on_server: boolean;
   forward_paused_at: string | null;
   server_forward_skips: number;
 }
-type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips'> & { id?: string | null };
+type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips' | 'run_on_server'>
+  & { id?: string | null; run_on_server?: boolean };
 /** Rules saved in this session; the mock starts with none. */
 const mockRules: MockRule[] = [];
 
@@ -3566,12 +3863,19 @@ function mockUpsertRule(input: MockRuleInput): MockRule {
     id: input.id ?? `rule-${mockRules.length + 1}-${Date.now()}`,
     description: input.description ?? null,
     account_id: input.account_id ?? null,
+    run_on_server: input.run_on_server ?? false,
     actions: [...input.actions],
     // Saving keeps a paused forward paused, as the backend does.
     forward_paused_at: mockRules.find((entry) => entry.id === input.id)?.forward_paused_at ?? null,
     server_forward_skips: mockRules.find((entry) => entry.id === input.id)?.server_forward_skips ?? 0,
   };
   const index = mockRules.findIndex((entry) => entry.id === rule.id);
+  // Choosing the rule anew lifts a "stop managing" given earlier.
+  if (rule.run_on_server && !(index >= 0 && mockRules[index]!.run_on_server)) {
+    for (const state of Object.values(mockApiRules)) {
+      if (state.links[rule.id]?.conflict === 'released') delete state.links[rule.id];
+    }
+  }
   if (index >= 0) mockRules.splice(index, 1, rule);
   else mockRules.push(rule);
   mockRules.sort((a, b) => b.priority - a.priority);
@@ -3597,7 +3901,7 @@ function mockActionPlacement(action: string, extensions: string[]): { kind: stri
   return missing ? { kind: 'extension', detail: missing } : null;
 }
 
-function mockServerRulesOverview() {
+function mockSieveOverview() {
   const imapAccounts = accounts.filter((account) => account.provider === 'imap');
   return {
     accounts: imapAccounts.map((account) => {
@@ -3658,6 +3962,431 @@ function mockServerRulesOverview() {
         })),
       };
     }),
+  };
+}
+
+/* ---- Gmail filters and Outlook inbox rules (ADR 0026) ---- */
+
+/** A copy at the provider: what Satchel last wrote, and whether it needs the person. */
+interface MockApiLink { fingerprint: string; conflict: 'drifted' | 'unresolved' | 'restore' | 'released' | null }
+interface MockApiRules {
+  enabled: boolean;
+  lastSyncAt: string | null;
+  error: string | null;
+  /** True from the request until the worker's answer, like a queued sync. */
+  syncing: boolean;
+  /** Turned off, but the provider has not confirmed that every copy is gone. */
+  cleanupPending: boolean;
+  /** Gmail: the person confirmed Gmail's own matching for this account. */
+  gmailAcknowledged: boolean;
+  /** Rule id -> the copy the provider holds. */
+  links: Record<string, MockApiLink>;
+}
+const mockApiRules: Record<string, MockApiRules> = {};
+const mockApiDrifted = new Set<string>();
+
+interface MockReason { kind: string; detail: string | null }
+type MockPlacement = { state: string; reason: MockReason | null };
+type MockMapped = { body: Record<string, unknown> } | { reason: MockReason };
+
+interface MockApiFolder { type: string; name: string }
+
+function apiAccounts() {
+  return accounts.filter((account) => account.provider === 'gmail' || account.provider === 'outlook');
+}
+
+function apiState(accountId: string): MockApiRules {
+  mockApiRules[accountId] ??= {
+    enabled: false, lastSyncAt: null, error: null, syncing: false, cleanupPending: false,
+    gmailAcknowledged: false, links: {},
+  };
+  return mockApiRules[accountId]!;
+}
+
+function apiFolders(accountId: string): Map<string, MockApiFolder> {
+  const rows = (handlers.list_mailboxes?.({}) ?? []) as Array<{ id: string; account_id: string; name: string; mailbox_type: string }>;
+  return new Map(rows
+    .filter((row) => row.account_id === accountId)
+    .map((row) => [row.id, { type: row.mailbox_type, name: row.name }]));
+}
+
+interface MockConditions { from: string | null; to: string | null; subject: string | null; body: string | null; any: boolean }
+
+/** The same reading of a rule's trigger as the backend's `read_conditions`. */
+function apiConditions(rule: MockRule): MockConditions | MockReason {
+  if (rule.trigger_type !== 'on_receive') return { kind: 'trigger', detail: null };
+  const out: MockConditions = { from: null, to: null, subject: null, body: null, any: false };
+  const keys: Record<string, 'from' | 'to' | 'subject' | 'body'> = {
+    from_contains: 'from', to_contains: 'to', subject_contains: 'subject', body_contains: 'body',
+  };
+  for (const [key, value] of Object.entries(rule.trigger_config)) {
+    const field = keys[key];
+    if (field) out[field] = String(value ?? '').trim() || null;
+    else if (key === 'match') out.any = value === 'any';
+    else return { kind: 'condition', detail: key };
+  }
+  if (!out.from && !out.to && !out.subject && !out.body) return { kind: 'invalid', detail: null };
+  return out;
+}
+
+const apiConditionCount = (c: MockConditions) => [c.from, c.to, c.subject, c.body].filter((v) => v !== null).length;
+function apiIsAddress(value: string): boolean {
+  const parts = value.split('@');
+  const [local, domain] = parts;
+  return parts.length === 2 && !!local && !!domain && domain.includes('.') && !domain.startsWith('.')
+    && !domain.endsWith('.') && !/\s/.test(value);
+}
+const apiPlain = (value: string) => ![...value].some((ch) => ch === '"' || ch === '\\' || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+
+/** Why the provider cannot run the whole rule, or the body it would be given; the backend's `map_rule`. */
+function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMapped {
+  const parsed = apiConditions(rule);
+  if ('kind' in parsed) return { reason: parsed };
+  const c = parsed;
+  const actions = rule.actions;
+  if (actions.length === 0) return { reason: { kind: 'invalid', detail: null } };
+  const gmail = provider === 'gmail';
+  if (!gmail && c.any && apiConditionCount(c) > 1) return { reason: { kind: 'condition', detail: 'any' } };
+  for (const value of [c.from, c.to, c.subject, c.body]) {
+    if (value !== null && !apiPlain(value)) return { reason: { kind: 'condition', detail: 'characters' } };
+  }
+  if (gmail) {
+    if (c.to !== null) return { reason: { kind: 'condition', detail: 'recipient' } };
+    if (c.body !== null) return { reason: { kind: 'condition', detail: 'body' } };
+    if (c.from === null || !apiIsAddress(c.from) || c.subject !== null) {
+      return { reason: { kind: 'condition', detail: 'substring' } };
+    }
+  } else {
+    if (c.body !== null) return { reason: { kind: 'condition', detail: 'body' } };
+    if ([c.from, c.to].some((value) => value !== null && !value.includes('@'))) {
+      return { reason: { kind: 'condition', detail: 'substring' } };
+    }
+  }
+  const folders = apiFolders(accountId);
+  const add = new Set<string>();
+  const remove = new Set<string>();
+  const act: Record<string, unknown> = {};
+  for (const action of actions) {
+    const [kind = action, value = ''] = action.split(/:(.*)/s);
+    if (kind === 'mark_read') {
+      remove.add('UNREAD');
+      act.markAsRead = true;
+    } else if (kind === 'star' && gmail) {
+      add.add('STARRED');
+    } else if (kind === 'move_to_folder') {
+      const folder = folders.get(value);
+      if (!folder || ['inbox', 'sent', 'drafts'].includes(folder.type)) return { reason: { kind: 'folder', detail: null } };
+      // Archive is "not in the Inbox": nothing to add.
+      if (!(gmail && folder.type === 'archive')) add.add(folder.name);
+      remove.add('INBOX');
+      act.moveToFolder = folder.name;
+    } else {
+      return { reason: { kind: 'action', detail: kind } };
+    }
+  }
+  const body = gmail
+    ? { criteria: { from: c.from }, action: { add: [...add].sort(), remove: [...remove].sort() } }
+    : {
+      conditions: { sender: c.from, recipient: c.to, subject: c.subject },
+      actions: act,
+    };
+  return { body };
+}
+
+/** Gmail matches a sender by its own words, so other mail can match than in Satchel. */
+function apiInexact(provider: string, rule: MockRule, accountId: string): boolean {
+  return provider === 'gmail' && 'body' in apiMapRule(provider, rule, accountId);
+}
+
+const apiMoves = (rule: MockRule) => rule.actions.some((action) => action.startsWith('move_to_folder:'));
+const apiOnlyMoves = (rule: MockRule) => rule.actions.length === 1 && apiMoves(rule);
+
+/** Whether one message can match both rules (the backend's `may_overlap`). */
+function apiMayOverlap(a: MockRule, b: MockRule): boolean {
+  const x = apiConditions(a);
+  const y = apiConditions(b);
+  if ('kind' in x || 'kind' in y) return true;
+  if ((x.any && apiConditionCount(x) > 1) || (y.any && apiConditionCount(y) > 1)) return true;
+  if (!x.from || !y.from) return true;
+  const [lx, dx, ...restX] = x.from.toLowerCase().split('@');
+  const [ly, dy, ...restY] = y.from.toLowerCase().split('@');
+  if (dx === undefined || dy === undefined || restX.length > 0 || restY.length > 0) return true;
+  return (lx!.endsWith(ly!) || ly!.endsWith(lx!)) && (dx.startsWith(dy) || dy.startsWith(dx));
+}
+
+/**
+ * What an account's rules run as on the provider, in the order Satchel
+ * applies them (the backend's `plan`): a lower rule that moves while a higher
+ * one may too stays local unless the order can be said (Outlook, rules that
+ * only move).
+ */
+function apiPlan(provider: string, accountId: string, entries: Array<{ rule: MockRule; chosen: boolean }>) {
+  const graph = provider === 'outlook';
+  const mapped: MockMapped[] = entries.map(({ rule }) => apiMapRule(provider, rule, accountId));
+  const run = entries.map(() => false);
+  const stop = entries.map(() => false);
+  entries.forEach((entry, j) => {
+    if (!entry.chosen || 'reason' in mapped[j]!) return;
+    if (apiMoves(entry.rule)) {
+      const higher = entries.map((_, i) => i).filter((i) => i < j && apiMoves(entries[i]!.rule)
+        && apiMayOverlap(entries[i]!.rule, entry.rule));
+      if (higher.length > 0) {
+        if (!(graph && apiOnlyMoves(entry.rule) && higher.every((i) => run[i]))) {
+          mapped[j] = { reason: { kind: 'condition', detail: 'overlap' } };
+          return;
+        }
+        for (const i of higher) stop[i] = true;
+      }
+    }
+    run[j] = true;
+  });
+  if (graph) {
+    entries.forEach((entry, j) => {
+      if (run[j] && !apiMoves(entry.rule)
+        && entries.some((other, i) => i < j && stop[i] && run[i] && apiMayOverlap(other.rule, entry.rule))) {
+        mapped[j] = { reason: { kind: 'condition', detail: 'overlap' } };
+        run[j] = false;
+      }
+    });
+    entries.forEach((_, i) => {
+      const body = mapped[i]!;
+      if (run[i] && stop[i] && 'body' in body) body.body = { ...body.body, stopProcessingRules: true };
+    });
+  }
+  return new Map(entries.flatMap((entry, i) => (entry.chosen ? [[entry.rule.id, mapped[i]!] as const] : [])));
+}
+
+function apiInScope(accountId: string, rule: MockRule): boolean {
+  return rule.is_active && (!rule.account_id || rule.account_id === accountId);
+}
+
+const apiFingerprint = (body: Record<string, unknown>) => JSON.stringify(body);
+
+function apiPlanFor(account: { id: string; provider: string }) {
+  const links = apiState(account.id).links;
+  const entries = mockRules.filter((rule) => apiInScope(account.id, rule))
+    .map((rule) => ({ rule, chosen: rule.run_on_server && links[rule.id]?.conflict !== 'released' }));
+  return apiPlan(account.provider, account.id, entries);
+}
+
+function apiScopeGranted(accountId: string): boolean {
+  const scopes = oauthScopes.get(accountId) ?? defaultScopes(accountId);
+  return scopes.includes(googleRulesScope) || scopes.includes(outlookRulesScope);
+}
+
+/** The worker's answer: copies of the chosen, mappable rules, or none when off. */
+function mockFinishApiSync(accountId: string) {
+  mockSettleApiSync(accountId);
+  // The worker announces it, as the backend does.
+  emitLocalBackendEvent('server-rules:changed');
+}
+
+function mockSettleApiSync(accountId: string) {
+  const state = apiState(accountId);
+  const account = accounts.find((entry) => entry.id === accountId);
+  state.syncing = false;
+  if (!account) return;
+  if (!apiScopeGranted(accountId)) {
+    state.error = 'backend.errors.serverRules.scopeMissing';
+    return;
+  }
+  state.error = null;
+  if (!state.enabled) {
+    // A copy the person asked to restore is removed with the rest; the ones
+    // that need a decision stay, as does the memory of a release.
+    state.links = Object.fromEntries(Object.entries(state.links)
+      .filter(([, link]) => link.conflict !== null && link.conflict !== 'restore'));
+    state.cleanupPending = mockHoldsCopy(state);
+    return;
+  }
+  // Nothing goes to Gmail before the person confirmed its matching.
+  const plan = account.provider === 'gmail' && !state.gmailAcknowledged ? new Map() : apiPlanFor(account);
+  const next: Record<string, MockApiLink> = {};
+  for (const [ruleId, link] of Object.entries(state.links)) {
+    // A release ends only when the rule is deleted, not when its scope changes.
+    if (link.conflict === 'drifted' || link.conflict === 'unresolved') next[ruleId] = link;
+    else if (link.conflict === 'released' && mockRules.some((rule) => rule.id === ruleId)) next[ruleId] = link;
+  }
+  for (const [ruleId, mapped] of plan) {
+    if (!('body' in mapped)) continue;
+    const held = next[ruleId];
+    if (held && held.conflict !== 'restore') continue;
+    next[ruleId] = { fingerprint: apiFingerprint(mapped.body), conflict: null };
+  }
+  state.links = next;
+  state.lastSyncAt = new Date().toISOString();
+  // `?mockServerRulesDrift`: the first copy of an account is edited at the provider, once.
+  if (!mockApiDrifted.has(accountId) && typeof window !== 'undefined'
+    && new URLSearchParams(window.location.search).has('mockServerRulesDrift')) {
+    const first = Object.entries(state.links).find(([, link]) => link.conflict === null);
+    if (first) {
+      state.links[first[0]] = { ...first[1], conflict: 'drifted' };
+      mockApiDrifted.add(accountId);
+    }
+  }
+}
+
+/** Queue a sync: the account reads as syncing until the worker answers. */
+function mockQueueApiSync(accountId: string) {
+  const state = apiState(accountId);
+  state.syncing = true;
+  setTimeout(() => mockFinishApiSync(accountId), 50);
+}
+
+function mockQueueAllApiSyncs() {
+  for (const account of apiAccounts()) {
+    const state = apiState(account.id);
+    if (state.enabled || state.cleanupPending) mockQueueApiSync(account.id);
+  }
+}
+
+/** A renewed sign-in lets an account that waited for it carry on. */
+function mockResumeApiRules(accountId: string) {
+  const state = apiState(accountId);
+  if (state.enabled || state.cleanupPending) mockQueueApiSync(accountId);
+}
+
+/** Whether the provider may still hold a copy Satchel has to remove. */
+function mockHoldsCopy(state: MockApiRules): boolean {
+  return Object.values(state.links).some((link) => link.conflict !== 'released');
+}
+
+function mockSetApiRules(accountId: string, enabled: boolean | null) {
+  const account = apiAccounts().find((entry) => entry.id === accountId);
+  if (!account) throw new Error('backend.errors.serverRules.unsupported');
+  const state = apiState(accountId);
+  if (enabled === true && account.provider === 'gmail' && !state.gmailAcknowledged
+    && mockRules.some((rule) => rule.run_on_server && apiInScope(accountId, rule))) {
+    throw new Error('backend.errors.serverRules.gmailMatchingUnconfirmed');
+  }
+  if (enabled !== null) {
+    state.enabled = enabled;
+    if (!enabled) state.cleanupPending = mockHoldsCopy(state);
+  }
+  mockQueueApiSync(accountId);
+  return mockServerRulesOverview();
+}
+
+function mockResolveApiRule(accountId: string, ruleId: string, resolution: string) {
+  const state = apiState(accountId);
+  const link = state.links[ruleId];
+  const allowed = link?.conflict === 'drifted' && (resolution === 'restore' || resolution === 'release')
+    || (link?.conflict === 'unresolved' && (resolution === 'release' || resolution === 'retry'));
+  if (!link || !allowed) throw new Error('backend.errors.serverRules.noConflict');
+  // Forgetting a lost create: the next sync makes the copy anew.
+  if (resolution === 'retry') {
+    delete state.links[ruleId];
+    mockQueueApiSync(accountId);
+    return mockServerRulesOverview();
+  }
+  // Letting go is remembered: the rule is not uploaded again until chosen anew.
+  if (resolution === 'release') state.links[ruleId] = { fingerprint: '', conflict: 'released' };
+  else state.links[ruleId] = { ...link, conflict: 'restore' };
+  mockQueueApiSync(accountId);
+  return mockServerRulesOverview();
+}
+
+function mockApiForeignRules(provider: string) {
+  return provider === 'gmail'
+    ? [{
+      remote_id: 'filter-1', name: null, enabled: true,
+      conditions: [
+        { kind: 'from', value: 'boss@example.com', mappable: true },
+        { kind: 'hasAttachment', value: null, mappable: false },
+      ],
+      actions: [{ kind: 'archive', value: null, mappable: false }, { kind: 'star', value: null, mappable: true }],
+    }]
+    : [{
+      remote_id: 'rule-1', name: 'Newsletters', enabled: true,
+      conditions: [
+        { kind: 'from', value: 'news', mappable: true },
+        { kind: 'importance', value: null, mappable: false },
+      ],
+      actions: [{ kind: 'move_to_folder', value: 'Newsletters', mappable: true },
+        { kind: 'stopProcessingRules', value: null, mappable: false }],
+    }];
+}
+
+const placementWeight = (placement: MockPlacement) => (placement.state === 'local' ? 2 : placement.state === 'pending' ? 1 : 0);
+
+function mockServerRulesOverview() {
+  const sieve = mockSieveOverview();
+  const apiAccountList = apiAccounts();
+  const enabledApi = apiAccountList.filter((account) => apiState(account.id).enabled);
+  const plans = new Map(enabledApi.map((account) => [account.id, apiPlanFor(account)]));
+  const rules = sieve.rules.map((placement) => {
+    const rule = mockRules.find((entry) => entry.id === placement.rule_id)!;
+    const inScope = enabledApi.filter((account) => apiInScope(account.id, rule));
+    const empty = { api_eligible: false, api_unsupported: null as MockReason | null, api_inexact: false, conflicts: [], errors: [] };
+    if (inScope.length === 0) return { ...placement, ...empty };
+    const unsupported = inScope.map((account) => apiMapRule(account.provider, rule, account.id))
+      .flatMap((mapped) => ('reason' in mapped ? [mapped.reason] : []))[0] ?? null;
+    const inexact = inScope.some((account) => apiInexact(account.provider, rule, account.id));
+    const facts = { ...empty, api_eligible: true, api_unsupported: unsupported, api_inexact: inexact };
+    const conflicts = inScope.flatMap((account) => {
+      const link = apiState(account.id).links[rule.id];
+      return link?.conflict === 'drifted' || link?.conflict === 'unresolved'
+        ? [{ account_id: account.id, kind: link.conflict }] : [];
+    });
+    if (!rule.run_on_server) return { ...placement, ...facts, conflicts };
+    const released = inScope.filter((account) => apiState(account.id).links[rule.id]?.conflict === 'released');
+    const active = inScope.filter((account) => !released.includes(account));
+    const planned = active.map((account) => plans.get(account.id)?.get(rule.id));
+    const local = planned.flatMap((mapped) => (mapped && 'reason' in mapped ? [mapped.reason] : []))[0]
+      ?? (active.length === 0 ? { kind: 'condition', detail: 'released' } : null);
+    const serverIds = active.filter((account) => {
+      const mapped = plans.get(account.id)?.get(rule.id);
+      const link = apiState(account.id).links[rule.id];
+      return mapped && 'body' in mapped && link && link.conflict === null
+        && link.fingerprint === apiFingerprint(mapped.body);
+    }).map((account) => account.id);
+    const everywhere = active.length > 0 && serverIds.length === active.length;
+    const apiActions: MockPlacement[] = rule.actions.map((action) => {
+      const own = inScope.map((account) => apiMapRule(account.provider, { ...rule, actions: [action] }, account.id))
+        .flatMap((mapped) => ('reason' in mapped ? [mapped.reason] : []))[0] ?? null;
+      if (own || local) return { state: 'local', reason: own ?? local };
+      return { state: everywhere ? 'server' : 'pending', reason: null };
+    });
+    const actions = placement.actions.length === 0
+      ? apiActions
+      : placement.actions.map((entry, index) => {
+        const other = apiActions[index];
+        return other && placementWeight(other) > placementWeight(entry) ? other : entry;
+      });
+    return {
+      ...placement,
+      ...facts,
+      conflicts,
+      server_account_ids: [...placement.server_account_ids, ...serverIds],
+      local_reason: placement.local_reason ?? local,
+      pending: placement.pending || (local === null && !everywhere),
+      actions,
+    };
+  });
+  return {
+    ...sieve,
+    api_accounts: apiAccountList.map((account) => {
+      const state = apiState(account.id);
+      const names = new Map(mockRules.map((rule) => [rule.id, rule.name]));
+      return {
+        account_id: account.id,
+        display_name: account.displayName,
+        email: account.email,
+        provider: account.provider,
+        enabled: state.enabled,
+        syncing: state.syncing,
+        synced_rule_count: Object.values(state.links).filter((link) => link.conflict === null).length,
+        last_sync_at: state.lastSyncAt,
+        last_error: state.error,
+        cleanup_pending: state.cleanupPending,
+        gmail_matching_acknowledged: state.gmailAcknowledged,
+        conflicts: Object.entries(state.links)
+          .filter(([, link]) => link.conflict === 'drifted' || link.conflict === 'unresolved')
+          .map(([ruleId, link]) => ({ rule_id: ruleId, rule_name: names.get(ruleId) ?? null, kind: link.conflict })),
+        foreign_rules: state.enabled && state.lastSyncAt && !state.error ? mockApiForeignRules(account.provider) : [],
+      };
+    }),
+    rules,
   };
 }
 

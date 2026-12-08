@@ -9,7 +9,6 @@ const backend = vi.hoisted(() => ({
   backendEnableServerRules: vi.fn(),
   backendDisableServerRules: vi.fn(),
   backendSetServerRulesEndpoint: vi.fn(),
-  translateBackendError: vi.fn((_error: unknown): string | null => null),
 }));
 const confirm = vi.hoisted(() => ({ ask: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
@@ -58,11 +57,10 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  backend.translateBackendError.mockReturnValue(null);
 });
 
 it('turns server rules on without taking over another script', async () => {
-  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [account()], rules: [] });
+  backend.backendGetServerRulesOverview.mockResolvedValue({ accounts: [account()], api_accounts: [], rules: [] });
   backend.backendEnableServerRules.mockResolvedValue({
     accounts: [account({ enabled: true, consent_script: 'roundcube' })],
     rules: [],
@@ -111,7 +109,7 @@ it('offers no wrapper when the server lacks include, and keeps rules local on re
     accounts: [account({ enabled: true, consent_script: 'main', include_available: false })],
     rules: [],
   });
-  backend.backendDisableServerRules.mockResolvedValue({ accounts: [account()], rules: [] });
+  backend.backendDisableServerRules.mockResolvedValue({ accounts: [account()], api_accounts: [], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
   expect(wrapper.findAll('button').some((b) => b.text() === 'Run both')).toBe(false);
@@ -143,15 +141,13 @@ it('saves a manual server address', async () => {
 });
 
 it('shows a stored push error as text', async () => {
-  backend.translateBackendError.mockImplementation((error: unknown) =>
-    (error as { key?: string }).key === 'backend.errors.serverRules.authFailed' ? 'Password refused.' : null);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [account({ enabled: true, last_error: 'backend.errors.serverRules.authFailed' })],
     rules: [],
   });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
-  expect(wrapper.text()).toContain('Password refused.');
+  expect(wrapper.text()).toContain("The filter server refused the account's password.");
 });
 
 it('signs in to a server on another domain only after the person accepts it', async () => {
@@ -159,7 +155,7 @@ it('signs in to a server on another domain only after the person accepts it', as
     accounts: [account({ availability: 'unavailable', suggested_host: 'sieve.hoster.net', suggested_port: 4190, suggested_tls: 'starttls' })],
     rules: [],
   });
-  backend.backendSetServerRulesEndpoint.mockResolvedValue({ accounts: [account()], rules: [] });
+  backend.backendSetServerRulesEndpoint.mockResolvedValue({ accounts: [account()], api_accounts: [], rules: [] });
   backend.backendDetectServerRules.mockResolvedValue({ accounts: [account({ host: 'sieve.hoster.net', source: 'override' })], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
@@ -194,7 +190,7 @@ it('offers a turn-off without the server only after a failed one, and asks first
   });
   backend.backendDisableServerRules
     .mockRejectedValueOnce(new Error('unreachable'))
-    .mockResolvedValueOnce({ accounts: [account()], rules: [] });
+    .mockResolvedValueOnce({ accounts: [account()], api_accounts: [], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
   const force = 'Turn off without contacting the server';

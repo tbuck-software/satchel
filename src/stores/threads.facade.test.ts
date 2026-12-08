@@ -17,10 +17,10 @@ const STORE_KEYS = [
   'activeSmartBucket', 'activeSmartBucketId', 'activeThread', 'activeThreadId', 'activeThreadLeftList',
   'adoptListedThreads', 'allContactSummaries', 'applyWorkflowStates', 'beginThreadLeave',
   'categoryFilter', 'clearSelection', 'closeReader', 'closeSimilarGroup', 'closeSmartBucket',
-  'contactSummaries', 'deselectThreads', 'discardThread', 'endThreadLeave', 'ensureThreadLoaded', 'find',
+  'contactSummaries', 'deselectThreads', 'discardThread', 'endThreadLeave', 'ensureThreadLoaded', 'ensureThreadsLoaded', 'find',
   'focusNeighborThread', 'frequentContactSummaries', 'getSenderPreference', 'hasPreviousThreads', 'hasMoreThreads', 'leavingThreadIds',
   'leavingThreadStates', 'listEntries', 'load', 'loadPrevious', 'loadPreviousFailed', 'loadMore', 'loadMoreFailed', 'loadingMoreThreads',
-  'mailboxFilter', 'markRead', 'markThreadsNotSpam', 'markThreadsSpam', 'newSenderStack', 'nextThread', 'openContact',
+  'mailboxFilter', 'markThreadsNotSpam', 'markThreadsSpam', 'newSenderStack', 'nextThread', 'openContact',
   'openSimilarGroup', 'openSmartBucket', 'pinnedContactSummaries',
   'prevThread', 'refreshHead', 'refreshThreads', 'releaseRetainedThread', 'retryLoadMore',
   'scopedVisibleThreads',
@@ -28,10 +28,10 @@ const STORE_KEYS = [
   'selectedThreads', 'setAssignee', 'setMailboxFilter', 'setPriority',
   'setSenderCategory', 'setSenderCategoryByEmail',
   'setSelectionList', 'setSenderPriorityByEmail', 'setSharedWith', 'setThreadCategory',
-  'setThreadMuted', 'setThreadsRead', 'setThreadsStarred', 'setViewportStart', 'showInReader',
+  'setThreadsMuted', 'setThreadsRead', 'setThreadsStarred', 'setViewportStart', 'showInReader',
   'similarThreadGroups', 'smartInboxBuckets', 'smartInboxTotalCount',
   'smartListEntries', 'threadLoadInFlight', 'threads', 'toggleSelectionForThread',
-  'trashThreads', 'visibleThreadOrder', 'visibleThreads', 'workflowFilter',
+  'trackListWrite', 'trashThreads', 'visibleThreadOrder', 'visibleThreads', 'workflowFilter',
 ];
 
 beforeEach(() => {

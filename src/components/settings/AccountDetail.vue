@@ -34,8 +34,10 @@ import {
 } from './accountStatus';
 import AccountNameSettings from './AccountNameSettings.vue';
 import AccountVisibilitySettings from './AccountVisibilitySettings.vue';
+import AccountSentCopySettings from './AccountSentCopySettings.vue';
 import AccountAppearanceSettings from './AccountAppearanceSettings.vue';
 import AccountQuotaSettings from './AccountQuotaSettings.vue';
+import AccountSecuritySettings from './AccountSecuritySettings.vue';
 import AccountWorkflowSyncNote from './AccountWorkflowSyncNote.vue';
 import AccountAvatar from '@/components/common/AccountAvatar.vue';
 import AppBanner from '@/components/ui/AppBanner.vue';
@@ -46,6 +48,7 @@ import SectionHeading from '@/components/ui/SectionHeading.vue';
 // Both talk to the server when they open; only the accounts that have them load them.
 const ProviderFeaturesEditor = defineAsyncComponent(() => import('./ProviderFeaturesEditor.vue'));
 const ServerRulesSettings = defineAsyncComponent(() => import('./ServerRulesSettings.vue'));
+const ApiServerRules = defineAsyncComponent(() => import('./ApiServerRules.vue'));
 
 const props = defineProps<{ accountId: string }>();
 
@@ -262,7 +265,7 @@ async function syncImapNow() {
   }
   syncBusy.value = true;
   try {
-    const summary = await backendRunImapSync();
+    const summary = await backendRunImapSync({ manual: true });
     // Same numbers this pane prints, for the inbox that has no reply of its own.
     connection.applySyncSummary(summary);
     await Promise.all([threads.load(), mailboxes.load(), accounts.load()]);
@@ -447,6 +450,8 @@ async function removeAccount() {
           </div>
         </div>
 
+        <AccountSecuritySettings v-if="account.provider === 'imap' || account.provider === 'pop3'" :account-id="account.id" />
+
         <template v-if="usesPassword(account.provider)">
           <div class="setting-row setting-row--stack-phone">
             <div class="setting-info">
@@ -569,9 +574,21 @@ async function removeAccount() {
     </section>
 
     <section v-if="account.provider === 'imap'" class="account-detail__section">
+      <div class="setting-group account-detail__block">
+        <AccountSentCopySettings :account-id="account.id" />
+      </div>
+    </section>
+
+    <section v-if="account.provider === 'imap'" class="account-detail__section">
       <SectionHeading :label="$t('settings.serverRules.title')" />
       <p class="account-detail__hint">{{ $t('settings.serverRules.hint') }}</p>
       <ServerRulesSettings :account-id="account.id" />
+    </section>
+
+    <section v-if="account.provider === 'gmail' || account.provider === 'outlook'" class="account-detail__section">
+      <SectionHeading :label="$t('settings.apiRules.title')" />
+      <p class="account-detail__hint">{{ $t('settings.apiRules.hint') }}</p>
+      <ApiServerRules :account-id="account.id" />
     </section>
 
     <section v-if="usesOauth(account.provider)" class="account-detail__section">
@@ -671,7 +688,7 @@ async function removeAccount() {
 }
 
 .account-detail__busy {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .account-detail__error {

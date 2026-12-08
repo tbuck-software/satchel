@@ -43,7 +43,8 @@ pub fn capabilities_for(platform: PlatformKind) -> RuntimeCapabilities {
         tray: desktop,
         autostart: desktop,
         single_instance: desktop,
-        plugins: desktop,
+        // The app crate sets this from its `plugins` feature.
+        plugins: false,
         native_crypto: true,
         background_sync: true,
         contacts: matches!(platform, PlatformKind::Macos),

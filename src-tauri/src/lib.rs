@@ -136,6 +136,9 @@ pub fn run() {
     // the commands remain registered on every platform.
     let builder = builder.plugin(commands::mobile_notifications::init());
 
+    // Android's Share sheet; the command answers "nothing pending" elsewhere.
+    let builder = builder.plugin(commands::share_target::init());
+
     // Same arrangement for the foreground service that keeps IMAP IDLE alive on
     // Android; elsewhere the command is a no-op.
     let builder = builder.plugin(commands::background_sync::init());
@@ -197,11 +200,15 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             utils::mac_notify::init(app.handle().clone());
 
-            #[cfg(desktop)]
+            // The on-disk cache holds native code that wasmtime maps executable
+            // after a compatibility check only, so a same-user process could
+            // plant an entry. Release builds compile in memory (once per start,
+            // on first use of a plugin); debug builds keep the cache for speed.
+            #[cfg(all(desktop, feature = "plugins", debug_assertions))]
             let plugin_runtime = PluginRuntime::with_compilation_cache(
                 app.path().resolve("satchel/wasmtime", tauri::path::BaseDirectory::AppCache).ok(),
             );
-            #[cfg(mobile)]
+            #[cfg(not(all(desktop, feature = "plugins", debug_assertions)))]
             let plugin_runtime = PluginRuntime::default();
             let state = AppState::with_plugin_runtime(plugin_runtime);
             app.manage(state.clone());
@@ -228,21 +235,36 @@ pub fn run() {
             #[cfg(desktop)]
             app.manage(commands::relay_push::Desktop::new(pool.clone()));
 
-            if let Ok(grants) =
-                tauri::async_runtime::block_on(commands::plugins::load_plugin_grants(&pool))
-            {
-                let _ = state.plugin_runtime.set_permission_grants(grants);
+            // A build without the runtime has no plugins to configure or warm.
+            if cfg!(all(desktop, feature = "plugins")) {
+                if let Ok(grants) =
+                    tauri::async_runtime::block_on(commands::plugins::load_plugin_grants(&pool))
+                {
+                    let _ = state.plugin_runtime.set_permission_grants(grants);
+                }
+                if let Ok(disabled) =
+                    tauri::async_runtime::block_on(commands::plugins::load_disabled_plugins(&pool))
+                {
+                    let _ = state.plugin_runtime.set_disabled_plugins(disabled);
+                }
+                let plugin_runtime = state.plugin_runtime.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = plugin_runtime.prewarm_message_transform_plugins();
+                });
             }
-            if let Ok(disabled) =
-                tauri::async_runtime::block_on(commands::plugins::load_disabled_plugins(&pool))
-            {
-                let _ = state.plugin_runtime.set_disabled_plugins(disabled);
-            }
-            let plugin_runtime = state.plugin_runtime.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = plugin_runtime.prewarm_message_transform_plugins();
-            });
             app.manage::<SqlitePool>(pool.clone());
+            // Record which key sealed this database, so a missing keychain entry
+            // is never answered with a new key.
+            let key_check_pool = pool.clone();
+            tauri::async_runtime::spawn(async move {
+                match utils::crypto::verify_master_key_against(&key_check_pool).await {
+                    Ok(utils::crypto::KeyCheck::Mismatch) => tracing::error!(
+                        "the credential key does not match the one that sealed this database"
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "credential key check skipped"),
+                }
+            });
             app.manage(read_pool);
             // Checked once the pool exists; the window may show for a frame.
             #[cfg(desktop)]
@@ -332,15 +354,22 @@ pub fn run() {
                     }
                 }
 
-                if let Ok(imported) = sync::calendar_backfill::backfill_calendar_invites_from_attachments(
-                    &startup_maintenance_pool,
-                    0,
-                )
+                // Own task: a panic on one bad invite must not stop the repair worker below.
+                let backfill_pool = startup_maintenance_pool.clone();
+                match tauri::async_runtime::spawn(async move {
+                    sync::calendar_backfill::backfill_calendar_invites_from_attachments(
+                        &backfill_pool,
+                        0,
+                    )
+                    .await
+                })
                 .await
                 {
-                    if imported > 0 {
+                    Ok(Ok(imported)) if imported > 0 => {
                         tracing::info!(imported, "imported calendar invite attachments");
                     }
+                    Err(error) => tracing::error!(%error, "calendar invite backfill aborted"),
+                    _ => {}
                 }
                 sync::maintenance::spawn_data_repair_worker(startup_maintenance_pool, startup_maintenance_app);
             });
@@ -357,14 +386,6 @@ pub fn run() {
                 }
             });
 
-            // Before the outbox worker: a mail merge job the last run left
-            // running comes back paused, and every paused job's waiting copy
-            // comes back to it, so the outbox cannot send one first. A few
-            // quick attempts here; if all fail, the runner keeps trying before
-            // its first tick.
-            let mail_merge_started_at = chrono::Utc::now();
-            let mail_merge_restart =
-                sync::mail_merge_runner::pause_at_startup(&pool, mail_merge_started_at);
             sync::queue_worker::spawn_queue_worker(
                 state.clone(),
                 pool.clone(),
@@ -381,16 +402,11 @@ pub fn run() {
             sync::maintenance::spawn_maintenance_worker(pool.clone(), checkpoint_pool, app_handle.clone());
             sync::maintenance::spawn_snooze_worker(pool.clone(), app_handle.clone());
             commands::server_rules::spawn_retry_worker(pool.clone());
+            commands::server_rules::spawn_api_rules_worker(pool.clone(), state.queue.clone());
             sync::maintenance::spawn_followup_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_task_reminder_worker(pool.clone(), app_handle.clone());
+            sync::maintenance::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_webhook_worker(pool.clone());
-            sync::mail_merge_runner::spawn_mail_merge_runner(
-                state.clone(),
-                pool.clone(),
-                app_handle.clone(),
-                mail_merge_started_at,
-                mail_merge_restart,
-            );
 
             // Bridge AppEvent -> Tauri events for the frontend.
             let event_app = app_handle.clone();
@@ -435,7 +451,14 @@ pub fn run() {
                                 "syncing": event_sync_activity.is_syncing(),
                             }));
                         }
-                        AppEvent::ThreadsUpdated(ids) => {
+                        AppEvent::ThreadsUpdated(_) | AppEvent::ThreadsChanged(_) => {
+                            let ids: Vec<String> = match &event {
+                                AppEvent::ThreadsUpdated(ids) => ids.clone(),
+                                AppEvent::ThreadsChanged(changes) => {
+                                    changes.iter().map(|change| change.id.clone()).collect()
+                                }
+                                _ => Vec::new(),
+                            };
                             let _ = event_app.emit("thread:updated", serde_json::json!({ "thread_ids": ids }));
                             if let Err(error) = commands::mobile_notifications::reconcile_mail_notifications(
                                 &event_app,
@@ -472,17 +495,16 @@ pub fn run() {
                             subject,
                             preview,
                             thread_id,
+                            sound,
+                            declined,
                         } => {
-                            commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
-                                .await;
-                            let prefs =
-                                commands::notifications::load_preferences(&event_pool).await;
-                            let allowed = prefs.enabled
-                                && match prefs.scope.as_str() {
-                                    "off" => false,
-                                    "all" | "inbox" => true,
-                                    _ => true,
-                                };
+                            // The verdict was decided with the claim, from one policy load;
+                            // automations already saw this mail either way.
+                            let allowed = declined.is_none();
+                            if allowed {
+                                commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
+                                    .await;
+                            }
                             // Outcome of the delivery attempt, as a note for the
                             // outbox row: Ok(None) plain delivery, Ok(Some(note))
                             // delivered on a degraded path, Err(note) not shown.
@@ -504,7 +526,7 @@ pub fn run() {
                                 match commands::notifications::show_mail_summary(
                                     &event_app,
                                     count,
-                                    prefs.sound,
+                                    sound,
                                 )
                                 .await
                                 {
@@ -537,7 +559,7 @@ pub fn run() {
                                     &subject,
                                     &preview,
                                     &thread_id,
-                                    prefs.sound,
+                                    sound,
                                 )
                                 .await
                                 {
@@ -561,12 +583,7 @@ pub fn run() {
                                     }
                                 }
                             } else {
-                                // A preference change after the row was claimed is an
-                                // intentional dismissal, not a delivery failure.
-                                Err(commands::notifications::reason_note(
-                                    commands::notifications::reason::SETTING_DISABLED,
-                                    "preference changed after the row was claimed",
-                                ))
+                                Err(declined.unwrap_or_default())
                             };
                             let acknowledged = match &outcome {
                                 Ok(note) => {
@@ -700,11 +717,15 @@ pub fn run() {
             commands::accounts::list_account_quotas,
             commands::accounts::list_local_only_workflow_accounts,
             commands::accounts::set_account_visibility,
+            commands::accounts::get_account_sent_copy_mode,
+            commands::accounts::set_account_sent_copy_mode,
             commands::accounts::add_account,
             commands::accounts::deactivate_account,
             commands::accounts::delete_account,
             commands::accounts::test_imap_account_connection,
             commands::accounts::update_account_password,
+            commands::accounts::get_account_connection_security,
+            commands::accounts::update_account_connection_security,
             commands::accounts::clear_account_oauth_error,
             commands::accounts::set_account_color,
             commands::accounts::set_account_avatar,
@@ -735,6 +756,15 @@ pub fn run() {
             commands::contacts::upsert_contact,
             commands::contacts::set_contact_avatar,
             commands::contacts::delete_contact,
+            commands::contact_cards::list_contact_cards,
+            commands::contact_cards::get_contact_card,
+            commands::contact_cards::list_contact_destinations,
+            commands::contact_cards::save_contact_card,
+            commands::contact_cards::delete_contact_card,
+            commands::contact_cards::resolve_contact_card_conflict,
+            commands::contact_cards::retry_contact_card,
+            commands::contact_cards::import_contacts_vcard,
+            commands::contact_cards::export_contacts,
             commands::diagnostics::record_frontend_diagnostic,
             commands::external_links::open_external_url,
             commands::reveal::show_in_folder,
@@ -746,11 +776,9 @@ pub fn run() {
             commands::threads::message_link_target,
             commands::threads::resolve_message_link,
             commands::threads::update_thread_organization,
-            commands::threads::set_thread_tags,
             commands::threads::trash_threads,
             commands::threads::undo_trash,
             commands::threads::set_threads_read,
-            commands::workflow::list_recent_transitions,
             commands::sync::run_imap_sync,
             commands::sync::test_imap_connection,
             commands::onboarding::discover_account,
@@ -767,6 +795,11 @@ pub fn run() {
             commands::pgp::generate_pgp_key,
             commands::pgp::unlock_pgp_keys,
             commands::pgp::delete_pgp_key,
+            commands::pgp::export_pgp_public_key,
+            commands::pgp::list_default_pgp_keys,
+            commands::pgp::list_pgp_sender_identities,
+            commands::pgp::resolve_pgp_identities,
+            commands::pgp::set_default_pgp_key,
             commands::smime::list_smime_certificates,
             commands::smime::add_smime_certificate,
             commands::smime::import_smime_pkcs12,
@@ -785,6 +818,9 @@ pub fn run() {
             commands::sources::delete_source,
             commands::sources::poll_source,
             commands::sources::import_opml,
+            commands::sources::export_opml,
+            commands::sources::update_source,
+            commands::sources::preview_feed,
             commands::plugins::list_plugins,
             commands::plugins::open_plugins_folder,
             commands::plugins::set_plugin_permission,
@@ -825,6 +861,7 @@ pub fn run() {
             commands::calendar::list_calendar_sources,
             commands::calendar::create_calendar_event,
             commands::calendar::delete_calendar_event,
+            commands::calendar::respond_to_calendar_event,
             commands::calendar::sync_google_calendar,
             commands::calendar::sync_outlook_calendar,
             commands::availability::query_free_busy,
@@ -863,7 +900,7 @@ pub fn run() {
             commands::tray::open_tray_thread,
             commands::tray::open_tray_destination,
             commands::tray::act_on_tray_thread,
-            commands::thread_actions::set_thread_muted,
+            commands::thread_actions::set_threads_muted,
             commands::thread_actions::mark_threads_spam,
             commands::thread_actions::mark_threads_not_spam,
             commands::thread_actions::undo_not_spam,
@@ -873,12 +910,6 @@ pub fn run() {
             commands::blocked_senders::list_blocked_senders,
             commands::blocked_senders::block_sender,
             commands::blocked_senders::unblock_sender,
-            commands::mail_merge::parse_mail_merge_csv,
-            commands::mail_merge::preview_mail_merge,
-            commands::mail_merge::create_mail_merge_job,
-            commands::mail_merge::list_mail_merge_jobs,
-            commands::mail_merge::get_mail_merge_job,
-            commands::mail_merge::control_mail_merge_job,
             commands::sender_sweep::list_cleanup_senders,
             commands::sender_sweep::list_sender_sweep_targets,
             commands::sender_sweep::sender_sweep_summary,
@@ -886,17 +917,6 @@ pub fn run() {
             commands::sender_sweep::list_sweep_rules,
             commands::sender_sweep::upsert_sweep_rule,
             commands::sender_sweep::delete_sweep_rule,
-            commands::translation::get_translation_settings,
-            commands::translation::save_translation_settings,
-            commands::translation::set_translation_api_key,
-            commands::translation::check_translation_engine,
-            commands::translation::list_translation_languages,
-            commands::translation::set_translation_consent,
-            commands::translation::message_translation_offer,
-            commands::translation::translate_message,
-            commands::translation::list_outbound_requests,
-            commands::translation::clear_outbound_requests,
-            commands::translation::outbound_request_text,
             commands::tls_exceptions::list_certificate_exceptions,
             commands::tls_exceptions::trust_expired_certificate,
             commands::tls_exceptions::revoke_certificate_exception,
@@ -933,6 +953,7 @@ pub fn run() {
             commands::backup::cancel_pending_restore,
             commands::backup::prune_backups,
             commands::backup::credentials_status,
+            commands::backup::reset_stored_credentials,
             commands::provider_features::list_provider_labels,
             commands::provider_features::refresh_provider_labels,
             commands::provider_features::create_provider_label,
@@ -943,9 +964,16 @@ pub fn run() {
             commands::server_rules::set_server_rules_endpoint,
             commands::server_rules::enable_server_rules,
             commands::server_rules::disable_server_rules,
+            commands::server_rules::enable_api_server_rules,
+            commands::server_rules::disable_api_server_rules,
+            commands::server_rules::sync_api_server_rules,
+            commands::server_rules::resolve_api_server_rule,
+            commands::server_rules::acknowledge_gmail_matching,
             commands::webhooks::list_webhooks,
             commands::webhooks::upsert_webhook,
             commands::webhooks::delete_webhook,
+            commands::webhooks::list_webhook_deliveries,
+            commands::webhooks::test_webhook,
             commands::unsubscribe::unsubscribe,
             commands::attachments::list_attachments_for_messages,
             commands::attachments::download_attachment,
@@ -957,6 +985,10 @@ pub fn run() {
             commands::move_threads::move_threads_to_folder,
             commands::notifications::set_notification_preferences,
             commands::notifications::get_notification_preferences,
+            commands::notifications::get_notification_overrides,
+            commands::notifications::set_notification_override,
+            commands::notifications::list_vip_senders,
+            commands::notifications::set_vip_sender,
             commands::notifications::open_compose_window,
             commands::draft_editors::claim_draft_editor,
             commands::draft_editors::release_draft_editor,
@@ -983,6 +1015,8 @@ pub fn run() {
             commands::mobile_notifications::dismiss_mobile_notifications,
             commands::mobile_notifications::mobile_notifications_frontend_ready,
             commands::mobile_notifications::mobile_notification_response_handled,
+            commands::share_target::take_pending_share,
+            commands::share_target::ack_pending_share,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build satchel tauri app")
@@ -1020,6 +1054,11 @@ pub fn run() {
                 }
             }
             if matches!(&event, tauri::RunEvent::Exit) {
+                // Best effort and never waited for: a LOGOUT that does not
+                // finish before the process ends is timed out by the server.
+                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+                    idle.signal_all();
+                }
                 app.state::<AppState>().delivery_reconciler.shutdown();
             }
         });

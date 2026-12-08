@@ -2,6 +2,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use encoding_rs::{Encoding, UTF_8};
 
+use super::hex::hex_digit;
+
 const WINDOWS_1252: &str = "windows-1252";
 
 /// How the items in an address list are represented when they reach the
@@ -46,26 +48,31 @@ pub fn decode_mime_encoded_words(input: &str) -> String {
 
     while offset < input.len() {
         let rest = &input[offset..];
-        if let Some((decoded, consumed)) = try_decode_encoded_word(rest) {
-            result.push_str(&decoded);
-            offset += consumed;
+        if let Some(word) = try_decode_encoded_word(rest) {
+            let charset = word.charset;
+            let identity = word.identity;
+            let mut bytes = word.bytes;
+            offset += word.consumed;
 
             // RFC 2047: whitespace between adjacent encoded words is ignored.
-            let mut gap = offset;
-            while gap < input.len() {
-                let ch = input[gap..]
-                    .chars()
-                    .next()
-                    .expect("char boundary while scanning MIME header");
-                if matches!(ch, ' ' | '\t' | '\r' | '\n') {
-                    gap += ch.len_utf8();
-                } else {
+            // The RFC forbids splitting a character across words, but some
+            // senders do; tolerate it by joining words of one charset first.
+            loop {
+                let gap = offset
+                    + input[offset..]
+                        .find(|ch: char| !matches!(ch, ' ' | '\t' | '\r' | '\n'))
+                        .unwrap_or(input.len() - offset);
+                let Some(next) = try_decode_encoded_word(&input[gap..]) else {
+                    break;
+                };
+                offset = gap;
+                if next.identity != identity {
                     break;
                 }
+                bytes.extend(next.bytes);
+                offset += next.consumed;
             }
-            if input[gap..].starts_with("=?") {
-                offset = gap;
-            }
+            result.push_str(&charset.decode(&bytes).0);
             continue;
         }
 
@@ -150,10 +157,9 @@ pub fn decode_quoted_printable_bytes(input: &[u8]) -> Vec<u8> {
                 continue;
             }
             if index + 2 < input.len() {
-                if let (Some(high), Some(low)) = (
-                    quoted_printable_hex(input[index + 1]),
-                    quoted_printable_hex(input[index + 2]),
-                ) {
+                if let (Some(high), Some(low)) =
+                    (hex_digit(input[index + 1]), hex_digit(input[index + 2]))
+                {
                     out.push((high << 4) | low);
                     index += 3;
                     continue;
@@ -165,15 +171,6 @@ pub fn decode_quoted_printable_bytes(input: &[u8]) -> Vec<u8> {
         index += 1;
     }
     out
-}
-
-fn quoted_printable_hex(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
 }
 
 pub fn decode_bytes_with_charset(bytes: &[u8], charset: &str) -> String {
@@ -344,7 +341,7 @@ fn percent_decode_to_bytes(value: &str) -> Vec<u8> {
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
             if let (Some(high), Some(low)) =
-                (from_hex(bytes[index + 1]), from_hex(bytes[index + 2]))
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
             {
                 out.push((high << 4) | low);
                 index += 3;
@@ -624,7 +621,16 @@ fn is_likely_email(value: &str) -> bool {
     }
 }
 
-fn try_decode_encoded_word(rest: &str) -> Option<(String, usize)> {
+struct EncodedWord {
+    charset: &'static Encoding,
+    /// Two labels are one charset only if the decoder knows them as such; two
+    /// unknown labels both fall back to UTF-8 yet stay distinct charsets.
+    identity: (&'static str, Option<String>),
+    bytes: Vec<u8>,
+    consumed: usize,
+}
+
+fn try_decode_encoded_word(rest: &str) -> Option<EncodedWord> {
     // `=?charset?encoding?payload?=` — the terminating `?=` must be searched
     // within the payload only: in `=?UTF-8?Q?=5B...` the delimiter after `Q`
     // plus the payload's leading `=` already form a false `?=`.
@@ -653,9 +659,18 @@ fn try_decode_encoded_word(rest: &str) -> Option<(String, usize)> {
     };
 
     let charset_label = charset.split('*').next().unwrap_or(charset);
-    let decoder = Encoding::for_label(charset_label.as_bytes()).unwrap_or(UTF_8);
-    let (decoded, _, _) = decoder.decode(&bytes);
-    Some((decoded.into_owned(), consumed))
+    let known = Encoding::for_label(charset_label.as_bytes());
+    let charset = known.unwrap_or(UTF_8);
+    let identity = (
+        charset.name(),
+        known.is_none().then(|| charset_label.to_ascii_lowercase()),
+    );
+    Some(EncodedWord {
+        charset,
+        identity,
+        bytes,
+        consumed,
+    })
 }
 
 fn decode_rfc2047_q(input: &str) -> Option<Vec<u8>> {
@@ -673,8 +688,8 @@ fn decode_rfc2047_q(input: &str) -> Option<Vec<u8>> {
                 if index + 2 >= bytes.len() {
                     return None;
                 }
-                let high = from_hex(bytes[index + 1])?;
-                let low = from_hex(bytes[index + 2])?;
+                let high = hex_digit(bytes[index + 1])?;
+                let low = hex_digit(bytes[index + 2])?;
                 output.push((high << 4) | low);
                 index += 3;
             }
@@ -686,15 +701,6 @@ fn decode_rfc2047_q(input: &str) -> Option<Vec<u8>> {
     }
 
     Some(output)
-}
-
-fn from_hex(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn looks_like_generic_sender_name(name: &str, email: &str) -> bool {
@@ -911,6 +917,39 @@ mod tests {
     }
 
     #[test]
+    fn joins_a_character_split_across_adjacent_b_words() {
+        // U+00E4 is C3 A4; U+1F600 is F0 9F 98 80.
+        assert_eq!(
+            decode_mime_encoded_words("=?utf-8?B?ww==?= =?utf-8?B?pA==?="),
+            "ä"
+        );
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?B?8J+Y?=\r\n =?UTF-8?B?gA==?= x"),
+            "\u{1F600} x"
+        );
+    }
+
+    #[test]
+    fn joins_a_character_split_across_adjacent_q_words() {
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?Q?=C3?= =?UTF-8?Q?=A4?="),
+            "ä"
+        );
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?Q?M=C3?=\t=?UTF-8?Q?=BCller?="),
+            "Müller"
+        );
+    }
+
+    #[test]
+    fn keeps_whitespace_before_text_that_is_not_an_encoded_word() {
+        assert_eq!(
+            decode_mime_encoded_words("=?UTF-8?Q?a?= =?not a word"),
+            "a =?not a word"
+        );
+    }
+
+    #[test]
     fn falls_back_to_utf8_for_unknown_charset() {
         assert_eq!(decode_mime_encoded_words("=?X-UNKNOWN?Q?=C3=84?="), "Ä");
     }
@@ -1095,6 +1134,24 @@ mod tests {
         assert_eq!(
             repair_likely_utf8_mojibake(input),
             "Dear customer,\nWe’re writing to inform you.\nMattermost Server — patch release updates ✅"
+        );
+    }
+
+    #[test]
+    fn does_not_join_words_of_different_unknown_charsets() {
+        // Both labels fall back to UTF-8, but they are not the same charset.
+        assert_eq!(
+            decode_mime_encoded_words("=?X-A?Q?=C3?= =?X-B?Q?=A4?="),
+            "\u{FFFD}\u{FFFD}"
+        );
+        assert_eq!(
+            decode_mime_encoded_words("=?X-A?Q?=C3?= =?x-a?Q?=A4?="),
+            "ä"
+        );
+        // Known aliases of one charset do join.
+        assert_eq!(
+            decode_mime_encoded_words("=?utf8?Q?=C3?= =?UTF-8?Q?=A4?="),
+            "ä"
         );
     }
 }

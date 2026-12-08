@@ -15,6 +15,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # DTO exports only; normal builds carry no generator.
 ipc-types = ["dep:ts-rs", "satchel-core/ipc-types"]
+# WASM plugin runtime (wasmtime), desktop only. Off by default, see ADR 0025;
+# without it the runtime is an empty stub and no plugin executes.
+plugins = ["dep:wasmtime", "dep:wasmtime-wasi"]
+
+# Drives a component through wasmtime directly.
+[[example]]
+name = "plugin_sim"
+required-features = ["plugins"]
 
 [dependencies]
 async-trait = "0.1"
@@ -28,7 +36,8 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 postroom = { git = "https://github.com/tbuck-software/postroom.git", rev = "0a670a2b709d3ae2ed62a1ba2a3090b2a0748b58" }
 md-5 = "0.11"
 msg_parser = "0.3.6"
-rand = "0.8"
+quick-xml = "0.42"
+rand = "0.10"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 ring = "0.17"
@@ -62,14 +71,14 @@ hickory-resolver = "0.26"
 zeroize = "1.8"
 
 # Desktop-only. The tray, autostart and single-instance plugins have no mobile
-# implementation, and the WASM plugin runtime would drag wasmtime onto a phone
-# for a feature the mobile UI does not expose. TLS roots and the keyring moved
+# implementation, and the optional WASM plugin runtime would drag wasmtime onto
+# a phone for a feature the mobile UI does not expose. TLS roots and the keyring moved
 # to `satchel-core` with the modules that use them.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 mdns-sd = "0.17.1"
-whoami = "1.6"
-wasmtime = { version = "48.0.11", features = ["component-model"] }
-wasmtime-wasi = "48.0.11"
+whoami = "2.1"
+wasmtime = { version = "48.0.11", features = ["component-model"], optional = true }
+wasmtime-wasi = { version = "48.0.11", optional = true }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 # Releases use raw NSIS/AppImage payloads. Legacy ZIP support adds an unused,

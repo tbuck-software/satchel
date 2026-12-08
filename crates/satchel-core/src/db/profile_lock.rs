@@ -15,6 +15,7 @@ use std::{
 
 /// Shared while a pool is open, exclusive for a restore swap.
 pub const OPEN_LOCK_FILE: &str = "satchel.db.lock";
+const KEY_LOCK_FILE: &str = "satchel.key.lock";
 const MIGRATION_LOCK_SUFFIX: &str = ".migrate.lock";
 const POLL: Duration = Duration::from_millis(25);
 
@@ -93,6 +94,24 @@ pub fn try_exclusive(profile: &Path) -> Result<Option<File>, String> {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(err)) => Err(err.to_string()),
+    }
+}
+
+/// Serialises master-key selection, creation and reset across processes.
+/// Blocking; released when the returned file is dropped (or the process dies).
+pub fn lock_keys(profile: &Path) -> Result<File, String> {
+    std::fs::create_dir_all(profile).map_err(|err| err.to_string())?;
+    let file = lock_file(&profile.join(KEY_LOCK_FILE)).map_err(|err| err.to_string())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match try_file_lock(&file, false) {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(POLL)
+            }
+            Err(TryLockError::WouldBlock) => return Err("credential key lock timed out".into()),
+            Err(TryLockError::Error(err)) => return Err(err.to_string()),
+        }
     }
 }
 

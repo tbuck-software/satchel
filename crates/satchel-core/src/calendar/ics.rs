@@ -7,27 +7,18 @@ use crate::db::calendar::CalendarEventRecord;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use std::collections::BTreeMap;
 
+use super::content_lines::value_separator as separator;
+
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 fn unsupported() -> SaveError {
     SaveError::Validation(UNSUPPORTED)
 }
 
-fn unfolded(line: &str) -> String {
+pub(super) fn unfolded(line: &str) -> String {
     line.replace("\r\n ", "").replace("\r\n\t", "")
 }
 
-fn separator(line: &str) -> Option<usize> {
-    // Quoted parameters may contain colons.
-    let mut quoted = false;
-    line.char_indices().find_map(|(index, ch)| {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        (ch == ':' && !quoted).then_some(index)
-    })
-}
-
-fn property(line: &str) -> (String, String) {
+pub(super) fn property(line: &str) -> (String, String) {
     let line = unfolded(line);
     let Some(colon) = separator(&line) else {
         return (String::new(), String::new());
@@ -42,7 +33,7 @@ fn property(line: &str) -> (String, String) {
     )
 }
 
-fn with_value(key: &str, value: &str, fields: &[usize], lines: &[String]) -> String {
+pub(super) fn with_value(key: &str, value: &str, fields: &[usize], lines: &[String]) -> String {
     let header = fields
         .iter()
         .find_map(|&index| {
@@ -75,12 +66,15 @@ fn datetime_value(
                 .then_some(value.trim_matches('"'))
         });
         if let Some(tzid) = tzid {
-            // Embedded definitions can differ from the system database even
-            // when they use an IANA name. Preserve them without reinterpreting.
-            if lines.iter().any(|line| {
-                let (key, value) = property(line);
-                key == "BEGIN" && value == "VTIMEZONE"
-            }) {
+            // A foreign definition can differ from the tz database even under an
+            // IANA name; only ones we generated are safe to reinterpret.
+            if lines
+                .iter()
+                .any(|line| property(line).0 == "BEGIN" && property(line).1 == "VTIMEZONE")
+                && !lines
+                    .iter()
+                    .any(|line| property(line).0 == super::vtimezone::GENERATED_MARK)
+            {
                 return Err(unsupported());
             }
             let zone: chrono_tz::Tz = tzid.parse().map_err(|_| unsupported())?;
@@ -112,14 +106,9 @@ fn datetime_value(
     Ok(instant.format("%Y%m%dT%H%M%SZ").to_string())
 }
 
-pub(super) fn patch_event(
-    raw: &str,
-    old: &CalendarEventRecord,
-    input: &EventInput,
-    starts_at: DateTime<Utc>,
-    ends_at: DateTime<Utc>,
-    organizer: &str,
-) -> Result<String, SaveError> {
+/// The content lines of `raw`, each continuation kept on its line so that
+/// untouched lines come back byte for byte.
+pub(super) fn logical_lines(raw: &str) -> Result<Vec<String>, SaveError> {
     let mut lines: Vec<String> = Vec::new();
     for line in raw.lines() {
         if line.starts_with([' ', '\t']) {
@@ -130,10 +119,26 @@ pub(super) fn patch_event(
             lines.push(line.to_string());
         }
     }
+    Ok(lines)
+}
+
+/// `allow_series_shift` lets the time of a series without exceptions move.
+pub(super) fn patch_event(
+    raw: &str,
+    old: &CalendarEventRecord,
+    input: &EventInput,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    organizer: &str,
+    allow_series_shift: bool,
+) -> Result<String, SaveError> {
+    let lines = logical_lines(raw)?;
     let mut stack: Vec<String> = Vec::new();
     let mut masters = Vec::new();
     let mut events = Vec::new();
     let mut fields: Vec<usize> = Vec::new();
+    let mut alarms: Vec<(usize, usize)> = Vec::new();
+    let mut alarm_start: Option<usize> = None;
     let mut recurrent = false;
     for (index, line) in lines.iter().enumerate() {
         let (key, value) = property(line);
@@ -147,12 +152,21 @@ pub(super) fn patch_event(
                         return Err(unsupported());
                     }
                     fields.clear();
+                    alarms.clear();
+                }
+                if value == "VALARM" && stack.as_slice() == ["VCALENDAR", "VEVENT"] {
+                    alarm_start = Some(index);
                 }
                 stack.push(value);
             }
             "END" => {
                 if stack.last() != Some(&value) {
                     return Err(unsupported());
+                }
+                if value == "VALARM" {
+                    if let Some(start) = alarm_start.take() {
+                        alarms.push((start, index));
+                    }
                 }
                 if value == "VEVENT" {
                     let uid = fields
@@ -169,7 +183,7 @@ pub(super) fn patch_event(
                         .iter()
                         .any(|&i| property(&lines[i]).0 == "RECURRENCE-ID")
                     {
-                        masters.push((fields.clone(), index));
+                        masters.push((fields.clone(), alarms.clone(), index));
                     }
                     events.push(index);
                 }
@@ -187,11 +201,12 @@ pub(super) fn patch_event(
     }
     if !stack.is_empty()
         || masters.len() != 1
-        || events.first() != masters.first().map(|(_, end)| end)
+        || events.first() != masters.first().map(|(_, _, end)| end)
     {
         return Err(unsupported());
     }
-    let (fields, end) = masters.pop().ok_or_else(unsupported)?;
+    let exceptions_exist = events.len() > 1;
+    let (fields, alarms, end) = masters.pop().ok_or_else(unsupported)?;
     let mut seen = std::collections::HashSet::new();
     for &index in &fields {
         let (key, value) = property(&lines[index]);
@@ -242,7 +257,16 @@ pub(super) fn patch_event(
         })
         .map(str::to_string)
         .collect::<Vec<_>>();
-    if ((recurrent || seen.contains("DURATION")) && time_changed)
+    // Moving a series with exceptions would leave them pointing at times it no longer has.
+    let shiftable = allow_series_shift
+        && !exceptions_exist
+        && !fields.iter().any(|&i| {
+            matches!(
+                property(&lines[i]).0.as_str(),
+                "EXDATE" | "RDATE" | "EXRULE"
+            )
+        });
+    if (((recurrent && !shiftable) || seen.contains("DURATION")) && time_changed)
         || normalize_attendees(&old_attendees) != normalize_attendees(&input.attendees)
     {
         return Err(unsupported());
@@ -313,7 +337,30 @@ pub(super) fn patch_event(
         }
     }
 
-    if replacements.is_empty() {
+    let unfolded_lines: Vec<String> = lines.iter().map(|line| unfolded(line)).collect();
+    let managed: Vec<(usize, usize)> = alarms
+        .iter()
+        .copied()
+        .filter(|(from, to)| {
+            super::reminders::alarm_minutes(&unfolded_lines[*from..=*to]).is_some()
+        })
+        .collect();
+    let mut new_alarms: Vec<String> = Vec::new();
+    let mut reminders_changed = false;
+    if let Some(wanted) = &input.reminders {
+        let wanted = super::reminders::normalize(wanted).map_err(SaveError::Validation)?;
+        let mut current: Vec<i64> = managed
+            .iter()
+            .filter_map(|(from, to)| super::reminders::alarm_minutes(&unfolded_lines[*from..=*to]))
+            .collect();
+        current.sort_unstable();
+        current.dedup();
+        if current != wanted {
+            reminders_changed = true;
+            new_alarms = super::reminders::valarm_lines(&wanted, input.title.trim());
+        }
+    }
+    if replacements.is_empty() && !reminders_changed {
         return Ok(raw.to_string());
     }
     let sequence = fields.iter().find_map(|&i| {
@@ -347,10 +394,21 @@ pub(super) fn patch_event(
     );
     // Missing properties belong before child components such as VALARM.
     let insertion = fields.last().map_or(end, |index| index + 1);
+    let dropped: std::collections::HashSet<usize> = if reminders_changed {
+        managed.iter().flat_map(|(from, to)| *from..=*to).collect()
+    } else {
+        Default::default()
+    };
     let mut output = Vec::new();
     for (index, line) in lines.into_iter().enumerate() {
         if index == insertion {
             output.extend(replacements.values().filter_map(Clone::clone));
+        }
+        if index == end {
+            output.append(&mut new_alarms);
+        }
+        if dropped.contains(&index) {
+            continue;
         }
         if fields.binary_search(&index).is_ok() {
             let (key, _) = property(&line);

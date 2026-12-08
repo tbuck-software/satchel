@@ -185,6 +185,7 @@ where
         account_id: account_id.clone(),
         input,
         draft_reference: None,
+        draft_revision: None,
         scheduled_for: None,
         message_id_header: Some(payload.message_id_header()),
     };

@@ -38,6 +38,7 @@ const UNDO_TIMEOUT_MS = 9000;
 
 export type { SenderSweepAction, SenderSweepInput } from './senderSweepActions';
 import type { SenderSweepInput } from './senderSweepActions';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 function workflowResultMessage(count: number, state: WorkflowState, fallback: string): string {
   switch (state) {
@@ -92,13 +93,13 @@ export function useThreadActions() {
     });
   }
 
-  async function restorePlace(threadIds: string[]) {
-    const ids = [...new Set(threadIds)];
-    const first = ids[0];
+  async function restorePlace(threadIds: string[], refreshLoaded = false) {
+    let ids = [...new Set(threadIds)];
+    if (refreshLoaded || ids.some((id) => !threads.find(id))) await threads.ensureThreadsLoaded(ids, { refreshLoaded });
+    // A read a write overtook may not have brought every row back: only select what exists.
+    ids = ids.filter((id) => threads.find(id));
+    const [first] = ids;
     if (!first) return;
-    for (const id of ids) {
-      if (!threads.find(id)) await threads.ensureThreadLoaded(id);
-    }
     // Flush projection watchers before restoring selection. Revealing a bucket
     // can clear selection too, so the list gets its turn before we reselect.
     await nextTick();
@@ -213,8 +214,8 @@ export function useThreadActions() {
     void refreshLists().catch(error => console.warn('refreshing mail after a thread action failed', error));
   }
 
-  function revealInBackground(threadIds: string[]) {
-    void restorePlace(threadIds).catch(error => console.warn('revealing restored mail failed', error));
+  function revealInBackground(threadIds: string[], refreshLoaded = false) {
+    void restorePlace(threadIds, refreshLoaded).catch(error => console.warn('revealing restored mail failed', error));
   }
 
   /** The counts and reason a stopped move's message names. */
@@ -265,36 +266,40 @@ export function useThreadActions() {
     const knownIds = snapshotStates(normalizedThreadIds).map((entry) => entry.threadId);
     return queue.run(normalizedThreadIds, async () => {
       // A preceding move may evict this row while this action waits in its lane.
-      for (const id of knownIds) {
-        if (!threads.find(id)) await threads.ensureThreadLoaded(id);
-      }
+      if (knownIds.some((id) => !threads.find(id))) await threads.ensureThreadsLoaded(knownIds);
       const requested = snapshotStates(normalizedThreadIds);
       if (requested.length === 0) return false;
+      const leftStates: Record<string, WorkflowState> = {};
       const applied = await workflow.transitionMany(
-        normalizedThreadIds, nextState, 'manual', snoozeUntil, { refresh: false },
+        normalizedThreadIds, nextState, 'manual', snoozeUntil, { refresh: false, leftStates },
       );
 
       // Offering undo for a thread the backend refused would be a lie — and the
       // failure already announced itself with its own toast.
       const appliedIds = new Set(applied);
-      const snapshot = requested.filter((entry) => appliedIds.has(entry.threadId));
+      // Another device's change is not ours to undo.
+      const snapshot = requested.filter((entry) => leftStates[entry.threadId]);
       const complete = requested.length === normalizedThreadIds.length && requested.every(
         (entry) => appliedIds.has(entry.threadId) || entry.previousState === nextState,
       );
-      if (snapshot.length === 0) return complete;
+      if (applied.length === 0) return complete;
 
-      // One receipt with one deadline for the whole batch, and one Undo payload.
-      showWorkflowUndo(snapshot, nextState, label);
-      if (nextState === 'waiting') showWhereWaitingWent();
+      // A batch that only converged has nothing to undo, but the reader still
+      // has to leave the filed thread.
+      if (snapshot.length > 0) {
+        // One receipt with one deadline for the whole batch, and one Undo payload.
+        showWorkflowUndo(snapshot, nextState, label);
+        if (nextState === 'waiting') showWhereWaitingWent();
 
-      // A smart-folder close can publish an older Inbox page during persistence.
-      // Reassert confirmed states before refreshing that projection.
-      threads.applyWorkflowStates(snapshot.map((entry) => ({
-        threadId: entry.threadId,
-        state: nextState,
-        snoozeUntil,
-        unreadCount: nextState === 'done' ? 0 : undefined,
-      })));
+        // A smart-folder close can publish an older Inbox page during persistence.
+        // Reassert confirmed states before refreshing that projection.
+        threads.applyWorkflowStates(snapshot.map((entry) => ({
+          threadId: entry.threadId,
+          state: nextState,
+          snoozeUntil,
+          unreadCount: nextState === 'done' ? 0 : undefined,
+        })));
+      }
 
       // The user may have selected other threads while this one was in flight.
       threads.deselectThreads(normalizedThreadIds);
@@ -378,8 +383,29 @@ export function useThreadActions() {
 
     // Blocking is remote-first: do not move the local focus until the backend
     // has durably queued the provider move and committed its local projection.
-    threadIds.forEach((threadId) => threads.focusNeighborThread(threadId));
+    threads.focusNeighborThread(threadIds);
     await refreshLists();
+  }
+
+  /** The Undo of any receipt-backed move: trash, spam or a move to a folder. */
+  function receiptUndoAction(receipt: BackendTrashReceipt) {
+    const undoToken = receipt.undo_token!;
+    return {
+      label: t('thread.actions.undo'),
+      present: 'fab' as const,
+      handler: () => queue.run(receipt.undo_thread_ids, async () => {
+        try {
+          await backendUndoTrash(undoToken);
+          refreshListsInBackground();
+          // Rows still loaded may predate the action (a folder move keeps them), so refresh those too.
+          revealInBackground(receipt.undo_thread_ids, true);
+          return true;
+        } catch (err) {
+          toast.error(backendErrorLabel(err, t('thread.result.restoreFailed')));
+          return false;
+        }
+      }),
+    };
   }
 
   /** Move a batch to a provider folder, then reload the changed projection. */
@@ -395,16 +421,18 @@ export function useThreadActions() {
       try {
         // The command durably queues the provider intent and changes the
         // local projection before returning. Do not treat it as provider delivery.
-        const stopped = await backendMoveThreadsToFolder({
+        const receipt = await threads.trackListWrite(() => backendMoveThreadsToFolder({
           threadIds: normalizedThreadIds,
           targetFolderId,
-        });
+        }), normalizedThreadIds);
+        const stopped = receipt.stopped_early;
         const folder = targetLabel || t('thread.move.fallbackFolder');
-        if (stopped) {
-          toast.warning(t('thread.move.partlyMoved', { ...stoppedCounts(stopped), folder }));
-        } else {
-          toast.success(t('thread.move.moved', { folder }));
-        }
+        const message = stopped
+          ? t('thread.move.partlyMoved', { ...stoppedCounts(stopped), folder })
+          : t('thread.move.moved', { folder });
+        (stopped ? toast.warning : toast.success)(message, receipt.undo_token
+          ? { timeout: UNDO_TIMEOUT_MS, action: receiptUndoAction(receipt) }
+          : undefined);
         // Some messages in a conversation can stay in their original folder.
         // Re-read exactly the committed rows and let the current list filter
         // decide what stays visible. Never discard an unaffected, loaded tail.
@@ -417,7 +445,7 @@ export function useThreadActions() {
       } catch (error) {
         // No optimistic row change to roll back on command failure.
         toast.error(t('thread.move.failed', {
-          error: error instanceof Error ? error.message : String(error),
+          error: backendErrorLabel(error),
         }));
       }
     });
@@ -437,13 +465,11 @@ export function useThreadActions() {
 
     const knownIds = snapshotStates(threadIds).map((entry) => entry.threadId);
     return queue.run(threadIds, async () => {
-      for (const id of knownIds) {
-        if (!threads.find(id)) await threads.ensureThreadLoaded(id);
-      }
+      if (knownIds.some((id) => !threads.find(id))) await threads.ensureThreadsLoaded(knownIds);
       const snapshot = snapshotStates(threadIds);
       if (snapshot.length === 0) return;
 
-      threadIds.forEach((threadId) => threads.focusNeighborThread(threadId));
+      threads.focusNeighborThread(threadIds);
 
       let receipt: BackendTrashReceipt;
       try {
@@ -453,7 +479,7 @@ export function useThreadActions() {
         receipt = await file(threadIds);
       } catch (err) {
         // Nothing was filed; the store already put the rows back.
-        toast.error(err instanceof Error ? err.message : messages.failed);
+        toast.error(backendErrorLabel(err, messages.failed));
         refreshListsInBackground();
         return;
       }
@@ -477,29 +503,14 @@ export function useThreadActions() {
         if (stopped) toast.warning(message);
         return;
       }
-      const undoToken = receipt.undo_token;
-      if (!undoToken) {
+      if (!receipt.undo_token) {
         (stopped ? toast.warning : toast.info)(message, { timeout: UNDO_TIMEOUT_MS });
         return;
       }
 
       (stopped ? toast.warning : toast.success)(message, {
         timeout: UNDO_TIMEOUT_MS,
-        action: {
-          label: t('thread.actions.undo'),
-          present: 'fab',
-          handler: () => queue.run(receipt.undo_thread_ids, async () => {
-            try {
-              await backendUndoTrash(undoToken);
-              refreshListsInBackground();
-              revealInBackground(receipt.undo_thread_ids);
-              return true;
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : t('thread.result.restoreFailed'));
-              return false;
-            }
-          }),
-        },
+        action: receiptUndoAction(receipt),
       });
     });
   }
@@ -548,7 +559,7 @@ export function useThreadActions() {
       try {
         receipt = await threads.markThreadsNotSpam(ids);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : t('thread.result.notSpamFailed'));
+        toast.error(backendErrorLabel(err, t('thread.result.notSpamFailed')));
         return;
       }
       const moved = receipt.moved_thread_ids.length;
@@ -571,7 +582,7 @@ export function useThreadActions() {
               refreshListsInBackground();
               return true;
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : t('thread.result.notSpamUndoFailed'));
+              toast.error(backendErrorLabel(err, t('thread.result.notSpamUndoFailed')));
               return false;
             }
           }),
@@ -610,7 +621,7 @@ export function useThreadActions() {
     try {
       added = await topics.addItemsToTopic(topicId, 'thread', threadIds);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('thread.result.addToTopicFailed'));
+      toast.error(backendErrorLabel(err, t('thread.result.addToTopicFailed')));
       return;
     }
     // Undo unlinks only what this action linked; earlier members stay.
@@ -643,7 +654,7 @@ export function useThreadActions() {
     const failures = results.filter((result) => result.status === 'rejected');
     if (failures.length > 0 && removed.length === 0) {
       const error = failures[0]!.reason;
-      toast.error(error instanceof Error ? error.message : t('thread.result.removeFromTopicFailed'));
+      toast.error(backendErrorLabel(error, t('thread.result.removeFromTopicFailed')));
       return;
     }
     const notify = failures.length > 0 ? toast.warning : toast.success;
@@ -713,9 +724,7 @@ export function useThreadActions() {
       await operation();
       return true;
     } catch (error) {
-      toast.error(error instanceof Error
-        ? error.message
-        : fallbackMessage ?? t('backend.errors.mailActionFailed'));
+      toast.error(backendErrorLabel(error, fallbackMessage ?? t('backend.errors.mailActionFailed')));
       return false;
     }
   }
@@ -758,7 +767,7 @@ export function useThreadActions() {
       const thread = threads.find(id);
       return thread && Boolean(thread.isMuted) !== muted;
     });
-    const applied = await attempt(() => Promise.all(changed.map(id => threads.setThreadMuted(id, muted))));
+    const applied = await attempt(() => threads.setThreadsMuted(changed, muted));
     if (applied && changed.length > 0) {
       toast.success(t('thread.result.muteChanged'), {
         timeout: UNDO_TIMEOUT_MS,
@@ -766,7 +775,7 @@ export function useThreadActions() {
           label: t('thread.actions.undo'),
           present: 'fab',
           handler: () => attempt(async () => {
-            await Promise.all(changed.map(id => threads.setThreadMuted(id, !muted)));
+            await threads.setThreadsMuted(changed, !muted);
             await threads.refreshHead();
             await restorePlace(ids);
           }),

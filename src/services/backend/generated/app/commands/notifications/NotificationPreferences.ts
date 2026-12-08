@@ -5,7 +5,7 @@ export type NotificationPreferences = {
      */
     enabled: boolean;
     /**
-     * "all" | "inbox" | "off"
+     * "all" | "inbox" | "vip" | "off". Accounts inherit it and may override it.
      */
     scope: string;
     sound: boolean;

@@ -3,13 +3,14 @@ use std::{
     sync::{LazyLock, Mutex, PoisonError},
 };
 
+use super::gmail_history::{is_flag_label, HistoryPartial, HistorySlice, RecordView, Refresh};
 use crate::{
     providers::{
         cursor,
         traits::{
             FetchedAttachment, FlagUpdate, MailProvider, MessageEnvelope, MessageRef,
-            OutgoingMessage, RemoteAttachment, RemoteFolder, RemoteMessageRemoval,
-            RemoteMessageState, SyncBatch, SyncCheckpoint,
+            OutgoingMessage, RemoteAttachment, RemoteFlagUpdate, RemoteFolder,
+            RemoteMessageRemoval, RemoteMessageState, SyncBatch, SyncCheckpoint,
         },
     },
     utils::{
@@ -69,6 +70,8 @@ mod cost {
     pub const DRAFTS_DELETE: f64 = 10.0;
     pub const DRAFTS_UPDATE: f64 = 15.0;
     pub const BATCH_MODIFY: f64 = 50.0;
+    pub const SETTINGS_READ: f64 = 1.0;
+    pub const SETTINGS_WRITE: f64 = 5.0;
     pub const MESSAGES_SEND: f64 = 100.0;
 }
 
@@ -661,6 +664,8 @@ struct GmailMessageResponse {
     internal_date: Option<String>,
     payload: Option<GmailPayload>,
     raw: Option<String>,
+    #[serde(rename = "sizeEstimate")]
+    size_estimate: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -692,6 +697,59 @@ struct GmailAttachmentResponse {
     data: Option<String>,
 }
 
+/// History pages one run lists before it stops and records where it got to.
+const MAX_HISTORY_PAGES_PER_RUN: usize = 25;
+
+/// Message GETs one run may spend on history. Cost scales with the distinct
+/// messages touched, not with pages, and the account deadline cancels a call
+/// before it can return anything.
+const MAX_HISTORY_FETCHES_PER_RUN: usize = 300;
+
+/// Messages fetched between two points where progress is kept.
+const HISTORY_FETCH_CHUNK: usize = 50;
+
+fn env_limit(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
+/// Reduce a history record to what the run planner needs.
+fn history_record_view(record: GmailHistoryRecord) -> RecordView {
+    let mut view = RecordView {
+        id: record.id,
+        ..RecordView::default()
+    };
+    for deleted in record.messages_deleted.unwrap_or_default() {
+        view.deleted.push(deleted.message.id);
+    }
+    for added in record.messages_added.unwrap_or_default() {
+        view.touched.push((added.message.id, Refresh::Full));
+    }
+    let labelled = record
+        .labels_added
+        .unwrap_or_default()
+        .into_iter()
+        .chain(record.labels_removed.unwrap_or_default());
+    for change in labelled {
+        // Unknown labels count as a folder change: only a known flag-only
+        // change may skip the full fetch.
+        let flags_only = change
+            .label_ids
+            .as_deref()
+            .is_some_and(|labels| !labels.is_empty() && labels.iter().all(|l| is_flag_label(l)));
+        let refresh = if flags_only {
+            Refresh::FlagsOnly
+        } else {
+            Refresh::Full
+        };
+        view.touched.push((change.message.id, refresh));
+    }
+    view
+}
+
 #[derive(Debug, Deserialize)]
 struct GmailHistoryResponse {
     history: Option<Vec<GmailHistoryRecord>>,
@@ -703,6 +761,7 @@ struct GmailHistoryResponse {
 
 #[derive(Debug, Deserialize)]
 struct GmailHistoryRecord {
+    id: Option<String>,
     #[serde(rename = "messagesAdded")]
     messages_added: Option<Vec<GmailHistoryMessage>>,
     #[serde(rename = "messagesDeleted")]
@@ -718,6 +777,9 @@ struct GmailHistoryRecord {
 #[derive(Debug, Deserialize)]
 struct GmailHistoryMessage {
     message: GmailMessageListItem,
+    /// The labels this change added or removed (label records only).
+    #[serde(rename = "labelIds")]
+    label_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default)]
@@ -748,6 +810,17 @@ struct GmailCursorState {
     history_expired: bool,
     #[serde(default)]
     format_version: u8,
+    /// A history record too large for one run, and how far it got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_partial: Option<HistoryPartial>,
+    /// The last run stopped before the end of the history feed. Mail it left
+    /// behind must not be treated as already seen by incoming effects.
+    #[serde(default, skip_serializing_if = "is_false")]
+    history_behind: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 type ParsedGmailCursor = cursor::ParsedCursor<GmailCursorState>;
@@ -1107,6 +1180,73 @@ impl GmailProvider {
     /// Overlapping a few requests spends the budget the pacer already grants —
     /// it cannot exceed it, because every request still reserves its own slot.
     const DETAIL_FETCHES_IN_FLIGHT: usize = 3;
+
+    /// Read and star state of messages whose history shows only UNREAD/STARRED
+    /// changes, from `format=minimal` (labels, no body). A message whose reply
+    /// omits its labels is returned in the second list for a full fetch.
+    async fn fetch_flag_states(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+        ids: &[String],
+    ) -> crate::sync::errors::SyncResult<(Vec<RemoteFlagUpdate>, Vec<String>)> {
+        use futures::StreamExt;
+
+        let mut updates = Vec::new();
+        let mut need_full = Vec::new();
+        let mut states = futures::stream::iter(ids.iter().cloned().map(|id| async move {
+            let response = send_with_rate_limit_retry(
+                &self.request_quota(token),
+                || {
+                    client
+                        .get(format!("{}/messages/{}", gmail_api_base(), id))
+                        .query(&[("format", "minimal")])
+                        .bearer_auth(token)
+                },
+                "message flags fetch",
+                cost::MESSAGES_GET,
+            )
+            .await?;
+            if !response.status().is_success() {
+                let status = response.status();
+                // Deleted in the meantime: the deletion record removes it.
+                if status.as_u16() == 404 {
+                    return Ok((id, None));
+                }
+                let body = response.text().await.unwrap_or_default();
+                return Err(crate::sync::errors::http_failure(
+                    "gmail",
+                    "message flags fetch",
+                    status.as_u16(),
+                    &body,
+                ));
+            }
+            let message = response
+                .json::<GmailMessageResponse>()
+                .await
+                .map_err(|err| format!("gmail message flags parse failed: {err}"))?;
+            if message.id != id {
+                return Err("gmail flags lookup returned a mismatched message".into());
+            }
+            Ok::<_, crate::sync::errors::SyncError>((id, Some(message)))
+        }))
+        .buffered(Self::DETAIL_FETCHES_IN_FLIGHT);
+        while let Some(result) = states.next().await {
+            match result? {
+                (_, None) => {}
+                (id, Some(message)) => match message.label_ids {
+                    Some(labels) => updates.push(RemoteFlagUpdate {
+                        remote_id: id,
+                        is_read: !labels.iter().any(|label| label == "UNREAD"),
+                        is_starred: labels.iter().any(|label| label == "STARRED"),
+                        resume_cursor: None,
+                    }),
+                    None => need_full.push(id),
+                },
+            }
+        }
+        Ok((updates, need_full))
+    }
 
     async fn fetch_message_details(
         &self,
@@ -1813,6 +1953,7 @@ impl MailProvider for GmailProvider {
         let client = crate::utils::http::client();
         if folder.eq_ignore_ascii_case("DRAFT") || folder.eq_ignore_ascii_case("DRAFTS") {
             return Ok(SyncBatch {
+                flag_updates: Vec::new(),
                 messages: self
                     .fetch_current_drafts(&client, &token, &self.account_key(&token))
                     .await?,
@@ -1827,20 +1968,39 @@ impl MailProvider for GmailProvider {
         let parsed_cursor = Self::parse_cursor_state(&since);
         let mut plan = Self::plan_sync(&parsed_cursor);
         let mut cursor_state = parsed_cursor.state;
+        let base_state = cursor_state.clone();
 
         let mut messages = Vec::new();
         let mut removals = Vec::new();
         let mut snapshot_required = false;
+        let mut interruption = None::<String>;
+        let mut flag_updates = Vec::new();
         let mut latest_ts = cursor_state.latest_ts;
 
         // ---- Phase 1: incremental. Runs on every sync, backfill or not. ----
         {
             let mut history_synced = false;
             if let Some(history_id) = plan.incremental_from.clone() {
-                let mut page_token = None::<String>;
                 history_synced = true;
+                let fetch_budget =
+                    env_limit("SATCHEL_GMAIL_HISTORY_FETCHES", MAX_HISTORY_FETCHES_PER_RUN);
+                let page_cap = env_limit("SATCHEL_GMAIL_HISTORY_PAGES", MAX_HISTORY_PAGES_PER_RUN);
+                let resume = cursor_state.history_partial.clone();
+                let mut slice = HistorySlice::default();
+                let mut page_token = None::<String>;
+                let mut pages_read = 0usize;
+                // The mailbox's current historyId, known only once the feed ended.
+                let mut feed_end_history_id = None::<Option<String>>;
                 loop {
-                    token = self.access_token().await?;
+                    token = match self.access_token().await {
+                        Ok(token) => token,
+                        // What was listed so far is still worth keeping.
+                        Err(err) if pages_read > 0 => {
+                            interruption = Some(err.to_string());
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    };
                     let payload = match self
                         .list_history_page(
                             &client,
@@ -1859,6 +2019,7 @@ impl MailProvider for GmailProvider {
                             // a fresh backfill — the catch-up alone would miss
                             // every message labelled while the cursor was dead.
                             cursor_state.history_id = None;
+                            cursor_state.history_partial = None;
                             cursor_state.backfill_page_token = None;
                             cursor_state.backfill_remaining_messages = 0;
                             cursor_state.backfill_total_messages = 0;
@@ -1866,54 +2027,166 @@ impl MailProvider for GmailProvider {
                             plan.backfill = BackfillStep::Bootstrap;
                             history_synced = false;
                             snapshot_required = true;
+                            slice = HistorySlice::default();
+                            break;
+                        }
+                        // What was listed so far is still worth keeping.
+                        Err(err) if pages_read > 0 => {
+                            interruption = Some(err.to_string());
                             break;
                         }
                         Err(err) => return Err(err),
                     };
-                    let mut seen = std::collections::HashSet::<String>::new();
-                    let mut items = Vec::new();
+                    pages_read += 1;
+                    let mut stopped = false;
                     for record in payload.history.unwrap_or_default() {
-                        for deleted in record.messages_deleted.unwrap_or_default() {
-                            removals.push(RemoteMessageRemoval {
-                                remote_id: deleted.message.id,
-                                // messagesDeleted is mailbox-wide. It is not a
-                                // label removal, so every local label copy must go.
-                                source_folder: None,
-                            });
-                        }
-                        let mut touched = record.messages_added.unwrap_or_default();
-                        touched.extend(record.labels_added.unwrap_or_default());
-                        touched.extend(record.labels_removed.unwrap_or_default());
-                        for changed in touched {
-                            if seen.insert(changed.message.id.clone()) {
-                                items.push(changed.message);
-                            }
+                        if !slice.add(history_record_view(record), resume.as_ref(), fetch_budget) {
+                            stopped = true;
+                            break;
                         }
                     }
-                    let (page_messages, page_latest_ts, _detail_history_id) = self
-                        .fetch_message_details(&client, &token, &self.account_key(&token), items)
-                        .await?;
-                    latest_ts = latest_ts.max(page_latest_ts);
-                    // Details may already reflect changes beyond this history
-                    // response. Only the completed feed authorizes progress.
-                    if payload
-                        .next_page_token
-                        .as_deref()
-                        .is_none_or(|token| token.trim().is_empty())
-                    {
-                        cursor_state.history_id = Self::newest_history_id(
-                            cursor_state.history_id.take(),
-                            payload.history_id.clone(),
-                        );
+                    if stopped {
+                        break;
                     }
-                    messages.extend(page_messages);
-
                     match payload
                         .next_page_token
                         .filter(|value| !value.trim().is_empty())
                     {
-                        Some(next) => page_token = Some(next),
-                        None => break,
+                        None => {
+                            feed_end_history_id = Some(payload.history_id);
+                            break;
+                        }
+                        Some(next) => {
+                            if pages_read >= page_cap {
+                                slice.budget_reached = true;
+                                break;
+                            }
+                            page_token = Some(next);
+                        }
+                    }
+                }
+
+                if history_synced {
+                    // Fetched only now, after every record of the slice was
+                    // listed: a message's state then postdates all of them,
+                    // and nothing is fetched twice.
+                    let ids = slice.ids.clone();
+                    let positions = ids
+                        .iter()
+                        .enumerate()
+                        .map(|(index, id)| (id.clone(), index))
+                        .collect::<HashMap<_, _>>();
+                    let mut fetched = 0usize;
+                    for chunk in ids.chunks(HISTORY_FETCH_CHUNK) {
+                        token = match self.access_token().await {
+                            Ok(token) => token,
+                            Err(err) if fetched > 0 => {
+                                interruption = Some(err.to_string());
+                                break;
+                            }
+                            Err(err) => return Err(err),
+                        };
+                        let mut full = Vec::new();
+                        let mut flags_only = Vec::new();
+                        for id in chunk {
+                            match slice.refresh.get(id) {
+                                Some(Refresh::FlagsOnly) => flags_only.push(id.clone()),
+                                _ => full.push(GmailMessageListItem { id: id.clone() }),
+                            }
+                        }
+                        let step = async {
+                            let (updates, need_full) =
+                                self.fetch_flag_states(&client, &token, &flags_only).await?;
+                            full.extend(
+                                need_full.into_iter().map(|id| GmailMessageListItem { id }),
+                            );
+                            let details = self
+                                .fetch_message_details(
+                                    &client,
+                                    &token,
+                                    &self.account_key(&token),
+                                    full,
+                                )
+                                .await?;
+                            Ok::<_, crate::sync::errors::SyncError>((updates, details))
+                        }
+                        .await;
+                        match step {
+                            Ok((mut updates, (page_messages, page_latest_ts, _))) => {
+                                latest_ts = latest_ts.max(page_latest_ts);
+                                for update in &mut updates {
+                                    let before = positions
+                                        .get(&update.remote_id)
+                                        .and_then(|index| slice.completed_through(*index).0);
+                                    let mut state = base_state.clone();
+                                    if let Some(record) = before {
+                                        state.history_id = Self::newest_history_id(
+                                            state.history_id.take(),
+                                            Some(record.to_string()),
+                                        );
+                                        state.history_partial = None;
+                                    }
+                                    state.history_behind = true;
+                                    update.resume_cursor =
+                                        Some(Self::finalize_cursor(state).unwrap_or_default());
+                                }
+                                flag_updates.extend(updates);
+                                messages.extend(page_messages);
+                                fetched += chunk.len();
+                            }
+                            // Chunks already fetched are kept; the cursor stops
+                            // at the last record they complete.
+                            Err(err) if fetched > 0 => {
+                                interruption = Some(err.to_string());
+                                break;
+                            }
+                            Err(err) => return Err(err),
+                        }
+                    }
+                    let fully_fetched = fetched >= ids.len();
+                    let (cursor_record, removals_kept) = slice.completed_through(fetched);
+                    let finished_feed = fully_fetched && interruption.is_none();
+                    removals.extend(
+                        slice
+                            .removals
+                            .iter()
+                            .take(if finished_feed {
+                                slice.removals.len()
+                            } else {
+                                removals_kept
+                            })
+                            .map(|remote_id| RemoteMessageRemoval {
+                                remote_id: remote_id.clone(),
+                                // messagesDeleted is mailbox-wide. It is not a label
+                                // removal, so every local label copy must go.
+                                source_folder: None,
+                            }),
+                    );
+                    let previous = cursor_state.history_id.clone();
+                    if let Some(record_id) = cursor_record {
+                        cursor_state.history_id = Self::newest_history_id(
+                            cursor_state.history_id.take(),
+                            Some(record_id.to_string()),
+                        );
+                    }
+                    cursor_state.history_behind =
+                        !finished_feed || slice.budget_reached || slice.partial.is_some();
+                    match feed_end_history_id {
+                        // The whole feed is in: only now the mailbox's current
+                        // historyId authorizes progress past the last record.
+                        Some(end) if finished_feed && !slice.budget_reached => {
+                            cursor_state.history_id =
+                                Self::newest_history_id(cursor_state.history_id.take(), end);
+                            cursor_state.history_partial = None;
+                        }
+                        _ if finished_feed => cursor_state.history_partial = slice.partial.clone(),
+                        // Interrupted: a remembered partial record stays valid
+                        // only while the cursor has not moved.
+                        _ => {
+                            if cursor_state.history_id != previous {
+                                cursor_state.history_partial = None;
+                            }
+                        }
                     }
                 }
             }
@@ -2046,12 +2319,13 @@ impl MailProvider for GmailProvider {
         }
 
         Ok(SyncBatch {
+            flag_updates,
             messages,
             removals,
             remote_uidvalidity: None,
             reset_folder: false,
             snapshot_required,
-            interruption: None,
+            interruption,
             next: SyncCheckpoint {
                 cursor: Self::finalize_cursor(cursor_state),
             },
@@ -2331,6 +2605,146 @@ impl MailProvider for GmailProvider {
         Ok(applied)
     }
 
+    async fn list_server_rules(
+        &self,
+    ) -> crate::sync::errors::SyncResult<Vec<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!("{}/settings/filters", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "filters list",
+            cost::SETTINGS_READ,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "filters list",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        crate::server_rules::remote::gmail::parse_filters(&body)
+    }
+
+    async fn create_server_rule(
+        &self,
+        body: &serde_json::Value,
+    ) -> crate::sync::errors::SyncResult<String> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .post(format!("{}/settings/filters", gmail_api_base()))
+                    .bearer_auth(&token)
+                    .json(body)
+            },
+            "filter create",
+            cost::SETTINGS_WRITE,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "filter create",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value["id"].as_str().map(str::to_string))
+            .ok_or_else(|| "gmail filter create returned no id".into())
+    }
+
+    async fn get_server_rule(
+        &self,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!("{}/settings/filters/{remote_id}", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "filter read",
+            cost::SETTINGS_READ,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "filter read",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        let body: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| format!("gmail filter read parse failed: {err}"))?;
+        if body["id"].as_str() != Some(remote_id) {
+            return Err("gmail filter read parse failed: wrong filter".into());
+        }
+        Ok(Some(crate::providers::traits::RemoteRule {
+            id: remote_id.to_string(),
+            body,
+            etag: None,
+        }))
+    }
+
+    async fn delete_server_rule(
+        &self,
+        remote_id: &str,
+        _if_match: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .delete(format!("{}/settings/filters/{remote_id}", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "filter delete",
+            cost::SETTINGS_WRITE,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        let text = response.text().await.unwrap_or_default();
+        Err(crate::server_rules::remote::failure(
+            "gmail",
+            "filter delete",
+            status.as_u16(),
+            &text,
+        ))
+    }
+
     async fn create_folder(&self, path: &str) -> crate::sync::errors::SyncResult<()> {
         let name = path.trim();
         if name.is_empty() {
@@ -2506,6 +2920,46 @@ impl MailProvider for GmailProvider {
             .into_iter()
             .find(|message| message.remote_id == message_remote_id)
             .and_then(|message| message.remote_draft_id))
+    }
+
+    async fn remote_draft_version(
+        &self,
+        remote_draft_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<String>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!(
+                        "{}/drafts/{remote_draft_id}?format=minimal",
+                        gmail_api_base()
+                    ))
+                    .bearer_auth(&token)
+            },
+            "draft lookup",
+            cost::DRAFTS_GET,
+        )
+        .await?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(Some(String::new()));
+        }
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(crate::sync::errors::http_failure(
+                "gmail",
+                "draft lookup",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        let parsed: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|err| format!("gmail draft lookup parse failed: {err}"))?;
+        Ok(parsed["message"]["id"].as_str().map(str::to_string))
     }
 
     async fn remote_draft_exists(
@@ -2706,6 +3160,12 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
 
     let list_unsubscribe = header_value(&headers, "List-Unsubscribe");
     let list_unsubscribe_post = header_value(&headers, "List-Unsubscribe-Post");
+    let list_id = header_value(&headers, "List-Id")
+        .as_deref()
+        .and_then(crate::providers::traits::normalize_list_id);
+    let provider_size = message
+        .size_estimate
+        .map(|size| i64::try_from(size).unwrap_or(i64::MAX));
     let chat = crate::chat::chat_headers_from(|name| header_value(&headers, name));
     let autocrypt_headers = headers
         .iter()
@@ -2800,6 +3260,9 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
         trust,
         list_unsubscribe,
         list_unsubscribe_post,
+        list_id,
+        provider_size,
+        from_mailbox_count: crate::providers::traits::from_mailbox_count(&from_raw),
         auth_spf,
         auth_dkim,
         auth_dmarc,
@@ -3519,6 +3982,7 @@ mod tests {
                     )],
                 )),
                 raw: None,
+                size_estimate: None,
             };
             assert!(gmail_message_needs_raw_crypto(&message));
         }
@@ -3548,6 +4012,7 @@ mod tests {
                 ],
             )),
             raw: Some(base64url(raw)),
+            size_estimate: None,
         };
 
         let mapped = map_gmail_message(message);
@@ -3599,6 +4064,7 @@ mod tests {
             internal_date: None,
             payload: Some(payload),
             raw: Some(base64url(raw)),
+            size_estimate: None,
         };
 
         let mapped = map_gmail_message(message);
@@ -3658,6 +4124,7 @@ mod tests {
             internal_date: None,
             payload: Some(payload),
             raw: Some(base64url(SIGNATURE_FILE_IN_ENTITY)),
+            size_estimate: None,
         }
     }
 
@@ -3939,6 +4406,7 @@ mod tests {
             internal_date: None,
             payload: None,
             raw: None,
+            size_estimate: None,
         });
         super::apply_gmail_workflow_labels(&mut envelope, &satchel);
         assert_eq!(envelope.mailbox_ids, vec!["INBOX", "Label_1"]);
@@ -3957,6 +4425,7 @@ mod tests {
             internal_date: None,
             payload: None,
             raw: None,
+            size_estimate: None,
         });
         super::apply_gmail_workflow_labels(&mut plain, &std::collections::HashMap::new());
         assert_eq!(plain.workflow_marker, Some(WorkflowMarker::None));
@@ -4267,6 +4736,7 @@ mod tests {
             snippet: None,
             internal_date: None,
             raw: None,
+            size_estimate: None,
             payload: Some(payload_with_headers(
                 "text/plain",
                 &[(
@@ -4292,6 +4762,7 @@ mod tests {
             snippet: Some("Body".to_string()),
             internal_date: Some("1784196000000".to_string()),
             raw: None,
+            size_estimate: None,
             payload: Some(GmailPayload {
                 filename: None,
                 mime_type: Some("text/plain".to_string()),
@@ -4343,6 +4814,7 @@ mod tests {
             snippet: None,
             internal_date: None,
             raw: None,
+            size_estimate: None,
             payload: Some(GmailPayload {
                 filename: None,
                 mime_type: None,

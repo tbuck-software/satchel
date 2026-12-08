@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod categories;
 pub mod chats;
 pub mod connection;
+pub mod contact_cards;
 pub mod contacts;
 pub mod crash;
 pub mod diagnostics;
@@ -27,7 +28,6 @@ pub mod followups;
 pub mod groupware;
 pub mod inline_cache;
 pub mod labs;
-pub mod mail_merge;
 pub mod mailboxes;
 pub mod message_body;
 pub mod message_file;
@@ -36,6 +36,8 @@ pub mod messages;
 pub mod mobile_notifications;
 pub mod move_threads;
 pub mod notification_navigation;
+#[cfg(any(test, target_os = "macos"))]
+pub mod notification_reply;
 pub mod notifications;
 pub mod oauth;
 pub mod onboarding;
@@ -50,6 +52,7 @@ pub mod rules;
 pub mod runtime;
 pub mod sender_sweep;
 pub mod server_rules;
+pub mod share_target;
 pub mod write_grants;
 // Kept as a sibling file, unlike the crate's inline `mod tests`: it spans
 // `server_search` and `providers::traits`, while `messages.rs` is already
@@ -69,7 +72,6 @@ pub mod thread_actions;
 pub mod threads;
 pub mod tls_exceptions;
 pub mod topics;
-pub mod translation;
 #[cfg(desktop)]
 pub mod tray;
 #[cfg(mobile)]

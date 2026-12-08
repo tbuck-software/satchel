@@ -111,9 +111,12 @@ const senderAccepted = computed(() => {
   if (imagePolicy.state.mode !== 'accepted') return false;
   const email = props.senderEmail?.trim().toLowerCase();
   if (!email) return false;
+  const domain = senderDomain(email);
+  // Same rule as the allow-list: a forged From must not inherit the verdict.
+  const authenticated = props.trustedDmarcPass || imagePolicy.state.unverifiedDomains.has(domain);
   return (
-    Boolean(settings.acceptedSenders[email]) ||
-    (props.trustedDmarcPass && Boolean(settings.acceptedDomains[senderDomain(email)]))
+    authenticated &&
+    (Boolean(settings.acceptedSenders[email]) || Boolean(settings.acceptedDomains[domain]))
   );
 });
 const imagesEffectivelyAllowed = computed(
@@ -146,6 +149,8 @@ function showImagesOnce() {
 function trustSender() {
   if (!props.senderEmail) return;
   imagePolicy.allow(props.senderEmail);
+  // The allow only counts for authenticated mail; show this message anyway.
+  if (!props.trustedDmarcPass) showBlockedImages.value = true;
 }
 
 const senderDomainName = computed(() =>
@@ -252,6 +257,7 @@ const documentPalette = computed(() => {
   return {
     canvas: style.getPropertyValue('--bg-surface').trim(),
     ink: style.getPropertyValue('--text-primary').trim(),
+    link: style.getPropertyValue('--text-accent').trim(),
   };
 });
 
@@ -540,6 +546,7 @@ const hasPgpSegments = computed(() =>
           :html="isolatedDocument"
           :canvas-color="documentPalette?.canvas"
           :text-color="documentPalette?.ink"
+          :link-color="documentPalette?.link"
           :allow-remote-images="imagesEffectivelyAllowed"
           :zoom="settings.readerZoom"
           :flush="ui.isMobile"
@@ -629,9 +636,11 @@ const hasPgpSegments = computed(() =>
             </header>
             <IsolatedEmailDocument
               v-if="part.html"
+              data-reader-quote
               :html="quoteIsolatedDocument(part)"
               :canvas-color="documentPalette?.canvas"
               :text-color="documentPalette?.ink"
+          :link-color="documentPalette?.link"
               :allow-remote-images="imagesEffectivelyAllowed"
               :zoom="settings.readerZoom"
               pass-through-touch-scroll
@@ -641,6 +650,7 @@ const hasPgpSegments = computed(() =>
             />
             <SafeMarkdownBody
               v-else-if="hasMeaningfulMarkdown(part.text)"
+              data-reader-quote
               class="quote-message-body"
               :text="part.text"
               :allow-remote-images="imagesEffectivelyAllowed"
@@ -649,6 +659,7 @@ const hasPgpSegments = computed(() =>
             />
             <PlainTextLinks
               v-else
+              data-reader-quote
               class="quote-message-body"
               :text="part.text"
               @open-link="requestExternalLink"
@@ -916,7 +927,7 @@ const hasPgpSegments = computed(() =>
 }
 
 .pgp-segment.encrypted .pgp-segment-header {
-  color: color-mix(in srgb, var(--accent-primary) 75%, white);
+  color: color-mix(in srgb, var(--text-accent) 80%, var(--text-primary));
   border-bottom-color: color-mix(in srgb, var(--accent-primary) 25%, var(--border-color));
 }
 

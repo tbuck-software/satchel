@@ -31,11 +31,21 @@ export function layoutModeForWidth(width: number, sidebarWidth = 240, threadList
   };
 }
 
+/** A date picked in the palette's reminder step, handed to `onChoose` as an ISO string. */
+export interface OmniReminderChoice {
+  title: string;
+  onChoose: (isoDate: string) => void;
+}
+
 export const useUiStore = defineStore('ui', () => {
   const inputMode = ref<InputMode>('normal');
   const omniOpen = ref(false);
-  const omniMode = ref<'default' | 'reminder'>('default');
+  const omniMode = ref<'default' | 'reminder' | 'followUp'>('default');
   const omniTargetThreadIds = ref<string[]>([]);
+  /** Set when the reminder step picks a date for something other than a snooze. */
+  const omniReminderChoice = ref<OmniReminderChoice | null>(null);
+  /** The reminder step was entered from the open palette, so Escape goes back to its list. */
+  const omniReminderFromPalette = ref(false);
   const keySequenceHint = ref('');
   const shortcutsOpen = ref(false);
   const settingsOpen = ref(false);
@@ -96,23 +106,42 @@ export const useUiStore = defineStore('ui', () => {
   function openOmni() {
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
+    omniReminderChoice.value = null;
+    omniReminderFromPalette.value = false;
     omniOpen.value = true;
     inputMode.value = 'insert';
   }
 
-  function openReminder(threadIds: string[]) {
+  function openReminder(threadIds: string[], choice: OmniReminderChoice | null = null) {
     const ids = Array.from(new Set(threadIds)).filter(Boolean);
-    if (ids.length === 0) return;
+    if (ids.length === 0 && !choice) return;
+    omniReminderFromPalette.value = omniOpen.value && omniMode.value === 'default';
     omniMode.value = 'reminder';
     omniTargetThreadIds.value = ids;
+    omniReminderChoice.value = choice;
+    omniOpen.value = true;
+    inputMode.value = 'insert';
+  }
+
+  /** The palette's date step, for a follow-up instead of a snooze. */
+  function openFollowUp(threadIds: string[]) {
+    const ids = Array.from(new Set(threadIds)).filter(Boolean);
+    if (ids.length === 0) return;
+    omniReminderFromPalette.value = false;
+    omniMode.value = 'followUp';
+    omniTargetThreadIds.value = ids;
+    omniReminderChoice.value = null;
     omniOpen.value = true;
     inputMode.value = 'insert';
   }
 
   function leaveOmniStep(): boolean {
     if (!omniOpen.value || omniMode.value === 'default') return false;
+    // Opened straight from a row, a topic or `s`: Escape closes, there is no list to return to.
+    if (omniMode.value === 'reminder' && !omniReminderFromPalette.value) return false;
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
+    omniReminderChoice.value = null;
     return true;
   }
 
@@ -128,6 +157,8 @@ export const useUiStore = defineStore('ui', () => {
     omniOpen.value = false;
     omniMode.value = 'default';
     omniTargetThreadIds.value = [];
+    omniReminderChoice.value = null;
+    omniReminderFromPalette.value = false;
     inputMode.value = 'normal';
   }
 
@@ -331,6 +362,7 @@ export const useUiStore = defineStore('ui', () => {
     omniOpen,
     omniMode,
     omniTargetThreadIds,
+    omniReminderChoice,
     keySequenceHint,
     shortcutsOpen,
     settingsOpen,
@@ -342,6 +374,7 @@ export const useUiStore = defineStore('ui', () => {
     newSendersExpanded,
     openOmni,
     openReminder,
+    openFollowUp,
     leaveOmniStep,
     showKeySequenceHint,
     clearKeySequenceHint,

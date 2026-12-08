@@ -9,6 +9,7 @@ use crate::providers::{
     dav::{self, DavConfig, GroupwareSyncSummary},
     imap::ImapProvider,
     managesieve::{SieveEndpoint, SieveTls},
+    security::MailSecurity,
     traits::MailProvider,
 };
 
@@ -16,7 +17,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(12);
 /// Short on purpose: the answer only preselects a sign-in method while typing.
 const MX_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/onboarding/", optional_fields = nullable))]
 pub struct DiscoverAccountInput {
@@ -34,6 +35,7 @@ pub struct DiscoverAccountInput {
     #[serde(default)]
     pub smtp: Option<ServerOverride>,
 }
+satchel_core::impl_redacted_debug!(DiscoverAccountInput { email, protocol, username, imap, pop3, smtp; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -41,6 +43,9 @@ pub struct DiscoverAccountInput {
 pub struct ServerOverride {
     pub host: String,
     pub port: u16,
+    /// `None`: the port decides, as it always did.
+    #[serde(default)]
+    pub security: Option<MailSecurity>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -55,6 +60,8 @@ pub struct DiscoveredService {
     pub label: String,
     pub host: Option<String>,
     pub port: Option<u16>,
+    /// The connection security the probe used, when one was stated.
+    pub security: Option<MailSecurity>,
     pub collections: Option<usize>,
 }
 
@@ -88,11 +95,15 @@ pub struct DavAutoconfigureDto {
 struct MailCandidate {
     host: String,
     port: u16,
+    /// Only set when the server or the user said so; `None` leaves the port
+    /// heuristic to the provider.
+    security: Option<MailSecurity>,
 }
 
 #[derive(Debug, Clone, Default)]
 struct Autoconfig {
     imap: Vec<MailCandidate>,
+    pop3: Vec<MailCandidate>,
     smtp: Vec<MailCandidate>,
     /// ManageSieve servers. Not part of the Thunderbird format; some
     /// providers publish them as `incomingServer type="managesieve"`.
@@ -229,7 +240,16 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         return Err(CommandError::new("backend.errors.accountPasswordRequired"));
     }
 
-    let autoconfig = fetch_autoconfig(domain, &email).await;
+    let pop3 = input
+        .protocol
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case("pop3"));
+    let autoconfig = fetch_autoconfig(
+        domain,
+        &email,
+        if pop3 { Wanted::Pop3 } else { Wanted::Imap },
+    )
+    .await;
     let usernames = username_candidates(
         input.username.as_deref(),
         &email,
@@ -243,20 +263,26 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         configured_imap.push(MailCandidate {
             host: preset.imap_host.to_string(),
             port: preset.imap_port,
+            security: None,
         });
         configured_smtp.push(MailCandidate {
             host: preset.smtp_host.to_string(),
             port: preset.smtp_port,
+            security: None,
         });
     }
     // POP3 takes a separate path: it has no folder list to discover, and the
     // resulting config uses a `pop3` block the provider factory keys on.
-    if input
-        .protocol
-        .as_deref()
-        .is_some_and(|value| value.eq_ignore_ascii_case("pop3"))
-    {
-        return discover_pop3_account(&input, &email, domain, &usernames, &configured_smtp).await;
+    if pop3 {
+        return discover_pop3_account(
+            &input,
+            &email,
+            domain,
+            &usernames,
+            &autoconfig.pop3,
+            &configured_smtp,
+        )
+        .await;
     }
 
     let imap_candidates = if let Some(server) = input.imap.as_ref() {
@@ -310,19 +336,19 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
             "password": input.password,
         }
     });
+    set_security(&mut config["imap"], imap.security);
     let object = config.as_object_mut().expect("object literal");
     if let Some(smtp) = smtp.as_ref() {
-        object.insert(
-            "smtp".to_string(),
-            serde_json::json!({
-                "host": smtp.0.host,
-                "port": smtp.0.port,
-                "tls": true,
-                "username": smtp.1,
-                "password": input.password,
-                "from_address": email,
-            }),
-        );
+        let mut block = serde_json::json!({
+            "host": smtp.0.host,
+            "port": smtp.0.port,
+            "tls": true,
+            "username": smtp.1,
+            "password": input.password,
+            "from_address": email,
+        });
+        set_security(&mut block, smtp.0.security);
+        object.insert("smtp".to_string(), block);
     }
     if let Some((server, _)) = caldav.as_ref() {
         object.insert(
@@ -526,6 +552,7 @@ fn validated_override(server: &ServerOverride) -> CommandResult<MailCandidate> {
     Ok(MailCandidate {
         host,
         port: server.port,
+        security: server.security,
     })
 }
 
@@ -576,6 +603,7 @@ fn mail_candidates(
             values.push(MailCandidate {
                 host: host.clone(),
                 port: *port,
+                security: None,
             });
         }
     }
@@ -602,6 +630,7 @@ fn smtp_candidates(
             values.push(MailCandidate {
                 host: host.clone(),
                 port,
+                security: None,
             });
         }
     }
@@ -769,7 +798,7 @@ fn account_config(
     password: &str,
     email: &str,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut config = serde_json::json!({
         "imap": {
             "host": imap.host,
             "port": imap.port,
@@ -785,7 +814,18 @@ fn account_config(
             "password": password,
             "from_address": email,
         }
-    })
+    });
+    set_security(&mut config["imap"], imap.security);
+    set_security(&mut config["smtp"], smtp.security);
+    config
+}
+
+/// Written only when it was stated; a stored config without it keeps the port
+/// heuristic.
+fn set_security(block: &mut serde_json::Value, security: Option<MailSecurity>) {
+    if let Some(security) = security {
+        block["security"] = serde_json::json!(security);
+    }
 }
 
 fn mail_service(
@@ -806,6 +846,7 @@ fn mail_service(
         label: label.to_string(),
         host: candidate.map(|value| value.host.clone()),
         port: candidate.map(|value| value.port),
+        security: candidate.and_then(|value| value.security),
         collections,
     }
 }
@@ -822,11 +863,31 @@ fn dav_service(kind: &str, label: &str, value: Option<&(String, usize)>) -> Disc
         label: label.to_string(),
         host: value.map(|(server, _)| server.clone()),
         port: None,
+        security: None,
         collections: value.map(|(_, collections)| *collections),
     }
 }
 
-async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
+/// Which incoming protocol an autoconfig answer must describe to be taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Imap,
+    Pop3,
+    Any,
+}
+
+impl Autoconfig {
+    /// A POP3-only answer must not win an IMAP setup, nor the reverse.
+    fn answers(&self, wanted: Wanted) -> bool {
+        match wanted {
+            Wanted::Imap => !self.imap.is_empty(),
+            Wanted::Pop3 => !self.pop3.is_empty(),
+            Wanted::Any => !self.imap.is_empty() || !self.pop3.is_empty(),
+        }
+    }
+}
+
+async fn fetch_autoconfig(domain: &str, email: &str, wanted: Wanted) -> Autoconfig {
     let Ok(client) = satchel_core::utils::http::client_builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -865,7 +926,7 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
             }
             let body = response.text().await.ok()?;
             let parsed = parse_autoconfig_xml(&body);
-            (!parsed.imap.is_empty()).then_some(parsed)
+            parsed.answers(wanted).then_some(parsed)
         });
     }
     while let Some(result) = attempts.next().await {
@@ -891,7 +952,7 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
         if response.status().is_success() {
             if let Ok(body) = response.text().await {
                 let parsed = parse_autoconfig_xml(&body);
-                if trusted_http_autoconfig(&parsed) {
+                if trusted_http_autoconfig(&parsed, wanted) {
                     return parsed;
                 }
             }
@@ -900,17 +961,18 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
     Autoconfig::default()
 }
 
-fn trusted_http_autoconfig(config: &Autoconfig) -> bool {
+fn trusted_http_autoconfig(config: &Autoconfig, wanted: Wanted) -> bool {
     let trusted = |host: &str| {
         TRUSTED_HTTP_AUTOCONFIG_SUFFIXES
             .iter()
             .any(|suffix| host_matches_suffix(host, suffix))
     };
-    !config.imap.is_empty()
+    config.answers(wanted)
         && !config.smtp.is_empty()
         && config
             .imap
             .iter()
+            .chain(config.pop3.iter())
             .chain(config.smtp.iter())
             .all(|candidate| trusted(&candidate.host))
         && config
@@ -925,7 +987,9 @@ pub(crate) async fn managesieve_autoconfig(email: &str) -> Vec<SieveEndpoint> {
     let Ok((_, domain)) = split_email(email) else {
         return Vec::new();
     };
-    fetch_autoconfig(domain, email).await.managesieve
+    fetch_autoconfig(domain, email, Wanted::Any)
+        .await
+        .managesieve
 }
 
 fn host_matches_suffix(host: &str, suffix: &str) -> bool {
@@ -940,16 +1004,18 @@ fn parse_autoconfig_xml(xml: &str) -> Autoconfig {
         prefer_initial_last_username: xml.to_ascii_lowercase().contains("campusid"),
         ..Default::default()
     };
-    for (tag, target) in [
-        ("incomingServer", &mut parsed.imap),
-        ("outgoingServer", &mut parsed.smtp),
+    for (tag, target, kind) in [
+        ("incomingServer", &mut parsed.imap, Some("imap")),
+        ("incomingServer", &mut parsed.pop3, Some("pop3")),
+        ("outgoingServer", &mut parsed.smtp, None),
     ] {
         for block in xml_blocks(xml, tag) {
-            if tag == "incomingServer"
-                && !block.opening.contains("type=\"imap\"")
-                && !block.opening.contains("type='imap'")
-            {
-                continue;
+            if let Some(kind) = kind {
+                if !block.opening.contains(&format!("type=\"{kind}\""))
+                    && !block.opening.contains(&format!("type='{kind}'"))
+                {
+                    continue;
+                }
             }
             let Some(host) = xml_tag_text(block.body, "hostname") else {
                 continue;
@@ -962,12 +1028,15 @@ fn parse_autoconfig_xml(xml: &str) -> Autoconfig {
             let socket = xml_tag_text(block.body, "socketType")
                 .unwrap_or_default()
                 .to_ascii_uppercase();
-            if socket != "SSL" && socket != "SSL/TLS" && socket != "STARTTLS" {
-                continue;
-            }
+            let security = match socket.as_str() {
+                "SSL" | "SSL/TLS" => MailSecurity::Implicit,
+                "STARTTLS" => MailSecurity::Starttls,
+                _ => continue,
+            };
             target.push(MailCandidate {
                 host: host.trim().trim_end_matches('.').to_ascii_lowercase(),
                 port,
+                security: Some(security),
             });
         }
     }
@@ -1008,6 +1077,7 @@ fn parse_autoconfig_xml(xml: &str) -> Autoconfig {
         }
     }
     parsed.imap = unique_mail_candidates(parsed.imap);
+    parsed.pop3 = unique_mail_candidates(parsed.pop3);
     parsed.smtp = unique_mail_candidates(parsed.smtp);
     parsed
 }
@@ -1049,10 +1119,11 @@ fn xml_tag_text(xml: &str, tag: &str) -> Option<String> {
 }
 
 fn unique_mail_candidates(values: Vec<MailCandidate>) -> Vec<MailCandidate> {
+    // One probe per endpoint: a stated security wins over the heuristic copy.
     let mut seen = HashSet::new();
     values
         .into_iter()
-        .filter(|value| !value.host.is_empty() && seen.insert(value.clone()))
+        .filter(|value| !value.host.is_empty() && seen.insert((value.host.clone(), value.port)))
         .collect()
 }
 
@@ -1067,8 +1138,9 @@ fn unique_strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> 
         .collect()
 }
 
-/// Implicit TLS only. Port 110 is plaintext — this client has no `STLS` — so
-/// probing it would end in a login the user never agreed to send in the clear.
+/// Implicit TLS only. Port 110 is plaintext until `STLS`; probing it unasked
+/// would end in a login the user never agreed to send in the clear. A
+/// provider that advertises STARTTLS reaches us through autoconfig instead.
 const POP3_DISCOVERY_PORTS: &[u16] = &[995];
 
 /// The POP3 half of a discovered account config.
@@ -1080,13 +1152,15 @@ fn discovered_pop3_config(
     username: &str,
     password: &str,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut config = serde_json::json!({
         "host": candidate.host,
         "port": candidate.port,
         "tls": true,
         "username": username,
         "password": password,
-    })
+    });
+    set_security(&mut config, candidate.security);
+    config
 }
 
 /// Discover a POP3 account.
@@ -1099,17 +1173,19 @@ async fn discover_pop3_account(
     email: &str,
     domain: &str,
     usernames: &[String],
+    configured_pop3: &[MailCandidate],
     configured_smtp: &[MailCandidate],
 ) -> CommandResult<AccountDiscoveryDto> {
     let candidates = if let Some(server) = input.pop3.as_ref() {
         vec![MailCandidate {
             host: server.host.clone(),
             port: server.port,
+            security: server.security,
         }]
     } else {
         mail_candidates(
             domain,
-            &[],
+            configured_pop3,
             "pop",
             POP3_DISCOVERY_PORTS,
             reverse_hostname(domain).await.as_deref(),
@@ -1144,6 +1220,7 @@ async fn discover_pop3_account(
         Some(server) => vec![MailCandidate {
             host: server.host.clone(),
             port: server.port,
+            security: server.security,
         }],
         None => smtp_candidates(domain, &pop3.host, configured_smtp),
     };
@@ -1163,17 +1240,16 @@ async fn discover_pop3_account(
     let mut config = serde_json::json!({ "pop3": pop3_config });
     let object = config.as_object_mut().expect("object literal");
     if let Some(smtp) = smtp.as_ref() {
-        object.insert(
-            "smtp".to_string(),
-            serde_json::json!({
-                "host": smtp.0.host,
-                "port": smtp.0.port,
-                "tls": true,
-                "username": smtp.1,
-                "password": input.password,
-                "from_address": email,
-            }),
-        );
+        let mut block = serde_json::json!({
+            "host": smtp.0.host,
+            "port": smtp.0.port,
+            "tls": true,
+            "username": smtp.1,
+            "password": input.password,
+            "from_address": email,
+        });
+        set_security(&mut block, smtp.0.security);
+        object.insert("smtp".to_string(), block);
     }
 
     let mut warnings = vec![
@@ -1196,6 +1272,7 @@ async fn discover_pop3_account(
                 label: "onboarding.services.mail".to_string(),
                 host: Some(pop3.host),
                 port: Some(pop3.port),
+                security: pop3.security,
                 collections: None,
             },
             DiscoveredService {
@@ -1209,6 +1286,7 @@ async fn discover_pop3_account(
                 label: "onboarding.services.smtp".to_string(),
                 host: smtp.as_ref().map(|(server, _)| server.host.clone()),
                 port: smtp.as_ref().map(|(server, _)| server.port),
+                security: smtp.as_ref().and_then(|(server, _)| server.security),
                 collections: None,
             },
         ],
@@ -1308,16 +1386,90 @@ mod tests {
             parsed.imap,
             vec![MailCandidate {
                 host: "imap.example.org".into(),
-                port: 993
+                port: 993,
+                security: Some(MailSecurity::Implicit),
             }]
         );
         assert_eq!(
             parsed.smtp,
             vec![MailCandidate {
                 host: "smtp.example.org".into(),
-                port: 587
+                port: 587,
+                security: Some(MailSecurity::Starttls),
             }]
         );
+    }
+
+    #[test]
+    fn pop3_autoconfig_is_read_and_a_plaintext_entry_is_dropped() {
+        let xml = r#"
+          <clientConfig><emailProvider>
+            <incomingServer type="pop3"><hostname>pop.example.org</hostname><port>995</port><socketType>SSL</socketType></incomingServer>
+            <incomingServer type="pop3"><hostname>pop2.example.org</hostname><port>110</port><socketType>STARTTLS</socketType></incomingServer>
+            <incomingServer type="pop3"><hostname>plain.example.org</hostname><port>110</port><socketType>plain</socketType></incomingServer>
+          </emailProvider></clientConfig>"#;
+        let parsed = parse_autoconfig_xml(xml);
+        assert!(parsed.imap.is_empty());
+        assert_eq!(
+            parsed.pop3,
+            vec![
+                MailCandidate {
+                    host: "pop.example.org".into(),
+                    port: 995,
+                    security: Some(MailSecurity::Implicit),
+                },
+                MailCandidate {
+                    host: "pop2.example.org".into(),
+                    port: 110,
+                    security: Some(MailSecurity::Starttls),
+                },
+            ]
+        );
+        let candidates = mail_candidates(
+            "example.org",
+            &parsed.pop3,
+            "pop",
+            POP3_DISCOVERY_PORTS,
+            None,
+        );
+        assert_eq!(candidates[1].security, Some(MailSecurity::Starttls));
+    }
+
+    #[test]
+    fn an_autoconfig_answer_must_describe_the_requested_protocol() {
+        let pop3_only = parse_autoconfig_xml(
+            r#"<clientConfig><emailProvider>
+            <incomingServer type="pop3"><hostname>pop.example.org</hostname><port>995</port><socketType>SSL</socketType></incomingServer>
+            </emailProvider></clientConfig>"#,
+        );
+        assert!(pop3_only.answers(Wanted::Pop3));
+        assert!(
+            !pop3_only.answers(Wanted::Imap),
+            "a POP3-only answer cannot win an IMAP setup"
+        );
+        let imap_only = parse_autoconfig_xml(
+            r#"<clientConfig><emailProvider>
+            <incomingServer type="imap"><hostname>imap.example.org</hostname><port>993</port><socketType>SSL</socketType></incomingServer>
+            </emailProvider></clientConfig>"#,
+        );
+        assert!(imap_only.answers(Wanted::Imap) && !imap_only.answers(Wanted::Pop3));
+    }
+
+    #[test]
+    fn a_stated_security_reaches_the_account_config_and_an_unstated_one_does_not() {
+        let stated = MailCandidate {
+            host: "127.0.0.1".into(),
+            port: 1143,
+            security: Some(MailSecurity::Starttls),
+        };
+        let unstated = MailCandidate {
+            host: "mail.example.org".into(),
+            port: 993,
+            security: None,
+        };
+        let config = account_config(&stated, &unstated, "u", "p", "u@example.org");
+        assert_eq!(config["imap"]["security"], "starttls");
+        assert!(config["smtp"].get("security").is_none());
     }
 
     #[test]
@@ -1346,10 +1498,12 @@ mod tests {
             imap: vec![MailCandidate {
                 host: "fixture-mail.dogado.net".into(),
                 port: 993,
+                security: None,
             }],
             smtp: vec![MailCandidate {
                 host: "fixture-mail.dogado.net".into(),
                 port: 465,
+                security: None,
             }],
             managesieve: vec![SieveEndpoint {
                 host: "sieve.attacker.example".into(),
@@ -1358,7 +1512,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!trusted_http_autoconfig(&config));
+        assert!(!trusted_http_autoconfig(&config, Wanted::Any));
     }
 
     #[test]
@@ -1463,6 +1617,7 @@ mod tests {
             &MailCandidate {
                 host: "pop.example.de".into(),
                 port: 110,
+                security: None,
             },
             "me@example.de",
             "secret",
@@ -1487,27 +1642,31 @@ mod tests {
             imap: vec![MailCandidate {
                 host: "fixture-mail.dogado.net".into(),
                 port: 993,
+                security: None,
             }],
             smtp: vec![MailCandidate {
                 host: "fixture-mail.dogado.net".into(),
                 port: 465,
+                security: None,
             }],
             ..Default::default()
         };
-        assert!(trusted_http_autoconfig(&dogado));
+        assert!(trusted_http_autoconfig(&dogado, Wanted::Any));
 
         let attacker = Autoconfig {
             imap: vec![MailCandidate {
                 host: "dogado.net.attacker.example".into(),
                 port: 993,
+                security: None,
             }],
             smtp: vec![MailCandidate {
                 host: "smtp.attacker.example".into(),
                 port: 465,
+                security: None,
             }],
             ..Default::default()
         };
-        assert!(!trusted_http_autoconfig(&attacker));
+        assert!(!trusted_http_autoconfig(&attacker, Wanted::Any));
     }
 
     #[test]

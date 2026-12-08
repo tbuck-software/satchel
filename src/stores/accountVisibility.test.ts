@@ -13,7 +13,7 @@ vi.mock('@/services/backend', async importOriginal => ({
   backendListTopics: backend.topics,
   backendListAccounts: async () => [{ id: 'work', display_name: 'Work', email: 'work@example.test', kind: 'email', provider: 'imap' }],
   backendGetSourceCapabilities: async () => ({}),
-  backendCredentialsStatus: async () => ({ master_key_present: true, plaintext_accounts: 0 }),
+  backendCredentialsStatus: async () => ({ master_key_present: true, master_key_lost: false, plaintext_accounts: 0 }),
 }));
 import { useAccountsStore } from './accounts';
 import { useTopicsStore, type Topic } from './topics';

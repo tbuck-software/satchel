@@ -56,6 +56,8 @@
         "saved": "{filename} saved.",
         "showInFolder": "Show in folder",
         "readFailed": "“{name}” could not be read.",
+        "shareOmitted": "{count} more shared files were not attached.",
+        "shareDropped": "{count} earlier shares could not be kept and were dropped.",
         "tooLarge": "“{name}” is larger than {limit}.",
         "totalExceeded": "Total size exceeded: “{name}” no longer fits the {limit} budget ({used} already in use).",
         "useAsAttachment": "Send image as a regular attachment",
@@ -234,6 +236,7 @@
       },
       "senderFiling": {
         "alwaysPrioritize": "Always prioritise",
+        "vipSender": "VIP sender",
         "newsletter": "Newsletter",
         "notifications": "Notifications",
         "personal": "Personal",
@@ -432,6 +435,8 @@
         "saved": "{filename} gespeichert.",
         "showInFolder": "Im Ordner zeigen",
         "readFailed": "„{name}\" konnte nicht gelesen werden.",
+        "shareOmitted": "{count} weitere geteilte Dateien wurden nicht angehängt.",
+        "shareDropped": "{count} frühere geteilte Inhalte konnten nicht behalten werden und wurden verworfen.",
         "tooLarge": "„{name}\" ist größer als {limit}.",
         "totalExceeded": "Gesamtgröße überschritten: „{name}\" passt nicht mehr in das Limit von {limit} (bereits {used} belegt).",
         "useAsAttachment": "Bild als normalen Anhang verwenden",
@@ -610,6 +615,7 @@
       },
       "senderFiling": {
         "alwaysPrioritize": "Immer priorisieren",
+        "vipSender": "VIP-Absender",
         "newsletter": "Newsletter",
         "notifications": "Benachrichtigungen",
         "personal": "Persönlich",

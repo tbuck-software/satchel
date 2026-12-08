@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'vue/compiler-sfc';
@@ -43,7 +43,11 @@ type Rule =
   | 'icon-literal'
   | 'motion-literal'
   | 'focus-suppression'
-  | 'contrast';
+  | 'contrast'
+  | 'accent-text'
+  | 'error-text'
+  | 'glyph-icon-button'
+  | 'undefined-token';
 
 interface Violation {
   file: string;
@@ -114,16 +118,6 @@ const KNOWN_RAW_COLORS: KnownViolation[] = [
     reason: 'White-alpha selection fills.',
   },
   {
-    file: 'src/components/onboarding/OnboardingFlow.vue',
-    count: 13,
-    reason: 'Theme-preview swatches and hand-mixed scrims (UI-04).',
-  },
-  {
-    file: 'src/components/settings/SourceManager.vue',
-    count: 1,
-    reason: 'Default calendar-source colour; belongs in a shared palette.',
-  },
-  {
     file: 'src/components/settings/SwipeSettings.vue',
     count: 1,
     reason: 'Preview-card shadow; --shadow-md covers it.',
@@ -136,7 +130,7 @@ const KNOWN_RAW_COLORS: KnownViolation[] = [
 ];
 
 // Only ever lower this. See KNOWN_RAW_COLORS.
-const MAX_KNOWN_RAW_COLORS = 21;
+const MAX_KNOWN_RAW_COLORS = 7;
 
 // ---------------------------------------------------------------------------
 // Rule 2 — no Tailwind default palette, only the classes bridged in tailwind.css.
@@ -220,12 +214,6 @@ const KNOWN_SCALE_LITERAL_GROUPS: KnownGroup[] = [
     },
   },
   {
-    reason: 'Onboarding was built as one screen and sizes its own controls.',
-    files: {
-      'src/components/onboarding/OnboardingFlow.vue': 10,
-    },
-  },
-  {
     reason: 'Kit component with a hard-coded step; the kit has to lead here.',
     files: {
       'src/components/ui/BottomSheet.vue': 1,
@@ -235,7 +223,6 @@ const KNOWN_SCALE_LITERAL_GROUPS: KnownGroup[] = [
     reason: 'View-level layout sizing its own chrome; UI-11 puts it on the scale.',
     files: {
       'src/views/InboxView.vue': 1,
-      'src/views/NewSendersView.vue': 2,
     },
   },
 ];
@@ -243,7 +230,7 @@ const KNOWN_SCALE_LITERAL_GROUPS: KnownGroup[] = [
 const KNOWN_SCALE_LITERALS = flatten(KNOWN_SCALE_LITERAL_GROUPS);
 
 // Only ever lower this. See KNOWN_SCALE_LITERAL_GROUPS.
-const MAX_KNOWN_SCALE_LITERALS = 44;
+const MAX_KNOWN_SCALE_LITERALS = 32;
 
 // ---------------------------------------------------------------------------
 // Rule 4b — icons come from Lucide, drawn in one frame.
@@ -363,6 +350,71 @@ const KNOWN_CONTRAST_MISSES: KnownViolation[] = [];
 const MAX_KNOWN_CONTRAST_MISSES = 0;
 
 // ---------------------------------------------------------------------------
+// Rule 7b — petrol text uses --text-accent, never the fill.
+// ---------------------------------------------------------------------------
+
+/*
+ * --accent-primary is a fill that carries white ink. As text it measures about
+ * 3.6:1 on the dark surfaces; --text-accent clears 4.5:1 in both themes
+ * (STYLEGUIDE.md § Text). Borders, fills and rings keep --accent-primary.
+ */
+const KNOWN_ACCENT_TEXT: KnownViolation[] = [];
+
+// Only ever lower this. See KNOWN_ACCENT_TEXT.
+const MAX_KNOWN_ACCENT_TEXT = 0;
+
+// ---------------------------------------------------------------------------
+// Rule 7b' — error text goes through backendErrorLabel.
+// ---------------------------------------------------------------------------
+
+/*
+ * `String(err)` on a command failure reads "BackendCommandError: …", and a raw
+ * `err.message` skips the translation of structured backend errors.
+ * `backendErrorLabel` (src/utils/backendErrorLabels.ts) does both: it
+ * translates a `backend.errors.*` key and falls back to the plain message.
+ */
+const ERROR_TEXT_HOMES = new Set([
+  // Stores the raw cause on purpose; the banner translates it when it renders.
+  'src/stores/connection.ts',
+  'src/utils/backendErrors.ts',
+  'src/utils/backendErrorLabels.ts',
+  'src/utils/transportLabels.ts',
+  'src/utils/globalErrors.ts',
+  'src/utils/commandFailureDiagnostics.ts',
+]);
+
+const KNOWN_ERROR_TEXT: KnownViolation[] = [];
+
+// Only ever lower this. See KNOWN_ERROR_TEXT.
+const MAX_KNOWN_ERROR_TEXT = 0;
+
+// ---------------------------------------------------------------------------
+// Rule 7c — an IconButton holds an icon, not a typed glyph.
+// ---------------------------------------------------------------------------
+
+/*
+ * "✕", "×" and "→" typed into an IconButton slot render in whatever font the
+ * platform picks and ignore the icon size and stroke (ADR 0021).
+ */
+const KNOWN_GLYPH_ICON_BUTTONS: KnownViolation[] = [];
+
+// Only ever lower this. See KNOWN_GLYPH_ICON_BUTTONS.
+const MAX_KNOWN_GLYPH_ICON_BUTTONS = 0;
+
+// ---------------------------------------------------------------------------
+// Rule 7d — var(--x) names a token that exists.
+// ---------------------------------------------------------------------------
+
+/*
+ * A misspelt or invented token (`--space-2`) resolves to nothing and the
+ * declaration silently falls back to its initial value.
+ */
+const KNOWN_UNDEFINED_TOKENS: KnownViolation[] = [];
+
+// Only ever lower this. See KNOWN_UNDEFINED_TOKENS.
+const MAX_KNOWN_UNDEFINED_TOKENS = 0;
+
+// ---------------------------------------------------------------------------
 // Source model
 // ---------------------------------------------------------------------------
 
@@ -382,7 +434,7 @@ function productionSources(root: string): string[] {
   return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
     const path = join(root, entry.name);
     if (entry.isDirectory()) return productionSources(path);
-    if (!entry.isFile() || !['.ts', '.tsx', '.vue'].includes(extname(entry.name))) return [];
+    if (!entry.isFile() || !['.ts', '.tsx', '.vue', '.css'].includes(extname(entry.name))) return [];
     if (/\.(?:test|spec)\.[^.]+$/.test(entry.name)) return [];
     return [path];
   });
@@ -406,6 +458,9 @@ function stripScriptComments(text: string): string {
 }
 
 function parseSource(content: string, path: string): ParsedSource {
+  if (extname(path) === '.css') {
+    return { path, template: null, styles: [{ content, lineOffset: 0 }], scripts: [] };
+  }
   if (extname(path) !== '.vue') {
     return { path, template: null, styles: [], scripts: [{ content, lineOffset: 0 }] };
   }
@@ -904,6 +959,141 @@ function contrastMissesIn(source: ParsedSource): Omit<Violation, 'file'>[] {
   }));
 }
 
+const ACCENT_TEXT_DECLARATION = /(?<![-\w])color\s*:\s*[^;{}]*var\(\s*--accent-primary\b/g;
+const ACCENT_TEXT_UTILITY = /(?<![-\w])(?:text-accent-primary|text-\[(?:color:)?var\(--accent-primary\)\])(?![-\w])/g;
+
+function accentTextIn(source: ParsedSource): Omit<Violation, 'file'>[] {
+  const fix = 'use --text-accent (text-accent in Tailwind); --accent-primary is a fill';
+  const fromStyles = source.styles
+    .map((block) => ({ ...block, content: stripCssComments(block.content) }))
+    .flatMap((block) => matchesIn(block, ACCENT_TEXT_DECLARATION, () => ({
+      rule: 'accent-text' as const,
+      detail: 'color set from --accent-primary',
+      fix,
+    })));
+  if (!source.template) return fromStyles;
+  const template = { ...source.template, content: stripHtmlComments(source.template.content) };
+  return [
+    ...fromStyles,
+    ...matchesIn(template, ACCENT_TEXT_UTILITY, (match) => ({
+      rule: 'accent-text',
+      detail: `text colour utility ${match[0]}`,
+      fix,
+    })),
+  ];
+}
+
+/** An IconButton whose slot holds bare text: a typed glyph instead of an icon. */
+const ICON_BUTTON_ELEMENT = /<IconButton\b(?:"[^"]*"|'[^']*'|[^'">])*>([\s\S]*?)<\/IconButton>/g;
+
+function glyphIconButtonsIn(source: ParsedSource): Omit<Violation, 'file'>[] {
+  if (!source.template) return [];
+  const template = { ...source.template, content: stripHtmlComments(source.template.content) };
+  return matchesIn(template, ICON_BUTTON_ELEMENT, (match) => {
+    const inner = (match[1] ?? '').trim();
+    // Markup or an interpolation is an icon component or a computed label; a
+    // letter or digit is a text label (the editor's S / M / L sizes).
+    if (inner === '' || inner.includes('<') || inner.includes('{{') || /[\p{L}\p{N}]/u.test(inner)) return null;
+    return {
+      rule: 'glyph-icon-button',
+      detail: `IconButton holds the text glyph ${inner}`,
+      fix: 'use <AppIcon :icon="…" /> with a Lucide icon — see STYLEGUIDE.md § Icons',
+    };
+  });
+}
+
+// `var(--name)` without a fallback. Tailwind's own `--tw-*` are generated.
+const TOKEN_REFERENCE = /var\(\s*(--[\w-]+)\s*\)/g;
+// A declaration (`--x:` in CSS, `'--x':` as a style-object key) or a real
+// write (`setProperty('--x', …)`). A bare quoted name, as in
+// `getPropertyValue('--typo')`, defines nothing.
+const TOKEN_DEFINITION = /(?:^|[\s;{,'"`])(--[\w-]+)['"`]?\s*:/g;
+// `setProperty('--x', …)` and a `['--x', value]` pair handed to such a writer.
+const TOKEN_SET_PROPERTY = /(?:\.setProperty\(|\[)\s*['"`](--[\w-]+)['"`]\s*,/g;
+
+function tokensDeclaredIn(content: string): string[] {
+  return [
+    ...[...content.matchAll(TOKEN_DEFINITION)].map((match) => String(match[1])),
+    ...[...content.matchAll(TOKEN_SET_PROPERTY)].map((match) => String(match[1])),
+  ];
+}
+
+function declaredTokens(): Set<string> {
+  const declared = new Set<string>();
+  const read = (root: string) => {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const path = join(root, entry.name);
+      if (entry.isDirectory()) read(path);
+      else if (/\.(?:vue|css|ts)$/.test(entry.name) && !/\.(?:test|spec)\./.test(entry.name)) {
+        for (const name of tokensDeclaredIn(readFileSync(path, 'utf8'))) declared.add(name);
+      }
+    }
+  };
+  read(SOURCE_ROOT);
+  return declared;
+}
+
+const DECLARED_TOKENS = declaredTokens();
+
+function undefinedTokensIn(source: ParsedSource, declared = DECLARED_TOKENS): Omit<Violation, 'file'>[] {
+  const blocks = [
+    ...(source.template ? [{ ...source.template, content: stripHtmlComments(source.template.content) }] : []),
+    ...source.styles.map((block) => ({ ...block, content: stripCssComments(block.content) })),
+    ...source.scripts.map((block) => ({ ...block, content: stripScriptComments(block.content) })),
+  ];
+  return blocks.flatMap((block) => matchesIn(block, TOKEN_REFERENCE, (match) => {
+    const name = String(match[1]);
+    if (declared.has(name) || name.startsWith('--tw-')) return null;
+    return {
+      rule: 'undefined-token',
+      detail: `var(${name}) is declared nowhere`,
+      fix: 'use a token from src/styles/tokens.css — an unknown one silently drops the declaration',
+    };
+  }));
+}
+
+// An error variable turned into text by hand. Names are the ones a catch
+// clause or a rejected promise gets here.
+const ERROR_NAMES = 'err|error|e|cause|reason|failure|caught';
+const ERROR_TEXT_EXPRESSION = new RegExp([
+  `(?<![.\\w])(?:${ERROR_NAMES})\\.message\\b`,
+  '\\(\\s*\\w+\\s+as\\s+Error\\s*\\)\\.message\\b',
+  `(?<![.\\w])String\\(\\s*(?:${ERROR_NAMES})\\s*\\)`,
+  '\\$\\{\\s*(?:err|error|cause)\\s*\\}',
+].join('|'), 'g');
+// The text only matters where a reader sees it: a toast, a translated
+// message, an interpolation, or a status/error field. Logging and control
+// flow (`console.warn(err.message)`, `err instanceof Error ? retry(err) : …`)
+// are not it.
+const DISPLAY_SINK = /\btoast\w*\b|(?<![.\w])\$?t\(|\{\{|\b\w*(?:status|error|message|label|notice|banner|detail|text)\w*(?:\.value)?\s*=(?!=)/i;
+
+function reachesDisplay(block: Block, index: number): boolean {
+  const lines = block.content.slice(0, index).split('\n');
+  const rest = block.content.slice(index).split('\n')[0] ?? '';
+  const own = `${lines.at(-1) ?? ''}${rest}`;
+  if (/\bconsole\./.test(own)) return false;
+  // A multi-line call: the sink may open one or two lines above.
+  const window = [...lines.slice(-3, -1), own].join('\n');
+  if (/\bconsole\./.test(lines.slice(-3, -1).join('\n')) && !DISPLAY_SINK.test(own)) return false;
+  return DISPLAY_SINK.test(window);
+}
+
+function errorTextIn(source: ParsedSource): Omit<Violation, 'file'>[] {
+  if (ERROR_TEXT_HOMES.has(repoPath(source.path))) return [];
+  const blocks = [
+    ...(source.template ? [{ ...source.template, content: stripHtmlComments(source.template.content) }] : []),
+    ...source.scripts.map((block) => ({ ...block, content: stripScriptComments(block.content) })),
+  ];
+  return blocks.flatMap((block) => matchesIn(block, ERROR_TEXT_EXPRESSION, (match) => {
+    if (!reachesDisplay(block, match.index ?? 0)) return null;
+    return {
+      rule: 'error-text' as const,
+      detail: `error turned into text by hand: ${match[0]}`,
+      fix: 'use backendErrorLabel(err) from @/utils/backendErrorLabels — it translates backend keys',
+    };
+  }));
+}
+
 const SCANS: Record<Rule, (source: ParsedSource) => Omit<Violation, 'file'>[]> = {
   'raw-color': (source) => [...rawColorsIn(source), ...keywordColorsIn(source)],
   'palette-class': paletteClassesIn,
@@ -914,6 +1104,10 @@ const SCANS: Record<Rule, (source: ParsedSource) => Omit<Violation, 'file'>[]> =
   'motion-literal': motionLiteralsIn,
   'focus-suppression': focusSuppressionsIn,
   contrast: contrastMissesIn,
+  'accent-text': accentTextIn,
+  'error-text': errorTextIn,
+  'glyph-icon-button': glyphIconButtonsIn,
+  'undefined-token': (source) => undefinedTokensIn(source),
 };
 
 function violationsIn(source: ParsedSource, rule: Rule, raw: string): Violation[] {
@@ -931,6 +1125,21 @@ function violationsInSource(content: string, path: string, rule: Rule): Violatio
   return violationsIn(parseSource(content, path), rule, content);
 }
 
+// Rules that watch more than what a user looks at: error text is built in
+// stores and composables too.
+const ERROR_TEXT_ROOTS = [
+  ...GUARDED_ROOTS,
+  join(SOURCE_ROOT, 'stores'),
+  join(SOURCE_ROOT, 'composables'),
+  join(SOURCE_ROOT, 'utils'),
+  join(SOURCE_ROOT, 'bootstrap.ts'),
+];
+
+function sourcesUnder(roots: string[]): string[] {
+  return roots.flatMap((root) => (statSync(root).isDirectory() ? productionSources(root) : [root]))
+    .filter((path) => extname(path) !== '.css');
+}
+
 /*
  * One parse per file, shared by all six scans: parsing the 132 guarded SFCs
  * costs ~0.2 s, doing it six times would not. The scans themselves are plain
@@ -938,14 +1147,19 @@ function violationsInSource(content: string, path: string, rule: Rule): Violatio
  * one helps.
  */
 function allViolations(): Violation[] {
-  const rules = Object.keys(SCANS) as Rule[];
-  return GUARDED_ROOTS
-    .flatMap(productionSources)
-    .flatMap((path) => {
-      const content = readFileSync(path, 'utf8');
-      const source = parseSource(content, path);
-      return rules.flatMap((rule) => violationsIn(source, rule, content));
-    })
+  const rules = (Object.keys(SCANS) as Rule[]).filter((rule) => rule !== 'error-text');
+  const scan = (path: string, scanned: Rule[]) => {
+    const content = readFileSync(path, 'utf8');
+    const source = parseSource(content, path);
+    // Component-owned stylesheets are held to the accent rule only; the other
+    // rules' budgets were counted on SFCs.
+    const applicable = extname(path) === '.css' ? scanned.filter((rule) => rule === 'accent-text') : scanned;
+    return applicable.flatMap((rule) => violationsIn(source, rule, content));
+  };
+  return [
+    ...GUARDED_ROOTS.flatMap(productionSources).flatMap((path) => scan(path, rules)),
+    ...sourcesUnder(ERROR_TEXT_ROOTS).flatMap((path) => scan(path, ['error-text'])),
+  ]
     .map((entry) => ({ ...entry, file: repoPath(entry.file) }));
 }
 
@@ -1222,6 +1436,127 @@ describe('design system: the focus ring is not switched off silently', () => {
   });
 });
 
+describe('design system: petrol text uses --text-accent', () => {
+  guardTheList('accent-text', KNOWN_ACCENT_TEXT, MAX_KNOWN_ACCENT_TEXT);
+
+  it('reports the fill used as ink and leaves fills and the text token alone', () => {
+    const path = join(SOURCE_ROOT, 'views', 'Example.vue');
+    const source = [
+      '<template>',
+      '  <p class="text-accent-primary hover:text-accent-primary">no</p>',
+      '  <p class="text-accent bg-accent-primary text-[var(--accent-primary)]">mixed</p>',
+      '</template>',
+      '<style scoped>',
+      '.ok { color: var(--text-accent); background: var(--accent-primary); border-color: var(--accent-primary); }',
+      '.bad { color: var(--accent-primary); }',
+      '.mixed { color: color-mix(in srgb, var(--accent-primary) 80%, white); }',
+      '.dot { background-color: var(--accent-primary); }',
+      '</style>',
+    ].join('\n');
+
+    expect(violationsInSource(source, path, 'accent-text').map((entry) => entry.line))
+      .toEqual([7, 8, 2, 2, 3]);
+  });
+
+  it('reads standalone component stylesheets too', () => {
+    const path = join(SOURCE_ROOT, 'components', 'settings', 'example.css');
+    const source = '.ok { color: var(--text-accent); }\n.bad { color: var(--accent-primary); }\n';
+
+    expect(violationsInSource(source, path, 'accent-text').map((entry) => entry.line)).toEqual([2]);
+  });
+});
+
+describe('design system: error text goes through backendErrorLabel', () => {
+  guardTheList('error-text', KNOWN_ERROR_TEXT, MAX_KNOWN_ERROR_TEXT);
+
+  it('reports hand-made error text and leaves the helper alone', () => {
+    const path = join(SOURCE_ROOT, 'views', 'Example.vue');
+    const source = [
+      '<script setup lang="ts">',
+      'try { run(); } catch (err) {',
+      "  toast.error(t('failed', { error: String(err) }));",
+      "  toast.error(t('failed', { error: err instanceof Error ? err.message : '' }));",
+      "  toast.error(`failed: ${err}`);",
+      "  status.value = (err as Error).message;",
+      "  toast.error(t('failed', { error: backendErrorLabel(err) }));",
+      "  const month = String(date.getMonth());",
+      '}',
+      '</script>',
+    ].join('\n');
+
+    expect(violationsInSource(source, path, 'error-text').map((entry) => entry.line))
+      .toEqual([3, 4, 5, 6]);
+  });
+
+  it('leaves logging and control flow alone, and catches a bare e', () => {
+    const path = join(SOURCE_ROOT, 'views', 'Example.vue');
+    const source = [
+      '<script setup lang="ts">',
+      'try { run(); } catch (err) {',
+      '  console.warn(err.message);',
+      '  err instanceof Error ? retry(err) : abort();',
+      '}',
+      'try { run(); } catch (e) { toast.error(String(e)); }',
+      '</script>',
+    ].join('\n');
+
+    expect(violationsInSource(source, path, 'error-text').map((entry) => entry.line)).toEqual([6]);
+  });
+});
+
+describe('design system: an IconButton holds an icon, not a glyph', () => {
+  guardTheList('glyph-icon-button', KNOWN_GLYPH_ICON_BUTTONS, MAX_KNOWN_GLYPH_ICON_BUTTONS);
+
+  it('reports typed glyphs and leaves icons alone', () => {
+    const path = join(SOURCE_ROOT, 'views', 'Example.vue');
+    const source = [
+      '<template>',
+      '  <IconButton :title="t(\'close\')" @click="close">✕</IconButton>',
+      '  <IconButton :title="t(\'close\')" @click="a > b ? c() : d()">×</IconButton>',
+      '  <IconButton :title="t(\'close\')"><AppIcon :icon="X" /></IconButton>',
+      '  <IconButton :title="t(\'close\')">{{ count }}</IconButton>',
+      '</template>',
+    ].join('\n');
+
+    expect(violationsInSource(source, path, 'glyph-icon-button').map((entry) => entry.detail)).toEqual([
+      'IconButton holds the text glyph ✕',
+      'IconButton holds the text glyph ×',
+    ]);
+  });
+});
+
+describe('design system: custom properties exist', () => {
+  guardTheList('undefined-token', KNOWN_UNDEFINED_TOKENS, MAX_KNOWN_UNDEFINED_TOKENS);
+
+  it('collects declarations and setProperty writes, not any quoted name', () => {
+    const content = [
+      '.a { --decl: 1px; }',
+      "const style = { '--keyed': '2px' };",
+      "el.style.setProperty('--written', '3px');",
+      "const pair = [['--paired', '4px']];",
+      "const read = getComputedStyle(el).getPropertyValue('--typo');",
+      "const label = '--also-not-a-token';",
+    ].join('\n');
+
+    expect(tokensDeclaredIn(content).sort()).toEqual(['--decl', '--keyed', '--paired', '--written']);
+  });
+
+  it('reports an unknown token and leaves declared ones, fallbacks and Tailwind internals alone', () => {
+    const path = join(SOURCE_ROOT, 'views', 'Example.vue');
+    const source = [
+      '<template><div class="a" /></template>',
+      '<style scoped>',
+      '.a { gap: var(--space-2); padding: var(--space-sm); margin: var(--local, 4px); }',
+      '.b { --local: 1px; width: var(--local); transform: var(--tw-translate-x); }',
+      '</style>',
+    ].join('\n');
+    const declared = new Set(['--space-sm']);
+
+    expect(undefinedTokensIn(parseSource(source, path), declared).map((entry) => entry.detail))
+      .toEqual(['var(--space-2) is declared nowhere', 'var(--local) is declared nowhere']);
+  });
+});
+
 describe('design system: text on a self-declared surface stays readable', () => {
   guardTheList('contrast', KNOWN_CONTRAST_MISSES, MAX_KNOWN_CONTRAST_MISSES);
 
@@ -1363,5 +1698,24 @@ describe('design system: there is one focus trap', () => {
     }));
 
     expect(focusTrapsIn(sources)).toEqual([FOCUS_TRAP_HOME]);
+  });
+});
+
+describe('design system: scripted scrolls respect reduced motion', () => {
+  const SMOOTH = /behavior\s*:\s*['"]smooth['"]/;
+  const HOME = 'src/utils/scrollBehavior.ts';
+
+  it('recognises an explicit smooth scroll', () => {
+    expect(SMOOTH.test("el.scrollIntoView({ behavior: 'smooth' })")).toBe(true);
+    expect(SMOOTH.test('el.scrollIntoView({ behavior: scrollBehavior() })')).toBe(false);
+  });
+
+  it('keeps `behavior: "smooth"` in scrollBehavior() only', () => {
+    const offenders = sourcesUnder([SOURCE_ROOT])
+      .filter((path) => repoPath(path) !== HOME)
+      .filter((path) => SMOOTH.test(stripScriptComments(readFileSync(path, 'utf8'))))
+      .map(repoPath);
+
+    expect(offenders, 'use scrollBehavior() from @/utils/scrollBehavior').toEqual([]);
   });
 });

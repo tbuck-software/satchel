@@ -21,6 +21,7 @@
     }
   },
   "errors": {
+    "backendUnknown": "Unknown backend error",
     "inlineImageUnavailable": "Image unavailable"
   },
   "mail": {
@@ -58,6 +59,8 @@
       "saveEllipsis": "Save…",
       "saveFailed": "Could not save the attachment: {error}",
       "saved": "{filename} saved.",
+      "shareDropped": "{count} earlier shares could not be kept and were dropped.",
+      "shareOmitted": "{count} more shared files were not attached.",
       "showInFolder": "Show in folder",
       "tooLarge": "“{name}” is larger than {limit}.",
       "totalExceeded": "Total size exceeded: “{name}” no longer fits the {limit} budget ({used} already in use).",
@@ -204,6 +207,10 @@
         "keywords": "file move folder topic label",
         "label": "File in a folder or topic"
       },
+      "followUp": {
+        "keywords": "follow up reminder nudge",
+        "label": "Set a follow-up"
+      },
       "forward": {
         "keywords": "forward",
         "label": "Forward"
@@ -268,6 +275,10 @@
         "keywords": "print paper pdf",
         "label": "Print conversation"
       },
+      "priority": {
+        "keywords": "priority important urgent",
+        "label": "Mark as priority / remove priority"
+      },
       "reply": {
         "keywords": "reply",
         "label": "Reply"
@@ -307,10 +318,6 @@
       "toggleSelection": {
         "keywords": "select toggle",
         "label": "Toggle selection"
-      },
-      "translateMessage": {
-        "keywords": "translate translation deepl language original",
-        "label": "Translate message"
       },
       "trash": {
         "keywords": "delete trash",

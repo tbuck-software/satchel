@@ -28,6 +28,9 @@ pub struct RuleDto {
     /// Forwards left to the server because the rule ran there when the mail
     /// arrived.
     pub server_forward_skips: i64,
+    /// The person chose to run the rule at the Gmail or Outlook provider, in
+    /// addition to here. Sieve accounts ignore it.
+    pub run_on_server: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -44,6 +47,8 @@ pub struct UpsertRuleInput {
     pub priority: i64,
     #[serde(default)]
     pub account_id: Option<String>,
+    #[serde(default)]
+    pub run_on_server: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +70,7 @@ struct RuleRow {
     priority: i64,
     account_id: Option<String>,
     forward_paused_at: Option<String>,
+    run_on_server: i64,
 }
 
 impl RuleRow {
@@ -81,7 +87,7 @@ impl RuleRow {
 }
 
 const RULE_COLUMNS: &str = "id, name, description, trigger_type, trigger_config, actions, \
-    is_active, priority, account_id, forward_paused_at";
+    is_active, priority, account_id, forward_paused_at, run_on_server";
 
 #[derive(Debug, Default, FromRow)]
 struct ThreadRuleContext {
@@ -140,7 +146,8 @@ pub async fn upsert_rule(
     pool: tauri::State<'_, SqlitePool>,
     input: UpsertRuleInput,
 ) -> CommandResult<RuleDto> {
-    let rule = upsert_rule_inner(pool.inner(), input).await?;
+    let queue = crate::sync::queue_worker::app_queue();
+    let rule = upsert_rule_queued(pool.inner(), &queue, input).await?;
     spawn_server_rules_push(pool.inner().clone());
     Ok(rule)
 }
@@ -167,12 +174,47 @@ pub(crate) fn spawn_server_rules_push(pool: SqlitePool) {
     });
 }
 
+/// Save a rule and queue the server-rules sync of every Gmail or Outlook
+/// account that holds copies, in one transaction: the change and the request
+/// to carry it out are both durable or neither is.
+pub async fn upsert_rule_queued(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    input: UpsertRuleInput,
+) -> Result<RuleDto, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let rule = upsert_rule_in(&mut tx, input).await?;
+    satchel_core::server_rules::remote::store::request_sync_for_changed_rules_in_transaction(
+        &mut tx, queue,
+    )
+    .await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    queue.wake_worker();
+    Ok(rule)
+}
+
 pub async fn upsert_rule_inner(
     pool: &SqlitePool,
+    input: UpsertRuleInput,
+) -> Result<RuleDto, String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let rule = upsert_rule_in(&mut tx, input).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(rule)
+}
+
+async fn upsert_rule_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     mut input: UpsertRuleInput,
 ) -> Result<RuleDto, String> {
     validate_rule(&mut input)?;
-    validate_rule_targets(pool, &input).await?;
+    validate_rule_targets(tx, &input).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let id = input
         .id
@@ -181,10 +223,15 @@ pub async fn upsert_rule_inner(
     let trigger_config =
         serde_json::to_string(&input.trigger_config).map_err(|err| err.to_string())?;
     let actions = serde_json::to_string(&input.actions).map_err(|err| err.to_string())?;
+    let was_on: Option<i64> = sqlx::query_scalar("SELECT run_on_server FROM rules WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|err| err.to_string())?;
 
     sqlx::query(
-        "INSERT INTO rules (id, name, description, is_active, priority, trigger_type, trigger_config, actions, account_id, last_triggered, trigger_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+        "INSERT INTO rules (id, name, description, is_active, priority, trigger_type, trigger_config, actions, account_id, run_on_server, last_triggered, trigger_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              description = excluded.description,
@@ -194,6 +241,7 @@ pub async fn upsert_rule_inner(
              trigger_config = excluded.trigger_config,
              actions = excluded.actions,
              account_id = excluded.account_id,
+             run_on_server = excluded.run_on_server,
              updated_at = excluded.updated_at",
     )
     .bind(&id)
@@ -205,11 +253,20 @@ pub async fn upsert_rule_inner(
     .bind(&trigger_config)
     .bind(&actions)
     .bind(&input.account_id)
+    .bind(i64::from(input.run_on_server))
     .bind(&now)
     .bind(&now)
-    .execute(pool)
+    .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
+    // Choosing the rule anew lifts a "stop managing" the person gave earlier.
+    if input.run_on_server && was_on != Some(1) {
+        sqlx::query("DELETE FROM provider_rule_links WHERE rule_id = ? AND conflict = 'released'")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
 
     Ok(RuleDto {
         id,
@@ -223,20 +280,33 @@ pub async fn upsert_rule_inner(
         account_id: input.account_id,
         forward_paused_at: None,
         server_forward_skips: 0,
+        run_on_server: input.run_on_server,
     })
 }
 
 #[tauri::command]
 pub async fn delete_rule(pool: tauri::State<'_, SqlitePool>, rule_id: String) -> CommandResult<()> {
+    let queue = crate::sync::queue_worker::app_queue();
+    let mut tx = pool
+        .inner()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
     let changed = sqlx::query("DELETE FROM rules WHERE id = ?")
         .bind(rule_id.trim())
-        .execute(pool.inner())
+        .execute(&mut *tx)
         .await
         .map_err(|err| err.to_string())?
         .rows_affected();
     if changed == 0 {
         return Err("rule not found".into());
     }
+    satchel_core::server_rules::remote::store::request_sync_for_changed_rules_in_transaction(
+        &mut tx, &queue,
+    )
+    .await?;
+    tx.commit().await.map_err(|err| err.to_string())?;
+    queue.wake_worker();
     spawn_server_rules_push(pool.inner().clone());
     Ok(())
 }
@@ -399,6 +469,10 @@ async fn run_rules_for_thread_tx(
         }
         let actions = serde_json::from_str::<Vec<String>>(&row.actions).unwrap_or_default();
         for action in actions {
+            // Rules stored before ADR 0024 may still carry a tag action.
+            if satchel_core::rules::is_removed_action(&action) {
+                continue;
+            }
             match RuleAction::parse(&action) {
                 Some(RuleAction::MoveToFolder(folder_id)) => {
                     if chosen_move.is_some() {
@@ -762,10 +836,11 @@ fn to_rule_dto(row: RuleRow) -> RuleDto {
         account_id: row.account_id,
         forward_paused_at: row.forward_paused_at,
         server_forward_skips: 0,
+        run_on_server: row.run_on_server == 1,
     }
 }
 
-fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
+pub(crate) fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
     input.name = input.name.trim().to_string();
     if input.name.is_empty() || input.name.chars().count() > 160 {
         return Err("rule name must contain 1 to 160 characters".to_string());
@@ -810,7 +885,14 @@ fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
             validate_plain_value(value.trim(), 500, key)?;
         }
     }
-    if input.actions.is_empty() || input.actions.len() > 20 {
+    // Retired kinds (ADR 0024) are dropped, and a rule left without any action
+    // stays as an inert rule; one that never had an action is still refused.
+    let before = input.actions.len();
+    input
+        .actions
+        .retain(|action| !satchel_core::rules::is_removed_action(action));
+    let retired = input.actions.len() != before;
+    if (input.actions.is_empty() && !retired) || input.actions.len() > 20 {
         return Err("rule requires between 1 and 20 actions".to_string());
     }
     for action in &mut input.actions {
@@ -839,11 +921,14 @@ fn validate_rule(input: &mut UpsertRuleInput) -> Result<(), String> {
 /// What a rule names in the database: its account, the folder it moves to
 /// (one of that account's, not the Inbox), and a forward address that is not
 /// one of Satchel's own.
-async fn validate_rule_targets(pool: &SqlitePool, input: &UpsertRuleInput) -> Result<(), String> {
+pub(crate) async fn validate_rule_targets(
+    conn: &mut sqlx::SqliteConnection,
+    input: &UpsertRuleInput,
+) -> Result<(), String> {
     if let Some(account_id) = input.account_id.as_deref() {
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM accounts WHERE id = ?")
             .bind(account_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|error| error.to_string())?;
         if exists.is_none() {
@@ -861,7 +946,7 @@ async fn validate_rule_targets(pool: &SqlitePool, input: &UpsertRuleInput) -> Re
                 )
                 .bind(&folder_id)
                 .bind(account_id)
-                .fetch_optional(pool)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(|error| error.to_string())?;
                 match kind {
@@ -872,7 +957,7 @@ async fn validate_rule_targets(pool: &SqlitePool, input: &UpsertRuleInput) -> Re
                     Some(_) => {}
                 }
             }
-            RuleAction::Forward { to, .. } if is_own_address(pool, &to).await? => {
+            RuleAction::Forward { to, .. } if is_own_address(&mut *conn, &to).await? => {
                 return Err("backend.errors.rules.actionsInvalid".to_string());
             }
             _ => {}
@@ -903,8 +988,6 @@ fn validate_action(action: &str) -> Result<(), String> {
             category,
             "personal" | "updates" | "promotions" | "social" | "none"
         )
-    } else if let Some(tag) = action.strip_prefix("add_tag:") {
-        !tag.trim().is_empty() && tag.chars().count() <= 80 && !tag.chars().any(char::is_control)
     } else {
         match RuleAction::parse(action) {
             Some(RuleAction::MarkRead | RuleAction::Star) => true,
@@ -1062,34 +1145,6 @@ async fn apply_action(
         .await?;
         return Ok(());
     }
-    if let Some(tag) = action.strip_prefix("add_tag:") {
-        let tag = tag.trim().to_lowercase();
-        let tag_id = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM tags WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1",
-        )
-        .bind(&tag)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?
-        .unwrap_or_else(|| format!("tag-{}", uuid::Uuid::new_v4()));
-        sqlx::query(
-            "INSERT INTO tags (id, name, is_system, sort_order) VALUES (?, ?, 0, 0) ON CONFLICT(id) DO NOTHING",
-        )
-        .bind(&tag_id)
-        .bind(&tag)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
-        sqlx::query(
-            "INSERT INTO thread_tags (thread_id, tag_id) VALUES (?, ?) ON CONFLICT(thread_id, tag_id) DO NOTHING",
-        )
-        .bind(thread_id)
-        .bind(tag_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
-        return Ok(());
-    }
     Err(format!("unsupported rule action: {action}"))
 }
 
@@ -1100,7 +1155,7 @@ mod tests {
     use sqlx::SqlitePool;
 
     const CONFIG: &str = r#"{"from_contains":"billing@"}"#;
-    const ACTIONS: &str = r#"["add_tag:billing"]"#;
+    const ACTIONS: &str = r#"["set_priority:2"]"#;
 
     /// One IMAP account, one rule, one newly received inbox message waiting
     /// for the ingest rules, and the account's server running that rule.
@@ -1161,11 +1216,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 1);
-        let tagged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM thread_tags")
+        let priority: i64 = sqlx::query_scalar("SELECT priority FROM threads WHERE id = 'th'")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(tagged, 1);
+        assert_eq!(priority, 2);
     }
 
     /// One IMAP account with an Inbox message from billing@ that waits for
@@ -1252,6 +1307,86 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count(&pool, FORWARDS).await, 1, "keyed by Message-ID");
+    }
+
+    #[tokio::test]
+    async fn a_stored_legacy_tag_action_is_skipped_and_the_rest_runs() {
+        let pool = seeded(&[("old", r#"["add_tag:billing", "star"]"#, None)]).await;
+        let applied = super::run_rules_for_thread_inner(&pool, "th")
+            .await
+            .unwrap();
+        assert_eq!(applied, vec!["Rule old: star".to_string()]);
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM thread_tags").await,
+            0,
+            "nothing writes tags any more"
+        );
+    }
+
+    #[tokio::test]
+    async fn choosing_a_rule_for_the_provider_anew_lifts_a_stop_managing() {
+        let pool = seeded(&[]).await;
+        let queue = satchel_core::sync::queue::SyncQueue::new();
+        let input = |on: bool| super::UpsertRuleInput {
+            id: Some("r".into()),
+            name: "R".into(),
+            description: None,
+            trigger_type: "on_receive".into(),
+            trigger_config: serde_json::json!({"from_contains": "a@x.test"}),
+            actions: vec!["star".into()],
+            is_active: true,
+            priority: 0,
+            account_id: Some("acc".into()),
+            run_on_server: on,
+        };
+        super::upsert_rule_queued(&pool, &queue, input(true))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, conflict, updated_at) VALUES ('acc', 'r', 'released', '')")
+            .execute(&pool).await.unwrap();
+        let released = || {
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM provider_rule_links WHERE conflict = 'released'",
+            )
+        };
+        // Saving the rule while it stays chosen does not lift it.
+        super::upsert_rule_queued(&pool, &queue, input(true))
+            .await
+            .unwrap();
+        assert_eq!(released().await, 1);
+        // Off, then on again: chosen anew.
+        super::upsert_rule_queued(&pool, &queue, input(false))
+            .await
+            .unwrap();
+        assert_eq!(released().await, 1);
+        super::upsert_rule_queued(&pool, &queue, input(true))
+            .await
+            .unwrap();
+        assert_eq!(released().await, 0);
+    }
+
+    #[test]
+    fn validation_drops_retired_actions_and_keeps_a_tag_only_rule_inert() {
+        let input = |actions: &[&str]| super::UpsertRuleInput {
+            id: None,
+            name: "Old".into(),
+            description: None,
+            trigger_type: "on_receive".into(),
+            trigger_config: serde_json::json!({"from_contains": "x"}),
+            actions: actions.iter().map(|a| a.to_string()).collect(),
+            is_active: false,
+            priority: 0,
+            account_id: None,
+            run_on_server: false,
+        };
+        let mut mixed = input(&["add_tag:billing", "forward:a@example.test"]);
+        super::validate_rule(&mut mixed).unwrap();
+        assert_eq!(mixed.actions, vec!["forward:a@example.test"]);
+        let mut only = input(&["add_tag:billing"]);
+        super::validate_rule(&mut only).unwrap();
+        assert!(only.actions.is_empty());
+        assert!(super::validate_rule(&mut input(&[])).is_err());
     }
 
     #[tokio::test]
@@ -1552,6 +1687,7 @@ mod tests {
                 is_active: rule.is_active,
                 priority: rule.priority,
                 account_id: rule.account_id,
+                run_on_server: false,
             },
         )
         .await
@@ -1701,6 +1837,7 @@ mod tests {
             is_active: true,
             priority: 0,
             account_id: account.map(String::from),
+            run_on_server: false,
         };
         let error = |result: Result<super::RuleDto, String>| result.unwrap_err();
         assert_eq!(
@@ -1812,9 +1949,11 @@ mod tests {
     #[test]
     fn actions_reject_unknown_or_unsafe_values() {
         assert!(validate_action("set_state:done").is_ok());
-        assert!(validate_action("add_tag:rechnung").is_ok());
         assert!(validate_action("set_priority:9").is_err());
-        assert!(validate_action("add_tag:bad\nvalue").is_err());
+        assert!(
+            validate_action("add_tag:rechnung").is_err(),
+            "removed in ADR 0024"
+        );
         assert!(validate_action("shell:rm").is_err());
         assert!(validate_action("star").is_ok());
         assert!(validate_action("move_to_folder:folder-1").is_ok());

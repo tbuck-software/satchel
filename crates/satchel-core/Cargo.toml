@@ -19,7 +19,7 @@ test-support = []
 test-hooks = []
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 ammonia = "4.2.4"
 argon2 = "0.6"
 async-imap = { version = "0.11.2", default-features = false, features = ["runtime-tokio"] }
@@ -35,7 +35,6 @@ futures = "0.3"
 # Request bodies that report when their last byte reached the transport.
 http-body = "1"
 icalendar = "0.17"
-# Mail merge addresses: an internationalised domain is checked as its punycode form.
 idna = "1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "ring", "smtp-transport", "tokio1-rustls"] }
 postroom = { git = "https://github.com/tbuck-software/postroom.git", rev = "0a670a2b709d3ae2ed62a1ba2a3090b2a0748b58" }
@@ -46,8 +45,10 @@ postroom-imap = { git = "https://github.com/tbuck-software/postroom.git", rev = 
 # change with whatever OpenSSL a desktop happens to have installed. This does
 # not touch TLS — reqwest, sqlx and lettre stay rustls-only.
 openssl = { version = "=0.10.82", features = ["vendored"] }
-pgp = "0.20"
-rand = "0.8"
+pgp = "0.21"
+rand = "0.10"
+# pgp 0.21 is built on rand_core 0.6; its RNG arguments come from here.
+rand_core06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 ring = "0.17"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
@@ -66,9 +67,6 @@ ts-rs = { version = "=12.0.1", optional = true, features = ["serde-json-impl", "
 tokio-rustls = "0.26"
 tracing = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
-# Guesses a message's language locally, so Translate is offered only where it
-# helps. Trigram tables, no dictionaries, no network.
-whatlang = "0.18"
 
 # Desktop trusts a bundled root list; the app crate owns the platform plugins.
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]

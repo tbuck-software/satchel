@@ -32,20 +32,49 @@ use objc2_user_notifications::{
     UNMutableNotificationContent, UNNotification, UNNotificationAction,
     UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSound, UNTextInputNotificationAction, UNTextInputNotificationResponse,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+use crate::commands::notification_reply::{deliver_reply, BannerReply, ReplyBinding};
 
 /// Category the mail notifications register under. The quick actions hang off
 /// the category, not off the individual notification.
 const CATEGORY_MAIL: &str = "satchel.mail";
+/// Reply opens the composer (the chat composer for a chat); no text field.
+/// Used wherever a direct reply from the banner is not known to be safe.
+const CATEGORY_MAIL_COMPOSER: &str = "satchel.mail.composer";
+/// The same actions without Reply, for alerts from sources nobody can answer
+/// (feeds, webhooks): their senders are synthetic.
+const CATEGORY_MAIL_NO_REPLY: &str = "satchel.mail.noreply";
+/// Calendar reminders: no quick actions, but their own category so a click
+/// can tell them from mail.
+const CATEGORY_CALENDAR: &str = "satchel.calendar";
 
 const ACTION_ARCHIVE: &str = "satchel.archive";
 const ACTION_TRASH: &str = "satchel.trash";
 const ACTION_READ: &str = "satchel.read";
+/// Text-input action: the reply typed into the banner.
+const ACTION_REPLY: &str = "satchel.reply";
+/// Plain action: bring the app forward on the reply composer.
+const ACTION_REPLY_OPEN: &str = "satchel.reply.open";
 
 /// Key under which the thread id travels in the notification's `userInfo`.
 const USER_INFO_THREAD_ID: &str = "thread_id";
+/// The message the banner announces; a quick reply answers this one.
+const USER_INFO_MESSAGE_ID: &str = "message_id";
+/// The account the banner belongs to; a reply is checked against it.
+const USER_INFO_ACCOUNT_ID: &str = "account_id";
+/// The normalized address a direct reply from this banner is promised to go to.
+const USER_INFO_REPLY_TARGET: &str = "reply_target";
+/// Prefix of the request identifier, which names the message on banners
+/// delivered before `message_id` travelled in `userInfo`.
+const REQUEST_ID_PREFIX: &str = "satchel-mail:";
+/// `userInfo` keys of a calendar reminder: the event row (or occurrence) id and
+/// the occurrence's start.
+const USER_INFO_CALENDAR_EVENT: &str = "calendar_event_id";
+const USER_INFO_CALENDAR_OCCURRENCE: &str = "calendar_occurrence";
 
 /// Set once the delegate is installed. Delivery before that point would drop
 /// clicks on the floor, so [`deliver`] refuses to run until it is true.
@@ -145,7 +174,7 @@ pub fn init(app: AppHandle) {
         center.setDelegate(Some(protocol));
         std::mem::forget(delegate);
 
-        center.setNotificationCategories(&mail_category());
+        center.setNotificationCategories(&categories());
 
         let options = UNAuthorizationOptions::Alert
             | UNAuthorizationOptions::Sound
@@ -164,12 +193,23 @@ pub fn init(app: AppHandle) {
     }
 }
 
+/// Every category the app registers.
+fn categories() -> Retained<NSSet<UNNotificationCategory>> {
+    let calendar = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str(CATEGORY_CALENDAR),
+        &NSArray::from_retained_slice(&[]),
+        &NSArray::from_retained_slice(&[]),
+        UNNotificationCategoryOptions::empty(),
+    );
+    let [with_reply, with_composer, without_reply] = mail_categories();
+    NSSet::from_retained_slice(&[with_reply, with_composer, without_reply, calendar])
+}
+
 /// The quick actions shown on a mail notification.
 ///
-/// `Destructive` paints the delete action red; none of the three carry
-/// `Foreground`, so
+/// `Destructive` paints the delete action red; none carry `Foreground`, so
 /// acting on a mail never yanks the app in front of whatever the user is doing.
-fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
+fn mail_categories() -> [Retained<UNNotificationCategory>; 3] {
     let strings = crate::commands::ui_strings::current();
     let action = |id: &str, title: &str, options: UNNotificationActionOptions| {
         UNNotificationAction::actionWithIdentifier_title_options(
@@ -179,31 +219,53 @@ fn mail_category() -> Retained<NSSet<UNNotificationCategory>> {
         )
     };
 
-    let actions = NSArray::from_retained_slice(&[
-        action(
-            ACTION_ARCHIVE,
-            &strings.notification_archive,
-            UNNotificationActionOptions::empty(),
-        ),
-        action(
-            ACTION_READ,
-            &strings.notification_read,
-            UNNotificationActionOptions::empty(),
-        ),
-        action(
-            ACTION_TRASH,
-            &strings.notification_trash,
-            UNNotificationActionOptions::Destructive,
-        ),
-    ]);
-
-    let category = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
-        &NSString::from_str(CATEGORY_MAIL),
-        &actions,
-        &NSArray::from_retained_slice(&[]),
-        UNNotificationCategoryOptions::empty(),
+    let reply = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+        &NSString::from_str(ACTION_REPLY),
+        &NSString::from_str(&strings.notification_reply),
+        UNNotificationActionOptions::empty(),
+        &NSString::from_str(&strings.notification_reply_send),
+        &NSString::from_str(&strings.notification_reply_placeholder),
     );
-    NSSet::from_retained_slice(&[category])
+    let reply_open = action(
+        ACTION_REPLY_OPEN,
+        &strings.notification_reply,
+        UNNotificationActionOptions::Foreground,
+    );
+    let quick = || {
+        [
+            action(
+                ACTION_ARCHIVE,
+                &strings.notification_archive,
+                UNNotificationActionOptions::empty(),
+            ),
+            action(
+                ACTION_READ,
+                &strings.notification_read,
+                UNNotificationActionOptions::empty(),
+            ),
+            action(
+                ACTION_TRASH,
+                &strings.notification_trash,
+                UNNotificationActionOptions::Destructive,
+            ),
+        ]
+    };
+    let category = |id: &str, actions: &[Retained<UNNotificationAction>]| {
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            &NSString::from_str(id),
+            &NSArray::from_retained_slice(actions),
+            &NSArray::from_retained_slice(&[]),
+            UNNotificationCategoryOptions::empty(),
+        )
+    };
+
+    let [done, read, trash] = quick();
+    let with_reply = category(CATEGORY_MAIL, &[reply.into_super(), done, read, trash]);
+    let [done, read, trash] = quick();
+    let with_composer = category(CATEGORY_MAIL_COMPOSER, &[reply_open, done, read, trash]);
+    let [done, read, trash] = quick();
+    let without_reply = category(CATEGORY_MAIL_NO_REPLY, &[done, read, trash]);
+    [with_reply, with_composer, without_reply]
 }
 
 /// Outcome of one native delivery attempt.
@@ -226,8 +288,7 @@ pub fn refresh_category() {
     if !is_bundled() || !READY.load(Ordering::Acquire) {
         return;
     }
-    UNUserNotificationCenter::currentNotificationCenter()
-        .setNotificationCategories(&mail_category());
+    UNUserNotificationCenter::currentNotificationCenter().setNotificationCategories(&categories());
 }
 
 fn native_unavailable() -> Option<NativeDelivery> {
@@ -368,6 +429,8 @@ pub async fn deliver(
     account_id: &str,
     account_label: &str,
     sound: bool,
+    reply: BannerReply,
+    reply_target: Option<&str>,
 ) -> Result<NativeDelivery, String> {
     if let Some(unavailable) = native_unavailable() {
         return Ok(unavailable);
@@ -377,7 +440,11 @@ pub async fn deliver(
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        content.setCategoryIdentifier(&NSString::from_str(CATEGORY_MAIL));
+        content.setCategoryIdentifier(&NSString::from_str(match reply {
+            BannerReply::Direct => CATEGORY_MAIL,
+            BannerReply::Composer => CATEGORY_MAIL_COMPOSER,
+            BannerReply::Unavailable => CATEGORY_MAIL_NO_REPLY,
+        }));
         // One stack per account, as on Android; per-thread stacks flood the notification centre.
         content.setThreadIdentifier(&NSString::from_str(&format!("account:{account_id}")));
         if !account_label.is_empty() {
@@ -387,8 +454,22 @@ pub async fn deliver(
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
 
-        let keys = [&*NSString::from_str(USER_INFO_THREAD_ID)];
-        let values = [&*NSString::from_str(thread_id)];
+        let mut keys = vec![
+            NSString::from_str(USER_INFO_THREAD_ID),
+            NSString::from_str(USER_INFO_MESSAGE_ID),
+            NSString::from_str(USER_INFO_ACCOUNT_ID),
+        ];
+        let mut values = vec![
+            NSString::from_str(thread_id),
+            NSString::from_str(event_id),
+            NSString::from_str(account_id),
+        ];
+        if let Some(target) = reply_target {
+            keys.push(NSString::from_str(USER_INFO_REPLY_TARGET));
+            values.push(NSString::from_str(target));
+        }
+        let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
+        let values: Vec<&NSString> = values.iter().map(|value| &**value).collect();
         let user_info: Retained<NSDictionary> = unsafe {
             Retained::cast_unchecked(NSDictionary::from_slices::<NSString>(&keys, &values))
         };
@@ -398,7 +479,50 @@ pub async fn deliver(
 
         // Each mail has its own ID. Retrying the same outbox event replaces its banner.
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-            &NSString::from_str(&format!("satchel-mail:{event_id}")),
+            &NSString::from_str(&format!("{REQUEST_ID_PREFIX}{event_id}")),
+            &content,
+            None,
+        );
+        submit(request)
+    };
+    completion.await
+}
+
+/// Deliver a calendar reminder. Its `userInfo` names the event (the id of an
+/// occurrence already carries the occurrence) and the delegate opens it on click.
+/// `notification_id` is stable per reminder, so a retry replaces the banner.
+pub async fn deliver_calendar_reminder(
+    notification_id: i32,
+    title: &str,
+    body: &str,
+    event_id: &str,
+    occurrence: &str,
+) -> Result<NativeDelivery, String> {
+    if let Some(unavailable) = native_unavailable() {
+        return Ok(unavailable);
+    }
+    let completion = {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setCategoryIdentifier(&NSString::from_str(CATEGORY_CALENDAR));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let keys = [
+            &*NSString::from_str(USER_INFO_CALENDAR_EVENT),
+            &*NSString::from_str(USER_INFO_CALENDAR_OCCURRENCE),
+        ];
+        let values = [
+            &*NSString::from_str(event_id),
+            &*NSString::from_str(occurrence),
+        ];
+        let user_info: Retained<NSDictionary> = unsafe {
+            Retained::cast_unchecked(NSDictionary::from_slices::<NSString>(&keys, &values))
+        };
+        // SAFETY: the dictionary holds only property-list types, as the framework
+        // requires for `userInfo`.
+        unsafe { content.setUserInfo(&user_info) };
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&format!("satchel-calendar:{notification_id}")),
             &content,
             None,
         );
@@ -503,24 +627,91 @@ fn handle_response(response: &UNNotificationResponse) {
     };
 
     let user_info = response.notification().request().content().userInfo();
-    let key = NSString::from_str(USER_INFO_THREAD_ID);
-    let thread_id = user_info
-        .objectForKey(&key)
-        .and_then(|value| value.downcast::<NSString>().ok())
-        .map(|value| value.to_string());
+    let info_string = |name: &str| {
+        user_info
+            .objectForKey(&NSString::from_str(name))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string())
+    };
+    // SAFETY: reading framework string constants.
+    let default_action =
+        unsafe { objc2_user_notifications::UNNotificationDefaultActionIdentifier.to_string() };
+    if let Some(event_id) = info_string(USER_INFO_CALENDAR_EVENT).filter(|id| !id.is_empty()) {
+        if response.actionIdentifier().to_string() == default_action {
+            crate::commands::tray::show_main(app);
+            let starts_at = info_string(USER_INFO_CALENDAR_OCCURRENCE).filter(|at| !at.is_empty());
+            crate::commands::notification_navigation::focus_calendar_event(
+                app, event_id, starts_at,
+            );
+        }
+        return;
+    }
+    let thread_id = info_string(USER_INFO_THREAD_ID);
     let Some(thread_id) = thread_id.filter(|id| !id.is_empty()) else {
         return;
     };
 
+    let text_of = |key: &str| {
+        user_info
+            .objectForKey(&NSString::from_str(key))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|value| value.to_string())
+            .filter(|value| !value.is_empty())
+    };
+    // Banners from before the upgrade carry no message id; their request
+    // identifier is `satchel-mail:<message id>`. When both exist they must
+    // agree, or the banner was tampered with or mixed up.
+    let from_request = response
+        .notification()
+        .request()
+        .identifier()
+        .to_string()
+        .strip_prefix(REQUEST_ID_PREFIX)
+        .map(str::to_string);
+    let message_id = match (text_of(USER_INFO_MESSAGE_ID), from_request) {
+        (Some(info), Some(request)) if info != request => None,
+        (Some(info), _) => Some(info),
+        (None, request) => request,
+    };
+    let account_id = text_of(USER_INFO_ACCOUNT_ID);
+    let reply_target = text_of(USER_INFO_REPLY_TARGET);
+    let reply_text = response
+        .downcast_ref::<UNTextInputNotificationResponse>()
+        .map(|typed| typed.userText().to_string());
+
     let action = response.actionIdentifier().to_string();
-    // SAFETY: reading framework string constants.
-    let default_action =
-        unsafe { objc2_user_notifications::UNNotificationDefaultActionIdentifier.to_string() };
 
     match action.as_str() {
         ACTION_ARCHIVE => run_thread_action(app.clone(), thread_id, ThreadAction::Archive),
         ACTION_TRASH => run_thread_action(app.clone(), thread_id, ThreadAction::Trash),
         ACTION_READ => run_thread_action(app.clone(), thread_id, ThreadAction::MarkRead),
+        ACTION_REPLY => {
+            if let (Some(message_id), Some(text)) = (message_id, reply_text) {
+                let binding = ReplyBinding {
+                    message_id,
+                    thread_id,
+                    account_id,
+                    target: reply_target,
+                };
+                run_quick_reply(app.clone(), binding, text);
+            }
+        }
+        ACTION_REPLY_OPEN => match message_id {
+            Some(message_id) => run_open_reply(
+                app.clone(),
+                ReplyBinding {
+                    message_id,
+                    thread_id,
+                    account_id,
+                    target: None,
+                },
+            ),
+            // No verifiable message: the click is a plain open.
+            None => {
+                crate::commands::tray::show_main(app);
+                crate::commands::notification_navigation::focus_thread(app, thread_id);
+            }
+        },
         other if other == default_action => {
             crate::commands::tray::show_main(app);
             crate::commands::notification_navigation::focus_thread(app, thread_id);
@@ -545,8 +736,8 @@ enum ThreadAction {
 fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
     tauri::async_runtime::spawn(async move {
         use crate::commands::threads::{
-            archive_threads_inner, set_threads_read, trash_threads, ThreadIdsInput,
-            UpdateThreadsReadInput,
+            archive_threads_inner, committed_changes, set_threads_read, trash_threads,
+            ThreadIdsInput, UpdateThreadsReadInput,
         };
 
         let pool = app.state::<sqlx::SqlitePool>();
@@ -557,31 +748,34 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
             ThreadAction::Archive => {
                 archive_threads_inner(&pool, &state, ThreadIdsInput { thread_ids: ids })
                     .await
-                    .map(|_| ())
+                    .map(|outcome| committed_changes(&outcome.committed))
             }
             ThreadAction::Trash => trash_threads(pool, state, ThreadIdsInput { thread_ids: ids })
                 .await
-                .map(|_| ()),
-            ThreadAction::MarkRead => {
-                set_threads_read(
-                    pool,
-                    state,
-                    UpdateThreadsReadInput {
-                        thread_ids: ids,
-                        is_read: true,
-                    },
-                )
-                .await
-            }
+                .map(|receipt| committed_changes(&receipt.committed)),
+            ThreadAction::MarkRead => set_threads_read(
+                pool,
+                state,
+                UpdateThreadsReadInput {
+                    thread_ids: ids,
+                    is_read: true,
+                },
+            )
+            .await
+            .map(|()| Vec::new()),
         };
 
         match result {
-            Ok(()) => {
+            Ok(changes) => {
                 dismiss_threads(vec![thread_id.clone()]);
-                let _ = app.emit(
-                    "thread:updated",
-                    serde_json::json!({ "thread_id": thread_id }),
-                );
+                // Through the bus so webhooks and plugins hear it, with the
+                // state the operation committed. A read mark has no state.
+                let event = if changes.is_empty() {
+                    crate::events::bus::AppEvent::ThreadsUpdated(vec![thread_id.clone()])
+                } else {
+                    crate::events::bus::AppEvent::ThreadsChanged(changes)
+                };
+                app.state::<crate::AppState>().events.publish(event);
             }
             Err(err) => {
                 tracing::error!(target: "notify", "quick action failed: {err}");
@@ -602,5 +796,90 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
                 );
             }
         }
+    });
+}
+
+/// Queue the typed reply through the outbox (undo window applies), or save it
+/// as a draft when it cannot go out. Never sends directly, and the text never
+/// leaves this process as an event.
+fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
+    tauri::async_runtime::spawn(async move {
+        use crate::commands::notification_reply::ReplyOutcome;
+
+        let pool = app.state::<sqlx::SqlitePool>();
+        let state = app.state::<crate::AppState>();
+        let strings = crate::commands::ui_strings::current();
+        let failed = |label: &str| {
+            // macOS removed the banner on the click; without this the failure
+            // looks exactly like success.
+            crate::commands::notifications::show_notification(
+                &app,
+                &strings.notification_action_failed_title,
+                &strings
+                    .notification_action_not_applied_message
+                    .replace("{action}", label),
+            );
+        };
+        match deliver_reply(&app, &pool, &state, &binding, &text).await {
+            Ok(ReplyOutcome::Queued { thread_id }) => {
+                // The reply is already queued: a read-state failure is its own
+                // report and must not clear banners that still need attention.
+                let marked = crate::commands::threads::set_threads_read(
+                    pool,
+                    state,
+                    crate::commands::threads::UpdateThreadsReadInput {
+                        thread_ids: vec![thread_id.clone()],
+                        is_read: true,
+                    },
+                )
+                .await;
+                match marked {
+                    Ok(()) => dismiss_threads(vec![thread_id.clone()]),
+                    Err(err) => {
+                        tracing::warn!(target: "notify", "quick reply: mark read failed: {err}");
+                        failed(&strings.notification_read);
+                    }
+                }
+                let _ = app.emit(
+                    "thread:updated",
+                    serde_json::json!({ "thread_id": thread_id }),
+                );
+            }
+            Ok(ReplyOutcome::InOutbox { thread_id }) => {
+                // The send was enqueued and failed; the Outbox item is the copy.
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_reply_outbox_title,
+                    &strings.notification_reply_outbox_message,
+                );
+                dismiss_threads(vec![thread_id]);
+            }
+            Ok(ReplyOutcome::SavedAsDraft { thread_id }) => {
+                // Nothing was sent; the text is in the drafts. Say so, since the
+                // banner is already gone.
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_reply_draft_title,
+                    &strings.notification_reply_draft_message,
+                );
+                dismiss_threads(vec![thread_id]);
+            }
+            Err(err) => {
+                tracing::error!(target: "notify", "quick reply failed: {err}");
+                failed(&strings.notification_reply);
+            }
+        }
+    });
+}
+
+/// The composer Reply button: bring the app forward on the reply composer, or
+/// on the conversation itself for a chat, which has its own composer. No text
+/// is involved.
+fn run_open_reply(app: AppHandle, binding: ReplyBinding) {
+    tauri::async_runtime::spawn(async move {
+        let pool = app.state::<sqlx::SqlitePool>();
+        let target = crate::commands::notification_reply::reply_target(&pool, &binding).await;
+        crate::commands::tray::show_main(&app);
+        crate::commands::notification_navigation::focus_target(&app, target);
     });
 }

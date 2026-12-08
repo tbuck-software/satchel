@@ -54,13 +54,17 @@ test.describe('smart view', () => {
   test('preserves contact rows layout and selected appearance through the UI kit', async ({ page }) => {
     await page.evaluate(() => localStorage.setItem('satchel.pinnedContacts', JSON.stringify(['sarah@app.io'])));
     await page.reload();
-    const row = page.locator('aside button.card-button').filter({ has: page.locator('.contact-pin') }).first();
+    const wrapper = page.locator('aside .contact-pin').first().locator('..');
+    const row = wrapper.locator('button.card-button');
     await expect(row).toBeVisible();
     await expect(row).toHaveCSS('display', 'grid');
     await expect(row).toHaveCSS('padding-left', '10px');
     await row.click();
     await page.mouse.move(1000, 0);
-    await expect(row).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(wrapper).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    // The pin is a control of its own, not a descendant of the row button.
+    await expect(row.locator('.contact-pin')).toHaveCount(0);
+    await expect(wrapper.locator('button.contact-pin')).toHaveCount(1);
   });
 
   test('keeps cards, headers and buttons out of every listbox', async ({ page }) => {
@@ -131,10 +135,14 @@ test.describe('list view', () => {
     expect(Number(setSize)).toBeGreaterThanOrEqual(renderedCount);
   });
 
-  test('marks selection with aria-selected rather than colour alone', async ({ page }) => {
-    const firstRow = page.getByRole('group', { name: 'Message list' }).getByRole('option').first();
+  test('marks the open row as current and a checked row as selected, not by colour alone', async ({ page }) => {
+    const rows = page.getByRole('group', { name: 'Message list' }).getByRole('option');
+    const firstRow = rows.first();
     await firstRow.click();
-    await expect(firstRow).toHaveAttribute('aria-selected', 'true');
+    await expect(firstRow).toHaveAttribute('aria-current', 'true');
+    await expect(firstRow).toHaveAttribute('aria-selected', 'false');
+    await rows.nth(1).locator('[data-test="thread-row-check"]').click();
+    await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
   });
 });
 

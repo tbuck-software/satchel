@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { composerNestedDialogOpen } from '@/composables/composerChords';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -205,6 +206,12 @@ editor.value = new Editor({
         emit('submit');
         return true;
       }
+      // Cmd/Ctrl+K is the link dialog here, not the command palette.
+      if (isLinkShortcut(event)) {
+        event.preventDefault();
+        if (!composerNestedDialogOpen(view.dom)) openLinkDialog();
+        return true;
+      }
       if (isPlainPasteShortcut(event)) {
         // WebKit binds no paste to this chord, so there is no paste event to
         // strip; read the clipboard ourselves.
@@ -316,7 +323,7 @@ function toggle(action: () => void) {
 }
 
 function openLinkDialog() {
-  if (!editor.value) return;
+  if (!editor.value || props.disabled) return;
   const previous = editor.value.getAttributes('link').href;
   linkUrl.value = previous || 'https://';
   const { from, to } = editor.value.state.selection;
@@ -339,6 +346,10 @@ function applyLink() {
     editor.value.chain().focus().setLink({ href: url }).run();
   }
   showLinkDialog.value = false;
+}
+
+function isLinkShortcut(event: KeyboardEvent): boolean {
+  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k';
 }
 
 /** Cmd/Ctrl+Shift+V, and macOS's Option+Shift+Cmd+V ("Paste and Match Style"). */
@@ -523,11 +534,6 @@ function insertHtml(html: string): boolean {
   return current.chain().focus().insertContent(html).run();
 }
 
-/** Inserts plain text at the caret, as typed: a mail merge `{{Field}}`. */
-function insertText(text: string) {
-  editor.value?.chain().focus().insertContent({ type: 'text', text }).run();
-}
-
 function shortcutHint(binding: string): ShortcutHint {
   return { label: formatBinding(binding), keys: bindingKeycaps(binding), aria: ariaKeyshortcuts(binding) };
 }
@@ -637,7 +643,7 @@ function removeQuotedHistory() {
   transaction.run();
 }
 
-defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, removeAttachmentImage, removeQuotedHistory });
+defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, removeAttachmentImage, removeQuotedHistory });
 </script>
 
 <template>
@@ -903,7 +909,7 @@ defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, remov
   color: var(--text-primary);
 }
 .selection-toolbar .icon-button--active {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 .selection-toolbar .sep {
   width: 1px;
@@ -1007,7 +1013,7 @@ defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, remov
   color: var(--text-primary);
 }
 .image-toolbar .image-as-attachment {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 .image-toolbar-separator {
   width: 1px;
@@ -1072,7 +1078,7 @@ defineExpose({ focusEditor, insertHtml, insertText, insertAttachmentImage, remov
   overflow-x: auto;
 }
 .content :deep(a) {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   text-decoration: underline;
 }
 .content :deep(img) {

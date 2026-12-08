@@ -9,7 +9,7 @@ vi.mock('@/services/backend', async (importOriginal) => ({
   backendCommandsAvailable: vi.fn(() => true),
   backendSupportsNativeCommands: vi.fn(() => true),
   backendSetThreadsStarred: vi.fn(),
-  backendSetThreadMuted: vi.fn(),
+  backendSetThreadsMuted: vi.fn(),
   backendSetThreadCategory: vi.fn(),
   backendSetThreadsRead: vi.fn(),
   backendMarkThreadsSpam: vi.fn(),
@@ -20,7 +20,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.mocked(backend.backendSupportsNativeCommands).mockReturnValue(true);
   vi.mocked(backend.backendCommandsAvailable).mockReturnValue(true);
-  for (const method of [backend.backendSetThreadsStarred, backend.backendSetThreadMuted,
+  for (const method of [backend.backendSetThreadsStarred, backend.backendSetThreadsMuted,
     backend.backendSetThreadCategory, backend.backendSetThreadsRead, backend.backendMarkThreadsSpam,
     backend.backendSetSenderPreference]) {
     vi.mocked(method).mockReset().mockRejectedValue(new Error('database is locked'));
@@ -36,7 +36,7 @@ beforeEach(() => {
 describe('thread action failures', () => {
   it.each([
     ['starring', (store: ReturnType<typeof useThreadsStore>) => store.setThreadsStarred(['mail'], true)],
-    ['muting', (store: ReturnType<typeof useThreadsStore>) => store.setThreadMuted('mail', true)],
+    ['muting', (store: ReturnType<typeof useThreadsStore>) => store.setThreadsMuted(['mail'], true)],
     ['category', (store: ReturnType<typeof useThreadsStore>) => store.setThreadCategory('mail', 'updates')],
     ['read', (store: ReturnType<typeof useThreadsStore>) => store.setThreadsRead(['mail'], true)],
     ['spam', (store: ReturnType<typeof useThreadsStore>) => store.markThreadsSpam(['mail'])],

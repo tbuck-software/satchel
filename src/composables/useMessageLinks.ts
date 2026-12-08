@@ -4,6 +4,7 @@ import { backendGetThread, backendMessageLinkTarget, backendResolveMessageLink }
 import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
 import { buildMessageLink, messageLinkMarkdown, type MessageLink } from '@/utils/messageLinks';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 export function useMessageLinks() {
   const router = useRouter();
@@ -43,7 +44,7 @@ export function useMessageLinks() {
       await writeClipboardText(messageLinkMarkdown(target.subject, url));
       toast.success(t('thread.link.copied'));
     } catch (error) {
-      toast.error(t('thread.link.copyFailed', { error: error instanceof Error ? error.message : String(error) }));
+      toast.error(t('thread.link.copyFailed', { error: backendErrorLabel(error) }));
     }
   }
 

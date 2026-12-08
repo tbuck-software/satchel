@@ -202,11 +202,10 @@
       "calendar": "Calendar",
       "composeMessage": "Write a new message",
       "composeNewWindow": "New email (Shift-click for a separate window)",
-      "contactLabel": "{name}, {count} conversations",
+      "contactLabel": "{name}, one conversation | {name}, {count} conversations",
       "contactPinned": "Pinned",
-      "contactSummary": "{name} <{email}> · {count} conversations",
+      "contactSummary": "{name} <{email}> · one conversation | {name} <{email}> · {count} conversations",
       "contacts": "Contacts",
-      "feedsAndSources": "Feeds & sources",
       "folderBrowser": {
         "addFavorite": "Add to favourites",
         "close": "Close folder picker",
@@ -228,6 +227,7 @@
         "blocked": "Blocked",
         "done": "Done",
         "drafts": "Drafts",
+        "feeds": "Feeds",
         "inbox": "Inbox",
         "notifications": "Notifications",
         "outbox": "Outbox",
@@ -257,7 +257,9 @@
           "recent": "Recent searches",
           "reminder": "Snooze",
           "reminderForMany": "Snooze {count} emails",
-          "recentCommands": "Recently used"
+          "recentCommands": "Recently used",
+          "followUp": "Follow up",
+          "followUpForMany": "Follow up on {count} emails"
         },
         "hint": "Searches mail, contacts and commands. Operators such as from: or has:attachment can be combined.",
         "hints": {
@@ -274,22 +276,12 @@
         "searching": "Searching",
         "searchingState": "Searching…",
         "showAll": "Show all results in the list",
-        "syntaxHint": "Narrow mail with"
+        "syntaxHint": "Narrow mail with",
+        "followUpPlaceholder": "When should it come back? e.g. next Friday 9, in 3 days…"
       },
       "pinContact": "Pin contact",
       "pinContactNamed": "Pin {name}",
       "smartFolders": "Smart folders",
-      "snooze": {
-        "manual": "Custom",
-        "pastDate": "Pick a time in the future.",
-        "nextMonth": "Next month",
-        "nextWeek": "Next week",
-        "recent": "Recently used",
-        "title": "Snooze",
-        "today14": "Today 14:00",
-        "tomorrow14": "Tomorrow 14:00",
-        "tomorrow8": "Tomorrow 08:00"
-      },
       "toggleSection": "Toggle {name}",
       "unpinContact": "Unpin contact",
       "unpinContactNamed": "Unpin {name}",
@@ -368,6 +360,10 @@
         "pin": {
           "keywords": "pin star",
           "label": "Pin / unpin"
+        },
+        "priority": {
+          "keywords": "priority important urgent",
+          "label": "Mark as priority / remove priority"
         },
         "prevThread": {
           "keywords": "previous up back",
@@ -452,6 +448,10 @@
         "createTask": {
           "keywords": "task todo",
           "label": "Add mail as task"
+        },
+        "followUp": {
+          "keywords": "follow up reminder nudge",
+          "label": "Set a follow-up"
         }
       },
       "close": "Close keyboard shortcuts",
@@ -465,6 +465,7 @@
       "editBindings": "Edit shortcuts",
       "footerHint": "shows actions for the focused email right in the command palette.",
       "groups": {
+        "calendar": "Calendar",
         "compose": "Compose",
         "more": "Fixed combinations",
         "navigation": "Navigation",
@@ -472,9 +473,15 @@
         "triage": "Triage"
       },
       "helper": {
+        "calendarStep": "Previous / next period",
+        "calendarToday": "Jump to today",
+        "calendarView": "Month, week or day view",
+        "findInMessage": "Find in the open message",
+        "insertLink": "Insert a link",
         "insertTemplate": "Insert a template",
         "searchList": "Search the mail list",
         "moveThroughMail": "Move through mail and folders",
+        "moveThroughLists": "Move through Drafts, Outbox and contacts",
         "moveThroughMessages": "Move through messages and drafts",
         "newMail": "New email",
         "paletteGroups": "Jump between result groups",
@@ -482,6 +489,8 @@
         "selectRange": "Select a range"
       },
       "keys": {
+        "outsideComposer": "outside the composer",
+        "outsideReader": "outside the reader",
         "inReader": "in the reader",
         "inMailList": "above a mail list",
         "or": "or"
@@ -707,11 +716,10 @@
       "calendar": "Kalender",
       "composeMessage": "Neue Nachricht schreiben",
       "composeNewWindow": "Neue E-Mail (Shift+Klick für eigenes Fenster)",
-      "contactLabel": "{name}, {count} Konversationen",
-      "contactPinned": "Angepinnt",
-      "contactSummary": "{name} <{email}> · {count} Konversationen",
+      "contactLabel": "{name}, eine Unterhaltung | {name}, {count} Unterhaltungen",
+      "contactPinned": "Angeheftet",
+      "contactSummary": "{name} <{email}> · eine Unterhaltung | {name} <{email}> · {count} Unterhaltungen",
       "contacts": "Kontakte",
-      "feedsAndSources": "Feeds & Quellen",
       "folderBrowser": {
         "addFavorite": "Zu Favoriten hinzufügen",
         "close": "Ordnerauswahl schließen",
@@ -732,6 +740,7 @@
         "aside": "Beiseitegelegt",
         "blocked": "Blockiert",
         "done": "Erledigt",
+        "feeds": "Feeds",
         "drafts": "Entwürfe",
         "inbox": "Inbox",
         "notifications": "Benachrichtigungen",
@@ -762,7 +771,9 @@
           "recent": "Letzte Suchen",
           "reminder": "Auf Wiedervorlage legen",
           "reminderForMany": "{count} E-Mails auf Wiedervorlage legen",
-          "recentCommands": "Zuletzt verwendet"
+          "recentCommands": "Zuletzt verwendet",
+          "followUp": "Nachfassen",
+          "followUpForMany": "{count} E-Mails nachfassen"
         },
         "hint": "Durchsucht Mails, Kontakte und Befehle. Operatoren wie from: oder has:attachment lassen sich kombinieren.",
         "hints": {
@@ -779,22 +790,12 @@
         "searching": "Suche läuft",
         "searchingState": "Suche läuft …",
         "showAll": "Alle Treffer in der Liste zeigen",
-        "syntaxHint": "Mails eingrenzen mit"
+        "syntaxHint": "Mails eingrenzen mit",
+        "followUpPlaceholder": "Wann nachfassen? z. B. nächsten Freitag 9, in 3 Tagen …"
       },
-      "pinContact": "Kontakt anpinnen",
-      "pinContactNamed": "{name} anpinnen",
+      "pinContact": "Kontakt anheften",
+      "pinContactNamed": "{name} anheften",
       "smartFolders": "Smart Folders",
-      "snooze": {
-        "manual": "Manuell",
-        "pastDate": "Wähle einen Zeitpunkt in der Zukunft.",
-        "nextMonth": "Nächsten Monat",
-        "nextWeek": "Nächste Woche",
-        "recent": "Zuletzt genutzt",
-        "title": "Auf Wiedervorlage",
-        "today14": "Heute 14:00",
-        "tomorrow14": "Morgen 14:00",
-        "tomorrow8": "Morgen 08:00"
-      },
       "toggleSection": "{name} auf- oder zuklappen",
       "unpinContact": "Kontakt loslösen",
       "unpinContactNamed": "{name} loslösen",
@@ -873,6 +874,10 @@
         "pin": {
           "keywords": "pin star anheften",
           "label": "Anheften / lösen"
+        },
+        "priority": {
+          "keywords": "priority priorität wichtig dringend",
+          "label": "Als Priorität markieren / Priorität entfernen"
         },
         "prevThread": {
           "keywords": "previous up zurück",
@@ -957,6 +962,10 @@
         "createTask": {
           "keywords": "aufgabe todo",
           "label": "E-Mail als Aufgabe anlegen"
+        },
+        "followUp": {
+          "keywords": "nachfassen erinnerung follow-up",
+          "label": "Nachfassen festlegen"
         }
       },
       "close": "Tastenkürzel schließen",
@@ -970,6 +979,7 @@
       "editBindings": "Kürzel bearbeiten",
       "footerHint": "zeigt Aktionen für die fokussierte E-Mail direkt in der Befehlspalette.",
       "groups": {
+        "calendar": "Kalender",
         "compose": "Verfassen",
         "more": "Feste Kombinationen",
         "navigation": "Navigation",
@@ -977,16 +987,24 @@
         "triage": "Triage"
       },
       "helper": {
+        "calendarStep": "Voriger / nächster Zeitraum",
+        "calendarToday": "Zu heute springen",
+        "calendarView": "Monats-, Wochen- oder Tagesansicht",
+        "findInMessage": "In der geöffneten Nachricht suchen",
+        "insertLink": "Link einfügen",
         "insertTemplate": "Vorlage einfügen",
         "searchList": "Mailliste durchsuchen",
         "moveThroughMail": "Durch Mails und Ordner bewegen",
+        "moveThroughLists": "Durch Entwürfe, Postausgang und Kontakte bewegen",
         "moveThroughMessages": "Durch Nachrichten und Entwürfe bewegen",
         "newMail": "Neue Mail",
         "paletteGroups": "Zwischen Ergebnisgruppen springen",
-        "prevNextThread": "Vorheriger / nächster Thread",
+        "prevNextThread": "Vorherige / nächste Unterhaltung",
         "selectRange": "Bereich auswählen"
       },
       "keys": {
+        "outsideComposer": "außerhalb des Verfassens",
+        "outsideReader": "außerhalb des Readers",
         "inReader": "im Reader",
         "inMailList": "über einer Mailliste",
         "or": "oder"

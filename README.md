@@ -30,7 +30,8 @@ their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Offline-first sync: SQLite + FTS5, sync queue, outbox worker, snooze and
   follow-up workers, maintenance/vacuum
 - OAuth2 with PKCE for Gmail and Outlook
-- WASM plugin runtime (wasmtime) with capability grants, audit log and metrics
+- Optional WASM plugin runtime (wasmtime) with capability grants, audit log and
+  metrics, behind the `plugins` Cargo feature (off by default)
 - RSS feed sources
 - mbox import/export, full platform data backup and in-app database backup/restore
 
@@ -39,10 +40,14 @@ their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Outlook/Graph sending was rewritten to submit MIME and is **not yet
   verified against a live account.**
 - POP3 has not been verified against a live server.
-- The bundled calendar-sync and GitHub plugins are development examples. They
-  do not provide UI integrations. Calendar access uses the built-in calendar.
-- PGP signing and encryption work end to end (RFC 3156), but key management
-  lives in the plugin manager rather than a dedicated settings page.
+- Releases contain no plugin runtime: wasmtime is built only with
+  `--features plugins` (ADR 0025), so no plugin runs and Settings has no Plugins
+  section. The `plugins/` crates are development examples; calendar access uses
+  the built-in calendar.
+- PGP signing, encryption, decryption and verification are built in and need no
+  plugin (RFC 3156); keys are managed in Settings → Encryption. That screen
+  lists, imports, generates, unlocks and deletes keys; exporting a public key
+  and a default key per identity are not implemented.
 - Account credentials are encrypted at rest (AES-GCM) with a key from the OS
   keychain. Existing legacy key files remain readable, while creating a new
   plaintext fallback requires explicit opt-in on desktop. **Message content is not encrypted** — anyone with the database
@@ -187,8 +192,8 @@ before committing.
 ## Directory Highlights
 
 - `src/`: frontend app
-- `src-tauri/`: Rust backend + migrations
+- `crates/satchel-core/`: domain, database and migrations, sync, providers, MIME, crypto (no Tauri)
+- `src-tauri/`: commands, windows, platform plugins and the app-bound sync paths
 - `plugin-sdk/`: SDK crate for plugins
-- `plugins/`: built-in plugin crates
-- `docs/PLAN.md`, `docs/IMPLEMENTATION.md`: historical planning documents, kept for context
-- `docs/archive/`: historical plans, kept for context only
+- `plugins/`: plugin crates, development examples that no release ships
+- `docs/archive/`: historical plans (`PLAN.md`, `IMPLEMENTATION.md`, …), kept for context only

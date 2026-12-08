@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -34,7 +35,7 @@ async function refreshBackgroundStatus() {
       .sort((left, right) => Date.parse(right) - Date.parse(left))[0] ?? null;
     error.value = "";
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = backendErrorLabel(cause);
   }
 }
 
@@ -42,7 +43,7 @@ async function openAndroidSettings() {
   try {
     await backendOpenBackgroundSyncSettings();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = backendErrorLabel(cause);
   }
 }
 

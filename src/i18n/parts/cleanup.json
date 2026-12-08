@@ -96,13 +96,13 @@
   "de": {
     "cleanup": {
       "title": "Aufräumen",
-      "subtitle": "Häufigste Absender im Posteingang, letzte {days} Tage",
+      "subtitle": "Häufigste Absender in der Inbox, letzte {days} Tage",
       "subtitleAccount": "Häufigste Absender in {account}, letzte {days} Tage",
       "allAccounts": "Alle Konten",
       "loadFailed": "Die Absender konnten nicht geladen werden.",
       "empty": {
         "title": "Nichts aufzuräumen",
-        "description": "Kein Absender hat Mails aus den letzten {days} Tagen im Posteingang."
+        "description": "Kein Absender hat Mails aus den letzten {days} Tagen in der Inbox."
       },
       "messages": "{count} Nachricht | {count} Nachrichten",
       "unreadShare": "{percent} % ungelesen",
@@ -129,7 +129,7 @@
     "sweep": {
       "menuItem": "E-Mails vom Absender aufräumen …",
       "title": "E-Mails von {sender} aufräumen",
-      "inboxCount": "Keine Unterhaltung im Posteingang | Eine Unterhaltung im Posteingang | {count} Unterhaltungen im Posteingang",
+      "inboxCount": "Keine Unterhaltung in der Inbox | Eine Unterhaltung in der Inbox | {count} Unterhaltungen in der Inbox",
       "now": {
         "heading": "Jetzt",
         "archiveAll": "Alle archivieren",
@@ -139,7 +139,7 @@
       },
       "rule": {
         "heading": "Ab jetzt",
-        "hint": "Läuft über die Mails dieses Absenders im Posteingang einmal sofort, danach alle 15 Minuten.",
+        "hint": "Läuft über die Mails dieses Absenders in der Inbox einmal sofort, danach alle 15 Minuten.",
         "actionLabel": "Was mit den Mails passiert",
         "archive": "Archivieren",
         "trash": "In den Papierkorb",
@@ -165,7 +165,7 @@
         "trashConfirmBody": "Ab dann wandern Mails von {sender} alle 15 Minuten in den Papierkorb, sobald sie einen Tag alt sind. Was eine Regel verschiebt, lässt sich nicht rückgängig machen. | Ab dann wandern Mails von {sender} alle 15 Minuten in den Papierkorb, sobald sie {count} Tage alt sind. Was eine Regel verschiebt, lässt sich nicht rückgängig machen."
       },
       "result": {
-        "nothing": "Im Posteingang gibt es nichts von {sender} aufzuräumen.",
+        "nothing": "In der Inbox gibt es nichts von {sender} aufzuräumen.",
         "failed": "Die Mails dieses Absenders konnten nicht aufgeräumt werden.",
         "trashed": "Eine Unterhaltung in den Papierkorb verschoben | {count} Unterhaltungen in den Papierkorb verschoben",
         "archivedOf": "{count} von {total} Unterhaltungen erledigt",

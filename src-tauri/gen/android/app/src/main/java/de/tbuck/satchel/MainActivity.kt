@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import de.tbuck.satchel.background.BackgroundSyncPlugin
 import de.tbuck.satchel.background.SatchelNotifications
 import de.tbuck.satchel.background.PendingNavigation
+import de.tbuck.satchel.share.ShareInbox
 import java.io.File
 import java.time.Instant
 
@@ -21,6 +22,9 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     runCatching { PendingNavigation.capture(this, intent) }
     PendingNavigation.clearIntent(intent)
+    // A recreated Activity or a launch from recents re-delivers the original
+    // share intent; staging it again would share the same content twice.
+    ShareInbox.onLaunch(this, intent, fresh = savedInstanceState == null)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     check(initializePlatformTls()) { "Android platform TLS verifier initialization failed" }
@@ -44,6 +48,7 @@ class MainActivity : TauriActivity() {
     // when an already-focused singleTask Activity gets no resume/focus event.
     super.onNewIntent(intent)
     PendingNavigation.clearIntent(intent)
+    ShareInbox.onLaunch(this, intent, fresh = true)
   }
 }
 

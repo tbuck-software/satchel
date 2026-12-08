@@ -15,6 +15,8 @@ const props = withDefaults(defineProps<{
   /** Resolved reader tokens for the adapted HTML view, across the iframe boundary. */
   canvasColor?: string;
   textColor?: string;
+  /** The reader's link colour, resolved like the two above. */
+  linkColor?: string;
   /**
    * Mirrors the per-sender image policy. Drives the `img-src`/`media-src`/
    * `font-src` part of the CSP below — the actual enforcement of the
@@ -180,6 +182,12 @@ const shellCss = `
     border-color: #525862 !important;
   }
 
+  /* Links in the reader's accent, kept underlined; the risk marking below wins. */
+  .satchel-email-body[data-satchel-auto-dark="on"] a[href]:not([data-satchel-link-risk="true"]) {
+    color: var(--satchel-email-link) !important;
+    text-decoration-line: underline;
+  }
+
   a[data-satchel-link-risk="true"] {
     text-decoration-style: wavy !important;
     text-decoration-color: #d29922 !important;
@@ -218,6 +226,7 @@ function presentationProperties(): Array<[name: string, value: string]> {
   if (props.canvasColor) {
     properties.push(['--satchel-email-canvas', props.canvasColor]);
     properties.push(['--satchel-email-ink', props.textColor ?? '']);
+    properties.push(['--satchel-email-link', props.linkColor ?? '']);
   }
   return properties;
 }
@@ -315,7 +324,7 @@ function applyPresentation(doc: Document) {
 }
 
 watch(
-  [() => props.zoom, () => props.canvasColor, () => props.textColor],
+  [() => props.zoom, () => props.canvasColor, () => props.textColor, () => props.linkColor],
   () => {
     const doc = frameRef.value?.contentDocument;
     // A frame still navigating picks the values up when it is bound.

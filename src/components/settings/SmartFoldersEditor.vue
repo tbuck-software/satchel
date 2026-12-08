@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { scrollBehavior } from '@/utils/scrollBehavior';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import CollectionLoadState from '@/components/ui/CollectionLoadState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -25,7 +27,7 @@ onMounted(() => smart.load());
 function startNew() {
   reset();
   editorOpen.value = true;
-  void nextTick(() => editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  void nextTick(() => editorRef.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' }));
 }
 
 function reset() {
@@ -62,7 +64,7 @@ async function save() {
     reset();
     status.value = t('settings.smartFolders.saved');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 
@@ -122,7 +124,6 @@ async function remove(id: string) {
         {{ $t('settings.smartFolders.hintMiddle') }}
         <code>{{ $t('settings.smartFolders.syntaxFrom') }}</code>,
         <code>{{ $t('settings.smartFolders.syntaxIn') }}</code>,
-        <code>{{ $t('settings.smartFolders.syntaxTag') }}</code>,
         <code>{{ $t('settings.smartFolders.syntaxHasAttachment') }}</code
         >{{ $t('settings.smartFolders.hintTail') }}
       </p>

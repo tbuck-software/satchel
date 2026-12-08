@@ -6,6 +6,7 @@ import {
   backendTransitionThreads,
 } from '@/services/backend';
 import { useThreadsStore } from '@/stores/threads';
+import { applyLocalePreference } from '@/i18n/runtime';
 import { useToast } from './useToast';
 import {
   THREAD_LEAVE_MS,
@@ -26,7 +27,7 @@ vi.mock('@/services/backend', () => ({
   backendGetThread: vi.fn(),
   backendMarkThreadsSpam: vi.fn(),
   backendSetThreadCategory: vi.fn(),
-  backendSetThreadMuted: vi.fn(),
+  backendSetThreadsMuted: vi.fn(),
   backendSetThreadsRead: vi.fn(async () => {}),
   backendSetThreadsStarred: vi.fn(),
   backendTrashThreads: vi.fn(),
@@ -46,11 +47,11 @@ function applyAll(input: { threads: Array<{ thread_id: string }> }) {
   return { applied: input.threads.map((entry) => entry.thread_id), failed: [] };
 }
 
-/** Nothing moves; every requested thread fails with the same message. */
-function failAll(error: string) {
+/** Nothing moves; every requested thread fails with the same code and message. */
+function failAll(error: string, code = 'other', found: string | null = null) {
   return (input: { threads: Array<{ thread_id: string }> }) => ({
     applied: [],
-    failed: input.threads.map((entry) => ({ thread_id: entry.thread_id, error })),
+    failed: input.threads.map((entry) => ({ thread_id: entry.thread_id, code, found, error })),
   });
 }
 
@@ -144,8 +145,10 @@ describe('useWorkflow refresh with a fully paged list', () => {
     await pending;
     await vi.runAllTimersAsync();
 
-    // The archived row keeps its local copy (state done); nothing else drops.
-    expect(minLength).toBeGreaterThanOrEqual(TOTAL);
+    // The head page no longer lists the archived row, so only that one drops.
+    expect(minLength).toBeGreaterThanOrEqual(TOTAL - 1);
+    expect(threads.threads).toHaveLength(TOTAL - 1);
+    expect(threads.find('t100')).toBeUndefined();
     expect(threads.hasMoreThreads).toBe(false);
     // Initial pagination is three fetches; the refresh adds exactly one head
     // merge — no cursor reset, no catch-up chain.
@@ -157,7 +160,7 @@ describe('useWorkflow refresh with a fully paged list', () => {
     const workflow = useWorkflow();
     await threads.load();
     transitionThreads.mockImplementationOnce(
-      async (input) => failAll('thread not found')(input) as never,
+      async (input) => failAll('backend.errors.threadNotFound', 'not_found')(input) as never,
     );
 
     const pending = workflow.transitionMany(['t0'], 'done');
@@ -186,7 +189,7 @@ describe('useWorkflow refresh with a fully paged list', () => {
     expect(threads.threads[1]!.unreadCount).toBe(2);
     // Equivalent failures merge into one receipt instead of one per thread.
     expect(useToast().state.toasts).toEqual([
-      expect.objectContaining({ groupKey: 'workflow-error:done:db locked', count: 2 }),
+      expect.objectContaining({ groupKey: 'workflow-error:done:An unexpected backend error occurred.', count: 2 }),
     ]);
   });
 
@@ -269,7 +272,7 @@ describe('useWorkflow concurrent-transition convergence', () => {
   });
 
   const concurrencyError = (found: string) =>
-    `workflow state changed concurrently (expected inbox, found ${found})`;
+    JSON.stringify({ key: 'backend.errors.workflowStateChanged', params: { expected: 'inbox', found } });
 
   it('treats an already-applied target state as success without an error toast', async () => {
     const threads = useThreadsStore();
@@ -277,7 +280,7 @@ describe('useWorkflow concurrent-transition convergence', () => {
     await threads.load();
     const stale = threads.threads.slice(0, 4);
     transitionThreads.mockImplementation(
-      async (input) => failAll(concurrencyError('done'))(input) as never,
+      async (input) => failAll(concurrencyError('done'), 'state_changed', 'done')(input) as never,
     );
 
     const pending = workflow.transitionMany(
@@ -297,13 +300,28 @@ describe('useWorkflow concurrent-transition convergence', () => {
     expect(useToast().state.toasts).toEqual([]);
   });
 
+  it('sends the listed state as the compare-and-swap, whatever the loaded row says', async () => {
+    const threads = useThreadsStore();
+    const workflow = useWorkflow();
+    await threads.load();
+    const id = threads.threads[0]!.id;
+    // The row moved on after the caller listed it in the Inbox.
+    threads.applyWorkflowStates([{ threadId: id, state: 'snoozed', snoozeUntil: '2026-09-01T08:00:00.000Z' }]);
+
+    const pending = workflow.transitionMany([id], 'done', 'manual', undefined, { refresh: false, knownFrom: { [id]: 'inbox' } });
+    await vi.advanceTimersByTimeAsync(THREAD_LEAVE_MS);
+    await pending;
+
+    expect(transitionThreads.mock.calls[0]![0].threads).toEqual([{ thread_id: id, from: 'inbox' }]);
+  });
+
   it('adopts the authoritative state instead of resurrecting a stale one', async () => {
     const threads = useThreadsStore();
     const workflow = useWorkflow();
     await threads.load();
     threads.threads[0]!.unreadCount = 2;
     transitionThreads.mockImplementationOnce(
-      async (input) => failAll(concurrencyError('aside'))(input) as never,
+      async (input) => failAll(concurrencyError('aside'), 'state_changed', 'aside')(input) as never,
     );
 
     const pending = workflow.transitionMany(['t0'], 'done', 'manual', undefined, {
@@ -333,9 +351,48 @@ describe('useWorkflow concurrent-transition convergence', () => {
     await expect(pending).resolves.toEqual([]);
     expect(threads.threads[0]!.workflowState).toBe('inbox');
     expect(threads.threads[0]!.unreadCount).toBe(1);
-    expect(useToast().state.toasts).toEqual([
-      expect.objectContaining({ groupKey: 'workflow-error:done:db locked' }),
-    ]);
+    // Raw detail goes to diagnostics; the toast shows the localized fallback.
+    const toast = useToast().state.toasts[0]!;
+    expect(toast.groupKey).toBe('workflow-error:done:An unexpected backend error occurred.');
+    expect(toast.message).not.toContain('db locked');
+  });
+
+  it('turns a message key in the failed array into text, keeping the key for grouping', async () => {
+    const threads = useThreadsStore();
+    const workflow = useWorkflow();
+    await threads.load();
+    transitionThreads.mockImplementation(async (input) => failAll('backend.errors.mailMovePending', 'move_pending')(input) as never);
+
+    const pending = workflow.transitionMany(['t0'], 'done', 'manual', undefined, { refresh: false });
+    await vi.advanceTimersByTimeAsync(THREAD_LEAVE_MS);
+    await pending;
+
+    const toast = useToast().state.toasts[0]!;
+    expect(toast.groupKey).toBe('workflow-error:done:Server move pending or failed. Check the Outbox.');
+    expect(toast.message).not.toContain('backend.errors');
+  });
+
+  it('shows a refused transition as a German sentence, never the English detail', async () => {
+    const threads = useThreadsStore();
+    const workflow = useWorkflow();
+    await threads.load();
+    transitionThreads.mockImplementation(async (input) => failAll(
+      'backend.errors.workflowInvalidTransition', 'invalid_transition',
+    )(input) as never);
+
+    await applyLocalePreference('de', false);
+    try {
+      const pending = workflow.transitionMany(['t0'], 'waiting', 'manual', undefined, { refresh: false });
+      await vi.advanceTimersByTimeAsync(THREAD_LEAVE_MS);
+      await pending;
+
+      const toast = useToast().state.toasts[0]!;
+      expect(toast.message).toContain('lässt sich aus ihrem aktuellen Zustand nicht dorthin verschieben');
+      expect(toast.message).not.toContain('backend.errors');
+      expect(threads.threads[0]!.workflowState).toBe('inbox');
+    } finally {
+      await applyLocalePreference('en', false);
+    }
   });
 
   it('rolls the whole batch back when the round trip itself fails', async () => {

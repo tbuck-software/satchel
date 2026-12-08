@@ -20,13 +20,14 @@ pub struct SyncSummaryDto {
     pub failures: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/sync/", optional_fields = nullable))]
 pub struct TestImapConnectionInput {
     pub email: String,
     pub config: serde_json::Value,
 }
+satchel_core::impl_redacted_debug!(TestImapConnectionInput { email; secret: config });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -39,6 +40,7 @@ pub struct TestImapConnectionDto {
 
 #[tauri::command]
 pub async fn run_imap_sync(
+    manual: Option<bool>,
     app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     state: tauri::State<'_, crate::AppState>,
@@ -50,6 +52,9 @@ pub async fn run_imap_sync(
             app: Some(&app),
             accounts: crate::sync::mailbox_sync::AccountSelection::AllActive,
             folders: crate::sync::mailbox_sync::FolderSelection::All,
+            // The timers and the resume path leave it out; only a person's
+            // sync asks for another login on rejected credentials.
+            manual: manual.unwrap_or(false),
         },
     )
     .await?;

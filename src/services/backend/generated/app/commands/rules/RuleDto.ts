@@ -24,4 +24,9 @@ export type RuleDto = {
      * arrived.
      */
     server_forward_skips: number;
+    /**
+     * The person chose to run the rule at the Gmail or Outlook provider, in
+     * addition to here. Sieve accounts ignore it.
+     */
+    run_on_server: boolean;
 };

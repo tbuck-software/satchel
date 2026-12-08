@@ -16,6 +16,10 @@ import { useCommands, type OmniCommand } from '@/composables/useCommands';
 import { useRecentSearches } from '@/composables/useRecentSearches';
 import { useRecentCommands } from '@/composables/useRecentCommands';
 import { useThreadActions } from '@/composables/useThreadActions';
+import { useToast } from '@/composables/useToast';
+import { useFollowUpsStore } from '@/stores/followUps';
+import { localeFormatter } from '@/utils/listTime';
+import { transportErrorLabel } from '@/utils/transportLabels';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import { reminderSuggestions, type ReminderSuggestion } from '@/utils/reminderDate';
 import { formatBinding } from '@/config/keybindings';
@@ -38,7 +42,7 @@ const escapeKeyLabel = formatBinding('escape');
 const enterKeyLabel = formatBinding('enter');
 const showAllKeyLabel = formatBinding('mod+enter');
 /** Query syntax, not prose: shown as typed, in every language. */
-const SEARCH_OPERATORS = ['from:', 'subject:', 'has:attachment'];
+const SEARCH_OPERATORS = ['from:', 'subject:', 'has:attachment', 'filename:', 'larger:', 'OR'];
 
 type OmniItem =
   | { kind: 'command'; id: string; command: OmniCommand }
@@ -66,6 +70,8 @@ const threads = useThreadsStore();
 const accounts = useAccountsStore();
 const contactsStore = useContactsStore();
 const threadActions = useThreadActions();
+const toast = useToast();
+const followUps = useFollowUpsStore();
 const { query, results, loading, showLoading, errorText, warnings, hasQuery } = useSearch({ limit: 8 });
 const { commands } = useCommands();
 const { recent, push: pushRecent, remove: removeRecent } = useRecentSearches();
@@ -76,6 +82,10 @@ const panelRef = ref<HTMLElement | null>(null);
 const resultsRef = ref<HTMLElement | null>(null);
 const activeIndex = ref(0);
 const reminderQuery = ref('');
+/** Bumped to rebuild the presets, which are computed against the clock at that moment. */
+const reminderClock = ref(0);
+/** Snooze and follow-up share one date step. */
+const inDateStep = computed(() => ui.omniMode !== 'default');
 
 // Tab jumps between result groups here and never leaves the search field, so
 // the panel needs only the third part of the trap: the focus goes back to
@@ -107,9 +117,9 @@ function matchingContacts(needle: string) {
   return matches;
 }
 const inputValue = computed({
-  get: () => ui.omniMode === 'reminder' ? reminderQuery.value : query.value,
+  get: () => inDateStep.value ? reminderQuery.value : query.value,
   set: (value: string) => {
-    if (ui.omniMode === 'reminder') reminderQuery.value = value;
+    if (inDateStep.value) reminderQuery.value = value;
     else query.value = value;
   },
 });
@@ -154,11 +164,17 @@ const groups = computed<OmniGroup[]>(() => {
     start += items.length;
   };
 
-  if (ui.omniMode === 'reminder') {
+  if (inDateStep.value) {
+    void reminderClock.value;
+    const followUp = ui.omniMode === 'followUp';
+    const many = ui.omniTargetThreadIds.length > 1;
+    const count = ui.omniTargetThreadIds.length;
     add(
-      ui.omniTargetThreadIds.length > 1
-        ? t('nav.omni.groups.reminderForMany', { count: ui.omniTargetThreadIds.length })
-        : t('nav.omni.groups.reminder'),
+      ui.omniReminderChoice
+        ? ui.omniReminderChoice.title
+        : followUp
+          ? (many ? t('nav.omni.groups.followUpForMany', { count }) : t('nav.omni.groups.followUp'))
+          : (many ? t('nav.omni.groups.reminderForMany', { count }) : t('nav.omni.groups.reminder')),
       reminderSuggestions(reminderQuery.value).map((reminder) => ({
         kind: 'reminder',
         id: `reminder:${reminder.id}`,
@@ -242,7 +258,7 @@ watch(inputValue, () => {
 watch(
   () => ui.omniMode,
   async (mode) => {
-    if (mode === 'reminder') reminderQuery.value = '';
+    if (mode !== 'default') reminderQuery.value = '';
     activeIndex.value = 0;
     await nextTick();
     inputRef.value?.focus();
@@ -384,16 +400,37 @@ function activate(item: OmniItem) {
       close();
       void router.push({ name: 'inbox' });
       break;
-    case 'reminder':
-      void threadActions.snoozeAt(
-        [...ui.omniTargetThreadIds],
-        item.reminder.date.toISOString(),
-      );
+    case 'reminder': {
+      // A preset can lapse while the palette sits open ("This afternoon" at 14:00).
+      if (item.reminder.date.getTime() <= Date.now()) {
+        reminderClock.value += 1;
+        activeIndex.value = 0;
+        break;
+      }
+      const choice = ui.omniReminderChoice;
+      const followUp = ui.omniMode === 'followUp';
+      const targets = [...ui.omniTargetThreadIds];
+      const isoDate = item.reminder.date.toISOString();
       close();
+      if (choice) choice.onChoose(isoDate);
+      else if (followUp) void scheduleFollowUps(targets, item.reminder.date);
+      else void threadActions.snoozeAt(targets, isoDate);
       break;
+    }
     case 'footer':
       showAll();
       break;
+  }
+}
+
+async function scheduleFollowUps(threadIds: string[], date: Date) {
+  try {
+    for (const id of threadIds) await followUps.schedule(id, date.toISOString());
+    toast.success(t('thread.followUp.scheduled', {
+      date: localeFormatter('followUpScheduled', { day: '2-digit', month: 'short' }).format(date),
+    }));
+  } catch (error) {
+    toast.error(t('thread.followUp.failed', { detail: transportErrorLabel(error) }));
   }
 }
 
@@ -422,9 +459,11 @@ function onEnter(event: KeyboardEvent) {
               ref="inputRef"
               v-model="inputValue"
               type="search" autocorrect="off"
-              :placeholder="ui.omniMode === 'reminder'
-                ? $t('nav.omni.reminderPlaceholder')
-                : $t('nav.omni.placeholder')"
+              :placeholder="ui.omniMode === 'followUp'
+                ? $t('nav.omni.followUpPlaceholder')
+                : ui.omniMode === 'reminder'
+                  ? $t('nav.omni.reminderPlaceholder')
+                  : $t('nav.omni.placeholder')"
               :aria-label="$t('nav.omni.queryLabel')"
               role="combobox"
               aria-expanded="true"
@@ -557,7 +596,7 @@ function onEnter(event: KeyboardEvent) {
             </template>
             </div>
 
-            <p v-else-if="ui.omniMode === 'reminder'" class="state state--hint">
+            <p v-else-if="inDateStep" class="state state--hint">
               {{ $t('nav.omni.noReminderDate') }}
             </p>
             <p v-else-if="showLoading" class="state">{{ $t('nav.omni.searchingState') }}</p>
@@ -574,7 +613,7 @@ function onEnter(event: KeyboardEvent) {
           <footer class="hints" aria-hidden="true">
             <span><KeyCap>↑</KeyCap><KeyCap>↓</KeyCap> {{ $t('nav.omni.hints.navigate') }}</span>
             <span><KeyCap>{{ enterKeyLabel }}</KeyCap> {{ $t('common.open') }}</span>
-            <span><KeyCap>{{ escapeKeyLabel }}</KeyCap> {{ ui.omniMode === 'reminder' ? $t('common.back') : $t('common.close') }}</span>
+            <span><KeyCap>{{ escapeKeyLabel }}</KeyCap> {{ inDateStep ? $t('common.back') : $t('common.close') }}</span>
           </footer>
         </section>
       </div>

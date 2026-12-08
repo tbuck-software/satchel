@@ -6,6 +6,7 @@ use reqwest::{header, Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use crate::calendar::content_lines::{split_header_parts, split_header_value, unfold_lines};
 use crate::db::contacts::ContactRepository;
 use crate::email::calendar::parse_ics_duration;
 
@@ -32,9 +33,10 @@ const GROUPWARE_CALENDAR_SYNC_ERROR_KEY: &str = "backend.errors.groupwareCalenda
 const GROUPWARE_CONTACT_SYNC_ERROR_KEY: &str = "backend.errors.groupwareContactSyncFailed";
 const GROUPWARE_TASK_SYNC_ERROR_KEY: &str = "backend.errors.groupwareTaskSyncFailed";
 
+pub mod contacts;
 pub mod tasks;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "core/providers/dav/"))]
 pub struct DavConfig {
@@ -42,6 +44,7 @@ pub struct DavConfig {
     pub username: String,
     pub password: String,
 }
+crate::impl_redacted_debug!(DavConfig { server, username; secret: password });
 
 #[derive(Debug, Default, Deserialize)]
 struct GroupwareConfigSnapshot {
@@ -478,20 +481,30 @@ async fn sync_carddav(
     account_id: &str,
     config: &DavConfig,
 ) -> Result<(usize, usize), String> {
+    let started_at = chrono::Utc::now().to_rfc3339();
     let collections = discover_collections(client, config, DavKind::AddressBook).await?;
     let mut synced = 0;
     let mut address_book = Vec::new();
+    let mut cards = Vec::new();
+    let mut skipped = Vec::new();
     for collection in &collections {
-        let vcards = fetch_addressbook_vcards(client, config, collection).await?;
-        for vcard in &vcards {
-            let parsed = parse_vcard(vcard);
+        let entries = fetch_addressbook_vcards(client, config, collection).await?;
+        cards.extend(entries.iter().filter_map(contacts::entry_to_card));
+        skipped.extend(
+            entries
+                .iter()
+                .filter_map(contacts::entry_href_if_unreadable),
+        );
+        for entry in &entries {
+            let parsed = parse_vcard(&entry.data);
             address_book.extend(parsed.emails.iter().cloned());
             for email in parsed.emails {
                 if upsert_carddav_contact(
                     pool,
                     &email,
                     parsed.display_name.as_deref(),
-                    parsed.note.as_deref(),
+                    // The server's note belongs to the card; a personal note is the user's.
+                    None,
                 )
                 .await?
                 {
@@ -499,6 +512,19 @@ async fn sync_carddav(
                 }
             }
         }
+    }
+    // Every collection was read: the cards replace the previous ones too.
+    if let Err(error) = crate::contact_cards::sync::apply_pull_listing(
+        pool,
+        account_id,
+        crate::contact_cards::CardProvider::Carddav,
+        cards,
+        skipped,
+        &started_at,
+    )
+    .await
+    {
+        tracing::warn!(error = ?error, "CardDAV card persistence failed");
     }
     // Every collection was read: the list replaces the previous one, so a
     // contact deleted on the server stops making its sender known.
@@ -523,7 +549,7 @@ async fn fetch_addressbook_vcards(
     client: &reqwest::Client,
     config: &DavConfig,
     collection: &DavCollection,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<contacts::CardEntry>, String> {
     let report = Method::from_bytes(b"REPORT").unwrap();
     if let Ok(xml) = dav_xml_request(
         client,
@@ -535,7 +561,7 @@ async fn fetch_addressbook_vcards(
     )
     .await
     {
-        return Ok(extract_address_data(&xml));
+        return Ok(contacts::extract_entries(&xml, &collection.href));
     }
     if let Ok(xml) = dav_xml_request(
         client,
@@ -547,7 +573,7 @@ async fn fetch_addressbook_vcards(
     )
     .await
     {
-        return Ok(extract_address_data(&xml));
+        return Ok(contacts::extract_entries(&xml, &collection.href));
     }
     fetch_vcards_via_multiget(client, config, collection).await
 }
@@ -556,7 +582,7 @@ async fn fetch_vcards_via_multiget(
     client: &reqwest::Client,
     config: &DavConfig,
     collection: &DavCollection,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<contacts::CardEntry>, String> {
     let propfind = Method::from_bytes(b"PROPFIND").unwrap();
     let listing = dav_xml_request(
         client,
@@ -594,7 +620,7 @@ async fn fetch_vcards_via_multiget(
             &addressbook_multiget_body(chunk),
         )
         .await?;
-        vcards.extend(extract_address_data(&xml));
+        vcards.extend(contacts::extract_entries(&xml, &collection.href));
     }
     Ok(vcards)
 }
@@ -612,13 +638,6 @@ fn addressbook_multiget_body(hrefs: &[Url]) -> String {
     }
     body.push_str("\n</c:addressbook-multiget>");
     body
-}
-
-fn extract_address_data(xml: &str) -> Vec<String> {
-    xml_elements(xml, "response")
-        .into_iter()
-        .filter_map(|response| xml_text(&response, "address-data"))
-        .collect()
 }
 
 async fn upsert_carddav_contact(
@@ -642,6 +661,7 @@ pub async fn put_calendar_event(
     raw_ics: &str,
     existing_href: Option<&str>,
     existing_etag: Option<&str>,
+    new_collection: Option<&str>,
 ) -> Result<Option<RemoteCalendarWrite>, String> {
     let Some(config) = parse_groupware_config(config_json).caldav else {
         return Ok(None);
@@ -651,6 +671,18 @@ pub async fn put_calendar_event(
         let server = Url::parse(&config.server).map_err(|err| err.to_string())?;
         let url = resolve_dav_href(&server, existing_href)?;
         let collection = url.join("./").map_err(|err| err.to_string())?;
+        (url, collection.to_string())
+    } else if let Some(collection) = new_collection {
+        // A continuation lands next to the resource it came from, never in
+        // whichever calendar the server lists first.
+        let server = Url::parse(&config.server).map_err(|err| err.to_string())?;
+        let mut collection = resolve_dav_href(&server, collection)?;
+        if !collection.path().ends_with('/') {
+            let path = format!("{}/", collection.path());
+            collection.set_path(&path);
+        }
+        let filename = format!("{}.ics", sanitize_path_component(uid));
+        let url = collection.join(&filename).map_err(|err| err.to_string())?;
         (url, collection.to_string())
     } else {
         let collections = discover_collections(&client, &config, DavKind::Calendar).await?;
@@ -902,15 +934,9 @@ pub async fn free_busy(
     if !status.is_success() {
         return Err(dav_status_error("CalDAV free/busy", response).await);
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("CalDAV free/busy read failed: {err}"))?;
-    if bytes.len() > MAX_DAV_RESPONSE_BYTES {
-        return Err("DAV response exceeds the 50 MB safety limit".to_string());
-    }
-    let xml = String::from_utf8(bytes.to_vec())
-        .map_err(|_| "DAV response is not valid UTF-8".to_string())?;
+    let bytes = read_dav_body(response, "CalDAV free/busy").await?;
+    let xml =
+        String::from_utf8(bytes).map_err(|_| "DAV response is not valid UTF-8".to_string())?;
     Ok(ProviderAnswers {
         known: parse_schedule_response(&xml, addresses),
         ..ProviderAnswers::default()
@@ -1067,10 +1093,10 @@ fn parse_free_busy_periods(ics: &str) -> Vec<crate::calendar::availability::Busy
     };
     let mut busy = Vec::new();
     for line in unfold_lines(ics) {
-        let Some((name, value)) = line.split_once(':') else {
+        let Some((name, value)) = split_header_value(&line) else {
             continue;
         };
-        let mut parts = name.split(';');
+        let mut parts = split_header_parts(name).into_iter();
         if !parts
             .next()
             .is_some_and(|property| property.trim().eq_ignore_ascii_case("FREEBUSY"))
@@ -1095,8 +1121,9 @@ fn parse_free_busy_periods(ics: &str) -> Vec<crate::calendar::availability::Busy
             let Some(start) = parse_time(from) else {
                 continue;
             };
-            let end =
-                parse_time(until).or_else(|| parse_ics_duration(until).map(|span| start + span));
+            let end = parse_time(until).or_else(|| {
+                parse_ics_duration(until).and_then(|span| start.checked_add_signed(span))
+            });
             if let Some(end) = end.filter(|end| *end > start) {
                 busy.push(crate::calendar::availability::Busy {
                     start,
@@ -1137,21 +1164,33 @@ async fn dav_xml_request(
     if !response.status().is_success() {
         return Err(dav_status_error("DAV request", response).await);
     }
-    let bytes = response
-        .bytes()
+    let bytes = read_dav_body(response, "DAV").await?;
+    String::from_utf8(bytes).map_err(|_| "DAV response is not valid UTF-8".to_string())
+}
+
+/// A DAV answer, streamed up to the safety bound.
+async fn read_dav_body(response: reqwest::Response, context: &str) -> Result<Vec<u8>, String> {
+    crate::utils::http::read_limited(response, MAX_DAV_RESPONSE_BYTES)
         .await
-        .map_err(|err| format!("DAV response read failed: {err}"))?;
-    if bytes.len() > MAX_DAV_RESPONSE_BYTES {
-        return Err("DAV response exceeds the 50 MB safety limit".to_string());
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "DAV response is not valid UTF-8".to_string())
+        .map_err(|error| match error {
+            crate::utils::http::LimitedReadError::TooLarge => {
+                "DAV response exceeds the 50 MB safety limit".to_string()
+            }
+            crate::utils::http::LimitedReadError::Transport(error) => {
+                format!("{context} response read failed: {error}")
+            }
+        })
 }
 
 /// The status and the size of the answer, never its text: these errors are
 /// logged, and a server's error page can echo attendees, paths or tokens.
 async fn dav_status_error(context: &str, response: reqwest::Response) -> String {
     let status = response.status();
-    let length = response.bytes().await.map_or(0, |body| body.len());
+    // Only the size is reported: count up to a small bound instead of buffering the page.
+    let length = match crate::utils::http::read_limited(response, 64 * 1024).await {
+        Ok(body) => body.len(),
+        Err(_) => 64 * 1024,
+    };
     format!("{context} failed with status {status} ({length} bytes of response)")
 }
 
@@ -1326,18 +1365,6 @@ fn sanitize_path_component(value: &str) -> String {
         .collect()
 }
 
-fn unfold_lines(raw: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for line in raw.replace("\r\n", "\n").lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !out.is_empty() {
-            out.last_mut().unwrap().push_str(&line[1..]);
-        } else {
-            out.push(line.trim_end_matches('\r').to_string());
-        }
-    }
-    out
-}
-
 fn as_caldav_resource(raw: &str) -> String {
     let mut output = unfold_lines(raw)
         .into_iter()
@@ -1474,6 +1501,31 @@ END:VCALENDAR&#13;
                 ("14:00".into(), "14:30".into(), false),
                 ("15:00".into(), "16:00".into(), false),
             ]
+        );
+    }
+
+    #[test]
+    fn a_quoted_free_busy_parameter_with_a_colon_does_not_drop_the_period() {
+        let reply = "BEGIN:VFREEBUSY\r\nFREEBUSY;X-NOTE=\"a: b\";FBTYPE=BUSY-TENTATIVE:20261201T100000Z/PT1H\r\nEND:VFREEBUSY\r\n";
+        let busy = parse_free_busy_periods(reply);
+        assert_eq!(busy.len(), 1);
+        assert!(busy[0].tentative);
+        assert_eq!(busy[0].end - busy[0].start, chrono::Duration::hours(1));
+    }
+
+    #[test]
+    fn a_free_busy_duration_past_chrono_s_range_is_skipped() {
+        let reply = "BEGIN:VFREEBUSY\r\nFREEBUSY:20261201T100000Z/PT9223372036854775S,20261201T120000Z/PT1H\r\nEND:VFREEBUSY\r\n";
+        let busy = parse_free_busy_periods(reply);
+        assert_eq!(busy.len(), 1);
+    }
+
+    #[test]
+    fn caldav_write_back_never_glues_an_indented_line_after_a_blank_one_onto_the_property() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Title\r\n\r\n indented\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(
+            as_caldav_resource(raw),
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Title\r\nindented\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
     }
 

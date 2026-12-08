@@ -41,4 +41,9 @@ export type MessageDto = {
     auth_dkim: string | null;
     auth_dmarc: string | null;
     source_payload: string | null;
+    /**
+     * Preview-only: the kind of source an item came from, which the preview
+     * cannot read off the payload it leaves out.
+     */
+    source_kind: string | null;
 };

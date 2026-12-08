@@ -1033,29 +1033,31 @@ onBeforeUnmount(() => {
                     class="flex h-[var(--thread-row-h)] items-center px-1"
                   >
                     <article
-                      class="review-card__row grid h-[var(--review-row-h)] w-full cursor-pointer grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 transition-colors"
+                      class="review-card__row grid h-[var(--review-row-h)] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 transition-colors"
                       :class="{ 'list-target--keyboard-focused': props.keyboardNavigationActive && props.focusedTargetKey === `new-sender:${sender.id}` }"
-                      :data-list-target-key="`new-sender:${sender.id}`"
-                      role="button"
-                      tabindex="0"
-                      @click="activateSender(sender)"
-                      @keydown.enter.prevent="activateSender(sender)"
-                      @keydown.space.prevent="activateSender(sender)"
                     >
-                      <Avatar :name="sender.senderName" :email="sender.senderEmail" :size="36" />
-                      <div class="min-w-0 text-left">
-                        <div class="flex min-w-0 items-center gap-1.5">
-                          <span class="min-w-0 truncate text-md font-strong text-primary">{{ sender.senderName }}</span>
-                          <CountBadge v-if="sender.count > 1" :value="sender.count" />
-                        </div>
-                        <div class="mt-0.5 truncate text-xs text-secondary" :title="sender.senderEmail">{{ sender.senderEmail }}</div>
-                        <div
-                          class="mt-0.5 truncate text-xs"
-                          :class="sender.spoofingText ? 'font-medium text-accent-red' : 'text-tertiary'"
-                        >
-                          {{ sender.spoofingText || sender.subject || sender.previewText }}
-                        </div>
-                      </div>
+                      <!-- The row's own button; Allow and Block are its siblings, so
+                           their keys never reach it. -->
+                      <CardButton
+                        class="review-card__sender grid h-full min-w-0 cursor-pointer grid-cols-[36px_minmax(0,1fr)] items-center gap-3 rounded-lg border-0 bg-transparent text-left"
+                        :data-list-target-key="`new-sender:${sender.id}`"
+                        @click="activateSender(sender)"
+                      >
+                        <Avatar :name="sender.senderName" :email="sender.senderEmail" :size="36" />
+                        <span class="block min-w-0 text-left">
+                          <span class="flex min-w-0 items-center gap-1.5">
+                            <span class="min-w-0 truncate text-md font-strong text-primary">{{ sender.senderName }}</span>
+                            <CountBadge v-if="sender.count > 1" :value="sender.count" />
+                          </span>
+                          <span class="mt-0.5 block truncate text-xs text-secondary" :title="sender.senderEmail">{{ sender.senderEmail }}</span>
+                          <span
+                            class="mt-0.5 block truncate text-xs"
+                            :class="sender.spoofingText ? 'font-medium text-accent-red' : 'text-tertiary'"
+                          >
+                            {{ sender.spoofingText || sender.subject || sender.previewText }}
+                          </span>
+                        </span>
+                      </CardButton>
 
                       <!-- Stacked in their own column, so the identity keeps
                            the full width of the row for name, address and subject. -->
@@ -1063,7 +1065,7 @@ onBeforeUnmount(() => {
                         <AppButton
                           class="new-sender-actions__allow"
                           :title="$t('thread.newSenders.allowTitle')"
-                          @click.stop="emit('newSenderAction', { sender, action: 'accept' })"
+                          @click="emit('newSenderAction', { sender, action: 'accept' })"
                           variant="secondary"
                           size="sm"
                         >
@@ -1075,7 +1077,7 @@ onBeforeUnmount(() => {
                         <AppButton
                           class="new-sender-actions__block"
                           :title="$t('thread.actions.blockSender')"
-                          @click.stop="emit('newSenderAction', { sender, action: 'block' })"
+                          @click="emit('newSenderAction', { sender, action: 'block' })"
                           variant="secondary"
                           size="sm"
                         >
@@ -1124,39 +1126,41 @@ onBeforeUnmount(() => {
               </article>
             </section>
 
+            <!-- The row's button holds the identity; the actions beside it are
+                 siblings, so a key on one never reaches the other. -->
             <section
-              v-else-if="item.kind === 'bucket'"
               class="group/bucket mx-2 flex h-[var(--bucket-h)] cursor-pointer items-center gap-3 rounded-xl px-3 transition-colors hover:bg-hover"
               :class="{ 'list-target--keyboard-focused': props.keyboardNavigationActive && props.focusedTargetKey === `bucket:${item.bucket.id}` }"
-              :data-list-target-key="`bucket:${item.bucket.id}`"
-              role="button"
-              tabindex="0"
-              @click="emit('openBucket', item.bucket.id)"
-              @keydown.enter.prevent="emit('openBucket', item.bucket.id)"
-              @keydown.space.prevent="emit('openBucket', item.bucket.id)"
+              v-else-if="item.kind === 'bucket'"
+              @click.self="emit('openBucket', item.bucket.id)"
             >
-              <SmartBucketIcon :bucket-key="item.bucket.key" :tone="item.bucket.tone" />
+              <CardButton
+                class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent text-left"
+                :data-list-target-key="`bucket:${item.bucket.id}`"
+                @click="emit('openBucket', item.bucket.id)"
+              >
+                <SmartBucketIcon :bucket-key="item.bucket.key" :tone="item.bucket.tone" />
 
-              <div class="min-w-0 flex-1">
-                <div class="flex min-w-0 items-baseline gap-2">
-                  <h4 class="m-0 truncate text-md font-semibold text-primary">{{ item.bucket.label }}</h4>
-                  <span class="shrink-0 text-xs font-semibold text-tertiary tabular-nums">{{ item.bucket.count }}</span>
-                  <span
-                    v-if="item.bucket.unreadCount > 0"
-                    class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent-primary px-[6px] text-3xs font-bold text-on-accent tabular-nums"
-                  >
-                    {{ item.bucket.unreadCount }}
+                <span class="block min-w-0 flex-1">
+                  <span class="flex min-w-0 items-baseline gap-2">
+                    <span class="truncate text-md font-semibold text-primary">{{ item.bucket.label }}</span>
+                    <span class="shrink-0 text-xs font-semibold text-tertiary tabular-nums">{{ item.bucket.count }}</span>
+                    <span
+                      v-if="item.bucket.unreadCount > 0"
+                      class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent-primary px-[6px] text-3xs font-bold text-on-accent tabular-nums"
+                    >
+                      {{ item.bucket.unreadCount }}
+                    </span>
                   </span>
-                </div>
-                <p class="mt-0.5 min-w-0 truncate text-xs text-tertiary">{{ item.bucket.previewText }}</p>
-              </div>
+                  <span class="mt-0.5 block min-w-0 truncate text-xs text-tertiary">{{ item.bucket.previewText }}</span>
+                </span>
+              </CardButton>
 
-              <div class="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover/bucket:opacity-100 group-focus-within/bucket:opacity-100">
+              <div class="bucket-actions flex shrink-0 items-center gap-1">
                 <IconButton
-
                   :title="$t('thread.list.markAllRead')"
                   :aria-label="$t('thread.list.markAllRead')"
-                  @click.stop="emit('bucketAction', { threadIds: item.bucket.threadIds, action: 'read' })"
+                  @click="emit('bucketAction', { threadIds: item.bucket.threadIds, action: 'read' })"
                 >
                   <AppIcon :icon="MailOpen" />
                 </IconButton>
@@ -1164,14 +1168,14 @@ onBeforeUnmount(() => {
                   v-if="!props.allDone?.(item.bucket.threadIds)"
                   :title="$t('thread.list.checkAll')"
                   :aria-label="$t('thread.list.checkAll')"
-                  @click.stop="emit('bucketAction', { threadIds: item.bucket.threadIds, action: 'done' })"
+                  @click="emit('bucketAction', { threadIds: item.bucket.threadIds, action: 'done' })"
                 >
                   <AppIcon :icon="Check" />
                 </IconButton>
               </div>
 
               <!-- The row opens a page of its own, and says so even at rest. -->
-              <AppIcon :icon="ChevronRight" class="shrink-0 text-tertiary" />
+              <AppIcon :icon="ChevronRight" class="pointer-events-none shrink-0 text-tertiary" />
             </section>
 
             <ThreadGroupCard
@@ -1238,6 +1242,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Hidden at rest, and inert while hidden: on touch the row opens, it does not
+   trade taps with buttons the finger cannot see. */
+.bucket-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.bucket-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .group\/bucket:hover .bucket-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .mail-list-backfill {
   display: flex;
   flex-direction: column;

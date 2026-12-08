@@ -17,13 +17,22 @@ export type CalendarEventRecord = {
      */
     read_only: number;
     /**
-     * 1 for one occurrence of a recurring series.
+     * 1 for one occurrence of a recurring series; 2 for a series' master that
+     * is mirrored as it is because its occurrences have not been read yet.
      */
     recurrence_instance: number;
     /**
      * 1 when the description is formatted text the editor cannot keep.
      */
     rich_description: number;
+    /**
+     * JSON array of minutes before the start; `null` while unknown.
+     */
+    reminders_json: string | null;
+    /**
+     * The account's own answer to the event, when it is an attendee.
+     */
+    response_status: string | null;
     created_at: string;
     updated_at: string;
 };

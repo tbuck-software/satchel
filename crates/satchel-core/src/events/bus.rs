@@ -5,6 +5,10 @@ pub enum AppEvent {
     SyncStarted,
     SyncCompleted,
     ThreadsUpdated(Vec<String>),
+    /// A confirmed workflow change with the state it committed. Subscribers
+    /// get the state of that moment, not whatever the thread is by the time
+    /// they look (Done followed quickly by Undo).
+    ThreadsChanged(Vec<ThreadChange>),
     Notification {
         title: NotificationTitle,
         body: String,
@@ -17,6 +21,11 @@ pub enum AppEvent {
         subject: String,
         preview: String,
         thread_id: String,
+        /// Sound for the banner, resolved with the claim.
+        sound: bool,
+        /// Why no banner is wanted. The mail itself is still published: the
+        /// preferences only decide whether the user is interrupted.
+        declined: Option<String>,
     },
     ConnectionState {
         online: bool,
@@ -28,6 +37,13 @@ pub enum AppEvent {
         failed_sends: u64,
         failed_remote_mutations: u64,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadChange {
+    pub id: String,
+    pub workflow_state: Option<String>,
+    pub snooze_until: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -307,13 +307,112 @@ pub fn spawn_task_reminder_worker(pool: SqlitePool, app: AppHandle) {
     });
 }
 
+/// Event reminders: a local notification (on macOS its click opens the event),
+/// plus `calendar:reminder` for the window, whose toast opens it elsewhere.
+pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match satchel_core::calendar::due::claim_due(&pool, chrono::Utc::now()).await {
+                Ok(due) => {
+                    for reminder in due {
+                        // A notification that did not go out stays claimed and
+                        // is offered again; only a delivered one is confirmed.
+                        let shown = crate::commands::notifications::show_calendar_reminder(
+                            &app,
+                            stable_notification_id(&reminder),
+                            &reminder.title,
+                            &calendar_reminder_body(&reminder),
+                            &reminder.event_id,
+                            &reminder.starts_at,
+                        )
+                        .await;
+                        if let Err(err) = &shown {
+                            warn!(target: "satchel::maintenance", "calendar reminder not shown, will retry: {err}");
+                            continue;
+                        }
+                        if let Err(err) = app.emit(
+                            "calendar:reminder",
+                            serde_json::json!({
+                                "event_id": reminder.event_id,
+                                "title": reminder.title,
+                                "starts_at": reminder.starts_at,
+                                "ends_at": reminder.ends_at,
+                                "all_day": reminder.all_day,
+                                "location": reminder.location,
+                                "minutes": reminder.minutes,
+                            }),
+                        ) {
+                            warn!(target: "satchel::maintenance", "calendar reminder event failed: {err}");
+                        }
+                        if let Err(err) = satchel_core::calendar::due::mark_delivered(
+                            &pool,
+                            &reminder,
+                            chrono::Utc::now(),
+                        )
+                        .await
+                        {
+                            warn!(target: "satchel::maintenance", "calendar reminder not confirmed: {err}");
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(target: "satchel::maintenance", "calendar reminders failed: {err}")
+                }
+            }
+        }
+    });
+}
+
+/// The same reminder always gets the same id, so showing it again after a
+/// crash replaces the earlier notification instead of stacking a second.
+fn stable_notification_id(reminder: &satchel_core::calendar::due::DueReminder) -> i32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (&reminder.event_id, &reminder.starts_at).hash(&mut hasher);
+    (hasher.finish() & 0x7fff_ffff) as i32
+}
+
+/// The notification text: when the event is, and where.
+fn calendar_reminder_body(reminder: &satchel_core::calendar::due::DueReminder) -> String {
+    let when = if reminder.all_day {
+        reminder.starts_at.get(..10).unwrap_or_default().to_string()
+    } else {
+        chrono::DateTime::parse_from_rfc3339(&reminder.starts_at)
+            .map(|start| {
+                start
+                    .with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+    match reminder
+        .location
+        .as_deref()
+        .filter(|place| !place.is_empty())
+    {
+        Some(place) => format!("{when} · {place}"),
+        None => when,
+    }
+}
+
 pub fn spawn_webhook_worker(pool: SqlitePool) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(15));
+        let mut ticks = 0_u32;
         loop {
             interval.tick().await;
             if let Err(err) = deliver_due_webhooks(&pool).await {
                 warn!(target: "satchel::maintenance", "webhook delivery failed: {err}");
+            }
+            // Hourly: old delivery history is not worth keeping.
+            ticks = ticks.wrapping_add(1);
+            if ticks % 240 == 1 {
+                let _ = crate::db::webhooks::WebhookRepository::new(&pool)
+                    .prune()
+                    .await;
             }
         }
     });
@@ -363,18 +462,6 @@ async fn run_once(
             Err(err) => info!(
                 target: "satchel::maintenance",
                 error = %err, "reply-thread merge skipped"
-            ),
-        }
-        // Finished mail merge jobs keep their message and list for 30 days.
-        match satchel_core::mail_merge::job::delete_expired_jobs(pool, chrono::Utc::now()).await {
-            Ok(removed) if removed > 0 => info!(
-                target: "satchel::maintenance",
-                removed, "removed finished mail merge jobs"
-            ),
-            Ok(_) => {}
-            Err(err) => info!(
-                target: "satchel::maintenance",
-                error = %err, "mail merge cleanup skipped"
             ),
         }
         match TopicRepository::new(pool).cleanup_orphaned_items().await {
@@ -514,50 +601,98 @@ async fn deliver_due_webhooks(pool: &SqlitePool) -> Result<(), String> {
     deliver_due_webhooks_with(pool, WEBHOOK_TIMEOUT).await
 }
 
+/// One signed POST. The error is a stable code for the UI: `http <status>`,
+/// `timeout`, `connect` or `request` (reqwest's text can carry the URL).
+pub(crate) async fn send_webhook_request(
+    client: &reqwest::Client,
+    url: &str,
+    event_name: &str,
+    idempotency_key: &str,
+    payload_json: &str,
+    secret: Option<&str>,
+) -> Result<(), String> {
+    let mut request = client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("x-satchel-event", event_name)
+        .header("x-satchel-idempotency-key", idempotency_key)
+        .body(payload_json.to_string());
+    // Was `x-satchel-webhook-secret`, a bearer of the shared secret in the
+    // clear. Receivers have to verify the signature instead.
+    if let Some(secret) = secret.filter(|value| !value.trim().is_empty()) {
+        let timestamp = chrono::Utc::now().timestamp();
+        let signature = webhook_signature(secret, timestamp, payload_json);
+        request = request
+            .header("x-satchel-webhook-timestamp", timestamp.to_string())
+            .header("x-satchel-webhook-signature", format!("sha256={signature}"));
+    }
+    match request.send().await {
+        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) => Err(format!("http {}", response.status().as_u16())),
+        Err(err) if err.is_timeout() => Err("timeout".into()),
+        Err(err) if err.is_connect() => Err("connect".into()),
+        Err(_) => Err("request".into()),
+    }
+}
+
+/// A "send test" request: the same client, headers and signature as a real
+/// delivery, once and without retries. The outcome lands in the history.
+pub(crate) async fn send_test_webhook(pool: &SqlitePool, webhook_id: &str) -> Result<(), String> {
+    let repository = crate::db::webhooks::WebhookRepository::new(pool);
+    let (url, secret) = repository
+        .target(webhook_id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "webhook not found".to_string())?;
+    let client = webhook_client(WEBHOOK_TIMEOUT)?;
+    let outcome = send_webhook_request(
+        &client,
+        &url,
+        "webhook.test",
+        &format!("webhook.test:{}", uuid::Uuid::new_v4()),
+        "{\"test\":true}",
+        secret.as_deref(),
+    )
+    .await;
+    repository
+        .record_test(webhook_id, outcome.as_ref().err().map(String::as_str))
+        .await
+        .map_err(|err| err.to_string())?;
+    outcome
+}
+
 async fn deliver_due_webhooks_with(pool: &SqlitePool, timeout: Duration) -> Result<(), String> {
     let repository = crate::db::webhooks::WebhookRepository::new(pool);
     let rows = repository.load_due().await.map_err(|err| err.to_string())?;
     let client = webhook_client(timeout)?;
-    for delivery in rows {
-        let mut request = client
-            .post(&delivery.url)
-            .header("content-type", "application/json")
-            .header("x-satchel-event", &delivery.event_name)
-            .header("x-satchel-idempotency-key", &delivery.idempotency_key)
-            .body(delivery.payload_json.clone());
-        // Was `x-satchel-webhook-secret`, a bearer of the shared secret in the
-        // clear. Receivers have to verify the signature instead.
-        if let Some(secret) = delivery.secret.filter(|value| !value.trim().is_empty()) {
-            let timestamp = chrono::Utc::now().timestamp();
-            let signature = webhook_signature(&secret, timestamp, &delivery.payload_json);
-            request = request
-                .header("x-satchel-webhook-timestamp", timestamp.to_string())
-                .header("x-satchel-webhook-signature", format!("sha256={signature}"));
-        }
-        match request.send().await {
-            Ok(response) if response.status().is_success() => {
-                repository
-                    .mark_delivered(&delivery.id)
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Ok(response) => {
-                repository
-                    .schedule_retry(
-                        &delivery.id,
-                        delivery.attempt_count,
-                        &format!("http {}", response.status()),
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Err(err) => {
-                let detail = err.to_string();
-                repository
-                    .schedule_retry(&delivery.id, delivery.attempt_count, &detail)
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
+    for due in rows {
+        // The batch is a list of ids. Claiming re-reads the row and the
+        // webhook, so an edit or delete since the load cancels the send.
+        let Some(delivery) = repository
+            .claim(&due.id)
+            .await
+            .map_err(|err| err.to_string())?
+        else {
+            continue;
+        };
+        let outcome = send_webhook_request(
+            &client,
+            &delivery.url,
+            &delivery.event_name,
+            &delivery.idempotency_key,
+            &delivery.payload_json,
+            delivery.secret.as_deref(),
+        )
+        .await;
+        match outcome {
+            Ok(()) => repository
+                .mark_delivered(&delivery.id)
+                .await
+                .map_err(|err| err.to_string())?,
+            Err(code) => repository
+                .schedule_retry(&delivery.id, delivery.attempt_count, &code)
+                .await
+                .map_err(|err| err.to_string())?,
         }
     }
     Ok(())
@@ -572,12 +707,18 @@ async fn prune_then_clean_trash(pool: &SqlitePool) -> Result<u64, String> {
     trash_cleanup(pool).await
 }
 
+/// DeepL translation was removed (ADR 0024); its leftovers are still pruned,
+/// so the 30-day promise for what once left the device keeps holding.
 async fn prune_translation_records(pool: &SqlitePool) {
-    let repo = satchel_core::db::translation::TranslationRepository::new(pool);
-    match repo.prune_request_log(chrono::Utc::now()).await {
-        Ok(removed) if removed > 0 => info!(
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    match sqlx::query("DELETE FROM outbound_request_log WHERE created_at < ?")
+        .bind(&cutoff)
+        .execute(pool)
+        .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
             target: "satchel::maintenance",
-            removed, "pruned outbound request log"
+            removed = done.rows_affected(), "pruned outbound request log"
         ),
         Ok(_) => {}
         Err(err) => warn!(
@@ -585,15 +726,45 @@ async fn prune_translation_records(pool: &SqlitePool) {
             error = %err, "outbound request log pruning skipped"
         ),
     }
-    match repo.prune_unreachable_translations().await {
-        Ok(removed) if removed > 0 => info!(
+    match sqlx::query(
+        "DELETE FROM message_translations
+         WHERE NOT EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.id = message_translations.message_id
+               AND (NULLIF(m.body_text, '') IS NOT NULL OR NULLIF(m.body_html, '') IS NOT NULL)
+         )",
+    )
+    .execute(pool)
+    .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
             target: "satchel::maintenance",
-            removed, "removed translations without a body"
+            removed = done.rows_affected(), "removed translations without a body"
         ),
         Ok(_) => {}
         Err(err) => warn!(
             target: "satchel::maintenance",
             error = %err, "translation pruning skipped"
+        ),
+    }
+    // Mail merge was removed too; finished jobs (recipients cascade) still expire.
+    match sqlx::query(
+        "DELETE FROM mail_merge_jobs
+         WHERE status IN ('completed', 'cancelled')
+           AND COALESCE(finished_at, updated_at) < ?",
+    )
+    .bind(&cutoff)
+    .execute(pool)
+    .await
+    {
+        Ok(done) if done.rows_affected() > 0 => info!(
+            target: "satchel::maintenance",
+            removed = done.rows_affected(), "expired finished mail merge jobs"
+        ),
+        Ok(_) => {}
+        Err(err) => warn!(
+            target: "satchel::maintenance",
+            error = %err, "mail merge expiry skipped"
         ),
     }
 }
@@ -963,6 +1134,55 @@ mod body_window_tests {
             .await
             .unwrap();
         assert_eq!(left, 0, "the log was pruned before the trash pass failed");
+    }
+
+    #[tokio::test]
+    async fn finished_mail_merge_jobs_expire_after_thirty_days_with_their_recipients() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let old = (chrono::Utc::now() - chrono::Duration::days(31)).to_rfc3339();
+        let recent = chrono::Utc::now().to_rfc3339();
+        for (id, status, at) in [
+            ("old-done", "completed", &old),
+            ("old-paused", "paused", &old),
+            ("new-done", "completed", &recent),
+        ] {
+            sqlx::query(
+                "INSERT INTO mail_merge_jobs (id, account_id, status, subject, template, delay_seconds, created_at, updated_at, finished_at)
+                 VALUES (?, 'acc', ?, '', '', 1, ?, ?, ?)",
+            )
+            .bind(id).bind(status).bind(at).bind(at).bind(at)
+            .execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO mail_merge_recipients (id, job_id, position, email, fields, status, message_id_header, updated_at)
+                 VALUES (?, ?, 0, 'a@b.c', '{}', 'sent', '<x@y>', ?)",
+            )
+            .bind(format!("r-{id}")).bind(id).bind(at)
+            .execute(&pool).await.unwrap();
+        }
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::prune_translation_records(&pool).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM mail_merge_jobs ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, ["new-done", "old-paused"]);
+        let recipients: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mail_merge_recipients")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(recipients, 2);
     }
 
     #[tokio::test]
@@ -1570,6 +1790,6 @@ mod webhook_tests {
 
         let (status, _, error) = delivery_state(&pool).await;
         assert_eq!(status, "pending");
-        assert_eq!(error.as_deref(), Some("http 302 Found"));
+        assert_eq!(error.as_deref(), Some("http 302"));
     }
 }

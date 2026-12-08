@@ -54,6 +54,7 @@ pub struct ContactDto {
     pub frequency: i64,
     pub last_contacted: Option<String>,
     pub notes: Option<String>,
+    pub card_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -71,6 +72,7 @@ impl From<ContactRecord> for ContactDto {
             frequency: record.frequency,
             last_contacted: record.last_contacted,
             notes: record.notes,
+            card_id: record.card_id,
             created_at: record.created_at,
             updated_at: record.updated_at,
         }
@@ -527,6 +529,18 @@ pub async fn upsert_contact(
     pool: tauri::State<'_, SqlitePool>,
     input: ContactInput,
 ) -> CommandResult<ContactDto> {
+    // A card's name and details are edited through the card; this row only
+    // keeps the personal note, which never leaves the device.
+    let mut input = input;
+    if let Some(email) = normalize_email(&input.email) {
+        let linked = ContactRepository::new(pool.inner())
+            .find_by_email(&email)
+            .await?
+            .is_some_and(|contact| contact.card_id.is_some());
+        if linked {
+            input.display_name = None;
+        }
+    }
     ContactRepository::new(pool.inner())
         .upsert(ContactUpsertRequest {
             id: input.id,
@@ -635,6 +649,18 @@ pub async fn sync_provider_address_books(pool: &SqlitePool) -> Result<usize, Acc
                     store_provider_address_book(pool, provider, &account.id, emails).await;
                     refreshed += 1;
                 }
+                // The whole cards, so a contact can be edited and written back.
+                if let Err(error) = satchel_core::contact_cards::sync::pull_oauth_account(
+                    pool,
+                    &account.id,
+                    provider,
+                    &satchel_core::contact_cards::writeback::Endpoints::default(),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, account_id = %account.id,
+                        "contact card refresh failed");
+                }
             }
             Err(error) => {
                 tracing::warn!(error = %error, account_id = %account.id,
@@ -671,10 +697,7 @@ async fn fetch_current_contacts(
 ) -> Result<(String, ProviderContacts), String> {
     let config = current.await.map_err(|err| err.encoded())?;
     if matches!(provider, OAuthProvider::Gmail)
-        && crate::utils::oauth::google_scope_granted(
-            &config,
-            crate::utils::oauth::GOOGLE_CONTACTS_SCOPE,
-        ) == Some(false)
+        && crate::utils::oauth::google_contacts_read_granted(&config) == Some(false)
     {
         // Access to contacts was withdrawn: stop counting what it once showed.
         return Ok((
@@ -1212,6 +1235,7 @@ impl From<ContactError> for CommandError {
     fn from(error: ContactError) -> Self {
         match error {
             ContactError::InvalidEmail => Self::new("backend.errors.contactEmailInvalid"),
+            ContactError::BelongsToCard => Self::new("backend.errors.contactBelongsToCard"),
             ContactError::Persistence(error) => {
                 tracing::error!(error = ?error, "contact persistence failed");
                 Self::new("backend.errors.contactPersistenceFailed")

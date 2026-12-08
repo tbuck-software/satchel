@@ -73,7 +73,7 @@ defineEmits<{
 }
 
 .icon-button--accent {
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .icon-button--warning {
@@ -89,7 +89,7 @@ defineEmits<{
   }
 
   .icon-button--accent:hover:not(:disabled) {
-    color: var(--accent-primary);
+    color: var(--text-accent);
     background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
   }
 
@@ -106,7 +106,7 @@ defineEmits<{
 
 .icon-button--active {
   background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .icon-button:disabled {

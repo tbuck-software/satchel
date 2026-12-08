@@ -90,13 +90,41 @@ fn payload_attachments(input: Option<&serde_json::Value>) -> Vec<OutboxAttachmen
         .unwrap_or_default()
 }
 
+/// Subject and recipients of a Sent copy waiting for the server, read from
+/// the raw message it carries.
+fn sent_copy_headers(payload: &serde_json::Value) -> Option<(Option<String>, Vec<String>)> {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(payload.get("raw_base64")?.as_str()?)
+        .ok()?;
+    let header = |name: &str| {
+        satchel_core::sync::remote_mutations::header_of(&raw, name)
+            .map(|value| satchel_core::utils::mime::decode_mime_encoded_words(&value))
+    };
+    let to = header("To")
+        .map(|value| {
+            value
+                .split(',')
+                .map(|part| part.trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((header("Subject"), to))
+}
+
 impl From<QueuedAction> for OutboxItemDto {
     fn from(action: QueuedAction) -> Self {
         let input = action.payload.get("input");
         let mutation_kind = (action.action_type == "remote_mutation")
             .then(|| payload_text(Some(&action.payload), "kind"))
             .flatten();
-        let recipients = if action.action_type == ACTION_RULE_FORWARD {
+        let held_copy = (mutation_kind.as_deref() == Some("append_sent"))
+            .then(|| sent_copy_headers(&action.payload))
+            .flatten();
+        let recipients = if let Some((_, to)) = &held_copy {
+            to.clone()
+        } else if action.action_type == ACTION_RULE_FORWARD {
             payload_text(Some(&action.payload), "to")
                 .into_iter()
                 .collect()
@@ -115,7 +143,8 @@ impl From<QueuedAction> for OutboxItemDto {
             pre_restore_error: action.pre_restore_error,
             next_retry_at: action.next_retry_at,
             scheduled_for: action.scheduled_for,
-            subject: payload_text(input, "subject"),
+            subject: payload_text(input, "subject")
+                .or_else(|| held_copy.and_then(|(subject, _)| subject)),
             recipients,
             cc: payload_strings(input, "cc"),
             bcc: payload_strings(input, "bcc"),
@@ -334,6 +363,26 @@ mod tests {
         assert_eq!(dto.attachments.len(), 1);
         assert_eq!(dto.attachments[0].filename, "offer.pdf");
         assert_eq!(dto.attachments[0].size, 6);
+    }
+
+    #[test]
+    fn a_held_sent_copy_shows_its_subject_and_recipient() {
+        use base64::Engine;
+        let raw = b"From: me@x.de\r\nTo: a@x.de, b@x.de\r\nSubject: Angebot\r\n\r\nHi";
+        let dto = OutboxItemDto::from(QueuedAction::new(
+            "acc-1".into(),
+            "remote_mutation",
+            serde_json::json!({
+                "kind": "append_sent",
+                "raw_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+            }),
+        ));
+
+        assert_eq!(dto.subject.as_deref(), Some("Angebot"));
+        assert_eq!(
+            dto.recipients,
+            vec!["a@x.de".to_string(), "b@x.de".to_string()]
+        );
     }
 
     #[test]

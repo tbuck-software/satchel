@@ -6,6 +6,7 @@ import { useComposerStore } from '@/stores/composer';
 import { useOutboxStore } from '@/stores/outbox';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import { usePageListKeys } from '@/composables/usePageListKeys';
 import ListDetailLayout from '@/components/layout/ListDetailLayout.vue';
 import {
   OUTBOX_STATUS_ORDER,
@@ -19,6 +20,7 @@ import {
   outboxErrorLabel,
   outboxIsOverdue,
   outboxRetryLabel,
+  isUnverifiedSentCopy,
   outboxStatusLabel,
   outboxStatusTone,
   outboxTimeLabel,
@@ -39,7 +41,6 @@ import Avatar from '@/components/common/Avatar.vue';
 import TimeAgo from '@/components/common/TimeAgo.vue';
 import type { BackendOutboxItem } from '@/types/outbox';
 
-const MailMergeJobsPanel = defineAsyncComponent(() => import('@/components/mail/MailMergeJobsPanel.vue'));
 // Phone only: sync and account status on the subtitle line.
 const ShellStatusChip = defineAsyncComponent(() => import('@/components/layout/ShellStatusChip.vue'));
 
@@ -193,7 +194,7 @@ async function retry(item: BackendOutboxItem) {
     await outbox.retry(item.id);
     toast.success(t('outbox.retried'));
   } catch (err) {
-    toast.error(t('outbox.retryFailed', { error: String(err) }));
+    toast.error(t('outbox.retryFailed', { error: backendErrorLabel(err) }));
   } finally {
     const next = new Set(busy.value);
     next.delete(item.id);
@@ -203,6 +204,7 @@ async function retry(item: BackendOutboxItem) {
 
 function canRetry(item: BackendOutboxItem): boolean {
   return item.last_error !== 'backend.errors.imapMoveCopyNeedsReview'
+    && item.last_error !== 'backend.errors.mailMergeHeld'
     && outboxActionCanBeRetried(item.action_type, item.status, item.submission_started_at);
 }
 
@@ -248,28 +250,49 @@ async function cancel(item: BackendOutboxItem) {
   if (busy.value.has(item.id)) return;
   busy.value = new Set(busy.value).add(item.id);
   try {
+    const unverified = isUnverifiedSentCopy(item.last_error);
     if (item.mutation_kind === 'append_sent' && !await ask({
-      title: t('outbox.heldSentCopyDiscardTitle'),
-      body: t('outbox.heldSentCopyDiscardBody'),
-      confirmLabel: t('common.discard'),
+      title: t(unverified ? 'outbox.unverifiedSentCopyDiscardTitle' : 'outbox.heldSentCopyDiscardTitle'),
+      body: t(unverified ? 'outbox.unverifiedSentCopyDiscardBody' : 'outbox.heldSentCopyDiscardBody'),
+      confirmLabel: t(unverified ? 'outbox.unverifiedSentCopyDiscard' : 'common.discard'),
       tone: 'danger',
     })) return;
     await outbox.cancel(item.id);
     toast.info(t(isDeliveryWarning(item) ? 'outbox.dismissed' : 'outbox.cancelled'));
   } catch (err) {
-    toast.error(t('outbox.cancelFailed', { error: String(err) }));
+    toast.error(t('outbox.cancelFailed', { error: backendErrorLabel(err) }));
   } finally {
     const next = new Set(busy.value);
     next.delete(item.id);
     busy.value = next;
   }
 }
+
+const listRef = ref<HTMLElement | null>(null);
+// Enter edits what can be edited and shows the rest; Delete cancels
+// or dismisses it through the same path (and its confirmation) as the button.
+usePageListKeys({
+  container: listRef,
+  current: () => selectedId.value,
+  // On a phone a selected row covers the list; only Enter should do that.
+  onMove: (id) => { if (!ui.isSinglePane) selectedId.value = id; },
+  open: (id) => {
+    const item = outbox.items.find((candidate) => candidate.id === id);
+    if (!item) return;
+    if (outboxActionCanBeReopenedAsDraft(item.action_type, item.status)) void openAsDraft(item);
+    else selectedId.value = id;
+  },
+  remove: (id) => {
+    const item = outbox.items.find((candidate) => candidate.id === id);
+    if (item && canDiscard(item)) void cancel(item);
+  },
+});
 </script>
 
 <template>
   <ListDetailLayout :has-detail="!!selectedItem">
     <template #list>
-    <section class="outbox">
+    <section ref="listRef" class="outbox">
     <!-- Phone: the same large title as the mail lists, so the Outbox is one
          of them and the switcher is where it is everywhere else. -->
     <LargeTitleHeader
@@ -301,7 +324,6 @@ async function cancel(item: BackendOutboxItem) {
     </PaneHeader>
 
     <div class="outbox__body">
-      <MailMergeJobsPanel />
       <SkeletonRow v-if="outbox.loading && outbox.items.length === 0" :count="3" height="76px" />
 
       <!-- A failed list leaves the queue empty. Without this branch the empty
@@ -337,6 +359,8 @@ async function cancel(item: BackendOutboxItem) {
                 'row--active': item.id === selectedId,
               }"
               :aria-current="item.id === selectedId ? 'true' : undefined"
+              :data-page-row="item.id"
+              tabindex="-1"
               @click="selectedId = item.id"
             >
               <!-- The same lead as an inbox row: who it goes to, with the queue
@@ -386,7 +410,7 @@ async function cancel(item: BackendOutboxItem) {
                     <IconButton
                       v-if="canRetry(item)"
                       size="sm"
-                      :title="outboxRetryLabel(item.action_type, item.status)"
+                      :title="outboxRetryLabel(item.action_type, item.status, item.last_error)"
                       :disabled="busy.has(item.id)"
                       @click.stop="retry(item)"
                     >
@@ -424,7 +448,7 @@ async function cancel(item: BackendOutboxItem) {
                     :disabled="busy.has(item.id)"
                     @click.stop="retry(item)"
                   >
-                    {{ outboxRetryLabel(item.action_type, item.status) }}
+                    {{ outboxRetryLabel(item.action_type, item.status, item.last_error) }}
                   </AppButton>
                   <AppButton
                     v-if="canDiscard(item)"
@@ -471,7 +495,7 @@ async function cancel(item: BackendOutboxItem) {
               :disabled="busy.has(selectedItem.id)"
               @click="retry(selectedItem)"
             >
-              {{ outboxRetryLabel(selectedItem.action_type, selectedItem.status) }}
+              {{ outboxRetryLabel(selectedItem.action_type, selectedItem.status, selectedItem.last_error) }}
             </AppButton>
             <AppButton
               v-if="outboxActionCanBeReopenedAsDraft(selectedItem.action_type, selectedItem.status)"

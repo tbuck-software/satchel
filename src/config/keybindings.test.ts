@@ -50,6 +50,26 @@ describe('keybindings', () => {
   });
 });
 
+describe('bindings added after the user saved theirs', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    setActivePinia(createPinia());
+  });
+
+  it('gives a new action its default, unless the user already uses that key', () => {
+    window.localStorage.setItem('satchel.keybindings', JSON.stringify({ nextThread: 'n' }));
+    expect(useSettingsStore().keybindings.followUp).toBe('F');
+  });
+
+  it('leaves a new action unbound when a saved binding already holds its key', () => {
+    window.localStorage.setItem('satchel.keybindings', JSON.stringify({ forward: 'F' }));
+    const settings = useSettingsStore();
+    expect(settings.keybindings.forward).toBe('F');
+    expect(settings.keybindings.followUp).toBe('');
+    expect(effectiveBindings('followUp', settings)).toEqual([]);
+  });
+});
+
 describe('keybinding contexts', () => {
   it('keeps global and navigation bindings on every page', () => {
     for (const route of ['inbox', 'settings', 'calendar', 'contacts', 'drafts', 'search']) {
@@ -142,14 +162,6 @@ describe('shortcut labels', () => {
 });
 
 describe('keybinding conflicts', () => {
-  it('keeps Translate on L, clear of Add as task on T', () => {
-    expect(DEFAULT_KEYBINDINGS.translateMessage).toBe('L');
-    // The Tasks feature binds Shift+t in the mail context, as Gmail does.
-    const conflicts = keybindingConflicts({ ...DEFAULT_KEYBINDINGS, createTask: 'T' });
-    expect(conflicts.get('translateMessage')).toBeUndefined();
-    expect(conflicts.get('createTask')).toBeUndefined();
-  });
-
   it('reports nothing for the defaults', () => {
     expect([...keybindingConflicts(DEFAULT_KEYBINDINGS).keys()]).toEqual([]);
   });

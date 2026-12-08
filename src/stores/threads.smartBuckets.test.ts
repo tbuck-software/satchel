@@ -17,7 +17,7 @@ vi.mock('@/services/backend', () => ({
   backendGetThread: vi.fn(),
   backendMarkThreadsSpam: vi.fn(),
   backendSetThreadCategory: vi.fn(),
-  backendSetThreadMuted: vi.fn(),
+  backendSetThreadsMuted: vi.fn(),
   backendSetThreadsRead: vi.fn(),
   backendSetThreadsStarred: vi.fn(),
   backendTrashThreads: vi.fn(),

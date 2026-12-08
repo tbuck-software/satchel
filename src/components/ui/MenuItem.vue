@@ -10,6 +10,8 @@ import {
   type IconNode,
 } from 'lucide';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import KeyCap from '@/components/ui/KeyCap.vue';
+import type { ShortcutHint } from '@/types/shortcuts';
 
 export type MenuIcon =
   | 'check'
@@ -61,8 +63,10 @@ const props = withDefaults(
     submenu?: boolean;
     tone?: 'default' | 'danger';
     expanded?: boolean;
+    /** The row's key, drawn at its end and exposed as `aria-keyshortcuts`. */
+    shortcut?: ShortcutHint | null;
   }>(),
-  { icon: null, checked: undefined, selection: 'checkbox', disabled: false, submenu: false, tone: 'default', expanded: false },
+  { shortcut: null, icon: null, checked: undefined, selection: 'checkbox', disabled: false, submenu: false, tone: 'default', expanded: false },
 );
 
 defineEmits<{ select: [event: MouseEvent] }>();
@@ -82,6 +86,7 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
     :role="role"
     :aria-checked="props.checked"
     :disabled="props.disabled"
+    :aria-keyshortcuts="props.shortcut?.aria"
     :aria-haspopup="props.submenu ? 'menu' : undefined"
     :aria-expanded="props.submenu ? props.expanded : undefined"
     @click="$emit('select', $event)"
@@ -91,13 +96,19 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
 
     <span class="menu-item__label"><slot>{{ props.label }}</slot></span>
 
-    <span v-if="$slots.trailing" class="menu-item__trailing"><slot name="trailing" /></span>
+    <span v-if="$slots.trailing || props.shortcut" class="menu-item__trailing">
+      <slot name="trailing"><KeyCap class="menu-item__shortcut" aria-hidden="true">{{ props.shortcut?.label }}</KeyCap></slot>
+    </span>
     <AppIcon v-if="props.checked" class="menu-item__state" :icon="Check" />
     <AppIcon v-else-if="props.submenu" class="menu-item__state menu-item__state--chevron" :icon="ChevronRight" />
   </button>
 </template>
 
 <style scoped>
+.menu-item__shortcut {
+  opacity: .7;
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -147,7 +158,7 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
 .menu-item__state {
   width: 14px;
   height: 14px;
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .menu-item__state--chevron {

@@ -82,12 +82,16 @@ run('pnpm', ['run', 'i18n:check']);
 run('pnpm', ['exec', 'vue-tsc', '-b']);
 run('pnpm', ['exec', 'vitest', 'run', '--maxWorkers=3']);
 run('cargo', ['fmt', '--all', '--check']);
-run('cargo', ['clippy', '-p', 'satchel', '-p', 'satchel-core', '--all-targets', '--', '-D', 'warnings']);
+run('cargo', ['clippy', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest', '--all-targets', '--', '-D', 'warnings']);
 run('pnpm', ['run', 'plugins:build']);
 const gpg = process.env.SATCHEL_GPG_BIN || 'gpg';
 run(gpg, ['--version']);
-run('cargo', ['test', '-p', 'satchel', '-p', 'satchel-core'], {
-  env: { ...process.env, SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1', SATCHEL_REQUIRE_GPG: '1', SATCHEL_GPG_BIN: gpg },
+run('cargo', ['test', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest'], {
+  env: { ...process.env, SATCHEL_REQUIRE_GPG: '1', SATCHEL_GPG_BIN: gpg },
+});
+// The release has no plugin runtime, but the code stays under test (ADR 0025).
+run('cargo', ['test', '-p', 'satchel', '--features', 'plugins', '--lib'], {
+  env: { ...process.env, SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1' },
 });
 run('pnpm', ['run', 'build']);
 run('pnpm', ['run', 'bundle:check']);

@@ -52,19 +52,21 @@ pub struct SmimeVerifyResult {
     pub content: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GeneratedSmimeKeyPair {
     pub pem_certificate: String,
     pub pem_private_key: String,
     pub metadata: SmimeCertMetadata,
 }
+crate::impl_redacted_debug!(GeneratedSmimeKeyPair { pem_certificate, metadata; secret: pem_private_key });
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GenerateSmimeRequest<'a> {
     pub name: &'a str,
     pub email: &'a str,
     pub passphrase: Option<&'a str>,
 }
+crate::impl_redacted_debug!(GenerateSmimeRequest<'a> { name, email; secret: passphrase });
 
 pub trait SmimeEngine: Send + Sync {
     fn id(&self) -> &'static str;

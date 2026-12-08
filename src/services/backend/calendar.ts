@@ -1,5 +1,7 @@
 import type { PluginMetrics as WirePluginMetrics } from './generated/app/plugins/runtime/PluginMetrics';
 import type { OptionalWireFields } from './wireTypes';
+import type { RecurrenceInput } from './generated/core/calendar/RecurrenceInput';
+import type { RecurrenceScope } from './generated/core/calendar/RecurrenceScope';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 import type {
@@ -16,6 +18,8 @@ export type {
   BackendGoogleCalendarSyncSummary,
   BackendTrayCalendarEvent,
 } from '@/types/calendar';
+
+export type { RecurrenceInput, RecurrenceScope };
 
 export type BackendPluginMetrics = OptionalWireFields<WirePluginMetrics, 'last_error' | 'last_called_at'>;
 
@@ -55,6 +59,14 @@ export async function backendCreateCalendarEvent(input: {
   allDay?: boolean;
   attendees?: string[];
   sendInvites?: boolean;
+  /** Which occurrences of a series the change reaches; defaults to this one. */
+  scope?: RecurrenceScope;
+  /** Minutes before the start; null leaves the stored reminders alone. */
+  reminders?: number[] | null;
+  /** Makes a new event repeat. */
+  recurrence?: RecurrenceInput | null;
+  /** IANA zone the editor works in. */
+  timeZone?: string | null;
 }): Promise<BackendCalendarEvent> {
   return invoke<BackendCalendarEvent>('create_calendar_event', {
     input: {
@@ -69,13 +81,26 @@ export async function backendCreateCalendarEvent(input: {
       all_day: input.allDay ?? false,
       attendees: input.attendees ?? [],
       send_invites: input.sendInvites ?? false,
+      scope: input.scope ?? 'this',
+      reminders: input.reminders ?? null,
+      recurrence: input.recurrence ?? null,
+      time_zone: input.timeZone ?? null,
     },
   });
 }
 
 
-export async function backendDeleteCalendarEvent(id: string): Promise<void> {
-  return invoke<void>('delete_calendar_event', { id });
+export async function backendDeleteCalendarEvent(id: string, scope?: RecurrenceScope): Promise<void> {
+  return invoke<void>('delete_calendar_event', { id, scope: scope ?? null });
+}
+
+
+/** Answer an invitation on a provider calendar (Google). */
+export async function backendRespondToCalendarEvent(
+  id: string,
+  response: 'accepted' | 'declined' | 'tentative',
+): Promise<BackendCalendarEvent> {
+  return invoke<BackendCalendarEvent>('respond_to_calendar_event', { id, response });
 }
 
 

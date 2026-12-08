@@ -142,9 +142,7 @@
       "bundleToInboxTitle": "Move every message back to the inbox and go back"
     },
     "newSenders": {
-      "allow": "Allow sender",
-      "allowDomain": "Allow all mail from {'@'}{domain}",
-      "backToInbox": "← Inbox",
+      "backToInbox": "Back to inbox",
       "block": "Block sender",
       "blockAndMoveConfirm": "Block {email} and move to abuse/spam?",
       "blockConfirm": "Block sender {email}? Existing and future messages are removed from the inbox and moved to abuse or spam.",
@@ -152,7 +150,6 @@
       "blockTitle": "Block this sender?",
       "bulk": {
         "acceptAll": "Allow all",
-        "acceptExisting": "Adopt {count} existing sender | Adopt {count} existing senders",
         "existingHint": "New senders will still be reviewed one at a time.",
         "existingTitle": "Adopt existing senders with one click",
         "manyHint": "Blocking stays a deliberate, individual decision.",
@@ -160,7 +157,6 @@
       },
       "domainAllowedToast": "All senders from {'@'}{domain} allowed",
       "empty": "Every new sender has been handled.",
-      "eyebrow": "Review",
       "title": "New senders"
     },
     "nativeUi": {
@@ -192,6 +188,12 @@
         "noSubject": "(no subject)",
         "read": "Mark as read",
         "reply": "Reply",
+        "replySend": "Send",
+        "replyPlaceholder": "Your reply",
+        "replyDraftTitle": "Reply saved as draft",
+        "replyDraftMessage": "The reply could not be sent from the notification. It is in your drafts.",
+        "replyOutboxTitle": "Reply not sent",
+        "replyOutboxMessage": "The reply is in your Outbox. Open it there to retry or edit it.",
         "sendFailed": "Email could not be sent",
         "summary": "{count} new emails",
         "syncing": "Syncing content",
@@ -282,13 +284,43 @@
       "warning": {
         "candidateLimit": "This broad search ranks matches dated {date} or later. Add before:{cutoff} to search older mail.",
         "date": "“{operator}:{value}” is ignored – give the date as YYYY-MM-DD or relative (7d, 2w, yesterday).",
-        "unknown": "“{operator}:{value}” is ignored – unknown value."
+        "unknown": "“{operator}:{value}” is ignored – unknown value.",
+        "size": "“{operator}:{value}” is ignored – give a size such as 500K, 5M or 1G.",
+        "age": "“{operator}:{value}” is ignored – give an age such as 7d, 2w, 1m or 1y.",
+        "tooComplex": "This search has too many OR alternatives or groups – only the first 16 are searched.",
+        "unbalanced": "A bracket is not closed – the search treats the words as plain text.",
+        "negatedGroup": "A negated group “-( … )” is ignored – it may only hold single words or operators joined by OR."
       },
       "loadedHitCount": "{count} result loaded | {count} results loaded",
       "loadMore": "Load more results",
       "loadingMore": "Loading results…",
       "tips": "Search tips",
-      "clear": "Clear search"
+      "clear": "Clear search",
+      "operators": {
+        "from": "Sender, by address or name",
+        "to": "Recipient",
+        "cc": "Copied recipient",
+        "subject": "Words in the subject",
+        "in": "Folder or state: inbox, sent, drafts, trash, archive, spam, todo, waiting, done, snoozed",
+        "account": "One account, by address or name",
+        "attachment": "Has an attachment",
+        "filename": "Attachment name; * and ? are wildcards",
+        "list": "Mailing list, by its List-Id",
+        "larger": "Larger than a size (K, M or G)",
+        "smaller": "Smaller than a size (K, M or G)",
+        "is": "Unread; also is:read",
+        "starred": "Starred",
+        "done": "In the Done state; also is:snoozed",
+        "after": "On or after a date or an age (7d, 2w)",
+        "before": "Before a date or an age (1m, 1y)",
+        "newerThan": "Newer than an age: 7d, 2w, 1m, 1y",
+        "olderThan": "Older than an age: 7d, 2w, 1m, 1y",
+        "exclude": "Leave out a word",
+        "or": "Either side; words next to each other bind tighter than OR",
+        "group": "Group alternatives with parentheses"
+      },
+      "suggestions": "Operator suggestions",
+      "tipsHeading": "Search operators"
     },
     "tray": {
       "actionFailed": "Action failed: {detail}",
@@ -368,7 +400,7 @@
         "notifications": "Die Verarbeitung von Benachrichtigungen ist fehlgeschlagen",
         "outbox": "Der Postausgang konnte nicht geladen werden",
         "sync": "Der Mail-Abgleich ist fehlgeschlagen",
-        "threads": "Die Konversationen konnten nicht geladen werden",
+        "threads": "Die Unterhaltungen konnten nicht geladen werden",
         "topics": "Themen konnten nicht geladen werden",
         "unknown": "In Satchel hat etwas aufgehört zu funktionieren",
         "templates": "Deine Vorlagen konnten nicht geladen werden",
@@ -427,7 +459,7 @@
       "classifiedToast": "{count} Mail eingeordnet | {count} Mails eingeordnet",
       "classify": "Einordnen",
       "classifyAs": "Einordnen als",
-      "conversationCount": "{count} Konversation | {count} Konversationen",
+      "conversationCount": "{count} Unterhaltung | {count} Unterhaltungen",
       "filterStrip": "Liste filtern",
       "mailCount": "{count} Mail | {count} Mails",
       "markedReadToast": "{count} Mail gelesen | {count} Mails gelesen",
@@ -478,9 +510,7 @@
       "bundleToInboxTitle": "Alle Mails zurück in die Inbox legen und zurückgehen"
     },
     "newSenders": {
-      "allow": "Absender zulassen",
-      "allowDomain": "Alle Mails von {'@'}{domain} zulassen",
-      "backToInbox": "← Inbox",
+      "backToInbox": "Zurück in die Inbox",
       "block": "Absender blockieren",
       "blockAndMoveConfirm": "{email} blockieren und nach Abuse/Spam verschieben?",
       "blockConfirm": "Absender {email} blockieren? Bestehende und zukünftige Mails werden aus der Inbox entfernt und nach Abuse oder Spam verschoben.",
@@ -488,7 +518,6 @@
       "blockTitle": "Diesen Absender blockieren?",
       "bulk": {
         "acceptAll": "Alle zulassen",
-        "acceptExisting": "{count} bestehenden Absender übernehmen | {count} bestehende Absender übernehmen",
         "existingHint": "Künftige neue Absender werden weiterhin einzeln geprüft.",
         "existingTitle": "Bisherige Absender mit einem Klick übernehmen",
         "manyHint": "Blockieren bleibt weiterhin eine bewusste Einzelentscheidung.",
@@ -496,7 +525,6 @@
       },
       "domainAllowedToast": "Alle Absender von {'@'}{domain} zugelassen",
       "empty": "Alle neuen Absender wurden bearbeitet.",
-      "eyebrow": "Prüfen",
       "title": "Neue Absender"
     },
     "nativeUi": {
@@ -528,6 +556,12 @@
         "noSubject": "(ohne Betreff)",
         "read": "Gelesen",
         "reply": "Antworten",
+        "replySend": "Senden",
+        "replyPlaceholder": "Deine Antwort",
+        "replyDraftTitle": "Antwort als Entwurf gespeichert",
+        "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
+        "replyOutboxTitle": "Antwort nicht gesendet",
+        "replyOutboxMessage": "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.",
         "sendFailed": "Mail konnte nicht gesendet werden",
         "summary": "{count} neue E-Mails",
         "syncing": "Inhalte werden synchronisiert",
@@ -574,7 +608,7 @@
     "search": {
       "accountScope": "Konto: {account}",
       "detail": {
-        "description": "Wähle links ein Suchergebnis, um die Konversation hier zu lesen.",
+        "description": "Wähle links ein Suchergebnis, um die Unterhaltung hier zu lesen.",
         "title": "Kein Treffer ausgewählt"
       },
       "failed": "Suche fehlgeschlagen.",
@@ -618,13 +652,43 @@
       "warning": {
         "candidateLimit": "Diese Suche berücksichtigt Treffer ab dem {date}. Mit before:{cutoff} findest du ältere Nachrichten.",
         "date": "„{operator}:{value}\" wird ignoriert – Datum bitte als JJJJ-MM-TT oder relativ (7d, 2w, gestern).",
-        "unknown": "„{operator}:{value}\" wird ignoriert – unbekannter Wert."
+        "unknown": "„{operator}:{value}\" wird ignoriert – unbekannter Wert.",
+        "size": "„{operator}:{value}“ wird ignoriert – gib eine Größe wie 500K, 5M oder 1G an.",
+        "age": "„{operator}:{value}“ wird ignoriert – gib ein Alter wie 7d, 2w, 1m oder 1y an.",
+        "tooComplex": "Diese Suche hat zu viele OR-Alternativen oder Gruppen – nur die ersten 16 werden durchsucht.",
+        "unbalanced": "Eine Klammer ist nicht geschlossen – die Wörter werden als einfacher Text gesucht.",
+        "negatedGroup": "Eine verneinte Gruppe „-( … )“ wird ignoriert – sie darf nur einzelne Wörter oder Operatoren mit OR enthalten."
       },
       "loadedHitCount": "{count} Treffer geladen | {count} Treffer geladen",
       "loadMore": "Weitere Treffer laden",
       "loadingMore": "Treffer werden geladen…",
       "tips": "Suchtipps",
-      "clear": "Suche leeren"
+      "clear": "Suche leeren",
+      "operators": {
+        "from": "Absender, nach Adresse oder Name",
+        "to": "Empfänger",
+        "cc": "Empfänger in Kopie",
+        "subject": "Wörter im Betreff",
+        "in": "Ordner oder Zustand: inbox, sent, drafts, trash, archive, spam, todo, waiting, done, snoozed",
+        "account": "Ein Konto, nach Adresse oder Name",
+        "attachment": "Hat einen Anhang",
+        "filename": "Name des Anhangs; * und ? sind Platzhalter",
+        "list": "Mailingliste, nach ihrer List-Id",
+        "larger": "Größer als eine Größe (K, M oder G)",
+        "smaller": "Kleiner als eine Größe (K, M oder G)",
+        "is": "Ungelesen; auch is:read",
+        "starred": "Mit Stern",
+        "done": "Im Zustand Erledigt; auch is:snoozed",
+        "after": "Ab einem Datum oder Alter (7d, 2w)",
+        "before": "Vor einem Datum oder Alter (1m, 1y)",
+        "newerThan": "Neuer als ein Alter: 7d, 2w, 1m, 1y",
+        "olderThan": "Älter als ein Alter: 7d, 2w, 1m, 1y",
+        "exclude": "Ein Wort ausschließen",
+        "or": "Eine der beiden Seiten; nebeneinanderstehende Wörter binden stärker als OR",
+        "group": "Alternativen mit Klammern gruppieren"
+      },
+      "suggestions": "Operator-Vorschläge",
+      "tipsHeading": "Such-Operatoren"
     },
     "tray": {
       "actionFailed": "Aktion fehlgeschlagen: {detail}",

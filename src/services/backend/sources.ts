@@ -4,6 +4,8 @@ import type { WebhookDto as WireWebhookDto } from './generated/app/commands/webh
 import type { SourceDto as WireSourceDto } from './generated/app/commands/sources/SourceDto';
 import type { SourceCapabilities as WireSourceCapabilities } from './generated/app/commands/sources/SourceCapabilities';
 import type { OpmlImportSummary as WireOpmlImportSummary } from './generated/app/commands/sources/OpmlImportSummary';
+import type { FeedPreview as WireFeedPreview } from './generated/app/commands/sources/FeedPreview';
+import type { WebhookDeliveryDto as WireWebhookDeliveryDto } from './generated/app/commands/webhooks/WebhookDeliveryDto';
 import type { OptionalWireFields } from './wireTypes';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
@@ -20,23 +22,28 @@ export type BackendPluginAuditRecord = OptionalWireFields<WirePluginAuditRecord,
 export type BackendWebhook = WireWebhookDto;
 
 
-export type BackendSource = OptionalWireFields<WireSourceDto, 'color' | 'sync_state'>;
+export type BackendSource = OptionalWireFields<WireSourceDto, 'color' | 'last_sync_at' | 'last_sync_error' | 'last_sync_error_at'>;
+
+export type BackendFeedPreview = WireFeedPreview;
+
+export type BackendWebhookDelivery = WireWebhookDeliveryDto;
+
+/** What a webhook narrows to; empty lists match everything. */
+export interface BackendWebhookFilter {
+  account_ids: string[];
+  senders: string[];
+  folders: string[];
+}
 
 export type SourceCapabilities = WireSourceCapabilities;
 
 export async function backendListSources():Promise<BackendSource[]>{return invoke('list_sources')}
 
-export async function backendCreateSource(input:{name:string;kind:'webhook'|'script'|'rss';identity:string;color?:string;config?:Record<string,unknown>}):Promise<BackendSource>{return invoke('create_source',{input:{...input,config:input.config??{}}})}
-
-export async function backendDeleteSource(sourceId:string):Promise<void>{return invoke('delete_source',{sourceId})}
 
 export async function backendGetSourceCapabilities():Promise<Record<string,SourceCapabilities>>{return invoke('get_source_capabilities')}
 
-export async function backendPollSource(sourceId:string):Promise<number>{return invoke('poll_source',{sourceId})}
 
 export type OpmlImportSummary = WireOpmlImportSummary;
-
-export async function backendImportOpml(input:{opml:string;pollMinutes:number;notify:boolean}):Promise<OpmlImportSummary>{return invoke('import_opml',{input:{opml:input.opml,poll_minutes:input.pollMinutes,notify:input.notify}})}
 
 
 export async function backendGetMessageSource(messageId: string): Promise<BackendMessageSource> {
@@ -94,22 +101,3 @@ export async function backendListPluginAuditLog(): Promise<BackendPluginAuditRec
 }
 
 
-export async function backendListWebhooks(): Promise<BackendWebhook[]> {
-  return invoke<BackendWebhook[]>('list_webhooks');
-}
-
-
-export async function backendUpsertWebhook(input: {
-  id?: string;
-  url: string;
-  events: string[];
-  enabled: boolean;
-  secret?: string;
-}): Promise<BackendWebhook> {
-  return invoke<BackendWebhook>('upsert_webhook', { input });
-}
-
-
-export async function backendDeleteWebhook(id: string): Promise<void> {
-  return invoke<void>('delete_webhook', { id });
-}

@@ -19,6 +19,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import { type InboxSenderBucket } from '@/stores/settings';
 import { useThreadActions } from '@/composables/useThreadActions';
+import { useVipSender } from '@/composables/useVipSender';
 import { useSenderSweep } from '@/composables/useSenderSweep';
 import MenuItem from '@/components/ui/MenuItem.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -38,6 +39,8 @@ const threadsStore = useThreadsStore();
 const actions = useThreadActions();
 
 const normalizedEmail = computed(() => props.email.trim().toLowerCase());
+// The original address: the composable applies the same ASCII rule as the backend.
+const vip = useVipSender(computed(() => props.email));
 const isPriority = ref(false);
 const category = ref<ThreadCategory | null>(null);
 
@@ -89,6 +92,10 @@ async function togglePriority() {
   }
 }
 
+async function toggleVip() {
+  if (await actions.attempt(() => vip.toggle())) emit('close');
+}
+
 async function choose(entry: (typeof BUCKETS)['value'][number]) {
   if (await actions.attempt(() => threadsStore.setSenderCategoryByEmail(
     props.accountId, normalizedEmail.value, entry.category, entry.bucket,
@@ -121,6 +128,13 @@ function showAll() {
       :label="$t('mail.senderFiling.alwaysPrioritize')"
       :checked="isPriority"
       @select="togglePriority"
+    />
+    <MenuItem
+      icon="bell"
+      :label="$t('mail.senderFiling.vipSender')"
+      :checked="vip.isVip.value"
+      :disabled="!vip.known.value"
+      @select="toggleVip"
     />
   </div>
 

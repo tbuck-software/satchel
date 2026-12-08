@@ -21,8 +21,23 @@ const WINDOW_KEEP_AHEAD_ROWS = 120;
 /** What the threads store exposes of the Collection. */
 export type ThreadCollectionSurface = Pick<
   ThreadCollection,
-  'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates' | 'markRead'
+  'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates'
 >;
+
+/** What a read asks of the local writes that ran while it was in flight. */
+export interface ThreadWatch {
+  /** Measure from now on, e.g. before a repeated read. */
+  restart(): void;
+  /**
+   * Ids no write touched since the watch began, no removal took out and no newer
+   * fetch has published. Call it right before publishing: it claims `fetched`
+   * (default: every watched id) for this fetch.
+   */
+  usable(fetched?: Iterable<string>): Set<string>;
+  /** Ids a write other than a removal touched since: their read is out of date. */
+  stale(): string[];
+  release(): void;
+}
 
 export interface ThreadCollection {
   /** The store-facing subset; the rest is for Persistence and tests. */
@@ -31,7 +46,12 @@ export interface ThreadCollection {
   find(threadId: string): Thread | undefined;
   /** Row the virtualizer currently starts at; the trim measures against it. */
   setViewportStart(threadId: string): void;
-  enforceWindow(pinnedThreadIds: readonly string[], direction?: 'forward' | 'backward'): Thread | undefined;
+  /** `anchorless` trims the tail even when no viewport was reported (a restore must keep the cap). */
+  enforceWindow(
+    pinnedThreadIds: readonly string[],
+    direction?: 'forward' | 'backward',
+    options?: { anchorless?: boolean },
+  ): Thread | undefined;
   /** Rebuild count of the id index. Observability for the O(1) lookup guard. */
   indexBuilds(): number;
   replaceAll(nextThreads: Thread[]): void;
@@ -40,7 +60,9 @@ export interface ThreadCollection {
   replaceRow(threadId: string, nextThread: Thread): boolean;
   remove(threadId: string): Thread | undefined;
   applyWorkflowStates(mutations: WorkflowRowMutation[]): void;
-  markRead(threadId: string, isRead: boolean): void;
+  /** A local write touches these rows; `gone` marks them removed, `false` brings them back; no flag keeps the mark. */
+  touch(threadIds: Iterable<string>, gone?: boolean): void;
+  watch(threadIds: Iterable<string>): ThreadWatch;
 }
 
 /** Thread rows contain only scalars, arrays and participant records. */
@@ -120,18 +142,23 @@ export function createThreadCollection(
    * selection are kept in their original order and do not count as dropped,
    * so the cut walks further to still shed `overflow` rows.
    */
-  function enforceWindow(pinnedThreadIds: readonly string[], direction: 'forward' | 'backward' = 'forward'): Thread | undefined {
+  function enforceWindow(
+    pinnedThreadIds: readonly string[],
+    direction: 'forward' | 'backward' = 'forward',
+    { anchorless = false }: { anchorless?: boolean } = {},
+  ): Thread | undefined {
     const overflow = threads.value.length - MAX_LOADED_THREADS;
     if (overflow <= 0) return;
     // Without a known viewport a trim would be a guess about what is on screen.
     const viewportIndex = viewportStartId ? index().get(viewportStartId) : undefined;
-    if (viewportIndex === undefined) return;
+    if (viewportIndex === undefined && !(anchorless && direction === 'backward')) return;
     if (direction === 'backward') {
+      const floor = viewportIndex === undefined ? 0 : viewportIndex + WINDOW_KEEP_AHEAD_ROWS;
       const pinned = new Set(pinnedThreadIds);
       let dropped = 0;
       let cut = threads.value.length;
       const kept: Thread[] = [];
-      while (cut > viewportIndex + WINDOW_KEEP_AHEAD_ROWS && dropped < overflow) {
+      while (cut > floor && dropped < overflow) {
         const thread = threads.value[--cut]!;
         if (pinned.has(thread.id)) kept.unshift(thread);
         else dropped += 1;
@@ -141,7 +168,7 @@ export function createThreadCollection(
       replaceAll([...threads.value.slice(0, cut), ...kept]);
       return boundary;
     }
-    const limit = viewportIndex - WINDOW_KEEP_AHEAD_ROWS;
+    const limit = viewportIndex! - WINDOW_KEEP_AHEAD_ROWS;
     if (limit <= 0) return;
 
     const pinned = new Set(pinnedThreadIds);
@@ -177,6 +204,7 @@ export function createThreadCollection(
 
   function remove(threadId: string): Thread | undefined {
     const removed = find(threadId);
+    touch([threadId], true);
     replaceAll(threads.value.filter((thread) => thread.id !== threadId));
     return removed;
   }
@@ -211,6 +239,7 @@ export function createThreadCollection(
    * instead of being rebuilt, and unpatched rows are not compared at all.
    */
   function patchRows(patches: { id: string; values: Partial<Thread> }[]) {
+    touch(patches.map(({ id }) => id));
     const known = index();
     let nextThreads: Thread[] | null = null;
     for (const { id, values } of patches) {
@@ -228,14 +257,53 @@ export function createThreadCollection(
     indexedArray = nextThreads;
   }
 
-  function markRead(threadId: string, isRead: boolean) {
-    const thread = find(threadId);
-    if (!thread) return;
-    patchRows([{ id: threadId, values: { unreadCount: isRead ? 0 : Math.max(1, thread.unreadCount) } }]);
+  // One generation per row, kept only while a read watches: a read publishes
+  // the rows no local write touched since it began. Negative means removed.
+  // `published` holds the fetch each row last took data from: an older fetch
+  // must not overwrite a newer one.
+  const gens = new Map<string, number>();
+  const published = new Map<string, number>();
+  let watching = 0;
+  let fetches = 0;
+  const gen = (id: string) => gens.get(id) ?? 0;
+
+  function touch(ids: Iterable<string>, gone?: boolean) {
+    if (!watching) return;
+    for (const id of ids) gens.set(id, ((gone ?? gen(id) < 0) ? -1 : 1) * (Math.abs(gen(id)) + 1));
+  }
+
+  function watch(ids: Iterable<string>): ThreadWatch {
+    watching += 1;
+    const watched = [...ids];
+    let at: Array<readonly [string, number]> = [];
+    let fetch = 0;
+    const keep = (include: (now: number, then: number) => boolean) => at.filter(([id, then]) => include(gen(id), then)).map(([id]) => id);
+    return {
+      restart() {
+        fetch = ++fetches;
+        at = watched.map((id) => [id, gen(id)] as const);
+      },
+      usable(fetched) {
+        const read = fetched && new Set(fetched);
+        const ok = new Set(keep((now, then) => now === then && now >= 0));
+        for (const id of ok) {
+          if (read && !read.has(id)) continue;
+          if ((published.get(id) ?? 0) > fetch) ok.delete(id);
+          else published.set(id, fetch);
+        }
+        return ok;
+      },
+      stale: () => keep((now, then) => now !== then && now >= 0),
+      release() {
+        if (--watching === 0) { gens.clear(); published.clear(); }
+      },
+    };
   }
 
   return {
-    surface: { threads, find, setViewportStart, applyWorkflowStates, markRead },
+    touch,
+    watch,
+    surface: { threads, find, setViewportStart, applyWorkflowStates },
     threads,
     find,
     indexBuilds,
@@ -247,6 +315,5 @@ export function createThreadCollection(
     replaceRow,
     remove,
     applyWorkflowStates,
-    markRead,
   };
 }

@@ -69,6 +69,19 @@ fn capability_permissions(name: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// `mobileFileBridge.ts` stages Android content URIs in the cache; desktop
+/// windows never do, so they get no scope there.
+#[test]
+fn only_the_mobile_capability_may_write_the_transfer_cache() {
+    for name in ["default", "compose", "message-viewer", "tray-popover"] {
+        assert!(
+            !read(&format!("capabilities/{name}.json")).contains("satchel-transfer"),
+            "{name} grants the mobile transfer cache"
+        );
+    }
+    assert!(read("capabilities/mobile.json").contains("satchel-transfer"));
+}
+
 #[test]
 fn the_app_declares_an_acl_manifest() {
     let path = crate_root().join("gen/schemas/acl-manifests.json");
@@ -258,13 +271,12 @@ fn client_filesystem_scope_excludes_credentials_and_configuration() {
             .find(|value| value["identifier"] == "fs:scope")
             .unwrap();
         let allow = scope["allow"].as_array().unwrap();
-        assert_eq!(
-            allow,
-            &vec![
-                serde_json::json!("$APPDATA/satchel/attachments/**"),
-                serde_json::json!("$APPCACHE/satchel-transfer-*")
-            ]
-        );
+        let mut expected = vec![serde_json::json!("$APPDATA/satchel/attachments/**")];
+        // Only mobile stages Android content URIs in the cache.
+        if capability == "mobile" {
+            expected.push(serde_json::json!("$APPCACHE/satchel-transfer-*"));
+        }
+        assert_eq!(allow, &expected);
         for denied in [
             "$APPDATA/satchel/.env",
             "$APPDATA/satchel/pgp-master-key-v1",

@@ -34,6 +34,8 @@ pub struct StartOAuthInput {
     pub account_id: String,
     pub provider: String,
     pub purpose: Option<String>,
+    /// The setup wizard created this account for the sign-in.
+    pub created_account: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +81,7 @@ pub struct OpenOAuthFlow {
     pub provider: String,
     pub created_at: String,
     pub expires_at: String,
+    pub created_account: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +126,7 @@ impl From<OAuthFlowStatus> for OpenOAuthFlow {
             provider: status.provider,
             created_at: status.created_at.to_rfc3339(),
             expires_at: status.expires_at.to_rfc3339(),
+            created_account: status.created_account,
         }
     }
 }
@@ -229,6 +233,7 @@ pub async fn start_oauth_flow(
             expires_at,
             redirect_uri,
             authorization_context: Some(authorization_context),
+            created_account: input.created_account.unwrap_or(false),
         })
         .await
         .map_err(oauth_flow_command_error)?;
@@ -403,6 +408,12 @@ async fn complete_oauth_flow_inner(
     match exchange_oauth_code(pool, &input, session).await {
         Ok(connection) => {
             restart_account_poller(state, &connection.account_id);
+            crate::commands::server_rules::resume_after_reauth(
+                pool,
+                &state.queue,
+                &connection.account_id,
+            )
+            .await;
             Ok(completed_poll_response(connection))
         }
         Err(error) => {
@@ -763,7 +774,20 @@ fn http_response(status: u16, reason: &str, body: &str) -> String {
 }
 
 fn render_oauth_page(title: &str, message: &str, success: bool) -> String {
-    let strings = crate::commands::ui_strings::current();
+    render_oauth_page_with(
+        &crate::commands::ui_strings::current(),
+        title,
+        message,
+        success,
+    )
+}
+
+fn render_oauth_page_with(
+    strings: &crate::commands::ui_strings::UiStrings,
+    title: &str,
+    message: &str,
+    success: bool,
+) -> String {
     let (tone, icon) = if success {
         (
             "success",
@@ -777,7 +801,7 @@ fn render_oauth_page(title: &str, message: &str, success: bool) -> String {
     };
     format!(
         "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><style>:root{{color-scheme:dark;--bg:#1d1f23;--text:#e9eaec;--secondary:#a3a7ae;--tertiary:#6d7178;--success:#3fb950;--error:#f85149}}*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;padding:32px;display:grid;place-items:center;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased}}main{{width:min(420px,100%);text-align:center}}.outcome{{width:40px;height:40px;margin:0 auto 20px}}.outcome svg{{display:block;width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}}.outcome.success{{color:var(--success)}}.outcome.error{{color:var(--error)}}h1{{margin:0;font-size:22px;line-height:1.25;font-weight:700;letter-spacing:-.02em}}p{{margin:0}}.message{{margin-top:10px;color:var(--secondary);font-size:14px;line-height:1.6}}.hint{{margin-top:24px;color:var(--tertiary);font-size:13px;line-height:1.5}}@media (prefers-color-scheme:light){{:root{{color-scheme:light;--bg:#f2f2f4;--text:#1c1e22;--secondary:#5b6069;--tertiary:#8f939b}}}}@media (max-width:480px){{body{{padding:24px}}}}</style></head><body><main><div class=\"outcome {tone}\">{icon}</div><h1>{}</h1><p class=\"message\">{}</p><p class=\"hint\">{}</p></main></body></html>",
-        strings.lang,
+        escape_html(&strings.lang),
         escape_html(title),
         escape_html(title),
         escape_html(message),
@@ -1253,6 +1277,17 @@ mod tests {
         assert!(!html.contains("class=\"badge\""));
         assert!(!html.contains("box-shadow"));
         assert!(!html.contains("<main><div class=\"badge\""));
+    }
+
+    #[test]
+    fn oauth_page_escapes_the_language_tag() {
+        let strings = crate::commands::ui_strings::UiStrings {
+            lang: "en\"><script>alert(1)</script>".into(),
+            ..Default::default()
+        };
+        let html = super::render_oauth_page_with(&strings, "t", "m", true);
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("<html lang=\"en&quot;&gt;&lt;script&gt;"));
     }
 
     #[cfg(desktop)]

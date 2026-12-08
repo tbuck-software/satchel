@@ -25,4 +25,17 @@ describe('event details', () => {
     expect(view.find('[title="Delete event"]').exists()).toBe(false);
     expect(view.text()).toContain('Change this event in Outlook');
   });
+
+  it('lets a guest answer a Google event it may not edit', () => {
+    const item = itemFromEvent({
+      id: 'google-event-1', uid: 'uid', account_id: 'google', title: 'Planning',
+      starts_at: '2026-07-14T14:00:00Z', ends_at: '2026-07-14T15:00:00Z', all_day: 0,
+      attendees_json: '[]', source: 'google', collection_href: 'primary', description: null,
+      location: null, created_at: '', updated_at: '', read_only: 1, recurrence_instance: 0, rich_description: 0,
+      response_status: 'needsAction',
+    });
+    const view = mount(EventDetailsPopover, { props: { item } });
+    expect(view.find('.event-card__actions').exists()).toBe(true);
+    expect(view.find('[title="Edit event"]').exists()).toBe(false);
+  });
 });

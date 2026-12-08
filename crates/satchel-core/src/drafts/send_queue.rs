@@ -10,6 +10,9 @@ pub struct SendActionPayload {
     /// Identity saved with the queued snapshot, before a reset can replace its row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_reference: Option<crate::db::remote_content::ContentReference>,
+    /// The draft's local revision this send owns; edits after it are not sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_revision: Option<i64>,
     pub input: OutgoingMessageInput,
     /// RFC3339 timestamp at which to actually send. None means "immediately".
     #[serde(default)]
@@ -39,6 +42,7 @@ pub fn build_send_action(
     let payload = SendActionPayload {
         account_id: account_id.clone(),
         draft_reference: None,
+        draft_revision: None,
         input,
         scheduled_for: scheduled_for.map(|t| t.to_rfc3339()),
         message_id_header: Some(message_id_header),

@@ -137,7 +137,8 @@ it('patches one row of 2,000 without re-running the per-thread projections twice
     projections.fullContacts = 0;
     projections.topContacts = 0;
     const start = performance.now();
-    store.markRead(target, store.find(target)!.unreadCount > 0);
+    const row = store.find(target)!;
+    store.applyWorkflowStates([{ threadId: target, state: row.workflowState, unreadCount: row.unreadCount > 0 ? 0 : 1 }]);
     await nextTick();
     times.push(performance.now() - start);
     counts.push({ ...projections, renders });

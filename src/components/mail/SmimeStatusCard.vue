@@ -146,7 +146,7 @@ const stateIcon = computed<IconNode>(() => {
 .tone-success .accent { background: var(--accent-green); }
 .tone-warning .accent { background: var(--accent-amber); }
 .tone-danger .accent { background: var(--accent-red); }
-.tone-neutral .icon { color: var(--accent-primary); }
+.tone-neutral .icon { color: var(--text-accent); }
 .tone-success .icon { color: var(--accent-green); }
 .tone-warning .icon { color: var(--accent-amber); }
 .tone-danger .icon { color: var(--accent-red); }

@@ -23,6 +23,7 @@ use super::imap::{
     parse_header_address_list, parse_header_value, parse_message_body, parse_message_date,
     split_references,
 };
+use super::security::MailSecurity;
 use super::smtp::{send_via_smtp, SmtpRuntimeConfig};
 use super::traits::{
     FlagUpdate, MailProvider, MessageEnvelope, MessageRef, OutgoingMessage, RemoteFolder,
@@ -32,19 +33,26 @@ use super::traits::{
 /// POP3 exposes exactly one mailbox and has no name for it.
 pub const POP3_FOLDER: &str = "INBOX";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Pop3RuntimeConfig {
     pub host: String,
     pub port: u16,
     pub tls: bool,
+    /// Implicit TLS, or plaintext greeting then `STLS`.
+    pub security: MailSecurity,
+    /// The stored config named `security`; without it port 110 keeps its
+    /// legacy refusal.
+    pub security_stated: bool,
     pub username: String,
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
 }
+crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, security, security_stated, username, smtp; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
     pub config: Option<Pop3RuntimeConfig>,
+    rejection: super::traits::CredentialRejection,
 }
 
 /// Whether this account wants its mail removed from the server once it is
@@ -90,26 +98,30 @@ impl Pop3CursorState {
     }
 }
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default)]
 struct FlatPop3Config {
     host: Option<String>,
     port: Option<u16>,
     tls: Option<bool>,
+    security: Option<MailSecurity>,
     username: Option<String>,
     password: Option<String>,
     leave_on_server: Option<bool>,
 }
+crate::impl_redacted_debug!(FlatPop3Config { host, port, tls, security, username, leave_on_server; secret: password });
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default)]
 struct FlatSmtpConfig {
     host: Option<String>,
     port: Option<u16>,
     tls: Option<bool>,
+    security: Option<MailSecurity>,
     username: Option<String>,
     password: Option<String>,
     from: Option<String>,
     from_address: Option<String>,
 }
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address; secret: password });
 
 #[derive(Debug, Deserialize, Default)]
 struct NestedPop3Config {
@@ -121,11 +133,15 @@ struct NestedPop3Config {
 /// *why* the account will not connect.
 const PLAINTEXT_REJECTED_KEY: &str = "backend.errors.pop3PlaintextRejected";
 
-/// Port 110 carries `USER`/`PASS` in the clear, and `STLS` is not implemented,
-/// so nothing upgrades the session afterwards. Only a stored `tls: false` —
-/// never the default and never the port alone — opts into that.
+/// Port 110 carries `USER`/`PASS` in the clear unless the session is upgraded
+/// with `STLS`. A config that names its `security` has made the choice and is
+/// taken at its word; without one, port 110 with TLS is refused rather than
+/// guessed. Plaintext itself (`tls: false`) is limited to loopback hosts.
 fn rejects_plaintext(cfg: &Pop3RuntimeConfig) -> bool {
-    cfg.port == 110 && cfg.tls
+    if cfg.tls {
+        return cfg.port == 110 && !cfg.security_stated;
+    }
+    cfg.security_stated || !super::security::is_loopback_host(&cfg.host)
 }
 
 impl Pop3Provider {
@@ -141,10 +157,19 @@ impl Pop3Provider {
             .ok_or_else(|| "missing POP3 host in account config".to_string())?
             .to_string();
 
-        // 995 is implicit TLS. 110 is plaintext: there is no STARTTLS here,
-        // so it stays reachable only through a stored `tls: false`.
+        // 995 is implicit TLS; 110 needs `security: "starttls"` (STLS).
+        super::security::reject_contradiction("pop3", pop3.tls, pop3.security)?;
         let tls = pop3.tls.unwrap_or(true);
-        let port = pop3.port.unwrap_or(if tls { 995 } else { 110 });
+        let port = pop3
+            .port
+            .unwrap_or(if !tls || pop3.security == Some(MailSecurity::Starttls) {
+                110
+            } else {
+                995
+            });
+        let security = pop3
+            .security
+            .unwrap_or_else(|| MailSecurity::pop3_default(port));
 
         let username = pop3
             .username
@@ -171,6 +196,11 @@ impl Pop3Provider {
             })?;
 
         let smtp = nested.smtp.unwrap_or_default();
+        super::security::reject_contradiction("smtp", smtp.tls, smtp.security)?;
+        let smtp_port = smtp.port.unwrap_or(match smtp.security {
+            Some(MailSecurity::Implicit) => 465,
+            _ => 587,
+        });
         let smtp_host = smtp
             .host
             .as_deref()
@@ -201,17 +231,23 @@ impl Pop3Provider {
                 host,
                 port,
                 tls,
+                security,
+                security_stated: pop3.security.is_some(),
                 username,
                 password,
                 smtp: SmtpRuntimeConfig {
                     host: smtp_host,
-                    port: smtp.port.unwrap_or(587),
+                    port: smtp_port,
                     tls: smtp.tls.unwrap_or(true),
+                    security: smtp
+                        .security
+                        .unwrap_or_else(|| MailSecurity::smtp_default(smtp_port)),
                     username: smtp_username,
                     password: smtp_password,
                     from_address,
                 },
             }),
+            rejection: Default::default(),
         })
     }
 
@@ -254,6 +290,21 @@ impl Pop3Provider {
         Ok((session, listing))
     }
 
+    /// Ask the outgoing server whether it accepts these settings.
+    pub async fn test_smtp_connection(&self) -> Result<(), String> {
+        let smtp = &self.cfg()?.smtp;
+        let transport = super::smtp::smtp_transport(smtp, &smtp.from_address)?;
+        let connected = timeout(Self::op_timeout(), transport.test_connection())
+            .await
+            .map_err(|_| "smtp connection test timed out".to_string())?
+            .map_err(|err| format!("smtp connection test failed: {err}"))?;
+        if connected {
+            Ok(())
+        } else {
+            Err("SMTP server rejected the connection test".to_string())
+        }
+    }
+
     /// Connect and authenticate, then hang up. Used by account discovery to
     /// test a host/username combination without ingesting anything.
     pub async fn verify_credentials(&self) -> Result<(), String> {
@@ -268,7 +319,18 @@ impl Pop3Provider {
         Ok(())
     }
 
+    /// The server said the credentials are wrong: remember it for this run.
+    fn rejected(&self, error: &Pop3Error) -> String {
+        let message = format!("pop3 authentication failed: {error}");
+        self.rejection.record(&message);
+        message
+    }
+
     async fn connect(&self) -> Result<Pop3Session, String> {
+        // A rejected login is not repeated within the run.
+        if let Some(message) = self.rejection.get() {
+            return Err(message);
+        }
         let cfg = self.cfg()?;
         if rejects_plaintext(cfg) {
             return Err(PLAINTEXT_REJECTED_KEY.to_string());
@@ -295,7 +357,17 @@ impl Pop3Provider {
         crate::utils::network::enable_mail_keepalive(&tcp)
             .map_err(|error| format!("pop3 keepalive setup failed: {error}"))?;
 
+        let mut greeted = false;
         let mut session = if cfg.tls {
+            let tcp = if cfg.security == MailSecurity::Starttls {
+                let tcp = timeout(Self::op_timeout(), stls_upgrade_prelude(tcp))
+                    .await
+                    .map_err(|_| "pop3 STLS timed out".to_string())??;
+                greeted = true;
+                tcp
+            } else {
+                tcp
+            };
             let connector = TlsConnector::from(Arc::new(mail_tls_client_config(&cfg.username)?));
             let server_name = rustls_pki_types::ServerName::try_from(cfg.host.clone())
                 .map_err(|err| format!("invalid POP3 TLS server name: {err}"))?;
@@ -310,22 +382,63 @@ impl Pop3Provider {
             Pop3Session::new(Box::new(tcp))
         };
 
-        // Greeting first, then credentials.
-        let deadline = Instant::now() + session.op_timeout;
-        session
-            .read_status(deadline)
-            .await
-            .map_err(|err| err.to_string())?;
+        // Greeting first (a STLS upgrade consumed it already), then credentials.
+        if !greeted {
+            let deadline = Instant::now() + session.op_timeout;
+            session
+                .read_status(deadline)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
         session
             .command(&format!("USER {}", cfg.username))
             .await
-            .map_err(|err| format!("pop3 USER failed: {err}"))?;
+            .map_err(|err| match err {
+                Pop3Error::AuthRejected => self.rejected(&err),
+                _ => format!("pop3 USER failed: {err}"),
+            })?;
         session
             .command(&format!("PASS {}", cfg.password))
             .await
-            .map_err(|err| format!("pop3 authentication failed: {err}"))?;
+            .map_err(|err| match err {
+                Pop3Error::AuthRejected => self.rejected(&err),
+                _ => format!("pop3 authentication failed: {err}"),
+            })?;
         Ok(session)
     }
+}
+
+/// Read the plaintext greeting and negotiate `STLS`; the stream is then ready
+/// for the TLS handshake. Byte-wise reads: nothing past the `+OK` line may be
+/// consumed before the handshake.
+async fn stls_upgrade_prelude(mut tcp: TcpStream) -> Result<TcpStream, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn line(tcp: &mut TcpStream) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            if bytes.len() >= PROTOCOL_LINE_BYTES {
+                return Err("pop3 STLS reply line is not terminated".into());
+            }
+            tcp.read_exact(&mut byte)
+                .await
+                .map_err(|err| format!("pop3 STLS read failed: {err}"))?;
+            bytes.push(byte[0]);
+            if bytes.ends_with(b"\r\n") {
+                return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+    }
+    if !line(&mut tcp).await?.starts_with("+OK") {
+        return Err("pop3 greeting refused".into());
+    }
+    tcp.write_all(b"STLS\r\n")
+        .await
+        .map_err(|err| format!("pop3 STLS write failed: {err}"))?;
+    if !line(&mut tcp).await?.starts_with("+OK") {
+        return Err("pop3 server refused STLS".into());
+    }
+    Ok(tcp)
 }
 
 // RFC 1939 allows 512 bytes for protocol response lines, including CRLF.
@@ -361,6 +474,10 @@ enum Pop3Error {
     InvalidCommand,
     #[error("pop3 server refused the command")]
     Refused,
+    /// RFC 3206 `-ERR [AUTH]`: the credentials are wrong. A bare `-ERR` is
+    /// ambiguous (a locked maildrop says the same) and stays `Refused`.
+    #[error("pop3 server rejected the credentials")]
+    AuthRejected,
     #[error("pop3 server temporarily refused the command")]
     TemporarilyRefused,
     #[error("pop3 server sent an unexpected status")]
@@ -449,10 +566,13 @@ impl Pop3Session {
             .filter(|word| !word.is_empty());
         match words.next() {
             Some(b"+OK") => Ok(()),
-            Some(b"-ERR") if words.next() == Some(b"[SYS/TEMP]") => {
-                Err(Pop3Error::TemporarilyRefused)
-            }
-            Some(b"-ERR") => Err(Pop3Error::Refused),
+            Some(b"-ERR") => match words.next() {
+                Some(code) if code.eq_ignore_ascii_case(b"[SYS/TEMP]") => {
+                    Err(Pop3Error::TemporarilyRefused)
+                }
+                Some(code) if code.eq_ignore_ascii_case(b"[AUTH]") => Err(Pop3Error::AuthRejected),
+                _ => Err(Pop3Error::Refused),
+            },
             _ => Err(Pop3Error::UnexpectedStatus),
         }
     }
@@ -585,6 +705,7 @@ fn split_headers(raw: &[u8]) -> (String, usize) {
 }
 
 fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelope {
+    let message_len = raw.len();
     let (header, body_offset) = split_headers(&raw);
     let parsed_body = parse_message_body(&header, Some(&raw[body_offset..]));
     let subject = parse_header_value(&header, "Subject").unwrap_or_else(|| "(no subject)".into());
@@ -639,6 +760,13 @@ fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelop
         },
         list_unsubscribe: parse_header_value(&header, "List-Unsubscribe"),
         list_unsubscribe_post: parse_header_value(&header, "List-Unsubscribe-Post"),
+        list_id: parse_header_value(&header, "List-Id")
+            .as_deref()
+            .and_then(crate::providers::traits::normalize_list_id),
+        provider_size: i64::try_from(message_len).ok(),
+        from_mailbox_count: parse_header_value(&header, "From")
+            .as_deref()
+            .and_then(crate::providers::traits::from_mailbox_count),
         auth_spf: auth_results.as_ref().and_then(|results| results.0.clone()),
         auth_dkim: auth_results.as_ref().and_then(|results| results.1.clone()),
         auth_dmarc: auth_results.as_ref().and_then(|results| results.2.clone()),
@@ -771,6 +899,7 @@ impl Pop3Provider {
             .retain(|uidl| listed.contains(uidl.as_str()));
 
         Ok(SyncBatch {
+            flag_updates: Vec::new(),
             messages,
             // Deletions on the server are not observable in a way we can map to
             // local messages: a UIDL simply stops being listed, which also
@@ -789,6 +918,10 @@ impl Pop3Provider {
 
 #[async_trait]
 impl MailProvider for Pop3Provider {
+    fn credential_rejection(&self) -> Option<super::traits::CredentialRejection> {
+        Some(self.rejection.clone())
+    }
+
     async fn sync_folders(&self) -> crate::sync::errors::SyncResult<Vec<RemoteFolder>> {
         // POP3 has exactly one mailbox and no way to name it.
         Ok(vec![RemoteFolder {
@@ -956,6 +1089,42 @@ mod tests {
     }
 
     #[test]
+    fn starttls_on_110_is_encrypted_and_accepted() {
+        let json = CONFIG.replace(
+            r#""host":"pop.example.test""#,
+            r#""host":"pop.example.test","security":"starttls""#,
+        );
+        let cfg = Pop3Provider::from_account_config(&json, "me@example.test")
+            .unwrap()
+            .config
+            .unwrap();
+        assert!(cfg.tls);
+        assert_eq!((cfg.port, cfg.security), (110, MailSecurity::Starttls));
+        assert!(!super::rejects_plaintext(&cfg));
+    }
+
+    #[tokio::test]
+    async fn stls_prelude_reads_the_greeting_and_stops_before_the_handshake() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"+OK hello\r\n").await.unwrap();
+            let mut buf = [0u8; 6];
+            socket.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"STLS\r\n");
+            socket.write_all(b"+OK go ahead\r\nTLS").await.unwrap();
+        });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let mut tcp = super::stls_upgrade_prelude(tcp).await.unwrap();
+        let mut rest = [0u8; 3];
+        tcp.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"TLS", "no byte past the +OK line is consumed");
+        server.await.unwrap();
+    }
+
+    #[test]
     fn plain_configuration_uses_110() {
         let json = CONFIG.replace(
             r#""host":"pop.example.test""#,
@@ -976,17 +1145,48 @@ mod tests {
             host: "192.0.2.1".to_owned(),
             port,
             tls,
+            security: MailSecurity::Implicit,
+            security_stated: false,
             username: "me@example.test".to_owned(),
             password: "secret".to_owned(),
             smtp: SmtpRuntimeConfig {
                 host: "192.0.2.1".to_owned(),
                 port: 587,
                 tls: true,
+                security: MailSecurity::Starttls,
                 username: "me@example.test".to_owned(),
                 password: "secret".to_owned(),
                 from_address: "me@example.test".to_owned(),
             },
         }
+    }
+
+    /// Only the RFC 3206 `[AUTH]` code says the password is wrong; a locked
+    /// maildrop or a bare `-ERR` must stay retryable.
+    #[tokio::test]
+    async fn only_an_auth_code_reads_as_a_credential_rejection() {
+        for (reply, expected) in [
+            ("-ERR [AUTH] invalid password", "AuthRejected"),
+            ("-ERR [IN-USE] mailbox locked", "Refused"),
+            ("-ERR bad login", "Refused"),
+            ("-ERR [SYS/TEMP] try later", "TemporarilyRefused"),
+        ] {
+            let (client, mut server) = tokio::io::duplex(256);
+            server
+                .write_all(format!("{reply}\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut session = Pop3Session::new(Box::new(client));
+            let error = session
+                .read_status(Instant::now() + Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert_eq!(format!("{error:?}"), expected, "{reply}");
+        }
+        let provider = Pop3Provider::default();
+        assert!(provider.rejection.get().is_none());
+        provider.rejected(&Pop3Error::AuthRejected);
+        assert!(provider.rejection.get().is_some());
     }
 
     /// The password would otherwise go out as `PASS hunter2` on a port that
@@ -995,6 +1195,7 @@ mod tests {
     async fn port_110_without_explicit_plaintext_opt_in_is_rejected() {
         let provider = Pop3Provider {
             config: Some(runtime_config(110, true)),
+            ..Pop3Provider::default()
         };
 
         let error = match provider.connect().await {
@@ -1006,23 +1207,57 @@ mod tests {
         assert_eq!(error, "backend.errors.pop3PlaintextRejected");
     }
 
-    /// A configuration that says `tls: false` has made the choice already.
+    /// `tls: false` is plaintext: only a loopback host may be reached that way,
+    /// and never next to a stated security.
     #[test]
-    fn an_explicit_plaintext_configuration_still_reaches_the_clear_path() {
-        let cfg = Pop3Provider::from_account_config(
-            &CONFIG.replace(
-                r#""host":"pop.example.test""#,
-                r#""host":"pop.example.test","tls":false,"port":110"#,
-            ),
-            "me@example.test",
-        )
-        .expect("plaintext config")
-        .config
-        .expect("runtime config");
-
-        assert!(!super::rejects_plaintext(&cfg));
+    fn plaintext_is_limited_to_loopback_and_never_combined_with_a_security() {
+        let plain = |host: &str| {
+            Pop3Provider::from_account_config(
+                &CONFIG.replace(
+                    r#""host":"pop.example.test""#,
+                    &format!(r#""host":"{host}","tls":false,"port":110"#),
+                ),
+                "me@example.test",
+            )
+            .expect("plaintext config")
+            .config
+            .expect("runtime config")
+        };
+        assert!(super::rejects_plaintext(&plain("pop.example.test")));
+        assert!(!super::rejects_plaintext(&plain("127.0.0.1")));
         assert!(super::rejects_plaintext(&runtime_config(110, true)));
         assert!(!super::rejects_plaintext(&runtime_config(995, true)));
+
+        let contradictory = CONFIG.replace(
+            r#""host":"pop.example.test""#,
+            r#""host":"127.0.0.1","tls":false,"security":"starttls""#,
+        );
+        assert!(Pop3Provider::from_account_config(&contradictory, "me@example.test").is_err());
+    }
+
+    #[test]
+    fn explicit_implicit_tls_on_port_110_is_not_refused_up_front() {
+        let mut cfg = runtime_config(110, true);
+        cfg.security_stated = true;
+        assert!(!super::rejects_plaintext(&cfg));
+    }
+
+    #[tokio::test]
+    async fn an_unterminated_stls_reply_is_refused_at_the_line_limit() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut line = b"+OK".to_vec();
+            line.resize(super::PROTOCOL_LINE_BYTES + 8, b'x');
+            let _ = socket.write_all(&line).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let error = super::stls_upgrade_prelude(tcp).await.unwrap_err();
+        assert!(error.contains("not terminated"), "{error}");
+        server.await.unwrap();
     }
 
     /// Deleting the user's only copy of their mail must never be the default.

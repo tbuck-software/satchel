@@ -90,3 +90,113 @@ describe('mock spam receipt', () => {
     await expect(sendCommand<{ id: string }>('get_thread', { threadId: id })).resolves.toMatchObject({ id });
   });
 });
+
+describe('mock workflow and folder moves', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    window.history.replaceState({}, '', '/?mockExtraThreads=0');
+  });
+
+  it('refuses the transitions the core refuses, with a key instead of a sentence', async () => {
+    const { sendCommand } = await import('./mock');
+    const page = await sendCommand<BackendThreadPage>('list_threads', { input: { workflow_state: 'done', limit: 1 } });
+    const done = page.threads[0]!;
+
+    const result = await sendCommand<{ applied: string[]; failed: Array<{ thread_id: string; code: string; error: string }> }>(
+      'transition_threads',
+      { input: { threads: [{ thread_id: done.id, from: 'done' }], to: 'waiting' } },
+    );
+
+    expect(result.applied).toEqual([]);
+    expect(result.failed).toEqual([{
+      thread_id: done.id, code: 'invalid_transition', found: null, error: 'backend.errors.workflowInvalidTransition',
+    }]);
+    const after = await sendCommand<BackendThreadPage>('list_threads', { input: { workflow_state: 'done', limit: 1000 } });
+    expect(after.threads.some((row) => row.id === done.id)).toBe(true);
+  });
+
+  it('moves the thread between folders and Undo puts it back', async () => {
+    const { sendCommand } = await import('./mock');
+    const inbox = await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'section', mailbox_value: 'inbox', limit: 1000,
+    } });
+    const moved = inbox.threads[0]!;
+    const folder = async (name: string) => (await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'folder', mailbox_value: name, limit: 1000,
+    } })).threads.map((row) => row.id);
+
+    const receipt = await sendCommand<BackendTrashReceipt>('move_threads_to_folder', { input: {
+      thread_ids: [moved.id], target_folder_id: 'acc-work:Projects',
+    } });
+
+    expect(receipt.undo_thread_ids).toEqual([moved.id]);
+    expect(await folder('Projects')).toEqual([moved.id]);
+    const left = await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'section', mailbox_value: 'inbox', limit: 1000,
+    } });
+    expect(left.threads.some((row) => row.id === moved.id)).toBe(false);
+
+    await sendCommand('undo_trash', { receiptId: receipt.undo_token });
+
+    expect(await folder('Projects')).toEqual([]);
+    const back = await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'section', mailbox_value: 'inbox', limit: 1000,
+    } });
+    expect(back.threads.some((row) => row.id === moved.id)).toBe(true);
+  });
+
+  it('invalidates a folder receipt once the thread moved again', async () => {
+    const { sendCommand } = await import('./mock');
+    const inbox = await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'section', mailbox_value: 'inbox', limit: 1000,
+    } });
+    const moved = inbox.threads[0]!;
+    const move = (folder: string) => sendCommand<BackendTrashReceipt>('move_threads_to_folder', { input: {
+      thread_ids: [moved.id], target_folder_id: `acc-work:${folder}`,
+    } });
+    const names = async (folder: string) => (await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'folder', mailbox_value: folder, limit: 1000,
+    } })).threads.map((row) => row.id);
+
+    const first = await move('Projects');
+    await move('Receipts');
+
+    await expect(sendCommand('undo_trash', { receiptId: first.undo_token })).rejects.toThrow('mailUndoUnavailable');
+    expect(await names('Receipts')).toEqual([moved.id]);
+    expect(await names('Projects')).toEqual([]);
+  });
+
+  it('reports a lost compare-and-swap and a missing thread as keys with structured states', async () => {
+    const { sendCommand } = await import('./mock');
+    const page = await sendCommand<BackendThreadPage>('list_threads', { input: { workflow_state: 'done', limit: 1 } });
+    const done = page.threads[0]!;
+
+    const result = await sendCommand<{ failed: Array<{ thread_id: string; code: string; found: string | null; error: string }> }>(
+      'transition_threads',
+      { input: { threads: [{ thread_id: done.id, from: 'inbox' }, { thread_id: 'gone', from: 'inbox' }], to: 'done' } },
+    );
+
+    expect(result.failed.map((failure) => [failure.code, failure.found])).toEqual([['state_changed', 'done'], ['not_found', null]]);
+    expect(JSON.parse(result.failed[0]!.error)).toEqual({
+      key: 'backend.errors.workflowStateChanged', params: { expected: 'inbox', found: 'done' },
+    });
+    expect(result.failed[1]!.error).toBe('backend.errors.threadNotFound');
+  });
+
+  it('ends the Undo of a folder move once the thread changed its workflow state', async () => {
+    const { sendCommand } = await import('./mock');
+    const inbox = await sendCommand<BackendThreadPage>('list_threads', { input: {
+      mailbox_kind: 'section', mailbox_value: 'inbox', limit: 1000,
+    } });
+    const moved = inbox.threads[0]!;
+    const receipt = await sendCommand<BackendTrashReceipt>('move_threads_to_folder', { input: {
+      thread_ids: [moved.id], target_folder_id: 'acc-work:Projects',
+    } });
+
+    await sendCommand('transition_threads', { input: {
+      threads: [{ thread_id: moved.id, from: moved.workflow_state }], to: 'done',
+    } });
+
+    await expect(sendCommand('undo_trash', { receiptId: receipt.undo_token })).rejects.toThrow('mailUndoUnavailable');
+  });
+});

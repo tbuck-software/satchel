@@ -12,7 +12,15 @@ pub type SyncResult<T> = Result<T, SyncError>;
 pub const IMAP_UID_EXPUNGE_UNSUPPORTED: &str = "backend.errors.imapUidExpungeUnsupported";
 pub const IMAP_MOVE_COPY_REFUSED: &str = "backend.errors.imapMoveCopyRefused";
 
+/// The Sent folder could not be checked for our copy, so filing it again might
+/// duplicate it. Retried a few times, then held for the user.
+pub const SENT_COPY_UNVERIFIED: &str = "backend.errors.sentCopyUnverified";
+pub const MAX_SENT_COPY_VERIFICATIONS: u32 = 5;
+
 /// Replaying an IMAP COPY may duplicate messages in the destination.
+/// The source folder's UIDVALIDITY moved since the move was queued: its UIDs
+/// may name other messages now, so no retry can make the move safe.
+pub const IMAP_SOURCE_GENERATION_CHANGED: &str = "backend.errors.imapSourceGenerationChanged";
 pub const IMAP_MOVE_COPY_NEEDS_REVIEW: &str = "backend.errors.imapMoveCopyNeedsReview";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -334,6 +342,14 @@ fn is_token_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
 }
 
+/// Config refusals no retry can change.
+const PERMANENT_CONFIG_KEYS: [&str; 4] = [
+    IMAP_SOURCE_GENERATION_CHANGED,
+    crate::providers::security::PLAINTEXT_REFUSED_KEY,
+    crate::providers::security::CONTRADICTION_KEY,
+    "backend.errors.pop3PlaintextRejected",
+];
+
 fn is_permanent_message(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     if is_rate_limit_message(&lower) {
@@ -360,6 +376,9 @@ fn is_permanent_message(error: &str) -> bool {
         || lower.contains("invalid credentials")
         || lower.contains("no such mailbox")
         || lower.contains("imapuidvalidity")
+        || PERMANENT_CONFIG_KEYS
+            .iter()
+            .any(|key| lower.contains(&key.to_ascii_lowercase()))
         || lower.contains("uid validity changed")
         || ((lower.contains("folder") || lower.contains("mailbox"))
             && (lower.contains("no longer exists")
@@ -371,6 +390,21 @@ fn is_permanent_message(error: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queued send with a refused plaintext or contradictory config must
+    /// fail at once and name its translated key, not retry as a network blip.
+    #[test]
+    fn refused_connection_security_is_permanent_and_keeps_its_message_key() {
+        for key in [
+            crate::providers::security::PLAINTEXT_REFUSED_KEY,
+            crate::providers::security::CONTRADICTION_KEY,
+            "backend.errors.pop3PlaintextRejected",
+        ] {
+            let error = SyncError::from(key.to_string());
+            assert!(error.is_permanent(), "{key}");
+            assert_eq!(error.encoded(), key);
+        }
+    }
 
     #[test]
     fn an_explicit_variant_wins_over_message_heuristics() {

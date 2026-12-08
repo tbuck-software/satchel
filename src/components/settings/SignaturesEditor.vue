@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { scrollBehavior } from '@/utils/scrollBehavior';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -155,7 +157,7 @@ function startNew() {
   reset();
   editorOpen.value = true;
   void nextTick(() => {
-    editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    editorRef.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
     nameInputRef.value?.focus();
   });
 }
@@ -200,7 +202,7 @@ async function save() {
     toast.success(t('settings.signatures.saved'));
     reset();
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 
@@ -246,7 +248,7 @@ function adoptSuggestion(suggestion: BackendSignatureSuggestion) {
   status.value = t('settings.signatures.suggestionLoaded');
   // The editor sits below the fold — without this the click looks like a no-op.
   void nextTick(() => {
-    editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    editorRef.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
     nameInputRef.value?.focus();
     nameInputRef.value?.select();
   });
@@ -574,7 +576,7 @@ h4 {
 
 .badge {
   background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-xs);
   padding: 1px 8px;
   border-radius: var(--radius-full);

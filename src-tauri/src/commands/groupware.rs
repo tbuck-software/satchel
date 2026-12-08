@@ -6,7 +6,7 @@ use crate::providers::dav::{self, GroupwareSyncSummary};
 
 const GROUPWARE_SYNC_ERROR_KEY: &str = "backend.errors.groupwareSyncFailed";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/groupware/", optional_fields = nullable))]
 pub struct ConfigureGroupwareInput {
@@ -18,6 +18,8 @@ pub struct ConfigureGroupwareInput {
     #[serde(default)]
     pub carddav_server: Option<String>,
 }
+satchel_core::impl_redacted_debug!(ConfigureGroupwareInput { account_id, username, caldav_server, carddav_server; secret: password });
+
 #[derive(Debug, FromRow)]
 struct GroupwareAccountRow {
     id: String,
@@ -111,4 +113,53 @@ pub async fn sync_groupware(
     }
     crate::commands::tasks::announce(&app, &total.task_summary);
     Ok(total)
+}
+
+#[cfg(test)]
+mod secret_debug_tests {
+    use serde_json::json;
+
+    /// Inputs that carry a password or passphrase must not print it, e.g. in
+    /// a `tracing` field or a panic message.
+    #[test]
+    fn inputs_with_secrets_print_redacted() {
+        fn printed<T: std::fmt::Debug + serde::de::DeserializeOwned>(
+            value: serde_json::Value,
+        ) -> String {
+            format!(
+                "{:?}",
+                serde_json::from_value::<T>(value).expect("valid input")
+            )
+        }
+        let secret = "s3cr3t-value";
+        let outputs = [
+            printed::<super::ConfigureGroupwareInput>(
+                json!({"account_id": "a", "username": "u", "password": secret}),
+            ),
+            printed::<crate::commands::onboarding::DiscoverAccountInput>(
+                json!({"email": "a@b.test", "password": secret}),
+            ),
+            printed::<crate::commands::pgp::ImportPgpKeysInput>(
+                json!({"armored_bundle": secret, "passphrase": secret}),
+            ),
+            printed::<crate::commands::pgp::ValidatePgpBundlePassphraseInput>(
+                json!({"armored_bundle": secret, "passphrase": secret}),
+            ),
+            printed::<crate::commands::smime::ImportSmimePkcs12Input>(
+                json!({"p12_base64": secret, "passphrase": secret}),
+            ),
+            printed::<crate::commands::smime::AddSmimeCertificateInput>(json!({"pem": secret})),
+            printed::<crate::commands::accounts::NewAccount>(
+                json!({"display_name": "n", "email": "a@b.test", "provider": "imap",
+                       "config": {"password": secret}}),
+            ),
+            printed::<crate::commands::sync::TestImapConnectionInput>(
+                json!({"email": "a@b.test", "config": {"password": secret}}),
+            ),
+        ];
+        for output in outputs {
+            assert!(!output.contains(secret), "{output}");
+            assert!(output.contains("[redacted]"), "{output}");
+        }
+    }
 }

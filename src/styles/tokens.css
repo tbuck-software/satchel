@@ -88,6 +88,17 @@
   --lightbox-ink: rgb(242 244 248 / 88%);
   --lightbox-shadow: 0 20px 70px rgb(0 0 0 / 45%);
 
+  /* Onboarding's theme-choice thumbnails. Each previews one theme whichever is
+     active, so the values are fixed rather than read from the live tokens. */
+  --preview-dark-bg: #141922;
+  --preview-dark-edge: #293140;
+  --preview-dark-rail: #11151d;
+  --preview-dark-ink: #536073;
+  --preview-light-bg: #f2f3f5;
+  --preview-light-edge: #d9dce2;
+  --preview-light-rail: #e3e6eb;
+  --preview-light-ink: #b3b7bf;
+
   /* Swipe-action tracks. Read underneath a moving row rather than on a pane,
      so they keep one value across both themes. */
   --swipe-blue: #1688ee;
@@ -196,6 +207,17 @@
   /* One step past --duration-slow, for a large spatial move whose path has to
      stay legible — docking the composer. Not a general-purpose step. */
   --duration-spatial: 320ms;
+
+  /* Find in conversation: every match, and the one the bar is on. Mail frames read these too. */
+  --find-match-bg: color-mix(in srgb, var(--accent-amber) 45%, transparent);
+  --find-match-fg: var(--text-primary);
+  --find-current-bg: var(--accent-primary);
+  --find-current-fg: var(--text-on-accent);
+  /* In a mail frame the canvas is the sender's, so the pair is opaque and the same in both themes. */
+  --find-frame-match-bg: #fde68a;
+  --find-frame-match-fg: #1c1917;
+  --find-frame-current-bg: #fb923c;
+  --find-frame-current-fg: #1c1917;
 
   /* Legacy compatibility */
   --bg-primary: var(--bg-base);

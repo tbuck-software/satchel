@@ -26,7 +26,12 @@ const accounts = vi.hoisted(() => {
   return { account, accounts: [account], emailAccounts: [account], activeAccountId: '', load: vi.fn(), isVisible: () => true };
 });
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => accounts }));
-const connection = vi.hoisted(() => ({ applySyncSummary: vi.fn(), requestRetry: vi.fn() }));
+const connection = vi.hoisted(() => ({
+  applySyncSummary: vi.fn(),
+  requestRetry: vi.fn(),
+  reportBackendError: vi.fn(),
+  clearBackendError: vi.fn(),
+}));
 vi.mock('@/stores/connection', () => ({ useConnectionStore: () => connection }));
 vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => ({ load: vi.fn() }) }));
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({ load: vi.fn(), threads: [] }) }));
@@ -41,6 +46,7 @@ vi.mock('@/stores/workflowSync', () => ({ useWorkflowSyncStore: () => ({ load: v
 vi.mock('./AccountQuotaSettings.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./AccountAppearanceSettings.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./AccountNameSettings.vue', () => ({ default: { template: '<div />' } }));
+vi.mock('./AccountSecuritySettings.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./ServerRulesSettings.vue', () => ({ __esModule: true, default: { template: '<div />' } }));
 
 import AccountSetup from './AccountSetup.vue';

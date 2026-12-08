@@ -835,6 +835,7 @@ async fn a_mail_only_account_is_skipped_without_a_single_request() {
         starts_at: now(),
         ends_at: now() + chrono::Duration::hours(1),
         all_day: false,
+        ..Default::default()
     };
     assert!(matches!(
         create_event(&pool, "account", &fields, &[]).await,
@@ -994,6 +995,7 @@ fn lunch() -> EventFields<'static> {
         starts_at: now(),
         ends_at: now() + chrono::Duration::hours(1),
         all_day: false,
+        ..Default::default()
     }
 }
 
@@ -1195,6 +1197,7 @@ fn edits_send_only_changed_fields_and_never_a_formatted_body() {
         ends_at: "2026-07-14T15:00:00Z",
         all_day: false,
         rich_description: false,
+        reminder: None,
     };
     let start = chrono::DateTime::parse_from_rfc3339("2026-07-14T14:00:00Z")
         .unwrap()
@@ -1206,6 +1209,7 @@ fn edits_send_only_changed_fields_and_never_a_formatted_body() {
         starts_at: start,
         ends_at: start + chrono::Duration::hours(1),
         all_day: false,
+        ..Default::default()
     };
     assert_eq!(
         patch_body(&previous, &fields),
@@ -1345,6 +1349,7 @@ fn editor_input(
         all_day: false,
         attendees: Vec::new(),
         send_invites: false,
+        ..Default::default()
     }
 }
 
@@ -1429,9 +1434,14 @@ async fn the_editor_creates_edits_and_deletes_through_graph() {
     .await;
     assert_eq!(validation(guests), "backend.errors.calendarEditUnsupported");
 
-    crate::calendar::delete_event(&pool, &created.id)
-        .await
-        .unwrap();
+    crate::calendar::delete_event(
+        &pool,
+        &crate::sync::queue::SyncQueue::new(),
+        &created.id,
+        Some(crate::calendar::RecurrenceScope::All),
+    )
+    .await
+    .unwrap();
     assert!(store.lock().unwrap().is_empty());
     assert!(rows(&pool).await.is_empty());
     // Nothing went through the mail queue: Exchange schedules on its own.
@@ -1502,7 +1512,13 @@ async fn events_one_may_not_change_are_refused_before_graph_is_asked() {
         .await;
         assert_eq!(validation(edit), "backend.errors.calendarEventReadOnly");
         assert!(matches!(
-            crate::calendar::delete_event(&pool, &id).await,
+            crate::calendar::delete_event(
+                &pool,
+                &crate::sync::queue::SyncQueue::new(),
+                &id,
+                Some(crate::calendar::RecurrenceScope::All),
+            )
+            .await,
             Err(crate::calendar::SaveError::Validation(
                 "backend.errors.calendarEventReadOnly"
             ))
@@ -1700,9 +1716,14 @@ async fn a_server_refusal_leaves_the_local_event_as_it_was() {
         refused,
         Err(crate::calendar::SaveError::Remote(_))
     ));
-    assert!(crate::calendar::delete_event(&pool, &created.id)
-        .await
-        .is_err());
+    assert!(crate::calendar::delete_event(
+        &pool,
+        &crate::sync::queue::SyncQueue::new(),
+        &created.id,
+        Some(crate::calendar::RecurrenceScope::All),
+    )
+    .await
+    .is_err());
     // A 403 reads as "you may not change this", not as Graph's English.
     graph.reroute(|request, _| {
         if request.method == "GET" {
@@ -1835,4 +1856,315 @@ fn a_declined_meeting_leaves_the_time_free() {
     assert!(!event("accepted"));
     assert!(!event("tentativelyAccepted"));
     assert!(!event("organizer"));
+}
+
+#[test]
+fn reminders_and_answers_are_mapped_from_graph() {
+    let event = |extra: Value| {
+        let mut raw = json!({
+            "id": "e3",
+            "subject": "Review",
+            "start": { "dateTime": "2026-11-09T09:00:00.0000000", "timeZone": "UTC" },
+            "end": { "dateTime": "2026-11-09T10:00:00.0000000", "timeZone": "UTC" },
+        });
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let event: GraphEvent = serde_json::from_value(raw).unwrap();
+        map_event("acc", true, event).unwrap()
+    };
+    let on = event(json!({ "isReminderOn": true, "reminderMinutesBeforeStart": 15 }));
+    assert_eq!(on.reminders_json.as_deref(), Some("[15]"));
+    let off = event(json!({ "isReminderOn": false, "reminderMinutesBeforeStart": 15 }));
+    assert_eq!(off.reminders_json.as_deref(), Some("[]"));
+    assert_eq!(event(json!({})).reminders_json, None);
+    let answered = |response: &str| {
+        event(json!({ "responseStatus": { "response": response } })).response_status
+    };
+    assert_eq!(
+        answered("tentativelyAccepted").as_deref(),
+        Some("tentative")
+    );
+    assert_eq!(answered("notResponded").as_deref(), Some("needsAction"));
+    assert_eq!(answered("organizer"), None);
+}
+
+#[test]
+fn a_new_series_is_written_in_its_zone_with_its_reminder() {
+    let zone: chrono_tz::Tz = "Europe/Berlin".parse().unwrap();
+    let rule = json!({ "pattern": { "type": "daily", "interval": 1 }, "range": { "type": "noEnd", "startDate": "2026-07-14" } });
+    let fields = EventFields {
+        title: "Standup",
+        starts_at: now() + chrono::Duration::days(13),
+        ends_at: now() + chrono::Duration::days(13) + chrono::Duration::minutes(30),
+        reminder: Some(Some(10)),
+        recurrence: Some(rule.clone()),
+        zone: Some(zone),
+        ..Default::default()
+    };
+    let body = create_body(&fields, &[], "tx");
+    assert_eq!(body["recurrence"], rule);
+    assert_eq!(body["start"]["timeZone"], "Europe/Berlin");
+    assert_eq!(body["start"]["dateTime"], "2026-07-14T14:00:00");
+    assert_eq!(body["isReminderOn"], true);
+    assert_eq!(body["reminderMinutesBeforeStart"], 10);
+    // No reminder, a plain event: nothing about reminders or zones is added.
+    let plain = create_body(
+        &EventFields {
+            reminder: None,
+            ..lunch()
+        },
+        &[],
+        "tx",
+    );
+    assert!(plain.get("isReminderOn").is_none());
+    assert!(plain.get("recurrence").is_none());
+    assert_eq!(plain["start"]["timeZone"], "UTC");
+    let off = create_body(
+        &EventFields {
+            reminder: Some(None),
+            ..lunch()
+        },
+        &[],
+        "tx",
+    );
+    assert_eq!(off["isReminderOn"], false);
+}
+
+fn series_master_event() -> Value {
+    let mut master = event(
+        "master-1",
+        "Weekly",
+        "2026-07-07T14:00:00",
+        "2026-07-07T15:00:00",
+    );
+    master["body"] = json!({ "contentType": "text", "content": "" });
+    master["type"] = json!("seriesMaster");
+    master["originalStartTimeZone"] = json!("UTC");
+    master["recurrence"] = json!({
+        "pattern": { "type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"] },
+        "range": { "type": "noEnd", "startDate": "2026-07-07" },
+    });
+    master
+}
+
+/// A mirrored occurrence of `master-1`, and a Graph that knows its series.
+async fn series_fixture() -> (SqlitePool, String, FakeGraph) {
+    let pool = database(CALENDAR_SCOPES).await;
+    let mut occurrence = event(
+        "occ-1",
+        "Weekly",
+        "2026-07-14T14:00:00",
+        "2026-07-14T15:00:00",
+    );
+    occurrence["body"] = json!({ "contentType": "text", "content": "" });
+    occurrence["type"] = json!("occurrence");
+    let id = mirrored(&pool, occurrence, true).await;
+    let graph = FakeGraph::start(|request, _| {
+        let target = request.target.as_str();
+        match (request.method.as_str(), target) {
+            ("GET", t) if t.starts_with("/v1.0/me/events/occ-1?") => reply(
+                200,
+                json!({ "id": "occ-1", "type": "occurrence", "seriesMasterId": "master-1" }),
+            ),
+            ("GET", t) if t.starts_with("/v1.0/me/events/master-1?") => {
+                reply(200, json!({ "changeKey": "master-1-1" }))
+            }
+            ("GET", "/v1.0/me/events/master-1") => reply(200, series_master_event()),
+            ("PATCH", "/v1.0/me/events/master-1") => reply(200, series_master_event()),
+            ("DELETE", "/v1.0/me/events/master-1") => reply(204, Value::Null),
+            ("POST", t) if t.ends_with("/events") => reply(
+                201,
+                event(
+                    "new-1",
+                    "Weekly",
+                    "2026-07-14T14:00:00",
+                    "2026-07-14T15:00:00",
+                ),
+            ),
+            _ => reply(404, json!({})),
+        }
+    })
+    .await;
+    (pool, id, graph)
+}
+
+fn series_edit(id: &str, scope: crate::calendar::RecurrenceScope) -> crate::calendar::EventInput {
+    crate::calendar::EventInput {
+        attendees: vec!["alice@example.test".into()],
+        location: Some("Room 1".into()),
+        scope,
+        time_zone: Some("UTC".into()),
+        ..editor_input(
+            Some(id),
+            "Weekly",
+            "2026-07-14T15:00:00Z",
+            "2026-07-14T16:00:00Z",
+        )
+    }
+}
+
+#[tokio::test]
+async fn moving_all_occurrences_moves_the_series_master_by_the_same_step() {
+    let (pool, id, graph) = series_fixture().await;
+    crate::calendar::save_event(
+        &pool,
+        &crate::sync::queue::SyncQueue::new(),
+        series_edit(&id, crate::calendar::RecurrenceScope::All),
+    )
+    .await
+    .unwrap();
+    let patch = graph
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "PATCH")
+        .unwrap();
+    assert_eq!(patch.target, "/v1.0/me/events/master-1");
+    // One hour later, applied to the master's own first start.
+    assert_eq!(
+        patch.body["start"],
+        json!({ "dateTime": "2026-07-07T15:00:00", "timeZone": "UTC" })
+    );
+    assert_eq!(patch.body.get("subject"), None);
+}
+
+#[tokio::test]
+async fn this_and_the_following_is_refused_for_an_outlook_calendar() {
+    let (pool, id, graph) = series_fixture().await;
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(matches!(
+        crate::calendar::save_event(
+            &pool,
+            &queue,
+            series_edit(&id, crate::calendar::RecurrenceScope::Following),
+        )
+        .await,
+        Err(crate::calendar::SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported"
+        ))
+    ));
+    assert!(matches!(
+        crate::calendar::delete_event(
+            &pool,
+            &queue,
+            &id,
+            Some(crate::calendar::RecurrenceScope::Following)
+        )
+        .await,
+        Err(crate::calendar::SaveError::Validation(
+            "backend.errors.calendarFollowingRemoteUnsupported"
+        ))
+    ));
+    assert!(graph.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_series_with_an_unknown_zone_is_not_rescheduled_by_guessing() {
+    let (pool, id, graph) = series_fixture().await;
+    graph.reroute(|request, _| {
+        let target = request.target.as_str();
+        match (request.method.as_str(), target) {
+            ("GET", t) if t.starts_with("/v1.0/me/events/occ-1?") => reply(
+                200,
+                json!({ "id": "occ-1", "type": "occurrence", "seriesMasterId": "master-1" }),
+            ),
+            ("GET", "/v1.0/me/events/master-1") => {
+                let mut master = series_master_event();
+                master["originalStartTimeZone"] = json!("Atlantis Standard Time");
+                master["recurrence"]["range"]["recurrenceTimeZone"] =
+                    json!("Atlantis Standard Time");
+                reply(200, master)
+            }
+            _ => reply(404, json!({})),
+        }
+    });
+    let result = crate::calendar::save_event(
+        &pool,
+        &crate::sync::queue::SyncQueue::new(),
+        series_edit(&id, crate::calendar::RecurrenceScope::All),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(crate::calendar::SaveError::Validation(
+            "backend.errors.calendarTimeZoneInvalid"
+        ))
+    ));
+    assert!(graph
+        .requests()
+        .iter()
+        .all(|request| request.method == "GET"));
+}
+
+#[tokio::test]
+async fn renaming_a_moved_occurrence_for_all_leaves_the_master_start_alone() {
+    let (pool, id, graph) = series_fixture().await;
+    // The mirrored occurrence was moved from Tuesday to Wednesday.
+    sqlx::query(
+        "UPDATE calendar_events SET starts_at = '2026-07-15T14:00:00Z', ends_at = '2026-07-15T15:00:00Z' WHERE id = ?",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut edit = series_edit(&id, crate::calendar::RecurrenceScope::All);
+    edit.title = "Renamed".into();
+    edit.starts_at = "2026-07-15T14:00:00Z".into();
+    edit.ends_at = "2026-07-15T15:00:00Z".into();
+    crate::calendar::save_event(&pool, &crate::sync::queue::SyncQueue::new(), edit)
+        .await
+        .unwrap();
+    let patch = graph
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "PATCH")
+        .unwrap();
+    assert_eq!(patch.body["subject"], "Renamed");
+    assert_eq!(patch.body.get("start"), None);
+    assert_eq!(patch.body.get("end"), None);
+}
+
+#[tokio::test]
+async fn deleting_every_occurrence_deletes_the_series_master() {
+    let (pool, id, graph) = series_fixture().await;
+    crate::calendar::delete_event(
+        &pool,
+        &crate::sync::queue::SyncQueue::new(),
+        &id,
+        Some(crate::calendar::RecurrenceScope::All),
+    )
+    .await
+    .unwrap();
+    assert!(graph
+        .requests()
+        .iter()
+        .any(|request| request.method == "DELETE" && request.target == "/v1.0/me/events/master-1"));
+    assert!(rows(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn deleting_one_occurrence_deletes_only_that_occurrence() {
+    let (pool, id, graph) = series_fixture().await;
+    graph.reroute(
+        |request, _| match (request.method.as_str(), request.target.as_str()) {
+            ("GET", t) if t.starts_with("/v1.0/me/events/occ-1?") => {
+                reply(200, json!({ "changeKey": "occ-1-1" }))
+            }
+            ("DELETE", "/v1.0/me/events/occ-1") => reply(204, Value::Null),
+            _ => reply(404, json!({})),
+        },
+    );
+    crate::calendar::delete_event(
+        &pool,
+        &crate::sync::queue::SyncQueue::new(),
+        &id,
+        Some(crate::calendar::RecurrenceScope::This),
+    )
+    .await
+    .unwrap();
+    assert!(graph
+        .requests()
+        .iter()
+        .any(|request| request.method == "DELETE" && request.target == "/v1.0/me/events/occ-1"));
+    assert!(rows(&pool).await.is_empty());
 }

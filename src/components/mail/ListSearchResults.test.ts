@@ -146,7 +146,7 @@ describe('list search result actions', () => {
       await row.trigger('contextmenu');
       const pin = await vi.waitFor(() => {
         const item = [...document.body.querySelectorAll<HTMLButtonElement>('.context-menu button')]
-          .find((button) => button.textContent?.trim() === 'Pin');
+          .find((button) => button.querySelector('.menu-item__label')?.textContent?.trim() === 'Pin');
         expect(item).toBeDefined();
         return item!;
       });

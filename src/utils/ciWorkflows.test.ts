@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /*
@@ -7,6 +7,18 @@ import { describe, expect, it } from "vitest";
  * still say the right thing. Split out of mobileBuild.test.ts (ARCH-13), which
  * mixed these with regular expressions over application source.
  */
+/** The `pull_request.paths` globs of a workflow, in file order. */
+function triggerPaths(workflow: string): string[] {
+  const block = /pull_request:\n\s+paths:\n((?:\s+(?:#.*|- '.*')\n)+)/.exec(workflow)?.[1] ?? "";
+  return [...block.matchAll(/- '(.*)'/g)].map((match) => match[1] ?? "");
+}
+
+/** Enough of GitHub's glob for these filters: `**` crosses folders, `*` does not. */
+function matchesPath(pattern: string, path: string): boolean {
+  const source = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "<any>").replace(/\*/g, "[^/]*").replace(/<any>/g, ".*");
+  return new RegExp(`^${source}$`).test(path);
+}
+
 describe("CI workflows", () => {
   it("runs public contributions only on GitHub-hosted runners", () => {
     for (const name of ["ci", "security-audit", "fuzz"]) {
@@ -14,6 +26,33 @@ describe("CI workflows", () => {
       expect(workflow).not.toContain("self-hosted");
       expect(workflow).not.toContain("head.repo.full_name");
     }
+  });
+
+  it("pins every external action to a commit SHA", () => {
+    const dir = new URL("../../.github/workflows/", import.meta.url);
+    const actions = new URL("../../.github/actions/", import.meta.url);
+    const files = [
+      ...readdirSync(dir).filter((name) => /\.ya?ml$/.test(name)).map((name) => new URL(name, dir)),
+      ...readdirSync(actions).map((name) => new URL(`${name}/action.yml`, actions)),
+    ];
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      const name = file.pathname.split(".github/")[1];
+      const lines = readFileSync(file, "utf8").split("\n");
+      for (const line of lines.filter((entry) => /^\s*(-\s+)?uses:/.test(entry))) {
+        const reference = line.replace(/^\s*(-\s+)?uses:\s*/, "").trim();
+        if (reference.startsWith("./")) continue;
+        expect(reference, `${name}: ${line.trim()}`).toMatch(/^\S+@[0-9a-f]{40} # v\d+(\.\d+)*$/);
+      }
+    }
+  });
+
+  it("keeps the smoke suite sharded and the CSP test off a second build", () => {
+    const ci = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+    expect(ci).toContain("--shard ${{ matrix.shard }}");
+    expect(ci).toContain("pnpm run test:csp:run");
+    expect(ci).not.toMatch(/run: pnpm run test:smoke\s*$/m);
+    expect(ci).not.toMatch(/run: pnpm run test:csp\s*$/m);
   });
 
   it("applies the macOS sqlx macro workaround to every local Cargo invocation", () => {
@@ -32,7 +71,7 @@ describe("CI workflows", () => {
       expect(workflow).not.toContain("mail-core.git");
       expect(workflow).not.toContain("core.sshCommand");
       expect(workflow).not.toContain("dtolnay/rust-toolchain@stable");
-      expect(workflow).toContain("uses: actions-rust-lang/setup-rust-toolchain@v2");
+      expect(workflow).toMatch(/uses: actions-rust-lang\/setup-rust-toolchain@[0-9a-f]{40} # v2\./);
       expect(workflow).not.toMatch(/toolchain:\s*(stable|nightly)/);
       expect(workflow).toContain("target:");
     }
@@ -65,6 +104,22 @@ describe("CI workflows", () => {
     }
     const android = readFileSync(new URL("../../.github/workflows/android.yml", import.meta.url), "utf8");
     expect(android).toContain('cron: "35 2 * * *"');
+    const ios = readFileSync(new URL("../../.github/workflows/ios.yml", import.meta.url), "utf8");
+    expect(ios).toContain('cron: "50 2 * * *"');
+    // Web-only changes are built by CI; the mobile workflows ignore them.
+    for (const workflow of [android, ios]) {
+      expect(workflow).not.toContain("- 'src/**'");
+      expect(workflow).not.toContain("- 'scripts/**'");
+      expect(workflow).toContain("- 'src/mobile/**'");
+      for (const path of ["src/main.ts", "src/services/backend/system.ts", "src/utils/mobileOAuth.ts"]) {
+        expect(triggerPaths(workflow).some((pattern) => matchesPath(pattern, path)), `${path} must trigger the build`).toBe(true);
+      }
+    }
+    expect(triggerPaths(ios).some((pattern) => matchesPath(pattern, "src/services/backend.ts"))).toBe(true);
+    // Web-only code stays out.
+    for (const workflow of [android, ios]) {
+      expect(triggerPaths(workflow).some((pattern) => matchesPath(pattern, "src/components/mail/ThreadRow.vue"))).toBe(false);
+    }
     expect(android).toContain("Install and launch APK on Android 8\n        if: github.event_name != 'pull_request'");
     expect(android).not.toContain("Build x86_64 debug APK\n        if:");
   });
@@ -95,7 +150,7 @@ describe("CI workflows", () => {
     expect(workflow).toContain(
       "tauri android build --debug --apk --target x86_64 --ci",
     );
-    expect(workflow).toContain("reactivecircus/android-emulator-runner@v2");
+    expect(workflow).toMatch(/uses: reactivecircus\/android-emulator-runner@[0-9a-f]{40} # v2\./);
     expect(workflow).toContain("Reclaim build disk before emulator");
     expect(workflow).toContain('rm -rf "$ANDROID_HOME/ndk"');
     expect(workflow.indexOf("Build x86_64 debug APK")).toBeLessThan(

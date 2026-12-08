@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
 import { shallowMount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 import type { ThreadListEntry } from '@/utils/threadList';
@@ -130,5 +131,30 @@ describe('thread list accessibility tree', () => {
       ['c', '1', '1'],
       ['d', '1', '1'],
     ]);
+  });
+});
+
+describe('bucket row keys', () => {
+  it('holds its action buttons beside the row button, not inside it', async () => {
+    const wrapper = mountList();
+    const row = wrapper.get('[data-list-target-key="bucket:bucket-news"]');
+    expect(row.element.closest('[role="button"]')).toBeNull();
+    expect(row.find('button').exists()).toBe(false);
+
+    const actions = wrapper.get('.bucket-actions');
+    expect(row.element.contains(actions.element)).toBe(false);
+    await actions.get('icon-button-stub, button').trigger('click');
+    expect(wrapper.emitted('openBucket')).toBeUndefined();
+    expect(wrapper.emitted('bucketAction')).toHaveLength(1);
+
+    await row.trigger('click');
+    expect(wrapper.emitted('openBucket')).toEqual([['bucket-news']]);
+  });
+
+  it('keeps its action buttons inert until hover or focus reveals them', () => {
+    const source = readFileSync('src/components/mail/ThreadGroupList.vue', 'utf8');
+    const rule = /\.bucket-actions \{[^}]*\}/.exec(source)?.[0] ?? '';
+    expect(rule).toContain('opacity: 0');
+    expect(rule).toContain('pointer-events: none');
   });
 });

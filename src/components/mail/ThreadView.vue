@@ -17,7 +17,6 @@ import { useDraftActions } from '@/composables/useDraftActions';
 import { useThreadReply } from '@/composables/useThreadReply';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { useSenderSweep } from '@/composables/useSenderSweep';
-import { messageCanTranslate, toggleMessageTranslation } from '@/composables/useMessageTranslation';
 import { useTaskEditor } from '@/composables/useTaskEditor';
 import { useMessageLinks } from '@/composables/useMessageLinks';
 import { useAttachmentActions } from '@/composables/useAttachmentActions';
@@ -43,7 +42,6 @@ import ThreadReplyBar from './ThreadReplyBar.vue';
 import TopicChip from '@/components/topics/TopicChip.vue';
 import TopicMembershipState from '@/components/topics/TopicMembershipState.vue';
 import { useRouter } from 'vue-router';
-import SnoozePicker from '@/components/navigation/SnoozePicker.vue';
 import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { isOwnEmail } from '@/utils/mailIdentity';
@@ -58,6 +56,8 @@ import { registerThreadMessageKeyboardNavigation } from '@/composables/useThread
 import { registerThreadReaderCommands } from '@/composables/useThreadReaderCommands';
 import { useToast } from '@/composables/useToast';
 import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
+import { useReaderFind } from '@/composables/useReaderFind';
+import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
@@ -102,7 +102,6 @@ const prompt = usePrompt();
 const confirmDialog = useConfirm();
 const { d, locale, t } = useI18n();
 const expandedThread = ref(false);
-const snoozePickerOpen = ref(false);
 const printActive = ref(false);
 const printSubject = ref('');
 const printMessages = ref<Message[]>([]);
@@ -294,6 +293,81 @@ const replyInReader = computed(() =>
 const replyFoot = ref<HTMLElement | null>(null);
 const readingColumn = ref<HTMLElement | null>(null);
 useReaderSelectAll({ root: readingColumn, focusedMessageId, enabled: () => !ui.modalOpen });
+
+/** Polls for something a reveal is waiting to mount; null once the wait runs out. */
+function untilFound<T>(get: () => T | null | undefined, timeout = 2000): Promise<T | null> {
+  const started = performance.now();
+  return new Promise((resolve) => {
+    const poll = () => {
+      const value = get();
+      if (value) resolve(value);
+      else if (performance.now() - started > timeout) resolve(null);
+      else requestAnimationFrame(poll);
+    };
+    poll();
+  });
+}
+
+/** Opens the message and its quoted history so a match inside it is on the page. */
+async function revealForFind(messageId: string) {
+  expandedThread.value = true;
+  setMessagesOpen([messageId], true);
+  // The focused message always keeps its renderer mounted.
+  focusedMessageId.value = messageId;
+  await nextTick();
+  const element = await untilFound(() => readingColumn.value
+    ?.querySelector<HTMLElement>(`[data-thread-message-id="${CSS.escape(messageId)}"]`));
+  if (!element) return;
+  element.scrollIntoView?.({ block: 'nearest' });
+  await untilFound(() => element.querySelector('[data-reader-body]'));
+  for (const details of element.querySelectorAll<HTMLDetailsElement>('details.quote-part')) details.open = true;
+}
+
+// Counted in the messages' own text, so folded and not yet mounted ones count too.
+const find = useReaderFind(readingColumn, {
+  async messages() {
+    const sent = messages.value.filter((message) => !message.isDraft);
+    let loaded: readonly Message[] = sent;
+    if (props.threadId) {
+      try {
+        loaded = await messagesStore.messagesForExport(props.threadId, sent.map((message) => message.id));
+      } catch {
+        // A body that will not load is searched as far as it got.
+      }
+    }
+    return loaded.map((message) => ({ id: message.id, html: message.bodyHtml, text: message.bodyText ?? '' }));
+  },
+  reveal: revealForFind,
+});
+watch(
+  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}`).join('|'),
+  () => find.refreshSource(),
+);
+const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);
+/** False while several threads are selected: the reader is hidden then and Cmd+F belongs to the palette. */
+function openFind(): boolean {
+  if (showSelectionSummary.value) return false;
+  find.open();
+  findBar.value?.focus();
+  // The bar mounts on the next tick; `focus` above only reaches one already there.
+  void nextTick(() => findBar.value?.focus());
+  return true;
+}
+function dismissFind() {
+  find.close();
+  // Back to the message the reader was on, so the next key lands in the conversation.
+  void nextTick(() => {
+    const column = readingColumn.value;
+    const target = column?.querySelector<HTMLElement>(`[data-thread-message-id="${CSS.escape(focusedMessageId.value)}"]`)
+      ?? column?.querySelector<HTMLElement>('[data-thread-message-id]');
+    target?.focus({ preventScroll: true });
+  });
+}
+function closeFind(): boolean {
+  if (!find.isOpen.value) return false;
+  dismissFind();
+  return true;
+}
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
 
@@ -656,13 +730,14 @@ const actionIds = computed(() => threadActionTargets(threadsStore.selectedThread
 const canDelete = computed(() => threadActions.canTrash(actionIds.value));
 const selectionCount = computed(() => threadsStore.selectedThreadIds?.length ?? 0);
 const showSelectionSummary = computed(() => selectionCount.value > 1 && !ui.isMobile);
+// The reader is hidden under a multi-selection, and another thread has other text: the search ends.
+watch([showSelectionSummary, () => props.threadId], () => find.close());
 const actionUnread = computed(() => actionIds.value.some(id => (threadsStore.find(id)?.unreadCount ?? 0) > 0));
 const actionPinned = computed(() => actionIds.value.every(id => threadsStore.find(id)?.isStarred));
 /** Done on mail that is done already does nothing; the toolbar offers the way back instead. */
 const actionDone = computed(() => (selectionCount.value
   ? threadActions.allDone(actionIds.value)
   : thread.value?.workflowState === 'done'));
-const snoozeTargetIds = ref<string[]>([]);
 
 function archiveThread() {
   const current = thread.value;
@@ -704,8 +779,7 @@ async function deleteThread() {
 }
 
 function snoozeThread() {
-  snoozeTargetIds.value = [...actionIds.value];
-  snoozePickerOpen.value = true;
+  ui.openReminder(actionIds.value);
 }
 
 function openFilePicker() {
@@ -720,12 +794,6 @@ function openTopic(topicId: string) {
 function removeFromTopic(topicId: string) {
   if (!thread.value) return;
   void threadActions.removeFromTopic([thread.value.id], topicId);
-}
-
-function applySnooze(date: string) {
-  if (!thread.value) return;
-  snoozePickerOpen.value = false;
-  void threadActions.snoozeAt(snoozeTargetIds.value, date);
 }
 
 // Tags are not offered here: topics are the collections in the UI, tags stay
@@ -756,7 +824,7 @@ async function organizeThread(kind: 'assignee' | 'sharing') {
     }
     toast.success(t('thread.organize.saved'));
   } catch (error) {
-    toast.error(t('thread.organize.saveFailed', { error: String(error) }));
+    toast.error(t('thread.organize.saveFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -850,7 +918,7 @@ async function blockSender(scope: 'address' | 'domain' = 'address') {
       ? t('thread.block.domainBlocked', { domain })
       : t('thread.block.senderBlocked', { address: sender }));
   } catch (err) {
-    toast.error(t('thread.block.failed', { error: err instanceof Error ? err.message : String(err) }));
+    toast.error(t('thread.block.failed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -898,13 +966,8 @@ onBeforeUnmount(registerThreadReaderCommands({
   markSpam,
   blockSender,
   sweepSender,
-  toggleTranslation: () => toggleMessageTranslation(ensureFocusedMessage()),
-  get translationAvailable() {
-    const id = messageTargets.value.some((message) => message.id === focusedMessageId.value)
-      ? focusedMessageId.value
-      : defaultFocusedMessageId();
-    return messageCanTranslate(id);
-  },
+  openFind,
+  closeFind,
   print: printThread,
   exportThread,
 }));
@@ -1008,7 +1071,7 @@ async function copyMarkdown(scope: 'latest' | 'conversation') {
       ? t('thread.export.copiedLatest')
       : t('thread.export.copiedConversation'));
   } catch (error) {
-    toast.error(t('thread.export.copyFailed', { error: error instanceof Error ? error.message : String(error) }));
+    toast.error(t('thread.export.copyFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -1046,7 +1109,7 @@ async function saveAllAttachments() {
       toast.error(t('thread.attachments.saveFailedAll'));
     }
   } catch (error) {
-    toast.error(t('thread.attachments.saveFailed', { error: String(error) }));
+    toast.error(t('thread.attachments.saveFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -1146,6 +1209,19 @@ function showEntireThread() {
       <div class="mobile-top-meta">
         <span class="mobile-top-count">{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
       </div>
+    </div>
+
+    <div v-if="find.isOpen.value" class="thread-find-row">
+      <ThreadFindBar
+        ref="findBar"
+        v-model="find.query.value"
+        :count="find.count.value"
+        :index="find.index.value"
+        :capped="find.capped.value"
+        @next="find.next"
+        @prev="find.prev"
+        @close="dismissFind"
+      />
     </div>
 
     <!-- ═══ SCROLLABLE CONTENT ═══ -->
@@ -1344,12 +1420,6 @@ function showEntireThread() {
       @set-aside="void toggleAside()"
       @delete="void deleteThread()"
     />
-
-    <SnoozePicker
-      :open="snoozePickerOpen"
-      @choose="applySnooze"
-      @close="snoozePickerOpen = false"
-    />
   </section>
 
   <!-- Empty State -->
@@ -1405,6 +1475,13 @@ function showEntireThread() {
 /* The column's left edge is the content's side padding, or half of what is
    left beside 48rem once the pane is wider; the toolbar pads itself by
    --space-xl, so the frame adds the difference. */
+.thread-find-row {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  padding: var(--space-xs) var(--space-lg);
+}
+
 .thread-toolbar-frame {
   flex-shrink: 0;
   padding-inline: max(

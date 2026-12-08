@@ -99,6 +99,8 @@ function exportedNames(path: string): string[] {
 const NATIVE_FACILITIES = new Map([
   ['src/stores/connection.ts', 'start'],
   ['src/stores/outbox.ts', 'start'],
+  // Subscribes to `contacts:changed`, a Rust event; the mock settles writes at once.
+  ['src/stores/contactCards.ts', 'start'],
   ['src/composables/useComposeWindow.ts', 'supportsNative'],
   ['src/composables/useMailEvents.ts', 'useMailEvents'],
   // Subscribes to `tasks:changed`, a Rust event; the mock emits none.

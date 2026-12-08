@@ -11,6 +11,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useMailEvents } from '@/composables/useMailEvents';
 import { splitHighlight, type HighlightSegment } from '@/utils/highlight';
 import { t } from '@/i18n/runtime';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 export interface SearchResult {
   messageId: string;
@@ -76,6 +77,16 @@ function warningText(warning: BackendSearchWarning): string {
   if (warning.operator === 'candidate_limit') {
     return t('search.warning.candidateLimit', { date: warning.value.slice(0, 10), cutoff: warning.value });
   }
+  if (warning.operator === 'larger' || warning.operator === 'smaller') {
+    return t('search.warning.size', { operator: warning.operator, value: warning.value });
+  }
+  if (warning.operator === 'newer_than' || warning.operator === 'older_than') {
+    return t('search.warning.age', { operator: warning.operator, value: warning.value });
+  }
+  if (warning.operator === 'or') {
+    if (warning.value === 'negated_group') return t('search.warning.negatedGroup');
+    return warning.value === 'unbalanced' ? t('search.warning.unbalanced') : t('search.warning.tooComplex');
+  }
   if (warning.operator === 'before' || warning.operator === 'after') {
     return t('search.warning.date', { operator: warning.operator, value: warning.value });
   }
@@ -85,10 +96,10 @@ function warningText(warning: BackendSearchWarning): string {
 /**
  * Full-text search over every stored message, backed by SQLite FTS5.
  *
- * The operator syntax (`from:`, `to:`, `cc:`, `subject:`, `in:`, `tag:`,
- * `has:attachment`, `is:unread`, `is:starred`, `before:`, `after:`, `-term`
- * for exclusion) is parsed
- * exclusively in `commands/messages.rs::parse_search_query`. There used to be a
+ * The operator syntax (`from:`, `to:`, `cc:`, `subject:`, `in:`, `account:`,
+ * `has:attachment`, `filename:`, `larger:`, `is:…`, `before:`, `after:`,
+ * `newer_than:`, `-term`, `OR` and groups; see `utils/searchOperators.ts`) is
+ * parsed exclusively in `satchel-core/src/db/messages.rs`. There used to be a
  * second, weaker parser here that filtered only the already-loaded threads over
  * subject+snippet — it never searched message bodies and silently reported
  * "no results" for mail that existed. Do not reintroduce client-side parsing;
@@ -261,7 +272,7 @@ export function useSearch(options?: {
       if (id !== requestId) return;
       results.value = [];
       warnings.value = [];
-      errorText.value = err instanceof Error ? err.message : t('search.failed');
+      errorText.value = backendErrorLabel(err, t('search.failed'));
     } finally {
       if (id === requestId) {
         endLoading();
@@ -341,7 +352,7 @@ export function useSearch(options?: {
       cursor = response.next_cursor ?? null;
       hasMore.value = response.has_more && cursor !== null;
     } catch (error) {
-      if (id === requestId) errorText.value = error instanceof Error ? error.message : t('search.failed');
+      if (id === requestId) errorText.value = backendErrorLabel(error, t('search.failed'));
     } finally {
       if (id === requestId) loadingMore.value = false;
     }

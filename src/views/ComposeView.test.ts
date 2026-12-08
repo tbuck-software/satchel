@@ -28,6 +28,8 @@ const harness = vi.hoisted(() => ({
   finish: vi.fn(),
   push: vi.fn(),
   templatesLoad: vi.fn(),
+  cryptoLoad: vi.fn(),
+  signingUnreadable: { value: false },
   templatesLoadFailed: false,
   startAutosave: vi.fn(),
   captureBaseline: vi.fn(),
@@ -128,7 +130,7 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
 }));
 vi.mock('@/composables/useComposerCrypto', () => ({
   useComposerCrypto: () => ({
-    load: vi.fn().mockResolvedValue(undefined),
+    load: harness.cryptoLoad,
     smimeSignCertId: ref<string | null>(null),
     smimeEncrypt: ref(false),
     pgpSignKeyId: ref<string | null>(null),
@@ -140,6 +142,7 @@ vi.mock('@/composables/useComposerCrypto', () => ({
     cryptoSign: ref(false),
     cryptoEncrypt: ref(false),
     cryptoHint: ref(''),
+    signingUnreadable: harness.signingUnreadable,
   }),
 }));
 vi.mock('@/composables/useComposerInlineAttachments', () => ({
@@ -248,6 +251,8 @@ async function send(wrapper: ReturnType<typeof render>) {
 beforeEach(() => {
   vi.clearAllMocks();
   harness.templatesLoad.mockResolvedValue(undefined);
+  harness.cryptoLoad.mockResolvedValue(undefined);
+  harness.signingUnreadable.value = false;
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
   harness.discardDraft.mockResolvedValue(undefined);
@@ -323,6 +328,34 @@ describe('composer fields and actions', () => {
       expect(write).toHaveBeenCalled();
     } finally {
       write.mockRestore();
+      wrapper.unmount();
+      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+    }
+  });
+
+  it('does not offer an unrelated orphan draft to a composer that opened with a shared file', async () => {
+    const orphan = {
+      key: 'orphan-with-recipients',
+      draftId: null,
+      savedAt: new Date().toISOString(),
+      aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'Old subject', body: 'Old text', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+    };
+    expect(composerBackupPersistence.write(orphan)).toBe(true);
+    harness.initialDraftIdentity = null;
+    const pdf = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
+    const wrapper = render([], false, { initialBody: '', initialAttachments: [pdf] });
+    try {
+      await flushPromises();
+      expect(wrapper.findAll('button').some((button) => button.text() === 'Restore')).toBe(false);
+      expect(composerBackupPersistence.findOrphan()?.key).toBe(orphan.key);
+    } finally {
       wrapper.unmount();
       localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
     }
@@ -761,6 +794,75 @@ describe('composer setup', () => {
     wrapper.unmount();
   });
 
+  it('keeps the signing choice of a restored draft but blocks Send while the keys are unreadable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    harness.signingUnreadable.value = true;
+    harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
+    harness.fetchDraft.mockResolvedValue({
+      id: 'draft-1', account_id: 'account-1', to: ['boss@example.com'], cc: [], bcc: [], subject: 'S',
+      body: 'Draft body', updated_at: '',
+      send_options: { pgp_sign_with_key_id: 'key-1' },
+    });
+    const wrapper = render([], true, { initialDraftId: 'draft-1', initialBody: '' });
+    try {
+      await flushPromises();
+      expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(harness.draftSetup.mock.calls.at(-1)![0].buildInput()).toMatchObject({ sendOptions: { pgp_sign_with_key_id: 'key-1' } });
+      // The existing retry notice is up until a refresh succeeds.
+      expect(wrapper.get('.compose-notices').text()).toContain('certificates and keys');
+
+      harness.signingUnreadable.value = false;
+      await wrapper.get('.compose-notices button').trigger('click');
+      await flushPromises();
+      expect(wrapper.find('.compose-notices').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps the signing choice of a restored local backup but blocks Send while the keys are unreadable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    harness.signingUnreadable.value = true;
+    harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
+    composerBackupPersistence.write({
+      key: 'signed-backup', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: { pgp_sign_with_key_id: 'key-1' },
+        to: ['boss@example.com'], cc: [], bcc: [], subject: 'Restored', body: 'Backup body', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+    });
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    try {
+      await flushPromises();
+      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+      await flushPromises();
+      expect(wrapper.get<HTMLTextAreaElement>('.plain-editor').element.value).toBe('Backup body');
+      expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(harness.draftSetup.mock.calls.at(-1)![0].buildInput()).toMatchObject({ sendOptions: { pgp_sign_with_key_id: 'key-1' } });
+    } finally {
+      wrapper.unmount();
+      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+    }
+  });
+
+  it('offers a retry in the composer itself when the PGP keys cannot be read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
+    const wrapper = render();
+    await flushPromises();
+    expect(wrapper.get('.compose-notices').text()).toContain('certificates and keys');
+
+    await wrapper.get('.compose-notices button').trigger('click');
+    await flushPromises();
+    expect(harness.cryptoLoad).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('.compose-notices').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('keeps autosave and the close guard when a side load fails, and offers a retry', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     harness.templatesLoad.mockRejectedValueOnce(new Error('list_templates timed out'));
@@ -1014,17 +1116,6 @@ describe('composer send guard', () => {
     const secondary = wrapper.get('.split-button__secondary');
     expect(secondary.attributes('disabled')).toBeDefined();
     expect(secondary.attributes('aria-describedby')).toBe(describedBy);
-  });
-
-  it('refuses the palette\'s mail merge in a reply and keeps the recipients', async () => {
-    const wrapper = render(['boss@example.com'], true, { mode: 'reply', threadId: 'thread-1', mailMergeRequests: 0 });
-    await flushPromises();
-    await wrapper.setProps({ mailMergeRequests: 1 });
-    await flushPromises();
-
-    expect(wrapper.text()).toContain('Mail merge works with a new message, not with a reply or forward.');
-    expect(wrapper.find('[data-testid="mail-merge-source"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="mail-merge-bar"]').exists()).toBe(false);
   });
 
   it('names the invalid address in the hint', async () => {
@@ -1511,3 +1602,25 @@ describe('insert my availability', () => {
   });
 });
 
+
+describe('composer-owned chords', () => {
+  it('opens the template picker on Cmd+Shift+T and keeps the event from the global handler', async () => {
+    const wrapper = render();
+    await flushPromises();
+    expect(wrapper.findComponent({ name: 'TemplatePicker' }).exists()).toBe(false);
+
+    const subject = wrapper.get('.compose-subject');
+    await subject.trigger('keydown', { key: 'T', metaKey: true, shiftKey: true });
+
+    expect(wrapper.findComponent({ name: 'TemplatePicker' }).exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('does not open the template picker on a plain Cmd+T', async () => {
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('.compose-subject').trigger('keydown', { key: 't', metaKey: true });
+    expect(wrapper.findComponent({ name: 'TemplatePicker' }).exists()).toBe(false);
+    wrapper.unmount();
+  });
+});

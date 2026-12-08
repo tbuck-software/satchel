@@ -35,11 +35,7 @@ pub(super) mod platform {
                 peers: BTreeMap::new(),
             };
             if let Some(port) = port {
-                let name: String = whoami::devicename()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(50)
-                    .collect();
+                let name = crate::utils::device_name();
                 let info = ServiceInfo::new(
                     SERVICE,
                     id,

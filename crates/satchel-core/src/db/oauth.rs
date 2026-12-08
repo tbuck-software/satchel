@@ -22,6 +22,8 @@ pub struct NewOAuthFlowSession {
     pub expires_at: DateTime<Utc>,
     pub redirect_uri: String,
     pub authorization_context: Option<OAuthGrantRequest>,
+    /// The setup created `account_id` for this flow, so cleanup may deactivate it.
+    pub created_account: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -54,6 +56,7 @@ pub struct OAuthFlowStatus {
     pub provider: String,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
+    pub created_account: bool,
     pub progress: OAuthFlowProgress,
 }
 
@@ -70,6 +73,7 @@ struct StoredOAuthFlowSession {
     expires_at: String,
     redirect_uri: Option<String>,
     authorization_context: Option<String>,
+    created_account: bool,
 }
 
 #[derive(FromRow)]
@@ -82,6 +86,7 @@ struct StoredOAuthFlowStatus {
     error_key: Option<String>,
     completed_connection: Option<Json<OAuthAccountConnection>>,
     authorizing: bool,
+    created_account: bool,
 }
 
 #[derive(Debug, Error)]
@@ -142,8 +147,8 @@ impl<'a> OAuthFlowRepository<'a> {
         sqlx::query(
             "INSERT INTO oauth_flow_sessions
              (state, account_id, provider, encrypted_code_verifier, created_at, expires_at,
-              redirect_uri, authorization_context)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              redirect_uri, authorization_context, created_account)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(session.state)
         .bind(session.account_id)
@@ -153,6 +158,7 @@ impl<'a> OAuthFlowRepository<'a> {
         .bind(session.expires_at.to_rfc3339())
         .bind(session.redirect_uri)
         .bind(authorization_context)
+        .bind(session.created_account)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -175,7 +181,7 @@ impl<'a> OAuthFlowRepository<'a> {
             "DELETE FROM oauth_flow_sessions
              WHERE state = ? AND expires_at > ?
              RETURNING account_id, provider, encrypted_code_verifier, created_at, expires_at,
-                       redirect_uri, authorization_context",
+                       redirect_uri, authorization_context, created_account",
         )
         .bind(state)
         .bind(now.to_rfc3339())
@@ -184,8 +190,8 @@ impl<'a> OAuthFlowRepository<'a> {
         .ok_or(OAuthFlowError::NotFoundOrExpired)?;
         sqlx::query(
             "INSERT INTO oauth_flow_outcomes
-             (state, account_id, provider, created_at, expires_at, error_key)
-             VALUES (?, ?, ?, ?, ?, NULL)
+             (state, account_id, provider, created_at, expires_at, error_key, created_account)
+             VALUES (?, ?, ?, ?, ?, NULL, ?)
              ON CONFLICT(state) DO NOTHING",
         )
         .bind(state)
@@ -193,6 +199,7 @@ impl<'a> OAuthFlowRepository<'a> {
         .bind(&stored.provider)
         .bind(&stored.created_at)
         .bind(&stored.expires_at)
+        .bind(stored.created_account)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -237,18 +244,18 @@ impl<'a> OAuthFlowRepository<'a> {
         error_key: &str,
     ) -> Result<(), OAuthFlowError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let removed = sqlx::query_as::<_, (String, String, String, String)>(
+        let removed = sqlx::query_as::<_, (String, String, String, String, bool)>(
             "DELETE FROM oauth_flow_sessions WHERE state = ?
-             RETURNING account_id, provider, created_at, expires_at",
+             RETURNING account_id, provider, created_at, expires_at, created_account",
         )
         .bind(state)
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((account_id, provider, created_at, expires_at)) = removed {
+        if let Some((account_id, provider, created_at, expires_at, created_account)) = removed {
             sqlx::query(
                 "INSERT INTO oauth_flow_outcomes
-                 (state, account_id, provider, created_at, expires_at, error_key)
-                 VALUES (?, ?, ?, ?, ?, ?)",
+                 (state, account_id, provider, created_at, expires_at, error_key, created_account)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(state)
             .bind(account_id)
@@ -256,6 +263,7 @@ impl<'a> OAuthFlowRepository<'a> {
             .bind(created_at)
             .bind(expires_at)
             .bind(error_key)
+            .bind(created_account)
             .execute(&mut *transaction)
             .await?;
         }
@@ -284,11 +292,11 @@ impl<'a> OAuthFlowRepository<'a> {
     ) -> Result<Option<OAuthFlowStatus>, OAuthFlowError> {
         let row = sqlx::query_as::<_, StoredOAuthFlowStatus>(
             "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
-                    NULL AS completed_connection, 1 AS authorizing
+                    NULL AS completed_connection, 1 AS authorizing, created_account
              FROM oauth_flow_sessions WHERE state = ? AND expires_at > ?
              UNION ALL
              SELECT state, account_id, provider, created_at, expires_at, error_key,
-                    completed_connection, 0
+                    completed_connection, 0, created_account
              FROM oauth_flow_outcomes WHERE state = ?",
         )
         .bind(state)
@@ -307,11 +315,11 @@ impl<'a> OAuthFlowRepository<'a> {
         let now = now.to_rfc3339();
         sqlx::query_as::<_, StoredOAuthFlowStatus>(
             "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
-                    NULL AS completed_connection, 1 AS authorizing
+                    NULL AS completed_connection, 1 AS authorizing, created_account
              FROM oauth_flow_sessions WHERE expires_at > ?
              UNION ALL
              SELECT state, account_id, provider, created_at, expires_at, error_key,
-                    completed_connection, 0
+                    completed_connection, 0, created_account
              FROM oauth_flow_outcomes
              WHERE error_key IS NULL AND completed_connection IS NULL AND expires_at > ?
              ORDER BY created_at DESC",
@@ -364,6 +372,7 @@ fn decode_status(stored: StoredOAuthFlowStatus) -> Result<OAuthFlowStatus, OAuth
         provider: stored.provider,
         created_at: parse_timestamp(&stored.created_at)?,
         expires_at: parse_timestamp(&stored.expires_at)?,
+        created_account: stored.created_account,
         progress,
     })
 }
@@ -414,6 +423,7 @@ mod tests {
             created_at: now,
             expires_at: now + chrono::Duration::minutes(15),
             redirect_uri: "http://127.0.0.1:1234/oauth/callback".into(),
+            created_account: false,
             authorization_context: Some(OAuthGrantRequest {
                 purpose: crate::utils::oauth::OAuthPurpose::Calendar,
                 scopes: vec![
@@ -766,5 +776,33 @@ mod tests {
         repository.create(later).await.unwrap();
 
         assert!(repository.status("state", now).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_flow_remembers_whether_its_account_was_created_by_the_setup() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool(1).await;
+        account(&pool).await;
+        let repository = OAuthFlowRepository::new(&pool);
+        let now = Utc::now();
+        repository
+            .create(NewOAuthFlowSession {
+                created_account: true,
+                ..new_session(now)
+            })
+            .await
+            .unwrap();
+        let flows = repository.open_flows(now).await.unwrap();
+        assert!(flows[0].created_account);
+
+        // The marker survives the verifier being spent, and a cancellation.
+        repository.consume("state", now).await.unwrap();
+        let flows = repository.open_flows(now).await.unwrap();
+        assert!(flows[0].created_account);
+        assert!(!repository
+            .status("missing", now)
+            .await
+            .unwrap()
+            .is_some_and(|status| status.created_account));
     }
 }

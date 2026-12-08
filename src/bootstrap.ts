@@ -14,7 +14,6 @@ import {
   backendPendingCrashReports,
   backendRuntimeCapabilities,
   backendUndoOutboxSend,
-  backendRunImapSync,
   backendSetBackgroundSync,
   backendSetUiStrings,
   backendSyncGroupware,
@@ -22,6 +21,7 @@ import {
   backendCommandsAvailable,
   backendTakePendingOpenWith,
   backendTakePendingNotificationThread,
+  type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
   type BackendUiStrings,
@@ -35,6 +35,7 @@ import {
 } from '@/utils/notificationNavigation';
 import type { IosNotificationResponses, NotificationActionOutcome } from '@/mobile/iosNotificationResponses';
 import { useAccountsStore } from '@/stores/accounts';
+import { useFeedsStore } from '@/stores/feeds';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
 import { useAliasesStore } from '@/stores/aliases';
 import { useConnectionStore } from '@/stores/connection';
@@ -51,12 +52,14 @@ import { useTemplatesStore } from '@/stores/templates';
 import { useThreadsStore } from '@/stores/threads';
 import { useTopicsStore } from '@/stores/topics';
 import { useUiStore } from '@/stores/ui';
-import { useWorkflowStore } from '@/stores/workflow';
 import { useFollowUpsStore } from '@/stores/followUps';
 import { useComposerStore } from '@/stores/composer';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
+import type { CalendarReminderPayload } from '@/types/calendar';
 import { useQueueFailureToasts } from '@/composables/useQueueFailureToasts';
+import { openView } from '@/router/mailViews';
+import { runImapSyncOnce } from '@/composables/useMailSync';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { queuedDraftNeedsOutbox } from '@/utils/outboxState';
 import { useKeyboard } from '@/composables/useKeyboard';
@@ -120,6 +123,13 @@ function useNativeUiStrings(): void {
       notification_new_message: t('nativeUi.notifications.newMessage'),
       notification_syncing: t('nativeUi.notifications.syncing'),
       notification_reply: t('nativeUi.notifications.reply'),
+      notification_reply_send: t('nativeUi.notifications.replySend'),
+      notification_reply_subject_fallback: t('compose.subject.replyFallback'),
+      notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
+      notification_reply_draft_title: t('nativeUi.notifications.replyDraftTitle'),
+      notification_reply_draft_message: t('nativeUi.notifications.replyDraftMessage'),
+      notification_reply_outbox_title: t('nativeUi.notifications.replyOutboxTitle'),
+      notification_reply_outbox_message: t('nativeUi.notifications.replyOutboxMessage'),
       notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
       notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
       notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),
@@ -243,11 +253,11 @@ export function useAppBootstrap(): void {
   const { t } = useI18n();
   const router = useRouter();
   const accountsStore = useAccountsStore();
+  const feedsStore = useFeedsStore();
   const accountQuotaStore = useAccountQuotaStore();
   const mailboxesStore = useMailboxesStore();
   const threadsStore = useThreadsStore();
   const messagesStore = useMessagesStore();
-  const workflowStore = useWorkflowStore();
   const followUpsStore = useFollowUpsStore();
   const aliasesStore = useAliasesStore();
   const signaturesStore = useSignaturesStore();
@@ -281,9 +291,7 @@ export function useAppBootstrap(): void {
   onBeforeUnmount(() => stopLabs?.());
 
   function openWaitingForReply() {
-    threadsStore.workflowFilter = 'later';
-    threadsStore.setMailboxFilter({ kind: 'all', value: null });
-    void router.push({ name: 'inbox' });
+    void openView(router, 'later');
   }
 
   const IMAP_SYNC_FAST_MS = 5000;
@@ -305,7 +313,6 @@ export function useAppBootstrap(): void {
    */
   const eventDisposers: Disposer[] = [];
   let mobileNavigationInFlight: Promise<void> | null = null;
-  let imapSyncInFlight: ReturnType<typeof backendRunImapSync> | null = null;
   let mobileVisibilityHandler: (() => void) | null = null;
   let cancelInteractionPrefetch: (() => void) | null = null;
 
@@ -315,8 +322,10 @@ export function useAppBootstrap(): void {
       accountQuotaStore.load(),
       mailboxesStore.load(),
       threadsStore.load(),
-      workflowStore.load(),
     ]);
+    // Feed rows need the subscription list (delivery choice, unread counts);
+    // the sidebar that used to load it does not exist on a phone.
+    if (accountsStore.accounts.some((account) => account.kind === 'rss')) await feedsStore.load();
     if (threadsStore.activeThreadId) {
       await messagesStore.loadByThread(threadsStore.activeThreadId);
     }
@@ -363,17 +372,9 @@ export function useAppBootstrap(): void {
     void mailRefreshRunner.run();
   }
 
-  function runImapSyncOnce(): ReturnType<typeof backendRunImapSync> {
-    if (imapSyncInFlight) return imapSyncInFlight;
-    imapSyncInFlight = backendRunImapSync().finally(() => {
-      imapSyncInFlight = null;
-    });
-    return imapSyncInFlight;
-  }
-
   async function retrySync() {
     try {
-      const summary = await runImapSyncOnce();
+      const summary = await runImapSyncOnce(true);
       connectionStore.applySyncSummary(summary);
       connectionStore.reportSyncFailures(summary.failures);
     } catch (err) {
@@ -477,7 +478,6 @@ export function useAppBootstrap(): void {
     loadSecondaryStores: () => [
       accountsStore.load(),
       mailboxesStore.load(),
-      workflowStore.load(),
       connectionStore.refresh(),
     ],
     runServerSync: runImapSyncOnce,
@@ -494,6 +494,10 @@ export function useAppBootstrap(): void {
     await backendDismissMobileNotifications([threadId]).catch(() => {});
     return 'done';
   }
+
+  // Loaded on the first banner click, not with the app.
+  const openNotificationTarget = async (target: BackendNotificationTarget) =>
+    (await import('@/utils/notificationTarget')).openNotificationTarget(router, composer, target);
 
   /**
    * Act on a notification without making the user open the app first.
@@ -639,6 +643,28 @@ export function useAppBootstrap(): void {
     await iosNotifications.connect();
   }
 
+  /**
+   * Android's Share sheet opens the composer with what another app shared.
+   * Asked of the shell like the iOS route above, and loaded as a chunk, so the
+   * startup bundle carries only this call.
+   */
+  async function connectShareTarget(): Promise<void> {
+    try {
+      const { platform } = await backendRuntimeCapabilities();
+      if (platform !== 'android' || bootstrapDisposed) return;
+      const { installShareTarget } = await import('@/mobile/shareTarget');
+      if (bootstrapDisposed) return;
+      await installShareTarget({
+        composer,
+        afterStartup: (task) => startupEvents.push(task),
+        warn: (message) => useToast().warning(message),
+        adoptDisposer,
+      });
+    } catch (error) {
+      console.warn('share target failed to start', error);
+    }
+  }
+
   async function registerStartupEvents() {
     if (!backendSupportsNativeCommands()) return;
     const toast = useToast();
@@ -685,7 +711,7 @@ export function useAppBootstrap(): void {
                   toast.success(t('app.mail.sendCancelled'));
                 } catch (err) {
                   toast.error(t('app.mail.cancelFailed', {
-                    error: err instanceof Error ? err.message : String(err),
+                    error: backendErrorLabel(err),
                   }), queuedDraftNeedsOutbox(err) ? {
                     action: {
                       label: t('nav.folders.outbox'),
@@ -704,10 +730,8 @@ export function useAppBootstrap(): void {
         // clicked — it carries the thread id the notification was created with,
         // so this is exact rather than a guess about which mail was meant.
         name: 'mail:focus-thread',
-        register: () => listen<{ thread_id: string }>('mail:focus-thread', bufferStartupEvent(async (event) => {
-          const id = event.payload?.thread_id;
-          if (!id) return;
-          await router.push({ name: 'thread', params: { id } });
+        register: () => listen<BackendNotificationTarget>('mail:focus-thread', bufferStartupEvent(async (event) => {
+          if (event.payload?.thread_id) await openNotificationTarget(event.payload);
         })),
       },
       {
@@ -757,8 +781,8 @@ export function useAppBootstrap(): void {
     });
     if (bootstrapDisposed) return;
     // The native delegate retains a cold-start click until this pull marks us ready.
-    const threadId = await backendTakePendingNotificationThread();
-    if (threadId) startupEvents.push(() => router.push({ name: 'thread', params: { id: threadId } }));
+    const pending = await backendTakePendingNotificationThread();
+    if (pending) startupEvents.push(() => openNotificationTarget(pending));
   }
 
   onMounted(async () => {
@@ -782,6 +806,7 @@ export function useAppBootstrap(): void {
     if (backendSupportsNativeCommands()) {
       registerMobileLifecycleListeners();
       void connectNotificationRoutes();
+      void connectShareTarget();
     }
 
     // Follow a notification before the full Inbox query. A large local mailbox
@@ -918,7 +943,7 @@ export function useAppBootstrap(): void {
             );
           } catch (err) {
             toast.error(t('app.ics.importFailed', {
-              error: err instanceof Error ? err.message : String(err),
+              error: backendErrorLabel(err),
             }));
           }
         };
@@ -997,6 +1022,15 @@ export function useAppBootstrap(): void {
                   handler: openWaitingForReply,
                 },
               });
+            }),
+          },
+          {
+            // Elsewhere the click is not observable, so the in-app toast opens the event.
+            name: 'calendar:reminder',
+            register: () => mod.listen<CalendarReminderPayload>('calendar:reminder', async (event) => {
+              if (!event.payload?.event_id) return;
+              const { showCalendarReminder } = await import('@/utils/calendarReminderToast');
+              showCalendarReminder(event.payload, (name) => router.push({ name }));
             }),
           },
           {
@@ -1110,7 +1144,7 @@ export function useAppBootstrap(): void {
           } catch (err) {
             toast.error(t('app.ics.fileFailed', {
               name: file.name,
-              error: err instanceof Error ? err.message : String(err),
+              error: backendErrorLabel(err),
             }));
           }
         }

@@ -45,7 +45,7 @@ describe('useWorkflow leave animation', () => {
     const target = threads.threads[0];
     target!.workflowState = 'inbox';
 
-    const pending = workflow.transitionMany([target!.id], 'done');
+    const pending = workflow.transitionMany([target!.id], 'done', 'manual', undefined, { refresh: false });
 
     // The optimistic flip is deferred so the row can animate out first —
     // removing it in the same frame as the click reads as a glitch.
@@ -65,7 +65,7 @@ describe('useWorkflow leave animation', () => {
     const target = threads.threads[0];
     target!.workflowState = 'inbox';
 
-    const first = workflow.transitionMany([target!.id], 'done');
+    const first = workflow.transitionMany([target!.id], 'done', 'manual', undefined, { refresh: false });
 
     // Without the guard the second call would queue a second archive.
     await expect(workflow.transitionMany([target!.id], 'done')).resolves.toEqual([]);

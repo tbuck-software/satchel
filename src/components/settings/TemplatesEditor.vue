@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { scrollBehavior } from '@/utils/scrollBehavior';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import CollectionLoadState from '@/components/ui/CollectionLoadState.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -41,7 +43,7 @@ const placeholderHint = computed(() =>
 function startNew() {
   reset();
   editorOpen.value = true;
-  void nextTick(() => editorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  void nextTick(() => editorRef.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' }));
 }
 
 function reset() {
@@ -90,7 +92,7 @@ async function save() {
     status.value = t('settings.templates.saved');
     reset();
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 
@@ -213,7 +215,7 @@ function parseAttachmentsJson(value?: string | null): BackendOutgoingAttachment[
 .shortcut {
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 </style>
 

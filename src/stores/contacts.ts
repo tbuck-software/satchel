@@ -11,6 +11,7 @@ import {
   backendUpsertContact,
   type BackendContact,
 } from '@/services/backend';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 export interface ContactAvatarSyncSummary {
   accounts_checked: number;
@@ -85,7 +86,7 @@ export const useContactsStore = defineStore('contacts', () => {
       }
       return result;
     } catch (err) {
-      lastAvatarSyncError.value = err instanceof Error ? err.message : String(err);
+      lastAvatarSyncError.value = backendErrorLabel(err);
       return null;
     } finally {
       avatarSyncRunning.value = false;

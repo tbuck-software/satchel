@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowRight, Minus, Workflow } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
+import { useGmailMatchingConsent } from '@/composables/useGmailMatchingConsent';
+import { listenToBackend } from '@/services/appEvents';
 import {
   backendDeleteRule,
   backendGetServerRulesOverview,
@@ -24,10 +27,9 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
-import { translateBackendError } from '@/utils/backendErrors';
 
 type ConditionField = 'from_contains' | 'to_contains' | 'subject_contains' | 'body_contains';
-type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'add_tag' | 'mark_read'
+type ActionKind = 'set_state' | 'set_priority' | 'set_category' | 'mark_read'
   | 'star' | 'move_to_folder' | 'forward';
 
 interface ConditionDraft { field: ConditionField; value: string }
@@ -52,6 +54,7 @@ function isForwardAddress(value: string): boolean {
 
 const { t } = useI18n();
 const { ask } = useConfirm();
+const { confirmGmailMatching } = useGmailMatchingConsent();
 
 const conditionFields: ConditionField[] = [
   'from_contains',
@@ -63,7 +66,6 @@ const actionKinds: ActionKind[] = [
   'set_state',
   'set_priority',
   'set_category',
-  'add_tag',
   'mark_read',
   'star',
   'move_to_folder',
@@ -81,7 +83,6 @@ const actionLabels = computed<Record<ActionKind, string>>(() => ({
   set_state: t('settings.rules.actions.setState'),
   set_priority: t('settings.rules.actions.setPriority'),
   set_category: t('settings.rules.actions.setCategory'),
-  add_tag: t('settings.rules.actions.addTag'),
   mark_read: t('settings.rules.actions.markRead'),
   star: t('settings.ruleActions.kinds.star'),
   move_to_folder: t('settings.ruleActions.kinds.moveToFolder'),
@@ -160,8 +161,10 @@ const unusedCondition = computed(() => conditionFields.find((field) =>
   !conditions.value.some((condition) => condition.field === field)));
 const uniqueConditions = computed(() =>
   new Set(conditions.value.map((condition) => condition.field)).size === conditions.value.length);
+const keepsNoAction = ref(false);
 const canSave = computed(() =>
   uniqueConditions.value
+  && (actions.value.length > 0 || keepsNoAction.value)
   && name.value.trim().length > 0
   && conditions.value.some((condition) => condition.value.trim().length > 0)
   && actions.value.every(actionReady)
@@ -176,7 +179,7 @@ async function load() {
     rules.value = await backendListRules();
     mailboxes.value = (await backendListMailboxes()) ?? [];
   } catch (err) {
-    error.value = t('settings.rules.loadFailed', { error: String(err) });
+    error.value = t('settings.rules.loadFailed', { error: backendErrorLabel(err) });
   } finally {
     loading.value = false;
   }
@@ -202,9 +205,100 @@ function refreshPlacementsSoon() {
   placementTimer = window.setTimeout(() => void loadPlacements(), 6000);
 }
 
-onBeforeUnmount(() => window.clearTimeout(placementTimer));
+let unlistenServerRules: (() => void) | undefined;
+let unmounted = false;
 
-const serverRulesOn = computed(() => serverRules.value?.accounts.some((account) => account.enabled) ?? false);
+onMounted(async () => {
+  // The provider worker announces its result; the badges read it then.
+  const stop = await listenToBackend('server-rules:changed', () => void loadPlacements());
+  if (unmounted) stop();
+  else unlistenServerRules = stop;
+});
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  unlistenServerRules?.();
+  window.clearTimeout(placementTimer);
+});
+
+const serverRulesOn = computed(() => (serverRules.value?.accounts.some((account) => account.enabled) ?? false)
+  || (serverRules.value?.api_accounts.some((account) => account.enabled) ?? false));
+
+function accountName(id: string): string {
+  const overview = serverRules.value;
+  return overview?.accounts.find((account) => account.account_id === id)?.display_name
+    ?? overview?.api_accounts.find((account) => account.account_id === id)?.display_name
+    ?? id;
+}
+
+/** What the provider said about a rule it refused, per account. */
+function serverErrors(rule: BackendRule): string[] {
+  const placement = placementOf(rule);
+  return (placement?.errors ?? []).map((entry) => t('settings.rules.placement.refused', {
+    account: accountName(entry.account_id),
+    reason: entry.message_key === 'backend.errors.serverRules.remoteRejected'
+      ? t('settings.rules.placement.refusedByProvider')
+      : t('settings.rules.placement.refusedRetry'),
+  }));
+}
+
+/** A copy at the provider that needs a decision, per account. */
+function serverConflicts(rule: BackendRule): string[] {
+  return (placementOf(rule)?.conflicts ?? []).map((entry) => t(
+    entry.kind === 'unresolved'
+      ? 'settings.rules.placement.conflictUnresolved'
+      : 'settings.rules.placement.conflictDrifted',
+    { account: accountName(entry.account_id) },
+  ));
+}
+
+function placementOf(rule: BackendRule): Placement | undefined {
+  return serverRules.value?.rules.find((entry) => entry.rule_id === rule.id);
+}
+
+/** Why the rule cannot also run at the provider, or null when it can. */
+function serverUnsupported(rule: BackendRule): string | null {
+  const reason = placementOf(rule)?.api_unsupported;
+  return reason ? reasonText(reason) : null;
+}
+
+/**
+ * Gmail matches a sender by its own words, so the first rule for a Gmail
+ * account is confirmed once for that account: other mail can match than in
+ * Satchel. Without it the backend uploads nothing.
+ */
+async function confirmRunOnServer(rule: BackendRule, next: boolean): Promise<boolean> {
+  if (!next) return true;
+  try {
+    const overview = await backendGetServerRulesOverview();
+    const scope = overview.api_accounts.filter((account) => account.enabled
+      && (!rule.account_id || rule.account_id === account.account_id));
+    return await confirmGmailMatching(scope);
+  } catch (err) {
+    error.value = backendErrorLabel(err);
+    return false;
+  }
+}
+
+async function toggleRunOnServer(rule: BackendRule, next: boolean) {
+  try {
+    await backendUpsertRule({ ...ruleInput(rule), run_on_server: next });
+    await load();
+    refreshPlacementsSoon();
+  } catch (err) {
+    error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
+  }
+}
+
+/** The rule runs at Gmail, on Gmail's own matching. */
+function runsWithGmailMatching(rule: BackendRule): boolean {
+  return rule.run_on_server && placementOf(rule)?.api_inexact === true;
+}
+
+const editingGmailMatching = computed(() => {
+  const saved = rules.value.find((rule) => rule.id === editingId.value);
+  return saved !== undefined && runsWithGmailMatching(saved);
+});
 
 interface RuleBadge { server: boolean; label: string; title: string }
 
@@ -212,9 +306,7 @@ function placementBadge(rule: BackendRule): RuleBadge | null {
   if (!serverRulesOn.value || !rule.is_active) return null;
   const placement = serverRules.value?.rules.find((entry) => entry.rule_id === rule.id);
   if (placement && placement.server_account_ids.length > 0) {
-    const names = placement.server_account_ids
-      .map((id) => serverRules.value?.accounts.find((account) => account.account_id === id)?.display_name ?? id)
-      .join(', ');
+    const names = placement.server_account_ids.map(accountName).join(', ');
     return {
       server: true,
       label: t('settings.rules.placement.server'),
@@ -237,6 +329,9 @@ function localReason(placement: Placement | undefined): string {
 
 function reasonText(reason: LocalReason): string {
   if (reason.kind === 'folder') return t('settings.ruleActions.reasonFolder');
+  if (reason.kind === 'action' && (reason.detail === 'forward' || reason.detail === 'forward_no_copy')) {
+    return t('settings.rules.placement.reasonForwardLocal');
+  }
   if (reason.kind === 'action') {
     const kind = reason.detail as ActionKind | null;
     const action = kind && kind in actionLabels.value ? actionLabels.value[kind] : reason.detail ?? '';
@@ -245,6 +340,13 @@ function reasonText(reason: LocalReason): string {
   if (reason.kind === 'extension') {
     return t('settings.rules.placement.reasonExtension', { extension: reason.detail ?? '' });
   }
+  if (reason.kind === 'condition' && reason.detail === 'any') return t('settings.rules.placement.reasonAnyCondition');
+  if (reason.kind === 'condition' && reason.detail === 'characters') return t('settings.rules.placement.reasonCharacters');
+  if (reason.kind === 'condition' && reason.detail === 'substring') return t('settings.rules.placement.reasonSubstring');
+  if (reason.kind === 'condition' && reason.detail === 'recipient') return t('settings.rules.placement.reasonRecipient');
+  if (reason.kind === 'condition' && reason.detail === 'body') return t('settings.rules.placement.reasonBody');
+  if (reason.kind === 'condition' && reason.detail === 'released') return t('settings.rules.placement.reasonReleased');
+  if (reason.kind === 'condition' && reason.detail === 'overlap') return t('settings.rules.placement.reasonOverlap');
   if (reason.kind === 'condition') return t('settings.rules.placement.reasonCondition');
   return t('settings.rules.placement.reasonOther');
 }
@@ -258,7 +360,9 @@ function actionBadge(index: number): RuleBadge | null {
   if (!serverRulesOn.value || !editingId.value) return null;
   const saved = rules.value.find((rule) => rule.id === editingId.value);
   const action = actions.value[index];
-  if (!saved || !action || saved.actions[index] !== serializeAction(action)) return null;
+  // Same sequence the backend places: retired kinds are skipped there.
+  const savedActions = saved?.actions.filter((entry) => !RETIRED_ACTION.test(entry));
+  if (!saved || !action || savedActions?.[index] !== serializeAction(action)) return null;
   const placement = serverRules.value?.rules.find((entry) => entry.rule_id === saved.id);
   const entry = placement?.actions[index];
   if (!entry) return null;
@@ -280,7 +384,7 @@ function brokenReason(rule: BackendRule): string {
   if (rule.account_id && !emailAccounts.value.some((account) => account.id === rule.account_id)) {
     return t('settings.ruleActions.accountMissing');
   }
-  const missing = rule.actions.map(parseAction).some((action) =>
+  const missing = parseActions(rule.actions).some((action) =>
     action.kind === 'move_to_folder' && !mailboxes.value.some((mailbox) => mailbox.id === action.value));
   return missing ? t('settings.ruleActions.folderMissing') : '';
 }
@@ -305,7 +409,7 @@ async function resumeForwarding(rule: BackendRule) {
     notice.value = t('settings.ruleActions.forwardResumed');
     await load();
   } catch (err) {
-    error.value = t('settings.rules.saveFailed', { error: translateBackendError(err) ?? String(err) });
+    error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
   }
 }
 
@@ -316,14 +420,16 @@ function ruleInput(rule: BackendRule) {
     description: rule.description,
     trigger_type: rule.trigger_type,
     trigger_config: rule.trigger_config,
-    actions: rule.actions,
+    actions: rule.actions.filter((action) => !RETIRED_ACTION.test(action)),
     is_active: rule.is_active,
     priority: rule.priority,
     account_id: rule.account_id,
+    run_on_server: rule.run_on_server,
   };
 }
 
 function resetEditor() {
+  keepsNoAction.value = false;
   editingId.value = null;
   name.value = '';
   description.value = '';
@@ -362,19 +468,29 @@ function editRule(rule: BackendRule) {
     .filter((field) => typeof rule.trigger_config[field] === 'string')
     .map((field) => ({ field, value: String(rule.trigger_config[field]) }));
   if (conditions.value.length === 0) conditions.value = [{ field: 'from_contains', value: '' }];
-  actions.value = rule.actions.map(parseAction);
-  if (actions.value.length === 0) actions.value = [draft('set_category', 'updates')];
+  actions.value = parseActions(rule.actions);
+  // A rule whose only action was retired stays without one until the user picks.
+  keepsNoAction.value = actions.value.length === 0 && rule.actions.length > 0;
+  if (actions.value.length === 0 && !keepsNoAction.value) actions.value = [draft('set_category', 'updates')];
   editorOpen.value = true;
   notice.value = '';
 }
 
-function parseAction(action: string): ActionDraft {
+/** A stored action the editor offers; kinds it no longer knows (a removed tag action) are null. */
+/** Kinds that no longer exist (ADR 0024); the backend skips them the same way. */
+const RETIRED_ACTION = /^\s*add_tag:/;
+
+function parseAction(action: string): ActionDraft | null {
   if (action === 'mark_read' || action === 'star') return draft(action);
   const [kind, ...rest] = action.split(':');
   const value = rest.join(':');
   if (kind === 'forward_no_copy') return draft('forward', value, false);
   if (kind && actionKinds.includes(kind as ActionKind)) return draft(kind as ActionKind, value);
-  return draft('add_tag', action);
+  return null;
+}
+
+function parseActions(stored: string[]): ActionDraft[] {
+  return stored.map(parseAction).filter((action): action is ActionDraft => action !== null);
 }
 
 function serializeAction(action: ActionDraft): string {
@@ -441,13 +557,14 @@ async function save() {
       is_active: active.value,
       priority: priority.value,
       account_id: ruleAccount.value || null,
+      run_on_server: rules.value.find((rule) => rule.id === editingId.value)?.run_on_server ?? false,
     });
     editorOpen.value = false;
     notice.value = t('settings.rules.saved');
     await load();
     refreshPlacementsSoon();
   } catch (err) {
-    error.value = t('settings.rules.saveFailed', { error: translateBackendError(err) ?? String(err) });
+    error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
   } finally {
     saving.value = false;
   }
@@ -480,7 +597,7 @@ async function runNow() {
       : t('settings.rules.noRuleMatched');
     await threads.load();
   } catch (err) {
-    error.value = t('settings.rules.runFailed', { error: String(err) });
+    error.value = t('settings.rules.runFailed', { error: backendErrorLabel(err) });
   }
 }
 
@@ -497,7 +614,7 @@ async function runVisible() {
     notice.value = t('settings.rules.appliedCount', applied.length);
     await threads.load();
   } catch (err) {
-    error.value = t('settings.rules.runFailed', { error: String(err) });
+    error.value = t('settings.rules.runFailed', { error: backendErrorLabel(err) });
   }
 }
 
@@ -566,11 +683,28 @@ onMounted(() => {
             <span class="flow-copy">{{ ruleSummary(rule) }}</span>
             <AppIcon class="flow-arrow" :icon="ArrowRight" />
             <span class="flow-kicker action">{{ $t('settings.rules.then') }}</span>
-            <span class="flow-copy">{{ rule.actions.map(parseAction).map(actionSummary).join(' · ') }}</span>
+            <span class="flow-copy">{{ parseActions(rule.actions).map(actionSummary).join(' · ') || $t('settings.rules.noAction') }}</span>
+          </div>
+          <div v-if="placementOf(rule)?.api_eligible && rule.is_active" class="rule-server" data-testid="rule-server-choice">
+            <ToggleSwitch
+              :model-value="rule.run_on_server"
+              :disabled="!rule.run_on_server && serverUnsupported(rule) !== null"
+              :before-change="(next: boolean) => confirmRunOnServer(rule, next)"
+              @update:model-value="(next: boolean) => void toggleRunOnServer(rule, next)"
+            >{{ $t('settings.rules.runOnServer') }}</ToggleSwitch>
+            <span v-if="serverUnsupported(rule)" class="field-hint" data-testid="rule-server-unsupported">{{ serverUnsupported(rule) }}</span>
+            <span v-else class="field-hint">{{ $t('settings.rules.runOnServerHint') }}</span>
+            <span v-if="runsWithGmailMatching(rule)" class="badge-gmail" data-testid="rule-gmail-matching">{{ $t('settings.rules.gmailMatching.label') }}</span>
           </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
             <AppButton size="sm" @click="void resumeForwarding(rule)">{{ $t('settings.ruleActions.forwardResume') }}</AppButton>
+          </p>
+          <p v-for="conflict in serverConflicts(rule)" :key="conflict" role="alert" class="rule-notice" data-testid="rule-server-conflict">
+            {{ conflict }}
+          </p>
+          <p v-for="refusal in serverErrors(rule)" :key="refusal" role="alert" class="rule-notice" data-testid="rule-server-error">
+            {{ refusal }}
           </p>
           <p v-if="rule.server_forward_skips > 0" class="field-hint" data-testid="rule-server-skips">
             {{ $t('settings.ruleActions.serverSkips', rule.server_forward_skips) }}
@@ -591,6 +725,7 @@ onMounted(() => {
         <h4>{{ editingId ? $t('settings.rules.editTitle') : $t('settings.rules.createTitle') }}</h4>
         <ToggleSwitch v-model="active">{{ $t('common.enabled') }}</ToggleSwitch>
       </div>
+      <p v-if="editingGmailMatching" class="field-hint" data-testid="editor-gmail-matching">{{ $t('settings.rules.gmailMatching.label') }}: {{ $t('settings.rules.gmailMatching.detail') }}</p>
       <label>{{ $t('common.name') }} <input v-model="name" maxlength="160" required /></label>
       <label>{{ $t('common.description') }} <input v-model="description" maxlength="500" /></label>
       <label>{{ $t('settings.rules.priority') }} <input v-model.number="priority" type="number" min="-1000" max="1000" /></label>
@@ -625,6 +760,7 @@ onMounted(() => {
 
       <fieldset>
         <legend>{{ $t('settings.rules.actionsLegend') }}</legend>
+        <p v-if="actions.length === 0" class="field-hint" data-testid="rule-no-action">{{ $t('settings.rules.noAction') }}</p>
         <div v-for="(action, index) in actions" :key="index" class="flow-row">
           <select :value="action.kind" @change="changeActionKind(action, $event)">
             <option v-for="(label, kind) in actionLabels" :key="kind" :value="kind">{{ label }}</option>
@@ -632,7 +768,6 @@ onMounted(() => {
           <select v-if="action.kind === 'set_state'" v-model="action.value"><option value="inbox">{{ $t('settings.rules.states.inbox') }}</option><option value="todo">{{ $t('settings.rules.states.todo') }}</option><option value="waiting">{{ $t('settings.rules.states.waiting') }}</option><option value="aside">{{ $t('settings.rules.states.aside') }}</option><option value="done">{{ $t('settings.rules.states.done') }}</option></select>
           <select v-else-if="action.kind === 'set_priority'" v-model="action.value"><option value="0">{{ $t('common.none') }}</option><option value="1">{{ $t('settings.rules.priorities.low') }}</option><option value="2">{{ $t('settings.rules.priorities.medium') }}</option><option value="3">{{ $t('settings.rules.priorities.high') }}</option></select>
           <select v-else-if="action.kind === 'set_category'" v-model="action.value"><option value="personal">{{ $t('settings.rules.categories.personal') }}</option><option value="updates">{{ $t('settings.rules.categories.updates') }}</option><option value="promotions">{{ $t('settings.rules.categories.promotions') }}</option><option value="social">{{ $t('settings.rules.categories.social') }}</option><option value="none">{{ $t('common.none') }}</option></select>
-          <input v-else-if="action.kind === 'add_tag'" v-model="action.value" maxlength="80" :placeholder="$t('settings.rules.tagPlaceholder')" />
           <template v-else-if="action.kind === 'move_to_folder'">
             <select
               v-if="ruleAccount && folderOptions.length > 0"
@@ -707,6 +842,14 @@ onMounted(() => {
 
 <style scoped>
 .rules-section { display: grid; gap: 16px; }
+.rule-server { display: grid; gap: var(--space-xs); justify-items: start; }
+.badge-gmail {
+  padding: var(--space-2xs) var(--space-1-5);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent-amber) 14%, transparent);
+  color: var(--accent-amber);
+  font-size: var(--font-size-2xs);
+}
 .rules-empty :deep(.empty) {
   padding: var(--space-sm) var(--space-md) 0;
 }
@@ -738,7 +881,7 @@ input, select { border: 1px solid var(--border-color-muted); border-radius: var(
 .status.placement { text-transform: none; }
 .status.broken { text-transform: none; color: var(--accent-red); background: color-mix(in srgb, var(--accent-red) 12%, transparent); }
 .rule-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 0; color: var(--accent-amber); font-size: var(--font-size-xs); }
-.status.placement.server { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
+.status.placement.server { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 14%, transparent); }
 .rule-flow-preview { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto minmax(0, 1fr); align-items: center; gap: 8px; margin-top: 3px; }
 .flow-kicker { padding: 3px 7px; border-radius: var(--radius-full); font-size: var(--font-size-2xs); font-weight: var(--weight-bold); letter-spacing: .035em; text-transform: uppercase; }
 .flow-kicker.condition { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }

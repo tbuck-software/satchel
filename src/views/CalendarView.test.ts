@@ -46,6 +46,9 @@ const harness = vi.hoisted(() => ({
   invites: null as InvitesHarness | null,
   accounts: null as AccountsHarness | null,
   calendarUi: null as CalendarUiHarness | null,
+  ui: { isMobile: false, modalOpen: false, keySequenceHint: '', registerOverlay: () => () => {} },
+  settings: { singleKeyShortcuts: true },
+  composer: { isOpen: false },
   toast: {
     success: vi.fn(),
     error: vi.fn(),
@@ -61,8 +64,11 @@ vi.mock('@/stores/accounts', () => ({
 }));
 
 vi.mock('@/stores/ui', () => ({
-  useUiStore: () => ({ isMobile: false, registerOverlay: () => () => {} }),
+  useUiStore: () => harness.ui,
 }));
+vi.mock('@/stores/settings', () => ({ useSettingsStore: () => harness.settings }));
+vi.mock('@/stores/calendarDefaults', () => ({ useCalendarDefaultsStore: () => ({ defaultReminder: null }) }));
+vi.mock('@/stores/composer', () => ({ useComposerStore: () => harness.composer }));
 vi.mock('@/stores/calendarUi', () => ({
   useCalendarUiStore: () => harness.calendarUi,
 }));
@@ -303,6 +309,10 @@ function setupHarness() {
 
   harness.toast.success.mockReset();
   harness.toast.error.mockReset();
+  harness.ui.modalOpen = false;
+  harness.ui.keySequenceHint = '';
+  harness.settings.singleKeyShortcuts = true;
+  harness.composer.isOpen = false;
 }
 
 function render({ realPopover = false } = {}) {
@@ -465,6 +475,47 @@ describe('CalendarView', () => {
     await wrapper.get('[data-test="open-day"]').trigger('click');
     expect(harness.calendarUi!.setAnchor).toHaveBeenLastCalledWith(new Date(2026, 4, 20));
     expect(harness.calendarUi!.setViewMode).toHaveBeenLastCalledWith('day');
+  });
+
+  describe('keyboard', () => {
+    const press = (key: string, init: KeyboardEventInit = {}) =>
+      window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+
+    it('answers t, the arrows and 1-3 while nothing covers the page', () => {
+      render();
+      press('ArrowRight');
+      expect(harness.calendarUi!.anchor).toEqual(new Date(2026, 5, 1));
+      press('2');
+      expect(harness.calendarUi!.setViewMode).toHaveBeenLastCalledWith('week');
+      press('t');
+      expect(harness.calendarUi!.setAnchor).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a dialog on top', () => { harness.ui.modalOpen = true; }],
+      ['the composer', () => { harness.composer.isOpen = true; }],
+      ['an armed g sequence', () => { harness.ui.keySequenceHint = 'g'; }],
+    ])('leaves every key alone under %s', (_name, cover) => {
+      render();
+      cover();
+      press('ArrowRight');
+      press('2');
+      press('t');
+      expect(harness.calendarUi!.setViewMode).not.toHaveBeenCalled();
+      expect(harness.calendarUi!.setAnchor).not.toHaveBeenCalled();
+      expect(harness.calendarUi!.anchor).toEqual(new Date(2026, 4, 13));
+    });
+
+    it('drops the letter keys, but not the arrows, when single-key shortcuts are off', () => {
+      render();
+      harness.settings.singleKeyShortcuts = false;
+      press('2');
+      press('t');
+      expect(harness.calendarUi!.setViewMode).not.toHaveBeenCalled();
+      expect(harness.calendarUi!.setAnchor).not.toHaveBeenCalled();
+      press('ArrowRight');
+      expect(harness.calendarUi!.anchor).toEqual(new Date(2026, 5, 1));
+    });
   });
 
   it('passes only visible source items to the active grid', async () => {

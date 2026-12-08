@@ -8,6 +8,27 @@ use std::time::Duration;
 #[error("public HTTPS request rejected")]
 pub struct PublicHttpError;
 
+/// Why a target was refused: it is not public, or its name did not resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PublicTargetError {
+    #[error("target is not a public address")]
+    Rejected,
+    #[error("target did not resolve")]
+    LookupFailed,
+}
+
+impl From<PublicHttpError> for PublicTargetError {
+    fn from(_: PublicHttpError) -> Self {
+        Self::Rejected
+    }
+}
+
+impl From<PublicTargetError> for PublicHttpError {
+    fn from(_: PublicTargetError) -> Self {
+        PublicHttpError
+    }
+}
+
 /// Scheme, port and literal host of a one-click POST target.
 ///
 /// Only https on its default port: plain http offers nothing to verify, and a
@@ -41,42 +62,72 @@ pub fn is_public_host(url: &Url) -> Result<(), PublicHttpError> {
 }
 
 pub async fn resolves_to_public_addresses_only(url: &Url) -> Result<(), PublicHttpError> {
-    public_addresses(url).await.map(|_| ())
+    public_addresses(url).await.map(|_| ()).map_err(Into::into)
 }
 
-async fn public_addresses(url: &Url) -> Result<Vec<std::net::SocketAddr>, PublicHttpError> {
+async fn public_addresses(url: &Url) -> Result<Vec<std::net::SocketAddr>, PublicTargetError> {
     is_public_host(url)?;
     let host = url
         .host_str()
-        .ok_or(PublicHttpError)?
+        .ok_or(PublicTargetError::Rejected)?
         .trim_matches(['[', ']']);
     let addresses: Vec<_> = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::lookup_host((host, url.port_or_known_default().unwrap_or(443))),
     )
     .await
-    .map_err(|_| PublicHttpError)?
-    .map_err(|_| PublicHttpError)?
+    .map_err(|_| PublicTargetError::LookupFailed)?
+    .map_err(|_| PublicTargetError::LookupFailed)?
     .collect();
     if addresses.is_empty() {
-        return Err(PublicHttpError);
+        return Err(PublicTargetError::LookupFailed);
     }
-    for address in &addresses {
-        ensure_globally_routable(address.ip())?;
-    }
+    ensure_all_public(&addresses)?;
     Ok(addresses)
+}
+
+/// One private answer among public ones is enough to reject: the dialer could
+/// pick it.
+fn ensure_all_public(addresses: &[std::net::SocketAddr]) -> Result<(), PublicHttpError> {
+    addresses
+        .iter()
+        .try_for_each(|address| ensure_globally_routable(address.ip()))
 }
 
 /// Pin the checked answers so DNS cannot rebind between validation and dialing.
 pub async fn client(url: &Url, timeout: Duration) -> Result<reqwest::Client, PublicHttpError> {
     is_public_https_target(url)?;
     let addresses = public_addresses(url).await?;
+    pinned_client(url, &addresses, timeout, true)
+}
+
+/// Client for one hop of a feed fetch: http or https, any port, public hosts
+/// only. Redirects are off; the caller follows them and asks for a new client
+/// per hop, so every target is checked and pinned on its own.
+pub async fn public_feed_client(
+    url: &Url,
+    timeout: Duration,
+) -> Result<reqwest::Client, PublicTargetError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(PublicTargetError::Rejected);
+    }
+    let addresses = public_addresses(url).await?;
+    Ok(pinned_client(url, &addresses, timeout, false)?)
+}
+
+fn pinned_client(
+    url: &Url,
+    addresses: &[std::net::SocketAddr],
+    timeout: Duration,
+    https_only: bool,
+) -> Result<reqwest::Client, PublicHttpError> {
     guarded_builder(timeout)
+        .https_only(https_only)
         .resolve_to_addrs(
             url.host_str()
                 .ok_or(PublicHttpError)?
                 .trim_matches(['[', ']']),
-            &addresses,
+            addresses,
         )
         .build()
         .map_err(|_| PublicHttpError)
@@ -184,6 +235,77 @@ mod tests {
                 .is_err());
         }
     }
+    #[tokio::test]
+    async fn feed_client_takes_http_but_never_a_private_target() {
+        for target in [
+            "http://127.0.0.1:8080/feed",
+            "http://10.0.0.1/feed",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/feed",
+            "http://[::ffff:192.168.1.1]/feed",
+            "http://localhost/feed",
+            "http://0x7f.1/feed",
+            "ftp://example.com/feed",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                public_feed_client(&Url::parse(target).unwrap(), Duration::from_secs(1))
+                    .await
+                    .is_err(),
+                "{target}"
+            );
+        }
+        let public: Vec<std::net::SocketAddr> = vec!["93.184.215.14:80".parse().unwrap()];
+        assert!(ensure_all_public(&public).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_does_not_resolve_is_a_lookup_failure_not_a_rejection() {
+        let url = Url::parse("http://no-such-host.invalid/feed").unwrap();
+        assert_eq!(
+            public_feed_client(&url, Duration::from_secs(1)).await.err(),
+            Some(PublicTargetError::LookupFailed)
+        );
+        let private = Url::parse("http://10.0.0.1/feed").unwrap();
+        assert_eq!(
+            public_feed_client(&private, Duration::from_secs(1))
+                .await
+                .err(),
+            Some(PublicTargetError::Rejected)
+        );
+    }
+
+    #[test]
+    fn one_private_dns_answer_rejects_the_whole_set() {
+        let mixed: Vec<std::net::SocketAddr> = vec![
+            "93.184.215.14:80".parse().unwrap(),
+            "10.0.0.5:80".parse().unwrap(),
+        ];
+        assert!(ensure_all_public(&mixed).is_err());
+    }
+
+    #[tokio::test]
+    async fn pinned_client_dials_the_checked_address_not_a_fresh_lookup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 1024];
+            assert!(stream.read(&mut buffer).await.unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        // The name does not resolve anywhere: only the pin can reach the listener.
+        let url = Url::parse(&format!("http://pinned.invalid:{}/", address.port())).unwrap();
+        let client = pinned_client(&url, &[address], Duration::from_secs(2), false).unwrap();
+        let body = client.get(url).send().await.unwrap().text().await.unwrap();
+        assert_eq!(body, "ok");
+        task.await.unwrap();
+    }
+
     #[test]
     fn mixed_dns_answers_are_not_public() {
         for ip in [

@@ -7,12 +7,19 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 pub const ACTION_SEND_MESSAGE: &str = "send_message";
 /// Draft uploads share the durable queue and the manual retry for sync actions.
 pub const ACTION_SYNC_DRAFT: &str = "sync_draft";
+/// Outbox ids of copies from the removed mail merge (ADR 0024).
+const MAIL_MERGE_QUEUE_ID_PREFIX: &str = "mail-merge-";
+
 /// A rule's forward of one message: fetch the original, check it may be
 /// forwarded, queue the send. Scheduled like a send, ahead of the account's
 /// other mutations: it reads the message where it is, before a rule's move
 /// queued after it changes its folder-scoped UID; and while it waits for a
 /// retry it does not hold up the account's other actions.
 pub const ACTION_RULE_FORWARD: &str = "rule_forward";
+/// Brings an API account's server-side rules (Gmail filters, Outlook inbox
+/// rules) to what the person asked for. Queued like a rule forward: a retry
+/// waiting for its backoff does not hold up the account's mail actions.
+pub const ACTION_SERVER_RULES_SYNC: &str = "server_rules_sync";
 /// Identifies outgoing work held when a copied profile was prepared.
 pub const OUTGOING_SEND_HELD_ERROR_KEY: &str = "backend.errors.outgoingSendHeldAfterRestore";
 /// A copied Sent message can be filed only by retrying that individual row.
@@ -55,6 +62,9 @@ fn sending_session() -> &'static str {
     static SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
+
+/// What a row says when its settlement was handed back after a lease loss.
+pub const LEASE_LOST_ERROR: &str = "cross-process mailbox lease lost";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueuedAction {
@@ -185,7 +195,9 @@ pub struct SyncQueue {
 }
 
 impl SyncQueue {
-    /// One head per account. A mutation awaiting retry cannot be overtaken by
+    /// One head per account, plus one for the Sent-copy lane: filing a copy
+    /// touches only the Sent folder, so it neither waits behind nor holds up
+    /// moves and flags. A mutation awaiting retry cannot be overtaken by
     /// a later mutation using identities it is about to change. Due sends may
     /// still take priority; future scheduled sends do not block the account.
     pub async fn ready_account_heads(
@@ -196,8 +208,13 @@ impl SyncQueue {
         let rows = sqlx::query_as::<_, QueueRow>(
             "WITH heads AS (
                 SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY account_id ORDER BY
-                    CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 ELSE 1 END,
+                    PARTITION BY account_id,
+                        CASE WHEN action_type = 'remote_mutation'
+                              AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END
+                                  IN ('append_sent', 'cleanup_sent_draft')
+                             THEN 1 ELSE 0 END
+                    ORDER BY
+                    CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 WHEN 'server_rules_sync' THEN 0 ELSE 1 END,
                     rowid
                 ) AS position
                 FROM sync_queue
@@ -206,7 +223,7 @@ impl SyncQueue {
                   AND NOT EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)
                   AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id = sync_queue.account_id AND is_active = 0)
                   AND NOT EXISTS (SELECT 1 FROM sync_queue_dependencies d JOIN sync_queue predecessor ON predecessor.id = d.depends_on WHERE d.action_id = sync_queue.id)
-                  AND (action_type NOT IN ('send_message', 'rule_forward') OR
+                  AND (action_type NOT IN ('send_message', 'rule_forward', 'server_rules_sync') OR
                        (next_retry_at IS NULL OR next_retry_at <= ?)
                        AND (scheduled_for IS NULL OR scheduled_for <= ?))
              ) SELECT id, account_id, action_type, payload, status, retry_count,
@@ -215,7 +232,7 @@ impl SyncQueue {
                FROM heads WHERE position = 1
                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
                  AND (scheduled_for IS NULL OR scheduled_for <= ?)
-               ORDER BY CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 ELSE 1 END, created_at",
+               ORDER BY CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 WHEN 'server_rules_sync' THEN 0 ELSE 1 END, created_at",
         )
         .bind(notification_lease_cutoff_ms())
         .bind(&now)
@@ -428,32 +445,9 @@ impl SyncQueue {
     /// Inspect the next due action without publishing it as active. The worker
     /// uses this to acquire any provider/sync permit before claiming the row, so
     /// waiting for an internal lock is not shown to people as `sending`.
+    /// Goes through `ready_account_heads`, so it orders rows as the worker does.
     pub async fn peek_next_ready(&self, pool: &SqlitePool) -> Result<Option<QueuedAction>, String> {
-        let now = Utc::now().to_rfc3339();
-        let row: Option<QueueRow> = sqlx::query_as::<_, QueueRow>(
-            "SELECT id, account_id, action_type, payload, status, retry_count, created_at, updated_at, last_error, next_retry_at, scheduled_for,
-                    submission_started_at, rate_limit_rounds
-             FROM sync_queue
-             WHERE status IN ('pending', 'scheduled')
-               AND NOT EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)
-               AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id = sync_queue.account_id AND is_active = 0)
-               AND NOT EXISTS (SELECT 1 FROM sync_queue_dependencies d JOIN sync_queue predecessor ON predecessor.id = d.depends_on WHERE d.action_id = sync_queue.id)
-               AND (id NOT LIKE 'notification:%' OR COALESCE(updated_at_ms, 0) <= ?)
-               AND (next_retry_at IS NULL OR next_retry_at <= ?)
-               AND (scheduled_for IS NULL OR scheduled_for <= ?)
-             ORDER BY
-               CASE action_type WHEN 'send_message' THEN 0 WHEN 'rule_forward' THEN 0 ELSE 1 END,
-               COALESCE(next_retry_at, scheduled_for, created_at) ASC
-             LIMIT 1",
-        )
-        .bind(notification_lease_cutoff_ms())
-        .bind(&now)
-        .bind(&now)
-        .fetch_optional(pool)
-        .await
-        .map_err(|err| err.to_string())?;
-
-        Ok(row.map(QueueRow::into_action))
+        Ok(self.ready_account_heads(pool).await?.into_iter().next())
     }
 
     /// Claim one previously inspected action if it is still due. Returning
@@ -557,6 +551,55 @@ impl SyncQueue {
         Ok(())
     }
 
+    /// Delete the row only while `owner_token` still holds the account's
+    /// cross-process lease, checked in the write transaction. Otherwise the
+    /// row goes back to `pending` for whoever holds the lease now, and `false`
+    /// is returned.
+    pub async fn mark_completed_if_leased(
+        &self,
+        pool: &SqlitePool,
+        id: &str,
+        account_id: &str,
+        owner_token: &str,
+    ) -> Result<bool, String> {
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|err| err.to_string())?;
+        let held: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM account_sync_leases
+             WHERE account_id = ? AND owner_token = ?
+               AND julianday(lease_expires_at) > julianday('now'))",
+        )
+        .bind(account_id)
+        .bind(owner_token)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| err.to_string())?;
+        if held {
+            sqlx::query("DELETE FROM sync_queue WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|err| err.to_string())?;
+        } else {
+            sqlx::query(
+                "UPDATE sync_queue SET status = 'pending', next_retry_at = NULL,
+                     last_error = ?, updated_at = ?, updated_at_ms = ?
+                 WHERE id = ?",
+            )
+            .bind(LEASE_LOST_ERROR)
+            .bind(Utc::now().to_rfc3339())
+            .bind(Utc::now().timestamp_millis())
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| err.to_string())?;
+        }
+        tx.commit().await.map_err(|err| err.to_string())?;
+        Ok(held)
+    }
+
     /// Remove actions only when an account is permanently deleted.
     pub async fn purge_account(&self, pool: &SqlitePool, account_id: &str) -> Result<u64, String> {
         let mut tx = pool
@@ -654,52 +697,43 @@ impl SyncQueue {
     ) -> Result<(), String> {
         let now = Utc::now().to_rfc3339();
         let now_ms = Utc::now().timestamp_millis();
-        if matches!(
-            error,
-            super::errors::IMAP_UID_EXPUNGE_UNSUPPORTED
-                | super::errors::IMAP_MOVE_COPY_NEEDS_REVIEW
-        ) {
-            let mut tx = pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(|err| err.to_string())?;
-            let row: Option<(String, String)> = sqlx::query_as(
-                "UPDATE sync_queue
-                 SET status = 'failed', last_error = ?, next_retry_at = NULL,
-                     updated_at = ?, updated_at_ms = ?
-                 WHERE id = ?
-                 RETURNING account_id, payload",
-            )
-            .bind(error)
-            .bind(&now)
-            .bind(now_ms)
-            .bind(id)
-            .fetch_optional(&mut *tx)
+        // One transaction for every terminal failure: what the failed row
+        // leaves behind (a rolled-back move, UIDs owed a flag read) commits
+        // with it, whichever worker settled it.
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|err| err.to_string())?;
-            if let Some((account_id, payload)) = row {
-                crate::mail_actions::rollback_failed_imap_move(&mut tx, id, &account_id, &payload)
-                    .await?;
-            }
-            return tx.commit().await.map_err(|err| err.to_string());
-        }
-        sqlx::query(
+        let row: Option<(String, String)> = sqlx::query_as(
             "UPDATE sync_queue
-             SET status = 'failed',
-                 last_error = ?,
-                 next_retry_at = NULL,
-                 updated_at = ?,
-                 updated_at_ms = ?
-             WHERE id = ?",
+             SET status = 'failed', last_error = ?, next_retry_at = NULL,
+                 updated_at = ?, updated_at_ms = ?
+             WHERE id = ?
+             RETURNING account_id, payload",
         )
         .bind(error)
         .bind(&now)
         .bind(now_ms)
         .bind(id)
-        .execute(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|err| err.to_string())?;
-        Ok(())
+        if let Some((account_id, payload)) = row {
+            if matches!(
+                error,
+                super::errors::IMAP_UID_EXPUNGE_UNSUPPORTED
+                    | super::errors::IMAP_MOVE_COPY_NEEDS_REVIEW
+                    | super::errors::IMAP_SOURCE_GENERATION_CHANGED
+            ) {
+                crate::mail_actions::rollback_failed_imap_move(&mut tx, id, &account_id, &payload)
+                    .await?;
+            }
+            super::flag_reads::record_failed_flag_write(&mut tx, &account_id, &payload).await?;
+            if error == super::errors::IMAP_SOURCE_GENERATION_CHANGED {
+                settle_undo_after_conflict(&mut tx, id).await?;
+            }
+        }
+        tx.commit().await.map_err(|err| err.to_string())
     }
 
     /// Keep a provider-accepted mail visible without ever making it claimable
@@ -765,15 +799,14 @@ impl SyncQueue {
     /// ambiguous deliveries stay terminal. The status/error guard prevents a
     /// concurrent manual retry or edit from being overwritten.
     ///
-    /// Mail merge copies are left out: their job comes back paused after a
-    /// restart, and its Retry failed is how they go again.
+    /// Copies of a removed mail merge job (ADR 0024) are left out: nothing resumes them.
     pub async fn requeue_failed_transient(&self, pool: &SqlitePool) -> Result<u64, String> {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT id, last_error FROM sync_queue WHERE status = 'failed' AND last_error IS NOT NULL
                AND substr(id, 1, length(?)) <> ?"
         )
-        .bind(crate::mail_merge::job::QUEUE_ID_PREFIX)
-        .bind(crate::mail_merge::job::QUEUE_ID_PREFIX)
+        .bind(MAIL_MERGE_QUEUE_ID_PREFIX)
+        .bind(MAIL_MERGE_QUEUE_ID_PREFIX)
         .fetch_all(pool).await.map_err(|err| err.to_string())?;
         let mut changed = 0;
         for (id, error) in rows {
@@ -985,7 +1018,8 @@ impl SyncQueue {
     /// the same durable worker but are implementation details, not outgoing mail.
     pub async fn list_mail_outbox(&self, pool: &SqlitePool) -> Result<Vec<QueuedAction>, String> {
         let rows: Vec<QueueRow> = sqlx::query_as::<_, QueueRow>(
-            "SELECT id, account_id, action_type, payload, status, retry_count, created_at, updated_at, last_error, next_retry_at, scheduled_for,
+            "SELECT id, account_id, action_type, payload, status, retry_count, created_at, updated_at, CASE WHEN EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)
+                         THEN 'backend.errors.mailMergeHeld' ELSE last_error END AS last_error, next_retry_at, scheduled_for,
                     submission_started_at, rate_limit_rounds,
                     (SELECT error FROM restored_queue_failures WHERE queue_id = sync_queue.id) AS pre_restore_error
              FROM sync_queue
@@ -1078,7 +1112,8 @@ impl SyncQueue {
                  updated_at = ?, updated_at_ms = ?
              WHERE id = ? AND action_type = ?
                AND (status IN ('failed', 'pending', 'scheduled')
-                    OR (status = 'delivery_unknown' AND submission_started_at IS NULL))",
+                    OR (status = 'delivery_unknown' AND submission_started_at IS NULL))
+               AND NOT EXISTS (SELECT 1 FROM paused_merge_actions WHERE queue_id = sync_queue.id)",
         )
         .bind(&now)
         .bind(now_ms)
@@ -1133,11 +1168,12 @@ impl SyncQueue {
              last_error, next_retry_at, scheduled_for, submission_started_at, rate_limit_rounds,
              (SELECT error FROM restored_queue_failures WHERE queue_id = sync_queue.id) AS pre_restore_error
              FROM sync_queue WHERE status = 'failed'
-               AND (action_type IN (?, ?) OR (action_type = ? AND last_error = ?))
+               AND (action_type IN (?, ?, ?) OR (action_type = ? AND last_error = ?))
              ORDER BY created_at LIMIT 200",
         )
         .bind(crate::sync::remote_mutations::ACTION_REMOTE_MUTATION)
         .bind(ACTION_SYNC_DRAFT)
+        .bind(crate::contact_cards::writeback::ACTION_CONTACT_WRITE)
         .bind(ACTION_RULE_FORWARD)
         .bind(OUTGOING_SEND_HELD_ERROR_KEY)
         .fetch_all(pool)
@@ -1151,28 +1187,53 @@ impl SyncQueue {
         pool: &SqlitePool,
         id: &str,
     ) -> Result<bool, String> {
+        let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+        let changed = Self::requeue_failed_on(&mut conn, id).await?;
+        if changed {
+            self.wake_worker();
+        }
+        Ok(changed)
+    }
+
+    /// The same requeue inside the caller's transaction, so a row and the state
+    /// that depends on it change together. The worker is woken after commit.
+    pub async fn requeue_failed_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        id: &str,
+    ) -> Result<bool, String> {
+        Self::requeue_failed_on(tx, id).await
+    }
+
+    async fn requeue_failed_on(
+        conn: &mut sqlx::SqliteConnection,
+        id: &str,
+    ) -> Result<bool, String> {
         let changed = sqlx::query(
             "UPDATE sync_queue SET status = 'pending', retry_count = 0, next_retry_at = NULL, last_error = NULL,
+             payload = CASE WHEN last_error = ? AND json_valid(payload)
+                            THEN json_set(payload, '$.attempted', json('false'), '$.unverified_lookups', 0) ELSE payload END,
              updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE id = ? AND status = 'failed'
-               AND (action_type IN (?, ?) OR (action_type = ? AND last_error = ?))
+               AND (action_type IN (?, ?, ?) OR (action_type = ? AND last_error = ?))
                AND COALESCE(last_error, '') <> ?",
         )
+        // "File again": the user has looked at Sent, so no lookup stands in
+        // the way of the append.
+        .bind(crate::sync::errors::SENT_COPY_UNVERIFIED)
         .bind(Utc::now().to_rfc3339())
         .bind(Utc::now().timestamp_millis())
         .bind(id)
         .bind(crate::sync::remote_mutations::ACTION_REMOTE_MUTATION)
         .bind(ACTION_SYNC_DRAFT)
+        .bind(crate::contact_cards::writeback::ACTION_CONTACT_WRITE)
         .bind(ACTION_RULE_FORWARD)
         .bind(OUTGOING_SEND_HELD_ERROR_KEY)
         .bind(crate::sync::errors::IMAP_MOVE_COPY_NEEDS_REVIEW)
-        .execute(pool)
+        .execute(conn)
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();
-        if changed > 0 {
-            self.wake_worker();
-        }
         Ok(changed > 0)
     }
 
@@ -1196,7 +1257,7 @@ impl SyncQueue {
              SET status = 'pending', retry_count = 0, next_retry_at = NULL,
                  last_error = NULL, updated_at = ?, updated_at_ms = CASE WHEN id LIKE 'notification:%' THEN 0 ELSE ? END
              WHERE action_type IN (?, ?) AND status = 'failed'
-               AND COALESCE(last_error, '') NOT IN (?, ?)
+               AND COALESCE(last_error, '') NOT IN (?, ?, ?)
              RETURNING id",
         )
         .bind(&now)
@@ -1205,6 +1266,7 @@ impl SyncQueue {
         .bind(ACTION_SYNC_DRAFT)
         .bind(crate::sync::errors::IMAP_MOVE_COPY_NEEDS_REVIEW)
         .bind(SENT_COPY_HELD_ERROR_KEY)
+        .bind(crate::sync::errors::SENT_COPY_UNVERIFIED)
         .fetch_all(pool)
         .await
         .map_err(|err| err.to_string())?;
@@ -1228,6 +1290,37 @@ pub fn backoff_seconds(retry_count: u32) -> i64 {
         4 => 30 * 60,
         _ => 2 * 60 * 60,
     }
+}
+
+/// A move that can never run leaves nothing to undo: its receipts stop being
+/// available and a queued reversal fails without touching the server.
+async fn settle_undo_after_conflict(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    action_id: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE sync_queue
+         SET status = 'failed', last_error = 'backend.errors.mailUndoUnavailable',
+             next_retry_at = NULL
+         WHERE action_type = 'remote_mutation' AND status IN ('pending', 'scheduled')
+           AND json_extract(payload, '$.kind') = 'undo_trash'
+           AND json_extract(payload, '$.receipt_id') IN
+               (SELECT receipt_id FROM mail_action_queue WHERE action_id = ?)",
+    )
+    .bind(action_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    sqlx::query(
+        "UPDATE mail_action_receipts SET state = 'conflicted'
+         WHERE state IN ('available', 'requested')
+           AND id IN (SELECT receipt_id FROM mail_action_queue WHERE action_id = ?)",
+    )
+    .bind(action_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1556,6 +1649,38 @@ mod tests {
         assert_eq!(status_of(&pool, &untouched.id).await, "pending");
         assert!(queue.requeue_mail(&pool, &started.id).await.is_err());
         assert_eq!(status_of(&pool, &started.id).await, "delivery_unknown");
+    }
+
+    #[tokio::test]
+    async fn a_held_mail_merge_copy_is_listed_as_held_and_cannot_be_requeued() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let copy = QueuedAction::new("acc-1".into(), ACTION_SEND_MESSAGE, json!({}));
+        queue.enqueue(&pool, copy.clone()).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO mail_merge_jobs (id, account_id, status, subject, template, delay_seconds, created_at, updated_at) VALUES ('job-1', 'acc-1', 'paused', '', '', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO mail_merge_recipients (id, job_id, position, email, fields, status, queue_id, message_id_header, updated_at) VALUES ('r-1', 'job-1', 0, 'a@b.c', '{}', 'queued', ?, '<x@y>', '2026-01-01T00:00:00Z')",
+        )
+        .bind(&copy.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(queue.requeue_mail(&pool, &copy.id).await.is_err());
+        let listed = queue.list_mail_outbox(&pool).await.unwrap();
+        assert_eq!(
+            listed[0].last_error.as_deref(),
+            Some("backend.errors.mailMergeHeld")
+        );
     }
 
     #[tokio::test]
@@ -2207,6 +2332,85 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].status, "pending");
         assert!(visible[0].next_retry_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_sent_copy_in_backoff_does_not_hold_up_later_mutations() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let append = QueuedAction::new(
+            "acc-1".into(),
+            "remote_mutation",
+            serde_json::json!({"kind": "append_sent", "attempted": true}),
+        );
+        let flags = QueuedAction::new(
+            "acc-1".into(),
+            "remote_mutation",
+            serde_json::json!({"kind": "flags"}),
+        );
+        queue.enqueue(&pool, append.clone()).await.unwrap();
+        queue.enqueue(&pool, flags.clone()).await.unwrap();
+        let later = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        sqlx::query("UPDATE sync_queue SET next_retry_at = ? WHERE id = ?")
+            .bind(&later)
+            .bind(&append.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ready = queue.ready_account_heads(&pool).await.unwrap();
+        assert_eq!(
+            ready.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec![flags.id.as_str()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_unverified_sent_copy_can_be_filed_again_or_discarded() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let key = crate::sync::errors::SENT_COPY_UNVERIFIED;
+        let make = |id: &str| {
+            let mut action = QueuedAction::new(
+                "acc-1".into(),
+                "remote_mutation",
+                serde_json::json!({"kind": "append_sent", "attempted": true, "raw_base64": "AA=="}),
+            );
+            action.id = id.into();
+            action
+        };
+        queue.enqueue(&pool, make("again")).await.unwrap();
+        queue.enqueue(&pool, make("gone")).await.unwrap();
+        sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = ?")
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Held rows stay out of "retry everything".
+        assert_eq!(
+            queue.requeue_failed_remote_mutations(&pool).await.unwrap(),
+            0
+        );
+        assert_eq!(
+            queue.list_failed_sync_actions(&pool).await.unwrap().len(),
+            2
+        );
+        assert!(queue
+            .requeue_failed_sync_action(&pool, "again")
+            .await
+            .unwrap());
+        let payload: String =
+            sqlx::query_scalar("SELECT payload FROM sync_queue WHERE id = 'again'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["attempted"], false);
+        assert_eq!(payload["raw_base64"], "AA==");
+        assert!(
+            crate::mail_actions::discard_failed_sync_action(&pool, "gone")
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

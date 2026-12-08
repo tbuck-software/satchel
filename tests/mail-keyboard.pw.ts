@@ -96,7 +96,7 @@ for (const undo of ['keyboard', 'toast'] as const) {
     if (undo === 'keyboard') await page.keyboard.press('z');
     else await page.locator('.undo-fab__main').first().click();
     await expect(row).toBeFocused();
-    await expect(row).toHaveAttribute('aria-selected', 'true');
+    await expect(row).toHaveAttribute('aria-current', 'true');
     await expect(page.locator('h1', { hasText: 'Google AI Studio quota warning' })).toBeVisible();
   });
 }
@@ -120,7 +120,7 @@ test('Done can be undone through the visible button even if list refresh never r
   await expect(row).toHaveCount(0);
   await expect(page.locator('body')).toHaveAttribute('data-test-refresh-blocked', 'true');
   await page.locator('.undo-fab__main').first().click();
-  await expect(row).toHaveAttribute('aria-selected', 'true', { timeout: 8_000 });
+  await expect(row).toHaveAttribute('aria-current', 'true', { timeout: 8_000 });
   await expect(page.locator('h1', { hasText: 'Google AI Studio quota warning' })).toBeVisible();
 });
 

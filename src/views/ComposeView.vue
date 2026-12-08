@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
+import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
@@ -28,17 +29,13 @@ import RichTextEditor from '@/components/mail/RichTextEditor.vue';
 import ComposerSignature from '@/components/mail/ComposerSignature.vue';
 import ComposerThreadContext from '@/components/mail/ComposerThreadContext.vue';
 import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
-import MailMergeBar from '@/components/mail/MailMergeBar.vue';
-import { useMailMergeStore } from '@/stores/mailMerge';
-import { contactsMergeSource, mergeDurationMinutes, mergeToken, type MailMergeSource } from '@/utils/mailMerge';
-import type { ComposerMailMergeSeed } from '@/stores/composer';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import SplitButton from '@/components/ui/SplitButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { CalendarCheck, CalendarClock, ChevronDown, Ellipsis, FileText, Mails, Paperclip, Save, Send, Trash2, X } from 'lucide';
+import { CalendarCheck, CalendarClock, ChevronDown, Ellipsis, FileText, Paperclip, Save, Send, Trash2, X } from 'lucide';
 import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, isComposerHistoryIntro } from '@/utils/composerHistory';
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
@@ -91,8 +88,6 @@ import type { ComposerBackup, ComposerBackupContent } from '@/persistence/compos
 const SendLaterMenu = defineAsyncComponent(() => import('@/components/mail/SendLaterMenu.vue'));
 // Free slots and their text load the first time someone asks for them.
 const InsertAvailabilityDialog = defineAsyncComponent(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
-const MailMergeSourceDialog = defineAsyncComponent(() => import('@/components/mail/MailMergeSourceDialog.vue'));
-const MailMergeReviewDialog = defineAsyncComponent(() => import('@/components/mail/MailMergeReviewDialog.vue'));
 
 const props = withDefaults(defineProps<{
   embedded?: boolean;
@@ -106,10 +101,8 @@ const props = withDefaults(defineProps<{
   initialBody?: string;
   initialBodyUnsaved?: boolean;
   initialBodyHtml?: string | null;
-  /** Start in mail merge mode, with these contacts as the list when given. */
-  initialMailMerge?: ComposerMailMergeSeed | null;
-  /** Bumped by the palette's "Mail merge…" while this composer is open. */
-  mailMergeRequests?: number;
+  initialReplyToMessageId?: string | null;
+  initialAttachments?: BackendOutgoingAttachment[];
 }>(), {
   embedded: false,
   mode: 'new',
@@ -122,8 +115,8 @@ const props = withDefaults(defineProps<{
   initialBody: '',
   initialBodyUnsaved: false,
   initialBodyHtml: null,
-  initialMailMerge: null,
-  mailMergeRequests: 0,
+  initialReplyToMessageId: null,
+  initialAttachments: () => [],
 });
 
 const emit = defineEmits<{
@@ -155,7 +148,6 @@ const attachmentActions = useAttachmentActions();
 const composerTransport = useComposerTransport();
 const toast = useToast();
 const confirm = useConfirm();
-const mailMergeStore = useMailMergeStore();
 const supportsBackend = composerTransport.commandsAvailable();
 
 const accountId = ref<string>('');
@@ -175,7 +167,12 @@ useTextareaAutosize({ element: writingTextarea, input: writingText });
 useTextareaAutosize({ element: historyTextarea, input: historyText });
 const contextThreadId = ref<string | null>(props.threadId);
 const replyToMessageId = ref<string | null>(null);
-const attachments = ref<BackendOutgoingAttachment[]>([]);
+const attachments = ref<BackendOutgoingAttachment[]>([...props.initialAttachments]);
+
+/** Text or files the request brought that exist nowhere else yet. */
+function startsWithUnsavedContent() {
+  return props.initialBodyUnsaved && (Boolean(props.initialBody.trim()) || props.initialAttachments.length > 0);
+}
 const sending = ref(false);
 const discarding = ref(false);
 const status = ref<ComposerStatus | null>(null);
@@ -201,27 +198,6 @@ const showAvailability = ref(false);
 const showSendLater = ref(false);
 const sendLaterAnchor = ref<AnchorBox | null>(null);
 
-/*
- * Mail merge: the list replaces To/Cc/Bcc, Send opens the review, and the
- * review starts a job that sends one copy per recipient through the outbox.
- */
-const mergeSource = ref<MailMergeSource | null>(
-  props.initialMailMerge?.contacts?.length
-    ? contactsMergeSource(
-      props.initialMailMerge.contacts,
-      props.initialMailMerge.label ?? t('mailMerge.source.contactsLabel', { count: props.initialMailMerge.contacts.length }, props.initialMailMerge.contacts.length),
-    )
-    : null,
-);
-const showMergeSource = ref(Boolean(props.initialMailMerge) && !mergeSource.value);
-const showMergeReview = ref(false);
-const mergeBusy = ref(false);
-const mergeError = ref<string | null>(null);
-/** Where a picked field goes: the field the caret was in last. */
-const mergeInsertTarget = ref<'subject' | 'body'>('body');
-const subjectInputRef = ref<HTMLInputElement | null>(null);
-/** One token per review: a start sent again after a lost answer finds its job. */
-const mergeRequestId = ref('');
 
 function openSendLater(event: MouseEvent | KeyboardEvent) {
   const trigger = event.currentTarget as HTMLElement;
@@ -319,7 +295,6 @@ const addressingOpen = ref(false);
 const addressingFolded = computed(() =>
   !isPhone.value
   && !addressingOpen.value
-  && !mergeSource.value
   && (props.mode === 'reply' || props.mode === 'reply-all')
   && to.value.length > 0
   && [...to.value, ...cc.value, ...bcc.value].every(isValidRecipient));
@@ -434,8 +409,7 @@ let ccBccOpenedForDrag = false;
 const recipientDrop = useRecipientDrop({
   composerId: composerDragId,
   addToTo: (addresses) => addRecipients('to', addresses),
-  // A mail merge has no recipient fields: its list comes from the merge source.
-  disabled: () => sending.value || mergeSource.value !== null,
+  disabled: () => sending.value,
   onActiveChange: (active) => {
     if (active) {
       addressingOpen.value = true;
@@ -472,10 +446,8 @@ function onComposerDrop(event: DragEvent) {
 // a contact's "Add to draft".
 const draftTarget: OpenDraftTarget = {
   attach: (source) => threadEmlDrop.attach(source),
-  canAddRecipients: () => mergeSource.value === null,
-  addRecipients: (addresses) => {
-    if (mergeSource.value === null) addRecipients('to', addresses);
-  },
+  canAddRecipients: () => true,
+  addRecipients: (addresses) => addRecipients('to', addresses),
 };
 openDraftTarget.value = draftTarget;
 onBeforeUnmount(() => {
@@ -575,6 +547,7 @@ const {
   canSignSelected,
   canEncryptSelected,
   cryptoSign,
+  signingUnreadable,
   cryptoEncrypt,
   cryptoHint,
 } = useComposerCrypto({
@@ -632,7 +605,7 @@ const {
   buildInput: () => (activeAccount.value || missingBackupSender.value !== null) && !draftLoadFailed.value
     ? composerDraftInput(currentDraftState())
     : null,
-  initialContentUnsaved: () => props.initialBodyUnsaved && Boolean(props.initialBody.trim()),
+  initialContentUnsaved: () => startsWithUnsavedContent(),
   canSave: () => missingBackupSender.value === null,
   hasMeaningfulContent: hasDraftContent,
   drafts: draftsStore,
@@ -736,9 +709,9 @@ const sendBlocker = computed(() => composerSendBlocker({
   body: body.value,
   attachmentCount: attachments.value.length,
   scheduledFor: scheduledFor.value,
-  mergeRecipients: mergeSource.value ? mergeSource.value.rows.length : null,
 }, scheduleClock.now.value));
-const canSend = computed(() => sendBlocker.value === null && !draftConflict());
+// A restored signing choice stays, but nothing goes out while the keys cannot be read.
+const canSend = computed(() => sendBlocker.value === null && !draftConflict() && !signingUnreadable.value);
 const missingBackupSenderNotice = computed(() => {
   const address = missingBackupSender.value;
   if (address === null) return null;
@@ -948,12 +921,14 @@ async function initializeThreadContext() {
     threadMessages,
     thread?.subject ?? '',
     ownedAddresses(),
+    props.initialReplyToMessageId,
   );
   subject.value = prefill.subject;
   to.value = prefill.to;
   cc.value = prefill.cc;
   showCcBcc.value = prefill.cc.length > 0;
   replyToMessageId.value = prefill.replyToMessageId;
+  if (prefill.targetMissing) toast.info(t('app.notifications.mailGone'));
   appendThreadBody(prefill);
 }
 
@@ -1025,7 +1000,7 @@ onMounted(async () => {
       else await initializeThreadContext();
     } catch (err) {
       const text = translateBackendError(err)
-        ?? outboxErrorLabel(err instanceof Error ? err.message : String(err));
+        ?? outboxErrorLabel(backendErrorLabel(err));
       status.value = { tone: 'error', text };
       // A popout has no mailbox to route into; the message names the place.
       toast.error(text, queuedDraftNeedsOutbox(err) && !isPopout() ? {
@@ -1044,7 +1019,7 @@ onMounted(async () => {
     }
     captureCloseBaseline();
     initialized.value = true;
-    if (props.initialBodyUnsaved && props.initialBody.trim()) localBackup.keep();
+    if (startsWithUnsavedContent()) localBackup.keep();
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }
@@ -1068,7 +1043,9 @@ function sameBackupText(a: ComposerBackupContent, b: ComposerBackupContent) {
 const backupOffer = ref<ComposerBackup | null>(null);
 
 function offerLocalBackup() {
-  const blankNew = startsInRecipients.value && !props.initialSubject && !props.initialBody;
+  // A share's files belong to this composer, not to whichever orphan is lying around.
+  const blankNew = startsInRecipients.value && !props.initialSubject && !props.initialBody
+    && props.initialAttachments.length === 0;
   if (!draftId.value && !blankNew) return;
   const orphan = localBackup.findOrphan(draftId.value);
   if (!orphan) return;
@@ -1201,7 +1178,7 @@ async function undoFromPopout() {
   } catch (err) {
     undoing.value = false;
     toast.error(t('app.mail.cancelFailed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     }));
   }
 }
@@ -1265,7 +1242,7 @@ function announceAfterClose(tone: 'success' | 'info' | 'warning', text: string, 
   else toast.info(text, options);
 }
 
-/** The message as Send hands it over; a mail merge sends the same. */
+/** The message as Send hands it over. */
 function sendPayload(account: { id: string; displayName: string; senderName?: string }): BackendSendMessagePayload {
   return {
     accountId: account.id,
@@ -1306,13 +1283,6 @@ async function send() {
     if (sendBlockedHint.value && missingBackupSender.value === null) {
       status.value = { tone: 'warning', text: sendBlockedHint.value };
     }
-    return;
-  }
-  // A mail merge never sends from here: the review comes first.
-  if (mergeSource.value) {
-    mergeError.value = null;
-    mergeRequestId.value = crypto.randomUUID();
-    showMergeReview.value = true;
     return;
   }
   sending.value = true;
@@ -1388,7 +1358,7 @@ async function send() {
     } else if (!recordDraftConflict(err)) {
       // The draft stays put and the window stays open: this is the one outcome
       // the user must not be able to mistake for progress.
-      const raw = err instanceof Error ? err.message : String(err);
+      const raw = backendErrorLabel(err);
       const cause = outboxErrorLabel(raw) || t('errors.backendUnknown');
       const text = t('compose.status.sendFailed', { error: cause });
       // A command error arrives already translated; what Rust actually hit
@@ -1403,140 +1373,6 @@ async function send() {
     sending.value = false;
   }
 }
-
-function openMailMerge() {
-  if (moreSettingsRef.value) moreSettingsRef.value.open = false;
-  showMergeSource.value = true;
-}
-
-function applyMergeSource(source: MailMergeSource) {
-  mergeSource.value = source;
-  showMergeSource.value = false;
-  // Copies are addressed one by one; nothing typed into To/Cc/Bcc goes along.
-  to.value = [];
-  cc.value = [];
-  bcc.value = [];
-  scheduledFor.value = null;
-  followUpAt.value = null;
-  showCcBcc.value = false;
-  mergeError.value = null;
-}
-
-function stopMailMerge() {
-  mergeSource.value = null;
-  showMergeReview.value = false;
-}
-
-function changeMergeList() {
-  showMergeReview.value = false;
-  showMergeSource.value = true;
-}
-
-/** Puts `{{Field}}` where the caret was: the subject, or the body. */
-async function insertMergeField(field: string) {
-  const token = mergeToken(field);
-  if (mergeInsertTarget.value === 'subject' && subjectInputRef.value) {
-    const input = subjectInputRef.value;
-    const start = input.selectionStart ?? subject.value.length;
-    const end = input.selectionEnd ?? start;
-    subject.value = `${subject.value.slice(0, start)}${token}${subject.value.slice(end)}`;
-    await nextTick();
-    input.focus();
-    input.setSelectionRange(start + token.length, start + token.length);
-    return;
-  }
-  if (plainTextCompose.value && writingTextarea.value) {
-    const area = writingTextarea.value;
-    const start = area.selectionStart ?? writingText.value.length;
-    const end = area.selectionEnd ?? start;
-    writingText.value = `${writingText.value.slice(0, start)}${token}${writingText.value.slice(end)}`;
-    bodyHtml.value = null;
-    await nextTick();
-    area.focus();
-    area.setSelectionRange(start + token.length, start + token.length);
-    return;
-  }
-  richEditorRef.value?.insertText(token);
-}
-
-/** What `create` appends as the signature, so the preview shows it too. */
-const mergeSignature = computed(() => ({
-  fromAddress: aliasEmail.value,
-  signatureId: selectedSignatureId.value,
-  signatureVariant: signatureVariant.value,
-  signatureOverrideText: signatureOverrideText.value,
-  signatureOverrideHtml: plainTextCompose.value ? null : signatureOverrideHtml.value,
-}));
-
-const mergeTemplate = computed(() => ({
-  subject: subject.value.trim() || t('compose.noSubject'),
-  body: body.value,
-  body_html: plainTextCompose.value ? null : (bodyHtml.value ?? composerHtmlFromText(body.value)),
-}));
-
-/**
- * Starts the job once the user confirmed count and account. The job takes
- * the draft's place, so persistence pauses as it does for a send.
- */
-async function startMailMerge(delaySeconds: number, count: number) {
-  const minutes = mergeDurationMinutes(count, delaySeconds);
-  const source = mergeSource.value;
-  const account = activeAccount.value;
-  if (!source || !account || mergeBusy.value) return;
-  const confirmed = await confirm.ask({
-    title: t('mailMerge.confirm.title', { count }, count),
-    body: t('mailMerge.confirm.body', { address: fromAddress.value, account: account.displayName || account.email }),
-    detail: `${t('mailMerge.review.duration', { minutes }, minutes)} ${t('mailMerge.confirm.detail')}`,
-    confirmLabel: t('mailMerge.confirm.send'),
-  });
-  if (!confirmed) return;
-  mergeBusy.value = true;
-  mergeError.value = null;
-  let committed = false;
-  try {
-    await pauseDraftPersistence();
-    if (activeAccount.value?.id !== account.id) return;
-    const job = await mailMergeStore.createJob({
-      message: { ...sendPayload(account), to: [], cc: [], bcc: [], scheduledFor: null, followUpAt: null },
-      sourceLabel: source.label,
-      delaySeconds,
-      list: source,
-      requestId: mergeRequestId.value || crypto.randomUUID(),
-    });
-    committed = true;
-    finishDraftPersistence();
-    localBackup.clear();
-    editorClaim.release();
-    showMergeReview.value = false;
-    const text = t('mailMerge.started', { count: job.total }, job.total);
-    if (props.embedded) {
-      toast.info(text, { action: { label: t('mailMerge.viewProgress'), handler: () => router.push({ name: 'outbox' }) } });
-    } else {
-      status.value = { tone: 'info', text };
-    }
-    emit('sent');
-    if (props.embedded) return;
-    if (isPopout()) await closePopout();
-    else await router.push({ name: 'outbox' });
-  } catch (err) {
-    if (!committed) mergeError.value = translateBackendError(err) ?? (err instanceof Error ? err.message : String(err));
-    else console.warn('post-merge navigation failed', err);
-  } finally {
-    if (!committed) resumeDraftPersistence();
-    mergeBusy.value = false;
-  }
-}
-
-// The palette asks whichever composer is open. A reply or forward is no
-// mail merge: the conversation's quote would reach everyone on the list.
-watch(() => props.mailMergeRequests, (next, previous) => {
-  if (next <= (previous ?? 0)) return;
-  if (contextThreadId.value || replyToMessageId.value || props.mode !== 'new') {
-    status.value = { tone: 'warning', text: t('mailMerge.notForReplies') };
-    return;
-  }
-  openMailMerge();
-});
 
 function formatScheduled(value: string | null): string {
   return value ? formatTimestamp(value) : '';
@@ -1593,6 +1429,18 @@ function currentDraftState(): ComposerDraftState {
     attachments: attachments.value,
   };
 }
+
+/** Composer-owned chords; they run before the global handler and so keep Cmd+K off the palette. */
+function onComposerKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
+  if (runComposerChord(event)) event.preventDefault();
+}
+
+onBeforeUnmount(registerComposerChords({
+  root: () => composeRef.value,
+  insertLink: () => richEditorRef.value?.openLinkDialog(),
+  insertTemplate: () => { if (supportsBackend) showTemplatePicker.value = true; },
+}));
 
 function onTemplateApply(rendered: {
   subject?: string | null;
@@ -1705,6 +1553,7 @@ defineExpose({
     @dragover.capture="onComposerDragOver"
     @dragleave.capture="onComposerDragLeave"
     @drop.capture="onComposerDrop"
+    @keydown="onComposerKeydown"
   >
     <div v-if="threadEmlDrop.dropActive.value" class="compose-eml-drop" aria-hidden="true">
       <span>{{ $t('compose.emlDrop.hint') }}</span>
@@ -1801,15 +1650,7 @@ defineExpose({
       </template>
     </AppButton>
 
-    <MailMergeBar
-      v-if="mergeSource"
-      :source="mergeSource"
-      :disabled="sending || mergeBusy"
-      @insert="insertMergeField"
-      @change="showMergeSource = true"
-      @stop="stopMailMerge"
-    />
-    <div v-else-if="!addressingFolded" class="row recipient-row">
+    <div v-if="!addressingFolded" class="row recipient-row">
       <label class="label" :for="toFieldId">{{ $t('common.to') }}</label>
       <RecipientChips
         ref="toFieldRef"
@@ -1844,7 +1685,7 @@ defineExpose({
       @click="openPhoneFold"
     >
       <!-- One line, so the name reads "Cc/Bcc, From: address". -->
-      <span class="label">{{ mergeSource ? $t('common.from') : $t('compose.recipients.ccBccFrom') }}</span> <span class="compose-fold-from">{{ fromAddress }}</span>
+      <span class="label">{{ $t('compose.recipients.ccBccFrom') }}</span> <span class="compose-fold-from">{{ fromAddress }}</span>
       <!-- Says the row opens; as bare text it read like a caption. -->
       <AppIcon :icon="ChevronDown" class="compose-fold-chevron" />
     </AppButton>
@@ -1856,7 +1697,7 @@ defineExpose({
       :inert="phoneFoldClosed || undefined"
       data-testid="compose-fold"
     >
-      <div v-if="!mergeSource" class="row">
+      <div class="row">
         <label class="label" :for="ccFieldId">{{ $t('common.cc') }}</label>
         <RecipientChips
           ref="ccFieldRef"
@@ -1872,7 +1713,7 @@ defineExpose({
           @move-from="removeRecipients"
         />
       </div>
-      <div v-if="!mergeSource" class="row">
+      <div class="row">
         <label class="label" :for="bccFieldId">{{ $t('common.bcc') }}</label>
         <RecipientChips
           v-model="bcc"
@@ -1904,11 +1745,9 @@ defineExpose({
       <label class="label" :for="subjectFieldId">{{ $t('common.subject') }}</label>
       <input
         :id="subjectFieldId"
-        ref="subjectInputRef"
         v-model="subject"
         class="compose-subject"
         :aria-label="$t('common.subject')"
-        @focus="mergeInsertTarget = 'subject'"
         :placeholder="$t('compose.subject.placeholder')"
         @keydown.meta.enter.prevent="send"
         @keydown.ctrl.enter.prevent="send"
@@ -1929,7 +1768,7 @@ defineExpose({
       @move-to-attachment="composerInlineAttachments.onInlineAttachmentRemoved"
     />
 
-    <div class="body" :class="{ 'body--with-history': plainTextCompose ? historyText : historyHtml }" @click="focusComposeBody" @focusin="mergeInsertTarget = 'body'">
+    <div class="body" :class="{ 'body--with-history': plainTextCompose ? historyText : historyHtml }" @click="focusComposeBody">
       <textarea
         v-if="plainTextCompose"
         ref="writingTextarea"
@@ -2166,13 +2005,6 @@ defineExpose({
                 <small v-if="cryptoHint" class="panel-note">{{ cryptoHint }}</small>
               </div>
             </div>
-            <template v-if="supportsBackend && !contextThreadId && !mergeSource">
-              <div class="panel-sep" role="separator" />
-              <AppButton size="sm" variant="ghost" class="panel-merge" :disabled="sending" data-testid="compose-mail-merge" @click="openMailMerge">
-                <template #icon><AppIcon :icon="Mails" /></template>
-                {{ $t('mailMerge.menuItem') }}
-              </AppButton>
-            </template>
             <template v-if="draftId">
               <div class="panel-sep" role="separator" />
               <AppButton size="sm" variant="danger"
@@ -2208,19 +2040,7 @@ defineExpose({
           {{ $t('common.save') }}
         </AppButton>
         <!-- A disabled button gets no hover of its own; the wrapper carries the tooltip. -->
-        <span v-if="mergeSource" class="send-wrap" :title="sendBlockedHint ?? undefined">
-          <AppButton
-            variant="primary"
-            :disabled="!canSend || mergeBusy"
-            :shortcut="canSend ? sendShortcut : null"
-            data-testid="compose-merge-review"
-            @click="send"
-          >
-            <template #icon><AppIcon :icon="Send" /></template>
-            {{ $t('mailMerge.reviewAndSend') }}
-          </AppButton>
-        </span>
-        <span v-else class="send-wrap" :title="sendBlockedHint ?? undefined" data-testid="compose-send-wrap">
+        <span class="send-wrap" :title="sendBlockedHint ?? undefined" data-testid="compose-send-wrap">
           <SplitButton
             :secondary-label="$t('compose.sendLater.title')"
             :expanded="showSendLater"
@@ -2252,26 +2072,6 @@ defineExpose({
 
     </template>
 
-    <MailMergeSourceDialog
-      v-if="showMergeSource"
-      :current="mergeSource"
-      @apply="applyMergeSource"
-      @close="showMergeSource = false"
-    />
-    <MailMergeReviewDialog
-      v-if="showMergeReview && mergeSource && activeAccount"
-      :source="mergeSource"
-      :template="mergeTemplate"
-      :signature="mergeSignature"
-      :account-id="activeAccount.id"
-      :from-address="fromAddress"
-      :encrypt="pgpEncrypt || smimeEncrypt"
-      :busy="mergeBusy"
-      :error="mergeError"
-      @start="startMailMerge"
-      @change-list="changeMergeList"
-      @close="showMergeReview = false"
-    />
     <TemplatePicker
       v-if="showTemplatePicker"
       @apply="onTemplateApply"
@@ -2472,7 +2272,7 @@ textarea:focus {
 .schedule-info {
   margin: 0;
   font-size: var(--font-size-sm);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 
 .footer-actions {
@@ -2559,7 +2359,7 @@ textarea:focus {
   border: 1px solid var(--accent-primary);
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-surface));
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-sm);
   font-weight: 600;
   box-shadow: var(--shadow-lg);
@@ -2577,7 +2377,7 @@ textarea:focus {
   border: 1px dashed var(--accent-primary);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-base));
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-sm);
   font-weight: 600;
   pointer-events: none;
@@ -2959,10 +2759,6 @@ textarea:focus {
   color: var(--text-tertiary);
   font-size: var(--font-size-xs);
   line-height: 1.45;
-}
-
-.panel-merge {
-  justify-self: start;
 }
 
 .panel-signature {

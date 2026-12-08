@@ -94,6 +94,6 @@ const icon = computed<IconNode>(() => BUCKET_ICONS[props.bucketKey] ?? Mail);
 .bucket-icon--circle.bucket-icon--notification,
 .bucket-icon--circle.bucket-icon--mail {
   background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
-  color: var(--accent-primary);
+  color: var(--text-accent);
 }
 </style>

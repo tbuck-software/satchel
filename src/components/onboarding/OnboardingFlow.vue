@@ -3,7 +3,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { Check, Lock, X } from 'lucide';
+import { ArrowRight, Check, Lock, RotateCw, X } from 'lucide';
 import { useSettingsStore } from '@/stores/settings';
 import { useAccountsStore } from '@/stores/accounts';
 import { useContactsStore } from '@/stores/contacts';
@@ -35,8 +35,9 @@ import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels
 import { useI18n } from 'vue-i18n';
 
 type Provider = 'gmail' | 'outlook' | 'imap' | 'pop3';
-type LocalService = Omit<BackendDiscoveredService, 'status'> & {
+type LocalService = Omit<BackendDiscoveredService, 'status' | 'security'> & {
   status: BackendDiscoveredService['status'] | 'checking';
+  security?: BackendDiscoveredService['security'];
 };
 type FlowStep = { step: number; label: string };
 
@@ -75,6 +76,10 @@ const incomingHost = ref('');
 const incomingPort = ref('');
 const smtpHost = ref('');
 const smtpPort = ref('587');
+/** '' = let the port decide, as before the setting existed. */
+type SecurityChoice = '' | 'implicit' | 'starttls';
+const incomingSecurity = ref<SecurityChoice>('');
+const smtpSecurity = ref<SecurityChoice>('');
 const connectedEmail = ref('');
 const connectedProvider = ref<Provider | null>(null);
 const contactImportStatus = ref('');
@@ -87,7 +92,7 @@ const receiveOnly = ref(false);
  * still shows `?state=…&code=…` in its address bar even when it cannot reach
  * our listener, so the flow can be finished by hand from there.
  */
-const manualOauth = ref<{ accountId: string; state: string; seedSignature: boolean } | null>(null);
+const manualOauth = ref<{ accountId: string; state: string; seedSignature: boolean; created: boolean } | null>(null);
 const manualState = ref('');
 const manualCode = ref('');
 const resumedFlow = ref<BackendOpenOauthFlow | null>(null);
@@ -206,6 +211,8 @@ watch(emailDomain, (domain) => {
 function chooseProvider(value: Provider) {
   incomingHost.value = '';
   incomingPort.value = '';
+  // A choice made for one protocol means something else for the next.
+  incomingSecurity.value = '';
   providerOverride.value = value;
   clearError();
 }
@@ -233,11 +240,11 @@ function showError(error: unknown) {
  * whether to create the account.
  */
 let testInputRevision = 0;
-watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, smtpHost, smtpPort, step], () => {
+watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, incomingSecurity, smtpHost, smtpPort, smtpSecurity, step], () => {
   testInputRevision += 1;
   testStatus.value = '';
 }, { flush: 'sync' });
-watch([provider, normalizedEmail, password, username, incomingHost, incomingPort], () => {
+watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, incomingSecurity, smtpHost, smtpPort, smtpSecurity], () => {
   pendingReceiveOnly.value = null;
 }, { flush: 'sync' });
 
@@ -258,6 +265,7 @@ async function testConnection() {
           port,
           username: username.value.trim() || normalizedEmail.value,
           password: password.value,
+          ...(incomingSecurity.value && { security: incomingSecurity.value }),
         },
       });
       if (revision !== testInputRevision) return;
@@ -274,6 +282,7 @@ async function testConnection() {
         host,
         port,
         tls: true,
+        ...(incomingSecurity.value && { security: incomingSecurity.value }),
         username: username.value.trim() || normalizedEmail.value,
         password: password.value,
       },
@@ -321,6 +330,8 @@ function resetWizard(startStep: number) {
   incomingPort.value = '';
   smtpHost.value = '';
   smtpPort.value = '587';
+  incomingSecurity.value = '';
+  smtpSecurity.value = '';
   connectedEmail.value = '';
   connectedProvider.value = null;
   contactImportStatus.value = '';
@@ -328,6 +339,12 @@ function resetWizard(startStep: number) {
 
 function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
+}
+
+/** A step swap would drop focus onto the dialog; put it on the new step instead. */
+function focusStep(panel: Element) {
+  const field = panel.querySelector<HTMLElement>('[autofocus]');
+  (field ?? panel.querySelector<HTMLElement>('h2'))?.focus({ preventScroll: true });
 }
 
 function cancelAccountSetup() {
@@ -377,6 +394,9 @@ function applyDiscoveredServers(result: BackendAccountDiscovery) {
   incomingPort.value = String(incoming?.port ?? parsePort(incomingPort.value, defaultIncomingPort.value));
   smtpHost.value ||= smtp?.host ?? `smtp.${emailDomain.value}`;
   smtpPort.value = String(smtp?.port ?? parsePort(smtpPort.value, 587));
+  // Show what the probe actually used, so a later edit starts from it.
+  if (incoming?.security) incomingSecurity.value = incoming.security;
+  if (smtp?.security) smtpSecurity.value = smtp.security;
 }
 
 async function seedSignature(accountId: string) {
@@ -453,7 +473,11 @@ async function connectOAuth() {
   let flowState = '';
   let connectedAccountId = account.id;
   try {
-    const flow = await backendStartOauthFlow({ accountId: account.id, provider: selectedProvider });
+    const flow = await backendStartOauthFlow({
+      accountId: account.id,
+      provider: selectedProvider,
+      createdAccount: true,
+    });
     flowState = flow.state;
     // The backend opens the browser itself and reports whether it managed to.
     // That answer used to be ignored: when nothing opened — which is exactly
@@ -468,7 +492,7 @@ async function connectOAuth() {
     if (error instanceof OAuthCallbackTimeout) {
       // Keep the account and the open flow: the panel below can still spend
       // the code. Tearing down here is what left the user with no way out.
-      offerManualOauth(account.id, flowState, true);
+      offerManualOauth(account.id, flowState, true, true);
       showError(error);
       return;
     }
@@ -479,8 +503,8 @@ async function connectOAuth() {
   await finishOAuthAccount(connectedAccountId, true);
 }
 
-function offerManualOauth(accountId: string, state: string, seedSignature: boolean) {
-  manualOauth.value = { accountId, state, seedSignature };
+function offerManualOauth(accountId: string, state: string, seedSignature: boolean, created: boolean) {
+  manualOauth.value = { accountId, state, seedSignature, created };
   manualState.value = state;
   manualCode.value = '';
 }
@@ -537,7 +561,8 @@ async function abandonManualOauth() {
   const pending = manualOauth.value;
   manualOauth.value = null;
   if (!pending) return;
-  await backendDeactivateAccount(pending.accountId).catch(() => undefined);
+  // Only an account this setup created is its to deactivate.
+  if (pending.created) await backendDeactivateAccount(pending.accountId).catch(() => undefined);
   await accounts.load();
   step.value = 1;
 }
@@ -552,6 +577,8 @@ async function abandonManualOauth() {
  */
 async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
   resumedFlow.value = flow;
+  // The backend recorded, with the flow, whether the wizard created the account.
+  const created = flow.created_account;
   providerOverride.value = flow.provider === 'outlook' ? 'outlook' : 'gmail';
   await accounts.load();
   const account = accounts.accounts.find((entry) => entry.id === flow.account_id);
@@ -575,13 +602,13 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
     completeConnectionStep();
   } catch (error) {
     if (error instanceof OAuthCallbackTimeout) {
-      offerManualOauth(flow.account_id, flow.state, false);
+      offerManualOauth(flow.account_id, flow.state, false, created);
       showError(error);
       return;
     }
-    // The same cleanup the live flow does in its catch branch: a half
-    // connected account must not survive the attempt that created it.
-    await backendDeactivateAccount(flow.account_id).catch(() => undefined);
+    // The same cleanup the live flow does in its catch branch, but only for an
+    // account this setup created: a reauth of an existing mailbox keeps it.
+    if (created) await backendDeactivateAccount(flow.account_id).catch(() => undefined);
     await accounts.load();
     showError(error);
     step.value = 1;
@@ -637,13 +664,13 @@ async function runDiscovery(useManualValues = false) {
       username: username.value.trim() || null,
       protocol: provider.value === 'pop3' ? 'pop3' : 'imap',
       imap: provider.value !== 'pop3' && useManualValues && incomingHost.value.trim()
-        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 993) }
+        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 993), security: incomingSecurity.value || null }
         : null,
       pop3: provider.value === 'pop3' && useManualValues && incomingHost.value.trim()
-        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 995) }
+        ? { host: incomingHost.value.trim(), port: parsePort(incomingPort.value, 995), security: incomingSecurity.value || null }
         : null,
       smtp: useManualValues && smtpHost.value.trim()
-        ? { host: smtpHost.value.trim(), port: parsePort(smtpPort.value, 587) }
+        ? { host: smtpHost.value.trim(), port: parsePort(smtpPort.value, 587), security: smtpSecurity.value || null }
         : null,
     });
     services.value = result.services.map((service) => ({
@@ -779,7 +806,8 @@ function finish() {
 
           <ol class="step-list" :aria-label="$t('onboarding.stepsLabel')">
             <li v-for="(item, index) in flowSteps" :key="item.label"
-                :class="{ active: step === item.step, done: currentFlowIndex > index }">
+                :class="{ active: step === item.step, done: currentFlowIndex > index }"
+                :aria-current="step === item.step ? 'step' : undefined">
               <span class="step-index">
                 <AppIcon v-if="currentFlowIndex > index" size="sm" :icon="Check" />
                 <template v-else>{{ index + 1 }}</template>
@@ -797,12 +825,12 @@ function finish() {
         <section class="wizard-content">
           <div class="progress-track"><div class="progress-fill" :style="{ width: `${progressPercent}%` }" /></div>
 
-          <Transition name="step" mode="out-in">
+          <Transition name="step" mode="out-in" @after-enter="focusStep">
             <div v-if="step === 1 && receiving" key="transfer" class="panel">
               <AccountTransfer receive @close="receiving = false" @imported="finishTransfer" />
             </div>
             <div v-else-if="step === 1" key="identity" class="panel account-panel">
-              <h2>{{ $t('onboarding.account.heading') }}</h2>
+              <h2 tabindex="-1">{{ $t('onboarding.account.heading') }}</h2>
               <AppButton class="setup-transfer-link" variant="link" @click="receiving = true">{{ $t('transfer.receiveOther') }}</AppButton>
 
               <form class="identity-form" @submit.prevent="startConnection">
@@ -846,14 +874,14 @@ function finish() {
                   <AppButton v-if="isAccountSetup" class="text-action" @click="cancelAccountSetup" variant="ghost" size="sm">{{ $t('common.cancel') }}</AppButton>
                   <AppButton v-if="!isAccountSetup" class="text-action" @click="skipAccount" variant="ghost" size="sm">{{ $t('onboarding.account.later') }}</AppButton>
                   <AppButton type="submit" class="primary-action" :disabled="!canStart || busy" variant="primary" size="sm">
-                    {{ usesPassword ? $t('onboarding.account.connectAuto') : $t('onboarding.account.signInSecurely') }} <span>→</span>
+                    {{ usesPassword ? $t('onboarding.account.connectAuto') : $t('onboarding.account.signInSecurely') }} <AppIcon size="sm" :icon="ArrowRight" />
                   </AppButton>
                 </div>
               </form>
             </div>
 
             <div v-else-if="step === 2" key="discovery" class="panel discovery-panel">
-              <h2>{{ busy ? $t('onboarding.connection.checking', { domain: emailDomain || $t('onboarding.connection.fallbackDomain') }) : failedRequiredServices.length ? $t('onboarding.connection.missing') : $t('onboarding.connection.ready') }}</h2>
+              <h2 tabindex="-1">{{ busy ? $t('onboarding.connection.checking', { domain: emailDomain || $t('onboarding.connection.fallbackDomain') }) : failedRequiredServices.length ? $t('onboarding.connection.missing') : $t('onboarding.connection.ready') }}</h2>
               <p v-if="resuming" class="panel-copy">{{ $t('onboarding.connection.resuming') }}</p>
               <p v-if="!busy && failedRequiredServices.length" class="panel-copy">
                 {{ $t('onboarding.connection.missingCopy') }}
@@ -919,6 +947,20 @@ function finish() {
                   <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="incomingPort" inputmode="numeric"></label>
                   <label><span>{{ $t('onboarding.connection.smtpHost') }}</span><input v-model="smtpHost" autocomplete="off"></label>
                   <label class="port-field"><span>{{ $t('onboarding.connection.port') }}</span><input v-model="smtpPort" inputmode="numeric"></label>
+                  <label class="security-field"><span>{{ $t('onboarding.connection.incomingSecurity') }}</span>
+                    <select v-model="incomingSecurity">
+                      <option value="">{{ $t('onboarding.connection.securityAuto') }}</option>
+                      <option value="implicit">{{ $t('onboarding.connection.securityImplicit') }}</option>
+                      <option value="starttls">{{ $t('onboarding.connection.securityStarttls') }}</option>
+                    </select>
+                  </label>
+                  <label class="security-field"><span>{{ $t('onboarding.connection.smtpSecurity') }}</span>
+                    <select v-model="smtpSecurity">
+                      <option value="">{{ $t('onboarding.connection.securityAuto') }}</option>
+                      <option value="implicit">{{ $t('onboarding.connection.securityImplicit') }}</option>
+                      <option value="starttls">{{ $t('onboarding.connection.securityStarttls') }}</option>
+                    </select>
+                  </label>
                 </div>
                 <p v-if="errorMessage" class="inline-error" role="alert">{{ errorMessage }}</p>
                 <details v-if="errorDetail" class="error-detail">
@@ -938,7 +980,7 @@ function finish() {
                     >
                       {{ testBusy ? $t('onboarding.connection.testing') : $t('onboarding.connection.test') }}
                     </AppButton>
-                    <AppButton class="primary-action compact" :disabled="testBusy" @click="runDiscovery(true)" variant="primary" size="sm">{{ $t('onboarding.connection.recheck') }} <span>↻</span></AppButton>
+                    <AppButton class="primary-action compact" :disabled="testBusy" @click="runDiscovery(true)" variant="primary" size="sm">{{ $t('onboarding.connection.recheck') }} <AppIcon size="sm" :icon="RotateCw" /></AppButton>
                   </span>
                 </div>
                 <AppButton v-if="pendingReceiveOnly" :disabled="testBusy" variant="secondary" size="sm" @click="continueReceiveOnly()">
@@ -949,7 +991,7 @@ function finish() {
             </div>
 
             <div v-else-if="step === 3" key="preferences" class="panel preferences-panel">
-              <h2>{{ $t('onboarding.preferences.heading') }}</h2>
+              <h2 tabindex="-1">{{ $t('onboarding.preferences.heading') }}</h2>
               <p class="panel-copy">{{ $t('onboarding.preferences.copy') }}</p>
 
               <div class="preference-section">
@@ -972,21 +1014,21 @@ function finish() {
                 />
               </div>
 
-              <div class="actions-row end"><AppButton class="primary-action" @click="next" variant="primary" size="sm">{{ $t('common.next') }} <span>→</span></AppButton></div>
+              <div class="actions-row end"><AppButton class="primary-action" @click="next" variant="primary" size="sm">{{ $t('common.next') }} <AppIcon size="sm" :icon="ArrowRight" /></AppButton></div>
             </div>
 
             <div v-else key="ready" class="panel ready-panel">
-              <div class="ready-seal"><span>✓</span></div>
-              <h2>{{ connectedEmail ? $t('onboarding.ready.accountTitle') : $t('onboarding.ready.title') }}</h2>
+              <div class="ready-seal"><span><AppIcon size="lg" :icon="Check" /></span></div>
+              <h2 tabindex="-1">{{ connectedEmail ? $t('onboarding.ready.accountTitle') : $t('onboarding.ready.title') }}</h2>
               <p class="panel-copy">{{ connectedEmail ? $t('onboarding.ready.accountCopy') : $t('onboarding.ready.copy') }}</p>
 
               <div v-if="connectedEmail" class="completion-card">
                 <div class="completion-account"><span>{{ connectedEmail.charAt(0).toUpperCase() }}</span><div><strong>{{ connectedEmail }}</strong><small>{{ completionSummary }}</small></div></div>
-                <div v-if="connectedServices.length > 0" class="completion-checks"><span v-for="service in connectedServices" :key="service.kind">✓ {{ service.label }}</span></div>
+                <div v-if="connectedServices.length > 0" class="completion-checks"><span v-for="service in connectedServices" :key="service.kind"><AppIcon size="sm" :icon="Check" /> {{ service.label }}</span></div>
               </div>
 
               <div class="ready-actions">
-                <AppButton class="primary-action launch" @click="finish" variant="primary" size="sm">{{ isAccountSetup ? $t('onboarding.ready.toAccounts') : $t('onboarding.ready.openSatchel') }} <span>→</span></AppButton>
+                <AppButton class="primary-action launch" @click="finish" variant="primary" size="sm">{{ isAccountSetup ? $t('onboarding.ready.toAccounts') : $t('onboarding.ready.openSatchel') }} <AppIcon size="sm" :icon="ArrowRight" /></AppButton>
                 <AppButton v-if="hasTauri && !isAccountSetup" class="text-action" :disabled="contacts.avatarSyncRunning" @click="importContactPhotos" variant="ghost" size="sm">
                   {{ contacts.avatarSyncRunning ? $t('onboarding.ready.importingPhotos') : $t('onboarding.ready.importPhotos') }}
                 </AppButton>
@@ -1015,13 +1057,13 @@ function finish() {
 }
 
 .account-setup-shell {
-  background: color-mix(in srgb, rgb(5 10 18) 74%, transparent);
+  background: var(--bg-backdrop);
   backdrop-filter: blur(12px) saturate(.86);
 }
 
 .account-setup-shell .wizard-frame {
   min-height: min(620px, calc(100vh - 72px));
-  box-shadow: 0 42px 120px rgb(0 0 0 / .5), inset 0 1px rgb(255 255 255 / .04);
+  box-shadow: var(--shadow-lg), inset 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
 
 .backdrop-grid {
@@ -1048,7 +1090,7 @@ function finish() {
   border: 1px solid color-mix(in srgb, var(--border-color) 82%, var(--accent-primary));
   border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
-  box-shadow: 0 36px 100px rgb(0 0 0 / .32), inset 0 1px rgb(255 255 255 / .035);
+  box-shadow: var(--shadow-lg), inset 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent);
   backdrop-filter: blur(24px);
 }
 
@@ -1081,8 +1123,8 @@ function finish() {
 }
 
 .brand-mark { display: flex; align-items: center; gap: 11px; font-weight: var(--weight-bold); letter-spacing: -.02em; }
-.brand-glyph { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px 9px 9px 3px; color: var(--text-on-accent); background: linear-gradient(145deg, var(--accent-primary), color-mix(in srgb, var(--accent-primary) 55%, var(--accent-cyan))); box-shadow: 0 7px 22px color-mix(in srgb, var(--accent-primary) 28%, transparent); }
-.brand-word { font-size: 16px; }
+.brand-glyph { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--radius-sm) var(--radius-sm) var(--radius-sm) var(--radius-xs); color: var(--text-on-accent); background: linear-gradient(145deg, var(--accent-primary), color-mix(in srgb, var(--accent-primary) 55%, var(--accent-cyan))); box-shadow: 0 7px 22px color-mix(in srgb, var(--accent-primary) 28%, transparent); }
+.brand-word { font-size: var(--font-size-xl); }
 
 .step-list { display: grid; gap: 0; margin: 72px 0 0; padding: 0; list-style: none; }
 .step-list li { position: relative; display: flex; align-items: center; gap: 12px; min-height: 52px; color: var(--text-tertiary); font-size: var(--font-size-sm); transition: color var(--duration-slow) var(--ease-out); }
@@ -1091,22 +1133,21 @@ function finish() {
 .step-list li.active { color: var(--text-primary); font-weight: var(--weight-semibold); }
 .step-list li.done { color: var(--text-secondary); }
 .step-index { position: relative; z-index: 1; display: grid; place-items: center; width: 29px; height: 29px; flex: 0 0 29px; border: 1px solid var(--border-color); border-radius: 50%; background: var(--bg-raised); color: var(--text-tertiary); font-size: var(--font-size-2xs); }
-.active .step-index { border-color: var(--accent-primary); color: var(--accent-primary); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-primary) 10%, transparent); }
-.done .step-index { border-color: color-mix(in srgb, var(--accent-primary) 60%, transparent); color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-raised)); }
+.active .step-index { border-color: var(--accent-primary); color: var(--text-accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-primary) 10%, transparent); }
+.done .step-index { border-color: color-mix(in srgb, var(--accent-primary) 60%, transparent); color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-raised)); }
 
 .privacy-note { display: flex; gap: 9px; margin-top: auto; color: var(--text-tertiary); font-size: var(--font-size-3xs); line-height: 1.45; }
 .privacy-note svg { flex: 0 0 auto; margin-top: 1px; color: var(--accent-green); }
 
 .wizard-content { position: relative; display: grid; min-width: 0; padding: 68px 74px 54px; }
 .progress-track { position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--border-color-muted); }
-.progress-fill { height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--accent-primary), var(--accent-cyan)); transition: width var(--duration-slow) var(--ease-out); }
+.progress-fill { height: 100%; border-radius: var(--radius-full); background: linear-gradient(90deg, var(--accent-primary), var(--accent-cyan)); transition: width var(--duration-slow) var(--ease-out); }
 .panel { align-self: center; width: 100%; max-width: 570px; margin: auto; }
-h2 { margin: 0; color: var(--text-primary); font-size: 25px; font-weight: var(--weight-strong); letter-spacing: -.03em; line-height: 1.2; }
+h2 { margin: 0; color: var(--text-primary); font-size: var(--font-size-2xl); font-weight: var(--weight-strong); letter-spacing: -.03em; line-height: 1.2; }
 .panel-copy { max-width: 510px; margin: 9px 0 24px; color: var(--text-secondary); font-size: var(--font-size-sm); line-height: 1.6; }
 
 button, input { font-family: inherit; }
 button { color: inherit; }
-.primary-action span { font-size: 16px; font-weight: var(--weight-regular); }
 
 /* The panel copy used to carry this gap; the headline now sits on the form. */
 .identity-form { display: grid; gap: 15px; margin-top: 24px; }
@@ -1135,7 +1176,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .service-map.scanning::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--accent-primary) 8%, transparent), transparent 65%); transform: translateX(-100%); animation: scan 2s infinite; }
 @keyframes scan { to { transform: translateX(100%); } }
 .service-origin { position: relative; z-index: 1; display: grid; justify-items: center; gap: 8px; }
-.service-origin > span { display: grid; place-items: center; width: 54px; height: 54px; border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--border-color)); border-radius: 17px 17px 17px 6px; color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 9%, var(--bg-base)); font-size: 21px; font-weight: var(--weight-strong); }
+.service-origin > span { display: grid; place-items: center; width: 54px; height: 54px; border: 1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--border-color)); border-radius: var(--radius-md) var(--radius-md) var(--radius-md) var(--radius-xs); color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 9%, var(--bg-base)); font-size: var(--font-size-2xl); font-weight: var(--weight-strong); }
 .service-origin small { max-width: 100px; overflow: hidden; color: var(--text-tertiary); text-overflow: ellipsis; font-size: var(--font-size-3xs); white-space: nowrap; }
 .service-line { position: absolute; left: 100px; top: 50%; width: 78px; height: 1px; background: linear-gradient(90deg, var(--accent-primary), var(--border-color)); }
 .service-list { display: grid; gap: 7px; }
@@ -1145,7 +1186,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .needs_input .service-state { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, transparent); }
 .not_found { opacity: .62; }
 .not_found .service-state { color: var(--text-tertiary); background: var(--bg-overlay); }
-.checking .service-state { color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); }
+.checking .service-state { color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); }
 .service-name { display: grid; gap: 2px; min-width: 0; }
 .service-name strong { font-size: var(--font-size-3xs); font-weight: var(--weight-semibold); }
 .service-name small { max-width: 275px; overflow: hidden; color: var(--text-tertiary); text-overflow: ellipsis; font-size: var(--font-size-3xs); white-space: nowrap; }
@@ -1161,7 +1202,9 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .manual-grid { display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 10px; }
 .manual-grid--wide { grid-template-columns: minmax(0, 1fr); }
 .manual-grid label { display: grid; gap: 5px; }
-.manual-grid input { padding: 9px 10px; font-size: var(--font-size-2xs); }
+.manual-grid input, .manual-grid select { padding: var(--space-2-5) var(--space-2-5); font-size: var(--font-size-2xs); }
+.manual-grid select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: var(--radius-sm); color: var(--text-primary); background: color-mix(in srgb, var(--bg-base) 62%, transparent); }
+.manual-grid .security-field { grid-column: 1 / -1; }
 .manual-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .manual-buttons { display: flex; align-items: center; gap: 8px; }
 .inline-success { margin-top: 11px; color: var(--accent-green); font-size: var(--font-size-2xs); }
@@ -1176,12 +1219,12 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .theme-preview { position: relative; display: block; height: 48px; overflow: hidden; border-radius: var(--radius-xs); }
 /* Both swatches show at once in the theme picker, so neither may follow the
    active theme — hard-coded on purpose, not a missing token. */
-.theme-preview.dark { background: #141922; border: 1px solid #293140; }
-.theme-preview.light { background: #f2f3f5; border: 1px solid #d9dce2; }
-.theme-preview::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 26%; background: color-mix(in srgb, var(--accent-primary) 12%, #11151d); }
-.theme-preview.light::before { background: #e3e6eb; }
-.theme-preview i { position: relative; display: block; width: 48%; height: 3px; margin: 9px 0 0 38%; border-radius: 3px; background: #536073; }
-.theme-preview.light i { background: #b3b7bf; }
+.theme-preview.dark { background: var(--preview-dark-bg); border: 1px solid var(--preview-dark-edge); }
+.theme-preview.light { background: var(--preview-light-bg); border: 1px solid var(--preview-light-edge); }
+.theme-preview::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 26%; background: color-mix(in srgb, var(--accent-primary) 12%, var(--preview-dark-rail)); }
+.theme-preview.light::before { background: var(--preview-light-rail); }
+.theme-preview i { position: relative; display: block; width: 48%; height: 3px; margin: 9px 0 0 38%; border-radius: var(--radius-full); background: var(--preview-dark-ink); }
+.theme-preview.light i { background: var(--preview-light-ink); }
 .theme-preview i:nth-child(2) { width: 33%; }
 .preference-toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; margin-top: 16px; padding: 16px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-raised); text-align: left; }
 .preference-toggle > span:first-child { display: grid; gap: 5px; }
@@ -1191,16 +1234,16 @@ kbd { padding: 1px 4px; border: 1px solid var(--border-color); border-radius: va
 
 .ready-panel { text-align: center; }
 .ready-seal { display: grid; place-items: center; width: 72px; height: 72px; margin: 0 auto 22px; border: 1px solid color-mix(in srgb, var(--accent-green) 34%, transparent); border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent-green) 15%, transparent), transparent 70%); box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent-green) 4%, transparent); }
-.ready-seal span { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 11%, transparent); font-size: 18px; }
+.ready-seal span { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 11%, transparent); }
 .ready-panel .panel-copy { margin-right: auto; margin-left: auto; }
 .completion-card { margin: 27px auto 24px; padding: 15px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-raised); text-align: left; }
 .completion-account { display: flex; align-items: center; gap: 11px; }
-.completion-account > span { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 10px 10px 10px 4px; color: var(--accent-primary); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); font-weight: var(--weight-bold); }
+.completion-account > span { display: grid; place-items: center; width: 35px; height: 35px; border-radius: var(--radius-sm) var(--radius-sm) var(--radius-sm) var(--radius-xs); color: var(--text-accent); background: color-mix(in srgb, var(--accent-primary) 10%, transparent); font-weight: var(--weight-bold); }
 .completion-account > div { display: grid; gap: 3px; }
 .completion-account strong { font-size: var(--font-size-2xs); }
 .completion-account small { color: var(--text-tertiary); font-size: var(--font-size-3xs); }
 .completion-checks { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border-color-muted); }
-.completion-checks span { color: var(--accent-green); font-size: var(--font-size-3xs); }
+.completion-checks span { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--accent-green); font-size: var(--font-size-3xs); }
 .ready-actions { display: grid; justify-items: center; gap: 10px; }
 .ready-actions small { color: var(--text-tertiary); font-size: var(--font-size-3xs); }
 .launch { min-width: 170px; }

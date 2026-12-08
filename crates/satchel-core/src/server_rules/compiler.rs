@@ -257,9 +257,10 @@ pub fn compile_rule_for(rule: &RuleSpec, target: &Target<'_>) -> RuleCompilation
     let Some(config) = config.as_object() else {
         return RuleCompilation::Local(LocalReason::Invalid);
     };
-    let Ok(actions) = serde_json::from_str::<Vec<String>>(&rule.actions) else {
+    let Ok(mut actions) = serde_json::from_str::<Vec<String>>(&rule.actions) else {
         return RuleCompilation::Local(LocalReason::Invalid);
     };
+    actions.retain(|action| !crate::rules::is_removed_action(action));
 
     let mut requires = BTreeSet::new();
     let mut tests = Vec::new();

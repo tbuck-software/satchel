@@ -38,8 +38,7 @@
     {
       "identifier": "fs:scope",
       "allow": [
-        "$APPDATA/satchel/attachments/**",
-        "$APPCACHE/satchel-transfer-*"
+        "$APPDATA/satchel/attachments/**"
       ],
       "deny": [
         "$APPDATA/satchel/.env",

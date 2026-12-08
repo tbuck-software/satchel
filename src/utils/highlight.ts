@@ -52,10 +52,27 @@ export function stripHighlight(raw: string): string {
 
 /** Presentation only: operators still go unchanged to the backend parser. */
 export function searchHighlightTerms(query: string): string[] {
-  return (query.match(/(?:[^\s"]*"[^"]*"|\S+)/g) ?? []).flatMap((token) => {
-    if (token.startsWith('-')) return [];
-    if (token.includes(':') && !token.startsWith('subject:')) return [];
-    const text = token.replace(/^subject:/, '').replace(/"/g, '').replace(/\*$/, '');
+  // One entry per open group; true when the group is negated, `-( … )`.
+  const groups: boolean[] = [];
+  return (query.match(/(?:[^\s"]*"[^"]*"|\S+)/g) ?? []).flatMap((raw) => {
+    let rest = raw;
+    for (;;) {
+      const negated = rest.startsWith('-(');
+      if (!negated && !rest.startsWith('(')) break;
+      groups.push(negated || groups.some(Boolean));
+      rest = rest.slice(negated ? 2 : 1);
+    }
+    const excluded = groups.some(Boolean) || raw.startsWith('-');
+    // Only a `)` that closes an open group is a delimiter; `f(x)` keeps its own.
+    if (((rest.match(/"/g) ?? []).length % 2) === 0) {
+      while (groups.length > 0 && rest.endsWith(')')) {
+        groups.pop();
+        rest = rest.slice(0, -1);
+      }
+    }
+    if (excluded || !rest || rest === 'OR') return [];
+    if (rest.includes(':') && !rest.startsWith('subject:')) return [];
+    const text = rest.replace(/^subject:/, '').replace(/"/g, '').replace(/\*$/, '');
     return text ? [text] : [];
   });
 }

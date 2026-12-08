@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { ChevronLeft, ChevronRight, Plus, Upload } from 'lucide';
 import { useInvitesStore } from '@/stores/invites';
 import { useAccountsStore } from '@/stores/accounts';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useUiStore } from '@/stores/ui';
+import { useSettingsStore } from '@/stores/settings';
+import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
+import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
+import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
+import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
 import { inviteAcceptsResponse, isWholeInviteSeries } from '@/utils/inviteMethods';
+import { focusedItem } from '@/utils/calendarFocus';
 import {
   addDays,
   addMonths,
@@ -35,6 +41,7 @@ import CalendarWeekGrid from '@/components/calendar/CalendarWeekGrid.vue';
 import CalendarPopover from '@/components/calendar/CalendarPopover.vue';
 import EventDetailsPopover from '@/components/calendar/EventDetailsPopover.vue';
 import QuickCreatePopover from '@/components/calendar/QuickCreatePopover.vue';
+import RecurrenceScopeDialog from '@/components/calendar/RecurrenceScopeDialog.vue';
 import EventEditorDialog, {
   type EventEditorPayload,
 } from '@/components/calendar/EventEditorDialog.vue';
@@ -59,9 +66,12 @@ const calendarUi = useCalendarUiStore();
 const toast = useToast();
 const { ask } = useConfirm();
 const confirmSeries = useInviteSeriesConfirm();
+const scopeQuestion = useRecurrenceScope();
 
 const viewMode = computed(() => calendarUi.viewMode);
 const ui = useUiStore();
+const settings = useSettingsStore();
+const calendarDefaults = useCalendarDefaultsStore();
 /** The phone's month: a compact grid plus the picked day's agenda below it. */
 const phoneMonth = computed(() => ui.isMobile && viewMode.value === 'month');
 const agendaDays = computed(() => [anchor.value]);
@@ -181,6 +191,7 @@ function newEvent() {
   at.setMinutes(0, 0, 0);
   at.setHours(at.getHours() + 1);
   editorDraft.value = emptyDraft(at);
+  void refreshWriteGrant(editorAccountId.value);
 }
 
 function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
@@ -190,12 +201,14 @@ function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
 
 function createAt(date: Date, anchorBox: AnchorBox) {
   selected.value = null;
+  void refreshWriteGrant(newEventAccountId.value);
   quick.value = { draft: emptyDraft(date), anchor: anchorBox };
 }
 
 function editItem(item: CalendarItem) {
   selected.value = null;
   editorDraft.value = draftFromItem(item);
+  void refreshWriteGrant(editorAccountId.value);
 }
 
 async function quickSave(title: string) {
@@ -212,6 +225,9 @@ async function quickSave(title: string) {
     endsAt: draft.end.toISOString(),
     attendees: [],
     sendInvites: false,
+    reminders: calendarDefaults.defaultReminder === null ? [] : [calendarDefaults.defaultReminder],
+    recurrence: null,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
   if (saved && quick.value === current) quick.value = null;
 }
@@ -240,11 +256,30 @@ async function respond(item: CalendarItem, response: 'accepted' | 'declined' | '
     tentative: t('calendar.toast.tentative'),
   } as const;
   try {
-    await invites.respond(item.id, response);
+    if (item.kind === 'event') await respondToEventWithGrant(item.id, response);
+    else await invites.respond(item.id, response);
     selected.value = null;
     toast.success(labels[response]);
   } catch (err) {
-    toast.error(t('calendar.toast.rsvpFailed', { error: err instanceof Error ? err.message : err }));
+    await reloadAfterRemoteConflict(err);
+    toast.error(t('calendar.toast.rsvpFailed', { error: backendErrorLabel(err) }));
+  }
+}
+
+/** An answer that finds Google write access missing offers the consent, then retries once. */
+async function respondToEventWithGrant(id: string, response: 'accepted' | 'declined' | 'tentative') {
+  try {
+    await invites.respondToEvent(id, response);
+  } catch (err) {
+    const accountId = invites.events.find((event) => event.id === id)?.account_id;
+    if (backendErrorKey(err) !== WRITE_ACCESS_MISSING || !accountId) throw err;
+    const confirmed = await ask({
+      title: t('calendar.writeAccess.confirmTitle'),
+      body: t('calendar.writeAccess.confirmBody'),
+      confirmLabel: t('calendar.writeAccess.grant'),
+    });
+    if (!confirmed || !await grantWriteAccess(accountId)) throw err;
+    await invites.respondToEvent(id, response);
   }
 }
 
@@ -254,7 +289,7 @@ async function respondUndated(inviteId: string, response: 'accepted' | 'declined
     await invites.respond(inviteId, response);
     toast.success(t('calendar.toast.rsvpSent'));
   } catch (err) {
-    toast.error(t('calendar.toast.rsvpFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.rsvpFailed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -263,33 +298,139 @@ async function removeItem(item: CalendarItem) {
   // question and comes back if the answer is no.
   const shown = selected.value;
   selected.value = null;
-  const confirmed = await ask({
-    title: t('calendar.event.deleteConfirmTitle'),
-    body: t(deleteConfirmKey(item)),
-    detail: item.title,
-    confirmLabel: t('calendar.event.delete'),
-    tone: 'danger',
-  });
-  if (!confirmed) {
-    selected.value = shown;
-    return;
+  // One occurrence of a series asks which part to delete instead of yes/no.
+  let scope: RecurrenceScope | undefined;
+  if (item.occurrence) {
+    const picked = await scopeQuestion.ask('delete', invites.events.find((event) => event.id === item.id)?.source);
+    if (!picked) {
+      selected.value = shown;
+      return;
+    }
+    scope = picked;
+  } else {
+    const confirmed = await ask({
+      title: t('calendar.event.deleteConfirmTitle'),
+      body: t(deleteConfirmKey(item)),
+      detail: item.title,
+      confirmLabel: t('calendar.event.delete'),
+      tone: 'danger',
+    });
+    if (!confirmed) {
+      selected.value = shown;
+      return;
+    }
   }
   try {
-    await invites.deleteEvent(item.id);
+    await deleteWithGrant(item, scope);
     selected.value = null;
     toast.success(t('calendar.toast.eventDeleted'));
   } catch (err) {
     await reloadAfterRemoteConflict(err);
-    toast.error(t('calendar.toast.deleteFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.deleteFailed', { error: backendErrorLabel(err) }));
   }
 }
 
+const WRITE_ACCESS_MISSING = 'backend.errors.googleCalendarWriteAccessMissing';
+
+/** Google write access, per account: true once the grant is known to exist. */
+const writeGranted = ref<Record<string, boolean>>({});
+
+function isGoogleCalendarAccount(accountId: string | null | undefined): boolean {
+  return Boolean(accountId) && invites.sources.some(
+    (source) => source.source === 'google' && source.account_id === accountId);
+}
+
+async function refreshWriteGrant(accountId: string | null | undefined) {
+  if (!accountId || !isGoogleCalendarAccount(accountId) || writeGranted.value[accountId] !== undefined) return;
+  try {
+    writeGranted.value = { ...writeGranted.value, [accountId]: await calendarWriteGranted(accountId) };
+  } catch {
+    // Unknown stays unknown; a refused write reports the missing grant itself.
+  }
+}
+
+/** Run the Google consent for calendar write access; true once it is granted. */
+async function grantWriteAccess(accountId: string): Promise<boolean> {
+  try {
+    await accounts.startReauth(accountId, 'calendar_write');
+    writeGranted.value = { ...writeGranted.value, [accountId]: true };
+    toast.success(t('calendar.writeAccess.granted'));
+    return true;
+  } catch (err) {
+    toast.error(t('calendar.writeAccess.failed', { error: backendErrorLabel(err) }));
+    return false;
+  }
+}
+
+/** A delete that finds Google write access missing offers the consent, then retries once. */
+async function deleteWithGrant(item: CalendarItem, scope: RecurrenceScope | undefined) {
+  try {
+    await invites.deleteEvent(item.id, scope);
+  } catch (err) {
+    const accountId = invites.events.find((event) => event.id === item.id)?.account_id;
+    if (backendErrorKey(err) !== WRITE_ACCESS_MISSING || !accountId) throw err;
+    const confirmed = await ask({
+      title: t('calendar.writeAccess.confirmTitle'),
+      body: t('calendar.writeAccess.confirmBody'),
+      confirmLabel: t('calendar.writeAccess.grant'),
+    });
+    if (!confirmed || !await grantWriteAccess(accountId)) throw err;
+    await invites.deleteEvent(item.id, scope);
+  }
+  // A series delete removes more rows than the one asked for.
+  if (scope && scope !== 'this') await invites.load();
+}
+
+const writeAccessMissing = computed(() => {
+  const accountId = editorAccountId.value;
+  return Boolean(editorDraft.value) && Boolean(accountId) && isGoogleCalendarAccount(accountId)
+    && writeGranted.value[accountId!] === false;
+});
+
+const quickWriteAccessMissing = computed(() => {
+  const accountId = newEventAccountId.value;
+  return Boolean(quick.value) && Boolean(accountId) && isGoogleCalendarAccount(accountId)
+    && writeGranted.value[accountId!] === false;
+});
+
+async function grantFromQuick() {
+  const accountId = newEventAccountId.value;
+  if (accountId) await grantWriteAccess(accountId);
+}
+
+async function grantFromEditor() {
+  const accountId = editorAccountId.value;
+  if (accountId) await grantWriteAccess(accountId);
+}
+
+// A reminder opened from its notification: show that event's day and card.
+watch(() => calendarUi.focusEventId, (id) => {
+  if (id) void showFocusedEvent(id);
+}, { immediate: true });
+
+watch(() => invites.events, () => {
+  if (calendarUi.focusEventId) void showFocusedEvent(calendarUi.focusEventId);
+});
+
+async function showFocusedEvent(id: string) {
+  // An imported invitation reminds too, and it is an item of its own kind.
+  const found = focusedItem(allItems.value, id, calendarUi.focusStartsAt);
+  if (!found) return;
+  calendarUi.focusEvent(null);
+  calendarUi.setAnchor(found.day);
+  if (viewMode.value === 'month') setViewMode('day');
+  await nextTick();
+  const width = window.innerWidth;
+  selected.value = { item: found.item, anchor: { left: width / 2 - 20, right: width / 2 + 20, top: 140, bottom: 160 } };
+}
+
 /**
- * The backend refreshed the account's Outlook calendar before it refused the
+ * The backend refreshed the account's Outlook or Google calendar before it refused the
  * write; show that version, so reopening the event retries against it.
  */
 async function reloadAfterRemoteConflict(err: unknown) {
-  if (backendErrorKey(err) !== 'backend.errors.outlookEventChangedRemotely') return;
+  const key = backendErrorKey(err);
+  if (key !== 'backend.errors.outlookEventChangedRemotely' && key !== 'backend.errors.googleEventChangedRemotely') return;
   try {
     await invites.load();
   } catch {
@@ -303,13 +444,13 @@ const newEventAccountId = computed(() =>
   accounts.emailAccounts[0]?.id);
 
 /**
- * New events of a connected Outlook calendar keep their guests only with
- * invitations on: Exchange mails everyone on an event's list.
+ * New events of a connected Outlook or Google calendar keep their guests only
+ * with invitations on: both mail everyone on an event's list.
  */
 const guestsNeedInvites = computed(() => {
   const accountId = newEventAccountId.value;
   return Boolean(accountId) && invites.sources.some(
-    (source) => source.source === 'outlook' && source.account_id === accountId);
+    (source) => (source.source === 'outlook' || source.source === 'google') && source.account_id === accountId);
 });
 
 /** The account the open editor's event belongs to, or goes to when new. */
@@ -332,9 +473,16 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
     toast.error(t('calendar.toast.noAccount'));
     return false;
   }
+  // One occurrence of a series asks which part the change reaches.
+  let scope: RecurrenceScope = 'this';
+  if (payload.id && draft?.occurrence) {
+    const picked = await scopeQuestion.ask('edit', invites.events.find((event) => event.id === payload.id)?.source);
+    if (!picked) return false;
+    scope = picked;
+  }
   saving.value = true;
   try {
-    await invites.createEvent({
+    const write = () => invites.createEvent({
       id: payload.id,
       expectedUpdatedAt: payload.expectedUpdatedAt,
       accountId,
@@ -346,13 +494,37 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
       allDay: payload.allDay,
       attendees: payload.attendees,
       sendInvites: payload.sendInvites,
+      scope,
+      reminders: payload.reminders,
+      recurrence: payload.recurrence,
+      timeZone: payload.timeZone,
     });
+    try {
+      await write();
+    } catch (err) {
+      // The draft stays; with consent the same write is sent once more.
+      if (backendErrorKey(err) !== WRITE_ACCESS_MISSING) throw err;
+      writeGranted.value = { ...writeGranted.value, [accountId]: false };
+      const confirmed = await ask({
+        title: t('calendar.writeAccess.confirmTitle'),
+        body: t('calendar.writeAccess.confirmBody'),
+        confirmLabel: t('calendar.writeAccess.grant'),
+      });
+      if (!confirmed || !await grantWriteAccess(accountId)) throw err;
+      await write();
+    }
+    // A series write moves rows beyond the returned one.
+    if (payload.recurrence || (scope && scope !== 'this') || payload.id?.includes('#occ:')) await invites.load();
     if (editorDraft.value === draft) editorDraft.value = null;
     toast.success(t(payload.id ? 'calendar.toast.eventUpdated' : 'calendar.toast.eventCreated'));
     return true;
   } catch (err) {
     await reloadAfterRemoteConflict(err);
-    toast.error(t('calendar.toast.saveFailed', { error: err instanceof Error ? err.message : err }));
+    // The editor stays open; its banner offers the Google consent.
+    if (backendErrorKey(err) === WRITE_ACCESS_MISSING) {
+      writeGranted.value = { ...writeGranted.value, [accountId]: false };
+    }
+    toast.error(t('calendar.toast.saveFailed', { error: backendErrorLabel(err) }));
     return false;
   } finally {
     saving.value = false;
@@ -365,7 +537,7 @@ async function importIcsFile(file: File) {
     const invite = await invites.importIcs({ raw, sourceFilename: file.name });
     toast.success(t('calendar.toast.imported', { name: invite.summary || invite.uid }));
   } catch (err) {
-    toast.error(t('calendar.toast.importFailed', { error: err instanceof Error ? err.message : err }));
+    toast.error(t('calendar.toast.importFailed', { error: backendErrorLabel(err) }));
   }
 }
 
@@ -377,23 +549,17 @@ function onFiles(event: Event) {
   target.value = '';
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  const tag = el.tagName?.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
-}
-
 function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  // Covers dialogs, the composer, text fields, chords and an armed `g` sequence.
+  if (pageKeyBlocked(event)) return;
   if (selected.value || quick.value || editorDraft.value) return;
-  if (isEditableTarget(event.target)) return;
-  if (event.key === 't') goToday();
+  const letters = settings.singleKeyShortcuts;
+  if (event.key === 't' && letters) goToday();
   else if (event.key === 'ArrowLeft') navigate(-1);
   else if (event.key === 'ArrowRight') navigate(1);
-  else if (event.key === '1') setViewMode('month');
-  else if (event.key === '2') setViewMode('week');
-  else if (event.key === '3') setViewMode('day');
+  else if (event.key === '1' && letters) setViewMode('month');
+  else if (event.key === '2' && letters) setViewMode('week');
+  else if (event.key === '3' && letters) setViewMode('day');
   else return;
   event.preventDefault();
 }
@@ -535,8 +701,10 @@ function onKeydown(event: KeyboardEvent) {
         :key="quick.draft.start.getTime()"
         :draft="quick.draft"
         :saving="saving"
+        :write-access-missing="quickWriteAccessMissing"
         @save="quickSave"
         @more="quickMore"
+        @grant-write="grantFromQuick"
       />
     </CalendarPopover>
     <EventEditorDialog
@@ -544,9 +712,12 @@ function onKeydown(event: KeyboardEvent) {
       :saving="saving"
       :guests-need-invites="guestsNeedInvites"
       :account-id="editorAccountId"
+      :write-access-missing="writeAccessMissing"
       @close="editorDraft = null"
       @save="saveEvent"
+      @grant-write="grantFromEditor"
     />
+    <RecurrenceScopeDialog />
   </section>
 </template>
 

@@ -15,6 +15,17 @@ const ACTIVATIONS: Record<LabsFlagId, () => Promise<LabsActivation>> = {
   chats: () => import('@/components/chats/activateChats'),
 };
 
+const activated = new Set<LabsFlagId>();
+const waiting = new Map<LabsFlagId, Array<() => void>>();
+
+/** Resolves once the experiment's activation has run (its route exists); never if it stays off. */
+export function whenLabsActivated(id: LabsFlagId): Promise<void> {
+  if (activated.has(id)) return Promise.resolve();
+  return new Promise((resolve) => {
+    waiting.set(id, [...(waiting.get(id) ?? []), resolve]);
+  });
+}
+
 /**
  * Runs each experiment's activation while its flag is on and undoes it when
  * the flag goes off. Returns a stop function for the app's teardown.
@@ -28,6 +39,7 @@ export function startLabsActivation(isEnabled: (id: LabsFlagId) => boolean): () 
       if (!on) {
         active.get(id)?.();
         active.delete(id);
+        activated.delete(id);
         return;
       }
       if (active.has(id)) return;
@@ -35,6 +47,9 @@ export function startLabsActivation(isEnabled: (id: LabsFlagId) => boolean): () 
         const activation = await ACTIVATIONS[id]();
         if (current !== generation || !isEnabled(id) || active.has(id)) return;
         active.set(id, activation.activate());
+        activated.add(id);
+        for (const resolve of waiting.get(id) ?? []) resolve();
+        waiting.delete(id);
       } catch (error) {
         console.warn(`labs: ${id} failed to activate`, error);
       }
@@ -44,5 +59,6 @@ export function startLabsActivation(isEnabled: (id: LabsFlagId) => boolean): () 
     for (const stop of stops) stop();
     for (const deactivate of active.values()) deactivate();
     active.clear();
+    activated.clear();
   };
 }

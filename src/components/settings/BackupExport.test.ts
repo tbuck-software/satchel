@@ -81,6 +81,7 @@ beforeEach(() => {
     encrypted_accounts: 2,
     plaintext_accounts: 0,
     master_key_present: true,
+    master_key_lost: false,
     database_bytes: 4096,
     restore_pending: false,
   });
@@ -277,6 +278,7 @@ describe('database backup section', () => {
       encrypted_accounts: 1,
       plaintext_accounts: 0,
       master_key_present: true,
+      master_key_lost: false,
       database_bytes: 1,
       restore_pending: true,
     });

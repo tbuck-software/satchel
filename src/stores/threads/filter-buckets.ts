@@ -47,10 +47,16 @@ interface ThreadSelectionBridge {
 }
 
 interface ThreadFilterDependencies {
+  /** Indexed lookup; the row list itself is only walked for projections. */
+  findThread(threadId: string): Thread | undefined;
   threads: Ref<Thread[]>;
   accounts: () => readonly Account[];
   activeAccountId: () => string;
   isAccountVisible?: (accountId: string) => boolean;
+  /** Whether an account is a feed; the Feeds list holds feed threads only. */
+  isFeedAccount?: (accountId: string) => boolean;
+  /** A feed's own choice; `undefined` until the feed list is known. */
+  feedDeliversToInbox?: (accountId: string) => boolean | undefined;
   inboxSenderBuckets: () => Record<string, InboxSenderBucket>;
   acceptedSenders: () => Record<string, true>;
   acceptedDomains: () => Record<string, true>;
@@ -134,10 +140,13 @@ export interface ThreadFilterBucketsModule {
  * its own.
  */
 export function createThreadFilterBuckets({
+  findThread,
   threads,
   accounts,
   activeAccountId,
   isAccountVisible = () => true,
+  isFeedAccount = () => false,
+  feedDeliversToInbox = () => undefined,
   inboxSenderBuckets,
   acceptedSenders,
   acceptedDomains,
@@ -216,7 +225,12 @@ export function createThreadFilterBuckets({
     if (contactEmail) return threadHasParticipant(thread, contactEmail);
 
     if (!matchesWorkflowFilter(thread.workflowState, workflowFilter.value)) return false;
-    if (!matchesMailboxFilter(thread, mailboxFilter.value)) return false;
+    // A feed's folder name says nothing about the Inbox; its delivery choice does.
+    const feedDelivery = mailboxFilter.value.kind === 'section' && mailboxFilter.value.value === 'inbox' && isFeedAccount(thread.accountId)
+      ? feedDeliversToInbox(thread.accountId)
+      : undefined;
+    if (feedDelivery === undefined ? !matchesMailboxFilter(thread, mailboxFilter.value) : !feedDelivery) return false;
+    if (mailboxFilter.value.kind === 'section' && mailboxFilter.value.value === 'feeds' && !isFeedAccount(thread.accountId)) return false;
     if (!isVisibleInCurrentScope(thread, workflowFilter.value, mailboxFilter.value)) return false;
     // Treat threads without a category as 'personal' so the personal tab feels right out of the box.
     if (categoryFilter.value !== 'all' && (thread.category ?? 'personal') !== categoryFilter.value) return false;
@@ -248,7 +262,7 @@ export function createThreadFilterBuckets({
   }
   const activeBelongsToList = computed(() => {
     const id = selection.getActiveThreadId();
-    const thread = id ? threads.value.find((row) => row.id === id) : undefined;
+    const thread = id ? findThread(id) : undefined;
     return Boolean(thread && belongsToList(
       thread,
       activeAccountId(),
@@ -268,7 +282,8 @@ export function createThreadFilterBuckets({
   const visibleThreads = computed(() => {
     const accountId = activeAccountId();
     const contactEmail = normalizedParticipantEmail(activeContactEmail.value);
-    const held = heldThreadId.value;
+    // The held id changes on every j/k; it only shapes the list once the open row left it.
+    const held = activeThreadLeftList.value ? heldThreadId.value : '';
     const visible: Thread[] = [];
 
     // This projection reruns for every mailbox mutation. Keep it to one pass:

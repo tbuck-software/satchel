@@ -1,0 +1,244 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import type { BackendSharedContent } from '@/services/backend';
+import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
+
+const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendAckPendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
+const events = vi.hoisted(() => ({ handler: null as null | (() => void), unlisten: vi.fn() }));
+vi.mock('@/services/backend', () => backend);
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (_name: string, handler: () => void) => {
+    events.handler = handler;
+    return events.unlisten;
+  }),
+}));
+vi.mock('@/i18n/runtime', () => ({
+  currentLocale: () => 'en',
+  t: (key: string, params?: Record<string, unknown>) => `${key}:${JSON.stringify(params ?? {})}`,
+}));
+
+import { installShareTarget, rejectedShareMessage, shareToComposerRequest } from './shareTarget';
+
+let tokens = 0;
+const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedContent => ({
+  token: `token-${++tokens}`,
+  subject: null,
+  text: null,
+  to: [],
+  cc: [],
+  bcc: [],
+  attachments: [],
+  rejected: [],
+  omittedFiles: 0,
+  droppedShares: 0,
+  ...overrides,
+});
+
+const file = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
+
+function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome>) {
+  const composer = useComposerStore();
+  const opened: ComposerRequest[] = [];
+  const open = composer.openWithOutcome;
+  composer.openWithOutcome = async (request) => {
+    const outcome = await open(request);
+    if (outcome === 'opened' && request) opened.push(request);
+    return outcome;
+  };
+  if (guard) composer.setReplaceGuard(guard);
+  const warn = vi.fn();
+  const install = () => installShareTarget({
+    composer,
+    afterStartup: (task) => void task(),
+    warn,
+    adoptDisposer: vi.fn(),
+  });
+  return { composer, opened, warn, install };
+}
+
+describe('share to composer draft', () => {
+  it('turns a shared link and title into body, anchor and subject', () => {
+    const request = shareToComposerRequest(share({ subject: 'Page', text: 'https://example.org/a?x=1&y=2\r\n' }));
+    expect(request).toMatchObject({ mode: 'new', subject: 'Page', body: 'https://example.org/a?x=1&y=2', unsavedBody: true });
+    expect(request.bodyHtml).toBe('<p><a href="https://example.org/a?x=1&#38;y=2">https://example.org/a?x=1&#38;y=2</a></p>');
+  });
+
+  it('never lets a hostile URL break out of the anchor, and links only http(s)', () => {
+    const hostile = shareToComposerRequest(share({ text: 'https://example.org/"onmouseover="alert(1)<script>' }));
+    expect(hostile.bodyHtml).not.toMatch(/<script|"onmouseover/);
+    expect(hostile.bodyHtml?.match(/href="[^"]*"/)).not.toBeNull();
+    for (const text of ['javascript:alert(1)', 'see https://example.org', 'mailto:a@example.org', 'plain text']) {
+      expect(shareToComposerRequest(share({ text })).bodyHtml).toBeNull();
+    }
+  });
+
+  it('keeps files as attachments and guards them as unsaved content', () => {
+    const request = shareToComposerRequest(share({ attachments: [file], to: ['a@example.org'] }));
+    expect(request.attachments).toEqual([file]);
+    expect(request.to).toEqual(['a@example.org']);
+    expect(request.unsavedBody).toBe(true);
+  });
+
+  it('names the composer limits in rejection messages', () => {
+    expect(rejectedShareMessage({ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 })).toContain('mail.attachment.tooLarge');
+    expect(rejectedShareMessage({ name: 'b', reason: 'totalExceeded', usedBytes: 19_000_000 })).toContain('mail.attachment.totalExceeded');
+    expect(rejectedShareMessage({ name: 'c', reason: 'readFailed', usedBytes: 0 })).toContain('mail.attachment.readFailed');
+  });
+});
+
+/** The native queue: peek returns the head, ack removes it, nothing else does. */
+function nativeQueue(...shares: BackendSharedContent[]) {
+  const queue = [...shares];
+  backend.backendTakePendingShare.mockImplementation(async () => queue[0] ?? null);
+  backend.backendAckPendingShare.mockImplementation(async (token: string) => {
+    const index = queue.findIndex((entry) => entry.token === token);
+    if (index >= 0) queue.splice(index, 1);
+  });
+  return queue;
+}
+
+describe('installShareTarget', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    events.handler = null;
+  });
+
+  it('opens the share that was waiting at cold start, then acknowledges it', async () => {
+    const queue = nativeQueue(share({ text: 'hi' }));
+    const { opened, install } = setup();
+    await install();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ body: 'hi' });
+    expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
+    expect(queue).toHaveLength(0);
+  });
+
+  it('opens a share that arrives while running, and each queued one in turn', async () => {
+    const queue = nativeQueue();
+    const { composer, opened, install } = setup();
+    await install();
+    expect(opened).toHaveLength(0);
+
+    queue.push(share({ text: 'one' }), share({ text: 'two' }));
+    events.handler!();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    // The second share meets the first one's composer and waits for its close.
+    composer.close();
+    await vi.waitFor(() => expect(opened).toHaveLength(2));
+    expect(opened.map((request) => request.body)).toEqual(['one', 'two']);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('holds the composer back until startup has loaded the stores', async () => {
+    nativeQueue(share({ text: 'hi' }));
+    const { composer } = setup();
+    const queued: Array<() => Promise<void>> = [];
+    const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
+    await vi.waitFor(() => expect(queued).toHaveLength(1));
+    expect(composer.isOpen).toBe(false);
+    await queued[0]!();
+    await installed;
+    expect(composer.isOpen).toBe(true);
+  });
+
+  it('acknowledges nothing while the replacement fails, and opens the same share once afterwards', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>()
+      .mockResolvedValueOnce('unsaved')
+      .mockResolvedValue('replaced');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+
+    await install();
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveLength(0);
+    expect(backend.backendAckPendingShare).not.toHaveBeenCalled();
+    expect(queue).toHaveLength(1);
+
+    events.handler!();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]).toMatchObject({ body: 'shared' });
+    expect(queue).toHaveLength(0);
+    events.handler!();
+    await vi.waitFor(() => expect(backend.backendTakePendingShare.mock.calls.length).toBeGreaterThan(2));
+    expect(opened).toHaveLength(1);
+  });
+
+  it('retries only the acknowledgement when it failed and the same share comes back', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
+    const { opened, install } = setup();
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await install();
+    expect(opened).toHaveLength(1);
+    expect(queue).toHaveLength(1);
+
+    events.handler!();
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+    expect(opened).toHaveLength(1);
+    expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves later shares in the native queue while blocked, holding nothing itself', async () => {
+    const queue = nativeQueue(share({ text: 'a' }), share({ attachments: [file] }), share({ text: 'c' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+
+    await install();
+    expect(opened).toHaveLength(0);
+    expect(queue).toHaveLength(3);
+    // Only the head was looked at.
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
+
+    guard.mockResolvedValue('replaced');
+    composer.close();
+    await vi.waitFor(() => expect(opened).toHaveLength(3));
+    expect(opened.map((request) => request.body)).toEqual(['a', '', 'c']);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('retries a blocked share when the composer closes', async () => {
+    nativeQueue(share({ attachments: [file] }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+    expect(opened).toHaveLength(0);
+
+    composer.close();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]?.attachments).toEqual([file]);
+  });
+
+  it('acknowledges a share the user chose not to replace their draft for', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+    expect(opened).toHaveLength(0);
+    expect(queue).toHaveLength(0);
+    expect(guard).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {
+    const queue = nativeQueue(share({
+      rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }],
+      omittedFiles: 3,
+      droppedShares: 2,
+    }));
+    const { composer, opened, warn, install } = setup();
+    await install();
+    expect(warn.mock.calls.map(([message]) => String(message).split(':')[0])).toEqual([
+      'mail.attachment.tooLarge',
+      'mail.attachment.shareOmitted',
+      'mail.attachment.shareDropped',
+    ]);
+    expect(opened).toHaveLength(0);
+    expect(composer.isOpen).toBe(false);
+    expect(queue).toHaveLength(0);
+  });
+});

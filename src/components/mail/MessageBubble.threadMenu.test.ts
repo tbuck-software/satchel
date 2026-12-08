@@ -142,7 +142,7 @@ describe('a message in the phone thread reader', () => {
     images!.allowSender();
     await settle();
 
-    expect(useImagePolicy().isAllowed('newsletter@metro.de')).toBe(true);
+    expect(useImagePolicy().isAllowed('newsletter@metro.de', true)).toBe(true);
     expect(bubble.find('.image-guard').exists()).toBe(false);
     expect(threadMenu.menu.value?.images).toBeNull();
   });

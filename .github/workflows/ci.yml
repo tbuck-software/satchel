@@ -20,11 +20,11 @@ jobs:
     name: Push device and relay tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Push device tests
@@ -36,10 +36,10 @@ jobs:
     name: Migration versions
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Check additive migration versions against main
@@ -54,19 +54,14 @@ jobs:
           node scripts/check-migrations.mjs "$base"
 
   frontend:
-    name: Frontend (types, unit, smoke)
+    name: Frontend (types, unit, CSP, i18n)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Isolate Playwright browser cache
-        # Other jobs on this runner may install a different Playwright version.
-        # Set this for all later steps so their cleanup cannot remove our browsers.
-        run: echo "PLAYWRIGHT_BROWSERS_PATH=${RUNNER_TEMP}/satchel-playwright-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -101,7 +96,7 @@ jobs:
       # The OAuth release regression test compiles the actual Rust build script.
       # Install its toolchain before Vitest starts its per-test timeout.
       - name: Install the pinned Rust toolchain for build-script tests
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
@@ -109,57 +104,15 @@ jobs:
       - name: Unit tests
         run: pnpm exec vitest run
 
-      - name: Install Playwright browsers
-        # WebKit as well: the mail renderer is covered in both engines because
-        # the app ships on WKWebView, where listeners inside the scriptless
-        # sandboxed mail frame never fire.
-        run: pnpm exec playwright install --with-deps chromium webkit
-
-      - name: Choose isolated Playwright ports
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const net = require('node:net');
-          const servers = [];
-          const reserve = () => new Promise((resolve, reject) => {
-            const server = net.createServer();
-            server.once('error', reject);
-            server.listen(0, '127.0.0.1', () => resolve(server));
-          });
-          (async () => {
-            try {
-              servers.push(await reserve());
-              servers.push(await reserve());
-              servers.push(await reserve());
-              const [smoke, csp, i18n] = servers.map((server) => server.address().port);
-              fs.appendFileSync(process.env.GITHUB_ENV,
-                `SATCHEL_SMOKE_PORT=${smoke}\nSATCHEL_CSP_PORT=${csp}\nSATCHEL_I18N_PORT=${i18n}\n`);
-            } finally {
-              await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-            }
-          })().catch((error) => {
-            console.error(error);
-            process.exitCode = 1;
-          });
-          NODE
-
-      - name: Smoke tests
-        run: pnpm run test:smoke
-
-      # Flaky attempts pass on retry and leave no trace in the log; keep their context.
-      - name: Keep smoke test output
-        if: always()
-        uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/playwright-setup
         with:
-          name: smoke-output
-          path: output/playwright/smoke
-          if-no-files-found: ignore
-          retention-days: 7
+          browsers: chromium webkit
 
       # Verifies the production CSP against the real build. A policy that
       # blocks the app's own assets otherwise only shows up in the desktop app.
+      # Serves the dist/ built above; `test:csp` alone would build it again.
       - name: CSP tests
-        run: pnpm run test:csp
+        run: pnpm run test:csp:run
 
       # The independent check of the split catalogue (ADR 0017): a mock
       # production build, chunks precompiled and hashed as they ship, crawled
@@ -169,7 +122,7 @@ jobs:
 
       - name: Upload Playwright artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-results
           path: |
@@ -179,6 +132,54 @@ jobs:
           # little value and consumes the account-wide Actions storage quota.
           retention-days: 1
 
+  # The browser suite is the longest job, so it runs as shards beside the
+  # frontend job. Each test builds its own page and mock backend state, so
+  # workers within a shard do not share anything but the Vite dev server.
+  smoke:
+    name: Smoke (${{ matrix.project }} ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SATCHEL_SMOKE_WORKERS: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: chromium, shard: 1/3, browsers: chromium }
+          - { project: chromium, shard: 2/3, browsers: chromium }
+          - { project: chromium, shard: 3/3, browsers: chromium }
+          - { project: webkit-mail, shard: 1/2, browsers: webkit }
+          - { project: webkit-mail, shard: 2/2, browsers: webkit }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/playwright-setup
+        with:
+          browsers: ${{ matrix.browsers }}
+
+      - name: Smoke tests
+        run: pnpm run test:smoke --project ${{ matrix.project }} --shard ${{ matrix.shard }}
+
+      # Flaky attempts pass on retry and leave no trace in the log; keep their context.
+      - name: Keep smoke test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-output-${{ matrix.project }}-${{ strategy.job-index }}
+          path: output/playwright/smoke
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The release builds the Windows installer from this frontend build. Vite
   # writes module ids with `/` there and `path` with `\`, so build-time
   # scripts that compare paths can pass on Linux and fail only in the nightly
@@ -187,9 +188,9 @@ jobs:
     name: Frontend build (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -214,8 +215,8 @@ jobs:
             runner: [windows-latest]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - name: Install Linux build dependencies
@@ -227,15 +228,18 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev
       - name: Install the pinned Rust toolchain (Linux)
         if: matrix.platform == 'Linux'
-        uses: actions-rust-lang/setup-rust-toolchain@v2
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
       - name: Verify the pinned Rust toolchain
         run: rustc --version
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target
+          # Pull requests restore main's cache; only main writes it, so the
+          # 10 GB repository quota is not spent on per-branch copies.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Compile native event handlers on both platforms, even when the full
       # backend test job runs on macOS.
       - name: Check native targets
@@ -245,9 +249,9 @@ jobs:
     name: Backend (fmt, clippy, tests)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
@@ -256,15 +260,18 @@ jobs:
       # no credential of its own. This step used to inject one; if it ever comes
       # back, the cause will be postroom turning private again.
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> target
+          # Pull requests restore main's cache; only main writes it, so the
+          # 10 GB repository quota is not spent on per-branch copies.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Install dependencies for IPC generation
         run: pnpm install --frozen-lockfile
@@ -283,10 +290,18 @@ jobs:
         # `wasm32-wasip2` components and do not link for the host.
         run: cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 
+      # The plugin runtime is off by default (ADR 0025); lint it as well.
+      - name: Clippy (plugin runtime feature)
+        run: cargo clippy -p satchel --features plugins --all-targets -- -D warnings
+
       # Required by the plugin runtime tests: they load these components through
       # wasmtime. Without them the WASM assertions would silently skip.
       - name: Build plugin components
         run: node ./scripts/build-plugins.mjs --release
+
+      # Not linted anywhere else: they build for wasm32-wasip2, not the host.
+      - name: Clippy (plugin crates)
+        run: cargo clippy -p satchel-plugin-sdk -p satchel-plugin-pgp -p satchel-plugin-auto-unsubscribe -p satchel-plugin-calendar-sync -p satchel-plugin-github-integration --target wasm32-wasip2 -- -D warnings
 
       - name: Require GnuPG interoperability path
         run: |
@@ -296,15 +311,20 @@ jobs:
 
       - name: Tests
         env:
-          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
           SATCHEL_GPG_BIN: gpg
         run: cargo test -p satchel -p satchel-core -p satchel-ipc-manifest
 
-      - name: Run a WASM plugin with the macOS release entitlements
+      # Release builds leave the plugin runtime out; this keeps its code tested.
+      - name: Tests (plugin runtime feature)
+        env:
+          SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
+        run: cargo test -p satchel --features plugins --lib
+
+      - name: Run a WASM plugin with the plugin entitlements
         env:
           SATCHEL_REQUIRE_PLUGIN_ARTIFACTS: '1'
         run: |
-          cargo test -p satchel --lib --no-run --message-format=json > "$RUNNER_TEMP/satchel-test-artifacts.jsonl"
+          cargo test -p satchel --features plugins --lib --no-run --message-format=json > "$RUNNER_TEMP/satchel-test-artifacts.jsonl"
           test_binary="$(node --input-type=module - "$RUNNER_TEMP/satchel-test-artifacts.jsonl" <<'NODE'
           import { readFileSync } from 'node:fs';
           const artifacts = readFileSync(process.argv[2], 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -313,7 +333,7 @@ jobs:
           process.stdout.write(tests[0].executable);
           NODE
           )"
-          codesign --force --sign - --options runtime --timestamp=none --entitlements src-tauri/Entitlements.plist "$test_binary"
+          codesign --force --sign - --options runtime --timestamp=none --entitlements src-tauri/Entitlements.plugins.plist "$test_binary"
           plugin_test=plugins::runtime::tests::loads_and_runs_a_real_component_through_wasmtime
           "$test_binary" --list | grep -Fx "$plugin_test: test"
           "$test_binary" --exact "$plugin_test" --nocapture

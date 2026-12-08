@@ -8,6 +8,11 @@ import { useThreadsStore } from '@/stores/threads';
 import ThreadListItem from './ThreadListItem.vue';
 import { pointer } from '@/test/pointer';
 
+/** A menu row's name without the key hint drawn at its end. */
+function labelOf(row: Element | null | undefined): string {
+  return (row?.querySelector('.menu-item__label') ?? row)?.textContent?.trim() ?? '';
+}
+
 /** The row's menus are async components: wait until `count` of them are in the DOM. */
 async function contextMenusOpen(count = 1) {
   await vi.waitFor(() => expect(document.body.querySelectorAll('.context-menu')).toHaveLength(count));
@@ -96,6 +101,43 @@ describe('thread row layout', () => {
 
     await wrapper.get('article').trigger('click');
     expect(wrapper.emitted('activate')).toHaveLength(1);
+  });
+
+  it('reports the open row as current and only a checked row as selected', () => {
+    const thread = {
+      id: 'thread', accountId: 'account', subject: 'Betreff',
+      participants: [{ name: 'Absender', email: 'sender@example.com' }], snippet: 'Vorschau',
+      lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'),
+      messageCount: 1, unreadCount: 0, hasAttachments: false, workflowState: 'inbox' as const,
+      priority: 1 as const, mailboxNames: ['INBOX'], tags: [],
+    };
+    const open = shallowMount(ThreadListItem, { props: { thread, active: true, selected: false, selectionMode: false } });
+    expect(open.get('article').attributes('aria-selected')).toBe('false');
+    expect(open.get('article').attributes('aria-current')).toBe('true');
+    const checked = shallowMount(ThreadListItem, { props: { thread, active: false, selected: true, selectionMode: true } });
+    expect(checked.get('article').attributes('aria-selected')).toBe('true');
+    expect(checked.get('article').attributes('aria-current')).toBeUndefined();
+  });
+
+  it('opens on its own Enter and Space but not on keys pressed in a control inside it', async () => {
+    const thread = {
+      id: 'thread', accountId: 'account', subject: 'Betreff',
+      participants: [{ name: 'Absender', email: 'sender@example.com' }], snippet: 'Vorschau',
+      lastMessageAt: '2026-08-06T12:00:00Z', lastMessageAtMs: Date.parse('2026-08-06T12:00:00Z'),
+      messageCount: 1, unreadCount: 0, hasAttachments: false, workflowState: 'inbox' as const,
+      priority: 1 as const, mailboxNames: ['INBOX'], tags: [],
+    };
+    const wrapper = shallowMount(ThreadListItem, {
+      props: { thread, active: false, selected: false, selectionMode: false },
+    });
+
+    await wrapper.get('[data-test="thread-row-check"]').trigger('keydown', { key: 'Enter' });
+    await wrapper.get('[data-test="thread-row-check"]').trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('activate')).toBeUndefined();
+
+    await wrapper.get('article').trigger('keydown', { key: 'Enter' });
+    await wrapper.get('article').trigger('keydown', { key: ' ' });
+    expect(wrapper.emitted('activate')).toHaveLength(2);
   });
 
   it('draws the mute and attachment icons at full tertiary, not faded below 3:1', () => {
@@ -475,7 +517,7 @@ describe('thread row layout', () => {
 
     expect(document.activeElement).toBe(document.body.querySelector('.context-menu button'));
     const actions = Array.from(document.body.querySelectorAll('.context-menu button'))
-      .map((button) => button.textContent?.trim() ?? '');
+      .map((button) => labelOf(button));
     expect(actions).toEqual(expect.arrayContaining([
       'Pin',
       'Set aside',
@@ -488,7 +530,7 @@ describe('thread row layout', () => {
 
     useThreadsStore().selectedThreadIds = ['thread', 'another-thread'];
     const done = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
-      .find(button => button.textContent?.trim() === 'Done');
+      .find(button => labelOf(button) === 'Done');
     done!.click();
     await nextTick();
     expect(toggleDoneMock).toHaveBeenLastCalledWith(['thread', 'another-thread']);
@@ -528,7 +570,7 @@ describe('thread row layout', () => {
 
     const menu = document.body.querySelector('.context-menu');
     const actions = Array.from(menu?.querySelectorAll('button') ?? [])
-      .map((button) => button.textContent?.trim() ?? '');
+      .map((button) => labelOf(button));
 
     expect(actions).toContain('Remove pin');
     expect(actions).not.toContain('Pin');
@@ -539,7 +581,7 @@ describe('thread row layout', () => {
     // listed setting and clearing it side by side.
     const priorityRows = actions.filter((label) => label.startsWith('Priority'));
     expect(priorityRows).toEqual(['Priority']);
-    expect(menu?.querySelector('[aria-checked="true"]')?.textContent?.trim()).toBe('Priority');
+    expect(labelOf(menu?.querySelector('[aria-checked="true"]'))).toBe('Priority');
 
     wrapper.unmount();
   });
@@ -584,7 +626,7 @@ describe('thread row layout', () => {
     await row.trigger('contextmenu', { clientX: 20, clientY: 30 });
     await contextMenusOpen();
     const labels = Array.from(document.body.querySelectorAll('.context-menu button'))
-      .map((button) => button.textContent?.trim() ?? '');
+      .map((button) => labelOf(button));
     expect(labels).toContain('Back to the inbox');
     expect(labels).not.toContain('Done');
 
@@ -626,7 +668,7 @@ describe('thread row layout', () => {
     expect(document.body.querySelector('[data-test="sender-menu"]')).toBeNull();
 
     const trigger = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
-      .find((button) => button.textContent?.trim() === 'Sort sender into…');
+      .find((button) => labelOf(button) === 'Sort sender into…');
     expect(trigger?.getAttribute('aria-haspopup')).toBe('menu');
     trigger?.click();
     await contextMenusOpen(2);
@@ -672,7 +714,7 @@ describe('thread row layout', () => {
     expect(document.body.querySelector('.context-menu')).not.toBeNull();
 
     const trigger = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
-      .find((button) => button.textContent?.trim() === 'Sort sender into…');
+      .find((button) => labelOf(button) === 'Sort sender into…');
     trigger?.click();
     await contextMenusOpen(2);
     expect(wrapper.findAllComponents({ name: 'ContextMenu' })).toHaveLength(2);

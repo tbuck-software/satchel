@@ -2,6 +2,7 @@ import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
 import { safeAttachmentFilename } from '@/utils/attachmentFilename';
 import { showInFolderAction } from '@/utils/showInFolderAction';
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
  * Native save dialog → write → confirmation toast with a reveal action.
@@ -26,6 +27,6 @@ export async function saveAttachmentWithDialog(
     await fs.writeFile(path, bytes);
     toast.success(t('mail.attachment.saved', { filename }), { action: showInFolderAction(path) });
   } catch (err) {
-    toast.error(t('mail.attachment.saveFailed', { error: String(err) }));
+    toast.error(t('mail.attachment.saveFailed', { error: backendErrorLabel(err) }));
   }
 }

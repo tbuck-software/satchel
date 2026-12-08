@@ -41,15 +41,15 @@ const PushDevices = defineAsyncComponent(() => import('@/components/settings/Pus
 const MobileSyncSettings = defineAsyncComponent(() => import('@/components/settings/MobileSyncSettings.vue'));
 const NotificationSettings = defineAsyncComponent(() => import('@/components/settings/NotificationSettings.vue'));
 const PluginManager = defineAsyncComponent(() => import('@/components/settings/PluginManager.vue'));
+const PgpKeysSettings = defineAsyncComponent(() => import('@/components/settings/PgpKeysSettings.vue'));
 const RemoteImageAllowlist = defineAsyncComponent(() => import('@/components/settings/RemoteImageAllowlist.vue'));
 const RuleBuilder = defineAsyncComponent(() => import('@/components/settings/RuleBuilder.vue'));
 const SweepRulesEditor = defineAsyncComponent(() => import('@/components/settings/SweepRulesEditor.vue'));
 const SignaturesEditor = defineAsyncComponent(() => import('@/components/settings/SignaturesEditor.vue'));
 const SmartFoldersEditor = defineAsyncComponent(() => import('@/components/settings/SmartFoldersEditor.vue'));
 const SmimeManager = defineAsyncComponent(() => import('@/components/settings/SmimeManager.vue'));
-const SourceManager = defineAsyncComponent(() => import('@/components/settings/SourceManager.vue'));
+const FeedsSettings = defineAsyncComponent(() => import('@/components/settings/FeedsSettings.vue'));
 const SpamFilterSettings = defineAsyncComponent(() => import('@/components/settings/SpamFilterSettings.vue'));
-const TranslationSettings = defineAsyncComponent(() => import('@/components/settings/TranslationSettings.vue'));
 const TemplatesEditor = defineAsyncComponent(() => import('@/components/settings/TemplatesEditor.vue'));
 const SwipeSettings = defineAsyncComponent(() => import('@/components/settings/SwipeSettings.vue'));
 const TrayPreferences = defineAsyncComponent(() => import('@/components/settings/TrayPreferences.vue'));
@@ -98,10 +98,10 @@ function sectionDescription(section: SettingsSection): string {
 }
 
 const sectionTones: Record<SettingsSection, string> = {
-  general: 'blue', accounts: 'blue', notifications: 'orange',
+  general: 'blue', accounts: 'blue', feeds: 'orange', webhooks: 'cyan', notifications: 'orange',
   composing: 'blue', signatures: 'orange', templates: 'blue', aliases: 'cyan', vacation: 'amber',
   rules: 'purple', 'smart-folders': 'purple', swipes: 'purple',
-  senders: 'red', encryption: 'green', translation: 'cyan',
+  senders: 'red', encryption: 'green',
   calendar: 'green', contacts: 'pink',
   shortcuts: 'purple', plugins: 'pink', storage: 'cyan', diagnostics: 'amber', labs: 'green', about: 'blue',
 };
@@ -201,21 +201,19 @@ onBeforeUnmount(() => unregisterFilter?.());
           v-else-if="activeSection === 'calendar'"
           @manage-accounts="openSection('accounts')"
         />
-        <!-- What comes in and goes out: mail accounts, feeds and webhooks. An
+        <!-- What comes in: mail accounts. Feeds and webhooks have sections of their own. An
              account's own settings (labels, server rules) are on its page. -->
         <template v-else-if="activeSection === 'accounts'">
           <AccountSetup />
-          <template v-if="!openAccount">
-            <section class="settings-subsection"><SourceManager /></section>
-            <section class="settings-subsection"><WebhooksEditor /></section>
-          </template>
         </template>
+        <FeedsSettings v-else-if="activeSection === 'feeds'" />
+        <WebhooksEditor v-else-if="activeSection === 'webhooks'" />
         <SignaturesEditor v-else-if="activeSection === 'signatures'" />
         <AliasEditor v-else-if="activeSection === 'aliases'" />
         <ContactAvatarSettings v-else-if="activeSection === 'contacts'" />
         <template v-else-if="activeSection === 'encryption'">
           <section class="settings-subsection"><SmimeManager /></section>
-          <section class="settings-subsection"><PluginManager only="pgp" @open-integrations="openSection('plugins')" /></section>
+          <section class="settings-subsection"><PgpKeysSettings /></section>
         </template>
         <TemplatesEditor v-else-if="activeSection === 'templates'" />
         <template v-else-if="activeSection === 'notifications'">
@@ -243,7 +241,7 @@ onBeforeUnmount(() => unregisterFilter?.());
           <section class="settings-subsection"><RuleBuilder /></section>
           <section class="settings-subsection"><SweepRulesEditor /></section>
         </template>
-        <PluginManager v-else-if="activeSection === 'plugins'" only="plugins" />
+        <PluginManager v-else-if="activeSection === 'plugins'" />
         <SmartFoldersEditor v-else-if="activeSection === 'smart-folders'" />
         <VacationSettings v-else-if="activeSection === 'vacation'" />
         <template v-else-if="activeSection === 'senders'">
@@ -251,7 +249,6 @@ onBeforeUnmount(() => unregisterFilter?.());
           <section class="settings-subsection"><BlockedSendersEditor /></section>
           <section class="settings-subsection"><RemoteImageAllowlist /></section>
         </template>
-        <TranslationSettings v-else-if="activeSection === 'translation'" />
         <DiagnosticsPane v-else-if="activeSection === 'diagnostics'" />
         <LabsSettings v-else-if="activeSection === 'labs'" />
       </div>

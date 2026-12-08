@@ -127,12 +127,6 @@ pub struct ThreadOrganizationUpdateRequest {
     pub shared_with: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ThreadTagSetRequest {
-    pub thread_ids: Vec<String>,
-    pub tags: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "core/db/threads/"))]
@@ -311,7 +305,8 @@ pub(crate) fn push_thread_scope_filters(
                     }
                 }
             }
-            if section == "inbox" {
+            // Done and snoozed items leave both lists.
+            if section == "inbox" || section == "feeds" {
                 query.push(" AND threads.workflow_state IN ('inbox', 'todo')");
             }
         }
@@ -759,73 +754,6 @@ impl<'a> ThreadRepository<'a> {
         Ok(())
     }
 
-    /// Replace tags for every requested thread in one transaction.
-    ///
-    /// Thread existence is checked before any link changes. A missing thread
-    /// therefore cannot leave earlier threads or newly created tags behind.
-    pub async fn set_tags(&self, request: ThreadTagSetRequest) -> Result<(), ThreadError> {
-        let thread_ids = normalize_metadata_list(request.thread_ids, 500, 320, "thread_ids")?;
-        if thread_ids.is_empty() {
-            return Ok(());
-        }
-        let tags = normalize_metadata_list(request.tags, 50, 80, "tags")?
-            .into_iter()
-            .map(|tag| tag.to_lowercase())
-            .collect::<Vec<_>>();
-
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        for thread_id in &thread_ids {
-            let exists = sqlx::query_scalar::<_, i64>("SELECT 1 FROM threads WHERE id = ?")
-                .bind(thread_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .is_some();
-            if !exists {
-                return Err(ThreadError::NotFound);
-            }
-        }
-
-        let mut tag_ids = Vec::with_capacity(tags.len());
-        for tag in &tags {
-            let tag_id = sqlx::query_scalar::<_, String>(
-                "SELECT id FROM tags WHERE LOWER(name) = LOWER(?) ORDER BY id LIMIT 1",
-            )
-            .bind(tag)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or_else(|| format!("tag-{}", uuid::Uuid::new_v4()));
-            sqlx::query(
-                "INSERT INTO tags (id, name, color, icon, is_system, sort_order)
-                 VALUES (?, ?, NULL, NULL, 0, 0)
-                 ON CONFLICT(id) DO NOTHING",
-            )
-            .bind(&tag_id)
-            .bind(tag)
-            .execute(&mut *tx)
-            .await?;
-            tag_ids.push(tag_id);
-        }
-
-        for thread_id in &thread_ids {
-            sqlx::query("DELETE FROM thread_tags WHERE thread_id = ?")
-                .bind(thread_id)
-                .execute(&mut *tx)
-                .await?;
-            for tag_id in &tag_ids {
-                sqlx::query(
-                    "INSERT INTO thread_tags (thread_id, tag_id) VALUES (?, ?)
-                     ON CONFLICT(thread_id, tag_id) DO NOTHING",
-                )
-                .bind(thread_id)
-                .bind(tag_id)
-                .execute(&mut *tx)
-                .await?;
-            }
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
     /// Refresh the aggregate projection for the supplied threads.
     ///
     /// Message rows are the source of truth. A single transaction covers all
@@ -1006,21 +934,38 @@ impl<'a> ThreadRepository<'a> {
     /// Muting and its local read projection commit together. Unmuting never
     /// turns already read messages unread.
     pub async fn set_muted(&self, thread_id: &str, muted: bool) -> Result<(), ThreadError> {
+        self.set_many_muted(&[thread_id.to_string()], muted).await
+    }
+
+    /// [`Self::set_muted`] for a selection, in one transaction.
+    pub async fn set_many_muted(
+        &self,
+        thread_ids: &[String],
+        muted: bool,
+    ) -> Result<(), ThreadError> {
+        if thread_ids.is_empty() {
+            return Ok(());
+        }
         let now = chrono::Utc::now().to_rfc3339();
+        let ids = serde_json::to_string(thread_ids)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("UPDATE threads SET is_muted = ?, updated_at = ? WHERE id = ?")
-            .bind(muted)
+        sqlx::query(
+            "UPDATE threads SET is_muted = ?, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(muted)
+        .bind(&now)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+        if muted {
+            sqlx::query(
+                "UPDATE messages SET is_read = 1, updated_at = ? WHERE thread_id IN (SELECT value FROM json_each(?))",
+            )
             .bind(&now)
-            .bind(thread_id)
+            .bind(&ids)
             .execute(&mut *tx)
             .await?;
-        if muted {
-            sqlx::query("UPDATE messages SET is_read = 1, updated_at = ? WHERE thread_id = ?")
-                .bind(&now)
-                .bind(thread_id)
-                .execute(&mut *tx)
-                .await?;
-            refresh_thread_projections_tx(&mut tx, &[thread_id.into()]).await?;
+            refresh_thread_projections_tx(&mut tx, thread_ids).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -2484,7 +2429,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repository_normalizes_thread_organization_and_tags() {
+    async fn repository_normalizes_thread_organization() {
         let pool = migrated_pool().await;
         seed_thread(&pool).await;
         let repository = ThreadRepository::new(&pool);
@@ -2502,13 +2447,6 @@ mod tests {
             })
             .await
             .expect("organization update");
-        repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec![" thread-1 ".into(), "THREAD-1".into()],
-                tags: vec![" Invoice ".into(), "invoice".into()],
-            })
-            .await
-            .expect("tag update");
 
         let organization: (Option<f64>, Option<String>, String, String) = sqlx::query_as(
             "SELECT board_position, assignee, shared_with, updated_at
@@ -2524,15 +2462,6 @@ mod tests {
             vec!["First@Example.com", "second@example.com"]
         );
         assert_ne!(organization.3, "2026-01-01");
-        let tags = sqlx::query_scalar::<_, String>(
-            "SELECT tags.name FROM thread_tags
-             JOIN tags ON tags.id = thread_tags.tag_id
-             WHERE thread_tags.thread_id = 'thread-1'",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("tag rows");
-        assert_eq!(tags, vec!["invoice"]);
     }
 
     #[tokio::test]
@@ -2933,7 +2862,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repository_validates_organization_and_tag_limits() {
+    async fn repository_validates_organization_limits() {
         let pool = migrated_pool().await;
         seed_thread(&pool).await;
         let repository = ThreadRepository::new(&pool);
@@ -2972,63 +2901,6 @@ mod tests {
         assert!(matches!(error, ThreadError::NotFound));
 
         let error = repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into()],
-                tags: vec!["line\nbreak".into()],
-            })
-            .await
-            .expect_err("control character");
-        assert!(matches!(
-            error,
-            ThreadError::MetadataControlCharacters { field: "tags" }
-        ));
-
-        let error = repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into()],
-                tags: vec![String::new(); 51],
-            })
-            .await
-            .expect_err("raw tag limit");
-        assert!(matches!(
-            error,
-            ThreadError::TooManyMetadataValues {
-                field: "tags",
-                max: 50
-            }
-        ));
-
-        let error = repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into()],
-                tags: vec!["x".repeat(81)],
-            })
-            .await
-            .expect_err("tag length limit");
-        assert!(matches!(
-            error,
-            ThreadError::MetadataValueTooLong {
-                field: "tags",
-                max: 80
-            }
-        ));
-
-        let error = repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec![String::new(); 501],
-                tags: Vec::new(),
-            })
-            .await
-            .expect_err("raw thread id limit");
-        assert!(matches!(
-            error,
-            ThreadError::TooManyMetadataValues {
-                field: "thread_ids",
-                max: 500
-            }
-        ));
-
-        let error = repository
             .update_organization(ThreadOrganizationUpdateRequest {
                 thread_id: "thread-1".into(),
                 board_position: None,
@@ -3044,143 +2916,6 @@ mod tests {
                 max: 100
             }
         ));
-
-        repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: Vec::new(),
-                tags: vec!["x".repeat(81)],
-            })
-            .await
-            .expect("empty thread selection bypasses tag validation");
-    }
-
-    #[tokio::test]
-    async fn repository_set_tags_rolls_back_when_any_thread_is_missing() {
-        let pool = migrated_pool().await;
-        seed_thread(&pool).await;
-        sqlx::query("INSERT INTO tags(id, name) VALUES('old-tag', 'old')")
-            .execute(&pool)
-            .await
-            .expect("old tag");
-        sqlx::query("INSERT INTO thread_tags(thread_id, tag_id) VALUES('thread-1', 'old-tag')")
-            .execute(&pool)
-            .await
-            .expect("old thread tag");
-
-        let error = ThreadRepository::new(&pool)
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into(), "missing".into()],
-                tags: vec!["new".into()],
-            })
-            .await
-            .expect_err("missing thread");
-        assert!(matches!(error, ThreadError::NotFound));
-
-        let links: Vec<String> = sqlx::query_scalar(
-            "SELECT tag_id FROM thread_tags WHERE thread_id = 'thread-1' ORDER BY tag_id",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("thread tags");
-        assert_eq!(links, vec!["old-tag"]);
-        let new_tags: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags WHERE name = 'new'")
-            .fetch_one(&pool)
-            .await
-            .expect("new tag count");
-        assert_eq!(new_tags, 0);
-    }
-
-    #[tokio::test]
-    async fn repository_set_tags_rolls_back_changes_and_new_tags_on_write_failure() {
-        let pool = migrated_pool().await;
-        seed_thread(&pool).await;
-        insert_thread(&pool, "thread-2", "acc").await;
-        sqlx::query("INSERT INTO tags(id, name) VALUES('old-tag', 'old')")
-            .execute(&pool)
-            .await
-            .expect("old tag");
-        sqlx::query(
-            "INSERT INTO thread_tags(thread_id, tag_id)
-             VALUES('thread-1', 'old-tag'), ('thread-2', 'old-tag')",
-        )
-        .execute(&pool)
-        .await
-        .expect("old thread tags");
-        sqlx::query(
-            "CREATE TRIGGER fail_second_thread_tag
-             BEFORE INSERT ON thread_tags
-             WHEN NEW.thread_id = 'thread-2' AND NEW.tag_id != 'old-tag'
-             BEGIN SELECT RAISE(ABORT, 'private tag rollback detail'); END",
-        )
-        .execute(&pool)
-        .await
-        .expect("failure trigger");
-
-        let error = ThreadRepository::new(&pool)
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into(), "thread-2".into()],
-                tags: vec!["new".into()],
-            })
-            .await
-            .expect_err("second thread tag insert should fail");
-        assert!(matches!(error, ThreadError::Persistence(_)));
-
-        let links: Vec<(String, String)> =
-            sqlx::query_as("SELECT thread_id, tag_id FROM thread_tags ORDER BY thread_id, tag_id")
-                .fetch_all(&pool)
-                .await
-                .expect("thread tags after rollback");
-        assert_eq!(
-            links,
-            vec![
-                ("thread-1".into(), "old-tag".into()),
-                ("thread-2".into(), "old-tag".into())
-            ]
-        );
-        let new_tags: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags WHERE name = 'new'")
-            .fetch_one(&pool)
-            .await
-            .expect("new tag count after rollback");
-        assert_eq!(new_tags, 0);
-    }
-
-    #[tokio::test]
-    async fn repository_set_tags_reuses_the_lowest_case_insensitive_tag_id_and_clears_links() {
-        let pool = migrated_pool().await;
-        seed_thread(&pool).await;
-        sqlx::query("INSERT INTO tags(id, name) VALUES('z-tag', 'Invoice'), ('a-tag', 'INVOICE')")
-            .execute(&pool)
-            .await
-            .expect("existing tags");
-        let repository = ThreadRepository::new(&pool);
-
-        repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into()],
-                tags: vec!["invoice".into()],
-            })
-            .await
-            .expect("reuse tag");
-        let tag_id: String =
-            sqlx::query_scalar("SELECT tag_id FROM thread_tags WHERE thread_id = 'thread-1'")
-                .fetch_one(&pool)
-                .await
-                .expect("tag id");
-        assert_eq!(tag_id, "a-tag");
-
-        repository
-            .set_tags(ThreadTagSetRequest {
-                thread_ids: vec!["thread-1".into()],
-                tags: Vec::new(),
-            })
-            .await
-            .expect("clear tags");
-        let links: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM thread_tags WHERE thread_id = 'thread-1'")
-                .fetch_one(&pool)
-                .await
-                .expect("tag link count");
-        assert_eq!(links, 0);
     }
 
     #[tokio::test]
@@ -3438,6 +3173,36 @@ mod tests {
             .execute(&pool).await.unwrap();
         assert!(repository.set_muted("thread-1", true).await.is_err());
         assert_eq!(state().await.unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn muting_a_selection_is_one_transaction() {
+        let pool = migrated_pool().await;
+        seed_thread(&pool).await;
+        sqlx::query("INSERT INTO threads(id, account_id, subject, last_message_date, message_count, unread_count, created_at, updated_at) VALUES('thread-2', 'acc', 'Other', '2026-08-01T00:00:00Z', 1, 1, '2026-01-01', '2026-01-01')")
+            .execute(&pool).await.unwrap();
+        for (id, thread) in [("m1", "thread-1"), ("m2", "thread-2")] {
+            sqlx::query("INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, is_read, created_at, updated_at) VALUES (?, 'acc', 'inbox', ?, 'sender@example.test', '[]', '', 0, '', '')")
+                .bind(id).bind(thread).execute(&pool).await.unwrap();
+        }
+        let repository = ThreadRepository::new(&pool);
+        let ids = vec!["thread-1".to_string(), "thread-2".to_string()];
+
+        repository.set_many_muted(&ids, true).await.unwrap();
+
+        let rows: Vec<(bool, i64)> =
+            sqlx::query_as("SELECT is_muted, unread_count FROM threads ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, [(true, 0), (true, 0)]);
+
+        repository.set_many_muted(&ids, false).await.unwrap();
+        let muted: Vec<bool> = sqlx::query_scalar("SELECT is_muted FROM threads ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(muted, [false, false]);
     }
 
     #[tokio::test]
@@ -5968,7 +5733,7 @@ mod tests {
                  SELECT 1 FROM messages
                  JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
                  WHERE messages.thread_id = threads.id
-                   AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+                   AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
                )",
         )
         .bind(account_id)
@@ -6004,7 +5769,7 @@ mod tests {
                SELECT 1 FROM messages
                JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
                WHERE messages.thread_id = threads.id
-                 AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+                 AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
              )), memberships AS (
                SELECT id, unread_count, bucket FROM scoped
                UNION ALL
@@ -6055,7 +5820,7 @@ mod tests {
               SELECT 1 FROM messages
               JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
               WHERE messages.thread_id = threads.id
-                AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+                AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
             )), memberships AS (
               SELECT id, subject, unread_count, last_message_date, sender_name, sender_email, bucket
               FROM scoped
@@ -6793,7 +6558,7 @@ fn smart_inbox_summary_query(account_id: Option<&str>) -> QueryBuilder<'static, 
           SELECT 1 FROM messages
           JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
           WHERE messages.thread_id = threads.id
-            AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+            AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
         )), memberships AS (
           SELECT id, subject, unread_count, last_message_date, sender_name, sender_email, bucket
           FROM scoped WHERE bucket != 'personal'
@@ -7425,6 +7190,10 @@ pub(crate) fn mailbox_section_predicate(section: &str) -> Option<&'static str> {
             "(LOWER(mailbox_folders.folder_type) = 'spam'
               OR LOWER(mailbox_folders.name) LIKE '%spam%'
               OR LOWER(mailbox_folders.name) LIKE '%junk%')",
+        ),
+        // Feeds: every feed's items, whether or not they are also in the Inbox.
+        "feeds" => Some(
+            "mailbox_folders.account_id IN (SELECT id FROM accounts WHERE kind = 'rss' AND is_active = 1)",
         ),
         "inbox" => Some(
             "(LOWER(TRIM(mailbox_folders.name)) = 'inbox'

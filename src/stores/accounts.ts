@@ -9,6 +9,7 @@ import {
   type BackendAccountVisibilityStatus,
   backendClearAccountOauthError,
   backendCredentialsStatus,
+  backendResetStoredCredentials,
   backendGetSourceCapabilities,
   backendListAccounts,
   backendPollOauthFlow,
@@ -197,18 +198,28 @@ export const useAccountsStore = defineStore('accounts', () => {
    * hold values Satchel did not encrypt. Either way the accounts stay locked,
    * and a log line nobody reads is not how the user should find out.
    */
-  const credentialLock = ref<{ keyUnavailable: boolean; unreadableAccounts: number } | null>(null);
+  const credentialLock = ref<{ keyUnavailable: boolean; keyLost: boolean; unreadableAccounts: number } | null>(null);
 
   async function loadCredentialLock() {
     if (!backendCommandsAvailable()) return;
     try {
       const status = await backendCredentialsStatus();
       credentialLock.value = !status.master_key_present || status.plaintext_accounts > 0
-        ? { keyUnavailable: !status.master_key_present, unreadableAccounts: status.plaintext_accounts }
+        ? {
+          keyUnavailable: !status.master_key_present,
+          keyLost: status.master_key_lost,
+          unreadableAccounts: status.plaintext_accounts,
+        }
         : null;
     } catch {
       credentialLock.value = null;
     }
+  }
+
+  /** Clear what a lost key sealed; mail and account ids stay, accounts ask for a new sign-in. */
+  async function resetStoredCredentials() {
+    await backendResetStoredCredentials();
+    await Promise.all([loadCredentialLock(), load()]);
   }
 
   let loadRequestId = 0;
@@ -264,7 +275,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     accounts.value.filter((a) => a.lastOauthError && a.lastOauthError.trim().length > 0),
   );
 
-  async function startReauth(accountId: string, purpose?: 'contacts' | 'calendar') {
+  async function startReauth(accountId: string, purpose?: 'contacts' | 'calendar' | 'calendar_write' | 'contacts_write' | 'rules') {
     const account = accounts.value.find((a) => a.id === accountId);
     if (!account) return;
     if (account.provider !== 'gmail' && account.provider !== 'outlook') {
@@ -378,6 +389,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     accountsWithAuthError,
     credentialLock,
     loadCredentialLock,
+    resetStoredCredentials,
     setActiveAccount,
     addAccount,
     load,

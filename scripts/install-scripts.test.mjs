@@ -79,15 +79,16 @@ describe('install-mac script', () => {
 });
 
 describe('release-check script', () => {
-  it('runs the complete release gate for both Rust crates and the production frontend', () => {
+  it('runs the complete release gate for every host crate and the production frontend', () => {
     for (const command of [
       "['scripts/check-release-features.mjs']",
       "['run', 'i18n:check']",
       "['exec', 'vue-tsc', '-b']",
       "['fmt', '--all', '--check']",
-      "['clippy', '-p', 'satchel', '-p', 'satchel-core', '--all-targets', '--', '-D', 'warnings']",
-      "['test', '-p', 'satchel', '-p', 'satchel-core']",
+      "['clippy', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest', '--all-targets', '--', '-D', 'warnings']",
+      "['test', '-p', 'satchel', '-p', 'satchel-core', '-p', 'satchel-ipc-manifest']",
       "['run', 'plugins:build']",
+      "['test', '-p', 'satchel', '--features', 'plugins', '--lib']",
       "['run', 'build']",
       "['run', 'bundle:check']",
       "['run', 'test:smoke']",
@@ -103,7 +104,7 @@ describe('release-check script', () => {
     const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     for (const name of ['tauri:dev', 'tauri:build', 'tauri:install', 'tauri:daily']) {
       expect(scripts[name]).not.toContain('npx');
-      expect(scripts[name]).toContain('&& tauri ');
+      expect(scripts[name]).toMatch(/(^|&& )tauri /);
     }
   });
 

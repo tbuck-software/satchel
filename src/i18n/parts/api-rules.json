@@ -1,0 +1,222 @@
+{
+  "en": {
+    "backend": {
+      "errors": {
+        "oauthRulesPermissionRequired": "The permission to manage server rules was not granted. Allow it to run rules on the provider's server.",
+        "serverRules": {
+          "scopeMissing": "The provider needs your permission to manage rules. Grant it in the account's sign-in.",
+          "remoteRejected": "The provider rejected this rule.",
+          "syncFailed": "The rules could not be sent to the provider. Satchel tries again.",
+          "unsupported": "This account's provider has no server rules.",
+          "noConflict": "This rule has nothing waiting for a decision.",
+          "changed": "This rule was changed at the provider, so Satchel left it alone.",
+          "gmailMatchingUnconfirmed": "Confirm how Gmail matches senders for this account before turning on server rules."
+        }
+      }
+    },
+    "settings": {
+      "apiRules": {
+        "title": "Server rules",
+        "hint": "Run your rules at the provider, so they also work while Satchel is closed.",
+        "gmailHint": "Gmail matches whole words and applies every filter that matches. Satchel therefore runs a rule there only when it matches a full sender address; any other condition, and every rule that forwards, stays in Satchel.",
+        "outlookHint": "Outlook rules need every condition to match, and it matches names as well as addresses. A rule runs there only with sender or recipient addresses, a subject and these actions: mark read and move. Forwarding, starring and anything else stay in Satchel.",
+        "status": {
+          "off": "Off",
+          "active": "Active",
+          "syncing": "Syncing",
+          "permission": "Needs permission",
+          "failed": "Failed",
+          "cleanup": "Removing copies"
+        },
+        "synced": "{count} rules run at the provider",
+        "lastSync": "Synced {time}",
+        "turnOn": "Turn on",
+        "turnOff": "Turn off",
+        "syncNow": "Sync now",
+        "permissionTitle": "Satchel needs permission to manage your rules",
+        "permissionDetail": "Sign in again and allow rule management. Nothing else about the account changes.",
+        "grant": "Grant permission",
+        "foreignTitle": "Other rules at the provider",
+        "foreignHint": "Created elsewhere. Satchel lists them and leaves them as they are.",
+        "unnamed": "Unnamed rule",
+        "disabled": "Off",
+        "notInSatchel": "Satchel rules cannot say this",
+        "notInSatchelNote": "Parts marked in colour cannot be a Satchel rule.",
+        "fact": {
+          "from": "From",
+          "to": "To",
+          "subject": "Subject",
+          "body": "Body",
+          "query": "Search",
+          "negatedQuery": "Not matching",
+          "hasAttachment": "Has an attachment",
+          "excludeChats": "Not chats",
+          "size": "Size",
+          "exceptions": "With exceptions",
+          "importance": "Importance",
+          "other": "{name}",
+          "move_to_folder": "Move to",
+          "label": "Add label",
+          "star": "Star",
+          "markRead": "Mark read",
+          "archive": "Skip the inbox",
+          "delete": "Delete",
+          "spam": "Mark as spam",
+          "important": "Mark important",
+          "notImportant": "Never important",
+          "neverSpam": "Never spam",
+          "category": "Category",
+          "removeLabel": "Remove label",
+          "forward": "Forward to",
+          "stopProcessingRules": "Stop processing rules"
+        },
+        "chooseHint": "Nothing is sent to the provider until you choose “Also run at the provider” for a rule in Rules.",
+        "cleanupDetail": "Satchel's rules are being removed at the provider. This is done when the provider confirms it.",
+        "conflictsTitle": "Rules that need a decision",
+        "conflictsHint": "Satchel does not overwrite a rule that was changed at the provider. “Restore Satchel's version” puts it back; “Stop managing” leaves the rule at the provider as it is; “Create again” forgets the earlier attempt and makes a new copy, which can leave the rule twice if the first request still arrives.",
+        "conflictDrifted": "Changed at the provider: {rule}",
+        "conflictUnresolved": "Satchel cannot tell whether the provider created its copy: {rule}",
+        "deletedRule": "a rule that was removed here",
+        "restore": "Restore Satchel's version",
+        "release": "Stop managing",
+        "retry": "Create again"
+      },
+      "rules": {
+        "placement": {
+          "refused": "{account} did not accept this rule: {reason}",
+          "reasonAnyCondition": "Outlook rules need every condition to match; “any of” runs only in Satchel.",
+          "reasonCharacters": "Quotes and backslashes cannot be sent to the provider, so this rule runs only in Satchel.",
+          "reasonForwardLocal": "Forwarding runs only in Satchel, never at the provider.",
+          "reasonSubstring": "The provider matches this differently (whole words, display names), so the rule runs only in Satchel.",
+          "reasonRecipient": "Gmail's “To” also covers Bcc, so the rule runs only in Satchel.",
+          "reasonBody": "The provider searches the message body differently, so the rule runs only in Satchel.",
+          "reasonOverlap": "Another rule that moves the same mail comes first, and the provider cannot keep that order here, so the rule runs only in Satchel.",
+          "conflictDrifted": "{account}: this rule was changed at the provider. Decide in the account's server rules.",
+          "conflictUnresolved": "{account}: Satchel cannot tell which new rule at the provider is its copy. Decide in the account's server rules.",
+          "refusedByProvider": "the provider rejected it.",
+          "refusedRetry": "Satchel will try again.",
+          "reasonReleased": "You stopped managing this rule at the provider. Choose “Also run at the provider” again to upload it."
+        },
+        "runOnServer": "Also run at the provider",
+        "runOnServerHint": "The rule keeps running in Satchel as well, and keeps working while Satchel is closed.",
+        "gmailMatching": {
+          "label": "Runs with Gmail's matching",
+          "title": "Run this rule at Gmail?",
+          "body": "Gmail decides by itself which mail a sender condition matches. It looks at the sender's name or address with its own word matching, so different mail can match than in Satchel.",
+          "detail": "For example, an address that only contains the one you entered, a plus address or another letter case can match at Gmail but not in Satchel, or the other way round. The rule keeps running in Satchel as well.",
+          "confirm": "Run at Gmail"
+        }
+      }
+    }
+  },
+  "de": {
+    "backend": {
+      "errors": {
+        "oauthRulesPermissionRequired": "Die Berechtigung für Serverregeln wurde nicht erteilt. Erlaube sie, damit Regeln beim Anbieter laufen.",
+        "serverRules": {
+          "scopeMissing": "Der Anbieter braucht deine Erlaubnis, Regeln zu verwalten. Erteile sie in der Anmeldung des Kontos.",
+          "remoteRejected": "Der Anbieter hat diese Regel abgelehnt.",
+          "syncFailed": "Die Regeln konnten nicht an den Anbieter gesendet werden. Satchel versucht es erneut.",
+          "unsupported": "Der Anbieter dieses Kontos kennt keine Serverregeln.",
+          "noConflict": "Bei dieser Regel wartet nichts auf eine Entscheidung.",
+          "changed": "Diese Regel wurde beim Anbieter geändert, deshalb hat Satchel sie unverändert gelassen.",
+          "gmailMatchingUnconfirmed": "Bestätige zuerst, wie Gmail Absender für dieses Konto abgleicht, bevor du Server-Regeln einschaltest."
+        }
+      }
+    },
+    "settings": {
+      "apiRules": {
+        "title": "Serverregeln",
+        "hint": "Führe deine Regeln beim Anbieter aus, damit sie auch bei geschlossenem Satchel greifen.",
+        "gmailHint": "Gmail trifft auf ganze Wörter und wendet jeden passenden Filter an. Satchel führt dort deshalb nur Regeln aus, die auf eine vollständige Absenderadresse zielen; jede andere Bedingung und jede Regel mit Weiterleitung bleibt in Satchel.",
+        "outlookHint": "Outlook-Regeln verlangen, dass alle Bedingungen zutreffen, und vergleichen auch Namen, nicht nur Adressen. Dort läuft eine Regel nur mit Absender- oder Empfängeradressen, einem Betreff und diesen Aktionen: als gelesen markieren und verschieben. Weiterleiten, Sternen und alles andere bleibt in Satchel.",
+        "status": {
+          "off": "Aus",
+          "active": "Aktiv",
+          "syncing": "Gleicht ab",
+          "permission": "Braucht Erlaubnis",
+          "failed": "Fehlgeschlagen",
+          "cleanup": "Entfernt Kopien"
+        },
+        "synced": "{count} Regeln laufen beim Anbieter",
+        "lastSync": "Abgeglichen {time}",
+        "turnOn": "Einschalten",
+        "turnOff": "Ausschalten",
+        "syncNow": "Jetzt abgleichen",
+        "permissionTitle": "Satchel braucht die Erlaubnis, deine Regeln zu verwalten",
+        "permissionDetail": "Melde dich neu an und erlaube die Regelverwaltung. Sonst ändert sich nichts am Konto.",
+        "grant": "Erlaubnis erteilen",
+        "foreignTitle": "Andere Regeln beim Anbieter",
+        "foreignHint": "Anderswo angelegt. Satchel zeigt sie an und lässt sie unverändert.",
+        "unnamed": "Regel ohne Namen",
+        "disabled": "Aus",
+        "notInSatchel": "Das können Satchel-Regeln nicht ausdrücken",
+        "notInSatchelNote": "Farbig markierte Teile können keine Satchel-Regel sein.",
+        "fact": {
+          "from": "Von",
+          "to": "An",
+          "subject": "Betreff",
+          "body": "Text",
+          "query": "Suche",
+          "negatedQuery": "Trifft nicht zu",
+          "hasAttachment": "Hat einen Anhang",
+          "excludeChats": "Keine Chats",
+          "size": "Größe",
+          "exceptions": "Mit Ausnahmen",
+          "importance": "Wichtigkeit",
+          "other": "{name}",
+          "move_to_folder": "Verschieben nach",
+          "label": "Label hinzufügen",
+          "star": "Sternen",
+          "markRead": "Als gelesen markieren",
+          "archive": "Posteingang überspringen",
+          "delete": "Löschen",
+          "spam": "Als Spam markieren",
+          "important": "Als wichtig markieren",
+          "notImportant": "Nie wichtig",
+          "neverSpam": "Nie Spam",
+          "category": "Kategorie",
+          "removeLabel": "Label entfernen",
+          "forward": "Weiterleiten an",
+          "stopProcessingRules": "Weitere Regeln nicht anwenden"
+        },
+        "chooseHint": "Beim Anbieter landet nichts, bis du bei einer Regel unter „Regeln“ „Auch beim Anbieter ausführen“ wählst.",
+        "cleanupDetail": "Satchels Regeln werden beim Anbieter entfernt. Fertig ist es, wenn der Anbieter es bestätigt.",
+        "conflictsTitle": "Regeln, die eine Entscheidung brauchen",
+        "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist; „Neu anlegen“ vergisst den früheren Versuch und legt eine neue Kopie an, die Regel kann dann doppelt vorhanden sein, falls die erste Anfrage doch noch ankommt.",
+        "conflictDrifted": "Beim Anbieter geändert: {rule}",
+        "conflictUnresolved": "Satchel kann nicht erkennen, ob der Anbieter seine Kopie angelegt hat: {rule}",
+        "deletedRule": "eine hier entfernte Regel",
+        "restore": "Satchels Version wiederherstellen",
+        "release": "Nicht mehr verwalten",
+        "retry": "Neu anlegen"
+      },
+      "rules": {
+        "placement": {
+          "refused": "{account} hat diese Regel nicht angenommen: {reason}",
+          "reasonAnyCondition": "Outlook-Regeln verlangen, dass alle Bedingungen zutreffen; „eine von“ läuft nur in Satchel.",
+          "reasonCharacters": "Anführungszeichen und Backslashes lassen sich nicht an den Anbieter senden; die Regel läuft nur in Satchel.",
+          "reasonForwardLocal": "Weiterleiten läuft nur in Satchel, nie beim Anbieter.",
+          "reasonSubstring": "Der Anbieter vergleicht das anders (ganze Wörter, Anzeigenamen); die Regel läuft deshalb nur in Satchel.",
+          "reasonRecipient": "Gmails „An“ umfasst auch Bcc; die Regel läuft deshalb nur in Satchel.",
+          "reasonBody": "Der Anbieter durchsucht den Nachrichtentext anders; die Regel läuft deshalb nur in Satchel.",
+          "reasonOverlap": "Eine andere Regel, die dieselbe Mail verschiebt, kommt zuerst, und der Anbieter kann diese Reihenfolge hier nicht halten; die Regel läuft deshalb nur in Satchel.",
+          "conflictDrifted": "{account}: Diese Regel wurde beim Anbieter geändert. Entscheide in den Serverregeln des Kontos.",
+          "conflictUnresolved": "{account}: Satchel kann nicht erkennen, welche neue Regel beim Anbieter seine Kopie ist. Entscheide in den Serverregeln des Kontos.",
+          "refusedByProvider": "Der Anbieter hat sie abgelehnt.",
+          "refusedRetry": "Satchel versucht es erneut.",
+          "reasonReleased": "Du verwaltest diese Regel beim Anbieter nicht mehr. Wähle „Auch beim Anbieter ausführen“ erneut, um sie hochzuladen."
+        },
+        "runOnServer": "Auch beim Anbieter ausführen",
+        "runOnServerHint": "Die Regel läuft weiterhin auch in Satchel und greift bei geschlossenem Satchel.",
+        "gmailMatching": {
+          "label": "Läuft mit Gmails Abgleich",
+          "title": "Diese Regel bei Gmail ausführen?",
+          "body": "Gmail entscheidet selbst, welche Mails eine Absender-Bedingung trifft. Es gleicht Namen oder Adresse des Absenders mit eigener Wortsuche ab; es können also andere Mails passen als in Satchel.",
+          "detail": "Zum Beispiel kann eine Adresse, die deine nur enthält, eine Plus-Adresse oder eine andere Groß-/Kleinschreibung bei Gmail passen, in Satchel aber nicht, oder umgekehrt. Die Regel läuft weiterhin auch in Satchel.",
+          "confirm": "Bei Gmail ausführen"
+        }
+      }
+    }
+  }
+}

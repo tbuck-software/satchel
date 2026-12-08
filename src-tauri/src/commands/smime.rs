@@ -39,7 +39,7 @@ pub struct SmimeCertificateDto {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/smime/", optional_fields = nullable))]
 pub struct AddSmimeCertificateInput {
@@ -47,8 +47,9 @@ pub struct AddSmimeCertificateInput {
     pub pem: String,
     pub passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(AddSmimeCertificateInput { label; secret: pem, passphrase });
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/smime/", optional_fields = nullable))]
 pub struct ImportSmimePkcs12Input {
@@ -56,8 +57,9 @@ pub struct ImportSmimePkcs12Input {
     pub p12_base64: String,
     pub passphrase: String,
 }
+satchel_core::impl_redacted_debug!(ImportSmimePkcs12Input { label; secret: p12_base64, passphrase });
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/smime/", optional_fields = nullable))]
 pub struct GenerateSmimeKeypairInput {
@@ -66,6 +68,7 @@ pub struct GenerateSmimeKeypairInput {
     pub label: Option<String>,
     pub passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(GenerateSmimeKeypairInput { name, email, label; secret: passphrase });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -76,13 +79,14 @@ pub struct GenerateSmimeResult {
     pub fingerprint: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/smime/", optional_fields = nullable))]
 pub struct UnlockSmimeCertificatesInput {
     pub cert_id: Option<String>,
     pub passphrase: Option<String>,
 }
+satchel_core::impl_redacted_debug!(UnlockSmimeCertificatesInput { cert_id; secret: passphrase });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

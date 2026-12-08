@@ -154,6 +154,9 @@ pub struct MessageDto {
     pub auth_dkim: Option<String>,
     pub auth_dmarc: Option<String>,
     pub source_payload: Option<String>,
+    /// Preview-only: the kind of source an item came from, which the preview
+    /// cannot read off the payload it leaves out.
+    pub source_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -764,6 +767,7 @@ fn map_stored_message_row(row: MessageReadRecord) -> MessageDto {
         auth_dkim: row.auth_dkim.filter(|_| auth_verified),
         auth_dmarc: row.auth_dmarc.filter(|_| auth_verified),
         source_payload: row.source_payload,
+        source_kind: None,
     }
 }
 
@@ -2111,6 +2115,7 @@ fn map_message_preview_row(row: MessagePreviewRecord) -> MessageDto {
         auth_dkim: None,
         auth_dmarc: None,
         source_payload: None,
+        source_kind: row.source_kind,
     }
 }
 
@@ -2258,7 +2263,7 @@ fn first_non_empty_line(text: &str) -> Option<String> {
         .map(|line| line.to_string())
 }
 
-fn parse_address_json(raw: Option<String>) -> Vec<String> {
+pub(crate) fn parse_address_json(raw: Option<String>) -> Vec<String> {
     let Some(raw) = raw else {
         return vec![];
     };
@@ -2409,6 +2414,33 @@ pub(crate) async fn send_message_inner(
     mode: SendMode,
     expected_revision: Option<i64>,
 ) -> CommandResult<SendMessageResult> {
+    send_message_tracked(
+        app,
+        state,
+        pool,
+        account_id,
+        input,
+        mode,
+        expected_revision,
+        &mut None,
+    )
+    .await
+}
+
+/// Like [`send_message_inner`], and says which Outbox item this very attempt
+/// created: `enqueued` is set the moment the send is in the queue, even if the
+/// call then returns an error. Callers that recover from a failure use that id
+/// and nothing else.
+pub(crate) async fn send_message_tracked(
+    app: tauri::AppHandle,
+    state: &AppState,
+    pool: &SqlitePool,
+    account_id: String,
+    input: OutgoingMessageInput,
+    mode: SendMode,
+    expected_revision: Option<i64>,
+    enqueued: &mut Option<String>,
+) -> CommandResult<SendMessageResult> {
     let mut input = input;
     // Only Satchel's own sends (a rule's forward) are automatic.
     input.auto_submitted = None;
@@ -2447,7 +2479,9 @@ pub(crate) async fn send_message_inner(
     let action = build_send_action(account_id.clone(), input.clone(), scheduled_for)?;
     let queued_id = action.id.clone();
 
-    satchel_core::drafts::enqueue_send_with_draft_revision(
+    // The queued row carries the draft identity and revision the send owns;
+    // an immediate send must run that row, not the bare action.
+    let action = satchel_core::drafts::enqueue_send_with_draft_revision(
         pool,
         &state.queue,
         &action,
@@ -2455,6 +2489,7 @@ pub(crate) async fn send_message_inner(
     )
     .await
     .map_err(CommandError::from)?;
+    *enqueued = Some(queued_id.clone());
 
     if let Some(when) = scheduled_for {
         let event_name = if undo_delay_active {
@@ -2648,68 +2683,159 @@ pub async fn persist_sent_message_record(
     input: &OutgoingMessageInput,
     message_id_header: Option<&str>,
 ) -> CommandResult<SendMessageResult> {
-    let normalized_to = normalize_recipients(&input.to)?;
-    let normalized_cc = normalize_recipients(&input.cc)?;
-    let normalized_bcc = normalize_recipients(&input.bcc)?;
-    let from_address = input
+    let request = sent_message_request(
+        account_id,
+        account_email,
+        account_display_name,
+        input,
+        message_id_header,
+    )?;
+    let repository = SentMessageRepository::new(pool);
+    let reply_context = repository
+        .reply_context_for(&request)
+        .await
+        .map_err(sent_persistence_error)?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| sent_persistence_error(error.into()))?;
+    let result =
+        persist_sent_message_record_in_transaction(&mut tx, request.clone(), reply_context, input)
+            .await?;
+    tx.commit()
+        .await
+        .map_err(|error| sent_persistence_error(error.into()))?;
+    finish_sent_message_record(pool, account_email, account_display_name, &request, &result).await;
+    Ok(result)
+}
+
+pub(crate) fn sent_message_request(
+    account_id: &str,
+    account_email: &str,
+    account_display_name: &str,
+    input: &OutgoingMessageInput,
+    message_id_header: Option<&str>,
+) -> CommandResult<SentMessageWriteRequest> {
+    Ok(SentMessageWriteRequest {
+        account_id: account_id.to_string(),
+        account_email: account_email.to_string(),
+        account_display_name: account_display_name.to_string(),
+        thread_id: input.thread_id.clone(),
+        subject: input.subject.clone(),
+        body: input.body.clone(),
+        body_html: input.body_html.clone(),
+        from_address: input.from_address.clone(),
+        from_name: input.from_name.clone(),
+        to: normalize_recipients(&input.to)?,
+        cc: normalize_recipients(&input.cc)?,
+        bcc: normalize_recipients(&input.bcc)?,
+        reply_to: input.reply_to.clone(),
+        reply_to_message_id: input.reply_to_message_id.clone(),
+        message_id_header: message_id_header.map(str::to_string),
+        signature_id: input.signature_id.clone(),
+        signature_variant: input.signature_variant.clone(),
+        attachments: input
+            .attachments
+            .iter()
+            .map(|attachment| SentAttachmentMetadata {
+                filename: attachment.filename.clone(),
+                mime_type: attachment.mime_type.clone(),
+                size: attachment_decoded_size(&attachment.content_base64),
+                content_base64: attachment.content_base64.clone(),
+                content_id: attachment.content_id.clone(),
+                inline: attachment.inline,
+            })
+            .collect(),
+        awaits_reply: input.follow_up_at.is_some(),
+    })
+}
+
+fn sent_persistence_error(error: satchel_core::db::messages::SentMessageError) -> CommandError {
+    // Preserve the typed diagnostic in logs, but this path runs only
+    // after provider delivery. The user-facing contract must make that
+    // fact clearer than the individual database cause.
+    let diagnostic = CommandError::from(error);
+    tracing::error!(key = %diagnostic.key, "sent-message finalization failed after delivery");
+    CommandError::new("backend.errors.sentMessagePersistenceFailed")
+}
+
+/// The database half of recording a sent mail, inside the caller's transaction:
+/// the message, its thread and the follow-up reminder.
+pub(crate) async fn persist_sent_message_record_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    request: SentMessageWriteRequest,
+    reply_context: Option<satchel_core::db::messages::ReplyThreadContext>,
+    input: &OutgoingMessageInput,
+) -> CommandResult<SendMessageResult> {
+    let account_id = request.account_id.clone();
+    let persisted = SentMessageRepository::persist_in_transaction(tx, request, reply_context)
+        .await
+        .map_err(|error| match error {
+            // The caller may still record the mail in a thread of its own.
+            satchel_core::db::messages::SentMessageError::ReplyThreadNotFound { .. } => {
+                CommandError::new("backend.errors.replyThreadNotFound")
+            }
+            other => sent_persistence_error(other),
+        })?;
+    // A savepoint: a reminder that cannot be stored must not undo the record
+    // of a mail that is already out.
+    {
+        use sqlx::Acquire as _;
+        let mut reminder = tx.begin().await.map_err(|error| {
+            tracing::error!(%error, "sent-message follow-up savepoint failed");
+            CommandError::new("backend.errors.sentMessagePostProcessingFailed")
+        })?;
+        match FollowUpRepository::create_for_sent_message_in_transaction(
+            &mut reminder,
+            &account_id,
+            &persisted.thread_id,
+            &persisted.message_id,
+            input.follow_up_at.as_deref(),
+        )
+        .await
+        {
+            Ok(()) => reminder.commit().await.map_err(|error| {
+                tracing::error!(%error, "sent-message follow-up commit failed");
+                CommandError::new("backend.errors.sentMessagePostProcessingFailed")
+            })?,
+            Err(error) => {
+                tracing::warn!(error = ?error, "sent-message follow-up creation failed; the mail is recorded without it");
+            }
+        }
+    }
+    Ok(SendMessageResult {
+        status: "sent".to_string(),
+        thread_id: persisted.thread_id,
+        message_id: persisted.message_id,
+        queued_id: None,
+        undo_until: None,
+    })
+}
+
+/// Best-effort bookkeeping after the sent record committed: spam training and
+/// contact history. None of it may fail a delivered send.
+pub(crate) async fn finish_sent_message_record(
+    pool: &SqlitePool,
+    account_email: &str,
+    account_display_name: &str,
+    request: &SentMessageWriteRequest,
+    result: &SendMessageResult,
+) {
+    let from_address = request
         .from_address
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(account_email);
-    let from_name = input
+    let from_name = request
         .from_name
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(account_display_name);
-
-    let persisted = SentMessageRepository::new(pool)
-        .persist(SentMessageWriteRequest {
-            account_id: account_id.to_string(),
-            account_email: account_email.to_string(),
-            account_display_name: account_display_name.to_string(),
-            thread_id: input.thread_id.clone(),
-            subject: input.subject.clone(),
-            body: input.body.clone(),
-            body_html: input.body_html.clone(),
-            from_address: input.from_address.clone(),
-            from_name: input.from_name.clone(),
-            to: normalized_to.clone(),
-            cc: normalized_cc.clone(),
-            bcc: normalized_bcc.clone(),
-            reply_to: input.reply_to.clone(),
-            reply_to_message_id: input.reply_to_message_id.clone(),
-            message_id_header: message_id_header.map(str::to_string),
-            signature_id: input.signature_id.clone(),
-            signature_variant: input.signature_variant.clone(),
-            attachments: input
-                .attachments
-                .iter()
-                .map(|attachment| SentAttachmentMetadata {
-                    filename: attachment.filename.clone(),
-                    mime_type: attachment.mime_type.clone(),
-                    size: attachment_decoded_size(&attachment.content_base64),
-                    content_base64: attachment.content_base64.clone(),
-                    content_id: attachment.content_id.clone(),
-                    inline: attachment.inline,
-                })
-                .collect(),
-            awaits_reply: input.follow_up_at.is_some(),
-        })
-        .await
-        .map_err(|error| {
-            // Preserve the typed diagnostic in logs, but this path runs only
-            // after provider delivery. The user-facing contract must make that
-            // fact clearer than the individual database cause.
-            let diagnostic = CommandError::from(error);
-            tracing::error!(key = %diagnostic.key, "sent-message finalization failed after delivery");
-            CommandError::new("backend.errors.sentMessagePersistenceFailed")
-        })?;
-
     // Answering a thread says its mail was wanted: a weak ham example for the
     // spam filter, never overriding a label the user gave.
     if let Err(error) = satchel_core::spam::train_threads(
         pool,
-        std::slice::from_ref(&persisted.thread_id),
+        std::slice::from_ref(&result.thread_id),
         satchel_core::spam::Label::Ham,
         satchel_core::spam::Signal::Weak,
         None,
@@ -2718,19 +2844,6 @@ pub async fn persist_sent_message_record(
     {
         tracing::warn!(%error, "spam filter training failed after a reply");
     }
-
-    FollowUpRepository::new(pool)
-        .create_for_sent_message(
-            account_id,
-            &persisted.thread_id,
-            &persisted.message_id,
-            input.follow_up_at.as_deref(),
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!(error = ?error, "sent-message follow-up creation failed");
-            CommandError::new("backend.errors.sentMessagePostProcessingFailed")
-        })?;
     if let Err(error) =
         crate::commands::contacts::touch_contact(pool, from_address, Some(from_name)).await
     {
@@ -2740,10 +2853,11 @@ pub async fn persist_sent_message_record(
             "contact persistence failed after message delivery"
         );
     }
-    for recipient in normalized_to
+    for recipient in request
+        .to
         .iter()
-        .chain(normalized_cc.iter())
-        .chain(normalized_bcc.iter())
+        .chain(request.cc.iter())
+        .chain(request.bcc.iter())
     {
         if let Err(error) = crate::commands::contacts::touch_contact(pool, recipient, None).await {
             tracing::warn!(
@@ -2753,14 +2867,6 @@ pub async fn persist_sent_message_record(
             );
         }
     }
-
-    Ok(SendMessageResult {
-        status: "sent".to_string(),
-        thread_id: persisted.thread_id,
-        message_id: persisted.message_id,
-        queued_id: None,
-        undo_until: None,
-    })
 }
 
 pub(crate) async fn apply_selected_signature(
@@ -3089,6 +3195,7 @@ mod tests {
             date: None,
             is_read: Some(1),
             is_draft: Some(draft),
+            source_kind: None,
         };
         let rows = vec![
             row("m1", 0),
@@ -3377,7 +3484,7 @@ mod tests {
 
     use super::{is_owned_sender, normalize_recipients, parse_raw_message_body, raw_header_block};
 
-    #[cfg(desktop)]
+    #[cfg(all(desktop, feature = "plugins"))]
     #[test]
     fn a_failing_transform_explains_itself_and_the_next_plugin_still_runs() {
         use crate::plugins::runtime::PluginRuntime;
@@ -3402,6 +3509,7 @@ mod tests {
             date: None,
             is_read: None,
             is_draft: None,
+            source_kind: None,
         });
 
         let switched_off = super::apply_message_plugins(
@@ -3423,6 +3531,21 @@ mod tests {
         assert_eq!(attempted, ["first-plugin", "second-plugin"]);
     }
 
+    #[test]
+    fn encrypted_mail_keeps_a_native_unlock_action_without_any_plugin() {
+        let runtime = crate::plugins::runtime::PluginRuntime::default();
+        for (has_key, expected) in [(true, "key_available_locked"), (false, "encrypted_no_key")] {
+            let mut dto = super::map_stored_message_row(stored_body_record(
+                Some("-----BEGIN PGP MESSAGE-----\nciphertext\n-----END PGP MESSAGE-----".into()),
+                None,
+            ));
+            super::apply_message_plugins(&runtime, &[], has_key, &mut dto);
+            assert_eq!(dto.pgp_state.as_deref(), Some(expected));
+            assert!(dto.pgp_error_detail.is_none());
+        }
+    }
+
+    #[cfg(all(desktop, feature = "plugins"))]
     #[test]
     fn encrypted_mail_keeps_a_native_unlock_action_when_the_pgp_plugin_is_denied() {
         let runtime = crate::plugins::runtime::PluginRuntime::default();
@@ -3877,6 +4000,49 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(rows, [("figures.csv".to_string(), 1)]);
+    }
+
+    #[tokio::test]
+    async fn fetching_the_source_later_fills_the_list_id() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'Account', 'me@example.test', 'gmail', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at) VALUES ('f', 'a', 'Inbox', 'Inbox', 'inbox', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, created_at, updated_at) VALUES ('m', 'a', 'f', 'bob@example.test', '[]', '', '', '')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        // The repair has already run: only the write path can fill the column now.
+        satchel_core::db::data_repairs::run_repair(
+            &pool,
+            &satchel_core::db::data_repairs::LIST_ID,
+            100,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let raw = b"From: bob@example.test\r\nList-Id: News <news.example.com>\r\nContent-Type: text/plain\r\n\r\nHi";
+        let reference = crate::db::remote_content::ContentReference::load(&pool, "m")
+            .await
+            .unwrap();
+        super::persist_raw_message_metadata(&pool, &reference, raw)
+            .await
+            .unwrap();
+        let list_id: Option<String> =
+            sqlx::query_scalar("SELECT list_id FROM messages WHERE id = 'm'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(list_id.as_deref(), Some("news.example.com"));
     }
 
     #[tokio::test]
@@ -5181,6 +5347,7 @@ async fn persist_raw_message_metadata(
         "UPDATE messages
          SET original_source = ?,
              raw_headers = COALESCE(?, raw_headers),
+             list_id = COALESCE(?, list_id),
              raw_size = ?,
              smime_encrypted = ?,
              smime_signed = ?,
@@ -5195,7 +5362,12 @@ async fn persist_raw_message_metadata(
          WHERE id = ?",
     )
     .bind(raw)
-    .bind(headers)
+    .bind(&headers)
+    .bind(
+        headers
+            .as_deref()
+            .and_then(crate::providers::traits::list_id_from_headers),
+    )
     .bind(raw_size)
     .bind(parsed.smime_encrypted)
     .bind(parsed.smime_signed)

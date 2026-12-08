@@ -255,7 +255,7 @@ const stateIcon = computed(() => (props.state === 'decrypting' ? null : STATE_IC
 .tone-warning .pgp-accent { background: var(--accent-amber); }
 .tone-danger  .pgp-accent { background: var(--accent-red); }
 
-.tone-neutral .pgp-icon-area { color: var(--accent-primary); }
+.tone-neutral .pgp-icon-area { color: var(--text-accent); }
 .tone-success .pgp-icon-area { color: var(--accent-green); }
 .tone-warning .pgp-icon-area { color: var(--accent-amber); }
 .tone-danger  .pgp-icon-area { color: var(--accent-red); }

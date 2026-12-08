@@ -10,7 +10,8 @@ use crate::commands::error::CommandResult;
 
 #[tauri::command]
 pub fn show_in_folder(app: tauri::AppHandle, path: String) -> CommandResult<()> {
-    // The dialog plugin adds every picked path to the fs scope; nothing else does.
+    // The dialog plugin adds every picked path to the fs scope; the static
+    // capability scopes add only the attachments folder.
     reveal_in_folder(&path, |candidate| {
         app.try_fs_scope()
             .is_some_and(|scope| scope.is_allowed(candidate))

@@ -54,6 +54,51 @@ impl PendingFlagLocks {
     }
 }
 
+/// Gmail lists every label of a message at once, but each label is ingested as
+/// its own copy and only the first one is new. Whether the mail owes the local
+/// rules a look is decided from all of its labels, so a second label added by
+/// a filter does not hide it.
+fn gmail_labels_exclude(provider_kind: &str, labels: &[String]) -> bool {
+    provider_kind == "gmail"
+        && labels
+            .iter()
+            .any(|label| matches!(label.as_str(), "SENT" | "DRAFT" | "SPAM" | "TRASH"))
+}
+
+fn gmail_labels_include_inbox(provider_kind: &str, labels: &[String]) -> bool {
+    provider_kind == "gmail" && labels.iter().any(|label| label == "INBOX")
+}
+
+/// Whether a rule that runs at the provider files this mail into the folder
+/// it was found in, or (Gmail) into any label it carries.
+async fn server_rule_files_mail(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    provider_kind: &str,
+    account_id: &str,
+    folder_id: &str,
+    message: &crate::providers::traits::MessageEnvelope,
+) -> Result<bool, String> {
+    let store = satchel_core::server_rules::remote::store::rule_files_into;
+    if store(tx, account_id, folder_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(true);
+    }
+    if provider_kind != "gmail" {
+        return Ok(false);
+    }
+    for label in &message.mailbox_ids {
+        if satchel_core::server_rules::remote::store::rule_files_into_remote(tx, account_id, label)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn upsert_provider_message(
     app: Option<&AppHandle>,
     pool: &SqlitePool,
@@ -276,6 +321,16 @@ pub(crate) async fn upsert_provider_messages(
                         .commit()
                         .await
                         .map_err(|error| error.to_string())?;
+                    // A copy seen in Sent ends its pending APPEND; otherwise a
+                    // later trash of it could be undone by the job.
+                    if folder_type == "sent" {
+                        if let Some(id) = message.message_id_header.as_deref() {
+                            satchel_core::sync::remote_mutations::settle_filed_sent_copy_in_transaction(
+                                &mut tx, account_id, id,
+                            )
+                            .await?;
+                        }
+                    }
                     results.push(Ok(value.is_some()));
                     if let Some(value) = value {
                         stored.push((message, value));
@@ -425,7 +480,9 @@ pub(crate) async fn upsert_gmail_snapshot_message(
             SnapshotDeferral::PendingMutation,
         ));
     }
-    let flag_locks = PendingFlagLocks::load(&mut tx, account_id).await?;
+    // The pin check above covers every queued mutation of this message, flags
+    // included, so no flag lock can exist here.
+    let flag_locks = PendingFlagLocks(HashSet::new());
     let mut stored = Vec::new();
     for (folder_id, label, folder_type) in &targets {
         match persist_provider_message(
@@ -752,6 +809,20 @@ async fn persist_provider_message(
     ).bind(&message_id).bind(account_id).bind(&message_id_header).bind(&message_id_header).bind(&message_id_header)
         .fetch_optional(&mut **tx).await.map_err(|error| error.to_string())?.is_some();
 
+    // Gmail files one message under several labels, one row each: rules run
+    // once per message, keyed by Gmail's id (the Message-ID header may be absent).
+    let other_label_copy = provider_kind == "gmail"
+        && sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM messages WHERE account_id = ? AND remote_id = ? AND id != ? LIMIT 1",
+        )
+        .bind(account_id)
+        .bind(&message.remote_id)
+        .bind(&message_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| error.to_string())?
+        .is_some();
+
     let newly_seen = !was_pre_existing
         && cutoff.is_some_and(|cutoff| {
             // Provider receive time when known, like the notification cutoff.
@@ -970,8 +1041,8 @@ async fn persist_provider_message(
     // without its parts is missing information, not reporting a message that
     // lost its attachments; the stored parts decide below.
     sqlx::query(
-        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name, list_id, provider_size, from_mailbox_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
             folder_id = excluded.folder_id,
             thread_id = excluded.thread_id,
@@ -1013,6 +1084,9 @@ async fn persist_provider_message(
             chat_version = COALESCE(excluded.chat_version, messages.chat_version),
             chat_group_id = COALESCE(excluded.chat_group_id, messages.chat_group_id),
             chat_group_name = COALESCE(excluded.chat_group_name, messages.chat_group_name),
+            list_id = COALESCE(excluded.list_id, messages.list_id),
+            provider_size = COALESCE(excluded.provider_size, messages.provider_size),
+            from_mailbox_count = COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,
             draft_attachments_json = CASE
@@ -1091,6 +1165,9 @@ async fn persist_provider_message(
     .bind(message.chat.as_ref().map(|chat| chat.version.as_str()))
     .bind(message.chat.as_ref().and_then(|chat| chat.group_id.as_deref()))
     .bind(message.chat.as_ref().and_then(|chat| chat.group_name.as_deref()))
+    .bind(message.list_id.as_deref())
+    .bind(message.provider_size)
+    .bind(message.from_mailbox_count)
     // The guards of the conflict clause; their placeholders come after every
     // one of the inserted values. A provider that does not report markers
     // keeps the stored one.
@@ -1273,11 +1350,18 @@ async fn persist_provider_message(
                 )
                 .await?;
             }
-            sqlx::query("INSERT OR IGNORE INTO ingest_effects (message_id, thread_id, account_id, run_rules, created_at) VALUES (?, ?, ?, 1, ?)")
-                    .bind(&message_id).bind(&thread_id).bind(account_id).bind(&now)
-                    .execute(&mut **tx).await.map_err(|error| error.to_string())?;
-        } else if satchel_core::rules::has_filed_mark(&message.satchel_marks)
+            if !other_label_copy {
+                sqlx::query("INSERT OR IGNORE INTO ingest_effects (message_id, thread_id, account_id, run_rules, created_at) VALUES (?, ?, ?, 1, ?)")
+                        .bind(&message_id).bind(&thread_id).bind(account_id).bind(&now)
+                        .execute(&mut **tx).await.map_err(|error| error.to_string())?;
+            }
+        } else if !other_label_copy
             && !matches!(folder_type, "sent" | "drafts" | "spam" | "trash")
+            && !gmail_labels_exclude(provider_kind, &message.mailbox_ids)
+            && (satchel_core::rules::has_filed_mark(&message.satchel_marks)
+                || gmail_labels_include_inbox(provider_kind, &message.mailbox_ids)
+                || server_rule_files_mail(tx, provider_kind, account_id, folder_id, message)
+                    .await?)
         {
             // Satchel's server script filed it away from the Inbox. The
             // rules that run only here have not seen it yet; the ones the
@@ -1805,6 +1889,9 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -2558,8 +2645,8 @@ mod tests {
             .unwrap();
         sqlx::query(r#"INSERT INTO rules
             (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at)
-            VALUES ('rule', 'Forward and tag', 'on_receive', '{"from_contains":"external"}',
-                    '["forward:books@example.test","add_tag:books"]', 1, 1, '', '')"#)
+            VALUES ('rule', 'Forward and prioritise', 'on_receive', '{"from_contains":"external"}',
+                    '["forward:books@example.test","set_priority:2"]', 1, 1, '', '')"#)
             .execute(&pool).await.unwrap();
         pool.close().await;
 
@@ -2599,7 +2686,7 @@ mod tests {
 
         let effects: Vec<(String, String, i64, i64)> = sqlx::query_as(
             "SELECT m.remote_id, n.state,
-                    (SELECT COUNT(*) FROM thread_tags WHERE thread_id = m.thread_id),
+                    (SELECT COUNT(*) FROM threads WHERE id = m.thread_id AND priority = 2),
                     (SELECT COUNT(*) FROM sync_queue WHERE action_type = 'rule_forward'
                      AND json_extract(payload, '$.message_id') = m.id)
              FROM messages m JOIN notification_outbox n ON n.message_id = m.id
@@ -2714,6 +2801,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_copy_seen_in_the_sent_folder_ends_its_append_job() {
+        let pool = ingest_pool().await;
+        sqlx::query(
+            "INSERT INTO folders
+             (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('sent', 'account', 'Sent', 'Sent', 'sent', 'Sent', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let raw = b"Message-ID: <filed@example.test>\r\nSubject: Hi\r\n\r\nbody";
+        let queue = satchel_core::sync::queue::SyncQueue::new();
+        satchel_core::sync::remote_mutations::enqueue_append_sent(
+            &pool, &queue, "account", raw, None,
+        )
+        .await
+        .unwrap();
+        // Held for the user after repeated failed checks.
+        sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = 'backend.errors.sentCopyUnverified'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut message = envelope("7");
+        message.message_id_header = Some("<filed@example.test>".into());
+        let config = crate::commands::accounts::AccountConfig::from_plaintext("{}");
+        super::upsert_provider_messages(
+            None,
+            &pool,
+            "imap",
+            "account",
+            "account@example.com",
+            "Account",
+            &config,
+            "sent",
+            "Sent",
+            "sent",
+            &[message],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
     async fn inline_images_wait_for_the_attachment_backfill() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2732,6 +2869,9 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             }
         });
+        let _http_fixture = crate::sync::mailbox_sync::PROVIDER_HTTP_FIXTURES
+            .lock()
+            .await;
         std::env::set_var("SATCHEL_GRAPH_API_BASE", format!("http://{address}"));
         let pool = ingest_pool().await;
         let mut message = envelope("inline");
@@ -3013,6 +3153,155 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
+    async fn persist_gmail_copy(pool: &sqlx::SqlitePool, folder: &str, message: &MessageEnvelope) {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        super::persist_provider_message(
+            &mut tx,
+            "gmail",
+            "account",
+            "account@example.com",
+            "Account",
+            folder,
+            folder,
+            "custom",
+            message,
+            None,
+            &super::PendingFlagLocks::default(),
+            Some("2026-01-01T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_gmail_label_does_not_hide_mail_a_provider_rule_filed() {
+        let pool = ingest_pool().await;
+        // A filter of somebody else applies Label_1; Satchel's filter files into Label_2.
+        for (id, remote) in [("l1", "Label_1"), ("l2", "Label_2")] {
+            sqlx::query(
+                "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+                 VALUES (?, 'account', ?, ?, 'custom', ?, '', '')",
+            )
+            .bind(id).bind(remote).bind(remote).bind(remote)
+            .execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, run_on_server, created_at, updated_at) VALUES ('mover', 'Bills', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"move_to_folder:l2\"]', 1, 2, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('prio', 'Prioritise', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"set_priority:2\"]', 1, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, destinations, updated_at) VALUES ('account', 'mover', 'remote-1', 'fp', '[\"l2\"]', '')")
+            .execute(&pool).await.unwrap();
+        let mut message = envelope("both-labels");
+        message.from_address = "billing@shop.test".into();
+        message.date_rfc3339 = "2026-01-02T03:00:00Z".into();
+        message.mailbox_ids = vec!["Label_1".into(), "Label_2".into()];
+        // The copy in the other label arrives first; the filed one second.
+        persist_gmail_copy(&pool, "l1", &message).await;
+        persist_gmail_copy(&pool, "l2", &message).await;
+        let pending: Vec<String> =
+            sqlx::query_scalar("SELECT message_id FROM ingest_effects WHERE run_rules = 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "once per logical message, from the first delivery"
+        );
+        super::replay_ingest_effects(&pool, "account")
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads WHERE priority = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_a_provider_rule_files_still_meets_the_local_rules() {
+        let pool = ingest_pool().await;
+        for (id, name) in [("bills", "Bills"), ("other", "Other")] {
+            sqlx::query(
+                "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+                 VALUES (?, 'account', ?, ?, 'custom', ?, '', '')",
+            )
+            .bind(id).bind(name).bind(name).bind(name)
+            .execute(&pool).await.unwrap();
+        }
+        // A rule the person chose to run at the provider moves into Bills; a local-only
+        // rule that sets the priority has not seen that mail yet.
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, run_on_server, created_at, updated_at) VALUES ('mover', 'Bills', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"move_to_folder:bills\"]', 1, 2, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('prio', 'Prioritise', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"set_priority:2\"]', 1, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, destinations, updated_at) VALUES ('account', 'mover', 'remote-1', 'fp', '[\"bills\"]', '')")
+            .execute(&pool).await.unwrap();
+        let mut filed = envelope("filed");
+        filed.from_address = "billing@shop.test".into();
+        filed.date_rfc3339 = "2026-01-02T03:00:00Z".into();
+        persist_new(&pool, "bills", "custom", &filed).await;
+        let mut elsewhere = envelope("elsewhere");
+        elsewhere.from_address = "billing@shop.test".into();
+        elsewhere.date_rfc3339 = "2026-01-02T04:00:00Z".into();
+        persist_new(&pool, "other", "custom", &elsewhere).await;
+        let pending: Vec<String> =
+            sqlx::query_scalar("SELECT message_id FROM ingest_effects WHERE run_rules = 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "only mail that landed in a folder a provider rule files into"
+        );
+        super::replay_ingest_effects(&pool, "account")
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads WHERE priority = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn mail_is_judged_by_the_destination_the_provider_confirmed() {
+        let pool = ingest_pool().await;
+        for (id, name) in [("bills", "Bills"), ("receipts", "Receipts")] {
+            sqlx::query(
+                "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+                 VALUES (?, 'account', ?, ?, 'custom', ?, '', '')",
+            )
+            .bind(id).bind(name).bind(name).bind(name)
+            .execute(&pool).await.unwrap();
+        }
+        // The rule now says Receipts; the provider still holds the Bills copy.
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, run_on_server, created_at, updated_at) VALUES ('mover', 'Move', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"move_to_folder:receipts\"]', 1, 2, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, destinations, updated_at) VALUES ('account', 'mover', 'remote-1', 'fp', '[\"bills\"]', '')")
+            .execute(&pool).await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(satchel_core::server_rules::remote::store::rule_files_into(
+            &mut conn, "account", "bills"
+        )
+        .await
+        .unwrap());
+        assert!(
+            !satchel_core::server_rules::remote::store::rule_files_into(
+                &mut conn, "account", "receipts"
+            )
+            .await
+            .unwrap(),
+            "the new destination counts once the copy for it is confirmed"
+        );
+    }
+
     #[tokio::test]
     async fn mail_the_server_filed_away_still_meets_the_local_rules() {
         let pool = ingest_pool().await;
@@ -3023,7 +3312,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('rule', 'Tag', 'on_receive', '{\"from_contains\":\"external\"}', '[\"add_tag:lists\"]', 1, 1, '', '')")
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('rule', 'Prioritise', 'on_receive', '{\"from_contains\":\"external\"}', '[\"set_priority:2\"]', 1, 1, '', '')")
             .execute(&pool).await.unwrap();
         let mut filed = envelope("filed");
         filed.from_address = "external@example.test".into();
@@ -3060,7 +3349,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM thread_tags")
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads WHERE priority = 2")
                 .fetch_one(&pool)
                 .await
                 .unwrap(),
@@ -3315,6 +3604,61 @@ mod tests {
             None,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn ingested_mail_answers_size_and_list_searches() {
+        use satchel_core::db::messages::{MessageSearchRepository, SearchQuery};
+        let pool = ingest_pool().await;
+        for (id, subject, size, list) in [
+            (
+                "big",
+                "Quarterly archive",
+                Some(3_000_000),
+                Some("dev.lists.example.org"),
+            ),
+            ("small", "Short note", Some(900), None),
+            ("unknown", "No size known", None, None),
+        ] {
+            let mut message = envelope(id);
+            message.subject = subject.into();
+            message.from_address = "ann@example.com".into();
+            message.date_rfc3339 = "2026-03-01T10:00:00Z".into();
+            message.provider_size = size;
+            message.list_id = list.map(str::to_string);
+            ingest(&pool, "inbox", &message).await.unwrap();
+        }
+        let search = |raw: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let mut subjects: Vec<String> = MessageSearchRepository::new(&pool)
+                    .search(&SearchQuery {
+                        query: raw.into(),
+                        account_id: None,
+                        limit: None,
+                        cursor: None,
+                        list_scope: None,
+                    })
+                    .await
+                    .unwrap()
+                    .hits
+                    .into_iter()
+                    .map(|hit| hit.subject)
+                    .collect();
+                subjects.sort();
+                subjects
+            }
+        };
+        assert_eq!(search("larger:1M").await, ["Quarterly archive"]);
+        assert_eq!(search("smaller:1M").await, ["Short note"]);
+        assert_eq!(search("list:dev").await, ["Quarterly archive"]);
+        // The stored size survives a flag refresh that carries none.
+        let mut refresh = envelope("big");
+        refresh.subject = "Quarterly archive".into();
+        refresh.from_address = "ann@example.com".into();
+        refresh.date_rfc3339 = "2026-03-01T10:00:00Z".into();
+        ingest(&pool, "inbox", &refresh).await.unwrap();
+        assert_eq!(search("larger:1M").await, ["Quarterly archive"]);
     }
 
     async fn queue_mutation(pool: &sqlx::SqlitePool, status: &str, payload: serde_json::Value) {
@@ -5096,6 +5440,9 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5291,6 +5638,9 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5390,6 +5740,9 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,

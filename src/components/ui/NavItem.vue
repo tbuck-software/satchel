@@ -167,7 +167,7 @@ defineEmits<{
 }
 
 .nav-item__count--accent {
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-weight: var(--weight-semibold);
 }
 

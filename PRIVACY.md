@@ -46,6 +46,28 @@ their respective services when enabled or used. Plugin permissions and the
 service's own privacy practices apply. Update checks and downloads contact
 GitHub, whose servers receive normal request metadata such as your IP address.
 
+Feeds are fetched by Satchel itself, directly from the address you subscribed
+to; that server sees your IP address and the feed address. Feed notifications
+are off until you switch them on per feed.
+
+Webhooks are outbound only and sent only to addresses you add. A request is a
+JSON POST carrying event metadata: for a new message the event name, account,
+thread, sender name and address and subject, and a short text preview (about
+200 characters, for feed articles too) only if you switch it on for that
+webhook. Webhooks that existed before this setting keep their previous
+behaviour and keep sending the preview until you switch it off; new webhooks
+start without it. For thread changes the request carries the ids of the
+threads and their new workflow state (for example done, or snoozed until a
+time), and only the threads your account and folder filters allow. Message bodies,
+attachments, recipients and credentials are never sent. A sender filter matches
+an exact address or an exact domain, and a filter that cannot be read sends
+nothing. Changing a webhook's address, secret, preview setting or filter
+discards deliveries still waiting for it. With a secret, requests carry an
+HMAC-SHA256 signature; the secret stays in the local database, is never shown
+again after it is created and is redacted by default in the portable settings
+export. Importing a webhook leaves it switched off, and discards deliveries still
+waiting for the one it replaces. Redirects are not followed.
+
 Pairing a push device on Android registers Satchel with Firebase Cloud Messaging.
 Google receives the installation identifier, network metadata, delivery time and
 an authenticated wake signal. The phone fetches the messages from the mail
@@ -59,25 +81,6 @@ contain no mailbox address, subject, sender, message body or mail login.
 Removing a shared pairing deletes its record at the relay once the request reaches it.
 Removing a device in Satchel revokes its
 wake signals. The computer owner can stop its watcher and remove its credentials.
-
-Translation is off until you add a DeepL API key and allow an account. When
-you translate a message from an allowed account, its body (text and
-formatting) is sent to DeepL with your key. Links and every address starting
-with `http(s)://`, `//`, `www.` or `mailto:`, as Satchel recognises them, are
-held back in links, images, styles, other attributes and the text, in HTML and
-plain-text mail, and restored on your device. A link broken across several
-lines of a plain-text mail may be sent in part. Host names written without
-those prefixes, and e-mail addresses in the text, are sent as text. Sender, recipients,
-subject, attachments and encrypted mail are not sent. Translation
-needs a DeepL API Pro key: DeepL then keeps the text only as long as the
-translation takes (up to 72 hours when an error occurs) and does not use it to
-improve its service. A DeepL API Free key can be saved and tested, but no mail
-is sent with it, because DeepL's terms forbid personal data on the free API
-and reserve the right to store what it is sent permanently (sources:
-[DeepL Pro terms](https://www.deepl.com/en/pro-license), sections 3.1.2,
-3.1.4, 3.3.2 and 8.3.11; [DeepL privacy policy](https://www.deepl.com/en/privacy),
-section 4; read 6 November 2026). Translations are stored locally, and a local
-log keeps each request for 30 days.
 
 The distributed app does not upload your mailbox to a tbuck-software server.
 tbuck-software does not sell Google user data, use it for advertising, or use it

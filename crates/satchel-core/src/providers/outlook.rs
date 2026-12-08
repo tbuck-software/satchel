@@ -25,6 +25,23 @@ const GRAPH_BASE_DEFAULT: &str = "https://graph.microsoft.com/v1.0";
 ///
 /// Read per call rather than cached so a test can point the provider at a local
 /// fake; nothing in production sets the variable.
+/// Pages of inbox rules one listing reads (a mailbox holds a few hundred
+/// rules at most; a page holds up to a few dozen).
+const RULE_PAGE_LIMIT: usize = 200;
+
+/// Whether `url` is on the origin of `base`: a page link is followed with the
+/// bearer token only if it points back at Graph.
+fn same_origin(base: &str, url: &str) -> bool {
+    match (Url::parse(base), Url::parse(url)) {
+        (Ok(base), Ok(url)) => {
+            base.scheme() == url.scheme()
+                && base.host_str() == url.host_str()
+                && base.port_or_known_default() == url.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
 fn graph_api_base() -> String {
     crate::utils::environment::debug_env("SATCHEL_GRAPH_API_BASE")
         .map(|value| value.trim().trim_end_matches('/').to_string())
@@ -1068,6 +1085,7 @@ impl MailProvider for OutlookProvider {
         }
 
         Ok(SyncBatch {
+            flag_updates: Vec::new(),
             messages,
             removals,
             remote_uidvalidity: None,
@@ -1341,6 +1359,167 @@ impl MailProvider for OutlookProvider {
             .collect();
         let token = self.access_token().await?;
         batch::run(&self.client, &token, "delete_messages", &operations).await
+    }
+
+    async fn list_server_rules(
+        &self,
+    ) -> crate::sync::errors::SyncResult<Vec<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let mut rules = Vec::new();
+        let base = graph_api_base();
+        let mut url = Some(format!("{base}/me/mailFolders/inbox/messageRules"));
+        // A bound against a server that never ends the list: reaching it is
+        // a failure, never a short list taken for the whole one.
+        for _ in 0..RULE_PAGE_LIMIT {
+            let Some(next) = url.take() else {
+                return Ok(rules);
+            };
+            if !same_origin(&base, &next) {
+                return Err(crate::sync::errors::SyncError::Permanent(
+                    "outlook rules list: next page is not on the Graph origin".into(),
+                ));
+            }
+            let response = self
+                .client
+                .get(&next)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(|err| format!("outlook rules list failed: {err}"))?;
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(crate::server_rules::remote::failure(
+                    "outlook",
+                    "rules list",
+                    status.as_u16(),
+                    &text,
+                ));
+            }
+            url = crate::server_rules::remote::graph::parse_rules(&text, &mut rules)?;
+        }
+        if url.is_some() {
+            return Err(crate::sync::errors::SyncError::Permanent(
+                "outlook rules list exceeded the page limit".into(),
+            ));
+        }
+        Ok(rules)
+    }
+
+    async fn create_server_rule(
+        &self,
+        body: &serde_json::Value,
+    ) -> crate::sync::errors::SyncResult<String> {
+        let token = self.access_token().await?;
+        let response = self
+            .client
+            .post(format!(
+                "{}/me/mailFolders/inbox/messageRules",
+                graph_api_base()
+            ))
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| format!("outlook rule create failed: {err}"))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "outlook",
+                "rule create",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| value["id"].as_str().map(str::to_string))
+            .ok_or_else(|| "outlook rule create returned no id".into())
+    }
+
+    async fn get_server_rule(
+        &self,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<crate::providers::traits::RemoteRule>> {
+        let token = self.access_token().await?;
+        let response = self
+            .client
+            .get(format!(
+                "{}/me/mailFolders/inbox/messageRules/{remote_id}",
+                graph_api_base()
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|err| format!("outlook rule read failed: {err}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let header_etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let text = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "outlook",
+                "rule read",
+                status.as_u16(),
+                &text,
+            ));
+        }
+        let body: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| format!("outlook rule read parse failed: {err}"))?;
+        if body["id"].as_str() != Some(remote_id) {
+            return Err("outlook rule read parse failed: wrong rule".into());
+        }
+        let etag = header_etag.or_else(|| body["@odata.etag"].as_str().map(str::to_string));
+        Ok(Some(crate::providers::traits::RemoteRule {
+            id: remote_id.to_string(),
+            body,
+            etag,
+        }))
+    }
+
+    async fn delete_server_rule(
+        &self,
+        remote_id: &str,
+        if_match: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let token = self.access_token().await?;
+        let mut request = self
+            .client
+            .delete(format!(
+                "{}/me/mailFolders/inbox/messageRules/{remote_id}",
+                graph_api_base()
+            ))
+            .bearer_auth(token);
+        if let Some(etag) = if_match {
+            request = request.header(reqwest::header::IF_MATCH, etag);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|err| format!("outlook rule delete failed: {err}"))?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        if status == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Err(crate::sync::errors::SyncError::Permanent(
+                crate::server_rules::remote::REMOTE_CHANGED.into(),
+            ));
+        }
+        let text = response.text().await.unwrap_or_default();
+        Err(crate::server_rules::remote::failure(
+            "outlook",
+            "rule delete",
+            status.as_u16(),
+            &text,
+        ))
     }
 
     async fn create_folder(&self, path: &str) -> crate::sync::errors::SyncResult<()> {
@@ -1721,6 +1900,9 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         .unwrap_or_default();
     let list_unsubscribe = header_value("List-Unsubscribe");
     let list_unsubscribe_post = header_value("List-Unsubscribe-Post");
+    let list_id = header_value("List-Id")
+        .as_deref()
+        .and_then(crate::providers::traits::normalize_list_id);
     let chat = crate::chat::chat_headers_from(header_value);
     let autocrypt_headers = message
         .internet_message_headers
@@ -1854,6 +2036,11 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         trust,
         list_unsubscribe,
         list_unsubscribe_post,
+        list_id,
+        // Graph has no cheap size property; search falls back on attachments.
+        provider_size: None,
+        // Graph names a single `from`.
+        from_mailbox_count: Some(1),
         auth_spf,
         auth_dkim,
         auth_dmarc,

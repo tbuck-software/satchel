@@ -67,8 +67,7 @@ the stable database to experimental migrations.
 
 A successful clean stable install records a local annotated `v<version>` tag.
 Reinstalling that commit is allowed; another commit needs a version bump rather
-than moving the tag. Override installs are unversioned. Before a release, update
-`CHANGELOG.md` and keep the versions in `package.json`, `src-tauri/Cargo.toml`,
+than moving the tag. Override installs are unversioned. Before a release, keep the versions in `package.json`, `src-tauri/Cargo.toml`,
 and `src-tauri/tauri.conf.json` aligned, then regenerate the lockfiles. Push the
 release tag explicitly after reviewing the installed build.
 
@@ -118,11 +117,13 @@ the signed-build invocation above.
 ## Signing & Notarization (one-time setup)
 
 The macOS bundle enables Hardened Runtime and uses `src-tauri/Entitlements.plist`.
-Wasmtime 48 maps compiled plugin code with `mprotect`, so it needs
-`com.apple.security.cs.allow-unsigned-executable-memory`. `allow-jit` alone
-does not cover that allocation path. CI signs the existing WASM integration
-test with these entitlements and runs a real plugin under Hardened Runtime.
-Release packaging also verifies that the signed app carries the entitlement.
+The release build has no plugin runtime and needs no exceptions, so the plist
+is empty and the workflow checks the signed app carries no JIT entitlement.
+Wasmtime 48 maps compiled plugin code with `mprotect`, so a build with
+`--features plugins` needs `com.apple.security.cs.allow-unsigned-executable-memory`
+(`src-tauri/Entitlements.plugins.plist`; `allow-jit` alone does not cover that
+allocation path). CI signs the WASM integration test with that plist and runs
+a real plugin under Hardened Runtime.
 See the [Wasmtime platform discussion](https://github.com/bytecodealliance/wasmtime/issues/11989).
 
 The macOS build validates the stapled notarization ticket after packaging. If
@@ -178,17 +179,20 @@ that is still building, so the newest main is what ships. The scheduled
 nightly queues instead and skips if main is already released. Stable runs are
 never cancelled.
 
-Bundled WASI plugins use a separate Ed25519 plugin signature. The release-only
-secret `SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY` must match the public key pinned in
-`src-tauri/src/plugins/registry.rs`. After building the components,
-`scripts/package-release-plugins.mjs` signs them into `output/bundled-plugins`;
-the unsigned development manifests never enter the release bundle. Local
-packaging can use `SATCHEL_PLUGIN_SIGNING_KEY` pointing to the private PEM file.
-Each native release binary checks these packages with
+Releases carry no plugin runtime (the `plugins` Cargo feature is off, ADR 0025)
+and bundle no plugins: the workflow neither builds, signs nor verifies plugin
+packages, and `scripts/package-release-plugins.mjs` is a no-op. CI keeps the
+runtime tested with `--features plugins`.
+
+To ship plugins anyway, set `SATCHEL_RELEASE_PLUGINS=1` so
+`scripts/package-release-plugins.mjs` and `scripts/configure-release.mjs` use
+the list in `scripts/release-plugins.mjs` (today `pgp-support`), pass
+`--features plugins` to the build, and sign with `Entitlements.plugins.plist`.
+Bundled WASI plugins use a separate Ed25519 plugin signature; the secret
+`SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY` must match the public key pinned in
+`src-tauri/src/plugins/registry.rs`. Such a binary checks the packages with
 `--verify-plugin-packages <directory>`, which rejects unsigned components even
-in debug builds. macOS repeats that check on the app, the extracted updater
-archive and the app inside the mounted DMG. Missing, unsigned or modified
-components stop publication. This check does not start the UI or open a profile.
+in debug builds and expects the set named in `PluginRegistry::verify_release_packages`.
 
 The next version is the next patch after the higher of the checked-in base
 version and the latest stable release. Nightlies use that version with
@@ -357,6 +361,53 @@ provide its public installed-app credential in
 Generated dependency notices, font notices, the project license, and bundled
 WASM components are included as app resources. Each release includes its
 updater manifest, signatures, standalone installers, and SHA-256 checksums.
+
+## Changelog
+
+`CHANGELOG.md` has one section per published stable release, newest first, and
+an `Unreleased` section on top. Add user-facing changes to `Unreleased` in the
+pull request that makes them. When a stable release is published, rename
+`Unreleased` to `<version> - <date>` (the date of the GitHub release) in the
+next commit to `main` and open a fresh empty `Unreleased`. Nightlies are not
+listed. The workflow does not edit the file itself: it has no push access to
+`main`, by design.
+
+## OAuth provider setup
+
+This is configuration guidance, not task status.
+
+### Google desktop
+
+1. In Google Auth Platform, create an OAuth client of type **Desktop app**.
+   A Web application client is unsuitable for the distributed native app.
+2. Enable the Gmail, People and Calendar APIs used by Satchel in that project.
+3. Download the desktop client JSON and store it in the GitHub repository secret
+   `SATCHEL_GMAIL_DESKTOP_CLIENT_CONFIG`. The release workflow rejects web clients.
+4. For local builds, set `SATCHEL_GMAIL_CLIENT_ID` and
+   `SATCHEL_GMAIL_DESKTOP_CLIENT_SECRET` in an untracked `.env`.
+5. Leave the desktop redirect URI unset. Satchel uses an ephemeral loopback
+   listener and PKCE S256.
+6. Configure consent-screen branding for Satchel and complete Google's required
+   scope verification separately. Publishing source or binaries does not remove
+   the unverified-app screen. In Testing mode, Google refresh tokens for these
+   scopes expire after seven days.
+
+Google's desktop `client_secret` is public installed-app metadata, as described
+in [Google's OAuth overview](https://developers.google.com/identity/protocols/oauth2/#installed).
+It is still needed by registrations that require it for code exchange and refresh.
+PKCE does not make it universally optional. Confidential web-client secrets must
+never be embedded in Satchel.
+
+The app bundle identifier `de.tbuck.satchel` is separate from the OAuth client ID.
+Replacing an OAuth client requires reconnecting affected accounts in Satchel;
+refresh tokens cannot be transferred to a different client ID.
+
+### Microsoft desktop
+
+Register a public native client in Microsoft Entra and configure its loopback
+redirect. Set `SATCHEL_OUTLOOK_CLIENT_ID` and, only when required by the
+registration, `SATCHEL_OUTLOOK_REDIRECT_URI`. Release builds do not embed Outlook
+client secrets.
 
 ## Vendored dependencies
 

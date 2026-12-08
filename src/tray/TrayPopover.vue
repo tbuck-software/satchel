@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { parseCalendarBoundary } from '@/utils/calendarDates';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -141,7 +142,7 @@ async function loadSnapshot() {
       if (backendCommandsAvailable()) snapshot.value = await backendTraySnapshot();
       else loadError.value = t('backend.errors.desktopUnavailable');
     } catch (error) {
-      loadError.value = error instanceof Error ? error.message : String(error);
+      loadError.value = backendErrorLabel(error);
     } finally {
       loading.value = false;
     }
@@ -181,7 +182,7 @@ async function actOnThread(
       };
     }
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = backendErrorLabel(error);
     actionError.value = t('tray.actionFailed', { detail });
   } finally {
     actingThreadId.value = null;
@@ -662,7 +663,7 @@ onBeforeUnmount(() => {
 
 .event-time strong {
   overflow: hidden;
-  color: var(--accent-primary);
+  color: var(--text-accent);
   font-size: var(--font-size-xs);
   font-weight: var(--weight-strong);
   text-overflow: ellipsis;

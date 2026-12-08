@@ -27,6 +27,8 @@ pub struct ContactRecord {
     pub frequency: i64,
     pub last_contacted: Option<String>,
     pub notes: Option<String>,
+    /// The address-book card this address belongs to, if any.
+    pub card_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -117,6 +119,9 @@ pub type ContactAvatarSource = AvatarSource;
 pub enum ContactError {
     #[error("contact email is invalid")]
     InvalidEmail,
+    /// The row belongs to an address-book card, which is deleted as a whole.
+    #[error("contact belongs to an address-book card")]
+    BelongsToCard,
     #[error("contact persistence failed")]
     Persistence(#[source] sqlx::Error),
 }
@@ -127,7 +132,7 @@ impl From<sqlx::Error> for ContactError {
     }
 }
 
-const CONTACT_SELECT: &str = "SELECT id, email, display_name, avatar_url, avatar_source, avatar_locked, avatar_updated_at, frequency, last_contacted, notes, created_at, updated_at FROM contacts";
+const CONTACT_SELECT: &str = "SELECT id, email, display_name, avatar_url, avatar_source, avatar_locked, avatar_updated_at, frequency, last_contacted, notes, card_id, created_at, updated_at FROM contacts";
 
 /// Owns local contact records and all contact-specific persistence policy.
 pub struct ContactRepository<'a> {
@@ -292,11 +297,25 @@ impl<'a> ContactRepository<'a> {
             .map_err(Into::into)
     }
 
+    /// A row linked to a card is never deleted here, even when a pull linked it
+    /// after the caller looked: the condition is part of the delete.
     pub async fn delete(&self, id: &str) -> Result<(), ContactError> {
-        sqlx::query("DELETE FROM contacts WHERE id = ?")
+        let removed = sqlx::query("DELETE FROM contacts WHERE id = ? AND card_id IS NULL")
             .bind(id)
             .execute(self.pool)
-            .await?;
+            .await?
+            .rows_affected();
+        if removed == 0 {
+            let linked: Option<String> =
+                sqlx::query_scalar("SELECT card_id FROM contacts WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(self.pool)
+                    .await?
+                    .flatten();
+            if linked.is_some() {
+                return Err(ContactError::BelongsToCard);
+            }
+        }
         Ok(())
     }
 

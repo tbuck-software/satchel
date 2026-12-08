@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
@@ -30,7 +31,7 @@ async function add() {
     await load();
     status.value = t('settings.blocked.added');
   } catch (err) {
-    status.value = err instanceof Error ? err.message : String(err);
+    status.value = backendErrorLabel(err);
   }
 }
 

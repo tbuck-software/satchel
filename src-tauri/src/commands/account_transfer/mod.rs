@@ -7,7 +7,7 @@ mod wire;
 use super::error::{CommandError, CommandResult};
 use crate::sync::idle::IdleControl;
 use discovery::platform::Discovery;
-use rand::Rng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng, RngExt as _};
 use satchel_core::db::accounts::{AccountRepository, CreateEmailAccount};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddrV4, sync::Arc, time::Duration};
@@ -111,13 +111,42 @@ impl Drop for Session {
 #[derive(Default, Clone)]
 pub struct Transfers(Arc<Mutex<Option<Session>>>);
 
+const MAX_FAILED_ATTEMPTS: usize = 3;
+
+async fn set_phase(state: &Transfers, id: &str, phase: TransferPhase) -> CommandResult<()> {
+    let mut lock = state.0.lock().await;
+    let session = lock.as_mut().filter(|s| s.id == id).ok_or_else(failed)?;
+    session.status.phase = phase;
+    Ok(())
+}
+
 async fn receive(
     state: Transfers,
     id: &str,
     listener: TcpListener,
     code: String,
 ) -> CommandResult<()> {
-    let socket = listener.accept().await.map_err(|_| failed())?.0;
+    // Anyone on the network can connect; a few failed attempts must not end
+    // the session. The cap keeps online guessing of the code at a handful of tries.
+    let mut failures = 0;
+    let (mut channel, incoming) = loop {
+        let socket = listener.accept().await.map_err(|_| failed())?.0;
+        set_phase(&state, id, TransferPhase::Connecting).await?;
+        let attempt = timeout(HANDSHAKE, async {
+            let mut channel = wire::Channel::open(socket, &code, false).await?;
+            let incoming = mail::decode(&channel.read(b"accounts").await?)?;
+            Ok::<_, CommandError>((channel, incoming))
+        })
+        .await;
+        if let Ok(Ok(accepted)) = attempt {
+            break accepted;
+        }
+        failures += 1;
+        if failures >= MAX_FAILED_ATTEMPTS {
+            return Err(failed());
+        }
+        set_phase(&state, id, TransferPhase::Waiting).await?;
+    };
     drop(listener);
     {
         let mut lock = state.0.lock().await;
@@ -125,15 +154,7 @@ async fn receive(
         session.discovery.take();
         session.status.code = None;
         session.status.address = None;
-        session.status.phase = TransferPhase::Connecting;
     }
-    let (mut channel, incoming) = timeout(HANDSHAKE, async {
-        let mut channel = wire::Channel::open(socket, &code, false).await?;
-        let incoming = mail::decode(&channel.read(b"accounts").await?)?;
-        Ok::<_, CommandError>((channel, incoming))
-    })
-    .await
-    .map_err(|_| failed())??;
     {
         let mut lock = state.0.lock().await;
         let session = lock
@@ -195,7 +216,7 @@ impl Transfers {
             let inbound_port = listener.local_addr().map_err(|_| failed())?.port();
             port = Some(inbound_port);
             status.address = discovery::local_address(inbound_port);
-            let code = format!("{:06}", rand::rngs::OsRng.gen_range(0..1_000_000));
+            let code = format!("{:06}", UnwrapErr(SysRng).random_range(0..1_000_000));
             status.code = Some(code.clone());
             status.phase = TransferPhase::Waiting;
             let state = self.clone();
@@ -363,6 +384,77 @@ mod tests {
             .unwrap();
         crate::db::init(&pool).await.unwrap();
         pool
+    }
+
+    async fn waiting_session(id: &str) -> Transfers {
+        let state = Transfers::default();
+        *state.0.lock().await = Some(Session {
+            id: id.into(),
+            expires: Instant::now() + LIFETIME,
+            status: TransferStatus::default(),
+            staged: vec![],
+            discovery: None,
+            worker: None,
+            expiry: None,
+        });
+        state
+    }
+
+    #[tokio::test]
+    async fn a_failed_attempt_from_another_host_does_not_end_the_session() {
+        satchel_core::utils::crypto::seed_master_key_for_tests();
+        let source = profile().await;
+        let row = AccountRepository::new(&source)
+            .create_email(CreateEmailAccount {
+                email: "first@example.test".into(),
+                display_name: "Fixture".into(),
+                label: None,
+                provider: "imap".into(),
+                config: Some(json!({"host":"mail.example.test","password":"incoming"})),
+            })
+            .await
+            .unwrap();
+        let state = waiting_session("synthetic").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let receiving = tokio::spawn(receive(
+            state.clone(),
+            "synthetic",
+            listener,
+            "007891".into(),
+        ));
+        // One guess with the wrong code, then the real sender.
+        assert!(send(
+            source.clone(),
+            address,
+            "000000".into(),
+            vec![row.id.clone()]
+        )
+        .await
+        .is_err());
+        send(source, address, "007891".into(), vec![row.id])
+            .await
+            .unwrap();
+        receiving.await.unwrap().unwrap();
+        let phase = state.0.lock().await.as_ref().unwrap().status.phase;
+        assert!(phase == TransferPhase::Preview);
+    }
+
+    #[tokio::test]
+    async fn the_receiver_gives_up_after_three_failed_attempts() {
+        let source = profile().await;
+        let state = waiting_session("synthetic").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let receiving = tokio::spawn(receive(state, "synthetic", listener, "007891".into()));
+        for _ in 0..MAX_FAILED_ATTEMPTS {
+            let _ = send(source.clone(), address, "000000".into(), vec![]).await;
+        }
+        assert!(receiving.await.unwrap().is_err());
     }
 
     #[tokio::test]

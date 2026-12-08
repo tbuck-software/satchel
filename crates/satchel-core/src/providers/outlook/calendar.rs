@@ -45,7 +45,8 @@ const PAGE_SIZE: u32 = 100;
 /// The fields a listing asks for. `body` stays: the mirror shows the
 /// description and must know whether it is formatted.
 const LISTING_SELECT: &str = "id,iCalUId,changeKey,subject,body,location,start,end,isAllDay,\
-isCancelled,attendees,isOrganizer,type,showAs,responseStatus";
+isCancelled,attendees,isOrganizer,type,showAs,responseStatus,isReminderOn,\
+reminderMinutesBeforeStart";
 /// Same ids as mail: an event moved between calendars keeps its id.
 const PREFER_IMMUTABLE_IDS: &str = "IdType=\"ImmutableId\"";
 /// Times come back as UTC, whatever zone the event was created in.
@@ -126,6 +127,10 @@ struct GraphEvent {
     /// The account's own answer to a meeting it attends.
     #[serde(rename = "responseStatus")]
     response_status: Option<GraphResponseStatus>,
+    #[serde(rename = "isReminderOn")]
+    is_reminder_on: Option<bool>,
+    #[serde(rename = "reminderMinutesBeforeStart")]
+    reminder_minutes_before_start: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,6 +187,10 @@ pub struct MirroredEvent {
     pub ends_at: String,
     pub all_day: bool,
     pub attendees_json: String,
+    /// JSON array of minutes before the start; `None` while Graph did not say.
+    pub reminders_json: Option<String>,
+    /// The account's own answer: accepted, declined, tentative or needsAction.
+    pub response_status: Option<String>,
 }
 
 impl MirroredEvent {
@@ -199,6 +208,8 @@ impl MirroredEvent {
             ends_at: &self.ends_at,
             all_day: self.all_day,
             attendees_json: &self.attendees_json,
+            reminders_json: self.reminders_json.as_deref(),
+            response_status: self.response_status.as_deref(),
         }
     }
 }
@@ -806,6 +817,17 @@ fn map_event(
                 .and_then(|status| status.response.as_deref())
                 .is_some_and(|response| response.eq_ignore_ascii_case("declined")),
     };
+    let reminders_json = event.is_reminder_on.map(|on| {
+        crate::calendar::reminders::to_json(&crate::calendar::reminders::from_graph(
+            Some(on),
+            event.reminder_minutes_before_start,
+        ))
+    });
+    let response_status = event
+        .response_status
+        .as_ref()
+        .and_then(|status| status.response.as_deref())
+        .and_then(own_response);
     let attendees = event
         .attendees
         .into_iter()
@@ -837,7 +859,21 @@ fn map_event(
         ends_at,
         all_day,
         attendees_json: serde_json::to_string(&attendees).unwrap_or_else(|_| "[]".to_string()),
+        reminders_json,
+        response_status,
     })
+}
+
+/// Graph's answer names as the mirror keeps them. The organizer and an event
+/// nobody was asked about have none to show.
+fn own_response(response: &str) -> Option<String> {
+    match response.to_ascii_lowercase().as_str() {
+        "accepted" => Some("accepted".into()),
+        "declined" => Some("declined".into()),
+        "tentativelyaccepted" => Some("tentative".into()),
+        "notresponded" => Some("needsAction".into()),
+        _ => None,
+    }
 }
 
 /// `getSchedule` answers for at most this many people per request.
@@ -1028,6 +1064,28 @@ pub struct EventFields<'a> {
     pub starts_at: chrono::DateTime<chrono::Utc>,
     pub ends_at: chrono::DateTime<chrono::Utc>,
     pub all_day: bool,
+    /// `None` leaves the reminder alone; `Some(None)` turns it off.
+    pub reminder: Option<Option<i64>>,
+    /// Graph's `recurrence`, for a series that is created or moved.
+    pub recurrence: Option<Value>,
+    /// Zone the times are written in; a series follows its wall clock. UTC when absent.
+    pub zone: Option<chrono_tz::Tz>,
+}
+
+impl Default for EventFields<'_> {
+    fn default() -> Self {
+        Self {
+            title: "",
+            description: None,
+            location: None,
+            starts_at: chrono::DateTime::UNIX_EPOCH,
+            ends_at: chrono::DateTime::UNIX_EPOCH,
+            all_day: false,
+            reminder: None,
+            recurrence: None,
+            zone: None,
+        }
+    }
 }
 
 /// An event Graph returned for a write, with the calendar it lives in.
@@ -1056,13 +1114,34 @@ pub enum WriteError {
     Remote(#[from] SyncError),
 }
 
-fn time_json(time: chrono::DateTime<chrono::Utc>, all_day: bool) -> Value {
+fn time_json(
+    time: chrono::DateTime<chrono::Utc>,
+    all_day: bool,
+    zone: Option<chrono_tz::Tz>,
+) -> Value {
     let date_time = if all_day {
         time.format("%Y-%m-%dT00:00:00").to_string()
     } else {
-        time.format("%Y-%m-%dT%H:%M:%S").to_string()
+        match zone {
+            Some(zone) => time
+                .with_timezone(&zone)
+                .format("%Y-%m-%dT%H:%M:%S")
+                .to_string(),
+            None => time.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        }
     };
-    json!({ "dateTime": date_time, "timeZone": "UTC" })
+    let name = match zone.filter(|_| !all_day) {
+        Some(zone) => zone.name(),
+        None => "UTC",
+    };
+    json!({ "dateTime": date_time, "timeZone": name })
+}
+
+fn reminder_json(reminder: Option<i64>) -> Value {
+    match reminder {
+        Some(minutes) => json!({ "isReminderOn": true, "reminderMinutesBeforeStart": minutes }),
+        None => json!({ "isReminderOn": false }),
+    }
 }
 
 fn text_body(description: Option<&str>) -> Value {
@@ -1082,10 +1161,20 @@ fn create_body(fields: &EventFields<'_>, invite: &[String], transaction_id: &str
         "transactionId": transaction_id,
         "subject": fields.title,
         "body": text_body(fields.description),
-        "start": time_json(fields.starts_at, fields.all_day),
-        "end": time_json(fields.ends_at, fields.all_day),
+        "start": time_json(fields.starts_at, fields.all_day, fields.zone),
+        "end": time_json(fields.ends_at, fields.all_day, fields.zone),
         "isAllDay": fields.all_day,
     });
+    if let Some(reminder) = fields.reminder {
+        if let (Some(target), Some(source)) =
+            (body.as_object_mut(), reminder_json(reminder).as_object())
+        {
+            target.extend(source.clone());
+        }
+    }
+    if let Some(recurrence) = &fields.recurrence {
+        body["recurrence"] = recurrence.clone();
+    }
     if fields
         .location
         .is_some_and(|value| !value.trim().is_empty())
@@ -1124,8 +1213,8 @@ pub fn patch_body(previous: &MirroredEventView<'_>, fields: &EventFields<'_>) ->
     if blank(fields.location) != blank(previous.location) {
         patch.insert("location".into(), location_json(fields.location));
     }
-    let start = time_json(fields.starts_at, fields.all_day);
-    let end = time_json(fields.ends_at, fields.all_day);
+    let start = time_json(fields.starts_at, fields.all_day, fields.zone);
+    let end = time_json(fields.ends_at, fields.all_day, fields.zone);
     if fields.all_day != previous.all_day
         || start_text(fields.starts_at, fields.all_day) != previous.starts_at
         || start_text(fields.ends_at, fields.all_day) != previous.ends_at
@@ -1134,11 +1223,21 @@ pub fn patch_body(previous: &MirroredEventView<'_>, fields: &EventFields<'_>) ->
         patch.insert("end".into(), end);
         patch.insert("isAllDay".into(), json!(fields.all_day));
     }
+    if let Some(reminder) = fields.reminder {
+        if previous.reminder != reminder {
+            if let Some(source) = reminder_json(reminder).as_object() {
+                patch.extend(source.clone());
+            }
+        }
+    }
+    if let Some(recurrence) = &fields.recurrence {
+        patch.insert("recurrence".into(), recurrence.clone());
+    }
     Value::Object(patch)
 }
 
 /// The stored row, as far as an edit compares against it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MirroredEventView<'a> {
     pub title: &'a str,
     pub description: Option<&'a str>,
@@ -1147,6 +1246,8 @@ pub struct MirroredEventView<'a> {
     pub ends_at: &'a str,
     pub all_day: bool,
     pub rich_description: bool,
+    /// The stored reminder, `None` for none (or not known).
+    pub reminder: Option<i64>,
 }
 
 /// Whether the editor changed a formatted description it cannot write back.
@@ -1179,10 +1280,27 @@ pub async fn create_event(
     fields: &EventFields<'_>,
     invite: &[String],
 ) -> Result<WrittenEvent, WriteError> {
+    create_event_in(pool, account_id, None, fields, invite).await
+}
+
+/// Create an event in `calendar_id`, or the default calendar. The client's
+/// `transactionId` makes Graph answer a repeated POST (a throttling retry)
+/// with the event it already made.
+pub async fn create_event_in(
+    pool: &SqlitePool,
+    account_id: &str,
+    calendar_id: Option<&str>,
+    fields: &EventFields<'_>,
+    invite: &[String],
+) -> Result<WrittenEvent, WriteError> {
+    let transaction_id = uuid::Uuid::new_v4().to_string();
     let graph = connect_for_write(pool, account_id).await?;
-    let calendar_id = graph.default_calendar_id().await?;
+    let calendar_id = match calendar_id {
+        Some(id) => id.to_string(),
+        None => graph.default_calendar_id().await?,
+    };
     let url = graph.url(&["me", "calendars", &calendar_id, "events"])?;
-    let body = create_body(fields, invite, &uuid::Uuid::new_v4().to_string());
+    let body = create_body(fields, invite, &transaction_id);
     let response = send_waiting_out_throttling(
         || {
             graph
@@ -1298,6 +1416,76 @@ pub async fn delete_event(
         Ok(_) | Err(WriteError::Gone) => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// The master of a recurring series, as Graph has it now.
+#[derive(Debug, Clone)]
+pub struct SeriesMaster {
+    pub event: MirroredEvent,
+    /// Graph's `recurrence` object of the master.
+    pub recurrence: Value,
+    /// The zone the master was written in (`originalStartTimeZone`), a fallback
+    /// for a recurrence that names none.
+    pub original_zone: Option<String>,
+}
+
+impl SeriesMaster {
+    /// The zone the series' wall clock lives in; `None` when none is named or
+    /// the name is not known.
+    pub fn zone(&self) -> Option<chrono_tz::Tz> {
+        self.recurrence["range"]["recurrenceTimeZone"]
+            .as_str()
+            .or(self.original_zone.as_deref())
+            .and_then(crate::calendar::zones::iana)
+    }
+}
+
+/// The series `remote_id` is an occurrence of (or the event itself, when it is
+/// the master already). `None`: the event is no part of a series.
+pub async fn series_master(
+    pool: &SqlitePool,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<Option<SeriesMaster>, WriteError> {
+    let graph = connect_for_write(pool, account_id).await?;
+    let mut url = graph.url(&["me", "events", remote_id])?;
+    url.query_pairs_mut()
+        .append_pair("$select", "id,type,seriesMasterId");
+    let response = send_waiting_out_throttling(
+        || graph.request(reqwest::Method::GET, url.clone()),
+        "calendar series",
+    )
+    .await?;
+    let response = accepted(response, "calendar series").await?;
+    let head: Value = parse(response, "calendar series").await?;
+    let master_id = match head["type"].as_str() {
+        Some("seriesMaster") => remote_id.to_string(),
+        _ => match head["seriesMasterId"].as_str() {
+            Some(id) => id.to_string(),
+            None => return Ok(None),
+        },
+    };
+    let url = graph.url(&["me", "events", &master_id])?;
+    let response = send_waiting_out_throttling(
+        || graph.request(reqwest::Method::GET, url.clone()),
+        "calendar series master",
+    )
+    .await?;
+    let response = accepted(response, "calendar series master").await?;
+    let value: Value = parse(response, "calendar series master").await?;
+    let recurrence = value["recurrence"].clone();
+    let original_zone = value["originalStartTimeZone"].as_str().map(str::to_string);
+    let event: GraphEvent = serde_json::from_value(value).map_err(|error| {
+        SyncError::Transient(format!("outlook series master unreadable: {error}"))
+    })?;
+    let event = map_event(account_id, true, event).ok_or_else(|| {
+        SyncError::Transient("outlook series master returned an event without a start".into())
+    })?;
+    Ok(Some(SeriesMaster {
+        event,
+        recurrence,
+        original_zone,
+    }))
 }
 
 async fn written(

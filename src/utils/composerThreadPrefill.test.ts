@@ -31,6 +31,43 @@ describe('composer thread prefill', () => {
     );
   });
 
+  it('answers the announced message when one is named, not the latest external sender', () => {
+    const messages = [
+      message('announced', { from: { name: 'Ann', email: 'ann@example.com' } }),
+      message('later', { from: { name: 'Bob', email: 'bob@example.com' } }),
+    ];
+    const own = new Set(['me@example.com']);
+    const named = replyThreadPrefill('reply', messages, 'T', own, 'announced');
+    expect(named.to).toEqual(['ann@example.com']);
+    expect(named.replyToMessageId).toBe('announced');
+  });
+
+  it('leaves the recipient empty when the announced message is gone', () => {
+    const messages = [
+      message('a', { from: { name: 'Ann', email: 'ann@example.com' } }),
+      message('b', { from: { name: 'Bob', email: 'bob@example.com' } }),
+    ];
+    const prefill = replyThreadPrefill('reply', messages, 'Thread subject', new Set(['me@example.com']), 'missing');
+    expect(prefill.targetMissing).toBe(true);
+    expect(prefill.to).toEqual([]);
+    expect(prefill.replyToMessageId).toBeNull();
+    expect(prefill.body).toBeNull();
+    expect(replyThreadPrefill('reply', messages, 'T', new Set(), undefined).targetMissing).toBe(false);
+  });
+
+  it('takes subject and quote from the announced message and earlier ones only', () => {
+    const messages = [
+      message('ann', { subject: 'Plan', bodyText: 'Ann says hello', from: { name: 'Ann', email: 'ann@example.com' } }),
+      message('bob', { subject: 'Private follow-up', bodyText: 'Bob secret text', from: { name: 'Bob', email: 'bob@example.com' } }),
+    ];
+    const prefill = replyThreadPrefill('reply', messages, 'T', new Set(['me@example.com']), 'ann');
+    expect(prefill.subject).toBe('Re: Plan');
+    expect(prefill.to).toEqual(['ann@example.com']);
+    expect(prefill.body).toContain('Ann says hello');
+    expect(prefill.body).not.toContain('Bob');
+    expect(prefill.bodyHtml).not.toContain('Bob');
+  });
+
   it('replies to the most recent external sender instead of the latest own message', () => {
     const messages = [
       message('external', {
@@ -50,6 +87,7 @@ describe('composer thread prefill', () => {
       new Set(['me@example.com']),
     )).toEqual({
       subject: 'Re: Project update',
+      targetMissing: false,
       to: ['desk@example.com'],
       cc: [],
       // In-Reply-To has to name the same message the recipients came from —
@@ -81,6 +119,7 @@ describe('composer thread prefill', () => {
       new Set(['me@example.com']),
     )).toEqual({
       subject: 'Re: Project update',
+      targetMissing: false,
       to: ['client@example.com', 'partner@example.com'],
       cc: ['observer@example.com'],
       replyToMessageId: 'external',

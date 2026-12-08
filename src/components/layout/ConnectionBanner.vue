@@ -100,7 +100,7 @@ async function signIn(accountId: string) {
     await accounts.startReauth(accountId);
   } catch (err) {
     toast.error(t('settings.accounts.reauth.failed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: backendErrorLabel(err),
     }));
   } finally {
     const next = new Set(signingIn.value);

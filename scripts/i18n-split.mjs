@@ -66,6 +66,42 @@ export const STARTUP = {
  */
 export const LAZY_COMMAND_KEYS = {
   'backend.errors.outboxMailCannotBeRequeued': 'src/views/OutboxView.vue',
+  // Only the calendar's own writes can fail with these.
+  'backend.errors.calendarOccurrenceInvalid': 'src/views/CalendarView.vue',
+  'backend.errors.calendarScopeRequired': 'src/views/CalendarView.vue',
+  'backend.errors.calendarFollowingRemoteUnsupported': 'src/views/CalendarView.vue',
+  'backend.errors.calendarRecurrenceInvalid': 'src/views/CalendarView.vue',
+  'backend.errors.calendarReminderInvalid': 'src/views/CalendarView.vue',
+  'backend.errors.calendarTimeZoneInvalid': 'src/views/CalendarView.vue',
+  'backend.errors.googleCalendarWriteAccessMissing': 'src/views/CalendarView.vue',
+  'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',
+  'backend.errors.calendarEventReadOnly': 'src/views/CalendarView.vue',
+  'backend.errors.calendarRichDescriptionReadOnly': 'src/views/CalendarView.vue',
+  // Raised only by a dialog's own command; the queue and OAuth recovery keys stay in startup.
+  'backend.errors.contactExportFormatInvalid': 'src/components/contacts/ContactTransferDialog.vue',
+  'backend.errors.contactEmpty': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactEmailInUse': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactGraphEmailLimit': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactGraphAddressLimit': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
+  'backend.errors.contactCreateUncertain': 'src/views/ContactsView.vue',
+  'backend.errors.contactChangedMeanwhile': 'src/components/contacts/ContactEditorDialog.vue',
+  // Provider rules: only the account's server-rules section asks for them.
+  'backend.errors.oauthRulesPermissionRequired': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.noConflict': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.remoteRejected': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.scopeMissing': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.syncFailed': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.serverRules.unsupported': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.webhookEventInvalid': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookFilterInvalid': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookNameInvalid': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookPersistenceFailed': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestConnect': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestFailed': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestRejected': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookTestTimeout': 'src/components/settings/WebhooksEditor.vue',
+  'backend.errors.webhookUrlInvalid': 'src/components/settings/WebhooksEditor.vue',
 };
 
 /**

@@ -62,7 +62,7 @@ impl Zone {
                 .earliest()
                 // A wall time in the spring-forward gap: the hour after it.
                 .or_else(|| {
-                    tz.from_local_datetime(&(local + Duration::hours(1)))
+                    tz.from_local_datetime(&local.checked_add_signed(Duration::hours(1))?)
                         .earliest()
                 })
                 .map(|instant| instant.with_timezone(&Utc)),
@@ -250,11 +250,12 @@ impl When {
 
     /// The same wall-clock time `days` later, so 09:00 stays 09:00 across a
     /// daylight-saving change.
-    fn shifted(self, days: i64) -> Self {
-        match self {
-            Self::Date(date) => Self::Date(date + Duration::days(days)),
-            Self::Local(local) => Self::Local(local + Duration::days(days)),
-        }
+    fn shifted(self, days: i64) -> Option<Self> {
+        let span = Duration::try_days(days)?;
+        Some(match self {
+            Self::Date(date) => Self::Date(date.checked_add_signed(span)?),
+            Self::Local(local) => Self::Local(local.checked_add_signed(span)?),
+        })
     }
 }
 
@@ -268,35 +269,36 @@ fn add_months(date: NaiveDate, months: u32) -> Option<NaiveDate> {
         if let Some(found) = candidate.with_day(day) {
             return Some(found);
         }
-        step += months;
+        step = step.checked_add(months)?;
     }
     None
 }
 
 impl SimpleRule {
     fn next_date(&self, from: NaiveDate) -> Option<NaiveDate> {
-        let interval = self.interval;
+        let interval = i64::from(self.interval);
+        let step = |date: NaiveDate, span: Option<Duration>| date.checked_add_signed(span?);
         match self.frequency {
-            Frequency::Daily => Some(from + Duration::days(i64::from(interval))),
+            Frequency::Daily => step(from, Duration::try_days(interval)),
             Frequency::Weekly => match self.weekday {
                 Some(day) if day != from.weekday() => {
                     let ahead = (7 + day.num_days_from_monday() as i64
                         - from.weekday().num_days_from_monday() as i64)
                         % 7;
-                    let next = from + Duration::days(ahead);
+                    let next = step(from, Duration::try_days(ahead))?;
                     // Landing in a later week starts the next interval there.
                     let later_week = next.weekday().num_days_from_monday()
                         < from.weekday().num_days_from_monday();
-                    Some(if later_week {
-                        next + Duration::weeks(i64::from(interval) - 1)
+                    if later_week {
+                        step(next, Duration::try_weeks(interval - 1))
                     } else {
-                        next
-                    })
+                        Some(next)
+                    }
                 }
-                _ => Some(from + Duration::weeks(i64::from(interval))),
+                _ => step(from, Duration::try_weeks(interval)),
             },
-            Frequency::Monthly => add_months(from, interval),
-            Frequency::Yearly => add_months(from, interval.checked_mul(12)?),
+            Frequency::Monthly => add_months(from, self.interval),
+            Frequency::Yearly => add_months(from, self.interval.checked_mul(12)?),
         }
     }
 
@@ -341,15 +343,15 @@ pub fn advance(
     }
     let current = parse_when(due, zone)?;
     let next_date = rule.next_date(current.date())?;
-    let days = (next_date - current.date()).num_days();
-    let next = current.shifted(days);
+    let days = next_date.signed_duration_since(current.date()).num_days();
+    let next = current.shifted(days)?;
     if rule.ends_before(next, zone) {
         return None;
     }
     let shift = |value: Option<&str>| -> Option<String> {
         value
             .and_then(|value| parse_when(value, zone))
-            .and_then(|when| format_when(when.shifted(days), zone))
+            .and_then(|when| format_when(when.shifted(days)?, zone))
     };
     let rrule = match rule.count {
         Some(count) => rrule
@@ -389,6 +391,25 @@ mod tests {
 
     fn next_due(rrule: &str, due: &str) -> Option<String> {
         advance(&simple(rrule), rrule, due, None, None, Zone::Host).map(|next| next.due_at)
+    }
+
+    #[test]
+    fn an_occurrence_outside_chrono_s_range_ends_the_series_instead_of_panicking() {
+        for (rule, due) in [
+            ("FREQ=DAILY;INTERVAL=4294967295", "2026-11-06"),
+            ("FREQ=WEEKLY;INTERVAL=4294967295", "2026-11-06"),
+            ("FREQ=WEEKLY;BYDAY=MO;INTERVAL=4294967295", "2026-11-06"),
+            ("FREQ=MONTHLY;INTERVAL=4294967295", "2026-11-06"),
+            ("FREQ=YEARLY;INTERVAL=4294967295", "2026-11-06"),
+        ] {
+            let rule_set = simple(rule);
+            assert_eq!(
+                advance(&rule_set, rule, due, None, None, Zone::Host),
+                None,
+                "{rule} from {due}"
+            );
+        }
+        assert!(next_due("FREQ=DAILY;INTERVAL=7", "2026-11-06").is_some());
     }
 
     #[test]

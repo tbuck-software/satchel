@@ -18,16 +18,19 @@ const SECTION_KEYS: Record<SettingsSection, readonly string[]> = {
     'settings.notifications.enabled',
     'settings.notifications.scope',
     'settings.notifications.sound',
+    'settings.notifications.account',
+    'settings.notifications.vip',
     'settings.notifications.permission',
     'settings.mobileSync',
   ],
   shortcuts: ['settings.shortcuts'],
-  accounts: ['settings.accounts', 'settings.sources', 'settings.providerFeatures', 'settings.plugins.webhook'],
+  accounts: ['settings.accounts', 'settings.providerFeatures'],
+  feeds: ['settings.sections.feeds', 'feeds.'],
+  webhooks: ['settings.sections.webhooks', 'webhooks.'],
   contacts: ['settings.contacts'],
   signatures: ['settings.signatures'],
   aliases: ['settings.aliases'],
   encryption: ['settings.smime', 'settings.pgp'],
-  translation: ['settings.translation'],
   composing: [
     'settings.notifications.sending',
     'settings.notifications.undo',
@@ -65,8 +68,8 @@ export function loadSettingsCatalogue(): Promise<CataloguePart[]> {
     import('@/i18n/parts/settings-b.json'),
     import('@/i18n/parts/settings-c.json'),
     import('@/i18n/parts/language.json'),
-    import('@/i18n/parts/translation.json'),
     import('@/i18n/parts/labs.json'),
+    import('@/i18n/parts/feeds.json'),
   ]).then((modules) => modules.map((module) => module.default as CataloguePart));
   return catalogue;
 }

@@ -31,21 +31,25 @@ use pgp::{
         Tag,
     },
 };
+// pgp 0.21 still takes rand 0.8 traits; OsRng is the OS CSPRNG directly.
+use rand_core06::OsRng;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GenerateKeyRequest<'a> {
     pub uid: &'a str,
     pub algorithm: &'a str,
     pub expires_in: &'a str,
     pub passphrase: Option<&'a str>,
 }
+crate::impl_redacted_debug!(GenerateKeyRequest<'a> { uid, algorithm, expires_in; secret: passphrase });
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GeneratedKeyPair {
     pub fingerprint: String,
     pub private_armored: String,
     pub public_armored: String,
 }
+crate::impl_redacted_debug!(GeneratedKeyPair { fingerprint, public_armored; secret: private_armored });
 
 /// What a key says about itself, read from its self-signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +203,14 @@ pub fn key_metadata(armored_key: &str) -> Result<PgpKeyMetadata, String> {
     active_engine().key_metadata(armored_key)
 }
 
+/// The armored public certificate of a stored key. A private block yields only
+/// its public part; no secret material leaves.
+pub fn public_armored(armored_key: &str) -> Result<String, String> {
+    RpgpEngine::parse_one_certificate(armored_key)?
+        .to_armored_string(ArmorOptions::default())
+        .map_err(|err| format!("could not armor a public key: {err}"))
+}
+
 /// Split a public or private armor block into one independently armored
 /// certificate per entry. Keyring exports commonly place several certificates
 /// in one armor block, but callers must store and address them separately.
@@ -234,17 +246,15 @@ pub fn autocrypt_keydata(armored_key: &str, addr: &str) -> Result<Vec<u8>, Strin
         .next()
         .ok_or_else(|| "key block contained no OpenPGP key".to_string())?;
     ensure_certificate_active(&cert)?;
-    let needle = addr.trim().to_ascii_lowercase();
     let (user, self_signature) = cert
         .details
         .users
         .iter()
         .filter_map(|user| valid_user_self_signature(&cert, user).map(|sig| (user, sig)))
         .find(|(user, _)| {
-            user.id.as_str().is_some_and(|id| {
-                let id = id.trim().to_ascii_lowercase();
-                id == needle || id.contains(&format!("<{needle}>"))
-            })
+            user.id
+                .as_str()
+                .is_some_and(|id| crate::utils::mailbox::same_mailbox(id, addr))
         })
         .ok_or_else(|| "the key has no user id for this address".to_string())?;
     let subkey = RpgpEngine::encryption_subkey(&cert)
@@ -517,7 +527,7 @@ impl RpgpEngine {
         let key = params
             .build()
             .map_err(|err| format!("invalid key parameters: {err}"))?
-            .generate(rand::thread_rng())
+            .generate(OsRng)
             .map_err(|err| format!("key generation failed: {err}"))?;
 
         match parse_expiry(request.expires_in)? {
@@ -990,20 +1000,19 @@ impl PgpEngine for RpgpEngine {
         let key = Self::parse_secret_key(armored_private_key)?;
         ensure_certificate_active(&key.to_public_key())?;
         let password = Self::password(passphrase);
-        let mut rng = rand::thread_rng();
 
         // SHA-256 and no weaker: `pgp_mime` announces micalg=pgp-sha256, and
         // SHA-1 signatures are rejected by current verifiers.
         let signature = match Self::signing_component(&key)? {
             SecretComponent::Primary(component) => DetachedSignature::sign_binary_data(
-                &mut rng,
+                OsRng,
                 component,
                 &password,
                 HashAlgorithm::Sha256,
                 payload,
             ),
             SecretComponent::Subkey(component) => DetachedSignature::sign_binary_data(
-                &mut rng,
+                OsRng,
                 component,
                 &password,
                 HashAlgorithm::Sha256,
@@ -1038,21 +1047,19 @@ impl PgpEngine for RpgpEngine {
             ensure_certificate_active(cert)?;
         }
         let symmetric_algorithm = select_symmetric_algorithm(&certs)?;
-
-        let mut rng = rand::thread_rng();
         // SEIPDv1 with an MDC: understood by every OpenPGP implementation in
         // use, unlike the v2/AEAD container.
-        let mut builder = MessageBuilder::from_bytes("", payload.to_vec())
-            .seipd_v1(&mut rng, symmetric_algorithm);
+        let mut builder =
+            MessageBuilder::from_bytes("", payload.to_vec()).seipd_v1(OsRng, symmetric_algorithm);
 
         let mut recipients = 0_usize;
         for cert in &certs {
             let added = match RpgpEngine::encryption_subkey(cert) {
-                Some(sub) => builder.encrypt_to_key(&mut rng, &sub.key),
+                Some(sub) => builder.encrypt_to_key(OsRng, &sub.key),
                 // Single-key certificates (RSA without a subkey) encrypt to
                 // the primary.
                 None if primary_can_encrypt(cert) => {
-                    builder.encrypt_to_key(&mut rng, &cert.primary_key)
+                    builder.encrypt_to_key(OsRng, &cert.primary_key)
                 }
                 None => {
                     return Err(format!(
@@ -1070,7 +1077,7 @@ impl PgpEngine for RpgpEngine {
         }
 
         builder
-            .to_armored_string(&mut rng, ArmorOptions::default())
+            .to_armored_string(OsRng, ArmorOptions::default())
             .map_err(|err| format!("encryption failed: {err}"))
     }
 
@@ -1142,7 +1149,6 @@ fn apply_expiration(
     let password = RpgpEngine::password(passphrase);
     let seconds =
         u32::try_from(expiry.as_secs()).map_err(|_| "expiry is too far out".to_string())?;
-    let mut rng = rand::thread_rng();
 
     for index in 0..key.details.users.len() {
         let previous = key.details.users[index]
@@ -1152,7 +1158,7 @@ fn apply_expiration(
             .ok_or_else(|| "generated key carries no usable self-signature".to_string())?;
 
         let mut config =
-            SignatureConfig::from_key(&mut rng, &key.primary_key, SignatureType::CertPositive)
+            SignatureConfig::from_key(OsRng, &key.primary_key, SignatureType::CertPositive)
                 .map_err(|err| format!("could not prepare the self-signature: {err}"))?;
         config.hashed_subpackets = previous
             .hashed_subpackets
@@ -2350,15 +2356,10 @@ mod tests {
 
     fn cleartext_sign(pair: &GeneratedKeyPair, text: &str) -> String {
         let key = RpgpEngine::parse_secret_key(&pair.private_armored).expect("private key");
-        CleartextSignedMessage::sign(
-            rand::thread_rng(),
-            text,
-            &key.primary_key,
-            &Password::from(PASSPHRASE),
-        )
-        .expect("cleartext sign")
-        .to_armored_string(ArmorOptions::default())
-        .expect("cleartext armor")
+        CleartextSignedMessage::sign(OsRng, text, &key.primary_key, &Password::from(PASSPHRASE))
+            .expect("cleartext sign")
+            .to_armored_string(ArmorOptions::default())
+            .expect("cleartext armor")
     }
 
     fn new_packet(tag: u8, body: &[u8]) -> Vec<u8> {
@@ -2420,6 +2421,17 @@ mod tests {
         assert!(metadata.can_encrypt, "there must be an encryption subkey");
         assert_eq!(metadata.user_ids, vec![UID.to_string()]);
         assert_eq!(metadata.fingerprint.len(), 40, "v4 fingerprints are 40 hex");
+    }
+
+    #[test]
+    fn a_private_key_exports_only_its_public_certificate() {
+        let pair = generate("default", "0");
+        let exported = public_armored(&pair.private_armored).expect("public part");
+        assert!(exported.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+        assert!(!exported.contains("PRIVATE"));
+        let metadata = RpgpEngine.key_metadata(&exported).expect("metadata");
+        assert_eq!(metadata.fingerprint, pair.fingerprint);
+        assert!(!metadata.has_secret_key);
     }
 
     #[test]
@@ -2602,7 +2614,7 @@ mod tests {
                 );
             }
             let signature = DetachedSignature::sign_binary_data_with_subpackets(
-                rand::thread_rng(),
+                OsRng,
                 &key.primary_key,
                 &Password::from(PASSPHRASE),
                 HashAlgorithm::Sha256,
@@ -2628,9 +2640,8 @@ mod tests {
     fn revoked_user_id_is_not_recipient_addressable() {
         let pair = generate("default", "0");
         let mut key = RpgpEngine::parse_secret_key(&pair.private_armored).expect("private key");
-        let mut rng = rand::thread_rng();
         let config =
-            SignatureConfig::from_key(&mut rng, &key.primary_key, SignatureType::CertRevocation)
+            SignatureConfig::from_key(OsRng, &key.primary_key, SignatureType::CertRevocation)
                 .expect("revocation config");
         let revocation = config
             .sign_certification(
@@ -2812,7 +2823,7 @@ mod tests {
     #[test]
     fn decompression_depth_and_plaintext_size_are_bounded() {
         let mut nested = MessageBuilder::from_bytes("", b"small".to_vec())
-            .to_vec(rand::thread_rng())
+            .to_vec(OsRng)
             .expect("literal message");
         for _ in 0..=MAX_COMPRESSION_DEPTH {
             nested = wrap_uncompressed(&nested);
@@ -2826,9 +2837,7 @@ mod tests {
 
         let mut compressed = MessageBuilder::from_bytes("", vec![0_u8; 1024]);
         compressed.compression(pgp::types::CompressionAlgorithm::ZLIB);
-        let compressed = compressed
-            .to_vec(rand::thread_rng())
-            .expect("compressed message");
+        let compressed = compressed.to_vec(OsRng).expect("compressed message");
         let compressed = Message::from_reader(compressed.as_slice())
             .expect("parse compressed message")
             .0;

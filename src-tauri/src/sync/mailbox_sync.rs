@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::events::bus::{AppEvent, EventBus};
 use crate::providers::{
-    cursor::{backfill_pending, backfill_stats},
+    cursor::{backfill_pending, backfill_stats, history_behind},
     folder_mapping::{kind_folder_type, provider_folder_type},
     imap::{imap_checkpoint, imap_incremental_complete},
     pop3::POP3_FOLDER,
@@ -32,9 +32,9 @@ use crate::sync::gmail_reconcile::{
 
 #[cfg(mobile)]
 use crate::sync::leases::acquire_mobile_mailbox_work_permit;
+use crate::sync::leases::begin_sync_write;
 #[cfg(target_os = "android")]
 use crate::sync::leases::CrossProcessSyncLease;
-use crate::sync::leases::{begin_sync_write, sync_run_lock};
 use crate::sync::message_ingest::{replay_ingest_effects, upsert_provider_messages};
 use crate::sync::outlook_migration::migrate_outlook_remote_ids;
 use crate::sync::queue::{QueuedAction, SyncQueue};
@@ -44,6 +44,13 @@ use crate::sync::thread_resolution::{
     deduplicate_cached_draft_autosaves, reconcile_sent_draft_autosaves,
     refresh_provider_thread_projections,
 };
+
+/// Full lookups one account run spends on messages a flag-only change names
+/// but this device does not hold; the rest waits for the next run.
+const UNKNOWN_FLAG_RESOLUTIONS_PER_RUN: usize = 50;
+
+/// Resolved messages stored together; a timeout keeps the groups already done.
+const UNKNOWN_FLAG_GROUP: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountSelection<'a> {
@@ -62,6 +69,9 @@ pub(crate) struct MailboxSyncRequest<'a> {
     pub(crate) app: Option<&'a AppHandle>,
     pub(crate) accounts: AccountSelection<'a>,
     pub(crate) folders: FolderSelection,
+    /// A person asked for this run. Only then does an account whose server
+    /// rejected its credentials get another login attempt.
+    pub(crate) manual: bool,
 }
 
 fn prepare_folders_for_sync(
@@ -191,6 +201,9 @@ struct FolderIngestContext<'a> {
 pub(crate) struct MailboxSyncSummary {
     pub(crate) accounts_synced: usize,
     pub(crate) accounts_failed: usize,
+    /// Of `accounts_failed`, the ones whose credentials were rejected: they
+    /// stay visible, but retrying the same run cannot help.
+    pub(crate) accounts_parked: usize,
     pub(crate) folders_synced: usize,
     pub(crate) messages_synced: usize,
     pub(crate) backfill_pending_accounts: usize,
@@ -259,6 +272,72 @@ struct ImapSyncState {
     /// SELECT, so their snapshot can never apply; each run's reset covers them.
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     volatile_generations: HashSet<String>,
+    /// Per folder: HIGHESTMODSEQ of the last completed snapshot, so the next
+    /// one reads flags only for what changed (CONDSTORE).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    flag_baselines: HashMap<String, FlagBaselineState>,
+}
+
+/// How long incremental snapshots may follow one another before a full one
+/// re-reads every flag, as a safety net against a server that misreports
+/// modseqs.
+const FULL_FLAG_SYNC_HOURS: i64 = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+struct FlagBaselineState {
+    uidvalidity: u32,
+    modseq: u64,
+    /// When flags were last read in full (RFC 3339).
+    full_at: String,
+}
+
+impl ImapSyncState {
+    /// The baseline an incremental snapshot of `folder` may start from; none
+    /// once the last full read is older than [`FULL_FLAG_SYNC_HOURS`].
+    fn flag_baseline(
+        &self,
+        folder: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<crate::providers::traits::FlagBaseline> {
+        let known = self.flag_baselines.get(folder)?;
+        let full_at = chrono::DateTime::parse_from_rfc3339(&known.full_at).ok()?;
+        (now.signed_duration_since(full_at) < chrono::Duration::hours(FULL_FLAG_SYNC_HOURS))
+            .then_some(crate::providers::traits::FlagBaseline {
+                uidvalidity: known.uidvalidity,
+                modseq: known.modseq,
+            })
+    }
+
+    /// Record a completed snapshot. Without a modseq (server lacks CONDSTORE)
+    /// nothing is kept.
+    fn record_flag_baseline(
+        &mut self,
+        folder: &str,
+        uidvalidity: Option<u32>,
+        modseq: Option<u64>,
+        incremental: bool,
+        deferred: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        // A skipped row owed a flag read: keep no baseline, so the next
+        // snapshot reads every flag again.
+        let (Some(uidvalidity), Some(modseq), false) = (uidvalidity, modseq, deferred) else {
+            self.flag_baselines.remove(folder);
+            return;
+        };
+        let full_at = match self.flag_baselines.get(folder) {
+            Some(previous) if incremental => previous.full_at.clone(),
+            _ => now.to_rfc3339(),
+        };
+        self.flag_baselines.insert(
+            folder.to_string(),
+            FlagBaselineState {
+                uidvalidity,
+                modseq,
+                full_at,
+            },
+        );
+    }
 }
 
 /// The failed resolutions of one owed ID.
@@ -315,6 +394,8 @@ impl ImapSyncState {
             .retain(|folder, _| retained.contains(folder));
         self.volatile_generations
             .retain(|folder| retained.contains(folder));
+        self.flag_baselines
+            .retain(|folder, _| retained.contains(folder));
     }
 
     /// Stop snapshotting a folder whose generation changes within a run, and
@@ -326,6 +407,7 @@ impl ImapSyncState {
         self.resolved_snapshot_copies.remove(folder);
         self.snapshot_failures.remove(folder);
         self.unreported_holds.remove(folder);
+        self.flag_baselines.remove(folder);
         self.volatile_generations.insert(folder.to_string())
     }
 
@@ -444,13 +526,28 @@ async fn reconcile_folder_snapshot(
     // Durable before any network or ingest work. Listing IDs is not completion.
     state.pending_snapshots.insert(remote_folder_id.to_string());
     persist_sync_cursors(pool, account_id, state, queue, None).await?;
-    let Some(snapshot) = provider
-        .sync_message_state_snapshot(remote_folder_id)
+    let now = chrono::Utc::now();
+    // UIDs a failed flag write left unconfirmed; read before the snapshot so
+    // a failure recorded meanwhile is kept for the next one.
+    let owed = satchel_core::sync::flag_reads::owed(pool, account_id, remote_folder_id).await?;
+    let Some(flag_snapshot) = provider
+        .sync_message_state_snapshot_since(
+            remote_folder_id,
+            state.flag_baseline(remote_folder_id, now),
+            &owed,
+        )
         .await
         .map_err(|error| error.to_string())?
     else {
         return Ok(SnapshotProgress::default());
     };
+    let crate::providers::traits::FlagSnapshot {
+        snapshot,
+        highest_modseq,
+        incremental,
+        vanished,
+    } = flag_snapshot;
+    let mut flags_deferred = false;
     let (progress, skipped_stale_generation) =
         if context.account.provider.eq_ignore_ascii_case("gmail") {
             (
@@ -467,15 +564,32 @@ async fn reconcile_folder_snapshot(
                 )
                 .await?;
             }
-            let changes = reconcile_imap_folder_snapshot(
-                pool,
-                account_id,
-                context.folder_id,
-                remote_folder_id,
-                &snapshot.states,
-                snapshot.remote_uidvalidity,
-            )
-            .await?;
+            let changes = match vanished.as_ref() {
+                Some(vanished) => {
+                    satchel_core::sync::folder_reconcile::reconcile_imap_folder_delta(
+                        pool,
+                        account_id,
+                        context.folder_id,
+                        remote_folder_id,
+                        &snapshot.states,
+                        vanished,
+                        snapshot.remote_uidvalidity,
+                    )
+                    .await?
+                }
+                None => {
+                    reconcile_imap_folder_snapshot(
+                        pool,
+                        account_id,
+                        context.folder_id,
+                        remote_folder_id,
+                        &snapshot.states,
+                        snapshot.remote_uidvalidity,
+                    )
+                    .await?
+                }
+            };
+            flags_deferred = changes.flags_deferred;
             let markers_applied =
                 satchel_core::sync::workflow_markers::reconcile_remote_workflow_markers(
                     pool,
@@ -525,6 +639,14 @@ async fn reconcile_folder_snapshot(
         );
         completed.pending_snapshots.remove(remote_folder_id);
         completed.resolved_snapshot_copies.remove(remote_folder_id);
+        completed.record_flag_baseline(
+            remote_folder_id,
+            snapshot.remote_uidvalidity,
+            highest_modseq,
+            incremental,
+            flags_deferred,
+            now,
+        );
         if let Some(owed) = completed.snapshot_resolutions.get(remote_folder_id) {
             tracing::info!(
                 account_id,
@@ -535,6 +657,8 @@ async fn reconcile_folder_snapshot(
         }
         persist_sync_cursors(pool, account_id, &completed, queue, None).await?;
         *state = completed;
+        // Read, and applied or covered by the full read a deferral forces.
+        satchel_core::sync::flag_reads::settle(pool, account_id, remote_folder_id, &owed).await?;
     }
     Ok(progress)
 }
@@ -952,6 +1076,7 @@ async fn reset_imap_folder(
         .map_err(|error| error.to_string())?;
     state.cursors.remove(remote_id);
     state.folder_snapshot_at.remove(remote_id);
+    state.flag_baselines.remove(remote_id);
     sqlx::query("UPDATE accounts SET sync_state = ?, updated_at = ? WHERE id = ?")
         .bind(serde_json::to_string(state).map_err(|error| error.to_string())?)
         .bind(now)
@@ -1065,6 +1190,121 @@ async fn ingest_messages_into_folder(
     Ok(())
 }
 
+/// Full lookups for messages a flag-only change names but this device does
+/// not hold. Spent from `budget`, which belongs to the whole account run, and
+/// stored in small groups so work done survives a later failure or timeout.
+/// `unsettled` carries the cursor to resume from and the failure, if any.
+struct UnknownResolution {
+    ingested: usize,
+    unsettled: Option<(Option<String>, Option<String>)>,
+}
+
+async fn resolve_unknown_flag_messages(
+    pool: &SqlitePool,
+    provider: &dyn crate::providers::traits::MailProvider,
+    context: &FolderIngestContext<'_>,
+    unknown: Vec<crate::providers::traits::RemoteFlagUpdate>,
+    budget: &mut usize,
+    externally_changed_threads: &mut HashSet<String>,
+) -> Result<UnknownResolution, String> {
+    let mut resolution = UnknownResolution {
+        ingested: 0,
+        unsettled: None,
+    };
+    let mut group = Vec::<MessageEnvelope>::new();
+    let mut group_resume = None::<Option<String>>;
+    for update in unknown {
+        if *budget == 0 {
+            resolution.unsettled = Some((update.resume_cursor, None));
+            break;
+        }
+        *budget -= 1;
+        group_resume.get_or_insert_with(|| update.resume_cursor.clone());
+        match provider.resolve_snapshot_message(&update.remote_id).await {
+            Ok(Some(message)) => group.push(message),
+            Ok(None) => {}
+            Err(err) => {
+                resolution.unsettled = Some((update.resume_cursor, Some(err.to_string())));
+                break;
+            }
+        }
+        if group.len() >= UNKNOWN_FLAG_GROUP {
+            if !flush_unknown_group(
+                pool,
+                context,
+                &mut group,
+                &mut resolution.ingested,
+                externally_changed_threads,
+            )
+            .await?
+            {
+                resolution.unsettled = Some((group_resume.take().flatten(), None));
+                return Ok(resolution);
+            }
+            group_resume = None;
+        }
+    }
+    if !flush_unknown_group(
+        pool,
+        context,
+        &mut group,
+        &mut resolution.ingested,
+        externally_changed_threads,
+    )
+    .await?
+    {
+        // The group's first cursor precedes every message that failed to
+        // store, and any lookup failure that ended the loop stays on record.
+        let failure = resolution.unsettled.take().and_then(|(_, failure)| failure);
+        resolution.unsettled = Some((group_resume.flatten(), failure));
+    }
+    Ok(resolution)
+}
+
+/// Of two resume cursors the one that comes first in the run's records;
+/// `None` (the folder's stored cursor) precedes everything.
+fn earlier_resume(
+    updates: &[satchel_core::providers::traits::RemoteFlagUpdate],
+    a: Option<String>,
+    b: Option<String>,
+) -> Option<String> {
+    let position = |cursor: &Option<String>| {
+        cursor.as_ref().map_or(0, |cursor| {
+            updates
+                .iter()
+                .position(|update| update.resume_cursor.as_ref() == Some(cursor))
+                .unwrap_or(usize::MAX)
+        })
+    };
+    if position(&b) < position(&a) {
+        b
+    } else {
+        a
+    }
+}
+
+/// Ingest one group; `false` when a message of it failed and must be retried.
+async fn flush_unknown_group(
+    pool: &SqlitePool,
+    context: &FolderIngestContext<'_>,
+    group: &mut Vec<MessageEnvelope>,
+    ingested: &mut usize,
+    externally_changed_threads: &mut HashSet<String>,
+) -> Result<bool, String> {
+    if group.is_empty() {
+        return Ok(true);
+    }
+    let outcome = ingest_folder_batch(
+        pool,
+        context,
+        std::mem::take(group),
+        externally_changed_threads,
+    )
+    .await?;
+    *ingested += outcome.ingested;
+    Ok(outcome.cursor_may_advance())
+}
+
 async fn ingest_folder_batch(
     pool: &SqlitePool,
     context: &FolderIngestContext<'_>,
@@ -1149,6 +1389,42 @@ async fn write_sync_status<'q>(
     }
 }
 
+/// What a status write does to the account's auth-park mark, in the same
+/// transaction, so a crash cannot leave a park with no error shown.
+#[derive(Clone, Copy)]
+enum ParkChange<'a> {
+    Keep,
+    Park(&'a str),
+    Unpark,
+}
+
+async fn write_sync_status_with_park<'q>(
+    pool: &SqlitePool,
+    account_id: &str,
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    park: ParkChange<'_>,
+) -> Result<(), String> {
+    let mut tx = begin_sync_write(pool, account_id).await?;
+    query
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    match park {
+        ParkChange::Keep => {}
+        ParkChange::Park(config) => {
+            crate::sync::auth_park::park_in(&mut tx, account_id, config)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        ParkChange::Unpark => {
+            crate::sync::auth_park::unpark_in(&mut tx, account_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 async fn stamp_inbox_fetch(
     pool: &SqlitePool,
     account_id: &str,
@@ -1178,6 +1454,19 @@ async fn stamp_inbox_fetch(
     Ok(())
 }
 
+/// Whether any folder's stored cursor still has deferred history.
+async fn any_folder_history_behind(pool: &SqlitePool, account_id: &str) -> Result<bool, String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT sync_state FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?
+        .flatten();
+    let state =
+        serde_json::from_str::<ImapSyncState>(raw.as_deref().unwrap_or("{}")).unwrap_or_default();
+    Ok(state.cursors.values().any(|cursor| history_behind(cursor)))
+}
+
 /// Record each committed Inbox fetch. Advance the incoming effects cutoff
 /// once deferred new mail and any generation recovery have caught up.
 async fn finalize_folder_ingest(
@@ -1193,7 +1482,16 @@ async fn finalize_folder_ingest(
         return Ok(Vec::new());
     }
     let is_imap = account.provider.eq_ignore_ascii_case("imap");
-    let incremental_complete = !is_imap || next_cursor.is_some_and(imap_incremental_complete);
+    // A Gmail history run that stopped early left mail for later runs; the
+    // incoming-effects cutoff must not move past it.
+    let incremental_complete = if is_imap {
+        next_cursor.is_some_and(imap_incremental_complete)
+    } else {
+        // The Inbox being current says nothing about a label whose history is
+        // still deferred; the cutoff waits for every folder.
+        !next_cursor.is_some_and(history_behind)
+            && !any_folder_history_behind(pool, &account.id).await?
+    };
     let recovery_complete = is_imap
         && incremental_complete
         && next_cursor.is_some_and(|cursor| !backfill_pending(cursor));
@@ -1253,6 +1551,17 @@ async fn account_run_with_deadline<T>(
     })?
 }
 
+/// The stored config of an active account, for code that only needs to tell
+/// whether it changed.
+pub(crate) async fn stored_account_config(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> sqlx::Result<Option<String>> {
+    Ok(MailAccountRow::load(pool, account_id)
+        .await?
+        .map(|account| account.config))
+}
+
 /// Serialize one complete account snapshot, then release the lock so due
 /// outbox work gets a turn before the next account. The deadline starts only
 /// once the local lock and the mobile permit are held.
@@ -1262,9 +1571,12 @@ async fn account_run_exclusive<T>(
 ) -> T {
     #[cfg(mobile)]
     let _mobile_work_guard = acquire_mobile_mailbox_work_permit().await;
-    let run_lock = sync_run_lock(account_id);
-    let _run_guard = run_lock.lock().await;
-    run.await
+    let result = {
+        let _run_guard = crate::sync::leases::lock_for_sync_run(account_id).await;
+        run.await
+    };
+    crate::sync::leases::wake_waiting_mutation(account_id);
+    result
 }
 
 /// Execute one mailbox synchronization request.
@@ -1286,6 +1598,7 @@ pub(crate) async fn sync_mailboxes(
         app,
         accounts,
         folders: folder_selection,
+        manual,
     } = request;
     let account_ids = if let AccountSelection::One(account_id) = accounts {
         sqlx::query_scalar::<_, String>(
@@ -1329,6 +1642,7 @@ pub(crate) async fn sync_mailboxes(
                 app,
                 events,
                 folder_selection,
+                manual,
                 &mut summary,
             );
 
@@ -1397,6 +1711,7 @@ async fn sync_one_account(
     app: Option<&AppHandle>,
     events: Option<&Arc<EventBus>>,
     folder_selection: FolderSelection,
+    manual: bool,
     summary: &mut MailboxSyncSummary,
 ) -> Result<(), String> {
     let result = account_run_with_deadline(ACCOUNT_SYNC_TIMEOUT, async {
@@ -1410,6 +1725,27 @@ async fn sync_one_account(
         };
         // Seeded local demo account should not block or pollute real sync runs.
         if crate::sync::is_seeded_demo_account(&account.id, &account.email) {
+            return Ok(());
+        }
+        // Rejected credentials are not tried again by anything automatic. The
+        // stored error stays, and is reported so a clean-looking run does not
+        // clear the banner.
+        let parked = crate::sync::auth_park::is_parked_for(pool, &account.id, &account.config).await;
+        if !manual && parked {
+            let failure = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT last_sync_error FROM accounts WHERE id = ?",
+            )
+            .bind(&account.id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+            if let Some(failure) = failure {
+                summary.accounts_failed += 1;
+                summary.accounts_parked += 1;
+                summary.failures.push(failure);
+            }
             return Ok(());
         }
         // The Inbox is polled every few seconds; the log hears about a
@@ -1429,16 +1765,17 @@ async fn sync_one_account(
         let sync_started_at = chrono::Utc::now().to_rfc3339();
         write_sync_status(pool, &account.id, sqlx::query(
             "UPDATE accounts
-             SET sync_status = 'syncing',
-                 last_sync_error = NULL,
-                 last_sync_error_at = NULL,
-                 sync_progress_json = ?,
-                 updated_at = ?
-             WHERE id = ?",
+             SET sync_status = CASE WHEN ?4 THEN sync_status ELSE 'syncing' END,
+                 last_sync_error = CASE WHEN ?4 THEN last_sync_error END,
+                 last_sync_error_at = CASE WHEN ?4 THEN last_sync_error_at END,
+                 sync_progress_json = ?1,
+                 updated_at = ?2
+             WHERE id = ?3",
         )
         .bind(serde_json::json!({"phase": "starting"}).to_string())
         .bind(&sync_started_at)
-        .bind(&account.id)).await?;
+        .bind(&account.id)
+        .bind(parked)).await?; // a parked retry stays "error": an exit mid-run must not strand "syncing"
 
         // Before new mail meets the rules: is Satchel's Sieve script still the
         // one the server runs? A forward Satchel leaves to the server depends
@@ -1446,6 +1783,14 @@ async fn sync_one_account(
         if account.provider == "imap" {
             satchel_core::server_rules::service::verify_if_due(pool, &account.id).await;
         }
+        // The provider's record of a rejected login, read after the run.
+        let rejection = std::sync::Mutex::new(None::<satchel_core::providers::traits::CredentialRejection>);
+        let rejected = || {
+            rejection
+                .lock()
+                .ok()
+                .and_then(|slot| slot.as_ref().and_then(|slot| slot.get()))
+        };
         // Keep the provider and ingest future off the stack of the deadline
         // and lease wrappers.
         let account_sync_result: Result<(usize, usize, bool, usize, usize), String> = Box::pin(async {
@@ -1463,6 +1808,9 @@ async fn sync_one_account(
                     &account.email,
                     stored_body_window_days(pool).await,
                 )?;
+            if let Ok(mut slot) = rejection.lock() {
+                *slot = provider.credential_rejection();
+            }
 
             // Durable queue of the running app when there is one, so a fresh
             // deletion wakes the worker instead of waiting for its next poll.
@@ -1601,6 +1949,7 @@ async fn sync_one_account(
 
             let mut folders_synced = 0usize;
             let mut messages_synced = 0usize;
+            let mut unknown_flag_budget = UNKNOWN_FLAG_RESOLUTIONS_PER_RUN;
             let mut has_backfill_pending = false;
             let mut backfill_remaining_messages = 0usize;
             let mut backfill_total_messages = 0usize;
@@ -1618,6 +1967,11 @@ async fn sync_one_account(
 
             let total_folders = folders.len();
             for (folder_index, folder) in folders.into_iter().enumerate() {
+                // A rejected login ends the run: every further folder would
+                // log in again and be refused the same way.
+                if rejected().is_some() {
+                    break;
+                }
                 let folder_id = match satchel_core::db::folders::resolve_provider_folder_id(
                     pool,
                     &account.id,
@@ -1712,6 +2066,7 @@ async fn sync_one_account(
                 };
                 let inbox_fetch_started_at = (folder_type == "inbox")
                     .then(|| crate::commands::notifications::notification_cutoff_at(chrono::Utc::now()));
+                let fetch_started_at = chrono::Utc::now().to_rfc3339();
                 let mut batch = match provider.sync_messages(&folder.id, checkpoint).await
                 {
                     Ok(batch) => batch,
@@ -1761,6 +2116,65 @@ async fn sync_one_account(
                     && state.owes_resolutions(&folder.id)
                 {
                     owed_folders.push((folder_id.clone(), folder.id.clone(), folder.name.clone()));
+                }
+
+                // Flag-only changes touch stored copies in place; a message not
+                // stored here is fetched in full like any other new mail.
+                if !batch.flag_updates.is_empty() {
+                    let mut tx = begin_sync_write(pool, &account.id).await?;
+                    let applied =
+                        satchel_core::sync::folder_reconcile::apply_remote_flag_updates_in_transaction(
+                            &mut tx,
+                            &account.id,
+                            &batch.flag_updates,
+                            &fetch_started_at,
+                        )
+                        .await?;
+                    tx.commit().await.map_err(|err| err.to_string())?;
+                    // Only a flag change; the thread keeps the place the user gave it.
+                    flag_changed_threads.extend(applied.changed_threads);
+                    // A bounded number of full lookups per account run, stored
+                    // in groups. What is not settled leaves the cursor before
+                    // its history record.
+                    let resolution = resolve_unknown_flag_messages(
+                        pool,
+                        provider.as_ref(),
+                        &FolderIngestContext {
+                            app,
+                            events,
+                            account: &account,
+                            config: &config,
+                            folder_id: &folder_id,
+                            folder_remote_id: &folder.id,
+                            folder_type,
+                        },
+                        applied.unknown,
+                        &mut unknown_flag_budget,
+                        &mut externally_changed_threads,
+                    )
+                    .await?;
+                    messages_synced += resolution.ingested;
+                    let unsettled = resolution.unsettled;
+                    // The earliest record that is not settled: a lookup that
+                    // did not finish, or flags a concurrent local change kept
+                    // from applying.
+                    let stale = applied.stale.first().map(|update| update.resume_cursor.clone());
+                    let (resume, failure) = match (unsettled, stale) {
+                        (Some((resume, failure)), Some(stale)) => (
+                            Some(earlier_resume(&batch.flag_updates, resume, stale)),
+                            failure,
+                        ),
+                        (Some((resume, failure)), None) => (Some(resume), failure),
+                        (None, Some(stale)) => (Some(stale), None),
+                        (None, None) => (None, None),
+                    };
+                    if let Some(resume) = resume {
+                        batch.next.cursor =
+                            resume.or_else(|| state.cursors.get(&folder.id).cloned());
+                        if let Some(failure) = failure {
+                            batch.interruption.get_or_insert(failure);
+                        }
+                    }
                 }
 
                 let next_cursor = batch.next.cursor.take();
@@ -1871,6 +2285,9 @@ async fn sync_one_account(
                 let passes = snapshot_folders.into_iter().map(|folder| (folder, true))
                     .chain(owed_folders.into_iter().map(|folder| (folder, false)));
                 for ((folder_id, remote_folder_id, folder_name), listed) in passes {
+                    if rejected().is_some() {
+                        break;
+                    }
                     let context = FolderIngestContext {
                         app, events, account: &account, config: &config,
                         folder_id: &folder_id, folder_remote_id: &remote_folder_id,
@@ -1964,6 +2381,11 @@ async fn sync_one_account(
             // cursors, they are already durable per folder.
             persist_sync_cursors(pool, &account.id, &state, queue.as_ref(), None).await?;
 
+            // Reported as the account's own failure, not as a folder's.
+            if let Some(message) = rejected() {
+                return Err(message);
+            }
+
             if !folder_fetch_failures.is_empty() {
                 return Err(folder_fetch_failures.join("; "));
             }
@@ -1981,7 +2403,7 @@ async fn sync_one_account(
             }
 
             let now = chrono::Utc::now().to_rfc3339();
-            write_sync_status(pool, &account.id, sqlx::query(
+            write_sync_status_with_park(pool, &account.id, sqlx::query(
                 "UPDATE accounts
                  SET sync_status = 'idle',
                      last_sync_error = NULL,
@@ -1993,7 +2415,7 @@ async fn sync_one_account(
             )
                 .bind(serde_json::json!({"phase": "complete"}).to_string())
                 .bind(&now)
-                .bind(&account.id)).await?;
+                .bind(&account.id), ParkChange::Unpark).await?;
 
             Ok((
                 folders_synced,
@@ -2031,6 +2453,11 @@ async fn sync_one_account(
                 if CrossProcessSyncLease::was_lost(&error) {
                     return Err(error);
                 }
+                let park = if rejected().is_some() {
+                    ParkChange::Park(&account.config)
+                } else {
+                    ParkChange::Keep
+                };
                 let now = chrono::Utc::now().to_rfc3339();
                 let since = failing_since.clone().unwrap_or_else(|| now.clone());
                 let failure =
@@ -2043,7 +2470,7 @@ async fn sync_one_account(
                     tracing::warn!(account_id = %account.id, provider = %account.provider,
                         error = %error, "account sync failed");
                 }
-                write_sync_status(pool, &account.id, sqlx::query(
+                write_sync_status_with_park(pool, &account.id, sqlx::query(
                     "UPDATE accounts
                      SET sync_status = 'error',
                          last_sync_error = ?,
@@ -2058,8 +2485,11 @@ async fn sync_one_account(
                 .bind(&since)
                 .bind(serde_json::json!({"phase": "error"}).to_string())
                 .bind(&now)
-                .bind(&account.id)).await?;
+                .bind(&account.id), park).await?;
                 summary.accounts_failed += 1;
+                if matches!(park, ParkChange::Park(_)) {
+                    summary.accounts_parked += 1;
+                }
                 summary.failures.push(failure);
             }
         }
@@ -2599,6 +3029,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_gmail_history_run_that_stopped_early_keeps_the_incoming_effects_cutoff() {
+        let pool = sync_pool().await;
+        sqlx::query("UPDATE accounts SET provider = 'gmail', incoming_effects_cutoff = '2026-10-01T00:00:00Z'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let account = MailAccountRow::load(&pool, "account")
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = super::FolderIngestOutcome::default();
+        let cutoff = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_scalar::<_, String>("SELECT incoming_effects_cutoff FROM accounts")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        // 301 messages touched, 300 handled: the rest arrives on a later run.
+        let behind = r#"{"history_id":"20","history_behind":true}"#;
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(behind),
+            Some("2026-10-12T10:00:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool.clone()).await, "2026-10-01T00:00:00Z");
+        let done = r#"{"history_id":"30"}"#;
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(done),
+            Some("2026-10-12T10:05:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool.clone()).await, "2026-10-12T10:05:00Z");
+
+        // A custom label still has deferred history: a current Inbox must not
+        // move the cutoff past it.
+        let state = super::ImapSyncState {
+            cursors: [("label".to_string(), behind.to_string())].into(),
+            ..Default::default()
+        };
+        super::persist_sync_cursors(
+            &pool,
+            "account",
+            &state,
+            &crate::sync::queue::SyncQueue::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(done),
+            Some("2026-10-12T10:10:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool.clone()).await, "2026-10-12T10:05:00Z");
+        super::persist_sync_cursors(
+            &pool,
+            "account",
+            &super::ImapSyncState::default(),
+            &crate::sync::queue::SyncQueue::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(done),
+            Some("2026-10-12T10:15:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool).await, "2026-10-12T10:15:00Z");
+    }
+
+    #[tokio::test]
     async fn successful_inbox_fetch_preserves_a_later_cutoff() {
         let pool = sync_pool().await;
         let later = "2020-01-01T01:00:00+01:00";
@@ -2869,7 +3395,7 @@ mod tests {
             .unwrap();
         sqlx::query(
             r#"INSERT INTO rules (id,name,trigger_type,trigger_config,actions,is_active,created_at,updated_at)
-             VALUES ('rule','Tag','on_receive','{"from_contains":"sender"}','["add_tag:incoming"]',1,'','')"#,
+             VALUES ('rule','Prioritise','on_receive','{"from_contains":"sender"}','["set_priority:2"]',1,'','')"#,
         ).execute(&pool).await.unwrap();
         let account = MailAccountRow::load(&pool, "account")
             .await
@@ -2905,12 +3431,11 @@ mod tests {
         let mut deferred = envelope("2");
         deferred.received_at_rfc3339 = Some("2026-01-01T00:05:00Z".into());
         let outcome = ingest(&pool, &account, "inbox", vec![deferred]).await;
-        let (rule_tagged, notification): (bool, String) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM thread_tags tt JOIN tags t ON t.id = tt.tag_id
-                           WHERE tt.thread_id = m.thread_id AND t.name = 'incoming'), n.state
+        let (rule_applied, notification): (bool, String) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM threads t WHERE t.id = m.thread_id AND t.priority = 2), n.state
              FROM messages m JOIN notification_outbox n ON n.message_id = m.id WHERE m.remote_id = '2'",
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!((rule_tagged, notification.as_str()), (true, "pending"));
+        assert_eq!((rule_applied, notification.as_str()), (true, "pending"));
 
         let caught_up = r#"{"high_uid":2,"incremental_pending":0,"backfill_next_seq":2}"#;
         let caught_up_at = "2026-01-01T00:11:00Z";
@@ -3091,7 +3616,14 @@ mod tests {
             if command.starts_with("UIDL") && messages.iter().any(|(_, id)| *id == "fail-listing") {
                 return;
             }
-            let response = if command.starts_with("UIDL") {
+            let login_refusal = messages.iter().find_map(|(_, id)| match *id {
+                "reject-auth" => Some("-ERR [AUTH] invalid password\r\n"),
+                "reject-busy" => Some("-ERR [IN-USE] mailbox locked\r\n"),
+                _ => None,
+            });
+            let response = if command.starts_with("PASS") && login_refusal.is_some() {
+                login_refusal.unwrap_or_default().to_string()
+            } else if command.starts_with("UIDL") {
                 let mut body = String::from("+OK listing\r\n");
                 for (number, uidl) in &messages {
                     body.push_str(&format!("{number} {uidl}\r\n"));
@@ -3178,6 +3710,7 @@ mod tests {
                 app: None,
                 accounts: super::AccountSelection::One("pop3-account"),
                 folders: FolderSelection::All,
+                manual: false,
             },
         )
         .await
@@ -3309,6 +3842,126 @@ mod tests {
         assert_eq!(commands.iter().filter(|cmd| *cmd == "RETR 2").count(), 2);
     }
 
+    /// Automatic runs leave rejected credentials alone and keep the stored
+    /// error on screen; a person's sync tries again and clears the mark.
+    #[tokio::test]
+    async fn a_parked_account_is_only_retried_by_a_person() {
+        let server = Pop3Fake::spawn(vec![]).await;
+        let pool = pop3_pool(server.port, true).await;
+        let config: String =
+            sqlx::query_scalar("SELECT config FROM accounts WHERE id = 'pop3-account'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query(
+            "UPDATE accounts SET sync_status = 'error', last_sync_error = 'stored failure'
+             WHERE id = 'pop3-account'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::sync::auth_park::park(&pool, "pop3-account", &config).await;
+
+        let automatic = sync_pop3_account(&pool).await;
+        assert_eq!(automatic.failures, ["stored failure"]);
+        assert!(server.commands().is_empty(), "automatic sync logged in");
+        let status: (String, Option<String>) = sqlx::query_as(
+            "SELECT sync_status, last_sync_error FROM accounts WHERE id = 'pop3-account'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, ("error".into(), Some("stored failure".into())));
+
+        let manual = super::sync_mailboxes(
+            &pool,
+            super::MailboxSyncRequest {
+                events: None,
+                app: None,
+                accounts: super::AccountSelection::One("pop3-account"),
+                folders: FolderSelection::All,
+                manual: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(manual.accounts_synced, 1);
+        assert!(!server.commands().is_empty());
+        assert!(!crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+    }
+
+    async fn account_status(pool: &sqlx::SqlitePool) -> (String, Option<String>) {
+        sqlx::query_as(
+            "SELECT sync_status, last_sync_error FROM accounts WHERE id = 'pop3-account'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A rejected password parks the account together with the error the
+    /// banner shows; a retry keeps both until the server answers.
+    #[tokio::test]
+    async fn a_rejected_login_parks_with_its_error_and_keeps_it_through_a_retry() {
+        let server = Pop3Fake::spawn(vec![(1, "reject-auth")]).await;
+        let pool = pop3_pool(server.port, true).await;
+
+        let first = sync_pop3_account(&pool).await;
+        assert_eq!(first.accounts_failed, 1);
+        let (status, error) = account_status(&pool).await;
+        assert_eq!(status, "error");
+        let error = error.expect("the banner has an error");
+        assert!(crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+
+        // The next automatic run neither logs in nor loses the error.
+        let logins = || {
+            server
+                .commands()
+                .iter()
+                .filter(|command| command.starts_with("PASS"))
+                .count()
+        };
+        assert_eq!(logins(), 1);
+        let second = sync_pop3_account(&pool).await;
+        assert_eq!(second.failures, std::slice::from_ref(&error));
+        assert_eq!(logins(), 1);
+
+        // A person's retry logs in once more; the error is still the parked one.
+        let retry = super::sync_mailboxes(
+            &pool,
+            super::MailboxSyncRequest {
+                events: None,
+                app: None,
+                accounts: super::AccountSelection::One("pop3-account"),
+                folders: FolderSelection::All,
+                manual: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry.accounts_failed, 1);
+        assert_eq!(logins(), 2);
+        assert!(crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+        assert!(account_status(&pool).await.1.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_login_refused_for_another_reason_does_not_park() {
+        let server = Pop3Fake::spawn(vec![(1, "reject-busy")]).await;
+        let pool = pop3_pool(server.port, true).await;
+
+        let summary = sync_pop3_account(&pool).await;
+        assert_eq!(summary.accounts_failed, 1);
+        assert!(!crate::sync::auth_park::is_parked(&pool, "pop3-account").await);
+        sync_pop3_account(&pool).await;
+        let passes = server
+            .commands()
+            .iter()
+            .filter(|command| command.starts_with("PASS"))
+            .count();
+        assert_eq!(passes, 2, "a transient refusal is retried");
+    }
+
     #[tokio::test]
     async fn pop3_leaves_mail_alone_when_configured() {
         let server = Pop3Fake::spawn(vec![(1, "uidl-1")]).await;
@@ -3346,6 +3999,7 @@ mod tests {
                 app: None,
                 accounts: super::AccountSelection::One("pop3-account"),
                 folders: FolderSelection::All,
+                manual: false,
             },
         )
         .await

@@ -9,6 +9,7 @@ pub mod body_window;
 pub mod calendar;
 pub mod chats;
 pub mod connection_state;
+pub mod contact_cards;
 pub mod contacts;
 pub mod content_eviction;
 pub mod data_repairs;
@@ -20,6 +21,7 @@ pub mod mailboxes;
 pub mod maintenance;
 pub mod message_links;
 pub mod messages;
+pub mod notification_settings;
 pub mod oauth;
 pub mod plugin_permissions;
 pub mod profile_lock;
@@ -41,7 +43,6 @@ pub mod templates;
 pub mod threads;
 pub mod tls_exceptions;
 pub mod topics;
-pub mod translation;
 pub mod trash;
 pub mod vacation;
 pub mod webhooks;
@@ -147,6 +148,14 @@ pub async fn connect(db_path: impl Into<PathBuf>) -> Result<SqlitePool, String> 
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         restored = apply_pending_restore(parent).await?;
+        let profile = parent.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            crate::backup::prune_replaced_profiles(
+                &profile,
+                std::time::SystemTime::now(),
+                Duration::from_secs(30 * 24 * 3600),
+            )
+        });
         let open = profile_lock::hold_open(parent).await?;
         // The app's pool lives as long as the process; so does its lock.
         HELD_OPEN_LOCKS

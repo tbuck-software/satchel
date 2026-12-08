@@ -62,6 +62,7 @@ const OPEN_FLOW = {
   provider: 'gmail',
   created_at: new Date().toISOString(),
   expires_at: new Date(Date.now() + 600_000).toISOString(),
+  created_account: false,
 };
 
 beforeEach(() => {
@@ -79,8 +80,8 @@ afterEach(() => {
 });
 
 /** Run a resumed flow into its two-minute timeout. */
-async function timeOutAResumedFlow() {
-  backend.backendListOpenOauthFlows.mockResolvedValue([OPEN_FLOW]);
+async function timeOutAResumedFlow(createdAccount = false) {
+  backend.backendListOpenOauthFlows.mockResolvedValue([{ ...OPEN_FLOW, created_account: createdAccount }]);
   const wrapper = mount(OnboardingFlow);
   await settle();
   await vi.advanceTimersByTimeAsync(130_000);
@@ -141,9 +142,25 @@ describe('finishing an OAuth sign-in by hand', () => {
    * therefore terminal — say so and clean up rather than offering a retry
    * that cannot work.
    */
-  it('reports a refused pair and clears the half-connected account', async () => {
+  it('keeps an existing mailbox when its reauthorization is refused', async () => {
+    // Started from the reauth banner: this setup did not create the account.
     backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
     const wrapper = await timeOutAResumedFlow();
+
+    const inputs = wrapper.findAll('.manual-card input');
+    await inputs[1]!.setValue('wrong');
+    await wrapper.findAll('button')
+      .find((button) => button.text() === 'Complete sign-in')!
+      .trigger('click');
+    await settle();
+
+    expect(backend.backendCompleteOauthFlow).toHaveBeenCalled();
+    expect(backend.backendDeactivateAccount).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused pair and clears the half-connected account', async () => {
+    backend.backendCompleteOauthFlow.mockRejectedValue(new Error('invalid_grant'));
+    const wrapper = await timeOutAResumedFlow(true);
 
     const inputs = wrapper.findAll('.manual-card input');
     await inputs[1]!.setValue('wrong');
@@ -205,6 +222,29 @@ describe('testing a hand-entered mail server', () => {
       },
     });
     expect(wrapper.find('.inline-success').text()).toContain('7 folders found');
+  });
+
+  it('sends the chosen connection security and omits it when left on automatic', async () => {
+    backend.backendTestImapConnection.mockResolvedValue({ ok: true, folders: 1, folder_sample: [] });
+    const wrapper = await openTheManualCard();
+
+    const inputs = wrapper.findAll('.manual-card input');
+    await inputs[1]!.setValue('127.0.0.1');
+    await inputs[2]!.setValue('1143');
+    await wrapper.findAll('.manual-card select')[0]!.setValue('starttls');
+    await testButton(wrapper)!.trigger('click');
+    await settle();
+
+    expect(backend.backendTestImapConnection).toHaveBeenCalledWith({
+      email: 'person@example.test',
+      config: expect.objectContaining({ port: 1143, security: 'starttls' }),
+    });
+
+    await wrapper.findAll('.manual-card select')[0]!.setValue('');
+    await testButton(wrapper)!.trigger('click');
+    await settle();
+    const lastConfig = backend.backendTestImapConnection.mock.calls.at(-1)![0].config;
+    expect(lastConfig).not.toHaveProperty('security');
   });
 
   it('probes the typed POP3 server without saving the account or claiming SMTP works', async () => {
@@ -305,6 +345,50 @@ describe('testing a hand-entered mail server', () => {
       await wrapper.findAll('button').find((button) => button.text().includes('Next'))!.trigger('click');
       await settle();
       expect(wrapper.text()).toContain('Receiving is set up. Sending was not verified.');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('drops the receive-only offer when an SMTP field changes and fills the selectors from discovery', async () => {
+    const wrapper = await openTheManualCard('pop3');
+    backend.backendDiscoverAccount.mockResolvedValueOnce({
+      ready: true,
+      username: 'person@example.test',
+      config: { pop3: { host: 'pop.example.test', port: 110 } },
+      services: [
+        { kind: 'mail', status: 'connected', label: 'onboarding.services.mail', host: 'pop.example.test', port: 110, security: 'starttls' },
+        { kind: 'smtp', status: 'needs_input', label: 'onboarding.services.smtp' },
+      ],
+    });
+    try {
+      await wrapper.findAll('button').find((button) => button.text().includes('Check again'))!.trigger('click');
+      await settle();
+      const selects = wrapper.findAll('select');
+      expect((selects[0]!.element as HTMLSelectElement).value).toBe('starttls');
+      expect(wrapper.text()).toContain('Continue without verified sending');
+
+      await selects[1]!.setValue('implicit');
+      await wrapper.vm.$nextTick();
+      expect(wrapper.text()).not.toContain('Continue without verified sending');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('forgets the incoming security choice when the protocol is switched', async () => {
+    const wrapper = await openTheManualCard('imap');
+    try {
+      const incoming = () => wrapper.findAll('select')[0]!;
+      await incoming().setValue('starttls');
+      expect((incoming().element as HTMLSelectElement).value).toBe('starttls');
+      await wrapper.findAll('button').find((button) => button.text() === 'Change credentials')!.trigger('click');
+      await wrapper.vm.$nextTick();
+      await wrapper.findAll('button').find((button) => button.text() === 'POP3')!.trigger('click');
+      await wrapper.find('form').trigger('submit');
+      await settle();
+      await wrapper.vm.$nextTick();
+      expect((incoming().element as HTMLSelectElement).value).toBe('');
     } finally {
       wrapper.unmount();
     }

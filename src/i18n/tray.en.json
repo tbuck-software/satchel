@@ -19,6 +19,9 @@
     "today": "Today",
     "tomorrow": "Tomorrow"
   },
+  "errors": {
+    "backendUnknown": "Unknown backend error"
+  },
   "tray": {
     "actionFailed": "Action failed: {detail}",
     "allClear": {

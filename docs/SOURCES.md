@@ -1,7 +1,7 @@
 # Satchel Sources — Design der generischen Quellen-Abstraktion
 
 Status: lokale v1 implementiert (2026-07-16)
-Baut auf: `docs/PLAN.md` (Architektur), Schema `src-tauri/src/db/migrations/`
+Baut auf: `docs/archive/PLAN.md` (Architektur), Schema `crates/satchel-core/src/db/migrations/`
 
 ## 1. Leitidee
 
@@ -112,7 +112,7 @@ Command `get_source_capabilities` liefert die Map einmalig ans Frontend
 | hasRecipients (to/cc anzeigen)     | ✓ | – | – | – |
 | canUnsubscribe                     | ✓ | – | – | – |
 | defaultNotify                      | ✓ | ✓ | **–** (opt-in) | level≥warn |
-| Workflow/Board/Snooze/Tags/Regeln/Suche | ✓ | ✓ | ✓ | ✓ |
+| Workflow/Board/Snooze/Regeln/Suche | ✓ | ✓ | ✓ | ✓ |
 
 Lesart der letzten Zeile: Alles Lokale gilt **immer** und taucht in der Matrix
 gar nicht erst auf — nur Remote-/Compose-Fähigkeiten sind capability-gesteuert.
@@ -210,6 +210,13 @@ Die vier Phasen wurden als lokale v1 umgesetzt; E-Mail-Verhalten blieb regressio
 - **Phase 3 — Erste Quellen (erledigt):** RSS als erster `PullSource` (P3-012).
   Webhook-UI und CLI wurden mit ADR 0005 wieder entfernt; die Settings-UI legt
   nur noch RSS-Quellen an.
+- **Feeds als eigener Bereich (Dezember 2026):** Feeds haben einen eigenen
+  Einstellungsabschnitt (Autodiscovery, Vorschau, Intervall, Pause, OPML) und
+  eine Listenansicht „Feeds“ (`g f`). Pro Feed entscheidet `deliver_to_inbox`
+  (Standard: aus), ob neue Artikel auch im Posteingang erscheinen; technisch
+  ist das der Typ des synthetischen Ordners (`feed` oder `inbox`).
+  Benachrichtigungen sind pro Feed einzuschalten. Webhooks (ausgehend) haben
+  einen eigenen Abschnitt; was gesendet wird, steht in `PRIVACY.md`.
 
 Phase 0+1 sind die Fable-5-würdigen Teile (Querschnitt, Regressionsrisiko);
 Phase 2 ist gut abgrenzbar; Phase 3 ist Muster-Implementierung für günstigere

@@ -1,4 +1,5 @@
 use crate::commands::error::CommandResult;
+use crate::events::bus::{AppEvent, ThreadChange};
 #[cfg(test)]
 use crate::workflow::states::WorkflowState;
 use crate::AppState;
@@ -22,7 +23,17 @@ pub async fn transition_threads_inner(
     state: &AppState,
     input: BatchTransitionInput,
 ) -> BatchTransitionDto {
-    satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input).await
+    let result =
+        satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input)
+            .await;
+    // Webhooks and plugins hear exactly what the transaction committed (the
+    // snooze default included); an Undo may have moved the row on by dispatch.
+    if !result.committed.is_empty() {
+        state.events.publish(AppEvent::ThreadsChanged(
+            result.committed.iter().map(committed_change).collect(),
+        ));
+    }
+    result
 }
 
 pub async fn transition_thread_inner(
@@ -30,7 +41,21 @@ pub async fn transition_thread_inner(
     state: &AppState,
     input: TransitionInput,
 ) -> Result<TransitionDto, String> {
-    satchel_core::workflow::transitions::transition_thread_inner(pool, &state.queue, input).await
+    let result =
+        satchel_core::workflow::transitions::transition_thread_inner(pool, &state.queue, input)
+            .await?;
+    state
+        .events
+        .publish(AppEvent::ThreadsChanged(vec![committed_change(&result)]));
+    Ok(result)
+}
+
+fn committed_change(transition: &TransitionDto) -> ThreadChange {
+    ThreadChange {
+        id: transition.thread_id.clone(),
+        workflow_state: Some(transition.to.as_db_value().to_string()),
+        snooze_until: transition.wake_at.clone(),
+    }
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -49,15 +74,6 @@ pub(crate) async fn transition_thread_for_notification(
     .await
 }
 
-#[tauri::command]
-pub async fn list_recent_transitions(
-    pool: tauri::State<'_, crate::db::ReadPool>,
-) -> CommandResult<Vec<TransitionDto>> {
-    satchel_core::workflow::transitions::list_recent_transitions(pool.inner().as_ref())
-        .await
-        .map_err(Into::into)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +84,7 @@ mod tests {
         finalize_persisted_imap_workflow_without_target_projection,
     };
     use crate::sync::remote_mutations::RemoteMutationPayload;
+    use satchel_core::workflow::transitions::TransitionFailureCode;
     use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::HashSet;
 
@@ -184,6 +201,7 @@ mod tests {
                 &refs,
                 &target,
                 Some(&HashSet::from(["909".into()])),
+                None,
                 &forward.id,
                 &forward.payload,
             )
@@ -371,6 +389,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_thread_reports_a_key_in_the_batch() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        let result = transition_threads_inner(
+            &pool,
+            &state,
+            BatchTransitionInput {
+                threads: vec![BatchTransitionEntry {
+                    thread_id: "gone".into(),
+                    from: WorkflowState::Inbox,
+                }],
+                to: WorkflowState::Done,
+                snooze_until: None,
+            },
+        )
+        .await;
+        assert_eq!(result.failed[0].code, TransitionFailureCode::NotFound);
+        assert_eq!(result.failed[0].error, "backend.errors.threadNotFound");
+    }
+
+    #[tokio::test]
+    async fn a_refused_transition_reports_a_key_not_a_sentence() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        sqlx::query(
+            "UPDATE threads SET workflow_state = 'done', board_column = 'done' WHERE id = 'thread'",
+        )
+        .execute(&pool)
+        .await
+        .expect("done");
+        let result = transition_threads_inner(
+            &pool,
+            &state,
+            BatchTransitionInput {
+                threads: vec![BatchTransitionEntry {
+                    thread_id: "thread".into(),
+                    from: WorkflowState::Done,
+                }],
+                to: WorkflowState::Waiting,
+                snooze_until: None,
+            },
+        )
+        .await;
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(
+            result.failed[0].code,
+            TransitionFailureCode::InvalidTransition
+        );
+        assert_eq!(
+            result.failed[0].error,
+            "backend.errors.workflowInvalidTransition"
+        );
+    }
+
+    #[tokio::test]
+    async fn snooze_without_a_time_publishes_the_committed_default() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        let mut events = state.events.subscribe();
+        transition_thread_inner(
+            &pool,
+            &state,
+            TransitionInput {
+                thread_id: "thread".into(),
+                from: WorkflowState::Inbox,
+                to: WorkflowState::Snoozed,
+                snooze_until: None,
+            },
+        )
+        .await
+        .expect("snooze");
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT snooze_until FROM threads WHERE id = 'thread'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(stored.is_some());
+        match events.try_recv() {
+            Ok(AppEvent::ThreadsChanged(changes)) => {
+                assert_eq!(changes.len(), 1);
+                assert_eq!(changes[0].workflow_state.as_deref(), Some("snoozed"));
+                assert_eq!(changes[0].snooze_until, stored);
+            }
+            other => panic!("expected a ThreadsChanged event, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn batch_transition_reports_applied_and_rejected_threads() {
         let pool = seeded_pool().await;
         let state = AppState::default();
@@ -395,6 +501,7 @@ mod tests {
             .await
             .expect("diverge");
 
+        let mut events = state.events.subscribe();
         let result = transition_threads_inner(
             &pool,
             &state,
@@ -413,13 +520,27 @@ mod tests {
         .await;
 
         assert_eq!(result.applied, vec!["thread", "thread-b"]);
+        // Only what was applied is announced, so webhooks never hear of a refused row.
+        match events.try_recv() {
+            Ok(AppEvent::ThreadsChanged(changes)) => {
+                let seen: Vec<_> = changes
+                    .iter()
+                    .map(|c| (c.id.as_str(), c.workflow_state.as_deref()))
+                    .collect();
+                assert_eq!(seen, [("thread", Some("done")), ("thread-b", Some("done"))]);
+            }
+            other => panic!("expected a ThreadsChanged event, got {other:?}"),
+        }
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].thread_id, "thread-c");
-        assert!(
-            result.failed[0].error.contains("changed concurrently"),
-            "unexpected error: {}",
-            result.failed[0].error
-        );
+        assert_eq!(result.failed[0].code, TransitionFailureCode::StateChanged);
+        assert_eq!(result.failed[0].found, Some(WorkflowState::Todo));
+        // A key with structured states, never an English sentence.
+        let payload: serde_json::Value =
+            serde_json::from_str(&result.failed[0].error).expect("a key payload");
+        assert_eq!(payload["key"], "backend.errors.workflowStateChanged");
+        assert_eq!(payload["params"]["expected"], "inbox");
+        assert_eq!(payload["params"]["found"], "todo");
 
         let states: Vec<(String, String)> =
             sqlx::query_as("SELECT id, workflow_state FROM threads ORDER BY id")
@@ -664,6 +785,8 @@ mod tests {
             provider_move_completed: true,
             target_remote_ids_before: Some(Vec::new()),
             target_uidvalidity_before: Some(1),
+            target_uidnext_before: None,
+            target_copyuid: Vec::new(),
             projection_completed: false,
         })
         .expect("payload");
@@ -689,7 +812,7 @@ mod tests {
         )
         .await
         .expect_err("reverse must wait for a valid destination UID");
-        assert!(error.contains("being finalized"));
+        assert_eq!(error, "backend.errors.mailMoveFinalizing");
         let state_value: String =
             sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = 'thread'")
                 .fetch_one(&pool)
@@ -958,6 +1081,7 @@ mod tests {
                 &refs,
                 "archive",
                 Some(&HashSet::from(["909".to_string()])),
+                None,
                 &action_id,
                 &completed_payload,
             )
@@ -1093,6 +1217,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_copy_of_the_message_in_the_new_uids_blocks_the_undo_remap() {
+        let pool = seeded_pool().await;
+        sqlx::query(
+            "UPDATE messages
+             SET message_id_header = '<moved@example.com>', subject = 'Subject', raw_size = 42
+             WHERE id = 'message-inbox'",
+        )
+        .execute(&pool)
+        .await
+        .expect("source identity");
+        let now = chrono::Utc::now().to_rfc3339();
+        for (id, uid) in [("ours", "909"), ("another-clients", "910")] {
+            sqlx::query(
+                "INSERT INTO messages
+                 (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread',
+                         'sender@example.com', '[]', ?, ?, '<moved@example.com>',
+                         'Subject', 42, ?, ?)",
+            )
+            .bind(id)
+            .bind(&now)
+            .bind(uid)
+            .bind(&now)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .expect("target copy");
+        }
+        let refs = vec![crate::providers::traits::MessageRef {
+            remote_id: "101".into(),
+            source_folder: Some("INBOX".into()),
+            source_uidvalidity: None,
+        }];
+
+        let error = finalize_imap_workflow_target_projection(
+            &pool,
+            "account",
+            "thread",
+            &refs,
+            "archive",
+            &HashSet::from(["909".to_string(), "910".to_string()]),
+        )
+        .await
+        .expect_err("two eligible copies are ambiguous");
+        assert!(error.contains("did not find moved message"), "{error}");
+        assert!(error.contains("unambiguously"), "{error}");
+
+        // With the server's COPYUID naming the one copy, it is exact.
+        finalize_imap_workflow_target_projection(
+            &pool,
+            "account",
+            "thread",
+            &refs,
+            "archive",
+            &HashSet::from(["909".to_string()]),
+        )
+        .await
+        .expect("a single named copy remaps");
+    }
+
+    #[tokio::test]
     async fn imap_uidvalidity_change_requires_an_unambiguous_identity_match() {
         let pool = seeded_pool().await;
         sqlx::query(
@@ -1212,7 +1398,9 @@ mod tests {
             },
         ];
 
-        finalize_imap_workflow_target_projection(
+        // Two look-alike sources and two look-alike copies: without COPYUID
+        // there is no unique assignment, so Undo must not be remapped.
+        let error = finalize_imap_workflow_target_projection(
             &pool,
             "account",
             "thread",
@@ -1221,14 +1409,165 @@ mod tests {
             &HashSet::from(["909".to_string(), "910".to_string()]),
         )
         .await
-        .expect("synthetic-id fallback");
-        let source_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM messages WHERE id IN ('message-inbox', 'message-inbox-2')",
+        .expect_err("look-alikes cannot be paired by guessing");
+        assert!(error.contains("unambiguously"), "{error}");
+
+        // COPYUID names the pairs, and the pairs are what Undo gets.
+        let exact = crate::sync::imap_workflow_target::ExactTargets::from([
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "101"),
+                "909".to_string(),
+            ),
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "102"),
+                "910".to_string(),
+            ),
+        ]);
+        let replacements =
+            crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+                &pool,
+                "account",
+                "thread",
+                &refs,
+                "archive",
+                Some(&HashSet::from(["909".to_string(), "910".to_string()])),
+                Some(&exact),
+            )
+            .await
+            .expect("exact pairs");
+        assert_eq!(
+            replacements,
+            vec![
+                ("message-inbox".to_string(), "target-1".to_string()),
+                ("message-inbox-2".to_string(), "target-2".to_string()),
+            ]
+        );
+    }
+
+    /// 7 and 9 carry one Message-ID; 305 is the newer row, yet 7 landed on 304.
+    #[tokio::test]
+    async fn copyuid_pairs_reach_the_undo_update_instead_of_the_newest_candidate() {
+        let pool = seeded_pool().await;
+        let source_date: String =
+            sqlx::query_scalar("SELECT date FROM messages WHERE id = 'message-inbox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE messages SET message_id_header = '<same@example.com>', remote_id = '7' WHERE id = 'message-inbox'")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+              remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+             VALUES ('message-inbox-9', 'account', 'inbox', 'thread', 'sender@example.com', '[]', ?, '9',
+                     '<same@example.com>', 'S', 1, ?, ?)",
         )
-        .fetch_one(&pool)
-        .await
-        .expect("source count");
-        assert_eq!(source_count, 0);
+        .bind(&source_date).bind(&source_date).bind(&source_date)
+        .execute(&pool).await.unwrap();
+        for (id, uid, updated) in [
+            ("t-304", "304", "2026-01-01T00:00:00Z"),
+            ("t-305", "305", "2026-06-01T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread', 'sender@example.com', '[]', ?, ?,
+                         '<same@example.com>', 'S', 1, ?, ?)",
+            )
+            .bind(id).bind(&source_date).bind(uid).bind(&source_date).bind(updated)
+            .execute(&pool).await.unwrap();
+        }
+        let refs = vec![
+            crate::providers::traits::MessageRef {
+                remote_id: "7".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+            crate::providers::traits::MessageRef {
+                remote_id: "9".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+        ];
+        let exact = crate::sync::imap_workflow_target::ExactTargets::from([
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "7"),
+                "304".to_string(),
+            ),
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "9"),
+                "305".to_string(),
+            ),
+        ]);
+        let replacements =
+            crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+                &pool,
+                "account",
+                "thread",
+                &refs,
+                "archive",
+                Some(&HashSet::from(["304".to_string(), "305".to_string()])),
+                Some(&exact),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replacements,
+            vec![
+                ("message-inbox".to_string(), "t-304".to_string()),
+                ("message-inbox-9".to_string(), "t-305".to_string()),
+            ]
+        );
+    }
+
+    /// Without a usable receipt, look-alike copies are not told apart by age.
+    #[tokio::test]
+    async fn two_sources_with_one_message_id_and_no_receipt_stay_unmapped() {
+        let pool = seeded_pool().await;
+        let source_date: String =
+            sqlx::query_scalar("SELECT date FROM messages WHERE id = 'message-inbox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE messages SET message_id_header = '<same@example.com>', remote_id = '7' WHERE id = 'message-inbox'")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+              remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+             VALUES ('message-inbox-9', 'account', 'inbox', 'thread', 'sender@example.com', '[]', ?, '9',
+                     '<same@example.com>', 'S', 1, ?, ?)",
+        )
+        .bind(&source_date).bind(&source_date).bind(&source_date)
+        .execute(&pool).await.unwrap();
+        for (id, uid, updated) in [
+            ("t-304", "304", "2026-01-01T00:00:00Z"),
+            ("t-305", "305", "2026-06-01T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread', 'sender@example.com', '[]', ?, ?,
+                         '<same@example.com>', 'S', 1, ?, ?)",
+            )
+            .bind(id).bind(&source_date).bind(uid).bind(&source_date).bind(updated)
+            .execute(&pool).await.unwrap();
+        }
+        let refs = vec![
+            crate::providers::traits::MessageRef {
+                remote_id: "7".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+            crate::providers::traits::MessageRef {
+                remote_id: "9".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+        ];
+        let result = crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+            &pool, "account", "thread", &refs, "archive", None, None,
+        )
+        .await;
+        assert!(result.is_err(), "ambiguous copies must not be guessed");
     }
 
     #[tokio::test]

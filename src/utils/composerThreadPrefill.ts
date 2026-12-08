@@ -67,12 +67,23 @@ export function replyThreadPrefill(
   messages: readonly Message[],
   threadSubject: string,
   ownAddresses: ReadonlySet<string>,
+  /** Answer this message (a banner's Reply) instead of the latest external one. */
+  targetMessageId?: string | null,
 ) {
-  const last = messages.at(-1);
-  const external = [...messages]
-    .reverse()
-    .find((message) => !ownAddresses.has(message.from.email.trim().toLowerCase()))
-    ?? last;
+  // An announced message pins the whole reply to itself: later mail in the
+  // thread must not leak into its subject or quote. If it is gone, nothing is guessed.
+  const targetIndex = targetMessageId ? messages.findIndex((message) => message.id === targetMessageId) : -1;
+  const targetMissing = Boolean(targetMessageId) && targetIndex < 0;
+  const scope = targetIndex >= 0 ? messages.slice(0, targetIndex + 1) : messages;
+  const last = scope.at(-1);
+  const external = targetIndex >= 0
+    ? messages[targetIndex]
+    : targetMissing
+      ? undefined
+      : [...messages]
+        .reverse()
+        .find((message) => !ownAddresses.has(message.from.email.trim().toLowerCase()))
+      ?? last;
   const seen = new Set<string>();
   const uniqueExternal = (values: string[]) => values.filter((value) => {
     const normalized = value.trim().toLowerCase();
@@ -90,13 +101,17 @@ export function replyThreadPrefill(
     : [];
 
   return {
-    subject: prefixSubject(last?.subject || threadSubject, 'Re'),
+    subject: prefixSubject(
+      targetMissing ? threadSubject || messages.at(-1)?.subject || '' : last?.subject || threadSubject,
+      'Re',
+    ),
+    targetMissing,
     to,
     cc,
     // The recipients come from this message, so the threading headers have to
     // as well. The newest message in the thread is often our own sent copy.
     replyToMessageId: external?.id ?? null,
-    ...threadBody(messages),
+    ...(targetMissing ? { body: null, bodyHtml: null } : threadBody(scope)),
   };
 }
 

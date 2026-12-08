@@ -1,7 +1,14 @@
 // @ts-check
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { RELEASE_PLUGINS, releaseShipsPlugins } from './release-plugins.mjs';
+
+if (!releaseShipsPlugins()) {
+  rmSync('output/bundled-plugins', { recursive: true, force: true });
+  console.log('This release carries no plugin runtime; no plugins are packaged.');
+  process.exit(0);
+}
 
 const pem = process.env.SATCHEL_PLUGIN_SIGNING_PRIVATE_KEY
   ?? (process.env.SATCHEL_PLUGIN_SIGNING_KEY ? readFileSync(process.env.SATCHEL_PLUGIN_SIGNING_KEY, 'utf8') : null);
@@ -13,10 +20,12 @@ const registry = readFileSync('src-tauri/src/plugins/registry.rs', 'utf8');
 const trusted = /const SATCHEL_PLUGIN_TRUSTED_KEYS:[\s\S]*?=\s*&\[([^\]]*)\]/.exec(registry)?.[1];
 if (!trusted?.includes(`"${publicHex}"`)) throw new Error('Plugin signing key is not trusted by the release host');
 
-const plugins = readdirSync('plugins', { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join('plugins', entry.name, 'Cargo.toml')))
-  .map(entry => {
+// Only listed plugins ship; the other folders are development examples.
+const plugins = RELEASE_PLUGINS
+  .map(name => {
+    const entry = { name };
     const source = join('plugins', entry.name);
+    if (!existsSync(join(source, 'Cargo.toml'))) throw new Error(`Release plugin missing: ${name}`);
     const manifest = readFileSync(join(source, 'Cargo.toml'), 'utf8').replace(/\r\n/g, '\n');
     const bytes = readFileSync(join(source, 'dist/component.wasm'));
     if (!bytes.subarray(0, 8).equals(Buffer.from([0, 97, 115, 109, 13, 0, 1, 0]))) {

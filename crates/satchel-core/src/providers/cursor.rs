@@ -92,6 +92,18 @@ fn cursor_stats(value: &serde_json::Value, include_incremental: bool) -> Option<
     Some((remaining, (total + incremental).max(remaining)))
 }
 
+/// Whether a Gmail run stopped before the end of its history feed.
+pub fn history_behind(cursor: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(cursor)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("history_behind")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false)
+}
+
 pub fn backfill_pending(cursor: &str) -> bool {
     backfill_stats(cursor)
         .map(|(remaining, _)| remaining > 0)

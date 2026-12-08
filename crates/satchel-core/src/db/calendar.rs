@@ -16,7 +16,7 @@ const INVITE_SELECT: &str =
 const EVENT_SELECT: &str =
     "SELECT id, account_id, uid, title, description, location, starts_at, ends_at,
             all_day, attendees_json, source, collection_href, read_only, recurrence_instance,
-            rich_description, created_at, updated_at
+            rich_description, reminders_json, response_status, created_at, updated_at
      FROM calendar_events";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
@@ -65,10 +65,15 @@ pub struct CalendarEventRecord {
     pub collection_href: Option<String>,
     /// 1 when the provider does not let this account change the event.
     pub read_only: i64,
-    /// 1 for one occurrence of a recurring series.
+    /// 1 for one occurrence of a recurring series; 2 for a series' master that
+    /// is mirrored as it is because its occurrences have not been read yet.
     pub recurrence_instance: i64,
     /// 1 when the description is formatted text the editor cannot keep.
     pub rich_description: i64,
+    /// JSON array of minutes before the start; `null` while unknown.
+    pub reminders_json: Option<String>,
+    /// The account's own answer to the event, when it is an attendee.
+    pub response_status: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -120,6 +125,8 @@ pub struct CalendarEventWrite<'a> {
     pub collection_href: Option<&'a str>,
     pub raw_ics: Option<&'a str>,
     pub flags: EventFlags,
+    pub reminders_json: Option<&'a str>,
+    pub response_status: Option<&'a str>,
 }
 
 /// What a provider says about an event beyond its fields. Local, CalDAV and
@@ -154,6 +161,15 @@ pub struct GoogleCalendarEvent<'a> {
     pub calendar_id: &'a str,
     /// Google's `transparency: transparent`, or an invitation the account declined.
     pub transparent: bool,
+    /// `<event id>/<calendar id>`: unique per account, as the same event can sit in two calendars.
+    pub remote_href: &'a str,
+    pub etag: Option<&'a str>,
+    pub read_only: bool,
+    pub recurrence_instance: bool,
+    /// The description is HTML the editor would flatten.
+    pub rich_description: bool,
+    pub reminders_json: Option<&'a str>,
+    pub response_status: Option<&'a str>,
 }
 
 /// One event of an Outlook calendar as Graph reported it.
@@ -173,6 +189,8 @@ pub struct OutlookCalendarEvent<'a> {
     pub ends_at: &'a str,
     pub all_day: bool,
     pub attendees_json: &'a str,
+    pub reminders_json: Option<&'a str>,
+    pub response_status: Option<&'a str>,
 }
 
 /// What one delta pass of an Outlook calendar changed.
@@ -464,6 +482,22 @@ impl<'a> CalendarRepository<'a> {
         }
     }
 
+    /// The edit state of the event with this iCalendar UID, if the mirror has it.
+    pub async fn event_edit_state_by_uid(
+        &self,
+        account_id: &str,
+        uid: &str,
+    ) -> Result<Option<CalendarEventEditState>, CalendarError> {
+        sqlx::query_as::<_, CalendarEventEditState>(
+            "SELECT * FROM calendar_events WHERE account_id = ? AND uid = ? ORDER BY id LIMIT 1",
+        )
+        .bind(account_id)
+        .bind(uid)
+        .fetch_optional(self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
     /// Recheck the snapshot after provider I/O, while holding the writer lock.
     pub async fn require_event_version(
         &self,
@@ -558,9 +592,9 @@ impl<'a> CalendarRepository<'a> {
             "INSERT INTO calendar_events
                 (id, account_id, uid, title, description, location, starts_at, ends_at, all_day,
                  attendees_json, source, remote_href, remote_etag, collection_href, raw_ics,
-                 read_only, recurrence_instance, rich_description, transparent, created_at,
-                 updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 read_only, recurrence_instance, rich_description, transparent, reminders_json,
+                 response_status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                 uid = excluded.uid,
                 title = excluded.title,
@@ -579,6 +613,8 @@ impl<'a> CalendarRepository<'a> {
                 recurrence_instance = excluded.recurrence_instance,
                 rich_description = excluded.rich_description,
                 transparent = excluded.transparent,
+                reminders_json = excluded.reminders_json,
+                response_status = excluded.response_status,
                 updated_at = CASE WHEN
                     (calendar_events.uid, calendar_events.title, calendar_events.description,
                      calendar_events.location, calendar_events.starts_at, calendar_events.ends_at,
@@ -586,13 +622,15 @@ impl<'a> CalendarRepository<'a> {
                      calendar_events.remote_href, calendar_events.remote_etag,
                      calendar_events.collection_href, calendar_events.raw_ics,
                      calendar_events.read_only, calendar_events.recurrence_instance,
-                     calendar_events.rich_description, calendar_events.transparent)
+                     calendar_events.rich_description, calendar_events.transparent,
+                     calendar_events.reminders_json, calendar_events.response_status)
                     IS (excluded.uid, excluded.title, excluded.description, excluded.location,
                         excluded.starts_at, excluded.ends_at, excluded.all_day,
                         excluded.attendees_json, excluded.source, excluded.remote_href,
                         excluded.remote_etag, excluded.collection_href, excluded.raw_ics,
                         excluded.read_only, excluded.recurrence_instance,
-                        excluded.rich_description, excluded.transparent)
+                        excluded.rich_description, excluded.transparent,
+                        excluded.reminders_json, excluded.response_status)
                     THEN calendar_events.updated_at ELSE excluded.updated_at END
              WHERE calendar_events.account_id = excluded.account_id",
         )
@@ -615,6 +653,8 @@ impl<'a> CalendarRepository<'a> {
         .bind(i64::from(event.flags.recurrence_instance))
         .bind(i64::from(event.flags.rich_description))
         .bind(i64::from(event.flags.transparent))
+        .bind(event.reminders_json)
+        .bind(event.response_status)
         .bind(&now)
         .bind(&now)
         .execute(&mut *connection)
@@ -630,6 +670,23 @@ impl<'a> CalendarRepository<'a> {
         .fetch_optional(&mut *connection)
         .await?
         .ok_or(CalendarError::EventNotFound)
+    }
+
+    /// Mark a stored provider row as the master of a series (see
+    /// `CalendarEventRecord::recurrence_instance`): it may only be changed as a whole.
+    pub async fn mark_series_master(
+        &self,
+        account_id: &str,
+        id: &str,
+    ) -> Result<CalendarEventRecord, CalendarError> {
+        sqlx::query(
+            "UPDATE calendar_events SET recurrence_instance = 2 WHERE account_id = ? AND id = ?",
+        )
+        .bind(account_id)
+        .bind(id)
+        .execute(self.pool)
+        .await?;
+        self.get_event(account_id, id).await
     }
 
     pub async fn get_event(
@@ -715,10 +772,6 @@ impl<'a> CalendarRepository<'a> {
         events: &[GoogleCalendarEvent<'_>],
     ) -> Result<(), CalendarError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM calendar_events WHERE account_id = ? AND source = 'google'")
-            .bind(account_id)
-            .execute(&mut *transaction)
-            .await?;
         sqlx::query("DELETE FROM calendar_sources WHERE account_id = ? AND source = 'google'")
             .bind(account_id)
             .execute(&mut *transaction)
@@ -738,33 +791,87 @@ impl<'a> CalendarRepository<'a> {
             .execute(&mut *transaction)
             .await?;
         }
+        // Rows are written in place: one that did not change keeps its
+        // `updated_at`, which is the revision an open editor holds.
+        let listed = events
+            .iter()
+            .map(|event| event.id)
+            .collect::<std::collections::HashSet<_>>();
+        let mirrored: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM calendar_events WHERE account_id = ? AND source = 'google'",
+        )
+        .bind(account_id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for stale in mirrored.iter().filter(|id| !listed.contains(id.as_str())) {
+            sqlx::query("DELETE FROM calendar_events WHERE account_id = ? AND id = ?")
+                .bind(account_id)
+                .bind(stale)
+                .execute(&mut *transaction)
+                .await?;
+        }
         for event in events {
-            sqlx::query(
-                "INSERT INTO calendar_events
-                    (id, account_id, uid, title, description, location, starts_at, ends_at,
-                     all_day, attendees_json, source, collection_href, transparent, created_at,
-                     updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'google', ?, ?, ?, ?)",
-            )
-            .bind(event.id)
-            .bind(account_id)
-            .bind(event.uid)
-            .bind(event.title)
-            .bind(event.description)
-            .bind(event.location)
-            .bind(event.starts_at)
-            .bind(event.ends_at)
-            .bind(if event.all_day { 1_i64 } else { 0_i64 })
-            .bind(event.attendees_json)
-            .bind(event.calendar_id)
-            .bind(i64::from(event.transparent))
-            .bind(&now)
-            .bind(&now)
-            .execute(&mut *transaction)
-            .await?;
+            Self::write_event(&mut transaction, google_event_write(account_id, event)).await?;
         }
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Store an event Google just returned for a write, outside any sync pass.
+    pub async fn upsert_google_event(
+        &self,
+        account_id: &str,
+        event: &GoogleCalendarEvent<'_>,
+    ) -> Result<CalendarEventRecord, CalendarError> {
+        self.upsert_event(google_event_write(account_id, event))
+            .await
+    }
+
+    /// Whether the account has any event mirrored from Google Calendar.
+    pub async fn has_google_mirror(&self, account_id: &str) -> Result<bool, CalendarError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM calendar_events WHERE account_id = ? AND source = 'google' LIMIT 1",
+        )
+        .bind(account_id)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
+    /// Resources of local and CalDAV events that repeat, by row id.
+    pub async fn series_resources(
+        &self,
+        account_id: Option<&str>,
+    ) -> Result<std::collections::HashMap<String, String>, CalendarError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, raw_ics FROM calendar_events
+             WHERE source IN ('local', 'caldav') AND raw_ics LIKE '%RRULE%'
+             AND (? IS NULL OR account_id = ?)",
+        )
+        .bind(account_id)
+        .bind(account_id)
+        .fetch_all(self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// The first mirrored occurrence of the provider series with `uid`.
+    pub async fn first_occurrence(
+        &self,
+        account_id: &str,
+        source: &str,
+        uid: &str,
+    ) -> Result<CalendarEventRecord, CalendarError> {
+        sqlx::query_as::<_, CalendarEventRecord>(&format!(
+            "{EVENT_SELECT} WHERE account_id = ? AND source = ? AND uid = ?
+             ORDER BY starts_at ASC LIMIT 1"
+        ))
+        .bind(account_id)
+        .bind(source)
+        .bind(uid)
+        .fetch_optional(self.pool)
+        .await?
+        .ok_or(CalendarError::EventNotFound)
     }
 
     /// Resume points of the account's mirrored Outlook calendars.
@@ -953,6 +1060,9 @@ impl<'a> CalendarRepository<'a> {
         let own = crate::calendar::availability::account_addresses(self.pool, account_id).await?;
         let transparent = crate::calendar::availability::ics_transparent(raw_ics)
             || crate::calendar::availability::ics_declined_by(raw_ics, &own);
+        let reminders = crate::calendar::reminders::to_json(
+            &crate::calendar::reminders::parse_valarms(raw_ics),
+        );
         self.upsert_event(CalendarEventWrite {
             id: &id,
             account_id,
@@ -974,6 +1084,8 @@ impl<'a> CalendarRepository<'a> {
                 transparent,
                 ..EventFlags::default()
             },
+            reminders_json: Some(&reminders),
+            response_status: None,
         })
         .await?;
         Ok(true)
@@ -1096,6 +1208,38 @@ fn invite_id(account_id: &str, uid: &str, recurrence_id: &str) -> String {
     )
 }
 
+/// The generic write of a Google event.
+pub fn google_event_write<'a>(
+    account_id: &'a str,
+    event: &GoogleCalendarEvent<'a>,
+) -> CalendarEventWrite<'a> {
+    CalendarEventWrite {
+        id: event.id,
+        account_id,
+        uid: event.uid,
+        title: event.title,
+        description: event.description,
+        location: event.location,
+        starts_at: event.starts_at,
+        ends_at: event.ends_at,
+        all_day: event.all_day,
+        attendees_json: event.attendees_json,
+        source: "google",
+        remote_href: Some(event.remote_href),
+        remote_etag: event.etag,
+        collection_href: Some(event.calendar_id),
+        raw_ics: None,
+        flags: EventFlags {
+            read_only: event.read_only,
+            recurrence_instance: event.recurrence_instance,
+            rich_description: event.rich_description,
+            transparent: event.transparent,
+        },
+        reminders_json: event.reminders_json,
+        response_status: event.response_status,
+    }
+}
+
 /// The generic write of an Outlook event in `calendar_id`.
 pub fn outlook_event_write<'a>(
     account_id: &'a str,
@@ -1119,6 +1263,8 @@ pub fn outlook_event_write<'a>(
         collection_href: Some(calendar_id),
         raw_ics: None,
         flags: event.flags,
+        reminders_json: event.reminders_json,
+        response_status: event.response_status,
     }
 }
 
@@ -1133,22 +1279,16 @@ fn stable_id(prefix: &str, value: &str) -> String {
 }
 
 fn parse_ics_attendees(raw_ics: &str) -> Vec<String> {
-    let mut unfolded: Vec<String> = Vec::new();
-    for line in raw_ics.replace("\r\n", "\n").lines() {
-        if (line.starts_with(' ') || line.starts_with('\t')) && !unfolded.is_empty() {
-            unfolded.last_mut().unwrap().push_str(&line[1..]);
-        } else {
-            unfolded.push(line.trim_end_matches('\r').to_string());
-        }
-    }
     let mut attendees = Vec::new();
-    for line in unfolded {
-        if !line.to_ascii_uppercase().starts_with("ATTENDEE") {
-            continue;
-        }
-        let Some((_, value)) = line.split_once(':') else {
+    for line in crate::calendar::content_lines::unfold_lines(raw_ics) {
+        let Some((header, value)) = crate::calendar::content_lines::split_header_value(&line)
+        else {
             continue;
         };
+        let name = crate::calendar::content_lines::split_header_parts(header)[0];
+        if !name.trim().eq_ignore_ascii_case("ATTENDEE") {
+            continue;
+        }
         let email = value
             .trim()
             .trim_start_matches("mailto:")
@@ -1166,6 +1306,15 @@ fn parse_ics_attendees(raw_ics: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attendees_with_a_quoted_colon_in_their_name_keep_their_address() {
+        let ics = "BEGIN:VEVENT\r\nATTENDEE;CN=\"Support: Europe\":mailto:Help@Example.com\r\nATTENDEE;CN=\"Long\r\n  Name\";PARTSTAT=ACCEPTED:MAILTO:b@example.com\r\nATTENDEES-X:mailto:not@attendee.example\r\nEND:VEVENT\r\n";
+        assert_eq!(
+            parse_ics_attendees(ics),
+            ["b@example.com", "help@example.com"]
+        );
+    }
     use sqlx::sqlite::SqlitePoolOptions;
 
     const REQUEST: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:event@example.test\r\nORGANIZER;CN=Alice:mailto:alice@example.test\r\nSUMMARY:Planning\r\nDTSTART:20260910T100000Z\r\nDTEND:20260910T110000Z\r\nSEQUENCE:1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -1216,6 +1365,8 @@ mod tests {
             collection_href: None,
             raw_ics: None,
             flags: EventFlags::default(),
+            reminders_json: None,
+            response_status: None,
         }
     }
 
@@ -1702,6 +1853,13 @@ mod tests {
                     attendees_json: "[]",
                     calendar_id: "old",
                     transparent: false,
+                    remote_href: "old-event/old",
+                    etag: None,
+                    read_only: false,
+                    recurrence_instance: false,
+                    rich_description: false,
+                    reminders_json: None,
+                    response_status: None,
                 }],
             )
             .await

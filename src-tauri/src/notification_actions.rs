@@ -260,6 +260,9 @@ async fn open_background_database(database_path: &Path) -> Result<BackgroundData
     // WorkManager has its own process and never runs Tauri's setup hook.
     #[cfg(debug_assertions)]
     crate::load_debug_profile_env(profile);
+    // No Tauri setup runs here, so nothing else tells the key loader which
+    // profile it belongs to; without it the first credential read fails.
+    crate::utils::crypto::start_master_key_load(profile.to_path_buf());
     crate::db::apply_pending_restore(profile).await?;
     let open = crate::db::profile_lock::hold_open(profile).await?;
     let options = SqliteConnectOptions::new()
@@ -284,31 +287,8 @@ async fn execute_background_mail_sync_inner(
         .await
         .map_err(|error| format!("prepare Satchel database: {error}"))?;
 
-    let enabled = read_background_notification_setting(&pool, "notifications.enabled")
-        .await?
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
-        .unwrap_or(true);
-    let scope = read_background_notification_setting(&pool, "notifications.scope")
-        .await?
-        .unwrap_or_else(|| "inbox".to_string());
-    if !enabled || scope.eq_ignore_ascii_case("off") {
-        return Ok(BackgroundMailSyncResult {
-            dismiss_event_ids: crate::commands::notifications::stale_mail_notification_ids(
-                &pool,
-                active_event_ids,
-            )
-            .await?,
-            notifications: Vec::new(),
-            retry: false,
-            error: None,
-        });
-    }
-
+    // Notification preferences are not checked here: every new mail is still
+    // claimed (webhooks need the event) and settled as declined when they are off.
     let sync_result =
         crate::providers::gmail::as_background(crate::sync::mailbox_sync::sync_mailboxes(
             &pool,
@@ -317,6 +297,7 @@ async fn execute_background_mail_sync_inner(
                 app: None,
                 accounts: crate::sync::mailbox_sync::AccountSelection::AllActive,
                 folders: crate::sync::mailbox_sync::FolderSelection::Inbox,
+                manual: false,
             },
         ))
         .await;
@@ -328,15 +309,6 @@ async fn execute_background_mail_sync_inner(
     let dismiss_event_ids =
         crate::commands::notifications::stale_mail_notification_ids(&pool, active_event_ids)
             .await?;
-    let sound = read_background_notification_setting(&pool, "notifications.sound")
-        .await?
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
-        .unwrap_or(true);
     // A settings read failure must not hold notification claims until expiry.
     let rows = crate::commands::notifications::pending_headless_mail_notifications(&pool).await?;
     let notifications = rows
@@ -352,12 +324,17 @@ async fn execute_background_mail_sync_inner(
                 .unwrap_or(notification.from_address),
             subject: notification.subject,
             preview: notification.preview,
-            sound,
+            sound: notification.sound,
         })
         .collect();
     let (retry, error) = match sync_result {
         Ok(summary) if summary.accounts_failed == 0 => (false, None),
-        Ok(summary) => (true, Some(summary.failures.join("; "))),
+        // Rejected credentials stay in the error, but WorkManager retrying the
+        // same run only repeats the rejection.
+        Ok(summary) => (
+            summary.accounts_failed > summary.accounts_parked,
+            Some(summary.failures.join("; ")),
+        ),
         Err(error) => (true, Some(error)),
     };
     Ok(BackgroundMailSyncResult {
@@ -380,17 +357,6 @@ async fn acknowledge_background_mail_notifications(
     let database = open_background_database(database_path).await?;
     let pool = database.pool.clone();
     crate::commands::notifications::record_android_worker_outcomes(&pool, acknowledgements).await
-}
-
-async fn read_background_notification_setting(
-    pool: &SqlitePool,
-    key: &str,
-) -> Result<Option<String>, String> {
-    sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| format!("load background notification setting: {error}"))
 }
 
 pub(crate) async fn execute_notification_action_inner(
@@ -533,23 +499,85 @@ pub(crate) async fn drain_notification_action_mutations(
     state: &AppState,
     queued_ids: &[String],
 ) -> Result<DrainOutcome, String> {
-    drain_actions(
+    // An IMAP flag write must not complete between a snapshot's read and its
+    // reconcile; the locks are held until `drain_actions` has settled the rows.
+    let Some(flag_permits) =
+        crate::sync::queue_worker::acquire_flag_permits(pool, queued_ids).await?
+    else {
+        return Ok(DrainOutcome::Pending {
+            error: "the account is syncing; the queue will finish this".into(),
+        });
+    };
+    let owners = flag_permits
+        .iter()
+        .filter_map(|permit| Some((permit.account_id().to_string(), permit.lease_owner_token()?)))
+        .collect::<Vec<_>>();
+    let drain = drain_actions(
         pool,
         &state.queue,
         queued_ids,
         async |action: &QueuedAction| {
-            if matches!(
-                serde_json::from_value(action.payload.clone()),
-                Ok(
-                    crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMove { .. }
-                        | crate::sync::remote_mutations::RemoteMutationPayload::BlockedMove { .. }
-                )
-            ) {
-                execute_queued_remote_mutation(pool, None, state, action).await
-            } else {
-                execute_remote_mutation(pool, &action.account_id, action.payload.clone()).await
+            let work = async {
+                if matches!(
+                    serde_json::from_value(action.payload.clone()),
+                    Ok(
+                        crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMove { .. }
+                            | crate::sync::remote_mutations::RemoteMutationPayload::BlockedMove { .. }
+                    )
+                ) {
+                    execute_queued_remote_mutation(pool, None, state, action).await
+                } else {
+                    execute_remote_mutation(pool, &action.account_id, action.payload.clone()).await
+                }
+            };
+            // A flag write loses its lease the way the worker's does: dropped
+            // and retried, not finished beside the other process.
+            match flag_permits
+                .iter()
+                .find(|permit| permit.account_id() == action.account_id)
+            {
+                Some(permit) => permit.guard(work).await,
+                None => work.await,
             }
         },
-    )
-    .await
+    );
+    let outcome = satchel_core::sync::worker::LEASE_OWNERS
+        .scope(owners, drain)
+        .await;
+    // This process may end right after; a dropped lease would linger.
+    for permit in flag_permits {
+        permit.release().await;
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cold worker start: an existing database, no pending restore.
+    #[tokio::test]
+    async fn the_background_opener_points_the_key_loader_at_its_profile() {
+        let profile = tempfile::tempdir().unwrap();
+        let database = profile.path().join("satchel.db");
+        sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&database)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap()
+            .close()
+            .await;
+        assert!(!crate::backup::restore_pending(profile.path()));
+
+        let opened = open_background_database(&database).await.unwrap();
+        assert_eq!(
+            crate::utils::crypto::remembered_profile_dir().as_deref(),
+            Some(profile.path())
+        );
+        drop(opened);
+    }
 }

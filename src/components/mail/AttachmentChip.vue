@@ -27,7 +27,7 @@ const open = useAttachmentOpen(() => props.attachment);
       @click="open.openPrimary"
       @keydown="open.handlePreviewKey"
     >
-      <div class="w-10 h-10 bg-accent-primary/15 text-accent-primary rounded flex items-center justify-center shrink-0">
+      <div class="w-10 h-10 bg-accent-primary/15 text-accent rounded flex items-center justify-center shrink-0">
         <AppIcon :icon="FileIcon" />
       </div>
       <div class="flex-1 min-w-0 grid gap-px">

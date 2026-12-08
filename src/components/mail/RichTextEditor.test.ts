@@ -123,3 +123,18 @@ describe('RichTextEditor paste without formatting', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('RichTextEditor link shortcut', () => {
+  it('opens the link dialog on Cmd/Ctrl+K and keeps the key from the palette', async () => {
+    const { wrapper, editor } = render('<p>Intro</p>');
+    editor.commands.focus('end');
+
+    const event = new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, cancelable: true });
+    editor.view.dom.dispatchEvent(event);
+    await nextTick();
+
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector('.link-panel') ?? wrapper.element.querySelector('.link-panel')).not.toBeNull());
+    wrapper.unmount();
+  });
+});

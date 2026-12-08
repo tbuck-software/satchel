@@ -7,6 +7,7 @@ Rust + Tauri 2 im Backend, SQLite mit FTS5 als Speicher.
 
 ```bash
 make check     # vitest + cargo test + playwright smoke + test:i18n
+make ci-local  # check plus alles, was ci.yml erzwingt (fmt, clippy, Budgets, Migrationen)
 ```
 
 CI (`.github/workflows/ci.yml`) erzwingt zusätzlich:
@@ -15,11 +16,12 @@ CI (`.github/workflows/ci.yml`) erzwingt zusätzlich:
 npx vue-tsc -b
 pnpm run test:i18n     # Raw-Key-Crawl über den Mock-Produktionsbuild (ADR 0017)
 cargo fmt --all --check
-cargo clippy -p satchel -p satchel-core --all-targets -- -D warnings
+cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 ```
 
-`clippy` läuft über **beide** Rust-Crates (`--workspace` geht nicht: die
-Plugin-Crates sind `wasm32-wasip2`-Komponenten und linken für den Host nicht).
+`clippy` läuft über die **drei** Host-Crates (`--workspace` geht nicht: die
+Plugin-Crates sind `wasm32-wasip2`-Komponenten und linken für den Host nicht);
+sie werden getrennt mit `--target wasm32-wasip2` gelintet.
 Zwei Lints sind bewusst crate-weit erlaubt (`type_complexity`,
 `too_many_arguments`, begründet in `src-tauri/src/lib.rs` und
 `crates/satchel-core/src/lib.rs`) — alles andere ist ein Fehler, kein Hinweis.
@@ -190,6 +192,20 @@ Submoduls) einbaut, zieht den Bootstrap wieder hinein und die Prüfung wird rot.
 
 `open_message_file` schreibt **nie** in die Datenbank — das ist der Unterschied
 zu `import_mbox`, das ein Konto braucht.
+
+## Plugin-Runtime (Feature `plugins`)
+
+wasmtime steckt hinter dem Cargo-Feature `plugins` von `src-tauri` und ist im
+Default-Build **aus** (ADR 0025). Ohne das Feature ist `plugins::runtime` der
+leere Stub (`runtime_mobile.rs`): dieselben Kommandos, keine Plugins,
+`execute_plugin_command` liefert `backend.errors.pluginsUnavailable`, und
+`runtime_capabilities.plugins` ist `false` — das Frontend blendet die
+Plugin-Verwaltung daraus aus. PGP ist vollständig im Prozess (ADR 0007) und
+hängt an keinem Plugin. Plugin-Tests laufen mit
+`cargo test -p satchel --features plugins --lib` (CI-Schritt, Komponenten
+vorher mit `pnpm run plugins:build`); Releases bündeln keine Plugins und
+tragen nicht das JIT-Entitlement (`Entitlements.plugins.plist` nur für
+Feature-Builds).
 
 ## Backend
 
@@ -366,7 +382,9 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   die Datei landet als `satchel.db.restore-pending` neben der DB und wird beim
   nächsten Start vor dem Öffnen des Pools eingesetzt
   (`db::apply_pending_restore`); die verdrängte DB bleibt als
-  `satchel.db.replaced-<Zeit>` liegen.
+  `satchel.db.replaced-<UTC-Zeitstempel>-<Suffix>` liegen. Beim Start räumt
+  `backup::prune_replaced_profiles` Kopien auf, die älter als 30 Tage sind
+  (die neueste bleibt).
 
 ## Architekturentscheidungen
 

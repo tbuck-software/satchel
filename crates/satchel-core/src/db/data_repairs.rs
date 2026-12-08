@@ -218,8 +218,11 @@ pub fn registered_repairs() -> &'static [DataRepair] {
         crate::spam::bootstrap::SPAM_BOOTSTRAP,
         super::known_senders::KNOWN_SENDERS_SENT,
         OUTLOOK_CALENDAR_RESYNC,
+        CALENDAR_RESYNC_REMINDERS,
         super::sent_copies::SENT_LOCAL_COPIES,
         super::attachment_flag::LISTED_ATTACHMENT_FLAGS,
+        super::attachment_flag::ATTACHMENT_CID_BOUNDARY_FLAGS,
+        LIST_ID,
     ]
 }
 
@@ -442,6 +445,55 @@ fn legacy_mime_block<'c>(
     })
 }
 
+/// Fills `list_id` from the stored headers of messages that existed before
+/// migration 0265. Only rows whose full headers were stored can be filled;
+/// the others get their value when a provider delivers them again.
+pub const LIST_ID: DataRepair = DataRepair {
+    name: "list_id",
+    block: list_id_block,
+    prepare: None,
+};
+
+fn list_id_block<'c>(
+    connection: &'c mut SqliteConnection,
+    cursor: &'c str,
+    limit: i64,
+    _prepared: Option<Prepared>,
+) -> BoxFuture<'c, Result<Option<String>, sqlx::Error>> {
+    Box::pin(async move {
+        let after: i64 = cursor.parse().unwrap_or(0);
+        let last: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(rowid) FROM (SELECT rowid FROM messages WHERE rowid > ? ORDER BY rowid LIMIT ?)",
+        )
+        .bind(after)
+        .bind(limit)
+        .fetch_one(&mut *connection)
+        .await?;
+        let Some(last) = last else {
+            return Ok(None);
+        };
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT rowid, raw_headers FROM messages
+             WHERE rowid > ? AND rowid <= ? AND list_id IS NULL AND raw_headers IS NOT NULL",
+        )
+        .bind(after)
+        .bind(last)
+        .fetch_all(&mut *connection)
+        .await?;
+        for (rowid, headers) in rows {
+            let list_id = crate::providers::traits::list_id_from_headers(&headers);
+            if let Some(list_id) = list_id {
+                sqlx::query("UPDATE messages SET list_id = ? WHERE rowid = ?")
+                    .bind(list_id)
+                    .bind(rowid)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+        }
+        Ok(Some(last.to_string()))
+    })
+}
+
 /// Indexes the Cc lists of messages stored before migration 0076.
 pub const CC_INDEX: DataRepair = DataRepair {
     name: "cc_index",
@@ -547,6 +599,46 @@ fn outlook_calendar_resync_block<'c>(
             .execute(&mut *connection)
             .await?;
         Ok(None)
+    })
+}
+
+/// The same once-only resync for migration 0245: reminders and answers come
+/// from fields the stored Outlook rows were mirrored without. Sources are
+/// reset in blocks, with the cursor saved after each.
+pub const CALENDAR_RESYNC_REMINDERS: DataRepair = DataRepair {
+    name: "calendar_resync_reminders",
+    block: calendar_resync_reminders_block,
+    prepare: None,
+};
+
+fn calendar_resync_reminders_block<'c>(
+    connection: &'c mut SqliteConnection,
+    cursor: &'c str,
+    limit: i64,
+    _prepared: Option<Prepared>,
+) -> BoxFuture<'c, Result<Option<String>, sqlx::Error>> {
+    Box::pin(async move {
+        let after: i64 = cursor.parse().unwrap_or(0);
+        let last: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(rowid) FROM (SELECT rowid FROM calendar_sources
+             WHERE source = 'outlook' AND rowid > ? ORDER BY rowid LIMIT ?)",
+        )
+        .bind(after)
+        .bind(limit)
+        .fetch_one(&mut *connection)
+        .await?;
+        let Some(last) = last else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "UPDATE calendar_sources SET sync_cursor = NULL
+             WHERE source = 'outlook' AND rowid > ? AND rowid <= ?",
+        )
+        .bind(after)
+        .bind(last)
+        .execute(&mut *connection)
+        .await?;
+        Ok(Some(last.to_string()))
     })
 }
 
@@ -676,6 +768,48 @@ mod tests {
             ]
         );
         assert!(!is_pending(&pool, &OUTLOOK_CALENDAR_RESYNC).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_reminder_resync_resets_outlook_sources_in_bounded_blocks() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        crate::db::init(&pool).await.expect("migrations");
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, sync_state, color, is_active, created_at, updated_at)
+             VALUES ('a', 'Me', 'me@example.com', 'outlook', '{}', '', '{}', '', 1, 'now', 'now')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for index in 0..5 {
+            sqlx::query(
+                "INSERT INTO calendar_sources (account_id, source, remote_id, name, updated_at, sync_cursor)
+                 VALUES ('a', 'outlook', ?, 'x', 'now', 'cursor')",
+            )
+            .bind(format!("cal-{index}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let mut blocks = 0;
+        let run = run_repair(&pool, &CALENDAR_RESYNC_REMINDERS, 2, None, |_| blocks += 1)
+            .await
+            .unwrap();
+        assert!(matches!(run, RepairRun::Completed { .. }));
+        // Five rows at two a block: three blocks that reset rows, one that finds none.
+        assert!(blocks >= 3);
+        let left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM calendar_sources WHERE sync_cursor IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
     }
 
     async fn pool() -> SqlitePool {

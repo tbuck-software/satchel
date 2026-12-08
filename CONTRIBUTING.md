@@ -27,7 +27,7 @@ Before a commit, run:
 make check
 pnpm exec vue-tsc -b
 cargo fmt --all --check
-cargo clippy -p satchel -p satchel-core --all-targets -- -D warnings
+cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 ```
 
 CI also checks generated IPC contracts, migrations, dependency licenses, and

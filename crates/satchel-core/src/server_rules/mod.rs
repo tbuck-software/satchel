@@ -19,6 +19,7 @@
 //! (`$SatchelFwd`). The whole gate is described in [`crate::rules`].
 
 pub mod compiler;
+pub mod remote;
 pub mod service;
 
 use serde::{Deserialize, Serialize};

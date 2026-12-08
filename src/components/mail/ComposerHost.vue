@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ChevronLeft, Maximize2, Minimize2, SquareArrowOutUpRight, X } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
@@ -226,7 +227,8 @@ onBeforeUnmount(
 function hasUnsavedNotificationReply(form: ComposeViewHandle | null): boolean {
   const open = composer.request;
   // A local ID is allocated before the first write confirms, even on failure.
-  return Boolean(open?.unsavedBody && open.body?.trim()) && !form?.hasSavedDraft();
+  const content = Boolean(open?.body?.trim()) || (open?.attachments?.length ?? 0) > 0;
+  return Boolean(open?.unsavedBody && content) && !form?.hasSavedDraft();
 }
 
 async function requestCloseComposer({ save = false }: { save?: boolean } = {}): Promise<boolean> {
@@ -336,7 +338,7 @@ async function openInOwnWindow() {
     composer.close();
   } catch (error) {
     popoutError.value = t('compose.window.popOutFailed', {
-      error: error instanceof Error ? error.message : String(error),
+      error: backendErrorLabel(error),
     });
   } finally {
     closeBusy.value = false;
@@ -460,9 +462,9 @@ onBeforeUnmount(() => {
           :initial-body-html="request.bodyHtml ?? null"
           :initial-subject="request.subject ?? ''"
           :initial-body="request.body ?? ''"
+          :initial-attachments="request.attachments ?? []"
           :initial-body-unsaved="request.unsavedBody ?? false"
-          :initial-mail-merge="request.mailMerge ?? null"
-          :mail-merge-requests="composer.mailMergeRequests"
+          :initial-reply-to-message-id="request.replyToMessageId ?? null"
           @update:title="composer.setTitle"
           @update:mode="composer.adoptDraftMode"
           @sent="finishComposer"
