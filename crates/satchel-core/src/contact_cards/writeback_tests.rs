@@ -2598,3 +2598,188 @@ async fn the_shown_marker_moves_to_client_data_with_the_next_edit() {
         ])
     );
 }
+
+// --------------------------------------------------------------- renames --
+
+fn named(given: &str, family: &str, display: &str) -> serde_json::Value {
+    serde_json::json!({"names": [{
+        "displayName": display, "givenName": given, "familyName": family,
+        "metadata": {"primary": true},
+    }]})
+}
+
+async fn row_name(pool: &SqlitePool, email: &str) -> Option<String> {
+    ContactRepository::new(pool)
+        .get_by_email(email)
+        .await
+        .unwrap()
+        .display_name
+}
+
+#[tokio::test]
+async fn renaming_the_name_parts_renames_the_card_and_its_addresses() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    let mut start = fields("Ada Byron", &["ada@example.test"]);
+    start.given_name = Some("Ada".into());
+    start.family_name = Some("Byron".into());
+    let card = save_card(&pool, &queue, new_card(None, start))
+        .await
+        .unwrap();
+    edit(&pool, &queue, &card.id, |f| {
+        f.family_name = Some("Lovelace".into())
+    })
+    .await;
+    let card = get_card(&pool, &card.id).await.unwrap();
+    assert_eq!(card.fields.display_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(
+        row_name(&pool, "ada@example.test").await.as_deref(),
+        Some("Ada Lovelace")
+    );
+
+    // A display name chosen on its own is not recomposed.
+    edit(&pool, &queue, &card.id, |f| {
+        f.display_name = Some("Countess".into())
+    })
+    .await;
+    edit(&pool, &queue, &card.id, |f| {
+        f.given_name = Some("Augusta".into())
+    })
+    .await;
+    let card = get_card(&pool, &card.id).await.unwrap();
+    assert_eq!(card.fields.display_name.as_deref(), Some("Countess"));
+}
+
+#[tokio::test]
+async fn only_the_card_names_an_address_it_owns() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    let card = save_card(
+        &pool,
+        &queue,
+        new_card(None, fields("Ada Lovelace", &["ada@example.test"])),
+    )
+    .await
+    .unwrap();
+    let repo = ContactRepository::new(&pool);
+    // What a photo or address-book import still calls them.
+    repo.upsert_carddav("ada@example.test", Some("Ada Byron"), None)
+        .await
+        .unwrap();
+    repo.upsert_avatar(
+        "ada@example.test",
+        Some("Ada Byron"),
+        "data:image/png;base64,AA==",
+        crate::db::contacts::AvatarSource::ProviderContact,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        row_name(&pool, "ada@example.test").await.as_deref(),
+        Some("Ada Lovelace")
+    );
+    // A card that loses its name takes it off the address too.
+    edit(&pool, &queue, &card.id, |f| f.display_name = None).await;
+    assert_eq!(row_name(&pool, "ada@example.test").await, None);
+}
+
+#[tokio::test]
+async fn a_remote_rename_applies_to_an_unchanged_card() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    synced_google_card(
+        &pool,
+        &person_json("Ada Byron", "e1", named("Ada", "Byron", "Ada Byron")),
+    )
+    .await;
+    let renamed = person_json(
+        "Ada Lovelace",
+        "e2",
+        named("Ada", "Lovelace", "Ada Lovelace"),
+    );
+    apply_pull(
+        &pool,
+        "g1",
+        CardProvider::Google,
+        vec![remote_of(&renamed)],
+        "9999-01-01",
+    )
+    .await
+    .unwrap();
+    let card = get_card(&pool, "card-1").await.unwrap();
+    assert_eq!(card.fields.family_name.as_deref(), Some("Lovelace"));
+    assert_eq!(
+        row_name(&pool, "ada@example.test").await.as_deref(),
+        Some("Ada Lovelace")
+    );
+}
+
+#[tokio::test]
+async fn a_rename_on_both_sides_is_a_conflict() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada Byron", None, "e1")).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.display_name = Some("Ada L.".into())
+    })
+    .await;
+    let theirs = person("Countess Ada", None, "e2");
+    apply_pull(
+        &pool,
+        "g1",
+        CardProvider::Google,
+        vec![remote_of(&theirs)],
+        "9999-01-01",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        row_name(&pool, "ada@example.test").await.as_deref(),
+        Some("Ada L.")
+    );
+    let (url, _) = fake(vec![
+        reply(400, r#"{"error": {"status": "FAILED_PRECONDITION"}}"#),
+        reply(200, &theirs),
+    ])
+    .await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(
+        (card.sync_state.as_str(), card.conflict_kind.as_deref()),
+        ("conflict", Some("changed"))
+    );
+    assert_eq!(card.fields.display_name.as_deref(), Some("Ada L."));
+}
+
+#[tokio::test]
+async fn a_google_rename_of_the_whole_name_is_sent_and_read_back() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(
+        &pool,
+        &person_json("Ada Byron", "e1", named("Ada", "Byron", "Ada Byron")),
+    )
+    .await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.display_name = Some("Ada King".into())
+    })
+    .await;
+    let sent = get_card(&pool, &id).await.unwrap();
+    let (url, seen) = fake(vec![reply(
+        200,
+        &person_json("Ada King", "e2", named("Ada", "King", "Ada King")),
+    )])
+    .await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let patch: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(patch["names"][0]["unstructuredName"], "Ada King");
+    assert!(patch["names"][0].get("familyName").is_none(), "{patch}");
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(card.fields.family_name.as_deref(), Some("King"));
+    assert_eq!(
+        (card.sync_state.as_str(), card.revision),
+        ("synced", sent.revision),
+        "reading our own write back is not a change under an open editor"
+    );
+}

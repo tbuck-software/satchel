@@ -453,22 +453,40 @@ pub fn google_update_body(
         let mut name = primary_first(&names)
             .map(writable)
             .unwrap_or_else(|| json!({}));
-        if fields.given_name.is_some() || fields.family_name.is_some() {
-            set_or_remove(&mut name, "givenName", fields.given_name.as_deref());
-            set_or_remove(&mut name, "familyName", fields.family_name.as_deref());
-            if let Some(map) = name.as_object_mut() {
-                map.remove("displayName");
-                map.remove("unstructuredName");
-            }
-        } else if let Some(display) = &fields.display_name {
-            for key in ["givenName", "familyName", "displayName"] {
+        // Google composes the display name from the parts, so a rename of the
+        // display name alone is sent as the whole name, for Google to split.
+        let parts = fields.given_name.is_some() || fields.family_name.is_some();
+        let renamed_whole =
+            base.given_name == fields.given_name && base.family_name == fields.family_name;
+        let names = match &fields.display_name {
+            Some(display) if renamed_whole || !parts => {
                 if let Some(map) = name.as_object_mut() {
-                    map.remove(key);
+                    for key in [
+                        "givenName",
+                        "middleName",
+                        "familyName",
+                        "honorificPrefix",
+                        "honorificSuffix",
+                        "displayName",
+                    ] {
+                        map.remove(key);
+                    }
                 }
+                name["unstructuredName"] = json!(display);
+                json!([name])
             }
-            name["unstructuredName"] = json!(display);
-        }
-        body.insert("names".into(), json!([name]));
+            _ if parts => {
+                set_or_remove(&mut name, "givenName", fields.given_name.as_deref());
+                set_or_remove(&mut name, "familyName", fields.family_name.as_deref());
+                if let Some(map) = name.as_object_mut() {
+                    map.remove("displayName");
+                    map.remove("unstructuredName");
+                }
+                json!([name])
+            }
+            _ => json!([]),
+        };
+        body.insert("names".into(), names);
         mask.push("names");
     }
     if changes.emails {

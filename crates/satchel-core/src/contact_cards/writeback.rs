@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::remote::{
-    GoogleClient, GraphClient, RemoteCard, RemoteError, Written, GOOGLE_PEOPLE_BASE, GRAPH_BASE,
+    google_person_to_card, GoogleClient, GraphClient, RemoteCard, RemoteError, Written,
+    GOOGLE_PEOPLE_BASE, GRAPH_BASE,
 };
 use super::{validate_for_provider, CardFields, CardProvider};
 use crate::db::contact_cards::{self as store, CardError, ContactCard, NewCard};
@@ -105,6 +106,25 @@ fn apply_changes(current: &CardFields, edited: &CardFields, changed: &[String]) 
         }
     }
     out.normalized()
+}
+
+/// A display name that only joined the name parts follows them when they are
+/// renamed; one chosen on its own stays.
+fn follow_name_parts(before: &CardFields, after: &mut CardFields) {
+    let parts = |fields: &CardFields| (fields.given_name.clone(), fields.family_name.clone());
+    if before.display_name != after.display_name || parts(before) == parts(after) {
+        return;
+    }
+    let joined = |fields: &CardFields| {
+        CardFields {
+            display_name: None,
+            ..fields.clone()
+        }
+        .label()
+    };
+    if before.display_name.is_some() && before.display_name == joined(before) {
+        after.display_name = joined(after);
+    }
 }
 
 /// Fails with the consent error when the account's sign-in may not write contacts.
@@ -233,10 +253,13 @@ pub async fn save_card(
             return Err(CardError::NotFound);
         }
     }
-    let fields = match (&current, &input.changed) {
+    let mut fields = match (&current, &input.changed) {
         (Some(card), Some(changed)) => apply_changes(&card.fields, &incoming, changed),
         _ => incoming,
     };
+    if let Some(card) = &current {
+        follow_name_parts(&card.fields, &mut fields);
+    }
     if fields.label().is_none() && fields.emails.is_empty() {
         return Err(CardError::Empty);
     }
@@ -975,17 +998,7 @@ async fn create_step(
         .await
     {
         Ok(written) => {
-            store::mark_synced(
-                &mut conn,
-                &card.id,
-                card.revision,
-                &written.remote_id,
-                written.etag.as_deref(),
-                &card.fields,
-                written.raw.as_deref(),
-            )
-            .await
-            .map_err(card_error)?;
+            record_written(&mut conn, session, card, &written).await?;
             Ok(Step::Done)
         }
         // The resource name is taken: the earlier attempt did arrive.
@@ -1005,6 +1018,40 @@ async fn create_step(
             Err(sync_error(error))
         }
     }
+}
+
+/// The write reached the server: record it, with the name Google made of it.
+async fn record_written(
+    conn: &mut sqlx::SqliteConnection,
+    session: &Session,
+    card: &ContactCard,
+    written: &Written,
+) -> SyncResult<()> {
+    let matched = store::mark_synced(
+        conn,
+        &card.id,
+        card.revision,
+        &written.remote_id,
+        written.etag.as_deref(),
+        &card.fields,
+        written.raw.as_deref(),
+    )
+    .await
+    .map_err(card_error)?;
+    let composed = match (session, &written.raw) {
+        (Session::Google { .. }, Some(raw)) => serde_json::from_str(raw)
+            .ok()
+            .and_then(|person| google_person_to_card(&person))
+            .map(|remote| remote.fields)
+            .filter(|fields| fields.display_name.is_some()),
+        _ => None,
+    };
+    if let (true, Some(names)) = (matched, composed) {
+        store::set_server_names(conn, &card.id, card.revision, &names)
+            .await
+            .map_err(card_error)?;
+    }
+    Ok(())
 }
 
 /// The server holds this card already; continue as an edit of what it holds,
@@ -1050,17 +1097,7 @@ async fn update_step(
     {
         Ok(written) => {
             let mut conn = pool.acquire().await.map_err(db_error)?;
-            store::mark_synced(
-                &mut conn,
-                &card.id,
-                card.revision,
-                &written.remote_id,
-                written.etag.as_deref(),
-                &card.fields,
-                written.raw.as_deref(),
-            )
-            .await
-            .map_err(card_error)?;
+            record_written(&mut conn, session, card, &written).await?;
             Ok(Step::Done)
         }
         Err(RemoteError::Conflict) => refetch(pool, session, client, card, remote_id).await,

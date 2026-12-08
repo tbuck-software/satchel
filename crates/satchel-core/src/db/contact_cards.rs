@@ -530,7 +530,8 @@ async fn replace_children(
 /// Mirror the card's addresses into `contacts`. An address owned by another
 /// card is left alone; `strict` turns that into an error (a local edit)
 /// instead of a skip (a pull, where two accounts may hold the same person).
-/// `known` are the addresses the card held before this write.
+/// `known` are the addresses the card held before this write, `named` its name
+/// then: a row still carrying it loses it with the card.
 /// The row's personal note is the user's and is never written from a card.
 async fn link_contacts(
     conn: &mut SqliteConnection,
@@ -538,6 +539,7 @@ async fn link_contacts(
     fields: &CardFields,
     strict: bool,
     known: &[String],
+    named: Option<&str>,
 ) -> Result<(), CardError> {
     let now = chrono::Utc::now().to_rfc3339();
     let label = fields.label();
@@ -556,7 +558,11 @@ async fn link_contacts(
             "INSERT INTO contacts (id, email, display_name, frequency, created_at, updated_at, card_id)
              VALUES (?, ?, ?, 0, ?, ?, ?)
              ON CONFLICT(email) DO UPDATE SET
-                display_name = COALESCE(excluded.display_name, contacts.display_name),
+                display_name = CASE
+                    WHEN excluded.display_name IS NOT NULL THEN excluded.display_name
+                    WHEN contacts.card_id = excluded.card_id AND contacts.display_name = ? THEN NULL
+                    ELSE contacts.display_name
+                END,
                 card_id = excluded.card_id,
                 updated_at = excluded.updated_at",
         )
@@ -566,6 +572,7 @@ async fn link_contacts(
         .bind(&now)
         .bind(&now)
         .bind(card_id)
+        .bind(named)
         .execute(&mut *conn)
         .await?;
         linked.push(email.value.clone());
@@ -665,7 +672,46 @@ pub async fn insert(conn: &mut SqliteConnection, card: NewCard<'_>) -> Result<()
     .execute(&mut *conn)
     .await?;
     replace_children(conn, card.id, fields).await?;
-    link_contacts(conn, card.id, fields, card.strict, &[]).await
+    link_contacts(conn, card.id, fields, card.strict, &[], None).await
+}
+
+async fn label_of(conn: &mut SqliteConnection, id: &str) -> Result<Option<String>, CardError> {
+    Ok(get(conn, id).await?.and_then(|card| card.fields.label()))
+}
+
+/// The name the server gave what was just written (Google composes it). Only
+/// on the revision that was sent, and without moving it: an open editor does
+/// not take our own write for a change.
+pub async fn set_server_names(
+    conn: &mut SqliteConnection,
+    id: &str,
+    sent_revision: i64,
+    names: &CardFields,
+) -> Result<(), CardError> {
+    let Some(card) = get(conn, id).await? else {
+        return Ok(());
+    };
+    if card.revision != sent_revision || card.sync_state != "synced" {
+        return Ok(());
+    }
+    let named = card.fields.label();
+    let mut fields = card.fields;
+    fields.display_name = names.display_name.clone();
+    fields.given_name = names.given_name.clone();
+    fields.family_name = names.family_name.clone();
+    sqlx::query(
+        "UPDATE contact_cards SET display_name = ?, given_name = ?, family_name = ?, base_json = ?
+         WHERE id = ? AND revision = ? AND sync_state = 'synced'",
+    )
+    .bind(fields.display_name.as_deref())
+    .bind(fields.given_name.as_deref())
+    .bind(fields.family_name.as_deref())
+    .bind(json_or_null(&fields))
+    .bind(id)
+    .bind(sent_revision)
+    .execute(&mut *conn)
+    .await?;
+    link_contacts(conn, id, &fields, false, &[], named.as_deref()).await
 }
 
 /// A local edit: new fields, `revision + 1`, and the given sync state. An edit
@@ -678,6 +724,7 @@ pub async fn update_fields(
     strict: bool,
 ) -> Result<i64, CardError> {
     let now = chrono::Utc::now().to_rfc3339();
+    let named = label_of(conn, id).await?;
     let known: Vec<String> =
         sqlx::query_scalar("SELECT email FROM contact_card_emails WHERE card_id = ?")
             .bind(id)
@@ -704,7 +751,7 @@ pub async fn update_fields(
     .await?;
     let revision = revision.ok_or(CardError::NotFound)?;
     replace_children(conn, id, fields).await?;
-    link_contacts(conn, id, fields, strict, &known).await?;
+    link_contacts(conn, id, fields, strict, &known, named.as_deref()).await?;
     Ok(revision)
 }
 
@@ -739,6 +786,7 @@ pub async fn apply_remote_where(
     guard: Option<PullGuard<'_>>,
 ) -> Result<bool, CardError> {
     let now = chrono::Utc::now().to_rfc3339();
+    let named = label_of(conn, id).await?;
     let (revision, listed_after) = match &guard {
         Some(guard) => (Some(guard.revision), Some(guard.listed_after)),
         None => (None, None),
@@ -782,7 +830,7 @@ pub async fn apply_remote_where(
         };
     }
     replace_children(conn, id, fields).await?;
-    link_contacts(conn, id, fields, false, &[]).await?;
+    link_contacts(conn, id, fields, false, &[], named.as_deref()).await?;
     Ok(true)
 }
 

@@ -529,18 +529,6 @@ pub async fn upsert_contact(
     pool: tauri::State<'_, SqlitePool>,
     input: ContactInput,
 ) -> CommandResult<ContactDto> {
-    // A card's name and details are edited through the card; this row only
-    // keeps the personal note, which never leaves the device.
-    let mut input = input;
-    if let Some(email) = normalize_email(&input.email) {
-        let linked = ContactRepository::new(pool.inner())
-            .find_by_email(&email)
-            .await?
-            .is_some_and(|contact| contact.card_id.is_some());
-        if linked {
-            input.display_name = None;
-        }
-    }
     ContactRepository::new(pool.inner())
         .upsert(ContactUpsertRequest {
             id: input.id,
