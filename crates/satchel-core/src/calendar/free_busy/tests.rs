@@ -1,5 +1,8 @@
 use super::*;
 
+// The answer cache is process-wide; tests that seed or clear it run one at a time.
+static CACHE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
         .unwrap()
@@ -90,6 +93,7 @@ fn provider_ranges_cover_whole_utc_days() {
 
 #[tokio::test]
 async fn the_edited_event_does_not_make_its_attendees_busy_at_its_own_slot() {
+    let _cache = CACHE_TESTS.lock().await;
     clear_cache();
     let pool = pool().await;
     let (from, to) = day_range(at("2026-11-09T00:00:00Z"), at("2026-11-10T00:00:00Z"));
@@ -159,6 +163,7 @@ async fn the_edited_event_does_not_make_its_attendees_busy_at_its_own_slot() {
 
 #[tokio::test]
 async fn an_account_without_free_busy_reports_attendees_as_unknown_not_as_an_error() {
+    let _cache = CACHE_TESTS.lock().await;
     clear_cache();
     let pool = pool().await;
     let attendees = ["lena@example.com".to_string(), "me@example.com".to_string()];
@@ -196,6 +201,7 @@ async fn an_account_without_free_busy_reports_attendees_as_unknown_not_as_an_err
 
 #[tokio::test]
 async fn free_slots_leave_out_the_owner_busy_time_and_name_unknown_people() {
+    let _cache = CACHE_TESTS.lock().await;
     clear_cache();
     let pool = pool().await;
     let hours = WorkingHours::new(9 * 60, 17 * 60, &[1, 2, 3, 4, 5]).unwrap();
