@@ -2397,12 +2397,14 @@ mod tests {
         let pool = notification_pool(Some(&fresh())).await;
         insert_message(&pool, "m", &fresh()).await;
         exec(&pool, "DROP TABLE vip_senders").await;
+        exec(&pool, "PRAGMA foreign_keys = OFF").await;
         exec(
             &pool,
             "INSERT INTO notification_outbox (message_id, state, created_at, delivered_at)
              VALUES ('ancient', 'delivered', datetime('now', '-30 days'), datetime('now', '-30 days'))",
         )
         .await;
+        exec(&pool, "PRAGMA foreign_keys = ON").await;
 
         assert!(pending_mail_notifications(&pool, None).await.is_err());
         let (state, note) = outbox(&pool, "m").await.unwrap();

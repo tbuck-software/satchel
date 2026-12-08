@@ -606,6 +606,14 @@ mod tests {
         }
         .insert(&pool)
         .await;
+        sqlx::query(
+            "INSERT INTO threads (id, account_id, subject, last_message_date, message_count,
+                                  unread_count, workflow_state, created_at, updated_at)
+             VALUES ('t', 'a', 'Lunch', '', 1, 0, 'inbox', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let plan = plan(&pool, "chat", "typed text").await.unwrap();
         let queue = satchel_core::sync::queue::SyncQueue::new();
         let id = save_reply_draft(&pool, &queue, &plan.draft).await.unwrap();
