@@ -14,7 +14,7 @@ use crate::{
     commands::error::{CommandError, CommandResult},
     utils::{
         crypto::{decrypt_aead, encrypt_aead, SecretContext},
-        mime::{extract_email_address, mailbox_matches},
+        mailbox::normalized_mailbox,
         smime_engine::{self, GenerateSmimeRequest, SmimeCertMetadata, SmimeVerifyResult},
     },
     AppState, UnlockedSmimeSession,
@@ -37,6 +37,8 @@ pub struct SmimeCertificateDto {
     pub is_unlocked: bool,
     pub created_at: String,
     pub updated_at: String,
+    /// Normalized addresses the certificate speaks for.
+    pub mailboxes: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -460,16 +462,15 @@ fn signature_state(result: &SmimeVerifyResult, identity: SignerIdentity) -> &'st
 /// A certificate speaks for the sender only through one of its own rfc822
 /// names. Anything unreadable counts as foreign: fail closed.
 fn signer_identity(result: &SmimeVerifyResult, from_address: &str) -> SignerIdentity {
-    let Some(from) = extract_email_address(from_address) else {
+    let Some(from) = normalized_mailbox(from_address) else {
         return SignerIdentity::ForeignMailbox;
     };
     let matches = result
         .signer_cert_pem
         .as_deref()
-        .map(smime_engine::certificate_rfc822_identities)
+        .map(smime_engine::certificate_mailboxes)
         .unwrap_or_default()
-        .iter()
-        .any(|identity| mailbox_matches(identity, &from));
+        .contains(&from);
     if matches {
         SignerIdentity::MatchesSender
     } else {
@@ -634,6 +635,7 @@ fn map_record_to_dto(
         has_passphrase: row.has_passphrase,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        mailboxes: row.mailboxes,
     }
 }
 
@@ -863,6 +865,7 @@ mod tests {
             has_passphrase: true,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            mailboxes: vec!["person@example.test".to_owned()],
         };
         let dto = map_record_to_dto(record, &HashSet::from(["cert-1".to_owned()]));
 
@@ -975,7 +978,7 @@ mod tests {
 
         let result = smime_engine::verify(&signed).expect("verify payload");
 
-        let identity = signer_identity(&result, "board@satchel.local");
+        let identity = signer_identity(&result, "Board@Satchel.Local");
         assert_eq!(identity, SignerIdentity::MatchesSender);
         assert_ne!(signature_state(&result, identity), "signature_valid");
     }

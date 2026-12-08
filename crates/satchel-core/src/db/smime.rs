@@ -3,6 +3,22 @@
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
 use thiserror::Error;
 
+use crate::utils::{
+    mailbox::normalized_mailbox,
+    smime_engine::{certificate_mailboxes, name_mailbox},
+};
+
+/// Every mailbox a stored certificate speaks for, normalized.
+fn mailboxes_of(pem_certificate: &str, subject_email: Option<&str>) -> Vec<String> {
+    let mut mailboxes = certificate_mailboxes(pem_certificate);
+    if let Some(subject) = subject_email.and_then(name_mailbox) {
+        if !mailboxes.contains(&subject) {
+            mailboxes.push(subject);
+        }
+    }
+    mailboxes
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmimeCertificateMetadataRecord {
     pub id: String,
@@ -17,6 +33,7 @@ pub struct SmimeCertificateMetadataRecord {
     pub has_passphrase: bool,
     pub created_at: String,
     pub updated_at: String,
+    pub mailboxes: Vec<String>,
 }
 
 /// How a certificate entered the store. Manual imports are a decision the user
@@ -99,11 +116,13 @@ struct StoredSmimeCertificateMetadata {
     has_passphrase: i64,
     created_at: String,
     updated_at: String,
+    pem_certificate: String,
 }
 
 impl From<StoredSmimeCertificateMetadata> for SmimeCertificateMetadataRecord {
     fn from(row: StoredSmimeCertificateMetadata) -> Self {
         Self {
+            mailboxes: mailboxes_of(&row.pem_certificate, row.subject_email.as_deref()),
             id: row.id,
             label: row.label,
             cert_type: row.cert_type,
@@ -152,7 +171,7 @@ struct StoredSmimeRecipientCertificate {
 
 const METADATA_SELECT: &str =
     "SELECT id, label, cert_type, fingerprint, subject_email, subject_cn, issuer_cn,
-            not_before, not_after, has_passphrase, created_at, updated_at
+            not_before, not_after, has_passphrase, created_at, updated_at, pem_certificate
      FROM smime_certificates";
 
 const PRIVATE_MATERIAL_SELECT: &str =
@@ -237,6 +256,7 @@ impl<'a> SmimeCertificateRepository<'a> {
         }
 
         Ok(Some(SmimeCertificateMetadataRecord {
+            mailboxes: mailboxes_of(&input.pem_certificate, input.subject_email.as_deref()),
             id,
             label,
             cert_type: cert_type.to_owned(),
@@ -264,6 +284,7 @@ impl<'a> SmimeCertificateRepository<'a> {
     }
 
     /// Resolves one current certificate per non-empty recipient in input order.
+    /// A certificate answers for every address it names, compared as mailboxes.
     ///
     /// Ranked by origin, not by age: public certificates win over private
     /// copies, a manual import wins over an auto-import, and only within one
@@ -280,22 +301,37 @@ impl<'a> SmimeCertificateRepository<'a> {
         let mut resolved = Vec::new();
         let mut missing = Vec::new();
         let mut ambiguous = Vec::new();
-        for email in emails {
-            let normalized = email.trim().to_ascii_lowercase();
-            if normalized.is_empty() {
-                continue;
-            }
-            let rows = sqlx::query_as::<_, StoredSmimeRecipientCertificate>(
+        let certificates: Vec<(Vec<String>, StoredSmimeRecipientCertificate)> =
+            sqlx::query_as::<_, StoredSmimeRecipientCertificate>(
                 "SELECT subject_email, pem_certificate, fingerprint,
                         CASE cert_type WHEN 'public' THEN 0 ELSE 1 END AS cert_rank,
                         CASE trust_origin WHEN 'manual' THEN 0 ELSE 1 END AS origin_rank
                  FROM smime_certificates
-                 WHERE LOWER(subject_email) = ? AND cert_type IN ('public', 'private')
+                 WHERE cert_type IN ('public', 'private')
                  ORDER BY cert_rank, origin_rank, created_at DESC",
             )
-            .bind(&normalized)
             .fetch_all(self.pool)
-            .await?;
+            .await?
+            .into_iter()
+            .map(|row| {
+                let mailboxes = mailboxes_of(&row.pem_certificate, row.subject_email.as_deref());
+                (mailboxes, row)
+            })
+            .collect();
+        for email in emails {
+            if email.trim().is_empty() {
+                continue;
+            }
+            let wanted = normalized_mailbox(email);
+            let rows: Vec<_> = certificates
+                .iter()
+                .filter(|(mailboxes, _)| {
+                    wanted
+                        .as_ref()
+                        .is_some_and(|wanted| mailboxes.contains(wanted))
+                })
+                .map(|(_, row)| row)
+                .collect();
             let Some(best) = rows.first() else {
                 missing.push(email.clone());
                 continue;

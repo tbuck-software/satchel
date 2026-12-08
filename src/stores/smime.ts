@@ -55,14 +55,13 @@ export const useSmimeStore = defineStore('smime', () => {
     await load();
   }
 
-  function certForEmail(email: string): BackendSmimeCert | undefined {
-    const normalized = email.trim().toLowerCase();
-    return certs.value.find((cert) => cert.subject_email?.toLowerCase() === normalized);
+  // `identity` is the backend's normal form of an address; nothing is normalized here.
+  function certFor(identity: string | undefined): BackendSmimeCert | undefined {
+    return identity ? certs.value.find((cert) => cert.mailboxes.includes(identity)) : undefined;
   }
 
-  function privateCertForEmail(email: string): BackendSmimeCert | undefined {
-    const normalized = email.trim().toLowerCase();
-    return privateCerts.value.find((cert) => cert.subject_email?.toLowerCase() === normalized);
+  function privateCertFor(identity: string | undefined): BackendSmimeCert | undefined {
+    return identity ? privateCerts.value.find((cert) => cert.mailboxes.includes(identity)) : undefined;
   }
 
   return {
@@ -76,7 +75,7 @@ export const useSmimeStore = defineStore('smime', () => {
     generate,
     unlock,
     remove,
-    certForEmail,
-    privateCertForEmail,
+    certFor,
+    privateCertFor,
   };
 });

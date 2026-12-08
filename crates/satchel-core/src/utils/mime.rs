@@ -588,29 +588,6 @@ pub fn resolve_sender_display_name(raw_name: Option<&str>, email: &str) -> Strin
     fallback_display_name(email)
 }
 
-/// Do two mailboxes name the same recipient?
-///
-/// RFC 5321 leaves the local part to the receiving host and folds only the
-/// domain, so that is the one half compared case-insensitively. Used to bind a
-/// signer identity to the `From:` mailbox, where a wrong `true` is a forged
-/// sender.
-pub fn mailbox_matches(left: &str, right: &str) -> bool {
-    match (split_mailbox(left), split_mailbox(right)) {
-        (Some((left_local, left_domain)), Some((right_local, right_domain))) => {
-            left_local == right_local && left_domain.eq_ignore_ascii_case(right_domain)
-        }
-        _ => false,
-    }
-}
-
-fn split_mailbox(raw: &str) -> Option<(&str, &str)> {
-    let trimmed = raw.trim();
-    let at = trimmed.rfind('@')?;
-    let local = trimmed[..at].trim();
-    let domain = trimmed[at + 1..].trim();
-    (!local.is_empty() && !domain.is_empty()).then_some((local, domain))
-}
-
 fn is_likely_email(value: &str) -> bool {
     let at = value.find('@');
     match at {
@@ -826,21 +803,9 @@ mod tests {
         decode_bytes_with_charset, decode_bytes_with_declared_charset, decode_html_entities,
         decode_mime_encoded_words, decode_rfc2231_segments, decode_rfc2231_value,
         extract_email_address, extract_email_addresses, extract_mailboxes, fallback_display_name,
-        mailbox_local_display_name, mailbox_matches, parse_address_list_tokens,
-        repair_likely_utf8_mojibake, resolve_sender_display_name, AddressListDecodeStrategy,
+        mailbox_local_display_name, parse_address_list_tokens, repair_likely_utf8_mojibake,
+        resolve_sender_display_name, AddressListDecodeStrategy,
     };
-
-    #[test]
-    fn mailbox_comparison_folds_the_domain_but_not_the_local_part() {
-        assert!(mailbox_matches("board@Firma.DE", "board@firma.de"));
-        assert!(!mailbox_matches("Board@firma.de", "board@firma.de"));
-        assert!(!mailbox_matches(
-            "board@firma.de",
-            "board@firma.de.evil.test"
-        ));
-        assert!(!mailbox_matches("board@firma.de", "board"));
-        assert!(!mailbox_matches("", ""));
-    }
 
     #[test]
     fn address_list_tokens_deduplicate_and_fallback_without_dropping_items() {

@@ -18,6 +18,28 @@ export interface ComposerCryptoOptions {
 }
 
 /**
+ * Calls `onChange` when a settled answer changes. A pending address says
+ * nothing, so a restored draft keeps its choices until there is a real answer.
+ */
+function watchSettled<T>(
+  value: Ref<T>,
+  pending: Ref<boolean>,
+  initial: T,
+  onChange: (value: T) => void,
+) {
+  let last = initial;
+  watch(
+    [value, pending],
+    () => {
+      if (pending.value || value.value === last) return;
+      last = value.value;
+      onChange(last);
+    },
+    { immediate: true },
+  );
+}
+
+/**
  * Owns the message-level S/MIME/PGP policy for the composer.
  *
  * The backend accepts either S/MIME or PGP, never both. This composable keeps
@@ -38,17 +60,33 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     ...options.cc.value,
     ...options.bcc.value,
   ]);
-  const smimeSigningCert = computed(() =>
-    smimeStore.privateCertForEmail(options.fromAddress.value),
+  const identityOf = (email: string): string | undefined =>
+    pgpStore.recipientIdentities[email.trim()];
+  /** An address the backend has not answered for yet: "no key" is not known. */
+  const recipientsPending = computed(() =>
+    allRecipients.value.some((email) => email.trim() !== '' && identityOf(email) === undefined),
   );
+  // Configured senders are loaded up front, so switching between them is immediate.
+  const fromIdentity = computed(
+    () => pgpStore.senderIdentities[options.fromAddress.value.trim()]
+      ?? identityOf(options.fromAddress.value),
+  );
+  const senderPending = computed(
+    () => options.fromAddress.value.trim() !== '' && fromIdentity.value === undefined,
+  );
+  const smimeSigningCert = computed(() => smimeStore.privateCertFor(fromIdentity.value));
   const missingSmimeRecipients = computed(() =>
-    allRecipients.value.filter((email) => !smimeStore.certForEmail(email)),
+    allRecipients.value.filter((email) => !smimeStore.certFor(identityOf(email))),
   );
   const canSmimeEncrypt = computed(
     () => allRecipients.value.length > 0 && missingSmimeRecipients.value.length === 0,
   );
 
-  watch(allRecipients, (list) => void pgpStore.resolveIdentities(list), { immediate: true });
+  watch(
+    () => [...allRecipients.value, options.fromAddress.value],
+    (list) => void pgpStore.resolveIdentities(list),
+    { immediate: true },
+  );
   const pgpSigning = computed(() => pgpStore.signingChoice(options.fromAddress.value));
   const pgpSigningKey = computed(() => pgpSigning.value.key);
   const missingPgpRecipients = computed(() =>
@@ -61,8 +99,9 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
   /** PGP and S/MIME selections are mutually exclusive. */
   const cryptoMethod = ref<ComposerCryptoMethod>('none');
 
-  watch(smimeSigningCert, (cert) => {
-    if (smimeSignCertId.value && smimeSignCertId.value !== cert?.id) {
+  const signingCertId = computed(() => smimeSigningCert.value?.id);
+  watchSettled(signingCertId, senderPending, undefined, (certId) => {
+    if (smimeSignCertId.value && smimeSignCertId.value !== certId) {
       smimeSignCertId.value = null;
     }
   });
@@ -77,11 +116,11 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     () => cryptoMethod.value === 'pgp' && Boolean(pgpSignKeyId.value) && pgpStore.unreadable,
   );
 
-  watch(canSmimeEncrypt, (canEncrypt) => {
+  watchSettled(canSmimeEncrypt, recipientsPending, false, (canEncrypt) => {
     if (!canEncrypt) smimeEncrypt.value = false;
   });
 
-  watch(canPgpEncrypt, (canEncrypt) => {
+  watchSettled(canPgpEncrypt, recipientsPending, false, (canEncrypt) => {
     if (!canEncrypt) pgpEncrypt.value = false;
   });
 

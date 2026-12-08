@@ -20,6 +20,7 @@ function certificate(overrides: Partial<BackendSmimeCert> = {}): BackendSmimeCer
     cert_type: 'public',
     fingerprint: 'fingerprint',
     subject_email: recipient,
+    mailboxes: [recipient],
     subject_cn: null,
     issuer_cn: null,
     not_before: null,
@@ -84,7 +85,7 @@ describe('useComposerCrypto', () => {
     const smime = useSmimeStore();
     const pgp = usePgpStore();
     smime.certs = [
-      certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender }),
+      certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender, mailboxes: [sender] }),
       certificate(),
     ];
     pgp.engine = {
@@ -141,7 +142,7 @@ describe('useComposerCrypto', () => {
     expect(policy.cryptoHint.value).toContain('compose.crypto.noSmimeCertificate');
     expect(policy.cryptoHint.value).toContain('compose.crypto.addRecipientsFirst');
 
-    smime.certs = [certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender })];
+    smime.certs = [certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender, mailboxes: [sender] })];
     to.value = [recipient];
     await nextTick();
     expect(policy.canSignSelected.value).toBe(true);
@@ -162,6 +163,67 @@ describe('useComposerCrypto', () => {
     await nextTick();
     expect(policy.canEncryptSelected.value).toBe(false);
     expect(policy.smimeEncrypt.value).toBe(false);
+  });
+
+  it('matches certificates by backend identity and keeps encryption while one is pending', async () => {
+    const smime = useSmimeStore();
+    const pgp = usePgpStore();
+    smime.certs = [certificate({ subject_email: 'first@example.com', mailboxes: ['first@example.com', recipient] })];
+    const { policy, to } = createHarness();
+    policy.cryptoMethod.value = 'smime';
+    to.value = [recipient];
+    await nextTick();
+    policy.cryptoEncrypt.value = true;
+    expect(policy.cryptoEncrypt.value).toBe(true);
+
+    const typed = 'Recipient <Recipient@Example.com>';
+    to.value = [recipient, typed];
+    await nextTick();
+    expect(policy.canEncryptSelected.value).toBe(false);
+    expect(policy.cryptoEncrypt.value).toBe(true);
+
+    pgp.recipientIdentities = { ...pgp.recipientIdentities, [typed]: recipient };
+    await nextTick();
+    expect(policy.canEncryptSelected.value).toBe(true);
+
+    to.value = [recipient, 'bob@example.com'];
+    await nextTick();
+    expect(policy.cryptoEncrypt.value).toBe(false);
+  });
+
+  it('keeps a restored S/MIME choice while certificates and identities arrive', async () => {
+    const smime = useSmimeStore();
+    const pgp = usePgpStore();
+    const { policy, to, fromAddress } = createHarness();
+    pgp.senderIdentities = {};
+    pgp.recipientIdentities = {};
+    policy.cryptoMethod.value = 'smime';
+    await nextTick();
+    to.value = [recipient];
+    fromAddress.value = sender;
+    policy.smimeSignCertId.value = 'sender-cert';
+    policy.smimeEncrypt.value = true;
+    await nextTick();
+
+    pgp.recipientIdentities = { [sender]: sender, [recipient]: recipient };
+    await nextTick();
+    expect(policy.smimeSignCertId.value).toBe('sender-cert');
+    expect(policy.smimeEncrypt.value).toBe(true);
+
+    smime.certs = [
+      certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender, mailboxes: [sender] }),
+      certificate(),
+    ];
+    await nextTick();
+    expect(policy.smimeSignCertId.value).toBe('sender-cert');
+    expect(policy.smimeEncrypt.value).toBe(true);
+
+    // A sender that resolves later without a certificate drops the signature.
+    fromAddress.value = 'new@example.com';
+    await nextTick();
+    pgp.recipientIdentities = { ...pgp.recipientIdentities, 'new@example.com': 'new@example.com' };
+    await nextTick();
+    expect(policy.smimeSignCertId.value).toBeNull();
   });
 
   it('gates PGP controls on an available engine, unlocked signing key, and recipient keys', async () => {
@@ -202,7 +264,7 @@ describe('useComposerCrypto', () => {
   it('offers disabled PGP with an unavailable engine and clears a vanished signing certificate', async () => {
     const smime = useSmimeStore();
     const { policy, fromAddress } = createHarness();
-    smime.certs = [certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender })];
+    smime.certs = [certificate({ id: 'sender-cert', cert_type: 'private', subject_email: sender, mailboxes: [sender] })];
     policy.cryptoMethod.value = 'smime';
     await nextTick();
     policy.cryptoSign.value = true;
