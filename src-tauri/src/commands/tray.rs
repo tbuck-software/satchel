@@ -887,11 +887,7 @@ pub async fn act_on_tray_thread(app: AppHandle, input: TrayThreadActionInput) ->
     )
     .await
     .map_err(CommandError::from)?;
-    app.emit(
-        "thread:updated",
-        serde_json::json!({ "thread_id": thread_id }),
-    )
-    .map_err(CommandError::unexpected)
+    Ok(())
 }
 
 /// The launch agent decides; `app_settings` only remembers what we last set.

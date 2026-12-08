@@ -23,23 +23,14 @@ pub async fn transition_threads_inner(
     state: &AppState,
     input: BatchTransitionInput,
 ) -> BatchTransitionDto {
-    let (to, snooze_until) = (input.to, input.snooze_until.clone());
     let result =
         satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input)
             .await;
-    // Webhooks and plugins hear local state changes (Done, snooze) too, with
-    // the state committed here: an Undo may have moved the row on by dispatch.
-    if !result.applied.is_empty() {
+    // Webhooks and plugins hear exactly what the transaction committed (the
+    // snooze default included); an Undo may have moved the row on by dispatch.
+    if !result.committed.is_empty() {
         state.events.publish(AppEvent::ThreadsChanged(
-            result
-                .applied
-                .iter()
-                .map(|id| ThreadChange {
-                    id: id.clone(),
-                    workflow_state: Some(to.as_db_value().to_string()),
-                    snooze_until: snooze_until.clone(),
-                })
-                .collect(),
+            result.committed.iter().map(committed_change).collect(),
         ));
     }
     result
@@ -50,18 +41,21 @@ pub async fn transition_thread_inner(
     state: &AppState,
     input: TransitionInput,
 ) -> Result<TransitionDto, String> {
-    let snooze_until = input.snooze_until.clone();
     let result =
         satchel_core::workflow::transitions::transition_thread_inner(pool, &state.queue, input)
             .await?;
     state
         .events
-        .publish(AppEvent::ThreadsChanged(vec![ThreadChange {
-            id: result.thread_id.clone(),
-            workflow_state: Some(result.to.as_db_value().to_string()),
-            snooze_until,
-        }]));
+        .publish(AppEvent::ThreadsChanged(vec![committed_change(&result)]));
     Ok(result)
+}
+
+fn committed_change(transition: &TransitionDto) -> ThreadChange {
+    ThreadChange {
+        id: transition.thread_id.clone(),
+        workflow_state: Some(transition.to.as_db_value().to_string()),
+        snooze_until: transition.wake_at.clone(),
+    }
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -447,6 +441,39 @@ mod tests {
             result.failed[0].error,
             "backend.errors.workflowInvalidTransition"
         );
+    }
+
+    #[tokio::test]
+    async fn snooze_without_a_time_publishes_the_committed_default() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        let mut events = state.events.subscribe();
+        transition_thread_inner(
+            &pool,
+            &state,
+            TransitionInput {
+                thread_id: "thread".into(),
+                from: WorkflowState::Inbox,
+                to: WorkflowState::Snoozed,
+                snooze_until: None,
+            },
+        )
+        .await
+        .expect("snooze");
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT snooze_until FROM threads WHERE id = 'thread'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(stored.is_some());
+        match events.try_recv() {
+            Ok(AppEvent::ThreadsChanged(changes)) => {
+                assert_eq!(changes.len(), 1);
+                assert_eq!(changes[0].workflow_state.as_deref(), Some("snoozed"));
+                assert_eq!(changes[0].snooze_until, stored);
+            }
+            other => panic!("expected a ThreadsChanged event, got {other:?}"),
+        }
     }
 
     #[tokio::test]

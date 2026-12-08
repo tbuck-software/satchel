@@ -41,6 +41,10 @@ pub struct TransitionDto {
     pub from: WorkflowState,
     pub to: WorkflowState,
     pub at: String,
+    /// Snooze time as committed, the 2 h default included. For the event bus only.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    pub wake_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -174,6 +178,10 @@ impl TransitionError {
 pub struct BatchTransitionDto {
     pub applied: Vec<String>,
     pub failed: Vec<FailedTransitionDto>,
+    /// State committed per applied thread. For the event bus only.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    pub committed: Vec<TransitionDto>,
 }
 
 #[derive(Default)]
@@ -336,7 +344,10 @@ pub async fn transition_threads_inner(
         match transition_thread_configured(pool, queue, single, None, WORKFLOW_UNDO_DELAY_SECONDS)
             .await
         {
-            Ok(_) => result.applied.push(entry.thread_id),
+            Ok((transition, _)) => {
+                result.applied.push(entry.thread_id);
+                result.committed.push(transition);
+            }
             Err(error) => result.failed.push(error.into_failure(entry.thread_id)),
         }
     }
@@ -577,6 +588,7 @@ async fn transition_thread_configured(
             from: input.from,
             to: input.to,
             at: now,
+            wake_at: snooze_until.map(str::to_owned),
         },
         queued_ids,
     ))
