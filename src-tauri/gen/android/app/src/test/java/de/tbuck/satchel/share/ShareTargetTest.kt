@@ -269,4 +269,67 @@ class ShareTargetTest {
     ShareInbox.acknowledge(context, "../keep-me")
     assertTrue(outside.isDirectory)
   }
+
+  private fun shareIntent(uri: Uri) = Intent(Intent.ACTION_SEND).apply {
+    type = "*/*"
+    putExtra(Intent.EXTRA_STREAM, uri)
+  }
+
+  @Test fun peekLeavesTheShareInPlaceAndOnlyAckRemovesIt() {
+    ShareInbox.resetForTest()
+    val uri = Uri.parse("content://share.test/peek")
+    register(uri, bytes(100))
+    ShareInbox.onLaunch(context, shareIntent(uri), fresh = true)
+    ShareInbox.awaitIdle()
+
+    val first = ShareInbox.peek()!!
+    assertEquals(first.token, ShareInbox.peek()!!.token)
+    val file = File(first.files.single().path)
+    assertTrue(file.isFile)
+
+    ShareInbox.acknowledge(context, first.token)
+    assertNull(ShareInbox.peek())
+    assertFalse(file.exists())
+    // A second ack, and one for a token nobody knows, are no-ops.
+    ShareInbox.acknowledge(context, first.token)
+    ShareInbox.acknowledge(context, "00000000-0000-0000-0000-000000000000")
+  }
+
+  @Test fun onlyAStrictUuidNamesAFolder() {
+    val decoy = File(File(context.cacheDir, ShareInbox.DIRECTORY), "not-a-uuid-but-36-chars-long-aaaaaaaaaa").apply { mkdirs() }
+    ShareInbox.acknowledge(context, decoy.name)
+    assertTrue(decoy.isDirectory)
+    decoy.deleteRecursively()
+  }
+
+  @Test fun aNewProcessRestoresStagedSharesEvenWithASavedInstanceState() {
+    val uri = Uri.parse("content://share.test/restore")
+    register(uri, bytes(10))
+    val staged = ShareInbox.stage(
+      context,
+      ParsedShare("s", "t", emptyList(), emptyList(), emptyList(), listOf(uri), emptyList(), intentType = "*/*"),
+    )
+    ShareInbox.resetForTest() // the process "died": nothing is queued, nothing restored yet
+
+    // Recreated Activity: fresh = false, no intent to capture.
+    ShareInbox.onLaunch(context, null, fresh = false)
+    ShareInbox.awaitIdle()
+    assertEquals(staged.token, ShareInbox.peek()!!.token)
+
+    // Once per process: later launches do not queue it again after an ack.
+    ShareInbox.acknowledge(context, staged.token)
+    ShareInbox.onLaunch(context, null, fresh = false)
+    ShareInbox.awaitIdle()
+    assertNull(ShareInbox.peek())
+  }
+
+  @Test fun aRecreatedActivityDoesNotStageTheLaunchIntentAgain() {
+    ShareInbox.resetForTest()
+    val uri = Uri.parse("content://share.test/again")
+    register(uri, bytes(10))
+    ShareInbox.onLaunch(context, shareIntent(uri), fresh = false)
+    ShareInbox.awaitIdle()
+    assertNull(ShareInbox.peek())
+  }
 }
+

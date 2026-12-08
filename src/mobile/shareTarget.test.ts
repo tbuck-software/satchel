@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import type { BackendSharedContent } from '@/services/backend';
 import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
 
-const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
+const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendAckPendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
 const events = vi.hoisted(() => ({ handler: null as null | (() => void), unlisten: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
 vi.mock('@tauri-apps/api/event', () => ({
@@ -19,7 +19,9 @@ vi.mock('@/i18n/runtime', () => ({
 
 import { installShareTarget, rejectedShareMessage, shareToComposerRequest } from './shareTarget';
 
+let tokens = 0;
 const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedContent => ({
+  token: `token-${++tokens}`,
   subject: null,
   text: null,
   to: [],
@@ -84,6 +86,17 @@ describe('share to composer draft', () => {
   });
 });
 
+/** The native queue: peek returns the head, ack removes it, nothing else does. */
+function nativeQueue(...shares: BackendSharedContent[]) {
+  const queue = [...shares];
+  backend.backendTakePendingShare.mockImplementation(async () => queue[0] ?? null);
+  backend.backendAckPendingShare.mockImplementation(async (token: string) => {
+    const index = queue.findIndex((entry) => entry.token === token);
+    if (index >= 0) queue.splice(index, 1);
+  });
+  return queue;
+}
+
 describe('installShareTarget', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -91,34 +104,34 @@ describe('installShareTarget', () => {
     events.handler = null;
   });
 
-  it('opens the share that was waiting at cold start', async () => {
-    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'hi' })).mockResolvedValue(null);
+  it('opens the share that was waiting at cold start, then acknowledges it', async () => {
+    const queue = nativeQueue(share({ text: 'hi' }));
     const { opened, install } = setup();
     await install();
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatchObject({ body: 'hi' });
+    expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
+    expect(queue).toHaveLength(0);
   });
 
   it('opens a share that arrives while running, and each queued one in turn', async () => {
-    backend.backendTakePendingShare.mockResolvedValue(null);
+    const queue = nativeQueue();
     const { composer, opened, install } = setup();
     await install();
     expect(opened).toHaveLength(0);
 
-    backend.backendTakePendingShare
-      .mockResolvedValueOnce(share({ text: 'one' }))
-      .mockResolvedValueOnce(share({ text: 'two' }))
-      .mockResolvedValue(null);
+    queue.push(share({ text: 'one' }), share({ text: 'two' }));
     events.handler!();
     await vi.waitFor(() => expect(opened).toHaveLength(1));
     // The second share meets the first one's composer and waits for its close.
     composer.close();
     await vi.waitFor(() => expect(opened).toHaveLength(2));
     expect(opened.map((request) => request.body)).toEqual(['one', 'two']);
+    expect(queue).toHaveLength(0);
   });
 
   it('holds the composer back until startup has loaded the stores', async () => {
-    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'hi' })).mockResolvedValue(null);
+    nativeQueue(share({ text: 'hi' }));
     const { composer } = setup();
     const queued: Array<() => Promise<void>> = [];
     const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
@@ -129,8 +142,8 @@ describe('installShareTarget', () => {
     expect(composer.isOpen).toBe(true);
   });
 
-  it('keeps a share whose replacement failed, and opens it exactly once on the next trigger', async () => {
-    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'shared' })).mockResolvedValue(null);
+  it('acknowledges nothing while the replacement fails, and opens the same share once afterwards', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
     const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>()
       .mockResolvedValueOnce('unsaved')
       .mockResolvedValue('replaced');
@@ -140,19 +153,54 @@ describe('installShareTarget', () => {
     await install();
     expect(guard).toHaveBeenCalledTimes(1);
     expect(opened).toHaveLength(0);
-    expect(composer.request?.body).toBe('existing draft');
+    expect(backend.backendAckPendingShare).not.toHaveBeenCalled();
+    expect(queue).toHaveLength(1);
 
-    // Nothing is pending in the backend any more; the held payload is retried.
     events.handler!();
     await vi.waitFor(() => expect(opened).toHaveLength(1));
     expect(opened[0]).toMatchObject({ body: 'shared' });
+    expect(queue).toHaveLength(0);
     events.handler!();
     await vi.waitFor(() => expect(backend.backendTakePendingShare.mock.calls.length).toBeGreaterThan(2));
     expect(opened).toHaveLength(1);
   });
 
-  it('retries a held share when the composer closes', async () => {
-    backend.backendTakePendingShare.mockResolvedValueOnce(share({ attachments: [file] })).mockResolvedValue(null);
+  it('retries only the acknowledgement when it failed and the same share comes back', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
+    const { opened, install } = setup();
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await install();
+    expect(opened).toHaveLength(1);
+    expect(queue).toHaveLength(1);
+
+    events.handler!();
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+    expect(opened).toHaveLength(1);
+    expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves later shares in the native queue while blocked, holding nothing itself', async () => {
+    const queue = nativeQueue(share({ text: 'a' }), share({ attachments: [file] }), share({ text: 'c' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+
+    await install();
+    expect(opened).toHaveLength(0);
+    expect(queue).toHaveLength(3);
+    // Only the head was looked at.
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
+
+    guard.mockResolvedValue('replaced');
+    composer.close();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]).toMatchObject({ body: 'a' });
+  });
+
+  it('retries a blocked share when the composer closes', async () => {
+    nativeQueue(share({ attachments: [file] }));
     const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
     const { composer, opened, install } = setup(guard);
     await composer.open({ mode: 'new', body: 'existing draft' });
@@ -164,26 +212,23 @@ describe('installShareTarget', () => {
     expect(opened[0]?.attachments).toEqual([file]);
   });
 
-  it('drops a share the user chose not to replace their draft for', async () => {
-    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'shared' })).mockResolvedValue(null);
+  it('acknowledges a share the user chose not to replace their draft for', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
     const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
     const { composer, opened, install } = setup(guard);
     await composer.open({ mode: 'new', body: 'existing draft' });
     await install();
-    composer.close();
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(opened).toHaveLength(0);
+    expect(queue).toHaveLength(0);
     expect(guard).toHaveBeenCalledTimes(1);
   });
 
-  it('warns about rejected files, omissions and dropped shares, and skips a share that carried nothing else', async () => {
-    backend.backendTakePendingShare
-      .mockResolvedValueOnce(share({
-        rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }],
-        omittedFiles: 3,
-        droppedShares: 2,
-      }))
-      .mockResolvedValue(null);
+  it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {
+    const queue = nativeQueue(share({
+      rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }],
+      omittedFiles: 3,
+      droppedShares: 2,
+    }));
     const { composer, opened, warn, install } = setup();
     await install();
     expect(warn.mock.calls.map(([message]) => String(message).split(':')[0])).toEqual([
@@ -193,5 +238,6 @@ describe('installShareTarget', () => {
     ]);
     expect(opened).toHaveLength(0);
     expect(composer.isOpen).toBe(false);
+    expect(queue).toHaveLength(0);
   });
 });

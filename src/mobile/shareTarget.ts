@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { watch } from 'vue';
-import { backendTakePendingShare, type BackendSharedContent } from '@/services/backend';
+import { backendAckPendingShare, backendTakePendingShare, type BackendSharedContent } from '@/services/backend';
 import { t } from '@/i18n/runtime';
 import { formatBytes } from '@/utils/formatBytes';
 import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from '@/utils/attachmentLimits';
@@ -75,13 +75,14 @@ export interface ShareTargetDependencies {
  * Activity receives another. Cold start and warm start meet here: whichever
  * happens first, the drain after the listener is registered finds it.
  *
- * The backend hands a share over once and then deletes it, so what was received
- * stays here until a composer really opened for it. An open draft that cannot
- * be saved, or a question nobody answered, holds the share back for the next
- * trigger: another share, or the composer closing.
+ * The native queue is the only copy. A share is peeked, opened, and only then
+ * acknowledged, so a draft that cannot be saved or a question nobody answered
+ * leaves it at the head for the next trigger: another share, or the composer
+ * closing. Nothing waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
-  const held: ComposerRequest[] = [];
+  /** Tokens already opened in this process; a failed ack must not open them twice. */
+  const opened = new Set<string>();
   const openComposer = (request: ComposerRequest) => new Promise<ComposerOpenOutcome>((resolve) => {
     deps.afterStartup(async () => {
       let outcome: ComposerOpenOutcome = 'interrupted';
@@ -99,21 +100,33 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     if (shared.droppedShares > 0) deps.warn(t('mail.attachment.shareDropped', { count: shared.droppedShares }));
   }
 
+  /** Whether the head share is placed (opened or declined) and can be acknowledged. */
+  async function place(shared: BackendSharedContent): Promise<boolean> {
+    if (opened.has(shared.token)) return true;
+    announce(shared);
+    const request = shareToComposerRequest(shared);
+    const hasContent = Boolean(request.body) || (request.attachments?.length ?? 0) > 0 || Boolean(request.subject)
+      || (request.to?.length ?? 0) > 0;
+    if (hasContent) {
+      const outcome = await openComposer(request);
+      if (outcome === 'unsaved' || outcome === 'interrupted') return false;
+    }
+    opened.add(shared.token);
+    return true;
+  }
+
   async function drain(): Promise<void> {
     for (;;) {
       const shared = await backendTakePendingShare();
-      if (!shared) break;
-      announce(shared);
-      const request = shareToComposerRequest(shared);
-      const hasContent = Boolean(request.body) || (request.attachments?.length ?? 0) > 0 || Boolean(request.subject)
-        || (request.to?.length ?? 0) > 0;
-      if (hasContent) held.push(request);
-    }
-    while (held.length > 0) {
-      const outcome = await openComposer(held[0]!);
-      // Not placed: keep it, and wait for the next trigger.
-      if (outcome === 'unsaved' || outcome === 'interrupted') return;
-      held.shift();
+      if (!shared) return;
+      if (!(await place(shared))) return;
+      try {
+        await backendAckPendingShare(shared.token);
+      } catch (error) {
+        // The next trigger peeks the same share and retries only the ack.
+        console.warn('shared content could not be acknowledged', error);
+        return;
+      }
     }
   }
 
@@ -140,7 +153,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
   const unlisten = await listen('mobile:share-ready', run);
   deps.adoptDisposer(unlisten);
   deps.adoptDisposer(watch(() => deps.composer.isOpen, (open) => {
-    if (!open && held.length > 0) run();
+    if (!open) run();
   }));
   await schedule();
 }

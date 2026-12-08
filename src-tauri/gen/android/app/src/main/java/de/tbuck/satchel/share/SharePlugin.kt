@@ -39,8 +39,8 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
-  fun takePendingShare(invoke: Invoke) {
-    val staged = ShareInbox.take()
+  fun peekPendingShare(invoke: Invoke) {
+    val staged = ShareInbox.peek()
     invoke.resolve(if (staged == null) JSObject().put("pending", false) else JSObject(staged.toJson().toString()))
   }
 }

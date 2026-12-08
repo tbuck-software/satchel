@@ -3,7 +3,8 @@
 //! `MainActivity` copies the shared streams into `<cache>/share-inbox` before
 //! the other app's `content://` grant lapses. This module is the only reader:
 //! the webview never names a path, it just asks for the pending share and gets
-//! the content back as ordinary composer attachments.
+//! the content back as ordinary composer attachments. Reading is a peek: the
+//! native queue and the staged files stay until `ack_pending_share`.
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
@@ -125,6 +126,8 @@ pub struct RejectedShareFile {
     ts(export, export_to = "app/commands/share_target/")
 )]
 pub struct SharedContent {
+    /// Names the share for `ack_pending_share`.
+    token: String,
     subject: Option<String>,
     text: Option<String>,
     to: Vec<String>,
@@ -158,7 +161,7 @@ fn staged_file(root: &Path, path: &Path) -> Option<PathBuf> {
     (canonical.starts_with(&root) && canonical != root && canonical.is_file()).then_some(canonical)
 }
 
-/// Read what the plugin staged, grant and read each file, and delete the copies.
+/// Read what the plugin staged, granting and reading each file. Nothing is deleted here.
 fn load(root: &Path, native: NativeShare, grants: &ReadGrants) -> SharedContent {
     let mut attachments = Vec::new();
     let mut rejections: Vec<RejectedShareFile> = native
@@ -201,13 +204,9 @@ fn load(root: &Path, native: NativeShare, grants: &ReadGrants) -> SharedContent 
             }
             Err(reason) => rejections.push(rejected(&name, reason, used)),
         }
-        // Delete the staged copy and its folder whether or not it was used.
-        let _ = std::fs::remove_file(&path);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
     }
     SharedContent {
+        token: native.token.unwrap_or_default(),
         subject: native.subject,
         text: native.text,
         to: native.to,
@@ -237,8 +236,8 @@ fn safe_mime(value: &str) -> String {
     }
 }
 
-/// The share handed over since the last call, if any. Safe to call when nothing
-/// is pending and on platforms without a share target.
+/// The share at the head of the native queue, if any, left in place. Safe to
+/// call when nothing is pending and on platforms without a share target.
 #[tauri::command]
 pub async fn take_pending_share(
     app: tauri::AppHandle,
@@ -249,7 +248,7 @@ pub async fn take_pending_share(
         let native: NativeShare = app
             .state::<NativeShareTarget<tauri::Wry>>()
             .0
-            .run_mobile_plugin_async("takePendingShare", serde_json::json!({}))
+            .run_mobile_plugin_async("peekPendingShare", serde_json::json!({}))
             .await
             .map_err(|error| format!("Android share handover failed: {error}"))?;
         if !native.pending {
@@ -260,26 +259,35 @@ pub async fn take_pending_share(
             .app_cache_dir()
             .map_err(|error| error.to_string())?
             .join(INBOX_DIRECTORY);
-        let token = native.token.clone();
-        let shared = load(&root, native, &state.read_grants);
-        // The copies are read; the native metadata can go. A failure here only
-        // leaves a stale folder for the 24 h sweep.
-        if let Some(token) = token {
-            let _ = app
-                .state::<NativeShareTarget<tauri::Wry>>()
-                .0
-                .run_mobile_plugin_async::<serde_json::Value>(
-                    "acknowledgeShare",
-                    serde_json::json!({ "token": token }),
-                )
-                .await;
-        }
-        return Ok(Some(shared));
+        return Ok(Some(load(&root, native, &state.read_grants)));
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, state);
         Ok(None)
+    }
+}
+
+/// The composer has the share: drop it from the native queue and delete its
+/// staged files. An unknown or already acknowledged token is a success.
+#[tauri::command]
+pub async fn ack_pending_share(app: tauri::AppHandle, token: String) -> CommandResult<()> {
+    #[cfg(target_os = "android")]
+    {
+        app.state::<NativeShareTarget<tauri::Wry>>()
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "acknowledgeShare",
+                serde_json::json!({ "token": token }),
+            )
+            .await
+            .map_err(|error| format!("Android share acknowledgement failed: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, token);
+        Ok(())
     }
 }
 
@@ -290,6 +298,7 @@ mod tests {
     fn native(files: &[(&Path, &str)]) -> NativeShare {
         NativeShare {
             pending: true,
+            token: Some("t-1".into()),
             text: Some("hello".into()),
             files: files
                 .iter()
@@ -312,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn staged_files_become_attachments_and_are_deleted() {
+    fn peeking_reads_staged_files_and_leaves_them_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(INBOX_DIRECTORY);
         let path = staged(&root, "0", b"abc");
@@ -323,9 +332,9 @@ mod tests {
         assert_eq!(shared.attachments[0].mime_type, "image/png");
         assert_eq!(shared.attachments[0].content_base64, "YWJj");
         assert!(shared.rejected.is_empty());
-        assert!(!path.exists());
-        assert!(!path.parent().unwrap().exists());
+        assert!(path.exists());
         assert_eq!(shared.text.as_deref(), Some("hello"));
+        assert_eq!(shared.token, "t-1");
         assert_eq!((shared.omitted_files, shared.dropped_shares), (0, 0));
     }
 
@@ -370,7 +379,7 @@ mod tests {
         assert_eq!(shared.attachments.len(), 1);
         let reasons: Vec<_> = shared.rejected.iter().map(|r| r.reason.as_str()).collect();
         assert_eq!(reasons, ["totalExceeded", "tooLarge"]);
-        assert!(!second.exists() && !huge.exists());
+        assert!(first.exists() && second.exists() && huge.exists());
     }
 
     #[test]

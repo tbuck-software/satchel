@@ -298,6 +298,7 @@ const COMMANDS: &[&str] = &[
     "mobile_notifications_frontend_ready",
     "mobile_notification_response_handled",
     "take_pending_share",
+    "ack_pending_share",
 ];
 
 /// Permission set covering all of [`COMMANDS`].

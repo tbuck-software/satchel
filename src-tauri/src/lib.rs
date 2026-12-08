@@ -977,6 +977,7 @@ pub fn run() {
             commands::mobile_notifications::mobile_notifications_frontend_ready,
             commands::mobile_notifications::mobile_notification_response_handled,
             commands::share_target::take_pending_share,
+            commands::share_target::ack_pending_share,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build satchel tauri app")

@@ -13,7 +13,6 @@ import de.tbuck.satchel.background.BackgroundSyncPlugin
 import de.tbuck.satchel.background.SatchelNotifications
 import de.tbuck.satchel.background.PendingNavigation
 import de.tbuck.satchel.share.ShareInbox
-import de.tbuck.satchel.share.ShareIntent
 import java.io.File
 import java.time.Instant
 
@@ -25,9 +24,7 @@ class MainActivity : TauriActivity() {
     PendingNavigation.clearIntent(intent)
     // A recreated Activity or a launch from recents re-delivers the original
     // share intent; staging it again would share the same content twice.
-    captureShare(intent, fresh = savedInstanceState == null)
-    // A share staged before a process death is still on disk.
-    if (savedInstanceState == null) runCatching { ShareInbox.restore(this) }
+    ShareInbox.onLaunch(this, intent, fresh = savedInstanceState == null)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     check(initializePlatformTls()) { "Android platform TLS verifier initialization failed" }
@@ -51,15 +48,7 @@ class MainActivity : TauriActivity() {
     // when an already-focused singleTask Activity gets no resume/focus event.
     super.onNewIntent(intent)
     PendingNavigation.clearIntent(intent)
-    captureShare(intent)
-  }
-
-  private fun captureShare(intent: Intent?, fresh: Boolean = true) {
-    if (intent == null || !ShareIntent.isShare(intent)) return
-    if (fresh && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
-      runCatching { ShareInbox.capture(this, intent) }
-    }
-    ShareIntent.clear(intent)
+    ShareInbox.onLaunch(this, intent, fresh = true)
   }
 }
 

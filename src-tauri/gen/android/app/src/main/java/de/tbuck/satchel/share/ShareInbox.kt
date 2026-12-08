@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** One staged share, ready to hand to Rust. Files live under `cacheDir/share-inbox`. */
 class StagedShare(
@@ -90,11 +91,10 @@ object ShareInbox {
 
   private val executor = Executors.newSingleThreadExecutor { Thread(it, "satchel-share-stage").apply { isDaemon = true } }
   private const val METADATA = "share.json"
-  private val tokenPattern = Regex("^[0-9a-f-]{36}$")
+  private val tokenPattern = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+  /** The only source of truth: a share stays here, and on disk, until it is acknowledged. */
   private val queue = ArrayDeque<StagedShare>()
-  /** Handed to Rust, not yet acknowledged. */
-  private val inFlight = HashSet<String>()
-  private var evicted = 0
+  private val restored = AtomicBoolean(false)
   private var listener: (() -> Unit)? = null
 
   /** Parse on the caller's thread (the intent is only valid there), copy on a worker. */
@@ -104,46 +104,70 @@ object ShareInbox {
     executor.execute {
       val staged = runCatching { stage(app, parsed) }.getOrNull() ?: return@execute
       synchronized(this) {
+        var dropped = 0
         while (queue.size >= MAX_QUEUED) {
           deleteStaged(context, queue.removeFirst().token)
-          evicted++
+          dropped++
         }
+        // Reported with the share that is next in line.
+        queue.firstOrNull()?.let { it.droppedShares += dropped }
         queue.addLast(staged)
       }
       synchronized(this) { listener }?.invoke()
     }
   }
 
+  /** The head share, left in place: only [acknowledge] removes it. */
   @Synchronized
-  fun take(): StagedShare? {
-    val share = queue.removeFirstOrNull() ?: return null
-    inFlight.add(share.token)
-    share.droppedShares = evicted
-    evicted = 0
-    return share
-  }
+  fun peek(): StagedShare? = queue.firstOrNull()
 
-  /** Rust has the content; the staged folder and its metadata can go. */
+  /** The composer has the content. Unknown or repeated tokens are a no-op. */
   fun acknowledge(context: Context, token: String) {
-    synchronized(this) { inFlight.remove(token) }
+    if (!tokenPattern.matches(token)) return
+    synchronized(this) { queue.removeAll { it.token == token } }
     deleteStaged(context, token)
   }
 
+  /**
+   * Called on every launch. Intent capture is for a fresh launch only, but a
+   * process that died and came back always has a recreated Activity, and the
+   * shares staged before the death are still on disk.
+   */
+  fun onLaunch(context: Context, intent: Intent?, fresh: Boolean) {
+    if (ShareIntent.isShare(intent)) {
+      val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+      if (fresh && !fromHistory) runCatching { capture(context, intent) }
+      ShareIntent.clear(intent)
+    }
+    if (restored.compareAndSet(false, true)) runCatching { restore(context) }
+  }
+
   /** Shares staged before a process death are still on disk; queue them again. */
-  fun restore(context: Context) {
+  private fun restore(context: Context) {
     val app = context.applicationContext
     executor.execute {
       val root = File(app.cacheDir, DIRECTORY)
       sweepStale(root)
-      val restored = root.listFiles().orEmpty().sortedBy { it.lastModified() }.mapNotNull { directory ->
-        val known = synchronized(this) { directory.name in inFlight || queue.any { it.token == directory.name } }
+      val found = root.listFiles().orEmpty().sortedBy { it.lastModified() }.mapNotNull { directory ->
+        val known = synchronized(this) { queue.any { it.token == directory.name } }
         if (known || !tokenPattern.matches(directory.name)) return@mapNotNull null
         runCatching { stagedShareFromJson(JSONObject(File(directory, METADATA).readText()), directory) }.getOrNull()
       }
-      if (restored.isEmpty()) return@execute
-      synchronized(this) { restored.forEach { if (queue.size < MAX_QUEUED) queue.addLast(it) } }
+      if (found.isEmpty()) return@execute
+      synchronized(this) { found.forEach { if (queue.size < MAX_QUEUED) queue.addLast(it) } }
       synchronized(this) { listener }?.invoke()
     }
+  }
+
+  /** Test hook: wait for staging and restore work queued so far. */
+  internal fun awaitIdle() {
+    executor.submit {}.get()
+  }
+
+  /** Test hook: a new process has not restored yet. */
+  internal fun resetForTest() {
+    restored.set(false)
+    synchronized(this) { queue.clear() }
   }
 
   fun setListener(value: (() -> Unit)?) {

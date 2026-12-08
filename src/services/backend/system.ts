@@ -327,7 +327,12 @@ export function backendRelayPush(action: RelayAction, id?: string): Promise<Rela
 
 export type BackendSharedContent = WireSharedContent;
 
-/** What another app shared into Satchel since the last call; `null` when nothing is pending. */
+/** The share at the head of the native queue, left there until acknowledged; `null` when none. */
 export async function backendTakePendingShare(): Promise<BackendSharedContent | null> {
   return invoke<BackendSharedContent | null>('take_pending_share');
+}
+
+/** The composer has the share: the native side drops it. Unknown or repeated tokens succeed. */
+export async function backendAckPendingShare(token: string): Promise<void> {
+  return invoke<void>('ack_pending_share', { token });
 }
