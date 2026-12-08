@@ -755,3 +755,44 @@ fn a_legacy_tag_action_is_ignored() {
         compile_rule(&rule(config, &["mark_read"]), &all_extensions())
     );
 }
+
+#[test]
+fn golden_script_with_hostile_strings() {
+    let mut moving = on_account(rule(
+        serde_json::json!({
+            "from_contains": "a\"b@example.test",
+            "subject_contains": "C:\\temp \"*?\" ${x}\r\n.\r\nstop;",
+        }),
+        &["star", "move_to_folder:f-1"],
+    ));
+    moving.name = "Quote \" and \\ in\r\ndiscard;".into();
+    let folders =
+        std::collections::BTreeMap::from([("f-1".to_string(), "Lists/\"R&-D\" \\ 1".to_string())]);
+    let extensions: Vec<String> = ["fileinto", "imap4flags"].map(String::from).to_vec();
+    let compiled = compile_script_for(
+        &[moving],
+        &VacationSpec::default(),
+        &target(&extensions, &folders),
+    );
+    let expected = [
+        SCRIPT_MARKER,
+        r#"require ["fileinto", "imap4flags"];"#,
+        "",
+        r#"# Rule: Quote " and \ in discard;"#,
+        r#"if allof (address :all :contains "from" "a\"b@example.test","#,
+        r#"        header :contains "subject" "C:\\temp \"*?\" ${x} . stop;") {"#,
+        r#"    addflag "\\Flagged";"#,
+        "}",
+        "",
+        "# Moves: the first matching rule decides the folder.",
+        r#"if allof (address :all :contains "from" "a\"b@example.test","#,
+        r#"        header :contains "subject" "C:\\temp \"*?\" ${x} . stop;") {"#,
+        r#"    # Rule: Quote " and \ in discard;"#,
+        r#"    addflag "$SatchelFiled";"#,
+        r#"    fileinto "Lists/\"R&D\" \\ 1";"#,
+        "}",
+        "",
+    ]
+    .join("\r\n");
+    assert_eq!(compiled.content, expected);
+}
