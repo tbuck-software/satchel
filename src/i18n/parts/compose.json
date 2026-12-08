@@ -556,9 +556,9 @@
         "hideQuoted": "Zitierten Text ausblenden",
         "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)",
         "loading": "Verlauf wird geladen…",
-        "empty": "Keine Nachrichten im Verlauf.",
+        "empty": "Keine Nachrichten in dieser Unterhaltung.",
         "noTextContent": "(Kein Textinhalt)",
-        "loadFailed": "Der Verlauf konnte nicht geladen werden: {error}"
+        "loadFailed": "Die Unterhaltung konnte nicht geladen werden: {error}"
       },
       "editor": {
         "placeholder": "Nachricht verfassen…",

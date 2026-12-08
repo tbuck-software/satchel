@@ -101,6 +101,20 @@ describe('message catalogue', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('uses the glossary terms in the German copy', () => {
+    const lookup = (key: string) => key.split('.').reduce<unknown>(
+      (node, segment) => (node as Record<string, unknown>)?.[segment],
+      de,
+    );
+    // GLOSSARY.md, "Not" column. Keywords are what someone might type, so they are exempt.
+    const rejected = /Konversation|Posteingang|\bThreads?\b|[Aa]n(ge)?pinn|zurückge?stell|\bFixiert\b/;
+    const offenders = keyPaths(de).filter((key) => {
+      const value = lookup(key);
+      return !/(^|\.)keywords(\.|$)/.test(key) && typeof value === 'string' && rejected.test(value.replace(/\{[^}]*\}/g, ''));
+    });
+    expect(offenders).toEqual([]);
+  });
+
   it('keeps placeholders identical across locales', () => {
     const placeholders = (bundle: unknown, key: string) => {
       const value = key.split('.').reduce<unknown>(

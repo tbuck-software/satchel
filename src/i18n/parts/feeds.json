@@ -209,7 +209,7 @@
         "feedOnly": "Nur Feeds",
         "feedAndInbox": "Feeds und Inbox",
         "inboxTag": "auch in der Inbox",
-        "hint": "Nur Feeds hält den Posteingang für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen."
+        "hint": "Nur Feeds hält die Inbox für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen."
       },
       "opml": {
         "import": "OPML importieren",
@@ -246,7 +246,7 @@
       "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
       "sent": {
         "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-        "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, erledigt, zurückgestellt …): die IDs der Threads und ihr neuer Zustand, etwa erledigt oder zurückgestellt bis zu einem Zeitpunkt. Kein Betreff, kein Text."
+        "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, erledigt, auf Wiedervorlage …): die IDs der Unterhaltungen und ihr neuer Zustand, etwa erledigt oder auf Wiedervorlage bis zu einem Zeitpunkt. Kein Betreff, kein Text."
       },
       "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",
       "sentSignature": "Mit Secret trägt jede Anfrage x-satchel-webhook-signature: sha256=HMAC-SHA256 über \"<Zeitstempel>.<Body>\" sowie x-satchel-webhook-timestamp. Prüfe die Signatur und lehne alte Zeitstempel ab.",
@@ -267,7 +267,7 @@
       },
       "events": {
         "messageReceived": "In einem Konto trifft eine Nachricht ein.",
-        "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
+        "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, auf Wiedervorlage gelegt oder ändert sich anders."
       },
       "includePreview": "Textvorschau neuer Nachrichten mitsenden",
       "includePreviewHint": "Für neue Webhooks standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was drinsteht. Webhooks aus der Zeit vor dieser Einstellung senden weiter eine kurze Vorschau, bis du sie ausschaltest.",
