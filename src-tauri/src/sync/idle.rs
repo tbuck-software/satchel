@@ -19,7 +19,7 @@ use futures::FutureExt;
 use sqlx::SqlitePool;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, Mutex, Notify};
+use tokio::sync::{mpsc, watch, Mutex, Notify};
 
 use crate::events::bus::EventBus;
 use crate::providers::imap::ImapProvider;
@@ -92,6 +92,31 @@ where
 /// The consumer deliberately outlives a single IDLE round, so nothing else
 /// would end it on logout, account removal or a reconnect loop.
 struct ConsumerTask(JoinHandle<()>);
+
+/// A running account supervisor and the way to ask it to stop.
+struct ActiveAccount {
+    handle: JoinHandle<()>,
+    shutdown: watch::Sender<bool>,
+}
+
+type ActiveAccounts = Arc<Mutex<HashMap<String, ActiveAccount>>>;
+
+/// How long a stopping supervisor gets to end its IDLE with DONE and LOGOUT
+/// before the task is aborted.
+const SUPERVISOR_STOP_GRACE: Duration = Duration::from_secs(8);
+
+/// Ask the supervisor to stop, then abort it if it has not by the deadline.
+async fn stop_account(entry: ActiveAccount) {
+    stop_account_within(entry, SUPERVISOR_STOP_GRACE).await;
+}
+
+async fn stop_account_within(entry: ActiveAccount, grace: Duration) {
+    let _ = entry.shutdown.send(true);
+    let mut handle = entry.handle;
+    if tokio::time::timeout(grace, &mut handle).await.is_err() {
+        handle.abort();
+    }
+}
 
 impl Drop for ConsumerTask {
     fn drop(&mut self) {
@@ -173,7 +198,7 @@ pub fn spawn_idle_supervisors(
 ) -> IdleControl {
     let (tx, mut rx) = mpsc::unbounded_channel::<IdleCommand>();
     let control = IdleControl { sender: tx.clone() };
-    let active: Arc<Mutex<HashMap<String, JoinHandle<()>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active: ActiveAccounts = Arc::new(Mutex::new(HashMap::new()));
 
     let pool_root = pool.clone();
     let app_root = app.clone();
@@ -212,11 +237,10 @@ pub fn spawn_idle_supervisors(
                     match load_account(&pool_root, &account_id).await {
                         Ok(Some(account)) => {
                             // If a task is already running for this account, restart it.
-                            let mut map = active_root.lock().await;
-                            if let Some(handle) = map.remove(&account.id) {
-                                handle.abort();
+                            let previous = active_root.lock().await.remove(&account.id);
+                            if let Some(previous) = previous {
+                                stop_account(previous).await;
                             }
-                            drop(map);
                             spawn_account_task(
                                 &active_root,
                                 pool_root.clone(),
@@ -235,9 +259,9 @@ pub fn spawn_idle_supervisors(
                     }
                 }
                 IdleCommand::RemoveAccount(account_id) => {
-                    let mut map = active_root.lock().await;
-                    if let Some(handle) = map.remove(&account_id) {
-                        handle.abort();
+                    let previous = active_root.lock().await.remove(&account_id);
+                    if let Some(previous) = previous {
+                        stop_account(previous).await;
                     }
                 }
             }
@@ -274,7 +298,7 @@ async fn load_account(pool: &SqlitePool, account_id: &str) -> Result<Option<Acco
 }
 
 async fn spawn_account_task(
-    active: &Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    active: &ActiveAccounts,
     pool: SqlitePool,
     app: AppHandle,
     events: Arc<EventBus>,
@@ -283,13 +307,20 @@ async fn spawn_account_task(
     let id = account.id.clone();
     let id_for_handle = id.clone();
     let map_handle = active.clone();
+    let (shutdown, stop) = watch::channel(false);
     let handle = tauri::async_runtime::spawn(async move {
-        supervise_account(pool, app, events, account).await;
+        supervise_account(pool, app, events, account, stop).await;
+        // Only remove our own entry: a replacement may already hold the slot.
         let mut map = map_handle.lock().await;
-        map.remove(&id_for_handle);
+        if map
+            .get(&id_for_handle)
+            .is_some_and(|entry| entry.shutdown.is_closed())
+        {
+            map.remove(&id_for_handle);
+        }
     });
     let mut map = active.lock().await;
-    map.insert(id, handle);
+    map.insert(id, ActiveAccount { handle, shutdown });
 }
 
 async fn reload_supervisor_account(
@@ -304,9 +335,13 @@ async fn supervise_account(
     app: AppHandle,
     events: Arc<EventBus>,
     account: AccountRow,
+    shutdown: watch::Receiver<bool>,
 ) {
     let mut backoff_secs: u64 = 10;
     loop {
+        if *shutdown.borrow() {
+            return;
+        }
         let account = match reload_supervisor_account(&pool, &account).await {
             Ok(Some(account)) => account,
             Ok(None) => return,
@@ -316,11 +351,14 @@ async fn supervise_account(
                 continue;
             }
         };
-        let result = AssertUnwindSafe(run_account_loop(&pool, &app, &events, &account))
+        let result = AssertUnwindSafe(run_account_loop(&pool, &app, &events, &account, &shutdown))
             .catch_unwind()
             .await;
         match result {
             Ok(Ok(())) => {
+                if *shutdown.borrow() {
+                    return;
+                }
                 tracing::warn!(account = %account.email, "idle: account loop ended; restarting");
                 backoff_secs = 10;
                 tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
@@ -353,6 +391,7 @@ async fn run_account_loop(
     app: &AppHandle,
     events: &Arc<EventBus>,
     account: &AccountRow,
+    shutdown: &watch::Receiver<bool>,
 ) -> Result<(), String> {
     let outcome = crate::utils::oauth::refresh_account_config_reporting(
         pool,
@@ -421,7 +460,10 @@ async fn run_account_loop(
                 if rejected {
                     return Ok(());
                 }
-                match provider.idle("INBOX", on_event.clone()).await {
+                match provider
+                    .idle_until_shutdown("INBOX", on_event.clone(), shutdown.clone())
+                    .await
+                {
                     Ok(()) => return Ok(()),
                     Err(err) => {
                         // IDLE is optional in IMAP. Some otherwise healthy
@@ -790,5 +832,45 @@ mod tests {
         let accounts = load_accounts(&pool).await.expect("load accounts");
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].config, "enc:v1:unreadable");
+    }
+
+    fn active(
+        task: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> (ActiveAccount, watch::Receiver<bool>) {
+        let (shutdown, stop) = watch::channel(false);
+        let handle = JoinHandle::Tokio(tokio::spawn(task));
+        (ActiveAccount { handle, shutdown }, stop)
+    }
+
+    #[tokio::test]
+    async fn a_stopping_supervisor_gets_to_finish_its_goodbye() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        let (cell, mut stop) = {
+            let (shutdown, stop) = watch::channel(false);
+            (shutdown, stop)
+        };
+        let handle = JoinHandle::Tokio(tokio::spawn(async move {
+            let _ = stop.wait_for(|stop| *stop).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            done.store(true, Ordering::SeqCst);
+        }));
+        let entry = ActiveAccount {
+            handle,
+            shutdown: cell,
+        };
+        stop_account_within(entry, Duration::from_secs(5)).await;
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "DONE and LOGOUT ran to the end"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_supervisor_that_ignores_the_stop_is_aborted_after_the_grace() {
+        let (entry, _stop) = active(std::future::pending());
+        let started = tokio::time::Instant::now();
+        stop_account_within(entry, Duration::from_millis(100)).await;
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
