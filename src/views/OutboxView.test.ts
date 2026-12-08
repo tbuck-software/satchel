@@ -368,7 +368,7 @@ describe('OutboxView', () => {
     expect(wrapper.get('.detail').text()).toContain('Sent folder missing');
 
     await detailDiscard.trigger('click');
-    expect(confirm.state.pending?.body).toContain('the only copy');
+    expect(confirm.state.pending?.body).toContain("provider's Sent folder");
     expect(confirm.state.pending?.tone).toBe('danger');
     expect(harness.outbox!.cancel).not.toHaveBeenCalled();
     confirm.answer(false);

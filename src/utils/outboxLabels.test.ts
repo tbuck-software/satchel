@@ -74,7 +74,7 @@ describe('outboxActionLabel', () => {
     const held = 'backend.errors.sentCopyUnverified';
     expect(outboxActionCanBeCancelled('remote_mutation', 'failed', 'append_sent', held)).toBe(true);
     expect(syncActionDiscardHintKey('remote_mutation', 'append_sent', held)).toBe('outbox.unverifiedSentCopyHint');
-    expect(outboxRetryLabel('remote_mutation', 'failed', held)).toBe('File again');
+    expect(outboxRetryLabel('remote_mutation', 'failed', held)).toBe('File again (may duplicate)');
   });
 });
 
