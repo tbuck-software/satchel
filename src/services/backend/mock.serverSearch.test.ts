@@ -65,7 +65,7 @@ it('asks no provider for what it cannot state or what dropped a condition', asyn
 it('decides eligibility before the simulated network failure', async () => {
   window.history.replaceState({}, '', '/?mockServerSearch=1&mockServerSearchFailure=acc-server-other');
   const search = (query: string) => sendCommand<BackendServerSearchHit[]>('server_search', { input: { account_id: 'acc-server-other', query } });
-  expect(await search('needle account:work')).toEqual([]);
+  expect(await search('needle account:nowhere')).toEqual([]);
   expect(await search('needle (is:read OR is:unread)')).toEqual([]);
   await expect(search('needle')).rejects.toThrow('network is unreachable');
 });
