@@ -8,10 +8,19 @@ const backend = vi.hoisted(() => ({
   backendEnableApiServerRules: vi.fn(),
   backendDisableApiServerRules: vi.fn(),
   backendSyncApiServerRules: vi.fn(),
+  backendResolveApiServerRule: vi.fn(),
+  backendSupportsNativeCommands: vi.fn(() => false),
   backendOauthStatus: vi.fn(),
 }));
 const store = vi.hoisted(() => ({ startReauth: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
+const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>(), unlisten: vi.fn() }));
+vi.mock('@/services/appEvents', () => ({
+  listenToBackend: async (name: string, handler: () => void) => {
+    events.handlers.set(name, handler);
+    return events.unlisten;
+  },
+}));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => store }));
 
 const SETTINGS = 'https://www.googleapis.com/auth/gmail.settings.basic';
@@ -20,7 +29,7 @@ function api(overrides: Record<string, unknown> = {}) {
   return {
     account_id: 'acc', display_name: 'Work', email: 'me@example.com', provider: 'gmail',
     enabled: false, syncing: false, synced_rule_count: 0, last_sync_at: null, last_error: null,
-    forward_addresses: [], foreign_rules: [], ...overrides,
+    cleanup_pending: false, conflicts: [], foreign_rules: [], ...overrides,
   };
 }
 
@@ -34,6 +43,8 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  events.handlers.clear();
+  backend.backendSupportsNativeCommands.mockReturnValue(false);
 });
 
 it('asks for the extra permission before the first server rule, then turns them on', async () => {
@@ -87,7 +98,6 @@ it('lists the rules the provider holds read-only and marks what Satchel cannot s
   backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
   backend.backendGetServerRulesOverview.mockResolvedValue(overview(api({
     enabled: true, last_sync_at: '2026-12-01T10:00:00Z', synced_rule_count: 2,
-    forward_addresses: ['me@home.test'],
     foreign_rules: [{
       remote_id: 'f1', name: null, enabled: true,
       conditions: [
@@ -101,7 +111,7 @@ it('lists the rules the provider holds read-only and marks what Satchel cannot s
   const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
   await flushPromises();
   expect(wrapper.text()).toContain('2 rules run at the provider');
-  expect(wrapper.text()).toContain('me@home.test');
+  expect(wrapper.text()).not.toContain('me@home.test');
   const foreign = wrapper.get('[data-testid="api-rules-foreign"]');
   expect(foreign.text()).toContain('From: boss@x.test');
   expect(foreign.text()).toContain('Has an attachment');
@@ -110,4 +120,65 @@ it('lists the rules the provider holds read-only and marks what Satchel cannot s
   expect(foreign.text()).toContain('cannot be a Satchel rule');
   // Read-only: nothing here deletes or edits them.
   expect(foreign.findAll('button')).toHaveLength(0);
+});
+
+it('says a cleanup is pending until the provider confirmed it', async () => {
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  backend.backendGetServerRulesOverview.mockResolvedValue(overview(api({
+    enabled: false, cleanup_pending: true, last_error: 'backend.errors.serverRules.scopeMissing',
+  })));
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  expect(wrapper.get('[data-testid="api-rules-status"]').text()).not.toBe('Off');
+  expect(wrapper.find('[data-testid="api-rules-cleanup"]').exists()).toBe(true);
+});
+
+it('offers restore and release for a copy changed at the provider', async () => {
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  const drifted = api({
+    enabled: true, last_sync_at: '2026-12-01T10:00:00Z',
+    conflicts: [{ rule_id: 'r1', rule_name: 'Billing', kind: 'drifted' }],
+  });
+  backend.backendGetServerRulesOverview.mockResolvedValue(overview(drifted));
+  backend.backendResolveApiServerRule.mockResolvedValue(overview(api({ enabled: true, last_sync_at: '2026-12-01T10:00:00Z' })));
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  const conflicts = wrapper.get('[data-testid="api-rules-conflicts"]');
+  expect(conflicts.text()).toContain('Billing');
+  await button(wrapper, "Restore Satchel's version").trigger('click');
+  await flushPromises();
+  expect(backend.backendResolveApiServerRule).toHaveBeenCalledWith('acc', 'r1', 'restore');
+  expect(wrapper.find('[data-testid="api-rules-conflicts"]').exists()).toBe(false);
+});
+
+it('offers only release for a copy it cannot tell from a stranger\'s', async () => {
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  backend.backendGetServerRulesOverview.mockResolvedValue(overview(api({
+    enabled: true, last_sync_at: '2026-12-01T10:00:00Z',
+    conflicts: [{ rule_id: 'r1', rule_name: null, kind: 'unresolved' }],
+  })));
+  backend.backendResolveApiServerRule.mockResolvedValue(overview(api({ enabled: true, last_sync_at: '2026-12-01T10:00:00Z' })));
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  const labels = wrapper.get('[data-testid="api-rules-conflicts"]').findAll('button').map((entry) => entry.text());
+  expect(labels).toHaveLength(1);
+  await wrapper.get('[data-testid="api-rules-conflicts"] button').trigger('click');
+  await flushPromises();
+  expect(backend.backendResolveApiServerRule).toHaveBeenCalledWith('acc', 'r1', 'release');
+});
+
+it('reads the outcome when the worker announces it, without polling', async () => {
+  backend.backendSupportsNativeCommands.mockReturnValue(true);
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  backend.backendGetServerRulesOverview
+    .mockResolvedValueOnce(overview(api({ enabled: true, syncing: true })))
+    .mockResolvedValue(overview(api({ enabled: true, last_sync_at: '2026-12-01T10:00:00Z' })));
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  expect(wrapper.get('[data-testid="api-rules-status"]').text()).toBe('Syncing');
+  events.handlers.get('server-rules:changed')!();
+  await flushPromises();
+  expect(wrapper.get('[data-testid="api-rules-status"]').text()).toBe('Active');
+  wrapper.unmount();
+  expect(events.unlisten).toHaveBeenCalled();
 });

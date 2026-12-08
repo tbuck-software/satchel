@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   backendDisableApiServerRules,
   backendEnableApiServerRules,
   backendGetServerRulesOverview,
   backendOauthStatus,
+  backendResolveApiServerRule,
+  backendSupportsNativeCommands,
   backendSyncApiServerRules,
   type BackendApiRulesAccount,
   type BackendRuleFact,
   type BackendServerRulesOverview,
 } from '@/services/backend';
+import { listenToBackend } from '@/services/appEvents';
 import { useAccountsStore } from '@/stores/accounts';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { hasOptionalGrant } from '@/utils/oauthGrants';
@@ -18,7 +21,7 @@ import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 
 /**
- * Server rules of a Gmail or Outlook account (ADR 0025): Satchel's rules run
+ * Server rules of a Gmail or Outlook account (ADR 0026): Satchel's rules run
  * as Gmail filters or Outlook inbox rules, so they also work while Satchel is
  * closed. Rules the provider holds that Satchel did not create are listed,
  * not touched.
@@ -33,6 +36,7 @@ const granted = ref<boolean | null>(null);
 const busy = ref(false);
 const error = ref('');
 
+/** The provider's last answer is the account's, also while the section is off. */
 const state = computed<BackendApiRulesAccount | null>(
   () => overview.value?.api_accounts.find((entry) => entry.account_id === props.accountId) ?? null,
 );
@@ -43,8 +47,9 @@ const otherError = computed(() => (state.value?.last_error && !needsPermission.v
 
 const status = computed(() => {
   const current = state.value;
-  if (!current?.enabled) return { label: t('settings.apiRules.status.off'), tone: 'muted' };
   if (needsPermission.value) return { label: t('settings.apiRules.status.permission'), tone: 'attention' };
+  if (current?.cleanup_pending) return { label: t('settings.apiRules.status.cleanup'), tone: 'attention' };
+  if (!current?.enabled) return { label: t('settings.apiRules.status.off'), tone: 'muted' };
   if (current.last_error) return { label: t('settings.apiRules.status.failed'), tone: 'attention' };
   if (current.syncing || !current.last_sync_at) return { label: t('settings.apiRules.status.syncing'), tone: 'available' };
   return { label: t('settings.apiRules.status.active'), tone: 'active' };
@@ -94,6 +99,14 @@ async function turnOn() {
   await run(() => backendEnableApiServerRules(props.accountId));
 }
 
+/** A copy changed at the provider, or one Satchel cannot tell from a stranger's. */
+function conflictText(conflict: BackendApiRulesAccount['conflicts'][number]): string {
+  const rule = conflict.rule_name ?? t('settings.apiRules.deletedRule');
+  return conflict.kind === 'unresolved'
+    ? t('settings.apiRules.conflictUnresolved', { rule })
+    : t('settings.apiRules.conflictDrifted', { rule });
+}
+
 async function grantAndSync() {
   if (busy.value || !(await grant())) return;
   await run(() => backendSyncApiServerRules(props.accountId));
@@ -105,7 +118,16 @@ function factLabel(fact: BackendRuleFact): string {
   return fact.value ? `${label}: ${fact.value}` : label;
 }
 
-onMounted(load);
+let unlisten: (() => void) | undefined;
+
+onMounted(async () => {
+  await load();
+  // The worker finishing is announced; the open screen reads the outcome then.
+  if (!backendSupportsNativeCommands()) return;
+  unlisten = await listenToBackend('server-rules:changed', () => void load());
+});
+
+onBeforeUnmount(() => unlisten?.());
 </script>
 
 <template>
@@ -121,21 +143,25 @@ onMounted(load);
             {{ $t('settings.apiRules.synced', { count: state.synced_rule_count }) }}
             · {{ $t('settings.apiRules.lastSync', { time: d(new Date(state.last_sync_at), 'dateTime') }) }}
           </span>
-          <span v-if="otherError" role="alert" class="error">{{ otherError }}</span>
+          <span v-if="otherError" role="alert" class="error" data-testid="api-rules-error">{{ otherError }}</span>
           <span class="hint">
             {{ provider === 'gmail' ? $t('settings.apiRules.gmailHint') : $t('settings.apiRules.outlookHint') }}
           </span>
-          <span v-if="provider === 'gmail' && state.enabled" class="hint">
-            {{ state.forward_addresses.length > 0
-              ? $t('settings.apiRules.forwardsVerified', { addresses: state.forward_addresses.join(', ') })
-              : $t('settings.apiRules.forwardsNone') }}
+          <span v-if="state.enabled" class="hint">{{ $t('settings.apiRules.chooseHint') }}</span>
+          <span v-if="state.cleanup_pending" class="hint" data-testid="api-rules-cleanup">
+            {{ $t('settings.apiRules.cleanupDetail') }}
           </span>
         </div>
         <div class="actions">
           <AppButton v-if="!state.enabled" size="sm" variant="primary" :disabled="busy" @click="void turnOn()">
             {{ $t('settings.apiRules.turnOn') }}
           </AppButton>
-          <AppButton v-if="state.enabled" size="sm" :disabled="busy" @click="void run(() => backendSyncApiServerRules(accountId))">
+          <AppButton
+            v-if="state.enabled || state.cleanup_pending"
+            size="sm"
+            :disabled="busy"
+            @click="void run(() => backendSyncApiServerRules(accountId))"
+          >
             {{ $t('settings.apiRules.syncNow') }}
           </AppButton>
           <AppButton v-if="state.enabled" size="sm" :disabled="busy" @click="void run(() => backendDisableApiServerRules(accountId))">
@@ -157,6 +183,31 @@ onMounted(load);
             </AppButton>
           </template>
         </AppBanner>
+      </div>
+
+      <div v-if="state.conflicts.length > 0" class="setting-row setting-row--single foreign" data-testid="api-rules-conflicts">
+        <div class="setting-info">
+          <span class="setting-label">{{ $t('settings.apiRules.conflictsTitle') }}</span>
+          <span class="hint">{{ $t('settings.apiRules.conflictsHint') }}</span>
+        </div>
+        <ul class="foreign-list">
+          <li v-for="conflict in state.conflicts" :key="conflict.rule_id" class="foreign-item">
+            <span>{{ conflictText(conflict) }}</span>
+            <div class="actions">
+              <AppButton
+                v-if="conflict.kind === 'drifted'"
+                size="sm"
+                :disabled="busy"
+                @click="void run(() => backendResolveApiServerRule(accountId, conflict.rule_id, 'restore'))"
+              >{{ $t('settings.apiRules.restore') }}</AppButton>
+              <AppButton
+                size="sm"
+                :disabled="busy"
+                @click="void run(() => backendResolveApiServerRule(accountId, conflict.rule_id, 'release'))"
+              >{{ $t('settings.apiRules.release') }}</AppButton>
+            </div>
+          </li>
+        </ul>
       </div>
 
       <div v-if="state.enabled && state.foreign_rules.length > 0" class="setting-row setting-row--single foreign" data-testid="api-rules-foreign">
@@ -203,7 +254,7 @@ onMounted(load);
 .error { color: var(--accent-red); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
 .badge {
-  padding: 2px 7px;
+  padding: var(--space-2xs) var(--space-1-5);
   border-radius: var(--radius-full);
   background: var(--bg-overlay);
   color: var(--text-tertiary);
@@ -226,7 +277,7 @@ onMounted(load);
 .facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
 .facts-kicker { color: var(--text-tertiary); font-size: var(--font-size-2xs); text-transform: uppercase; }
 .fact {
-  padding: 1px 7px;
+  padding: var(--space-2xs) var(--space-1-5);
   border-radius: var(--radius-full);
   background: var(--bg-overlay);
   color: var(--text-secondary);

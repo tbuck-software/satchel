@@ -1,4 +1,5 @@
 // Generated from Rust. Run pnpm ipc:generate.
+import type { ApiRuleConflictDto } from "./ApiRuleConflictDto";
 import type { ForeignRuleDto } from "./ForeignRuleDto";
 export type ApiRulesAccountDto = {
     account_id: string;
@@ -21,8 +22,13 @@ export type ApiRulesAccountDto = {
      */
     last_error: string | null;
     /**
-     * Gmail: the verified forwarding addresses.
+     * Turned off, but the provider has not confirmed that every copy is
+     * gone.
      */
-    forward_addresses: Array<string>;
+    cleanup_pending: boolean;
+    /**
+     * Copies that need the person: changed at the provider, or unclear.
+     */
+    conflicts: Array<ApiRuleConflictDto>;
     foreign_rules: Array<ForeignRuleDto>;
 };

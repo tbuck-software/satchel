@@ -10,7 +10,7 @@ import { invoke } from './core';
 export type BackendServerRulesOverview = WireServerRulesOverviewDto;
 export type BackendServerRulesAccount = WireServerRulesAccountDto;
 export type BackendRulePlacement = WireRulePlacementDto;
-/** A Gmail or Outlook account whose rules can run on the provider (ADR 0025). */
+/** A Gmail or Outlook account whose rules can run on the provider (ADR 0026). */
 export type BackendApiRulesAccount = WireApiRulesAccountDto;
 /** A rule the provider holds that Satchel did not create. */
 export type BackendForeignRule = WireForeignRuleDto;
@@ -82,4 +82,17 @@ export async function backendDisableApiServerRules(accountId: string): Promise<B
 /** Sync again now, after a failure or to read the provider's rules anew. */
 export async function backendSyncApiServerRules(accountId: string): Promise<BackendServerRulesOverview> {
   return invoke<BackendServerRulesOverview>('sync_api_server_rules', { accountId });
+}
+
+/**
+ * Decide about a copy at the provider that needs the person: `restore` puts
+ * Satchel's version back, `release` stops managing it and leaves the rule as
+ * it is there.
+ */
+export async function backendResolveApiServerRule(
+  accountId: string,
+  ruleId: string,
+  resolution: 'restore' | 'release',
+): Promise<BackendServerRulesOverview> {
+  return invoke<BackendServerRulesOverview>('resolve_api_server_rule', { accountId, ruleId, resolution });
 }

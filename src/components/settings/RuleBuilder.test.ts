@@ -121,6 +121,33 @@ it('marks each active rule as running on the server or staying local, with the r
   expect(badges[1]!.attributes('title')).toBe('“Set status on this device” exists only in Satchel.');
 });
 
+it('offers the provider run only where the rule maps, and says why otherwise', async () => {
+  backend.backendListRules.mockResolvedValue([
+    { id: 'ok', name: 'Billing', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['mark_read'] },
+    { id: 'no', name: 'Forwarder', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['forward:me@home.test'] },
+  ]);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [],
+    api_accounts: [],
+    rules: [
+      { rule_id: 'ok', server_account_ids: [], local_reason: null, pending: false, api_eligible: true, api_unsupported: null, conflicts: [], errors: [] },
+      { rule_id: 'no', server_account_ids: [], local_reason: null, pending: false, api_eligible: true,
+        api_unsupported: { kind: 'action', detail: 'forward' }, conflicts: [], errors: [] },
+    ],
+  });
+  backend.backendUpsertRule.mockResolvedValue({});
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  const choices = wrapper.findAll('[data-testid="rule-server-choice"]');
+  expect(choices).toHaveLength(2);
+  expect(choices[0]!.get('input').attributes('disabled')).toBeUndefined();
+  expect(choices[1]!.get('input').attributes('disabled')).toBeDefined();
+  expect(choices[1]!.get('[data-testid="rule-server-unsupported"]').text()).not.toBe('');
+  await choices[0]!.get('input').setValue(true);
+  await flushPromises();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'ok', run_on_server: true }));
+});
+
 it('shows no placement badges while no account has server rules on', async () => {
   backend.backendListRules.mockResolvedValue([
     { id: 'r', name: 'Any', priority: 0, is_active: true, trigger_config: { from_contains: 'x' }, actions: ['mark_read'] },

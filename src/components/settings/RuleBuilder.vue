@@ -216,11 +216,43 @@ function accountName(id: string): string {
 
 /** What the provider said about a rule it refused, per account. */
 function serverErrors(rule: BackendRule): string[] {
-  const placement = serverRules.value?.rules.find((entry) => entry.rule_id === rule.id);
+  const placement = placementOf(rule);
   return (placement?.errors ?? []).map((entry) => t('settings.rules.placement.refused', {
     account: accountName(entry.account_id),
-    reason: backendErrorLabel({ key: entry.message_key }),
+    reason: entry.message_key === 'backend.errors.serverRules.remoteRejected'
+      ? t('settings.rules.placement.refusedByProvider')
+      : t('settings.rules.placement.refusedRetry'),
   }));
+}
+
+/** A copy at the provider that needs a decision, per account. */
+function serverConflicts(rule: BackendRule): string[] {
+  return (placementOf(rule)?.conflicts ?? []).map((entry) => t(
+    entry.kind === 'unresolved'
+      ? 'settings.rules.placement.conflictUnresolved'
+      : 'settings.rules.placement.conflictDrifted',
+    { account: accountName(entry.account_id) },
+  ));
+}
+
+function placementOf(rule: BackendRule): Placement | undefined {
+  return serverRules.value?.rules.find((entry) => entry.rule_id === rule.id);
+}
+
+/** Why the rule cannot also run at the provider, or null when it can. */
+function serverUnsupported(rule: BackendRule): string | null {
+  const reason = placementOf(rule)?.api_unsupported;
+  return reason ? reasonText(reason) : null;
+}
+
+async function toggleRunOnServer(rule: BackendRule, next: boolean) {
+  try {
+    await backendUpsertRule({ ...ruleInput(rule), run_on_server: next });
+    await load();
+    refreshPlacementsSoon();
+  } catch (err) {
+    error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
+  }
 }
 
 interface RuleBadge { server: boolean; label: string; title: string }
@@ -252,8 +284,8 @@ function localReason(placement: Placement | undefined): string {
 
 function reasonText(reason: LocalReason): string {
   if (reason.kind === 'folder') return t('settings.ruleActions.reasonFolder');
-  if (reason.kind === 'action' && reason.detail === 'forward_unverified') {
-    return t('settings.rules.placement.reasonForwardUnverified');
+  if (reason.kind === 'action' && (reason.detail === 'forward' || reason.detail === 'forward_no_copy')) {
+    return t('settings.rules.placement.reasonForwardLocal');
   }
   if (reason.kind === 'action') {
     const kind = reason.detail as ActionKind | null;
@@ -265,6 +297,10 @@ function reasonText(reason: LocalReason): string {
   }
   if (reason.kind === 'condition' && reason.detail === 'any') return t('settings.rules.placement.reasonAnyCondition');
   if (reason.kind === 'condition' && reason.detail === 'characters') return t('settings.rules.placement.reasonCharacters');
+  if (reason.kind === 'condition' && reason.detail === 'substring') return t('settings.rules.placement.reasonSubstring');
+  if (reason.kind === 'condition' && reason.detail === 'recipient') return t('settings.rules.placement.reasonRecipient');
+  if (reason.kind === 'condition' && reason.detail === 'body') return t('settings.rules.placement.reasonBody');
+  if (reason.kind === 'condition' && reason.detail === 'overlap') return t('settings.rules.placement.reasonOverlap');
   if (reason.kind === 'condition') return t('settings.rules.placement.reasonCondition');
   return t('settings.rules.placement.reasonOther');
 }
@@ -342,6 +378,7 @@ function ruleInput(rule: BackendRule) {
     is_active: rule.is_active,
     priority: rule.priority,
     account_id: rule.account_id,
+    run_on_server: rule.run_on_server,
   };
 }
 
@@ -474,6 +511,7 @@ async function save() {
       is_active: active.value,
       priority: priority.value,
       account_id: ruleAccount.value || null,
+      run_on_server: rules.value.find((rule) => rule.id === editingId.value)?.run_on_server ?? false,
     });
     editorOpen.value = false;
     notice.value = t('settings.rules.saved');
@@ -601,9 +639,21 @@ onMounted(() => {
             <span class="flow-kicker action">{{ $t('settings.rules.then') }}</span>
             <span class="flow-copy">{{ parseActions(rule.actions).map(actionSummary).join(' · ') || $t('settings.rules.noAction') }}</span>
           </div>
+          <div v-if="placementOf(rule)?.api_eligible && rule.is_active" class="rule-server" data-testid="rule-server-choice">
+            <ToggleSwitch
+              :model-value="rule.run_on_server"
+              :disabled="!rule.run_on_server && serverUnsupported(rule) !== null"
+              @update:model-value="(next: boolean) => void toggleRunOnServer(rule, next)"
+            >{{ $t('settings.rules.runOnServer') }}</ToggleSwitch>
+            <span v-if="serverUnsupported(rule)" class="field-hint" data-testid="rule-server-unsupported">{{ serverUnsupported(rule) }}</span>
+            <span v-else class="field-hint">{{ $t('settings.rules.runOnServerHint') }}</span>
+          </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
             <AppButton size="sm" @click="void resumeForwarding(rule)">{{ $t('settings.ruleActions.forwardResume') }}</AppButton>
+          </p>
+          <p v-for="conflict in serverConflicts(rule)" :key="conflict" role="alert" class="rule-notice" data-testid="rule-server-conflict">
+            {{ conflict }}
           </p>
           <p v-for="refusal in serverErrors(rule)" :key="refusal" role="alert" class="rule-notice" data-testid="rule-server-error">
             {{ refusal }}
@@ -743,6 +793,7 @@ onMounted(() => {
 
 <style scoped>
 .rules-section { display: grid; gap: 16px; }
+.rule-server { display: grid; gap: var(--space-xs); justify-items: start; }
 .rules-empty :deep(.empty) {
   padding: var(--space-sm) var(--space-md) 0;
 }
