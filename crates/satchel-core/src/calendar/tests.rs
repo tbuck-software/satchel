@@ -1303,108 +1303,6 @@ async fn series_raw(pool: &SqlitePool) -> String {
         .unwrap()
 }
 
-/// A CalDAV server that answers each request with the next status and keeps the requests.
-async fn dav_recorder(
-    statuses: Vec<u16>,
-) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/", listener.local_addr().unwrap());
-    let log: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
-    let seen = log.clone();
-    tokio::spawn(async move {
-        for status in statuses {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            let mut bytes = Vec::new();
-            loop {
-                let mut buffer = [0; 4096];
-                let count = socket.read(&mut buffer).await.unwrap_or(0);
-                if count == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buffer[..count]);
-                if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
-                    let length = headers
-                        .lines()
-                        .find_map(|line| {
-                            line.strip_prefix("content-length:")
-                                .map(|value| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if bytes.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-            }
-            seen.lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&bytes).to_string());
-            let response = format!(
-                "HTTP/1.1 {status} Result\r\nETag: \"v2\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let _ = socket.write_all(response.as_bytes()).await;
-        }
-    });
-    (address, log)
-}
-
-/// The series of `series_input` as a CalDAV resource in `<server>work/`.
-async fn remote_series(pool: &SqlitePool, server: &str, input: EventInput) {
-    save_event(pool, &SyncQueue::new(), input).await.unwrap();
-    let config = crate::accounts::encrypt_account_config(
-        "a",
-        &serde_json::json!({"caldav": {"server": server, "username": "test", "password": "test"}})
-            .to_string(),
-    )
-    .unwrap();
-    sqlx::query("UPDATE accounts SET config = ? WHERE id = 'a'")
-        .bind(config)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE calendar_events SET source = 'caldav', remote_href = ?, remote_etag = '\"v1\"', collection_href = ?")
-        .bind(format!("{server}work/series.ics"))
-        .bind(format!("{server}work/"))
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn a_caldav_series_is_never_split_and_nothing_reaches_the_server() {
-    let pool = pool().await;
-    let (server, log) = dav_recorder(vec![]).await;
-    remote_series(&pool, &server, series_input(4)).await;
-    let before = series_raw(&pool).await;
-    let events = listed(&pool).await;
-    let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
-    edit.title = "Renamed".into();
-    assert!(matches!(
-        save_event(&pool, &SyncQueue::new(), edit).await,
-        Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported"
-        ))
-    ));
-    assert!(matches!(
-        delete_event(
-            &pool,
-            &SyncQueue::new(),
-            &events[1].id,
-            Some(RecurrenceScope::Following)
-        )
-        .await,
-        Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported"
-        ))
-    ));
-    assert!(log.lock().unwrap().is_empty());
-    assert_eq!(series_raw(&pool).await, before);
-    assert_eq!(listed(&pool).await.len(), 4);
-}
-
 #[tokio::test]
 async fn a_single_event_scope_never_reaches_the_series_master() {
     let pool = pool().await;
@@ -1710,9 +1608,6 @@ async fn a_provider_series_master_is_only_changed_or_deleted_as_a_whole() {
             let error = delete_event(&pool, &queue, &id, scope).await.unwrap_err();
             let expected = match scope {
                 None => "backend.errors.calendarScopeRequired",
-                Some(RecurrenceScope::Following) => {
-                    "backend.errors.calendarFollowingRemoteUnsupported"
-                }
                 _ => "backend.errors.calendarOccurrenceInvalid",
             };
             assert!(

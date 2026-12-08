@@ -121,6 +121,7 @@
         "noAccount": "No account available.",
         "eventCreated": "Event created.",
         "eventUpdated": "Event updated.",
+        "splitReverted": "The change to “{name}” and the following events was undone.",
         "saveFailed": "Saving failed: {error}",
         "imported": "Imported: {name}",
         "importFailed": "Import failed: {error}"
@@ -760,6 +761,7 @@
         "noAccount": "Kein Account verfügbar.",
         "eventCreated": "Termin erstellt.",
         "eventUpdated": "Termin aktualisiert.",
+        "splitReverted": "Die Änderung an „{name}“ und den folgenden Terminen wurde zurückgenommen.",
         "saveFailed": "Speichern fehlgeschlagen: {error}",
         "imported": "Importiert: {name}",
         "importFailed": "Import fehlgeschlagen: {error}"

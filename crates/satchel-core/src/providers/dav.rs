@@ -719,7 +719,7 @@ pub async fn put_calendar_event(
 
 /// Why a DAV write was refused, as far as the caller can act on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DavWriteError {
+pub(crate) enum DavWriteError {
     /// 412: the ETag (or `If-None-Match: *`) precondition failed.
     PreconditionFailed,
     /// 404/410: the resource is gone.
@@ -813,6 +813,103 @@ async fn dav_delete(
         _ => Err(DavWriteError::Other(
             dav_status_error("CalDAV delete", response).await,
         )),
+    }
+}
+
+/// Single calendar resources by href, for a series split (ADR 0028).
+pub(crate) struct CalendarObjects {
+    client: reqwest::Client,
+    config: DavConfig,
+}
+
+impl CalendarObjects {
+    /// `None` when the account has no CalDAV service.
+    pub(crate) fn connect(
+        config_json: &crate::accounts::AccountConfig,
+    ) -> Result<Option<Self>, String> {
+        let Some(config) = parse_groupware_config(config_json).caldav else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            client: dav_client()?,
+            config,
+        }))
+    }
+
+    fn url(&self, href: &str) -> Result<Url, DavWriteError> {
+        let server =
+            Url::parse(&self.config.server).map_err(|err| DavWriteError::Other(err.to_string()))?;
+        resolve_dav_href(&server, href).map_err(DavWriteError::Other)
+    }
+
+    /// Where a new resource for `uid` goes in `collection`.
+    pub(crate) fn href_in(&self, collection: &str, uid: &str) -> Result<String, DavWriteError> {
+        let mut collection = self.url(collection)?;
+        if !collection.path().ends_with('/') {
+            let path = format!("{}/", collection.path());
+            collection.set_path(&path);
+        }
+        collection
+            .join(&format!("{}.ics", sanitize_path_component(uid)))
+            .map(|url| url.to_string())
+            .map_err(|err| DavWriteError::Other(err.to_string()))
+    }
+
+    /// The resource and its ETag; `None` once it is gone.
+    pub(crate) async fn get(
+        &self,
+        href: &str,
+    ) -> Result<Option<(String, Option<String>)>, DavWriteError> {
+        let failed = |err: reqwest::Error| DavWriteError::Other(format!("CalDAV read: {err}"));
+        let response = self
+            .client
+            .request(Method::GET, self.url(href)?)
+            .basic_auth(&self.config.username, Some(&self.config.password))
+            .send()
+            .await
+            .map_err(failed)?;
+        match response.status() {
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Ok(None),
+            StatusCode::FORBIDDEN => return Err(DavWriteError::Forbidden),
+            status if !status.is_success() => {
+                return Err(DavWriteError::Other(
+                    dav_status_error("CalDAV read", response).await,
+                ))
+            }
+            _ => {}
+        }
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        Ok(Some((response.text().await.map_err(failed)?, etag)))
+    }
+
+    /// PUT with `If-None-Match: *`.
+    pub(crate) async fn create(&self, href: &str, ics: &str) -> Result<(), DavWriteError> {
+        let url = self.url(href)?;
+        dav_put(&self.client, &self.config, &url, ics, true, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// PUT with `If-Match`.
+    pub(crate) async fn replace(
+        &self,
+        href: &str,
+        ics: &str,
+        etag: &str,
+    ) -> Result<(), DavWriteError> {
+        let url = self.url(href)?;
+        dav_put(&self.client, &self.config, &url, ics, false, Some(etag))
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn delete(&self, href: &str) -> Result<(), DavWriteError> {
+        let url = self.url(href)?;
+        dav_delete(&self.client, &self.config, &url, None).await
     }
 }
 

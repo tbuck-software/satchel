@@ -11,6 +11,7 @@ import type {
 import type { CalendarItem } from '@/utils/calendarGrid';
 import type { ConfirmRequest } from '@/composables/useConfirm';
 import { answerConfirms, type DialogStub } from '@/test/dialogs';
+import { useRecurrenceScope } from '@/composables/useRecurrenceScope';
 
 type InvitesHarness = {
   items: BackendCalendarInvite[];
@@ -25,6 +26,7 @@ type InvitesHarness = {
   deleteEvent: ReturnType<typeof vi.fn>;
   respond: ReturnType<typeof vi.fn>;
   importIcs: ReturnType<typeof vi.fn>;
+  takeSplitNotices: ReturnType<typeof vi.fn>;
 };
 
 type AccountsHarness = {
@@ -52,6 +54,7 @@ const harness = vi.hoisted(() => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
+    info: vi.fn(),
   },
 }));
 
@@ -280,6 +283,7 @@ function setupHarness() {
     deleteEvent: vi.fn().mockResolvedValue(undefined),
     respond: vi.fn().mockResolvedValue(undefined),
     importIcs: vi.fn().mockResolvedValue(makeInvite({ summary: 'Imported meeting' })),
+    takeSplitNotices: vi.fn().mockResolvedValue([]),
   }) as InvitesHarness;
 
   harness.accounts = reactive({
@@ -309,6 +313,7 @@ function setupHarness() {
 
   harness.toast.success.mockReset();
   harness.toast.error.mockReset();
+  harness.toast.info.mockReset();
   harness.ui.modalOpen = false;
   harness.ui.keySequenceHint = '';
   harness.settings.singleKeyShortcuts = true;
@@ -616,6 +621,40 @@ describe('CalendarView', () => {
 
       expect(harness.invites!.deleteEvent).toHaveBeenCalledOnce();
       expect(wrapper.find('[data-test="event-details"]').exists()).toBe(false);
+    });
+  });
+
+  describe('a series change across two server writes', () => {
+    async function deleteSeries(instance: number) {
+      harness.invites!.events = [{ ...makeEvent(), recurrence_instance: instance }];
+      const wrapper = render();
+      await wrapper.get('[data-test="select-item"]').trigger('click');
+      await nextTick();
+      await wrapper.get('[data-test="remove"]').trigger('click');
+      await flushPromises();
+    }
+
+    afterEach(() => useRecurrenceScope().answer(null));
+
+    it('reports a split that is still running as information and reloads', async () => {
+      harness.invites!.deleteEvent.mockRejectedValueOnce(new Error('backend.errors.calendarSplitPending'));
+      await deleteSeries(1);
+      harness.invites!.load.mockClear();
+      useRecurrenceScope().answer('following');
+      await flushPromises();
+      expect(harness.invites!.deleteEvent).toHaveBeenCalledWith(expect.any(String), 'following');
+      expect(harness.toast.info).toHaveBeenCalledOnce();
+      expect(harness.toast.error).not.toHaveBeenCalled();
+      expect(harness.invites!.load).toHaveBeenCalled();
+    });
+
+    it('names a change that was undone in the background', async () => {
+      harness.invites!.takeSplitNotices.mockResolvedValueOnce(['Standup']);
+      render();
+      await flushPromises();
+      expect(harness.toast.error).toHaveBeenCalledWith(
+        'The change to “Standup” and the following events was undone.',
+      );
     });
   });
 

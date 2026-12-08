@@ -260,6 +260,16 @@ pub async fn delete_calendar_event(
         .map_err(Into::into)
 }
 
+/// Titles of series changes undone in the background, each reported once.
+#[tauri::command]
+pub async fn take_calendar_split_notices(
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<Vec<String>> {
+    satchel_core::calendar::split::take_reverted(pool.inner())
+        .await
+        .map_err(Into::into)
+}
+
 /// Answer an invitation of a provider calendar (Google) as the account itself.
 #[tauri::command]
 pub async fn respond_to_calendar_event(

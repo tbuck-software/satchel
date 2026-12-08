@@ -3357,6 +3357,10 @@ export default {
                 }
             }
         },
+        "take_calendar_split_notices": {
+            "kind": "object",
+            "fields": {}
+        },
         "take_pending_notification_thread": {
             "kind": "object",
             "fields": {}

@@ -8,6 +8,7 @@ use chrono_tz::Tz;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
+use super::split::{self, SplitPlan};
 use super::{
     carried, normalize_attendees, parse_calendar_time, provider_scope, rescheduled_master, Plan,
     RecurrenceScope, SaveError, Shown, Values,
@@ -220,6 +221,38 @@ pub(super) async fn save_edit(
         return Ok(saved);
     }
 
+    if scope == RecurrenceScope::Following {
+        let planned = split::google::plan(
+            &session,
+            existing,
+            &calendar_id,
+            &event_id,
+            Some(plan),
+            notify,
+        )
+        .await;
+        if let Some(split) = planned_or(pool, account_id, planned).await? {
+            let next_uid = split
+                .next
+                .as_ref()
+                .map(|next| format!("{}@google.com", next.id));
+            split::run(pool, event, next_uid.clone(), SplitPlan::Google(split)).await?;
+            let repository = CalendarRepository::new(pool);
+            if let Some(uid) = next_uid {
+                if let Ok(first) = repository
+                    .first_occurrence(account_id, "google", &uid)
+                    .await
+                {
+                    return Ok(first);
+                }
+            }
+            return Ok(repository
+                .get_event(account_id, &event.id)
+                .await
+                .unwrap_or_else(|_| event.clone()));
+        }
+    }
+
     // A change to every occurrence goes to the series' master.
     let series = match master_of(&session, account_id, &calendar_id, &event_id, &stored).await {
         Ok(series) => series,
@@ -308,6 +341,21 @@ pub(super) async fn save_edit(
         .get_event(account_id, &event.id)
         .await
         .unwrap_or_else(|_| event.clone()))
+}
+
+/// `None`: the split is at the first occurrence, so the whole series is meant.
+async fn planned_or(
+    pool: &SqlitePool,
+    account_id: &str,
+    planned: Result<Option<split::google::Plan>, split::google::PlanError>,
+) -> Result<Option<split::google::Plan>, SaveError> {
+    match planned {
+        Ok(plan) => Ok(plan),
+        Err(split::google::PlanError::Save(error)) => Err(error),
+        Err(split::google::PlanError::Remote(error)) => {
+            Err(remote_error(pool, account_id, error).await)
+        }
+    }
 }
 
 /// The series an occurrence belongs to.
@@ -402,6 +450,13 @@ pub(super) async fn delete(
             .delete_event(account_id, &edit.event.id)
             .await?;
         return Ok(());
+    }
+    if scope == RecurrenceScope::Following {
+        let planned =
+            split::google::plan(&session, edit, &calendar_id, &event_id, None, notify).await;
+        if let Some(split) = planned_or(pool, account_id, planned).await? {
+            return split::run(pool, &edit.event, None, SplitPlan::Google(split)).await;
+        }
     }
     let stored = reminders::from_json(edit.event.reminders_json.as_deref()).unwrap_or_default();
     let series = match master_of(&session, account_id, &calendar_id, &event_id, &stored).await {

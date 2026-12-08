@@ -285,7 +285,6 @@
       "calendarEventOwnership": "This calendar event belongs to another account.",
       "calendarEventReadOnly": "The calendar provider does not let this account change the event: it is a meeting you attend, or its calendar is read-only.",
       "calendarFileReadFailed": "The calendar file could not be read.",
-      "calendarFollowingRemoteUnsupported": "This and following events can only be changed in a local calendar. Change this event or all events instead.",
       "calendarInviteCancelled": "A cancelled invitation cannot be answered.",
       "calendarInviteInvalid": "The saved invitation is invalid.",
       "calendarInviteNotFound": "The calendar invitation was not found.",
@@ -301,6 +300,7 @@
       "calendarResponseInvalid": "Choose a valid invitation response.",
       "calendarRichDescriptionReadOnly": "This description is formatted in your calendar and would lose its links and layout here. Edit it in your calendar app.",
       "calendarScopeRequired": "Choose whether to change this event, the following events or the whole series.",
+      "calendarSplitPending": "The calendar server has not confirmed the whole change yet. Satchel finishes or undoes it on its own.",
       "calendarTimeInvalid": "Enter a valid event time.",
       "calendarTimeZoneInvalid": "The time zone is not known.",
       "calendarTitleRequired": "Enter an event title.",
@@ -856,6 +856,7 @@
       "rsvpFailed": "RSVP failed: {error}",
       "rsvpSent": "RSVP sent.",
       "saveFailed": "Saving failed: {error}",
+      "splitReverted": "The change to “{name}” and the following events was undone.",
       "tentative": "“Maybe” reply sent."
     },
     "undated": {

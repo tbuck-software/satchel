@@ -1406,13 +1406,6 @@ function mockReminders(reminders: number[] | null | undefined): string | undefin
 /** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
 const mockDelegatedEvents = new Set<string>();
 
-/** "This and following" exists for local calendars only (ADR 0027). */
-function assertMockScope(event: BackendCalendarEvent, scope: MockScope) {
-  if (scope === 'following' && event.source !== 'local') {
-    throw new Error('backend.errors.calendarFollowingRemoteUnsupported');
-  }
-}
-
 function assertMockWritable(event: BackendCalendarEvent) {
   if (event.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
   if (event.source === 'google' && !googleWriteGranted(event.account_id)) {
@@ -1453,7 +1446,6 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
     if (!existing) throw new Error('backend.errors.calendarEventNotFound');
     if (existing.account_id !== input.account_id) throw new Error('backend.errors.calendarEventOwnership');
     const scope = input.scope ?? 'this';
-    assertMockScope(existing, scope);
     assertMockWritable(existing);
     // As the backend: guests of a provider event are not changed from this form.
     if ((existing.source === 'google' || existing.source === 'outlook')
@@ -1526,7 +1518,6 @@ function deleteMockCalendarEvent(id: string, scope: MockScope | null) {
   // An omitted scope stays on the one event, as in the backend; only an
   // explicit "all" takes a series.
   scope ??= 'this';
-  assertMockScope(event, scope);
   assertMockWritable(event);
   const doomed = new Set(mockScopeRows(event, scope).map((row) => row.id));
   for (let index = calendarEvents.length - 1; index >= 0; index--) {
@@ -3518,6 +3509,7 @@ const handlers: Record<string, Handler> = {
   // Outlook account goes to its calendar, one of a Google account with write
   // access to Google, every other one stays local.
   create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
+  take_calendar_split_notices: () => [],
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);

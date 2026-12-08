@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { ref, watch } from 'vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import ModalShell from '@/components/ui/ModalShell.vue';
 import { useDismissableOnTop } from '@/composables/useDismissable';
@@ -9,11 +9,7 @@ import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecur
 const { state, answer } = useRecurrenceScope();
 const choice = ref<RecurrenceScope>('this');
 
-// Only local calendars split a series: a remote split would need a persisted
-// two-phase operation (docs/adr/0027-serie-ab-hier-nur-lokal.md).
-const scopes = computed<RecurrenceScope[]>(() => (
-  state.pending?.source === 'local' ? ['this', 'following', 'all'] : ['this', 'all']
-));
+const scopes: RecurrenceScope[] = ['this', 'following', 'all'];
 
 watch(() => state.pending, (pending) => {
   if (pending) choice.value = 'this';

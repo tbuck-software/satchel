@@ -1046,6 +1046,22 @@ impl<'a> CalendarRepository<'a> {
         etag: Option<&str>,
         raw_ics: &str,
     ) -> Result<bool, CalendarError> {
+        let id = stable_id("dav-event", &format!("{account_id}|{remote_href}"));
+        self.upsert_caldav_resource(&id, account_id, collection_href, remote_href, etag, raw_ics)
+            .await
+    }
+
+    /// [`Self::upsert_caldav_event`] into the row `id`: an event created here
+    /// keeps its id.
+    pub async fn upsert_caldav_resource(
+        &self,
+        id: &str,
+        account_id: &str,
+        collection_href: &str,
+        remote_href: &str,
+        etag: Option<&str>,
+        raw_ics: &str,
+    ) -> Result<bool, CalendarError> {
         let Some(event) = crate::email::calendar::parse_invite(raw_ics) else {
             return Ok(false);
         };
@@ -1053,7 +1069,6 @@ impl<'a> CalendarRepository<'a> {
             return Ok(false);
         };
         let ends_at = event.ends_at.as_deref().unwrap_or(starts_at);
-        let id = stable_id("dav-event", &format!("{account_id}|{remote_href}"));
         let attendees_json = serde_json::to_string(&parse_ics_attendees(raw_ics))
             .unwrap_or_else(|_| "[]".to_string());
         // A meeting this account declined stays on the calendar but takes no time.
@@ -1064,7 +1079,7 @@ impl<'a> CalendarRepository<'a> {
             &crate::calendar::reminders::parse_valarms(raw_ics),
         );
         self.upsert_event(CalendarEventWrite {
-            id: &id,
+            id,
             account_id,
             uid: &event.uid,
             // An empty title is the frontend's to name in the viewer's language.

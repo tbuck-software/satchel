@@ -15,6 +15,7 @@ import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
+import { listenToBackend } from '@/services/appEvents';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
 import { inviteAcceptsResponse, isWholeInviteSeries } from '@/utils/inviteMethods';
 import { focusedItem } from '@/utils/calendarFocus';
@@ -326,9 +327,41 @@ async function removeItem(item: CalendarItem) {
     toast.success(t('calendar.toast.eventDeleted'));
   } catch (err) {
     await reloadAfterRemoteConflict(err);
+    if (await splitStillRunning(err)) return;
     toast.error(t('calendar.toast.deleteFailed', { error: backendErrorLabel(err) }));
   }
 }
+
+/** The change is stored and finishes on its own: not a failure to retry. */
+async function splitStillRunning(err: unknown): Promise<boolean> {
+  if (backendErrorKey(err) !== 'backend.errors.calendarSplitPending') return false;
+  toast.info(backendErrorLabel(err));
+  await invites.load().catch(() => {});
+  return true;
+}
+
+async function reportUndoneSplits() {
+  const names = await invites.takeSplitNotices().catch(() => []);
+  for (const name of names) toast.error(t('calendar.toast.splitReverted', { name }));
+}
+
+let stopSplitListener: (() => void) | null = null;
+let unmounted = false;
+
+onMounted(async () => {
+  void reportUndoneSplits();
+  const stop = await listenToBackend('calendar:split-settled', () => {
+    void invites.load();
+    void reportUndoneSplits();
+  });
+  if (unmounted) stop();
+  else stopSplitListener = stop;
+});
+
+onUnmounted(() => {
+  unmounted = true;
+  stopSplitListener?.();
+});
 
 const WRITE_ACCESS_MISSING = 'backend.errors.googleCalendarWriteAccessMissing';
 
@@ -520,6 +553,10 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
     return true;
   } catch (err) {
     await reloadAfterRemoteConflict(err);
+    if (await splitStillRunning(err)) {
+      if (editorDraft.value === draft) editorDraft.value = null;
+      return true;
+    }
     // The editor stays open; its banner offers the Google consent.
     if (backendErrorKey(err) === WRITE_ACCESS_MISSING) {
       writeGranted.value = { ...writeGranted.value, [accountId]: false };

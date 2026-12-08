@@ -22,6 +22,7 @@ mod ics_series;
 mod outlook;
 pub mod reminders;
 pub mod series;
+pub mod split;
 pub(crate) mod vtimezone;
 pub(crate) mod zones;
 
@@ -227,11 +228,7 @@ pub async fn save_event(
         {
             return Err(CalendarError::EventChanged.into());
         }
-        if input.scope == RecurrenceScope::Following && existing.event.source != "local" {
-            return Err(SaveError::Validation(
-                "backend.errors.calendarFollowingRemoteUnsupported",
-            ));
-        }
+        split::settle_before_write(pool, &existing.event).await?;
         match existing.event.source.as_str() {
             "outlook" => return outlook::save_edit(pool, &plan, existing).await,
             "google" => return google::save_edit(pool, &plan, existing).await,
@@ -540,11 +537,7 @@ pub async fn delete_event(
         .event_edit_state(&remote.account_id, row_id)
         .await?
         .ok_or(CalendarError::EventNotFound)?;
-    if scope == Some(RecurrenceScope::Following) && remote.source != "local" {
-        return Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported",
-        ));
-    }
+    split::settle_before_write(pool, &edit.event).await?;
     match remote.source.as_str() {
         // An omitted scope stays on one occurrence; a series master needs an explicit All.
         "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,

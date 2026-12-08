@@ -134,7 +134,7 @@ fn blank(value: Option<&str>) -> Option<&str> {
 }
 
 /// `start` or `end` of an event.
-fn time_json(at: DateTime<Utc>, all_day: bool, zone: Tz) -> Value {
+pub(crate) fn time_json(at: DateTime<Utc>, all_day: bool, zone: Tz) -> Value {
     if all_day {
         json!({ "date": at.format("%Y-%m-%d").to_string() })
     } else {
@@ -374,6 +374,81 @@ impl Session {
             .ok_or_else(|| WriteError::Remote("google calendar answered without an event".into()))
     }
 
+    /// Every item of the calendar's events, or of one series' `instances`.
+    pub(crate) async fn list(
+        &self,
+        calendar_id: &str,
+        instances_of: Option<&str>,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<Value>, WriteError> {
+        /// A series needing more pages than this is not read half.
+        const MAX_PAGES: usize = 20;
+        let mut items = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut url = self.events_url(calendar_id, instances_of, &[])?;
+            if instances_of.is_some() {
+                url.path_segments_mut()
+                    .map_err(|_| WriteError::Remote("invalid calendar URL".into()))?
+                    .push("instances");
+            }
+            {
+                let mut pairs = url.query_pairs_mut();
+                for (name, value) in query {
+                    pairs.append_pair(name, value);
+                }
+                if let Some(token) = page_token.as_deref() {
+                    pairs.append_pair("pageToken", token);
+                }
+            }
+            let page = self.send(self.client.get(url)).await?.ok_or_else(|| {
+                WriteError::Remote("google calendar answered without a list".into())
+            })?;
+            items.extend(page["items"].as_array().cloned().unwrap_or_default());
+            match page["nextPageToken"].as_str() {
+                Some(token) if !token.is_empty() => page_token = Some(token.to_string()),
+                _ => return Ok(items),
+            }
+        }
+        Err(WriteError::Remote(
+            "google calendar list does not end".into(),
+        ))
+    }
+
+    /// POST an event as given; a 409 is the caller's to read.
+    pub(crate) async fn insert(
+        &self,
+        calendar_id: &str,
+        body: &Value,
+        query: &[(&str, &str)],
+    ) -> Result<(), WriteError> {
+        let url = self.events_url(calendar_id, None, query)?;
+        self.send(self.client.post(url).json(body))
+            .await
+            .map(|_| ())
+    }
+
+    /// PATCH an event, guarded by `etag` when given.
+    pub(crate) async fn update(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        etag: Option<&str>,
+        body: &Value,
+        notify: bool,
+    ) -> Result<(), WriteError> {
+        let url = self.events_url(
+            calendar_id,
+            Some(event_id),
+            &[("sendUpdates", if notify { "all" } else { "none" })],
+        )?;
+        let mut request = self.client.patch(url).json(body);
+        if let Some(etag) = etag {
+            request = request.header("If-Match", etag);
+        }
+        self.send(request).await.map(|_| ())
+    }
+
     pub(crate) async fn create(
         &self,
         calendar_id: &str,
@@ -495,6 +570,10 @@ fn refusal(status: u16, body: &str) -> WriteError {
             || body.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT") =>
         {
             WriteError::NotGranted
+        }
+        // A quota that passes is no refusal.
+        403 if body.contains("rateLimitExceeded") || body.contains("userRateLimitExceeded") => {
+            WriteError::Remote("google calendar write failed with status 429".into())
         }
         403 => WriteError::Forbidden,
         404 | 410 => WriteError::Gone,

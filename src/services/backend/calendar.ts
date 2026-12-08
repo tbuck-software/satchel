@@ -95,6 +95,12 @@ export async function backendDeleteCalendarEvent(id: string, scope?: RecurrenceS
 }
 
 
+/** Titles of series changes that were undone in the background, once each. */
+export async function backendTakeCalendarSplitNotices(): Promise<string[]> {
+  return invoke<string[]>('take_calendar_split_notices');
+}
+
+
 /** Answer an invitation on a provider calendar (Google). */
 export async function backendRespondToCalendarEvent(
   id: string,

@@ -401,6 +401,7 @@ pub fn run() {
             sync::maintenance::spawn_followup_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_task_reminder_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
+            sync::maintenance::spawn_calendar_split_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_webhook_worker(pool.clone());
 
             let grants_app = app_handle.clone();
@@ -882,6 +883,7 @@ pub fn run() {
             commands::calendar::list_calendar_sources,
             commands::calendar::create_calendar_event,
             commands::calendar::delete_calendar_event,
+            commands::calendar::take_calendar_split_notices,
             commands::calendar::respond_to_calendar_event,
             commands::calendar::sync_google_calendar,
             commands::calendar::sync_outlook_calendar,

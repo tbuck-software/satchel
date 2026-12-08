@@ -1,17 +1,17 @@
 //! Editing and deleting occurrences of a series kept in a CalDAV (or local)
-//! resource: one occurrence (override or EXDATE) or the whole series. "This and
-//! following" exists for local calendars only: a remote split needs a
-//! persisted two-phase operation (docs/adr/0027-serie-ab-hier-nur-lokal.md).
+//! resource: one occurrence (override or EXDATE), the whole series, or "this and
+//! following", which on a server is a journalled split (ADR 0028).
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
 use super::ics_series::{self, OccurrenceFields};
+use super::split::{self, Moved, Shift, SplitPlan};
 use super::{
     carried, ics, mirror_puts, put_resource, rescheduled_master, shown_occurrence, time_text, Plan,
     Put, RecurrenceScope, Row, SaveError, Shown, Values,
 };
 use crate::db::accounts::CalendarAccountConnection;
-use crate::db::calendar::{CalendarEventEditState, CalendarEventRecord};
+use crate::db::calendar::{CalendarEventEditState, CalendarEventRecord, CalendarRepository};
 use crate::sync::queue::SyncQueue;
 
 fn master_start(event: &CalendarEventRecord) -> Result<DateTime<Utc>, SaveError> {
@@ -30,7 +30,6 @@ fn effective_scope(
     }
 }
 
-const FOLLOWING_REMOTE: &str = "backend.errors.calendarFollowingRemoteUnsupported";
 const OCCURRENCE_INVALID: &str = "backend.errors.calendarOccurrenceInvalid";
 
 pub(super) async fn save_edit(
@@ -44,9 +43,6 @@ pub(super) async fn save_edit(
     let event = &existing.event;
     let input = plan.input;
     let first = master_start(event)?;
-    if input.scope == RecurrenceScope::Following && event.source != "local" {
-        return Err(SaveError::Validation(FOLLOWING_REMOTE));
-    }
     // A bare master id names the whole series and needs an explicit All; a
     // narrower scope without an occurrence is an error, never All.
     let occurrence = match (plan.occurrence, input.scope) {
@@ -168,39 +164,27 @@ pub(super) async fn save_edit(
             ics_series::require_organizer(raw, &event.uid, &account.email)?;
             let suffix = uuid::Uuid::new_v4();
             let (new_uid, new_id) = (format!("{suffix}@satchel.local"), format!("cal-{suffix}"));
-            let split = ics_series::split_at(raw, &event.uid, &new_uid, occurrence)?;
-            // The edit applies to the continuation; its guests, alarms and
-            // exceptions came over with it.
-            let all_day = event.all_day == 1;
-            let length =
-                super::parse_calendar_time(&event.ends_at, all_day)?.signed_duration_since(first);
-            let carried = CalendarEventRecord {
-                uid: new_uid.clone(),
-                starts_at: time_text(occurrence, all_day),
-                ends_at: time_text(
-                    occurrence
-                        .checked_add_signed(length)
-                        .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))?,
-                    all_day,
-                ),
-                ..event.clone()
-            };
-            let continuation = ics::patch_event(
-                &split.continuation,
-                &carried,
-                input,
-                plan.starts_at,
-                plan.ends_at,
-                &account.email,
-                true,
-            )?;
+            let halves = halves(plan, existing, raw, occurrence, &new_uid, &account.email)?;
+            if event.source != "local" {
+                let remote = split::caldav::Plan::new(
+                    account,
+                    existing,
+                    halves.ended,
+                    Some((new_id.clone(), new_uid.clone(), halves.continuation)),
+                )?;
+                split::run(pool, event, Some(new_uid), SplitPlan::Caldav(remote)).await?;
+                return CalendarRepository::new(pool)
+                    .get_event(&account.id, &new_id)
+                    .await
+                    .map_err(SaveError::RemoteCommittedLocalFailed);
+            }
             let row = Row {
-                title: plan.title,
-                description: input.description.as_deref(),
-                location: input.location.as_deref(),
-                starts_at: time_text(plan.starts_at, input.all_day),
-                ends_at: time_text(plan.ends_at, input.all_day),
-                all_day: input.all_day,
+                title: &halves.values.title,
+                description: halves.values.description.as_deref(),
+                location: halves.values.location.as_deref(),
+                starts_at: time_text(halves.shift.start, halves.shift.all_day),
+                ends_at: time_text(halves.shift.end, halves.shift.all_day),
+                all_day: halves.shift.all_day,
                 attendees_json: event.attendees_json.clone(),
             };
             // Both halves commit in one SQLite transaction.
@@ -208,7 +192,7 @@ pub(super) async fn save_edit(
                 id: &new_id,
                 uid: &new_uid,
                 existing: None,
-                ics: &continuation,
+                ics: &halves.continuation,
                 row: &row,
                 invite: None,
                 collection: None,
@@ -217,7 +201,7 @@ pub(super) async fn save_edit(
                 id: &event.id,
                 uid: &event.uid,
                 existing: Some(existing),
-                ics: &split.ended,
+                ics: &halves.ended,
                 row: &Row::of(event),
                 invite: None,
                 collection: None,
@@ -227,6 +211,110 @@ pub(super) async fn save_edit(
             Ok(rows.remove(0))
         }
     }
+}
+
+/// A series cut in two, with the edit applied to the second half.
+struct Halves {
+    ended: String,
+    continuation: String,
+    /// What the new series' master says.
+    values: super::Carried,
+    shift: Shift,
+}
+
+fn halves(
+    plan: &Plan<'_>,
+    existing: &CalendarEventEditState,
+    raw: &str,
+    occurrence: DateTime<Utc>,
+    new_uid: &str,
+    email: &str,
+) -> Result<Halves, SaveError> {
+    let event = &existing.event;
+    let input = plan.input;
+    let split = ics_series::split_at(raw, &event.uid, new_uid, occurrence)?;
+    let all_day = event.all_day == 1;
+    let length = super::parse_calendar_time(&event.ends_at, all_day)?
+        .signed_duration_since(master_start(event)?);
+    let end = occurrence
+        .checked_add_signed(length)
+        .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))?;
+    let displayed = ics_series::find_occurrence(raw, occurrence)
+        .ok_or(SaveError::Validation(OCCURRENCE_INVALID))?;
+    let shown = shown_occurrence(event, &displayed);
+    let shown_all_day = shown.all_day == 1;
+    // Only what the edit changed against the occurrence goes to the new master.
+    let mut values = carried(plan, &Values::of(&shown), &Values::of(event));
+    let mut master_input = input.clone();
+    master_input.title.clone_from(&values.title);
+    master_input.description.clone_from(&values.description);
+    master_input.location.clone_from(&values.location);
+    master_input.all_day = all_day;
+    master_input.reminders = values.reminders.clone();
+    let record = CalendarEventRecord {
+        uid: new_uid.to_string(),
+        starts_at: time_text(occurrence, all_day),
+        ends_at: time_text(end, all_day),
+        ..event.clone()
+    };
+    // The text goes in first, at the old times; moving them is its own step.
+    let mut continuation = ics::patch_event(
+        &split.continuation,
+        &record,
+        &master_input,
+        occurrence,
+        end,
+        email,
+        true,
+    )?;
+    let zone = match ics_series::spelling_of(raw, &event.uid)? {
+        ics_series::Spelling::Zone(zone, _) => zone,
+        _ => chrono_tz::UTC,
+    };
+    let shift = Shift::of(
+        occurrence,
+        length,
+        all_day,
+        zone,
+        &Moved {
+            edit: &Shown {
+                shown: (
+                    super::parse_calendar_time(&shown.starts_at, shown_all_day)?,
+                    super::parse_calendar_time(&shown.ends_at, shown_all_day)?,
+                ),
+                edited: (plan.starts_at, plan.ends_at),
+            },
+            shown_all_day,
+            edited_all_day: input.all_day,
+        },
+    )?;
+    if !shift.keeps_starts() || shift.end - shift.start != length {
+        continuation = ics_series::reschedule(&continuation, new_uid, &shift)?;
+    }
+    // The opened occurrence was an exception: it takes the form's values too.
+    if displayed.override_event.is_some() {
+        let fields = OccurrenceFields {
+            title: plan.title,
+            description: input.description.as_deref(),
+            location: input.location.as_deref(),
+            starts_at: plan.starts_at,
+            ends_at: plan.ends_at,
+            all_day: input.all_day,
+            reminders: plan.reminders.as_deref(),
+        };
+        continuation =
+            ics_series::override_occurrence(&continuation, new_uid, shift.start, &fields)?;
+    }
+    if let Some(rrule) = plan.rrule() {
+        continuation = ics_series::with_rrule(&continuation, new_uid, &rrule)?;
+    }
+    values.all_day = shift.all_day;
+    Ok(Halves {
+        ended: split.ended,
+        continuation,
+        values,
+        shift,
+    })
 }
 
 /// Delete what `scope` reaches. `Ok(false)`: the whole resource goes, which
@@ -242,9 +330,6 @@ pub(super) async fn delete(
 ) -> Result<bool, SaveError> {
     let event = &existing.event;
     let first = master_start(event)?;
-    if scope == RecurrenceScope::Following && event.source != "local" {
-        return Err(SaveError::Validation(FOLLOWING_REMOTE));
-    }
     let Some(occurrence) = occurrence else {
         // Only an explicit All takes the master away.
         return match scope {
@@ -265,7 +350,13 @@ pub(super) async fn delete(
         }
         RecurrenceScope::Following => {
             ics_series::require_organizer(raw, &event.uid, &account.email)?;
-            ics_series::split_at(raw, &event.uid, "dropped", occurrence)?.ended
+            let ended = ics_series::split_at(raw, &event.uid, "dropped", occurrence)?.ended;
+            if event.source != "local" {
+                let remote = split::caldav::Plan::new(account, existing, ended, None)?;
+                split::run(pool, event, None, SplitPlan::Caldav(remote)).await?;
+                return Ok(true);
+            }
+            ended
         }
     };
     put_resource(

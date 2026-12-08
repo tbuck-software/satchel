@@ -33,7 +33,8 @@ keine Statusquelle.
 | 0024 | Übersetzung, Serienmail und Tags entfernen | angenommen |
 | 0025 | Plugin-Runtime hinter Feature-Flag | teilweise ersetzt durch 0030 |
 | 0026 | Server-Regeln für Gmail und Outlook über die Provider-API | vorgeschlagen |
-| 0027 | „Dieser und die folgenden“ nur in lokalen Kalendern | angenommen |
+| 0027 | „Dieser und die folgenden“ nur in lokalen Kalendern | ersetzt durch 0028 |
+| 0028 | „Dieser und die folgenden“ auch auf dem Server | angenommen |
 | 0029 | Server-Regeln für IMAP über ManageSieve, fremde Skripte sichtbar | vorgeschlagen |
 | 0030 | Kein PGP-Plugin, Releases ohne Plugins | angenommen |
 | 0031 | Provider-Regeln: Weiterleiten, Beweis nach verlorener Antwort, kein Import | vorgeschlagen |
