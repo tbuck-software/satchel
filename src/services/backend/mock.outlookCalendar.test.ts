@@ -56,7 +56,8 @@ it('refuses to change or delete an event Outlook marks read-only, like the backe
   const editable = events.find((event) => event.read_only === 0)!;
   const edit = (event: BackendCalendarEvent, title: string) => sendCommand<BackendCalendarEvent>('create_calendar_event', {
     input: { id: event.id, expected_updated_at: null, account_id: event.account_id, title, description: null,
-      location: null, starts_at: event.starts_at, ends_at: event.ends_at, all_day: false, attendees: [], send_invites: false },
+      location: null, starts_at: event.starts_at, ends_at: event.ends_at, all_day: false,
+      attendees: JSON.parse(event.attendees_json) as string[], send_invites: false },
   });
 
   await expect(edit(attended, 'Renamed')).rejects.toThrow('calendarEventReadOnly');

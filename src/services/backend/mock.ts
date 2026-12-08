@@ -2,6 +2,13 @@ import { t } from '@/i18n/runtime';
 import { normalizeVipAddress } from '@/utils/vipAddress';
 import type { BackendTraySnapshot } from './system';
 import { MOCK_PDF_BASE64 } from './mockPdf';
+import {
+  formatBoundary,
+  parseBoundary,
+  recurrenceStarts,
+  validateRecurrence,
+  type MockRecurrence,
+} from './mockCalendarSeries';
 import { createPersistedSlot, persistence } from '@/persistence';
 import type { BackendAccountQuota, BackendAccountVisibilityPolicy } from './accounts';
 import type { BackendTask, BackendTaskList } from './tasks';
@@ -1124,6 +1131,169 @@ function runMockSweepRule(rule: MockSweepRule): string[] {
   return targets.map((target) => target.thread_id);
 }
 
+type MockScope = 'this' | 'following' | 'all';
+
+interface MockEventInput {
+  id: string | null;
+  account_id: string;
+  title: string;
+  description: string | null;
+  location: string | null;
+  starts_at: string;
+  ends_at: string;
+  all_day: boolean;
+  attendees: string[];
+  send_invites: boolean;
+  scope?: MockScope;
+  reminders?: number[] | null;
+  recurrence?: MockRecurrence | null;
+  time_zone?: string | null;
+}
+
+function normalizedGuests(guests: string[]): string[] {
+  return [...new Set(guests.map((guest) => guest.trim().toLowerCase()).filter((guest) => guest.includes('@')))].sort();
+}
+
+function mockReminders(reminders: number[] | null | undefined): string | undefined {
+  if (reminders == null) return undefined;
+  if (reminders.length > 5 || reminders.some((minutes) => !Number.isInteger(minutes) || minutes < 0 || minutes > 40_320)) {
+    throw new Error('backend.errors.calendarReminderInvalid');
+  }
+  return JSON.stringify([...new Set(reminders)].sort((a, b) => a - b));
+}
+
+/** Google refuses a write until the account has granted the events scope. */
+/** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
+const mockDelegatedEvents = new Set<string>();
+
+/** "This and following" exists for local calendars only (ADR 0027). */
+function assertMockScope(event: BackendCalendarEvent, scope: MockScope) {
+  if (scope === 'following' && event.source !== 'local') {
+    throw new Error('backend.errors.calendarFollowingRemoteUnsupported');
+  }
+}
+
+function assertMockWritable(event: BackendCalendarEvent) {
+  if (event.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
+  if (event.source === 'google' && !googleWriteGranted(event.account_id)) {
+    throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+  }
+}
+
+/** The rows a change reaches: the occurrence, it and every later one, or the series. */
+function mockScopeRows(event: BackendCalendarEvent, scope: MockScope): BackendCalendarEvent[] {
+  if (event.recurrence_instance !== 1 || scope === 'this') return [event];
+  const allDay = event.all_day === 1;
+  const pivot = parseBoundary(event.starts_at, allDay).getTime();
+  return calendarEvents
+    .filter((row) => row.account_id === event.account_id && row.uid === event.uid && row.recurrence_instance === 1)
+    .filter((row) => scope === 'all' || parseBoundary(row.starts_at, allDay).getTime() >= pivot);
+}
+
+/** The exclusive end for a start: whole days for all-day events, so DST cannot move the date. */
+function mockEndFor(start: Date, durationMs: number, allDay: boolean): Date {
+  if (!allDay) return new Date(start.getTime() + durationMs);
+  const end = new Date(start);
+  end.setDate(end.getDate() + Math.max(1, Math.round(durationMs / 86_400_000)));
+  return end;
+}
+
+function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
+  const title = input.title.trim();
+  if (!title) throw new Error('backend.errors.calendarTitleRequired');
+  const first = parseBoundary(input.starts_at, input.all_day);
+  const last = parseBoundary(input.ends_at, input.all_day);
+  if (!(last.getTime() > first.getTime())) throw new Error('backend.errors.calendarEventEndInvalid');
+  const reminders = mockReminders(input.reminders);
+  const now = new Date().toISOString();
+  const fields = { title, description: input.description, location: input.location, all_day: input.all_day ? 1 : 0,
+    updated_at: now, ...(reminders === undefined ? {} : { reminders_json: reminders }) };
+  if (input.id) {
+    const existing = calendarEvents.find((event) => event.id === input.id);
+    if (!existing) throw new Error('backend.errors.calendarEventNotFound');
+    if (existing.account_id !== input.account_id) throw new Error('backend.errors.calendarEventOwnership');
+    const scope = input.scope ?? 'this';
+    assertMockScope(existing, scope);
+    assertMockWritable(existing);
+    // As the backend: guests of a provider event are not changed from this form.
+    if ((existing.source === 'google' || existing.source === 'outlook')
+      && JSON.stringify(normalizedGuests(JSON.parse(existing.attendees_json) as string[]))
+        !== JSON.stringify(normalizedGuests(input.attendees))) {
+      throw new Error('backend.errors.calendarEditUnsupported');
+    }
+    const rows = mockScopeRows(existing, scope);
+    const allDay = input.all_day;
+    const oldStart = parseBoundary(existing.starts_at, existing.all_day === 1);
+    const duration = last.getTime() - first.getTime();
+    // A series moves by the clicked occurrence's shift; whole days stay whole days.
+    const shiftMs = first.getTime() - oldStart.getTime();
+    const splitUid = scope === 'following' && existing.recurrence_instance === 1
+      && rows.length < mockScopeRows(existing, 'all').length ? `${existing.uid}-from-${rows.length}` : null;
+    for (const row of rows) {
+      Object.assign(row, fields, splitUid ? { uid: splitUid } : {});
+      if (row === existing) {
+        row.starts_at = input.starts_at;
+        row.ends_at = input.ends_at;
+        continue;
+      }
+      const start = parseBoundary(row.starts_at, row.all_day === 1);
+      const moved = new Date(start.getTime() + shiftMs);
+      if (allDay) moved.setHours(0, 0, 0, 0);
+      row.starts_at = formatBoundary(moved, allDay);
+      row.ends_at = formatBoundary(mockEndFor(moved, duration, allDay), allDay);
+    }
+    return { ...existing };
+  }
+  const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
+    && source.account_id === input.account_id);
+  const googleSource = !outlookCalendar
+    ? calendarSources.find((source) => source.source === 'google' && source.account_id === input.account_id)
+    : undefined;
+  // As the backend: a synced Google calendar without the write grant refuses a
+  // new event instead of saving it locally behind the user's back.
+  if (googleSource && !googleWriteGranted(input.account_id)) {
+    throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+  }
+  const googleCalendar = googleSource;
+  const target = outlookCalendar ?? googleCalendar;
+  const source = outlookCalendar ? 'outlook' : googleCalendar ? 'google' : 'local';
+  // Exchange and Google keep guests only on an event that invites them.
+  const attendees = target && !input.send_invites ? [] : input.attendees;
+  const rule = input.recurrence ?? null;
+  if (rule) validateRecurrence(rule, first);
+  const starts = rule ? recurrenceStarts(first, rule) : [first];
+  if (!starts.length) throw new Error('backend.errors.calendarRecurrenceInvalid');
+  const base = `${outlookCalendar ? 'outlook-event' : googleCalendar ? 'google-event' : 'cal'}-${calendarEvents.length + 1}`;
+  const uid = `mock-${calendarEvents.length + 1}@satchel.dev`;
+  const duration = last.getTime() - first.getTime();
+  const rows = starts.map((start): BackendCalendarEvent => ({
+    // Local series carry virtual occurrence ids, provider series one row each.
+    id: !rule ? base : source === 'local' ? `${base}#occ:${formatBoundary(start, false)}` : `${base}-${start.getTime()}`,
+    account_id: input.account_id, uid, ...fields,
+    starts_at: formatBoundary(start, input.all_day),
+    ends_at: formatBoundary(mockEndFor(start, duration, input.all_day), input.all_day),
+    attendees_json: JSON.stringify(attendees), source, collection_href: target?.remote_id ?? null,
+    read_only: 0, recurrence_instance: rule ? 1 : 0, rich_description: 0,
+    reminders_json: reminders ?? '[]', response_status: null, created_at: now,
+  }));
+  calendarEvents.push(...rows);
+  return { ...rows[0]! };
+}
+
+function deleteMockCalendarEvent(id: string, scope: MockScope | null) {
+  const event = calendarEvents.find((item) => item.id === id);
+  if (!event) throw new Error('backend.errors.calendarEventNotFound');
+  // An omitted scope stays on the one event, as in the backend; only an
+  // explicit "all" takes a series.
+  scope ??= 'this';
+  assertMockScope(event, scope);
+  assertMockWritable(event);
+  const doomed = new Set(mockScopeRows(event, scope).map((row) => row.id));
+  for (let index = calendarEvents.length - 1; index >= 0; index--) {
+    if (doomed.has(calendarEvents[index]!.id)) calendarEvents.splice(index, 1);
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* Command table                                                              */
 /* -------------------------------------------------------------------------- */
@@ -1133,6 +1303,8 @@ const outlookMailScopes = ['openid', 'email', 'profile', 'offline_access',
   'https://graph.microsoft.com/Contacts.Read', 'https://graph.microsoft.com/Mail.ReadWrite',
   'https://graph.microsoft.com/Mail.Send'];
 const outlookCalendarScope = 'https://graph.microsoft.com/Calendars.ReadWrite';
+const googleCalendarReadScope = 'https://www.googleapis.com/auth/calendar.readonly';
+const googleCalendarWriteScope = 'https://www.googleapis.com/auth/calendar.events';
 const oauthScopes = new Map<string, string[]>();
 const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
 function defaultScopes(accountId: string): string[] {
@@ -1153,6 +1325,79 @@ function oauthStatus(accountId: string) {
 if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockOutlookCalendar')) {
   accounts.push({ ...accounts[0]!, id: 'acc-outlook', displayName: 'Outlook', email: 'tom@outlook.example',
     provider: 'outlook' });
+}
+
+/*
+ * `?mockGoogleCalendar` adds a Google account signed in for calendar
+ * reading only: its events are mirrored, and changing them asks for the write
+ * grant, as `google::connect` does.
+ */
+if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockGoogleCalendar')) {
+  accounts.push({ ...accounts[0]!, id: 'acc-google', displayName: 'Google', email: 'tom@gmail.example',
+    provider: 'gmail' });
+  oauthScopes.set('acc-google', [googleMailScope, googleCalendarReadScope]);
+}
+
+function googleScopes(accountId: string): string[] {
+  return oauthScopes.get(accountId) ?? defaultScopes(accountId);
+}
+
+/** Writing needs the events grant and the read grant the mirror shows the result with. */
+function googleWriteGranted(accountId: string): boolean {
+  const scopes = googleScopes(accountId);
+  return scopes.includes(googleCalendarWriteScope) && scopes.includes(googleCalendarReadScope);
+}
+
+function mirrorGoogleCalendar(accountId: string): number {
+  if (!calendarSources.some((source) => source.source === 'google' && source.account_id === accountId)) {
+    calendarSources.push({ account_id: accountId, source: 'google', remote_id: 'primary', name: 'Google Calendar' });
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const at = (days: number, hours: number) => {
+    const date = new Date(today);
+    date.setDate(date.getDate() + days);
+    date.setHours(Math.floor(hours), Math.round((hours % 1) * 60));
+    return formatBoundary(date, false);
+  };
+  // As Google reports them: a series arrives as instances sharing an id
+  // prefix, an invitation carries the account's own answer.
+  interface GoogleFixture {
+    id: string; uid: string; title: string; start: string; end: string; series: boolean; reminders: number[];
+    response: string | null; attendees: string[]; readOnly?: number; delegated?: boolean;
+  }
+  const fixtures: GoogleFixture[] = [
+    ...[1, 8, 15].map((day) => ({ id: `design-${day}`, uid: 'design-series@google.example', title: 'Design review',
+      start: at(day, 14), end: at(day, 15), series: true, reminders: [10], response: 'accepted' as string | null,
+      attendees: ['lena@example.com'] })),
+    { id: 'dentist', uid: 'dentist@google.example', title: 'Dentist', start: at(2, 10), end: at(2, 11), series: false,
+      reminders: [60], response: null, attendees: [] as string[] },
+    { id: 'offsite', uid: 'offsite@google.example', title: 'Team offsite planning', start: at(3, 16), end: at(3, 17),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['lena@example.com'] },
+    // Organised by somebody else, guests may not modify: still answerable.
+    { id: 'guest', uid: 'guest@google.example', title: 'Planning (guest)', start: at(4, 9), end: at(4, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['lena@example.com'], readOnly: 1 },
+    // The invitation went to an alias of the account.
+    { id: 'alias', uid: 'alias@google.example', title: 'Invoice sync (alias)', start: at(5, 9), end: at(5, 10),
+      series: false, reminders: [] as number[], response: 'needsAction', attendees: ['me+work@example.com'], readOnly: 1 },
+    // On somebody else's delegated calendar the owner is the guest, not the account: no answer of its own.
+    { id: 'delegated', uid: 'delegated@google.example', title: 'Board (delegated)', start: at(6, 9), end: at(6, 10),
+      series: false, reminders: [] as number[], response: null, attendees: [] as string[], readOnly: 1,
+      delegated: true },
+  ];
+  for (const fixture of fixtures) {
+    const id = `google-event-${accountId}-${fixture.id}`;
+    if (calendarEvents.some((event) => event.id === id)) continue;
+    calendarEvents.push({
+      id, account_id: accountId, uid: fixture.uid, title: fixture.title, description: null, location: null,
+      starts_at: fixture.start, ends_at: fixture.end, all_day: 0, attendees_json: JSON.stringify(fixture.attendees),
+      source: 'google', collection_href: 'primary', read_only: fixture.readOnly ?? 0, recurrence_instance: fixture.series ? 1 : 0,
+      rich_description: 0, reminders_json: JSON.stringify(fixture.reminders), response_status: fixture.response,
+      created_at: today.toISOString(), updated_at: today.toISOString(),
+    });
+    if (fixture.delegated) mockDelegatedEvents.add(id);
+  }
+  return calendarEvents.filter((event) => event.account_id === accountId && event.source === 'google').length;
 }
 
 function mirrorOutlookCalendar(accountId: string): number {
@@ -1457,10 +1702,17 @@ const handlers: Record<string, Handler> = {
     const outlook = accounts.find((account) => account.id === input.account_id)?.provider === 'outlook';
     // Outlook's sign-in already covers contacts; the real command refuses it.
     if (outlook && input.purpose === 'contacts') throw new Error('backend.errors.oauthConfigurationInvalid');
+    // Outlook's calendar grant is read and write at once; only Google splits them.
+    if (outlook && input.purpose === 'calendar_write') throw new Error('backend.errors.oauthConfigurationInvalid');
     const optional = input.purpose === 'calendar'
-      ? (outlook ? outlookCalendarScope : 'https://www.googleapis.com/auth/calendar.readonly')
+      ? (outlook ? outlookCalendarScope : googleCalendarReadScope)
+      : input.purpose === 'calendar_write' ? googleCalendarWriteScope
       : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly' : null;
     if (optional && !scopes.includes(optional)) scopes.push(optional);
+    // Google's write consent also keeps the read grant the mirror needs.
+    if (!outlook && input.purpose === 'calendar_write' && !scopes.includes(googleCalendarReadScope)) {
+      scopes.push(googleCalendarReadScope);
+    }
     const state = `flow-${oauthFlows.size + 1}`;
     oauthFlows.set(state, { accountId: input.account_id, scopes });
     return { state, authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
@@ -1473,8 +1725,17 @@ const handlers: Record<string, Handler> = {
     oauthScopes.set(flow.accountId, flow.scopes);
     return { status: 'completed', result: oauthStatus(flow.accountId), error: null };
   },
-  sync_google_calendar: () => ({ accounts_checked: accounts.filter((account) => account.provider === 'gmail').length,
-    events_synced: 0, errors: [] }),
+  sync_google_calendar: () => {
+    const google = accounts.filter((account) => account.provider === 'gmail');
+    let synced = 0;
+    for (const account of google) {
+      const scopes = googleScopes(account.id);
+      if (scopes.includes(googleCalendarReadScope) || scopes.includes(googleCalendarWriteScope)) {
+        synced += mirrorGoogleCalendar(account.id);
+      }
+    }
+    return { accounts_checked: google.length, events_synced: synced, errors: [] };
+  },
   sync_outlook_calendar: (payload) => {
     const outlook = accounts.filter((account) => account.provider === 'outlook'
       && (payload.accountId == null || account.id === payload.accountId));
@@ -2665,42 +2926,28 @@ const handlers: Record<string, Handler> = {
   find_free_slots: ({ input }) => mockFreeSlots(input as BackendFreeSlotsInput),
   // Like `calendar::save_event`: an edit of an event the provider marked
   // read-only is refused before anything changes; a new event of a connected
-  // Outlook account goes to its calendar, every other one stays local.
-  create_calendar_event: ({ input: raw }) => {
-    const input = raw as { id: string | null; account_id: string; title: string; description: string | null;
-      location: string | null; starts_at: string; ends_at: string; all_day: boolean; attendees: string[];
-      send_invites: boolean };
-    const title = input.title.trim();
-    if (!title) throw new Error('backend.errors.calendarTitleRequired');
-    const now = new Date().toISOString();
-    const fields = { title, description: input.description, location: input.location, starts_at: input.starts_at,
-      ends_at: input.ends_at, all_day: input.all_day ? 1 : 0, updated_at: now };
-    if (input.id) {
-      const existing = calendarEvents.find((event) => event.id === input.id);
-      if (!existing) throw new Error('backend.errors.calendarEventNotFound');
-      if (existing.account_id !== input.account_id) throw new Error('backend.errors.calendarEventOwnership');
-      if (existing.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
-      Object.assign(existing, fields);
-      return { ...existing };
+  // Outlook account goes to its calendar, one of a Google account with write
+  // access to Google, every other one stays local.
+  create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
+  delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
+  respond_to_calendar_event: ({ id, response }) => {
+    const event = calendarEvents.find((item) => item.id === id);
+    if (!event) throw new Error('backend.errors.calendarEventNotFound');
+    if (event.source !== 'google') throw new Error('backend.errors.calendarEditUnsupported');
+    if (!['accepted', 'declined', 'tentative'].includes(String(response))) {
+      throw new Error('backend.errors.calendarEditUnsupported');
     }
-    const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
-      && source.account_id === input.account_id);
-    // Exchange keeps guests only on an event that invites them.
-    const attendees = outlookCalendar && !input.send_invites ? [] : input.attendees;
-    const event: BackendCalendarEvent = {
-      id: `${outlookCalendar ? 'outlook-event' : 'cal'}-${calendarEvents.length + 1}`, account_id: input.account_id,
-      uid: `mock-${calendarEvents.length + 1}@satchel.dev`, ...fields, attendees_json: JSON.stringify(attendees),
-      source: outlookCalendar ? 'outlook' : 'local', collection_href: outlookCalendar?.remote_id ?? null,
-      read_only: 0, recurrence_instance: 0, rich_description: 0, created_at: now,
-    };
-    calendarEvents.push(event);
+    if (!googleWriteGranted(event.account_id)) {
+      throw new Error('backend.errors.googleCalendarWriteAccessMissing');
+    }
+    // A guest answers whatever the event lets guests modify; somebody else's
+    // delegated calendar has no entry of the account's own.
+    if (!event.response_status || mockDelegatedEvents.has(event.id)) {
+      throw new Error('backend.errors.calendarEventReadOnly');
+    }
+    event.response_status = String(response);
+    event.updated_at = new Date().toISOString();
     return { ...event };
-  },
-  delete_calendar_event: ({ id }) => {
-    const index = calendarEvents.findIndex((event) => event.id === id);
-    if (index < 0) throw new Error('backend.errors.calendarEventNotFound');
-    if (calendarEvents[index]!.read_only === 1) throw new Error('backend.errors.calendarEventReadOnly');
-    calendarEvents.splice(index, 1);
   },
   list_contacts: () => sortedContacts().slice(0, 500),
   search_contacts: ({ query, limit }) => {

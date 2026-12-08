@@ -10,6 +10,9 @@ import GoogleConnections from '@/components/settings/GoogleConnections.vue';
 import AvailabilitySettings from '@/components/settings/AvailabilitySettings.vue';
 import { useCalendarUiStore } from '@/stores/calendarUi';
 import { useInvitesStore } from '@/stores/invites';
+import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
+import { REMINDER_PRESETS } from '@/utils/reminders';
+import { reminderLabel } from '@/utils/reminderLabel';
 import {
   calendarSourceKey,
   collectSources,
@@ -19,6 +22,7 @@ import {
 } from '@/utils/calendarGrid';
 
 const emit = defineEmits<{ manageAccounts: [] }>();
+const calendarDefaults = useCalendarDefaultsStore();
 const { t } = useI18n();
 const invites = useInvitesStore();
 const calendarUi = useCalendarUiStore();
@@ -43,6 +47,18 @@ const sources = computed(() => {
 });
 
 onMounted(() => void invites.load());
+
+const reminderOptions = computed(() => [
+  { value: 'none', label: t('calendar.reminders.none') },
+  ...REMINDER_PRESETS.map((minutes) => ({ value: String(minutes), label: reminderLabel(minutes) })),
+]);
+// A stored custom value outside the presets keeps showing as itself.
+const reminderValue = computed(() => calendarDefaults.defaultReminder === null ? 'none' : String(calendarDefaults.defaultReminder));
+
+function setDefaultReminder(event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  calendarDefaults.defaultReminder = value === 'none' ? null : Number(value);
+}
 
 async function syncNow() {
   if (syncing.value) return;
@@ -71,7 +87,23 @@ async function syncNow() {
     </header>
 
     <GoogleConnections purpose="calendar" @connected="syncNow" />
+    <GoogleConnections purpose="calendar_write" />
     <GoogleConnections provider="outlook" purpose="calendar" @connected="syncNow" />
+
+    <label class="default-reminder">
+      <span class="default-reminder__text">
+        <strong>{{ $t('settings.calendar.defaultReminder') }}</strong>
+        <small>{{ $t('settings.calendar.defaultReminderHint') }}</small>
+      </span>
+      <select
+        :value="reminderValue"
+        :aria-label="$t('settings.calendar.defaultReminder')"
+        data-testid="default-reminder"
+        @change="setDefaultReminder"
+      >
+        <option v-for="option in reminderOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+      </select>
+    </label>
 
     <div class="source-panel">
       <div class="source-panel__heading">
@@ -139,6 +171,49 @@ header p {
   margin: 4px 0 0;
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
+}
+
+.default-reminder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.default-reminder__text {
+  display: grid;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+
+.default-reminder__text strong {
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.default-reminder__text small {
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.default-reminder select {
+  flex-shrink: 0;
+  border: var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+
+.default-reminder select:focus-visible {
+  outline: var(--border-focus);
+  outline-offset: var(--focus-outline-offset);
 }
 
 .source-panel {

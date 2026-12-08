@@ -16,8 +16,20 @@ import {
 import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
+import { useRecurrenceScope } from '@/composables/useRecurrenceScope';
+import AppBanner from '@/components/ui/AppBanner.vue';
 import { useI18n } from 'vue-i18n';
 import { useUiStore } from '@/stores/ui';
+import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
+import type { RecurrenceInput } from '@/types/calendar';
+import {
+  REMINDER_PRESETS,
+  isPresetReminder,
+  joinReminder,
+  splitReminder,
+  type ReminderUnit,
+} from '@/utils/reminders';
+import { reminderLabel } from '@/utils/reminderLabel';
 
 // Free/busy loads with the first timed event someone edits, not with the calendar.
 const AvailabilityStrip = defineAsyncComponent(() => import('./AvailabilityStrip.vue'));
@@ -33,7 +45,16 @@ export interface EventEditorPayload {
   endsAt: string;
   attendees: string[];
   sendInvites: boolean;
+  /** Minutes before the start; null leaves the stored reminders alone. */
+  reminders: number[] | null;
+  /** Set for a new event that repeats. */
+  recurrence: RecurrenceInput | null;
+  /** IANA zone the editor's wall-clock times are in. */
+  timeZone: string;
 }
+
+type RecurrenceFrequency = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
+const WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const;
 
 const props = defineProps<{
   draft: CalendarEventDraft | null;
@@ -45,15 +66,19 @@ const props = defineProps<{
   guestsNeedInvites?: boolean;
   /** The account the event belongs to; it is asked about the attendees' free/busy. */
   accountId?: string | null;
+  /** The event's Google account has not granted calendar write access yet. */
+  writeAccessMissing?: boolean;
 }>();
 
 const emit = defineEmits<{
   close: [];
   save: [payload: EventEditorPayload];
+  grantWrite: [];
 }>();
 
 const { t, locale } = useI18n();
 const ui = useUiStore();
+const calendarDefaults = useCalendarDefaultsStore();
 
 const title = ref('');
 const location = ref('');
@@ -66,6 +91,75 @@ const sendInvites = ref(false);
 const error = ref('');
 const titleField = ref<HTMLInputElement | null>(null);
 const dialogRef = ref<HTMLElement | null>(null);
+
+// Reminder: one lead time. A stored list with more entries stays as it is
+// until the user picks something here.
+const reminderChoice = ref('none');
+// Number inputs hand back numbers once edited, strings before.
+const customAmount = ref<string | number>('30');
+const customUnit = ref<ReminderUnit>('minutes');
+const remindersTouched = ref(false);
+const extraReminders = ref(false);
+
+const recurrenceFrequency = ref<RecurrenceFrequency>('none');
+const recurrenceInterval = ref<string | number>('1');
+const recurrenceDays = ref<string[]>([]);
+const recurrenceEnd = ref<'never' | 'until' | 'count'>('never');
+const recurrenceUntil = ref('');
+const recurrenceCount = ref<string | number>('10');
+
+const weekdayLabels = computed(() => WEEKDAYS.map((code, index) => ({
+  code,
+  // 2026-01-05 is a Monday.
+  label: new Date(2026, 0, 5 + index).toLocaleDateString(locale.value, { weekday: 'short' }),
+})));
+
+const reminderOptions = computed(() => [
+  { value: 'none', label: t('calendar.reminders.none') },
+  ...REMINDER_PRESETS.map((minutes) => ({ value: String(minutes), label: reminderLabel(minutes) })),
+  { value: 'custom', label: t('calendar.reminders.custom') },
+]);
+
+/** The chosen lead time: null for none, undefined for an unusable custom value. */
+const reminderMinutes = computed<number | null | undefined>(() => {
+  if (reminderChoice.value === 'none') return null;
+  if (reminderChoice.value === 'custom') {
+    const amount = String(customAmount.value).trim();
+    return amount === '' ? undefined : joinReminder(Number(amount), customUnit.value) ?? undefined;
+  }
+  return Number(reminderChoice.value);
+});
+
+function applyReminders(minutes: number[]) {
+  const [first] = minutes;
+  extraReminders.value = minutes.length > 1;
+  remindersTouched.value = false;
+  if (first === undefined) {
+    reminderChoice.value = 'none';
+  } else if (isPresetReminder(first)) {
+    reminderChoice.value = String(first);
+  } else {
+    const { amount, unit } = splitReminder(first);
+    reminderChoice.value = 'custom';
+    customAmount.value = String(amount);
+    customUnit.value = unit;
+  }
+}
+
+function touchReminder() {
+  remindersTouched.value = true;
+  extraReminders.value = false;
+}
+
+const recurrenceIntervalUnit = computed(() => {
+  const count = Number(recurrenceInterval.value) || 1;
+  switch (recurrenceFrequency.value) {
+    case 'weekly': return t('calendar.recurrence.unitWeek', { count }, count);
+    case 'monthly': return t('calendar.recurrence.unitMonth', { count }, count);
+    case 'yearly': return t('calendar.recurrence.unitYear', { count }, count);
+    default: return t('calendar.recurrence.unitDay', { count }, count);
+  }
+});
 
 const isEdit = computed(() => props.draft?.id != null);
 const descriptionLocked = computed(() => isEdit.value && props.draft?.descriptionLocked === true);
@@ -118,6 +212,16 @@ watch(
     attendees.value = draft.attendees;
     sendInvites.value = draft.sendInvites;
     syncDateInputs(draft.start, draft.end, draft.allDay);
+    // A new event starts with the default reminder; an edit shows what is stored.
+    applyReminders(draft.id == null
+      ? (calendarDefaults.defaultReminder === null ? [] : [calendarDefaults.defaultReminder])
+      : draft.reminders ?? []);
+    recurrenceFrequency.value = 'none';
+    recurrenceInterval.value = '1';
+    recurrenceDays.value = [];
+    recurrenceEnd.value = 'never';
+    recurrenceUntil.value = '';
+    recurrenceCount.value = '10';
     error.value = '';
     void nextTick(() => titleField.value?.focus());
   },
@@ -193,6 +297,13 @@ function submit() {
     error.value = t('calendar.editor.errors.endBeforeStart');
     return;
   }
+  const minutes = reminderMinutes.value;
+  if (minutes === undefined) {
+    error.value = t('calendar.reminders.invalid');
+    return;
+  }
+  const recurrence = buildRecurrence(start);
+  if (recurrence === undefined) return;
   const attendeeList = attendeeAddresses(attendees.value);
   emit('save', {
     id: props.draft?.id ?? null,
@@ -208,11 +319,50 @@ function submit() {
     endsAt: allDay.value ? toDateInput(end) : end.toISOString(),
     attendees: attendeeList,
     sendInvites: sendInvites.value && attendeeList.length > 0,
+    reminders: isEdit.value && !remindersTouched.value ? null : minutes === null ? [] : [minutes],
+    recurrence,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
 }
 
+/** The rule for a new event; null for none, undefined (with `error` set) when invalid. */
+function buildRecurrence(start: Date): RecurrenceInput | null | undefined {
+  if (isEdit.value || recurrenceFrequency.value === 'none') return null;
+  const interval = Number(recurrenceInterval.value);
+  if (!Number.isInteger(interval) || interval < 1 || interval > 99) {
+    error.value = t('calendar.recurrence.invalidInterval');
+    return undefined;
+  }
+  let until: string | null = null;
+  let count: number | null = null;
+  if (recurrenceEnd.value === 'until') {
+    const last = parseCalendarBoundary(recurrenceUntil.value, true);
+    if (!recurrenceUntil.value || !Number.isFinite(last.getTime()) || addDays(last, 1).getTime() <= start.getTime()) {
+      error.value = t('calendar.recurrence.invalidUntil');
+      return undefined;
+    }
+    until = recurrenceUntil.value;
+  } else if (recurrenceEnd.value === 'count') {
+    count = Number(recurrenceCount.value);
+    if (!Number.isInteger(count) || count < 1 || count > 999) {
+      error.value = t('calendar.recurrence.invalidCount');
+      return undefined;
+    }
+  }
+  return {
+    frequency: recurrenceFrequency.value,
+    interval,
+    weekdays: recurrenceFrequency.value === 'weekly' ? [...recurrenceDays.value] : [],
+    until,
+    count,
+  };
+}
+
+const scopeQuestion = useRecurrenceScope();
+
 function onKeydown(event: KeyboardEvent) {
-  if (!props.draft) return;
+  // The scope question on top of the editor owns Escape and Enter.
+  if (!props.draft || scopeQuestion.state.pending) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     emit('close');
@@ -258,6 +408,20 @@ useDismissable(() => props.draft !== null, () => emit('close'));
           </header>
 
           <div class="event-editor__form">
+            <AppBanner
+              v-if="writeAccessMissing"
+              tone="info"
+              variant="card"
+              :title="$t('calendar.writeAccess.title')"
+              :detail="$t('calendar.writeAccess.detail')"
+            >
+              <template #actions>
+                <AppButton variant="soft" size="sm" :disabled="saving" @click="emit('grantWrite')">
+                  {{ $t('calendar.writeAccess.grant') }}
+                </AppButton>
+              </template>
+            </AppBanner>
+
             <label class="field">
               <span>{{ $t('calendar.event.title') }}</span>
               <input :disabled="saving" ref="titleField" v-model="title" :placeholder="$t('calendar.editor.titlePlaceholder')" />
@@ -282,6 +446,76 @@ useDismissable(() => props.draft !== null, () => emit('close'));
                 </span>
                 <input :disabled="saving" v-else v-model="endInput" :key="allDay ? 'date' : 'datetime-local'" :type="allDay ? 'date' : 'datetime-local'" :step="allDay ? undefined : 60" />
               </label>
+            </div>
+
+            <div v-if="!isEdit" class="field recurrence">
+              <label class="field">
+                <span>{{ $t('calendar.recurrence.label') }}</span>
+                <select v-model="recurrenceFrequency" :disabled="saving" data-testid="recurrence-frequency">
+                  <option value="none">{{ $t('calendar.recurrence.none') }}</option>
+                  <option value="daily">{{ $t('calendar.recurrence.daily') }}</option>
+                  <option value="weekly">{{ $t('calendar.recurrence.weekly') }}</option>
+                  <option value="monthly">{{ $t('calendar.recurrence.monthly') }}</option>
+                  <option value="yearly">{{ $t('calendar.recurrence.yearly') }}</option>
+                </select>
+              </label>
+              <template v-if="recurrenceFrequency !== 'none'">
+                <div class="inline-row">
+                  <label class="field field--narrow">
+                    <span>{{ $t('calendar.recurrence.every') }}</span>
+                    <input v-model="recurrenceInterval" :disabled="saving" type="number" min="1" max="99" inputmode="numeric" />
+                  </label>
+                  <span class="inline-row__unit">{{ recurrenceIntervalUnit }}</span>
+                </div>
+                <div v-if="recurrenceFrequency === 'weekly'" class="weekdays" role="group" :aria-label="$t('calendar.recurrence.weekdays')">
+                  <label v-for="day in weekdayLabels" :key="day.code" class="weekday">
+                    <input v-model="recurrenceDays" type="checkbox" :value="day.code" :disabled="saving" />
+                    <span>{{ day.label }}</span>
+                  </label>
+                </div>
+                <div class="inline-row">
+                  <label class="field">
+                    <span>{{ $t('calendar.recurrence.ends') }}</span>
+                    <select v-model="recurrenceEnd" :disabled="saving">
+                      <option value="never">{{ $t('calendar.recurrence.endNever') }}</option>
+                      <option value="until">{{ $t('calendar.recurrence.endUntil') }}</option>
+                      <option value="count">{{ $t('calendar.recurrence.endCount') }}</option>
+                    </select>
+                  </label>
+                  <label v-if="recurrenceEnd === 'until'" class="field">
+                    <span>{{ $t('calendar.recurrence.untilDate') }}</span>
+                    <input v-model="recurrenceUntil" :disabled="saving" type="date" />
+                  </label>
+                  <label v-else-if="recurrenceEnd === 'count'" class="field field--narrow">
+                    <span>{{ $t('calendar.recurrence.count') }}</span>
+                    <input v-model="recurrenceCount" :disabled="saving" type="number" min="1" max="999" inputmode="numeric" />
+                  </label>
+                </div>
+              </template>
+            </div>
+
+            <div class="field reminder">
+              <label class="field">
+                <span>{{ $t('calendar.reminders.label') }}</span>
+                <select v-model="reminderChoice" :disabled="saving" data-testid="reminder-choice" @change="touchReminder">
+                  <option v-for="option in reminderOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                </select>
+              </label>
+              <div v-if="reminderChoice === 'custom'" class="inline-row">
+                <label class="field field--narrow">
+                  <span>{{ $t('calendar.reminders.customAmount') }}</span>
+                  <input v-model="customAmount" :disabled="saving" type="number" min="0" inputmode="numeric" @input="touchReminder" />
+                </label>
+                <label class="field">
+                  <span>{{ $t('calendar.reminders.customUnit') }}</span>
+                  <select v-model="customUnit" :disabled="saving" @change="touchReminder">
+                    <option value="minutes">{{ $t('calendar.reminders.unitMinutes') }}</option>
+                    <option value="hours">{{ $t('calendar.reminders.unitHours') }}</option>
+                    <option value="days">{{ $t('calendar.reminders.unitDays') }}</option>
+                  </select>
+                </label>
+              </div>
+              <p v-if="isEdit && extraReminders" class="event-editor__hint">{{ $t('calendar.reminders.several') }}</p>
             </div>
 
             <label class="field">
@@ -314,7 +548,7 @@ useDismissable(() => props.draft !== null, () => emit('close'));
             <ToggleSwitch :disabled="saving" v-model="sendInvites">{{ $t('calendar.editor.sendInvites') }}</ToggleSwitch>
             <p v-if="guestsDropped" class="event-editor__hint" role="status">{{ $t('calendar.editor.guestsNeedInvites') }}</p>
             <p class="event-editor__hint">{{ $t('calendar.editor.serverNotifications') }}</p>
-            <p v-if="isEdit && draft.occurrence" class="event-editor__hint">{{ $t('calendar.editor.occurrenceOnly') }}</p>
+            <p v-if="isEdit && draft.occurrence" class="event-editor__hint">{{ $t('calendar.editor.occurrenceScope') }}</p>
             <p v-if="isEdit && draft.notifiesAttendees" class="event-editor__hint">{{ $t('calendar.editor.attendeesNotified') }}</p>
 
             <p v-if="error" class="event-editor__error" role="alert">{{ error }}</p>
@@ -400,6 +634,7 @@ useDismissable(() => props.draft !== null, () => emit('close'));
 }
 
 .field input,
+.field select,
 .field textarea {
   min-width: 0;
   border: var(--border-default);
@@ -412,6 +647,7 @@ useDismissable(() => props.draft !== null, () => emit('close'));
 }
 
 .field input:focus-visible,
+.field select:focus-visible,
 .field textarea:focus-visible {
   outline: var(--border-focus);
   outline-offset: var(--focus-outline-offset);
@@ -419,6 +655,66 @@ useDismissable(() => props.draft !== null, () => emit('close'));
 
 .field textarea {
   resize: vertical;
+}
+
+.recurrence,
+.reminder {
+  gap: var(--space-sm);
+}
+
+.inline-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-sm);
+}
+
+.inline-row .field {
+  flex: 1 1 0;
+}
+
+.inline-row .field--narrow {
+  flex: 0 0 5.5rem;
+}
+
+.inline-row__unit {
+  padding-bottom: var(--space-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.weekday {
+  position: relative;
+  display: inline-flex;
+}
+
+.weekday input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+}
+
+.weekday span {
+  border: var(--border-default);
+  border-radius: var(--radius-full);
+  padding: var(--space-2xs) var(--space-sm);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.weekday input:checked + span {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.weekday input:focus-visible + span {
+  outline: var(--border-focus);
+  outline-offset: var(--focus-outline-offset);
 }
 
 .when {

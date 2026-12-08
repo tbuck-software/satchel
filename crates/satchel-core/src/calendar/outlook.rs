@@ -1,19 +1,33 @@
 //! Event writes for Outlook calendars: Graph first, then the mirror.
+//!
+//! The mirror holds one row per occurrence (the calendar view), so a change
+//! to a series goes to the series' master and the mirror is read again.
 
+use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
-use super::{normalize_attendees, EventInput, SaveError};
+use super::{
+    carried, normalize_attendees, parse_calendar_time, provider_scope, reminders,
+    rescheduled_master, Plan, RecurrenceScope, SaveError, Shown, Values,
+};
 use crate::db::calendar::{
     outlook_event_write, CalendarError, CalendarEventEditState, CalendarEventRecord,
     CalendarEventSyncState, CalendarRepository,
 };
 use crate::providers::outlook::calendar::{
-    self as graph, EventFields, MirroredEventView, WriteError, WrittenEvent,
+    self as graph, EventFields, MirroredEventView, SeriesMaster, WriteError, WrittenEvent,
 };
 
 /// Message key for a write refused because the event moved on in Outlook.
 const CHANGED_REMOTELY: &str = "backend.errors.outlookEventChangedRemotely";
 const READ_ONLY: &str = "backend.errors.calendarEventReadOnly";
+const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
+const UNAVAILABLE: &str = "backend.errors.calendarRemoteUnavailable";
+async fn resync(pool: &SqlitePool, account_id: &str) {
+    if let Err(error) = graph::sync_account(pool, account_id).await {
+        tracing::warn!(%error, account_id, "Outlook calendar resync after a write failed");
+    }
+}
 
 /// Translate a refused write. When the event changed or vanished in Outlook,
 /// the account's calendar is synced before answering, so that reopening the
@@ -25,9 +39,7 @@ async fn remote_error(pool: &SqlitePool, account_id: &str, error: WriteError) ->
         }
         WriteError::Forbidden => SaveError::Validation(READ_ONLY),
         WriteError::Changed | WriteError::Gone => {
-            if let Err(error) = graph::sync_account(pool, account_id).await {
-                tracing::warn!(%error, account_id, "Outlook calendar resync after a conflict failed");
-            }
+            resync(pool, account_id).await;
             SaveError::Validation(CHANGED_REMOTELY)
         }
         WriteError::Remote(error) => {
@@ -38,81 +50,36 @@ async fn remote_error(pool: &SqlitePool, account_id: &str, error: WriteError) ->
 }
 
 fn fields<'a>(
-    input: &'a EventInput,
-    title: &'a str,
+    plan: &'a Plan<'_>,
     starts_at: chrono::DateTime<chrono::Utc>,
     ends_at: chrono::DateTime<chrono::Utc>,
+    recurrence: Option<Value>,
 ) -> EventFields<'a> {
     EventFields {
-        title,
-        description: input.description.as_deref(),
-        location: input.location.as_deref(),
+        title: plan.title,
+        description: plan.input.description.as_deref(),
+        location: plan.input.location.as_deref(),
         starts_at,
         ends_at,
-        all_day: input.all_day,
+        all_day: plan.input.all_day,
+        // Graph keeps one reminder; the editor offers one.
+        reminder: plan
+            .reminders
+            .as_ref()
+            .map(|minutes| minutes.first().copied()),
+        zone: recurrence.is_some().then_some(plan.zone),
+        recurrence,
     }
 }
 
-/// A new event in the account's default Outlook calendar. Exchange mails the
-/// invitations itself, so attendees go along only when invitations are wanted.
-pub(super) async fn save_new(
-    pool: &SqlitePool,
-    input: &EventInput,
-    title: &str,
-    starts_at: chrono::DateTime<chrono::Utc>,
-    ends_at: chrono::DateTime<chrono::Utc>,
-    attendees: &[String],
-) -> Result<CalendarEventRecord, SaveError> {
-    let invite = if input.send_invites { attendees } else { &[] };
-    let written = match graph::create_event(
-        pool,
-        &input.account_id,
-        &fields(input, title, starts_at, ends_at),
-        invite,
-    )
-    .await
-    {
-        Ok(written) => written,
-        Err(error) => return Err(remote_error(pool, &input.account_id, error).await),
-    };
-    mirror(pool, &input.account_id, &written, None).await
+fn graph_rule(plan: &Plan<'_>) -> Option<Value> {
+    plan.rule
+        .as_ref()
+        .map(|rule| rule.graph(plan.start_date(), plan.zone.name()))
 }
 
-/// Changes to a mirrored Outlook event. Guests stay as they are: changing them
-/// means scheduling messages this form does not offer, as for CalDAV.
-pub(super) async fn save_edit(
-    pool: &SqlitePool,
-    input: &EventInput,
-    existing: &CalendarEventEditState,
-    title: &str,
-    starts_at: chrono::DateTime<chrono::Utc>,
-    ends_at: chrono::DateTime<chrono::Utc>,
-) -> Result<CalendarEventRecord, SaveError> {
-    let event = &existing.event;
-    if event.read_only == 1 {
-        return Err(SaveError::Validation(READ_ONLY));
-    }
-    let old_attendees: Vec<String> =
-        serde_json::from_str(&event.attendees_json).unwrap_or_default();
-    if normalize_attendees(&old_attendees) != normalize_attendees(&input.attendees) {
-        return Err(SaveError::Validation(
-            "backend.errors.calendarEditUnsupported",
-        ));
-    }
-    let remote_id = existing
-        .remote_href
-        .as_deref()
-        .filter(|value| !value.trim().is_empty());
-    let calendar_id = event
-        .collection_href
-        .as_deref()
-        .filter(|value| !value.trim().is_empty());
-    let (Some(remote_id), Some(calendar_id)) = (remote_id, calendar_id) else {
-        return Err(SaveError::Validation(
-            "backend.errors.calendarRemoteUnavailable",
-        ));
-    };
-    let view = MirroredEventView {
+fn view_of(event: &CalendarEventRecord) -> MirroredEventView<'_> {
+    MirroredEventView {
         title: &event.title,
         description: event.description.as_deref(),
         location: event.location.as_deref(),
@@ -120,8 +87,94 @@ pub(super) async fn save_edit(
         ends_at: &event.ends_at,
         all_day: event.all_day == 1,
         rich_description: event.rich_description == 1,
+        reminder: reminders::from_json(event.reminders_json.as_deref())
+            .and_then(|minutes| minutes.first().copied()),
+    }
+}
+
+/// A new event in the account's default Outlook calendar. Exchange mails the
+/// invitations itself, so attendees go along only when invitations are wanted.
+pub(super) async fn save_new(
+    pool: &SqlitePool,
+    plan: &Plan<'_>,
+) -> Result<CalendarEventRecord, SaveError> {
+    let account_id = &plan.input.account_id;
+    let invite = if plan.input.send_invites {
+        &plan.attendees[..]
+    } else {
+        &[]
     };
-    let fields = fields(input, title, starts_at, ends_at);
+    let recurrence = graph_rule(plan);
+    let series = recurrence.is_some();
+    let written = match graph::create_event(
+        pool,
+        account_id,
+        &fields(plan, plan.starts_at, plan.ends_at, recurrence),
+        invite,
+    )
+    .await
+    {
+        Ok(written) => written,
+        Err(error) => return Err(remote_error(pool, account_id, error).await),
+    };
+    if series {
+        return series_written(pool, account_id, &written).await;
+    }
+    mirror(pool, account_id, &written, None).await
+}
+
+/// A new series is mirrored by its occurrences, which only a read brings;
+/// the master itself never shows in the calendar view.
+async fn series_written(
+    pool: &SqlitePool,
+    account_id: &str,
+    written: &WrittenEvent,
+) -> Result<CalendarEventRecord, SaveError> {
+    resync(pool, account_id).await;
+    match CalendarRepository::new(pool)
+        .first_occurrence(account_id, "outlook", &written.event.uid)
+        .await
+    {
+        Ok(first) => Ok(first),
+        // Not read yet: show the master until the next sync replaces it.
+        Err(_) => {
+            let master = mirror(pool, account_id, written, None).await?;
+            // Only a series' master may stand in for its occurrences.
+            CalendarRepository::new(pool)
+                .mark_series_master(account_id, &master.id)
+                .await
+                .map_err(SaveError::RemoteCommittedLocalFailed)
+        }
+    }
+}
+
+/// Changes to a mirrored Outlook event. Guests stay as they are: changing them
+/// means scheduling messages this form does not offer, as for CalDAV.
+pub(super) async fn save_edit(
+    pool: &SqlitePool,
+    plan: &Plan<'_>,
+    existing: &CalendarEventEditState,
+) -> Result<CalendarEventRecord, SaveError> {
+    let event = &existing.event;
+    let account_id = &plan.input.account_id;
+    if event.read_only == 1 {
+        return Err(SaveError::Validation(READ_ONLY));
+    }
+    let old_attendees: Vec<String> =
+        serde_json::from_str(&event.attendees_json).unwrap_or_default();
+    if normalize_attendees(&old_attendees) != plan.attendees {
+        return Err(SaveError::Validation(UNSUPPORTED));
+    }
+    let (remote_id, calendar_id) = remote_ids(existing)?;
+    let scope = provider_scope(event.recurrence_instance, Some(plan.input.scope))?;
+    if event.recurrence_instance >= 1 && scope != RecurrenceScope::This {
+        if let Some(master) = master_of(pool, account_id, remote_id).await? {
+            return save_series(pool, plan, existing, &master, calendar_id).await;
+        }
+    }
+    let recurrence = graph_rule(plan);
+    let view = view_of(event);
+    let fields = fields(plan, plan.starts_at, plan.ends_at, recurrence);
     if graph::changes_rich_description(&view, &fields) {
         return Err(SaveError::Validation(
             "backend.errors.calendarRichDescriptionReadOnly",
@@ -133,7 +186,7 @@ pub(super) async fn save_edit(
     }
     let written = match graph::update_event(
         pool,
-        &input.account_id,
+        account_id,
         calendar_id,
         remote_id,
         existing.remote_etag.as_deref(),
@@ -142,9 +195,167 @@ pub(super) async fn save_edit(
     .await
     {
         Ok(written) => written,
-        Err(error) => return Err(remote_error(pool, &input.account_id, error).await),
+        Err(error) => return Err(remote_error(pool, account_id, error).await),
     };
-    mirror(pool, &input.account_id, &written, Some(existing)).await
+    if fields.recurrence.is_some() {
+        return series_written(pool, account_id, &written).await;
+    }
+    mirror(pool, account_id, &written, Some(existing)).await
+}
+
+fn remote_ids(existing: &CalendarEventEditState) -> Result<(&str, &str), SaveError> {
+    let remote_id = existing
+        .remote_href
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let calendar_id = existing
+        .event
+        .collection_href
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    match (remote_id, calendar_id) {
+        (Some(remote_id), Some(calendar_id)) => Ok((remote_id, calendar_id)),
+        _ => Err(SaveError::Validation(UNAVAILABLE)),
+    }
+}
+
+async fn master_of(
+    pool: &SqlitePool,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<Option<SeriesMaster>, SaveError> {
+    match graph::series_master(pool, account_id, remote_id).await {
+        Ok(master) => Ok(master),
+        Err(error) => Err(remote_error(pool, account_id, error).await),
+    }
+}
+
+/// `recurrence` with its range starting on `start` and ending as `end` says.
+fn ranged(recurrence: &Value, start: chrono::NaiveDate, end: Value, zone: &str) -> Value {
+    let mut range = end;
+    range["startDate"] = json!(start.format("%Y-%m-%d").to_string());
+    if range["type"] != "noEnd" {
+        range["recurrenceTimeZone"] = recurrence["range"]["recurrenceTimeZone"]
+            .as_str()
+            .map_or(json!(zone), |name| json!(name));
+    }
+    json!({ "pattern": recurrence["pattern"].clone(), "range": range })
+}
+
+/// A change to every occurrence: it goes to the series' master.
+async fn save_series(
+    pool: &SqlitePool,
+    plan: &Plan<'_>,
+    existing: &CalendarEventEditState,
+    master: &SeriesMaster,
+    calendar_id: &str,
+) -> Result<CalendarEventRecord, SaveError> {
+    let event = &existing.event;
+    let account_id = &plan.input.account_id;
+    let mapped = &master.event;
+    if mapped.flags.read_only {
+        return Err(SaveError::Validation(READ_ONLY));
+    }
+    let own_start = parse_calendar_time(&event.starts_at, event.all_day == 1)?;
+    let own_end = parse_calendar_time(&event.ends_at, event.all_day == 1)?;
+    let master_start = parse_calendar_time(&mapped.starts_at, mapped.all_day)?;
+    let master_end = parse_calendar_time(&mapped.ends_at, mapped.all_day)?;
+    // Resolved before any time arithmetic: no fallback to UTC or the editor's zone.
+    let series_zone = match master.zone() {
+        Some(zone) => zone,
+        // All-day events carry plain dates.
+        None if mapped.all_day => chrono_tz::UTC,
+        None => {
+            return Err(SaveError::Validation(
+                "backend.errors.calendarTimeZoneInvalid",
+            ))
+        }
+    };
+    let zone = series_zone.name();
+    // The edit is measured against the occurrence as shown, which may have
+    // been moved; the master's own start and length carry over otherwise.
+    let (start, end) = rescheduled_master(
+        (master_start, master_end),
+        &Shown {
+            shown: (own_start, own_end),
+            edited: (plan.starts_at, plan.ends_at),
+        },
+        Some(series_zone),
+    )?;
+    let local_day = |time: chrono::DateTime<chrono::Utc>| {
+        if plan.input.all_day {
+            time.date_naive()
+        } else {
+            time.with_timezone(&series_zone).date_naive()
+        }
+    };
+    // Moving the first day moves the range with it.
+    let recurrence = (local_day(start) != local_day(master_start)).then(|| {
+        ranged(
+            &master.recurrence,
+            local_day(start),
+            master.recurrence["range"].clone(),
+            zone,
+        )
+    });
+    let view = MirroredEventView {
+        title: &mapped.title,
+        description: mapped.description.as_deref(),
+        location: mapped.location.as_deref(),
+        starts_at: &mapped.starts_at,
+        ends_at: &mapped.ends_at,
+        all_day: mapped.all_day,
+        rich_description: mapped.flags.rich_description,
+        reminder: reminders::from_json(mapped.reminders_json.as_deref())
+            .and_then(|minutes| minutes.first().copied()),
+    };
+    // Only what the edit changed against the occurrence goes to the master.
+    let kept = carried(
+        plan,
+        &Values::of(event),
+        &Values {
+            title: mapped.title.clone(),
+            description: mapped.description.clone(),
+            location: mapped.location.clone(),
+            all_day: mapped.all_day,
+            reminders: reminders::from_json(mapped.reminders_json.as_deref()).unwrap_or_default(),
+        },
+    );
+    let mut fields = fields(plan, start, end, recurrence);
+    fields.title = &kept.title;
+    fields.description = kept.description.as_deref();
+    fields.location = kept.location.as_deref();
+    fields.all_day = kept.all_day;
+    fields.reminder = kept
+        .reminders
+        .as_ref()
+        .map(|minutes| minutes.first().copied());
+    fields.zone = Some(series_zone);
+    if graph::changes_rich_description(&view, &fields) {
+        return Err(SaveError::Validation(
+            "backend.errors.calendarRichDescriptionReadOnly",
+        ));
+    }
+    let patch = graph::patch_body(&view, &fields);
+    if !patch.as_object().is_some_and(|fields| fields.is_empty()) {
+        if let Err(error) = graph::update_event(
+            pool,
+            account_id,
+            calendar_id,
+            &mapped.remote_id,
+            mapped.change_key.as_deref(),
+            &patch,
+        )
+        .await
+        {
+            return Err(remote_error(pool, account_id, error).await);
+        }
+    }
+    resync(pool, account_id).await;
+    Ok(CalendarRepository::new(pool)
+        .get_event(account_id, &event.id)
+        .await
+        .unwrap_or_else(|_| event.clone()))
 }
 
 /// Store what Graph returned. After Graph accepted the write, a local failure
@@ -177,30 +388,50 @@ async fn mirror(
     result.map_err(SaveError::RemoteCommittedLocalFailed)
 }
 
-/// Delete in Outlook first; the caller removes the mirrored row afterwards.
+/// Delete in Outlook, then drop the mirrored row. For a series the mirror is
+/// read again, which removes the occurrences that went with it.
 pub(super) async fn delete(
     pool: &SqlitePool,
     remote: &CalendarEventSyncState,
+    edit: &CalendarEventEditState,
+    scope: Option<RecurrenceScope>,
 ) -> Result<(), SaveError> {
     if remote.read_only == 1 {
         return Err(SaveError::Validation(READ_ONLY));
     }
-    let remote_id = remote
-        .remote_href
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(SaveError::Validation(
-            "backend.errors.calendarRemoteUnavailable",
-        ))?;
-    match graph::delete_event(
-        pool,
-        &remote.account_id,
-        remote_id,
-        remote.remote_etag.as_deref(),
-    )
-    .await
+    let account_id = &remote.account_id;
+    let scope = provider_scope(edit.event.recurrence_instance, scope)?;
+    let (remote_id, _) = remote_ids(edit)?;
+    let result = if scope == RecurrenceScope::This {
+        graph::delete_event(pool, account_id, remote_id, remote.remote_etag.as_deref()).await
+    } else {
+        match master_of(pool, account_id, remote_id).await? {
+            None => {
+                graph::delete_event(pool, account_id, remote_id, remote.remote_etag.as_deref())
+                    .await
+            }
+            Some(master) => {
+                graph::delete_event(
+                    pool,
+                    account_id,
+                    &master.event.remote_id,
+                    master.event.change_key.as_deref(),
+                )
+                .await
+            }
+        }
+    };
+    if let Err(error) = result {
+        return Err(remote_error(pool, account_id, error).await);
+    }
+    if scope != RecurrenceScope::This {
+        resync(pool, account_id).await;
+    }
+    match CalendarRepository::new(pool)
+        .delete_event(account_id, &edit.event.id)
+        .await
     {
-        Ok(()) => Ok(()),
-        Err(error) => Err(remote_error(pool, &remote.account_id, error).await),
+        Ok(()) | Err(CalendarError::EventNotFound) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }

@@ -492,24 +492,7 @@ fn resolve_in_zone(
 /// Exchange and Outlook still emit Windows zone names, and some servers prefix
 /// the identifier with a solidus per RFC 5545's "globally unique" form.
 pub(crate) fn normalize_tzid(tzid: &str) -> String {
-    let trimmed = tzid.trim().trim_start_matches('/');
-    let candidate = trimmed
-        .strip_prefix("Customized Time Zone/")
-        .unwrap_or(trimmed);
-
-    match candidate {
-        "W. Europe Standard Time"
-        | "Romance Standard Time"
-        | "Central Europe Standard Time"
-        | "Central European Standard Time" => "Europe/Berlin".to_string(),
-        "GMT Standard Time" => "Europe/London".to_string(),
-        "Eastern Standard Time" => "America/New_York".to_string(),
-        "Central Standard Time" => "America/Chicago".to_string(),
-        "Mountain Standard Time" => "America/Denver".to_string(),
-        "Pacific Standard Time" => "America/Los_Angeles".to_string(),
-        "UTC" | "GMT" => "UTC".to_string(),
-        other => other.to_string(),
-    }
+    crate::calendar::zones::iana_name(tzid)
 }
 
 pub(crate) fn local_to_utc(naive: chrono::NaiveDateTime) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -527,6 +510,64 @@ pub struct RecurrenceOccurrence {
     /// The VEVENT of a RECURRENCE-ID override that replaced this occurrence,
     /// from `BEGIN:VEVENT` on, for callers that read its TRANSP or PARTSTAT.
     pub override_event: Option<String>,
+    /// Whether the occurrence is a date. An override may differ from its series.
+    pub all_day: bool,
+}
+
+/// What an overriding VEVENT of a series says about itself, from its block as
+/// [`RecurrenceOccurrence::override_event`] hands it out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OverrideFields {
+    /// The replaced occurrence's start, as RFC3339 UTC.
+    pub recurrence_id: Option<String>,
+    pub summary: Option<String>,
+    pub description: Option<String>,
+    pub location: Option<String>,
+}
+
+pub(crate) fn override_fields(block: &str) -> OverrideFields {
+    let text = |name: &str| {
+        block
+            .lines()
+            // Child components (VALARM) have a DESCRIPTION of their own.
+            .take_while(|line| !line.trim().eq_ignore_ascii_case("BEGIN:VALARM"))
+            .find_map(|line| {
+                let line = line.trim();
+                let prefix = line.get(..name.len())?;
+                if !prefix.eq_ignore_ascii_case(name)
+                    || !matches!(line[name.len()..].chars().next(), Some(';' | ':'))
+                {
+                    return None;
+                }
+                let (_, value) = split_header_value(line)?;
+                Some(unescape_ics_text(value))
+            })
+            .filter(|value| !value.trim().is_empty())
+    };
+    OverrideFields {
+        recurrence_id: find_dt_property(block, "RECURRENCE-ID")
+            .and_then(|id| normalize_ics_dt(id.value, id.tzid, id.value.len() == 8)),
+        summary: text("SUMMARY"),
+        description: text("DESCRIPTION"),
+        location: text("LOCATION"),
+    }
+}
+
+fn unescape_ics_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n' | 'N') => out.push('\n'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Every VEVENT block of the unfolded ICS, each from `BEGIN:VEVENT` up to
@@ -668,7 +709,8 @@ pub(crate) fn parse_ics_duration(value: &str) -> Option<chrono::Duration> {
 /// disappears from compact views that only query future timestamps.
 ///
 /// DAILY, WEEKLY and MONTHLY with INTERVAL, COUNT, UNTIL, BYDAY and
-/// BYMONTHDAY are expanded; anything else (YEARLY, BYSETPOS, BYMONTH, …)
+/// BYMONTHDAY are expanded, YEARLY on the date of DTSTART; anything else
+/// (BYSETPOS, BYMONTH, …)
 /// yields nothing, and callers fall back to the first occurrence. EXDATE
 /// removes occurrences (still counted towards COUNT, as RFC 5545 has it). A
 /// RECURRENCE-ID override in the same resource replaces its occurrence: it
@@ -691,6 +733,18 @@ pub fn recurrence_occurrences(
     raw_ics: &str,
     after: chrono::DateTime<chrono::Utc>,
     limit: usize,
+) -> Option<Vec<RecurrenceOccurrence>> {
+    recurrence_occurrences_within(raw_ics, after, limit, 730)
+}
+
+/// [`recurrence_occurrences`] looking `horizon_days` past `after` instead of
+/// two years: counting what a series had before a split reaches back to its
+/// first occurrence.
+pub(crate) fn recurrence_occurrences_within(
+    raw_ics: &str,
+    after: chrono::DateTime<chrono::Utc>,
+    limit: usize,
+    horizon_days: i64,
 ) -> Option<Vec<RecurrenceOccurrence>> {
     use chrono::{Datelike, Duration};
 
@@ -728,36 +782,10 @@ pub fn recurrence_occurrences(
         if cancelled {
             continue;
         }
-        let Some(start) = find_dt_property(block, "DTSTART") else {
-            continue;
-        };
-        let block_all_day = start.value.len() == 8;
-        let Some(naive) = parse_ics_naive(start.value, block_all_day) else {
-            continue;
-        };
-        let span = if find_dt_property(block, "DTEND").is_some()
-            || find_dt_property(block, "DURATION").is_some()
-        {
-            event_span(block, naive, block_all_day)
-        } else {
-            duration
-        };
-        let Some(start_utc) = recurrence_to_utc(naive, &start, block_all_day) else {
-            continue;
-        };
-        let Some(end_utc) = naive
-            .checked_add_signed(span)
-            .and_then(|end| recurrence_to_utc(end, &start, block_all_day))
-            .or_else(|| start_utc.checked_add_signed(span))
-        else {
-            continue;
-        };
-        if end_utc >= after {
-            overrides.push(RecurrenceOccurrence {
-                starts_at: format_utc(start_utc),
-                ends_at: format_utc(end_utc),
-                override_event: Some((*block).to_string()),
-            });
+        if let Some(found) = override_occurrence(block, duration) {
+            if found_ends_after(&found, after) {
+                overrides.push(found);
+            }
         }
     }
 
@@ -825,14 +853,21 @@ pub fn recurrence_occurrences(
     if !by_month_days.is_empty() && freq_upper != "MONTHLY" {
         return None;
     }
-    if !matches!(freq_upper.as_str(), "DAILY" | "WEEKLY" | "MONTHLY") {
+    if !matches!(
+        freq_upper.as_str(),
+        "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY"
+    ) {
+        return None;
+    }
+    // A yearly rule on the date of DTSTART only; day-of-week rules are not followed.
+    if freq_upper == "YEARLY" && !by_days.is_empty() {
         return None;
     }
 
     let anchor_date = anchor.date();
     let scan_end = after
         .date_naive()
-        .checked_add_signed(Duration::days(730))
+        .checked_add_signed(Duration::days(horizon_days))
         .unwrap_or(chrono::NaiveDate::MAX);
     let mut date = anchor_date;
     let mut matched = 0_usize;
@@ -898,6 +933,13 @@ pub fn recurrence_occurrences(
                     }
                 }
             }
+            "YEARLY" => {
+                let years = (date.year() - anchor_date.year()) as i64;
+                years >= 0
+                    && years % interval == 0
+                    && date.month() == anchor_date.month()
+                    && date.day() == anchor_date.day()
+            }
             _ => false,
         };
 
@@ -936,6 +978,7 @@ pub fn recurrence_occurrences(
                         starts_at: start_text,
                         ends_at: format_utc(end),
                         override_event: None,
+                        all_day,
                     });
                     if occurrences.len() == limit {
                         break;
@@ -952,6 +995,68 @@ pub fn recurrence_occurrences(
     occurrences.sort_by(|a, b| a.starts_at.cmp(&b.starts_at));
     occurrences.truncate(limit);
     Some(occurrences)
+}
+
+/// The occurrence an override VEVENT shows, at its own time and date type.
+fn override_occurrence(block: &str, series_span: chrono::Duration) -> Option<RecurrenceOccurrence> {
+    let start = find_dt_property(block, "DTSTART")?;
+    let all_day = start.value.len() == 8;
+    let naive = parse_ics_naive(start.value, all_day)?;
+    let span = if find_dt_property(block, "DTEND").is_some()
+        || find_dt_property(block, "DURATION").is_some()
+    {
+        event_span(block, naive, all_day)
+    } else {
+        series_span
+    };
+    let start_utc = recurrence_to_utc(naive, &start, all_day)?;
+    let end_utc = naive
+        .checked_add_signed(span)
+        .and_then(|end| recurrence_to_utc(end, &start, all_day))
+        .or_else(|| start_utc.checked_add_signed(span))?;
+    Some(RecurrenceOccurrence {
+        starts_at: format_utc(start_utc),
+        ends_at: format_utc(end_utc),
+        override_event: Some(block.to_string()),
+        all_day,
+    })
+}
+
+fn found_ends_after(found: &RecurrenceOccurrence, after: chrono::DateTime<chrono::Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&found.ends_at)
+        .is_ok_and(|end| end.with_timezone(&chrono::Utc) >= after)
+}
+
+/// The live override of a resource that replaces the occurrence `recurrence_id`
+/// (RFC 3339 UTC), wherever it was moved to; `None` when it is cancelled or absent.
+pub(crate) fn override_by_recurrence_id(
+    raw_ics: &str,
+    recurrence_id: &str,
+) -> Option<RecurrenceOccurrence> {
+    let unfolded = unfold_ics(raw_ics);
+    let blocks = event_blocks(&unfolded);
+    let master = blocks
+        .iter()
+        .copied()
+        .find(|block| find_dt_property(block, "RECURRENCE-ID").is_none())?;
+    let start = find_dt_property(master, "DTSTART")?;
+    let master_span = event_span(
+        master,
+        parse_ics_naive(start.value, start.value.len() == 8)?,
+        start.value.len() == 8,
+    );
+    blocks.iter().copied().find_map(|block| {
+        let id = find_dt_property(block, "RECURRENCE-ID")?;
+        if normalize_ics_dt(id.value, id.tzid, id.value.len() == 8).as_deref()
+            != Some(recurrence_id)
+            || block
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case("STATUS:CANCELLED"))
+        {
+            return None;
+        }
+        override_occurrence(block, master_span)
+    })
 }
 
 /// Days a recurrence expansion may walk from DTSTART (about 550 years).
@@ -1468,7 +1573,7 @@ mod tests {
     fn rules_with_parts_the_expander_does_not_follow_are_not_expanded() {
         let after = after("2026-11-01T00:00:00Z");
         for rule in [
-            "RRULE:FREQ=YEARLY\r\n",
+            "RRULE:FREQ=YEARLY;BYDAY=MO\r\n",
             // Last weekday of the month: not every weekday.
             "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1\r\n",
             "RRULE:FREQ=WEEKLY;BYMONTH=1,7\r\n",

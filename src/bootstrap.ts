@@ -55,6 +55,7 @@ import { useFollowUpsStore } from '@/stores/followUps';
 import { useComposerStore } from '@/stores/composer';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
+import type { CalendarReminderPayload } from '@/types/calendar';
 import { useQueueFailureToasts } from '@/composables/useQueueFailureToasts';
 import { openView } from '@/router/mailViews';
 import { runImapSyncOnce } from '@/composables/useMailSync';
@@ -1016,6 +1017,15 @@ export function useAppBootstrap(): void {
                   handler: openWaitingForReply,
                 },
               });
+            }),
+          },
+          {
+            // Elsewhere the click is not observable, so the in-app toast opens the event.
+            name: 'calendar:reminder',
+            register: () => mod.listen<CalendarReminderPayload>('calendar:reminder', async (event) => {
+              if (!event.payload?.event_id) return;
+              const { showCalendarReminder } = await import('@/utils/calendarReminderToast');
+              showCalendarReminder(event.payload, (name) => router.push({ name }));
             }),
           },
           {

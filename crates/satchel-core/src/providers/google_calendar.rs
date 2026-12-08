@@ -1,10 +1,14 @@
-//! Read-only Google Calendar sync over the Calendar API.
+//! Google Calendar over the Calendar API.
 //!
 //! Mirrors every calendar a Gmail account has visible in the Google Calendar
-//! sidebar into `calendar_events` (`source = 'google'`). One-way by design:
-//! rows are replaced wholesale per sync window, so local edits to Google
-//! events are neither possible nor silently lost — the UI treats them as
-//! read-only. CalDAV accounts (GroupWise & Co.) are mirrored separately by
+//! sidebar into `calendar_events` (`source = 'google'`). Recurring series
+//! arrive expanded (`singleEvents=true`), one row per occurrence. The mirror
+//! is rewritten per sync window; rows keep their `updated_at` while nothing
+//! about them changed, so an editor's revision survives a sync.
+//!
+//! Writes (`write`) need the separate `calendar.events` grant. They go to
+//! Google first and are mirrored from its answer.
+//! CalDAV accounts (GroupWise & Co.) are mirrored separately by
 //! `providers::dav::sync_groupware_account` into the same table.
 
 use serde::Deserialize;
@@ -12,7 +16,22 @@ use sqlx::SqlitePool;
 
 use crate::utils::oauth::{access_token_from_account_config, OAuthProvider};
 
+pub mod write;
+
 const API_BASE: &str = "https://www.googleapis.com/calendar/v3";
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_API_BASE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn api_base() -> String {
+    #[cfg(test)]
+    if let Some(base) = TEST_API_BASE.with(|base| base.borrow().clone()) {
+        return base;
+    }
+    API_BASE.to_string()
+}
 /// How far back and forward the mirror reaches.
 const WINDOW_PAST_DAYS: i64 = 90;
 const WINDOW_FUTURE_DAYS: i64 = 365;
@@ -36,6 +55,32 @@ struct CalendarListEntry {
     /// Mirrors the visibility checkbox in the Google Calendar sidebar.
     #[serde(default)]
     selected: bool,
+    /// `owner`, `writer`, `reader` or `freeBusyReader`.
+    #[serde(rename = "accessRole")]
+    access_role: Option<String>,
+    /// What an event without reminders of its own follows.
+    #[serde(rename = "defaultReminders", default)]
+    default_reminders: Vec<GoogleReminder>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleReminder {
+    method: Option<String>,
+    minutes: Option<i64>,
+}
+
+impl CalendarListEntry {
+    fn writable(&self) -> bool {
+        matches!(self.access_role.as_deref(), Some("owner" | "writer"))
+    }
+
+    fn default_minutes(&self) -> Vec<i64> {
+        self.default_reminders
+            .iter()
+            .filter(|reminder| reminder.method.as_deref() != Some("email"))
+            .filter_map(|reminder| reminder.minutes)
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,8 +91,8 @@ struct EventsPage {
     next_page_token: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct GoogleEvent {
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct GoogleEvent {
     id: String,
     #[serde(rename = "iCalUID")]
     ical_uid: Option<String>,
@@ -61,9 +106,29 @@ struct GoogleEvent {
     attendees: Vec<GoogleAttendee>,
     /// `transparent` leaves the time free; absent means `opaque`.
     transparency: Option<String>,
+    etag: Option<String>,
+    /// Set on one occurrence of a recurring series: the series' event id.
+    #[serde(rename = "recurringEventId")]
+    recurring_event_id: Option<String>,
+    /// `default`, `birthday`, `outOfOffice`, `focusTime`, `workingLocation`, …
+    #[serde(rename = "eventType")]
+    event_type: Option<String>,
+    #[serde(default)]
+    locked: bool,
+    #[serde(rename = "guestsCanModify", default)]
+    guests_can_modify: bool,
+    organizer: Option<GoogleOrganizer>,
+    reminders: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+struct GoogleOrganizer {
+    #[serde(rename = "self", default)]
+    is_self: bool,
+    email: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct GoogleEventTime {
     /// All-day events carry `date` (YYYY-MM-DD), timed ones `dateTime`.
     date: Option<String>,
@@ -71,7 +136,7 @@ struct GoogleEventTime {
     date_time: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct GoogleAttendee {
     email: Option<String>,
     /// Marks the entry for the account whose calendar this is.
@@ -99,24 +164,69 @@ async fn stored_calendar_grant(
     };
     let config = crate::accounts::decrypt_account_config(account_id, &stored)
         .map_err(|err| crate::sync::errors::SyncError::Permanent(err).encoded())?;
-    Ok(crate::utils::oauth::google_scope_granted(
-        &config,
-        crate::utils::oauth::GOOGLE_CALENDAR_SCOPE,
-    ))
+    Ok(crate::utils::oauth::google_calendar_read_granted(&config))
 }
 
-struct MappedEvent {
-    id: String,
-    calendar_id: String,
-    uid: String,
-    title: String,
-    description: Option<String>,
-    location: Option<String>,
-    starts_at: String,
-    ends_at: String,
-    all_day: bool,
-    attendees_json: String,
-    transparent: bool,
+#[derive(Debug, Clone)]
+pub(crate) struct MappedEvent {
+    pub(crate) id: String,
+    pub(crate) calendar_id: String,
+    pub(crate) uid: String,
+    pub(crate) title: String,
+    pub(crate) description: Option<String>,
+    pub(crate) location: Option<String>,
+    pub(crate) starts_at: String,
+    pub(crate) ends_at: String,
+    pub(crate) all_day: bool,
+    pub(crate) attendees_json: String,
+    pub(crate) transparent: bool,
+    pub(crate) remote_href: String,
+    pub(crate) etag: Option<String>,
+    pub(crate) read_only: bool,
+    pub(crate) recurrence_instance: bool,
+    pub(crate) rich_description: bool,
+    pub(crate) reminders_json: Option<String>,
+    pub(crate) response_status: Option<String>,
+}
+
+/// Whether a description holds markup the plain-text editor would flatten.
+fn is_rich_html(text: &str) -> bool {
+    text.match_indices('<').any(|(at, _)| {
+        let rest = &text[at + 1..];
+        rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') && rest.contains('>')
+    })
+}
+
+/// What mapping an event needs to know about its calendar.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CalendarMeta {
+    pub id: String,
+    pub writable: bool,
+    /// Reminders of the calendar, for events that follow them.
+    pub default_reminders: Vec<i64>,
+    /// The account's own addresses (address and aliases). Google's `self` flag
+    /// names the calendar's owner, who is somebody else on a delegated calendar.
+    pub own: Vec<String>,
+}
+
+impl CalendarMeta {
+    fn of(entry: &CalendarListEntry, own: &[String]) -> Self {
+        Self {
+            id: entry.id.clone(),
+            writable: entry.writable(),
+            default_reminders: entry.default_minutes(),
+            own: own.to_vec(),
+        }
+    }
+
+    /// Whether `email` is one of the account's own addresses.
+    fn owns(&self, email: Option<&str>) -> bool {
+        email.is_some_and(|email| {
+            self.own
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(email.trim()))
+        })
+    }
 }
 
 /// Sync every visible Google calendar of one Gmail account. Returns the
@@ -137,11 +247,7 @@ pub async fn sync_account(pool: &SqlitePool, account_id: &str) -> Result<usize, 
     .map_err(|err| err.encoded())?;
     // The grant comes from the config the refresh returned: a reconnect after
     // the stored row was read may have added or withdrawn calendar access.
-    if crate::utils::oauth::google_scope_granted(
-        &config,
-        crate::utils::oauth::GOOGLE_CALENDAR_SCOPE,
-    ) == Some(false)
-    {
+    if crate::utils::oauth::google_calendar_read_granted(&config) == Some(false) {
         return Ok(0);
     }
     let token = access_token_from_account_config(OAuthProvider::Gmail, &config)
@@ -154,6 +260,9 @@ pub async fn sync_account(pool: &SqlitePool, account_id: &str) -> Result<usize, 
     let time_max = (now + chrono::Duration::days(WINDOW_FUTURE_DAYS)).to_rfc3339();
 
     let calendars = select_calendars(fetch_calendar_list(&client, &token).await?);
+    let own = crate::calendar::availability::account_addresses(pool, account_id)
+        .await
+        .map_err(|err| err.to_string())?;
 
     let mut events: Vec<MappedEvent> = Vec::new();
     for calendar in &calendars {
@@ -169,7 +278,8 @@ pub async fn sync_account(pool: &SqlitePool, account_id: &str) -> Result<usize, 
             )
             .await?;
             for item in page.items {
-                if let Some(mapped) = map_event(account_id, &calendar.id, item) {
+                if let Some(mapped) = map_event(account_id, &CalendarMeta::of(calendar, &own), item)
+                {
                     events.push(mapped);
                 }
             }
@@ -231,11 +341,7 @@ pub async fn free_busy(
     )
     .await
     .map_err(|err| err.encoded())?;
-    if crate::utils::oauth::google_scope_granted(
-        &config,
-        crate::utils::oauth::GOOGLE_CALENDAR_SCOPE,
-    ) == Some(false)
-    {
+    if crate::utils::oauth::google_calendar_read_granted(&config) == Some(false) {
         return Ok(answers);
     }
     let token = access_token_from_account_config(OAuthProvider::Gmail, &config)
@@ -250,7 +356,7 @@ pub async fn free_busy(
             "items": chunk.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>(),
         });
         let response = match client
-            .post(format!("{API_BASE}/freeBusy"))
+            .post(format!("{}/freeBusy", api_base()))
             .bearer_auth(&token)
             .json(&body)
             .send()
@@ -370,6 +476,8 @@ fn select_calendars(entries: Vec<CalendarListEntry>) -> Vec<CalendarListEntry> {
             summary_override: None,
             primary: true,
             selected: true,
+            access_role: None,
+            default_reminders: Vec::new(),
         });
     }
     picked
@@ -393,7 +501,7 @@ async fn fetch_calendar_list(
     let mut entries = Vec::new();
     let mut page_token: Option<String> = None;
     loop {
-        let mut url = reqwest::Url::parse(&format!("{API_BASE}/users/me/calendarList"))
+        let mut url = reqwest::Url::parse(&format!("{}/users/me/calendarList", api_base()))
             .map_err(|err| err.to_string())?;
         if let Some(page_token) = page_token.as_deref() {
             url.query_pairs_mut().append_pair("pageToken", page_token);
@@ -416,7 +524,7 @@ async fn fetch_events_page(
     time_max: &str,
     page_token: Option<&str>,
 ) -> Result<EventsPage, String> {
-    let mut url = reqwest::Url::parse(&format!("{API_BASE}/calendars/x/events"))
+    let mut url = reqwest::Url::parse(&format!("{}/calendars/x/events", api_base()))
         .map_err(|err| err.to_string())?;
     // Calendar ids contain `@` and `#`; path_segments_mut percent-encodes them.
     url.path_segments_mut()
@@ -490,7 +598,12 @@ fn extract_console_url(body: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-fn map_event(account_id: &str, calendar_id: &str, event: GoogleEvent) -> Option<MappedEvent> {
+/// An event for the mirror; `None` for a cancelled one or one without a start.
+pub(crate) fn map_event(
+    account_id: &str,
+    calendar: &CalendarMeta,
+    event: GoogleEvent,
+) -> Option<MappedEvent> {
     if event.status.as_deref() == Some("cancelled") {
         return None;
     }
@@ -502,15 +615,59 @@ fn map_event(account_id: &str, calendar_id: &str, event: GoogleEvent) -> Option<
         .and_then(normalize_time)
         .unwrap_or_else(|| starts_at.clone());
     // A meeting the account declined stays on its calendar but takes no time.
+    let is_own = |attendee: &GoogleAttendee| {
+        if calendar.own.is_empty() {
+            attendee.is_self
+        } else {
+            calendar.owns(attendee.email.as_deref())
+        }
+    };
     let declined = event.attendees.iter().any(|attendee| {
-        attendee.is_self && attendee.response_status.as_deref() == Some("declined")
+        is_own(attendee) && attendee.response_status.as_deref() == Some("declined")
     });
     let transparent = declined || event.transparency.as_deref() == Some("transparent");
+    // Only the organizer changes an event, unless guests may; birthdays and
+    // the like are Google's own. Answering stays possible.
+    let editable = calendar.writable
+        && !event.locked
+        && event
+            .event_type
+            .as_deref()
+            .is_none_or(|kind| kind == "default")
+        && (event
+            .organizer
+            .as_ref()
+            .is_none_or(|organizer| organizer.is_self)
+            || event.guests_can_modify);
+    let own_answer = event
+        .attendees
+        .iter()
+        .find(|attendee| is_own(attendee))
+        .and_then(|attendee| attendee.response_status.clone());
+    let organizes = event.organizer.as_ref().is_some_and(|organizer| {
+        if calendar.own.is_empty() {
+            organizer.is_self
+        } else {
+            calendar.owns(organizer.email.as_deref())
+        }
+    });
+    let reminders = crate::calendar::reminders::from_google(
+        event.reminders.as_ref(),
+        &calendar.default_reminders,
+    );
+    let calendar_id = calendar.id.as_str();
 
     Some(MappedEvent {
         // Event ids are only unique per calendar, so the calendar is part of
         // the row id.
         id: format!("gcal-{account_id}-{calendar_id}-{}", event.id),
+        remote_href: format!("{}/{calendar_id}", event.id),
+        etag: event.etag.clone(),
+        read_only: !editable,
+        recurrence_instance: event.recurring_event_id.is_some(),
+        rich_description: event.description.as_deref().is_some_and(is_rich_html),
+        reminders_json: Some(crate::calendar::reminders::to_json(&reminders)),
+        response_status: own_answer.filter(|_| !organizes),
         calendar_id: calendar_id.to_string(),
         uid: event.ical_uid.unwrap_or(event.id),
         title: event
@@ -598,6 +755,13 @@ async fn replace_google_mirror(
             attendees_json: &event.attendees_json,
             calendar_id: &event.calendar_id,
             transparent: event.transparent,
+            remote_href: &event.remote_href,
+            etag: event.etag.as_deref(),
+            read_only: event.read_only,
+            recurrence_instance: event.recurrence_instance,
+            rich_description: event.rich_description,
+            reminders_json: event.reminders_json.as_deref(),
+            response_status: event.response_status.as_deref(),
         })
         .collect::<Vec<_>>();
     crate::db::calendar::CalendarRepository::new(pool)
@@ -715,8 +879,9 @@ mod tests {
             end: None,
             attendees: vec![],
             transparency: None,
+            ..Default::default()
         };
-        assert!(map_event("acc", "primary", cancelled).is_none());
+        assert!(map_event("acc", &meta("primary"), cancelled).is_none());
 
         let startless = GoogleEvent {
             id: "b".into(),
@@ -729,8 +894,9 @@ mod tests {
             end: None,
             attendees: vec![],
             transparency: None,
+            ..Default::default()
         };
-        assert!(map_event("acc", "primary", startless).is_none());
+        assert!(map_event("acc", &meta("primary"), startless).is_none());
     }
 
     #[test]
@@ -757,8 +923,10 @@ mod tests {
                 },
             ],
             transparency: None,
+            ..Default::default()
         };
-        let mapped = map_event("acc-1", "team@group.calendar.google.com", event).expect("maps");
+        let mapped =
+            map_event("acc-1", &meta("team@group.calendar.google.com"), event).expect("maps");
         assert_eq!(mapped.id, "gcal-acc-1-team@group.calendar.google.com-evt-1");
         assert_eq!(mapped.calendar_id, "team@group.calendar.google.com");
         assert_eq!(mapped.uid, "uid-1@google.com");
@@ -819,7 +987,11 @@ mod tests {
             r#"{"id":"a","start":{"dateTime":"2026-07-14T16:00:00Z"},"transparency":"transparent"}"#,
         )
         .unwrap();
-        assert!(map_event("acc", "primary", event).unwrap().transparent);
+        assert!(
+            map_event("acc", &meta("primary"), event)
+                .unwrap()
+                .transparent
+        );
 
         let declined: GoogleEvent = serde_json::from_str(
             r#"{"id":"b","start":{"dateTime":"2026-07-14T16:00:00Z"},
@@ -827,14 +999,57 @@ mod tests {
                              {"email":"me@example.com","self":true,"responseStatus":"declined"}]}"#,
         )
         .unwrap();
-        assert!(map_event("acc", "primary", declined).unwrap().transparent);
+        assert!(
+            map_event("acc", &meta("primary"), declined)
+                .unwrap()
+                .transparent
+        );
 
         let accepted: GoogleEvent = serde_json::from_str(
             r#"{"id":"c","start":{"dateTime":"2026-07-14T16:00:00Z"},"transparency":"opaque",
                 "attendees":[{"email":"me@example.com","self":true,"responseStatus":"accepted"}]}"#,
         )
         .unwrap();
-        assert!(!map_event("acc", "primary", accepted).unwrap().transparent);
+        assert!(
+            !map_event("acc", &meta("primary"), accepted)
+                .unwrap()
+                .transparent
+        );
+    }
+
+    #[test]
+    fn the_account_is_found_by_its_addresses_not_by_the_calendars_self_flag() {
+        // A delegated calendar: `self` is its owner, who declined; the account
+        // (an alias of it) is a guest of its own and accepted.
+        let event = |attendees: &str| -> GoogleEvent {
+            serde_json::from_str(&format!(
+                r#"{{"id":"d","start":{{"dateTime":"2026-07-14T16:00:00Z"}},
+                    "organizer":{{"email":"boss@example.com","self":true}},
+                    "attendees":{attendees}}}"#
+            ))
+            .unwrap()
+        };
+        let mut delegate = meta("boss@example.com");
+        delegate.own = vec!["me@example.com".into(), "me+work@example.com".into()];
+        let owner_declined =
+            event(r#"[{"email":"boss@example.com","self":true,"responseStatus":"declined"}]"#);
+        let mapped = map_event("acc", &delegate, owner_declined).unwrap();
+        // Not the account's answer: nothing to show, and its time stays busy.
+        assert_eq!(mapped.response_status, None);
+        assert!(!mapped.transparent);
+
+        let alias_guest = event(
+            r#"[{"email":"boss@example.com","self":true,"responseStatus":"declined"},
+                {"email":"ME+work@example.com","responseStatus":"accepted"}]"#,
+        );
+        let mapped = map_event("acc", &delegate, alias_guest).unwrap();
+        assert_eq!(mapped.response_status.as_deref(), Some("accepted"));
+        assert!(!mapped.transparent);
+
+        let alias_declined = event(r#"[{"email":"me@example.com","responseStatus":"declined"}]"#);
+        let mapped = map_event("acc", &delegate, alias_declined).unwrap();
+        assert_eq!(mapped.response_status.as_deref(), Some("declined"));
+        assert!(mapped.transparent);
     }
 
     fn entry(id: &str, primary: bool, selected: bool) -> CalendarListEntry {
@@ -844,6 +1059,17 @@ mod tests {
             summary_override: None,
             primary,
             selected,
+            access_role: None,
+            default_reminders: Vec::new(),
+        }
+    }
+
+    fn meta(id: &str) -> CalendarMeta {
+        CalendarMeta {
+            id: id.into(),
+            writable: true,
+            default_reminders: vec![10],
+            own: Vec::new(),
         }
     }
 
@@ -882,7 +1108,7 @@ mod tests {
         let make = |cal: &str| {
             map_event(
                 "acc",
-                cal,
+                &meta(cal),
                 GoogleEvent {
                     id: "evt".into(),
                     ical_uid: Some("uid-shared@google.com".into()),
@@ -894,6 +1120,7 @@ mod tests {
                     end: Some(timed("2026-07-14T17:00:00Z")),
                     attendees: vec![],
                     transparency: None,
+                    ..Default::default()
                 },
             )
             .expect("maps")
@@ -911,7 +1138,7 @@ mod tests {
         let make = |id: &str, start: &str, end: &str| {
             map_event(
                 "acc",
-                "work@group.calendar.google.com",
+                &meta("work@group.calendar.google.com"),
                 GoogleEvent {
                     id: id.into(),
                     ical_uid: Some("shift-series@google.com".into()),
@@ -923,6 +1150,7 @@ mod tests {
                     end: Some(timed(end)),
                     attendees: vec![],
                     transparency: None,
+                    ..Default::default()
                 },
             )
             .expect("maps")
@@ -936,7 +1164,7 @@ mod tests {
 
     #[test]
     fn events_url_percent_encodes_calendar_ids() {
-        let mut url = reqwest::Url::parse(&format!("{API_BASE}/calendars/x/events")).unwrap();
+        let mut url = reqwest::Url::parse(&format!("{}/calendars/x/events", api_base())).unwrap();
         url.path_segments_mut()
             .unwrap()
             .pop()

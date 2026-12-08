@@ -51,4 +51,13 @@ describe('notification target', () => {
     await open;
     expect(r.push).toHaveBeenCalledWith({ name: 'thread', params: { id: 't1' } });
   });
+
+  it('opens the calendar event a reminder click names', async () => {
+    const focusEvent = vi.fn();
+    vi.doMock('@/stores/calendarUi', () => ({ useCalendarUiStore: () => ({ focusEvent }) }));
+    const r = fakeRouter();
+    await openNotificationTarget(r.router, composer, { thread_id: 'ev#occ:1', message_id: '2026-12-08T10:00:00Z', action: 'calendar' });
+    expect(focusEvent).toHaveBeenCalledWith('ev#occ:1', '2026-12-08T10:00:00Z');
+    expect(r.push).toHaveBeenCalledWith({ name: 'calendar' });
+  });
 });

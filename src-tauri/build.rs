@@ -157,6 +157,7 @@ const COMMANDS: &[&str] = &[
     "list_calendar_sources",
     "create_calendar_event",
     "delete_calendar_event",
+    "respond_to_calendar_event",
     "sync_google_calendar",
     "sync_outlook_calendar",
     "query_free_busy",

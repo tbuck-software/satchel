@@ -7,6 +7,7 @@ import {
   backendListCalendarSources,
   backendCreateCalendarEvent,
   backendDeleteCalendarEvent,
+  backendRespondToCalendarEvent,
   backendImportIcs,
   backendCommandsAvailable,
   backendRespondToInvite,
@@ -16,6 +17,7 @@ import {
   type BackendCalendarEvent,
   type BackendCalendarInvite,
   type BackendCalendarSource,
+  type RecurrenceScope,
 } from '@/services/backend';
 
 export const useInvitesStore = defineStore('invites', () => {
@@ -90,11 +92,17 @@ export const useInvitesStore = defineStore('invites', () => {
     });
   }
 
-  async function deleteEvent(id: string) {
+  async function deleteEvent(id: string, scope?: RecurrenceScope) {
     return loader.mutate(async () => {
-      await backendDeleteCalendarEvent(id);
+      await backendDeleteCalendarEvent(id, scope);
       events.value = events.value.filter((item) => item.id !== id);
     });
+  }
+
+  /** Answer an invitation on a provider calendar, then reread the mirror. */
+  async function respondToEvent(id: string, response: 'accepted' | 'declined' | 'tentative') {
+    await backendRespondToCalendarEvent(id, response);
+    await load();
   }
 
   /** Import a local calendar file and refresh the invite/event mirror. */
@@ -135,6 +143,7 @@ export const useInvitesStore = defineStore('invites', () => {
     respond,
     createEvent,
     deleteEvent,
+    respondToEvent,
     importIcs,
     syncRemote,
   };

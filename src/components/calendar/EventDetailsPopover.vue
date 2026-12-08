@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import { isSameDay, type CalendarItem } from '@/utils/calendarGrid';
 import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
+import { reminderLabel } from '@/utils/reminderLabel';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps<{
@@ -40,17 +41,20 @@ const statusLabel = computed(() => {
   }
 });
 
-const canRespond = computed(
-  () => props.item.kind === 'invite' && props.item.respondable !== false && props.item.status !== 'cancelled',
-);
+// A Google event that invites this account carries its own answer; the
+// answer is written back to Google. Answering is a guest's own right, so it
+// does not depend on whether the event may be edited.
+const canRespond = computed(() =>
+  (props.item.kind === 'invite' && props.item.respondable !== false && props.item.status !== 'cancelled')
+  || (props.item.kind === 'event' && props.item.source === 'google' && Boolean(props.item.responseStatus)));
 
-// The Google mirror is one-way read-only: an edit would be overwritten by the
-// next sync and a delete would resurrect. Manage those events in Google.
-// Outlook events are written to Graph first, so they stay editable — unless
-// Outlook says this account may not change them (a meeting it only attends,
-// a read-only calendar).
+// Provider events are written to the provider first, so they stay editable —
+// unless the provider says this account may not change them (a meeting it
+// only attends, a read-only calendar). Google needs the write grant, which
+// the editor asks for when a save finds it missing.
 const canModify = computed(() =>
-  props.item.kind === 'event' && props.item.source !== 'google' && props.item.readOnly !== true);
+  props.item.kind === 'event' && props.item.readOnly !== true);
+const reminderText = computed(() => (props.item.reminders ?? []).map(reminderLabel).join(', '));
 const readOnlyInOutlook = computed(() =>
   props.item.kind === 'event' && props.item.source === 'outlook' && props.item.readOnly === true);
 
@@ -107,7 +111,7 @@ const rangeLabel = computed(() => {
     </h3>
     <p class="event-card__when">{{ rangeLabel }}</p>
 
-    <dl v-if="item.location || item.organizer || item.attendees.length > 0" class="event-card__meta">
+    <dl v-if="item.location || item.organizer || item.attendees.length > 0 || reminderText" class="event-card__meta">
       <template v-if="item.location">
         <dt>{{ $t('calendar.event.location') }}</dt>
         <dd>{{ item.location }}</dd>
@@ -119,6 +123,10 @@ const rangeLabel = computed(() => {
       <template v-if="item.attendees.length > 0">
         <dt>{{ $t('calendar.event.attendees') }}</dt>
         <dd>{{ item.attendees.join(', ') }}</dd>
+      </template>
+      <template v-if="reminderText">
+        <dt>{{ $t('calendar.reminders.label') }}</dt>
+        <dd>{{ reminderText }}</dd>
       </template>
     </dl>
 

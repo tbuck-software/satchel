@@ -502,6 +502,15 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "scope": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
                 }
             }
         },
@@ -2038,6 +2047,23 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::signatures::ResolveSignatureInput"
+                    }
+                }
+            }
+        },
+        "respond_to_calendar_event": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "response": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -3618,6 +3644,34 @@ export default {
                         }
                     }
                 },
+                "recurrence": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "ref",
+                            "name": "core::calendar::series::RecurrenceInput"
+                        }
+                    }
+                },
+                "reminders": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
+                        }
+                    }
+                },
+                "scope": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "send_invites": {
                     "required": false,
                     "shape": {
@@ -3628,6 +3682,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "time_zone": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "title": {
@@ -6525,6 +6588,50 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "core::calendar::series::RecurrenceInput": {
+            "kind": "object",
+            "fields": {
+                "count": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "frequency": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "interval": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "until": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "weekdays": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }

@@ -275,7 +275,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     accounts.value.filter((a) => a.lastOauthError && a.lastOauthError.trim().length > 0),
   );
 
-  async function startReauth(accountId: string, purpose?: 'contacts' | 'calendar') {
+  async function startReauth(accountId: string, purpose?: 'contacts' | 'calendar' | 'calendar_write') {
     const account = accounts.value.find((a) => a.id === accountId);
     if (!account) return;
     if (account.provider !== 'gmail' && account.provider !== 'outlook') {

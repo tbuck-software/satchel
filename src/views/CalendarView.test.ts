@@ -67,6 +67,7 @@ vi.mock('@/stores/ui', () => ({
   useUiStore: () => harness.ui,
 }));
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => harness.settings }));
+vi.mock('@/stores/calendarDefaults', () => ({ useCalendarDefaultsStore: () => ({ defaultReminder: null }) }));
 vi.mock('@/stores/composer', () => ({ useComposerStore: () => harness.composer }));
 vi.mock('@/stores/calendarUi', () => ({
   useCalendarUiStore: () => harness.calendarUi,
