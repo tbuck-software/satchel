@@ -9302,6 +9302,7 @@ Content-Type: text/html\r\n\r\n\
         for select in [
             "* OK [UIDVALIDITY 8] new\r\n* OK [HIGHESTMODSEQ 140] ok\r\n",
             "* OK [UIDVALIDITY 7] same\r\n* OK [HIGHESTMODSEQ 3] counter reset\r\n",
+            "* OK [UIDVALIDITY 7] same\r\n* OK [NOMODSEQ] no tracking here\r\n",
         ] {
             let (mut session, server) = scripted_mailbox(vec![
                 (

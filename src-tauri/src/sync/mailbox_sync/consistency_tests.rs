@@ -473,23 +473,60 @@ fn old_sync_state_decodes_without_a_snapshot_obligation() {
     assert_eq!(state.cursors["INBOX"], "old");
 }
 
+const DAY: chrono::Duration = chrono::Duration::hours(24);
+
+/// A folder read once a day used to find its baseline expired every time, so
+/// CONDSTORE and QRESYNC never applied beyond the five-minute folders.
+#[test]
+fn a_daily_folder_still_reads_incrementally_between_weekly_full_reads() {
+    use satchel_core::sync::folder_reconcile::{folder_snapshot_due, full_flag_read_interval};
+
+    let now = chrono::Utc::now();
+    for (folder_type, name) in [("sent", "Sent"), ("custom", "Projects"), ("trash", "Trash")] {
+        let next_day = now + chrono::Duration::hours(24);
+        assert!(folder_snapshot_due(
+            "imap",
+            folder_type,
+            name,
+            Some(&now.to_rfc3339()),
+            next_day
+        ));
+        let full_every = full_flag_read_interval(folder_type, name);
+        let mut state = ImapSyncState::default();
+        state.record_flag_baseline(name, Some(7), Some(100), false, false, now);
+        assert!(
+            state.flag_baseline(name, full_every, next_day).is_some(),
+            "{name}"
+        );
+        let next_week = now + chrono::Duration::days(7);
+        assert!(
+            state.flag_baseline(name, full_every, next_week).is_none(),
+            "{name}"
+        );
+    }
+    assert_eq!(full_flag_read_interval("inbox", "INBOX"), DAY);
+}
+
 #[test]
 fn incremental_flag_baselines_expire_after_a_day_and_never_outlive_a_reset() {
     let now = chrono::Utc::now();
     let mut state = ImapSyncState::default();
-    assert!(state.flag_baseline("INBOX", now).is_none());
+    assert!(state.flag_baseline("INBOX", DAY, now).is_none());
 
     state.record_flag_baseline("INBOX", Some(7), Some(100), false, false, now);
-    let baseline = state.flag_baseline("INBOX", now).expect("baseline");
+    let baseline = state.flag_baseline("INBOX", DAY, now).expect("baseline");
     assert_eq!((baseline.uidvalidity, baseline.modseq), (7, 100));
 
     // An incremental snapshot moves the modseq but keeps the last full read.
     let later = now + chrono::Duration::hours(23);
     state.record_flag_baseline("INBOX", Some(7), Some(140), true, false, later);
-    assert_eq!(state.flag_baseline("INBOX", later).unwrap().modseq, 140);
+    assert_eq!(
+        state.flag_baseline("INBOX", DAY, later).unwrap().modseq,
+        140
+    );
     let after_a_day = now + chrono::Duration::hours(25);
     assert!(
-        state.flag_baseline("INBOX", after_a_day).is_none(),
+        state.flag_baseline("INBOX", DAY, after_a_day).is_none(),
         "a full flag read is due again"
     );
 
@@ -505,7 +542,7 @@ fn a_skipped_row_voids_the_incremental_baseline() {
     let now = chrono::Utc::now();
     let mut state = ImapSyncState::default();
     state.record_flag_baseline("INBOX", Some(7), Some(100), false, false, now);
-    assert!(state.flag_baseline("INBOX", now).is_some());
+    assert!(state.flag_baseline("INBOX", DAY, now).is_some());
 
     // A UID skipped for its own queued mutation is never revisited by an
     // incremental read, so no baseline may be kept past it.

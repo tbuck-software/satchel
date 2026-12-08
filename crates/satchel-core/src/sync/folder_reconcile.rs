@@ -1414,14 +1414,29 @@ pub fn folder_snapshot_due(
     else {
         return true;
     };
-    let interval = if matches!(folder_type, "inbox" | "archive" | "drafts" | "aside")
+    now.signed_duration_since(last_snapshot_at) >= imap_snapshot_interval(folder_type, folder_name)
+}
+
+/// How often an IMAP folder's flags and expunges are read.
+fn imap_snapshot_interval(folder_type: &str, folder_name: &str) -> chrono::Duration {
+    if matches!(folder_type, "inbox" | "archive" | "drafts" | "aside")
         || is_snooze_folder(folder_name)
     {
         chrono::Duration::minutes(5)
     } else {
         chrono::Duration::hours(24)
-    };
-    now.signed_duration_since(last_snapshot_at) >= interval
+    }
+}
+
+/// How long incremental (CONDSTORE) snapshots may follow one another before a
+/// full one re-reads every flag, against a server that misreports modseqs.
+/// Longer than the snapshot interval, or no snapshot would be incremental.
+pub fn full_flag_read_interval(folder_type: &str, folder_name: &str) -> chrono::Duration {
+    if imap_snapshot_interval(folder_type, folder_name) < chrono::Duration::hours(24) {
+        chrono::Duration::hours(24)
+    } else {
+        chrono::Duration::days(7)
+    }
 }
 
 #[cfg(test)]

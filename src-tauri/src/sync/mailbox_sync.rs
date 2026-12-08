@@ -281,11 +281,6 @@ struct ImapSyncState {
     flag_baselines: HashMap<String, FlagBaselineState>,
 }
 
-/// How long incremental snapshots may follow one another before a full one
-/// re-reads every flag, as a safety net against a server that misreports
-/// modseqs.
-const FULL_FLAG_SYNC_HOURS: i64 = 24;
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct FlagBaselineState {
     uidvalidity: u32,
@@ -296,19 +291,21 @@ struct FlagBaselineState {
 
 impl ImapSyncState {
     /// The baseline an incremental snapshot of `folder` may start from; none
-    /// once the last full read is older than [`FULL_FLAG_SYNC_HOURS`].
+    /// once the last full read is `full_every` old.
     fn flag_baseline(
         &self,
         folder: &str,
+        full_every: chrono::Duration,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<crate::providers::traits::FlagBaseline> {
         let known = self.flag_baselines.get(folder)?;
         let full_at = chrono::DateTime::parse_from_rfc3339(&known.full_at).ok()?;
-        (now.signed_duration_since(full_at) < chrono::Duration::hours(FULL_FLAG_SYNC_HOURS))
-            .then_some(crate::providers::traits::FlagBaseline {
+        (now.signed_duration_since(full_at) < full_every).then_some(
+            crate::providers::traits::FlagBaseline {
                 uidvalidity: known.uidvalidity,
                 modseq: known.modseq,
-            })
+            },
+        )
     }
 
     /// Record a completed snapshot. Without a modseq (server lacks CONDSTORE)
@@ -533,10 +530,19 @@ async fn reconcile_folder_snapshot(
     // UIDs a failed flag write left unconfirmed; read before the snapshot so
     // a failure recorded meanwhile is kept for the next one.
     let owed = satchel_core::sync::flag_reads::owed(pool, account_id, remote_folder_id).await?;
+    let (folder_type, folder_name) =
+        sqlx::query_as::<_, (String, String)>("SELECT folder_type, name FROM folders WHERE id = ?")
+            .bind(context.folder_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+    let full_every =
+        satchel_core::sync::folder_reconcile::full_flag_read_interval(&folder_type, &folder_name);
     let Some(flag_snapshot) = provider
         .sync_message_state_snapshot_since(
             remote_folder_id,
-            state.flag_baseline(remote_folder_id, now),
+            state.flag_baseline(remote_folder_id, full_every, now),
             &owed,
         )
         .await
