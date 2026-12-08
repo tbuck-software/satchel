@@ -2156,6 +2156,29 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "resolve_api_server_rule": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "resolution": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "ruleId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "resolve_contact_card_conflict": {
             "kind": "object",
             "fields": {
@@ -4992,6 +5015,12 @@ export default {
                 },
                 "priority": {
                     "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "run_on_server": {
+                    "required": false,
                     "shape": {
                         "kind": "value"
                     }
