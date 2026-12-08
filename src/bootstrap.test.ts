@@ -362,7 +362,7 @@ describe('bootstrap entries', () => {
     for (const name of ['mail:focus-thread', 'tray:navigate', 'outbox:undo-window', 'account:auth-required']) {
       expect(vi.mocked(listen).mock.calls.some(([event]) => event === name)).toBe(true);
     }
-    callback('mail:focus-thread')({ payload: { thread_id: 'launch-thread' } } as never);
+    callback('mail:focus-thread')({ payload: { thread_id: 'launch-thread', message_id: null, action: 'open' } } as never);
     callback('tray:navigate')({ payload: { destination: 'compose' } } as never);
     callback('outbox:undo-window')({ payload: { queued_id: 'queued', undo_seconds: 10 } } as never);
     callback('account:auth-required')({ payload: { account_id: 'account' } } as never);
@@ -371,7 +371,7 @@ describe('bootstrap entries', () => {
     release([]);
     await flushPromises();
     await flushPromises();
-    expect(router.currentRoute.value.params.id).toBe('launch-thread');
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('launch-thread'));
     expect(useToast().state.toasts.some(item => item.action?.present === 'fab')).toBe(true);
     expect(backendListAccounts).toHaveBeenCalledTimes(2);
     expect(useComposerStore().isOpen).toBe(true);

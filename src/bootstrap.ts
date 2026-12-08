@@ -489,22 +489,9 @@ export function useAppBootstrap(): void {
     return 'done';
   }
 
-  /**
-   * A click on a desktop banner. `reply` opens the reply composer for exactly
-   * the announced message, `chat` the chat conversation when Chats is on; no
-   * text ever travels with it.
-   */
-  async function openNotificationTarget(target: BackendNotificationTarget) {
-    const id = target.thread_id;
-    if (target.action === 'chat' && router.hasRoute('chats')) {
-      await router.push({ name: 'chats', query: { thread: id } });
-      return;
-    }
-    await router.push({ name: 'thread', params: { id } });
-    if (target.action === 'reply' && target.message_id) {
-      await composer.openWithOutcome({ mode: 'reply', threadId: id, replyToMessageId: target.message_id });
-    }
-  }
+  // Loaded on the first banner click, not with the app.
+  const openNotificationTarget = async (target: BackendNotificationTarget) =>
+    (await import('@/utils/notificationTarget')).openNotificationTarget(router, composer, target);
 
   /**
    * Act on a notification without making the user open the app first.
