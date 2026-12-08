@@ -5157,7 +5157,8 @@
     "delivery": {
       "delivered": "Delivered",
       "failed": "Failed: {reason}",
-      "pending": "Retrying after {count} attempt | Retrying after {count} attempts"
+      "pending": "Retrying after {count} attempt | Retrying after {count} attempts",
+      "superseded": "Dropped: settings changed"
     },
     "description": "Satchel sends a short message to an address you choose when something happens. Outbound only: nothing can call into Satchel.",
     "empty": "No webhooks yet.",

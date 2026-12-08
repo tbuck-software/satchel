@@ -56,7 +56,7 @@ describe('mock feeds and webhooks', () => {
     const saved = await sendCommand<BackendWebhook>('upsert_webhook', {
       input: { ...base, filter: { account_ids: [], senders: [], folders: ['fld-1'] } },
     });
-    expect(JSON.parse(saved.filter_json)).toEqual({ account_ids: [], senders: [], folders: ['fld-1'] });
+    expect(saved.filter).toEqual({ account_ids: [], senders: [], folders: ['fld-1'] });
   });
 
   it('accepts only HTTPS or local webhook URLs, and updates in place', async () => {

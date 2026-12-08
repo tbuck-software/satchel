@@ -1161,11 +1161,13 @@ async fn vet_import_row(
         "local_webhooks" => {
             let valid = text(row, "url")
                 .is_some_and(|url| crate::commands::webhooks::validate_webhook_url(&url).is_ok());
-            // An unreadable filter would widen to everything once enabled.
-            let filter_ok = text(row, "filter_json").is_none_or(|raw| {
-                raw.trim().is_empty()
-                    || satchel_core::db::webhooks::WebhookFilter::parse(&raw).is_some()
-            });
+            // An unreadable filter would widen to everything once enabled, a
+            // blank one included. An export that omits the column is fine: the
+            // default (or the stored filter) applies.
+            let filter_ok = text(row, "filter_json")
+                .is_none_or(|raw| satchel_core::db::webhooks::WebhookFilter::parse(&raw).is_some());
+            // Local bookkeeping; an exported value must not rewind the counter.
+            row.remove("config_revision");
             if !valid || !filter_ok {
                 return Ok(RowVerdict::Skip);
             }
@@ -3554,8 +3556,21 @@ mod tests {
             .await
             .unwrap();
         }
-        // Same settings again: the queue is untouched.
+        let revision = |pool: &SqlitePool| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT config_revision FROM local_webhooks WHERE id = 'hook'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let before = revision(&pool).await;
+        // Same settings again: the revision stays, so the queue is untouched.
         apply_platform_export(None, &pool, &first).await.unwrap();
+        assert_eq!(revision(&pool).await, before);
         assert_eq!(pending_deliveries(&pool).await, 2);
         // A new endpoint: what was queued for the old one is gone.
         let moved = export_with(vec![(
@@ -3564,6 +3579,25 @@ mod tests {
         )]);
         apply_platform_export(None, &pool, &moved).await.unwrap();
         assert_eq!(pending_deliveries(&pool).await, 0);
+        assert_eq!(revision(&pool).await, before + 1);
+    }
+
+    #[tokio::test]
+    async fn a_blank_filter_is_refused_but_an_omitted_one_is_accepted() {
+        let pool = migrated_pool().await;
+        for blank in ["", "  \n"] {
+            let export = export_with(vec![(
+                "local_webhooks",
+                vec![webhook_row("https://a.example.test/in", Some(blank))],
+            )]);
+            let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+            assert_eq!((outcome.skipped, outcome.rows), (1, 0), "{blank:?}");
+        }
+        let mut row = webhook_row("https://a.example.test/in", None);
+        row.retain(|(column, _)| *column != "filter_json");
+        let export = export_with(vec![("local_webhooks", vec![row])]);
+        let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
+        assert_eq!((outcome.skipped, outcome.rows), (0, 1));
     }
 
     #[tokio::test]

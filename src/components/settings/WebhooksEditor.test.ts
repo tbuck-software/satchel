@@ -42,7 +42,8 @@ function webhook(overrides: Partial<BackendWebhook> = {}): BackendWebhook {
     url: 'https://example.test/satchel',
     events_json: '["message.received","thread.updated"]',
     enabled: 1,
-    filter_json: '{}',
+    filter: { account_ids: [], senders: [], folders: [] },
+    filter_unreadable: false,
     include_preview: 0,
     has_secret: false,
     last_delivery_at: null,
@@ -285,21 +286,16 @@ describe('webhooks settings', () => {
   });
 
   it('keeps a folder that no longer exists in the filter instead of widening it', async () => {
-    const wrapper = await renderWithWebhook(webhook({ filter_json: '{"folders":["gone"]}' }));
+    const wrapper = await renderWithWebhook(webhook({ filter: { account_ids: [], senders: [], folders: ['gone'] } }));
     await openEditor(wrapper);
     await wrapper.find('form').trigger('submit');
     await vi.waitFor(() => expect(backend.backendUpsertWebhook).toHaveBeenCalled());
     expect(backend.backendUpsertWebhook.mock.calls[0]![0].filter.folders).toEqual(['gone']);
   });
 
-  it.each([
-    '{not json',
-    '{"accountIds":["a"]}',
-    '{"senders":"boss@example.org"}',
-    '{"senders":[""]}',
-    '[]',
-  ])('shows an unreadable filter %s and blocks saving until it is repaired', async (stored) => {
-    const wrapper = await renderWithWebhook(webhook({ filter_json: stored }));
+  it('shows an unreadable filter and blocks saving until it is repaired', async () => {
+    // The backend decides what is readable; the editor only follows its flag.
+    const wrapper = await renderWithWebhook(webhook({ filter: null, filter_unreadable: true }));
     expect(wrapper.find('.webhook-events').text()).toContain('filter unreadable');
     await openEditor(wrapper);
     expect(wrapper.find('.webhooks__unreadable').exists()).toBe(true);
@@ -317,14 +313,14 @@ describe('webhooks settings', () => {
   });
 
   it('does not touch an unreadable filter when only the switch is flipped', async () => {
-    const wrapper = await renderWithWebhook(webhook({ filter_json: '{not json' }));
+    const wrapper = await renderWithWebhook(webhook({ filter: null, filter_unreadable: true }));
     await wrapper.find('.webhook-row .webhooks__actions input[type="checkbox"]').setValue(false);
     await vi.waitFor(() => expect(backend.backendUpsertWebhook).toHaveBeenCalled());
     expect(backend.backendUpsertWebhook.mock.calls[0]![0]).not.toHaveProperty('filter');
   });
 
   it('treats an empty object as an unrestricted filter', async () => {
-    const wrapper = await renderWithWebhook(webhook({ filter_json: '{}' }));
+    const wrapper = await renderWithWebhook(webhook({ filter: { account_ids: [], senders: [], folders: [] } }));
     await openEditor(wrapper);
     expect(wrapper.find('.webhooks__unreadable').exists()).toBe(false);
   });

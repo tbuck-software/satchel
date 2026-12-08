@@ -104,35 +104,13 @@ function eventList(webhook: BackendWebhook): string[] {
 
 interface StoredFilter { account_ids: string[]; senders: string[]; folders: string[] }
 
-const FILTER_KEYS = ['account_ids', 'senders', 'folders'];
-
 /**
- * Reads a stored filter as strictly as the backend does. `null` means
- * unreadable, which the backend treats as "send nothing": the editor must not
- * turn it into an empty filter and write that back.
+ * The backend reads the stored filter; `null` means it could not, and the
+ * backend then sends nothing. The editor never parses the raw JSON, and must
+ * not turn an unreadable filter into an empty one by saving.
  */
 function filterOf(webhook: BackendWebhook): StoredFilter | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(webhook.filter_json);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-  const record = parsed as Record<string, unknown>;
-  if (Object.keys(record).some((key) => !FILTER_KEYS.includes(key))) return null;
-  const list = (key: string): string[] | null => {
-    const value = record[key];
-    if (value === undefined) return [];
-    if (!Array.isArray(value)) return null;
-    if (!value.every((entry) => typeof entry === 'string' && entry.trim() !== '')) return null;
-    return value as string[];
-  };
-  const account_ids = list('account_ids');
-  const senders = list('senders');
-  const folders = list('folders');
-  if (!account_ids || !senders || !folders) return null;
-  return { account_ids, senders, folders };
+  return webhook.filter_unreadable ? null : webhook.filter ?? { account_ids: [], senders: [], folders: [] };
 }
 
 function eventLabel(event: string): string {
@@ -574,7 +552,8 @@ onMounted(() => {
                 <span>
                   {{ row.status === 'delivered' ? $t('webhooks.delivery.delivered')
                     : row.status === 'failed' ? $t('webhooks.delivery.failed', { reason: errorLabel(row.last_error) })
-                      : $t('webhooks.delivery.pending', { count: row.attempt_count }, row.attempt_count) }}
+                      : row.status === 'superseded' ? $t('webhooks.delivery.superseded')
+                        : $t('webhooks.delivery.pending', { count: row.attempt_count }, row.attempt_count) }}
                 </span>
               </li>
             </ul>

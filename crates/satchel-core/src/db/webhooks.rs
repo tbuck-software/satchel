@@ -143,6 +143,8 @@ pub struct WebhookRecord {
     pub events_json: String,
     pub enabled: i64,
     pub filter_json: String,
+    /// The stored filter, read strictly; `None` when it is unreadable.
+    pub filter: Option<WebhookFilter>,
     pub include_preview: i64,
     pub has_secret: i64,
     pub last_delivery_at: Option<String>,
@@ -226,6 +228,7 @@ impl From<StoredWebhook> for WebhookRecord {
             url: row.url,
             events_json: row.events_json,
             enabled: row.enabled,
+            filter: WebhookFilter::parse(&row.filter_json),
             filter_json: row.filter_json,
             include_preview: row.include_preview,
             has_secret: row.has_secret,
@@ -353,11 +356,19 @@ impl<'a> WebhookRepository<'a> {
     ) -> Result<(), WebhookError> {
         let after = Self::delivery_shape(transaction, id).await?;
         if before.is_some_and(|before| Some(before) != after) {
+            // A delivery already `sending` keeps its old revision: a failed
+            // attempt is superseded instead of retried against the new settings.
+            sqlx::query(
+                "UPDATE local_webhooks SET config_revision = config_revision + 1 WHERE id = ?",
+            )
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
             sqlx::query(
                 "DELETE FROM webhook_deliveries WHERE webhook_id = ? AND status = 'pending'",
             )
             .bind(id)
-            .execute(transaction)
+            .execute(&mut *transaction)
             .await?;
         }
         Ok(())
@@ -473,8 +484,9 @@ impl<'a> WebhookRepository<'a> {
         payload: &serde_json::Value,
     ) -> Result<(), WebhookError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-            "SELECT id, events_json, filter_json, include_preview FROM local_webhooks WHERE enabled = 1",
+        let rows: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+            "SELECT id, events_json, filter_json, include_preview, config_revision
+             FROM local_webhooks WHERE enabled = 1",
         )
         .fetch_all(&mut *transaction)
         .await?;
@@ -525,7 +537,7 @@ impl<'a> WebhookRepository<'a> {
             Vec::new()
         };
 
-        for (webhook_id, events_json, filter_json, include_preview) in rows {
+        for (webhook_id, events_json, filter_json, include_preview, revision) in rows {
             let events: Vec<String> = serde_json::from_str(&events_json).unwrap_or_default();
             if !events.iter().any(|event| event == event_name) {
                 continue;
@@ -581,14 +593,20 @@ impl<'a> WebhookRepository<'a> {
                             .get("from_address")
                             .and_then(serde_json::Value::as_str),
                     );
-                    let folder_ok =
-                        match payload.get("thread_id").and_then(serde_json::Value::as_str) {
-                            Some(thread_id) => {
-                                Self::thread_in_folders(&mut transaction, thread_id, &filter)
+                    // The folder of this message, not of its thread: an old
+                    // message in a watched folder must not admit a new one
+                    // elsewhere. Unresolvable fails closed.
+                    let folder_ok = if filter.folders.is_empty() {
+                        true
+                    } else {
+                        match payload.get("event_id").and_then(serde_json::Value::as_str) {
+                            Some(message_id) => {
+                                Self::message_in_folders(&mut transaction, message_id, &filter)
                                     .await?
                             }
-                            None => filter.folders.is_empty(),
-                        };
+                            None => false,
+                        }
+                    };
                     if !account_ok || !sender_ok || !folder_ok {
                         continue;
                     }
@@ -605,8 +623,9 @@ impl<'a> WebhookRepository<'a> {
             sqlx::query(
                 "INSERT INTO webhook_deliveries
                     (id, webhook_id, event_name, idempotency_key, payload_json,
-                     status, attempt_count, next_attempt_at, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)",
+                     status, attempt_count, next_attempt_at, created_at, updated_at,
+                     config_revision)
+                 VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
             )
             .bind(format!("wd-{}", uuid::Uuid::new_v4()))
             .bind(&webhook_id)
@@ -616,12 +635,31 @@ impl<'a> WebhookRepository<'a> {
             .bind(&now)
             .bind(&now)
             .bind(&now)
+            .bind(revision)
             .execute(&mut *transaction)
             .await?;
         }
 
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Whether this one message sits in one of the filter's folders.
+    async fn message_in_folders(
+        transaction: &mut sqlx::SqliteConnection,
+        message_id: &str,
+        filter: &WebhookFilter,
+    ) -> Result<bool, WebhookError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM messages
+             WHERE id = ?
+               AND COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?))",
+        )
+        .bind(message_id)
+        .bind(serde_json::to_string(&filter.folders)?)
+        .fetch_optional(transaction)
+        .await?;
+        Ok(found.is_some())
     }
 
     /// Whether the thread has a message in one of the filter's folders; no
@@ -666,6 +704,7 @@ impl<'a> WebhookRepository<'a> {
              FROM webhook_deliveries d
              JOIN local_webhooks w ON w.id = d.webhook_id
              WHERE d.status = 'pending' AND d.next_attempt_at <= ? AND w.enabled = 1
+               AND d.config_revision = w.config_revision
              ORDER BY d.created_at ASC
              LIMIT 25",
         )
@@ -685,12 +724,24 @@ impl<'a> WebhookRepository<'a> {
     ) -> Result<Option<DueWebhookDelivery>, WebhookError> {
         let now = chrono::Utc::now().to_rfc3339();
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // Built for settings the webhook no longer has.
+        sqlx::query(
+            "UPDATE webhook_deliveries SET status = 'superseded', updated_at = ?
+             WHERE id = ? AND status = 'pending'
+               AND config_revision <> (SELECT config_revision FROM local_webhooks
+                                       WHERE id = webhook_id)",
+        )
+        .bind(&now)
+        .bind(delivery_id)
+        .execute(&mut *transaction)
+        .await?;
         let row = sqlx::query_as::<_, DueWebhookDeliveryRow>(
             "SELECT d.id, d.event_name, d.idempotency_key, d.payload_json,
                     d.attempt_count, w.url, w.secret
              FROM webhook_deliveries d
              JOIN local_webhooks w ON w.id = d.webhook_id
-             WHERE d.id = ? AND d.status = 'pending' AND d.next_attempt_at <= ? AND w.enabled = 1",
+             WHERE d.id = ? AND d.status = 'pending' AND d.next_attempt_at <= ? AND w.enabled = 1
+               AND d.config_revision = w.config_revision",
         )
         .bind(delivery_id)
         .bind(&now)
@@ -735,13 +786,18 @@ impl<'a> WebhookRepository<'a> {
         } else {
             "pending"
         };
+        // The settings changed while this attempt was in flight: the retry
+        // would go out under settings it was not built for.
         let delay_seconds = 2_i64.pow(next_attempt.clamp(1, 5) as u32) * 30;
         let now = chrono::Utc::now();
         let next_at = (now + chrono::Duration::seconds(delay_seconds)).to_rfc3339();
         let now = now.to_rfc3339();
         sqlx::query(
             "UPDATE webhook_deliveries
-             SET status = ?, attempt_count = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
+             SET status = CASE WHEN config_revision <> (SELECT config_revision FROM local_webhooks
+                                                         WHERE id = webhook_id)
+                               THEN 'superseded' ELSE ? END,
+                 attempt_count = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
              WHERE id = ? AND status = 'sending'",
         )
         .bind(status)

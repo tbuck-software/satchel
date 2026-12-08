@@ -19,7 +19,11 @@ pub struct WebhookDto {
     pub url: String,
     pub events_json: String,
     pub enabled: i64,
-    pub filter_json: String,
+    /// The stored filter, already parsed; `None` when `filter_unreadable`.
+    pub filter: Option<WebhookFilter>,
+    /// The stored filter cannot be read. It is treated as blocking, never as
+    /// "no filter"; the editor must offer a repair before it saves.
+    pub filter_unreadable: bool,
     pub include_preview: i64,
     /// Whether a signing secret is stored. The secret itself never leaves the backend.
     pub has_secret: bool,
@@ -42,7 +46,8 @@ impl From<WebhookRecord> for WebhookDto {
             url: record.url,
             events_json: record.events_json,
             enabled: record.enabled,
-            filter_json: record.filter_json,
+            filter_unreadable: record.filter.is_none(),
+            filter: record.filter,
             include_preview: record.include_preview,
             has_secret: record.has_secret != 0,
             last_delivery_at: record.last_delivery_at,
@@ -261,7 +266,8 @@ mod tests {
             url: "https://example.test/hook".into(),
             events_json: "[\"message.received\"]".into(),
             enabled: 1,
-            filter_json: "{}".into(),
+            filter: Some(WebhookFilter::default()),
+            filter_unreadable: false,
             include_preview: 0,
             has_secret: true,
             last_delivery_at: None,

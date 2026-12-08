@@ -133,6 +133,7 @@
       "delivery": {
         "delivered": "Delivered",
         "failed": "Failed: {reason}",
+        "superseded": "Dropped: settings changed",
         "pending": "Retrying after {count} attempt | Retrying after {count} attempts"
       },
       "error": {
@@ -298,6 +299,7 @@
       "delivery": {
         "delivered": "Zugestellt",
         "failed": "Fehlgeschlagen: {reason}",
+        "superseded": "Verworfen: Einstellungen geändert",
         "pending": "Neuer Versuch nach {count} Versuch | Neuer Versuch nach {count} Versuchen"
       },
       "error": {

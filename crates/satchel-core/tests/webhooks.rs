@@ -873,7 +873,7 @@ async fn folder_filters_admit_only_threads_in_those_folders() {
     repo.enqueue_deliveries(
         "message.received",
         "k2",
-        &serde_json::json!({ "account_id": "acc", "thread_id": "t-out", "from_address": "a@b.test" }),
+        &serde_json::json!({ "event_id": "m-t-out-f-2", "account_id": "acc", "thread_id": "t-out", "from_address": "a@b.test" }),
     )
     .await
     .unwrap();
@@ -979,4 +979,166 @@ async fn a_claim_left_by_a_crash_is_retried() {
     let batch = repo.load_due().await.unwrap();
     assert_eq!(batch.len(), 1);
     assert!(repo.claim("d").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_folder_filter_checks_the_message_not_the_rest_of_its_thread() {
+    let pool = pool().await;
+    seed_thread(&pool, "acc", "t", None).await;
+    // An old message in Projects, the new one in the Inbox.
+    put_in_folder(&pool, "t", "projects").await;
+    put_in_folder(&pool, "t", "inbox").await;
+    insert_webhook(
+        &pool,
+        "wh",
+        "https://h.example/in",
+        r#"["message.received"]"#,
+        1,
+        None,
+        "t",
+    )
+    .await;
+    set_filter(&pool, "wh", r#"{"folders":["projects"]}"#).await;
+    let repo = WebhookRepository::new(&pool);
+    let event = |id: &str| serde_json::json!({ "event_id": id, "account_id": "acc", "thread_id": "t", "from_address": "a@b.test" });
+    repo.enqueue_deliveries("message.received", "new", &event("m-t-inbox"))
+        .await
+        .unwrap();
+    // No id, or one that resolves to nothing, fails closed.
+    repo.enqueue_deliveries(
+        "message.received",
+        "anon",
+        &serde_json::json!({ "account_id": "acc", "thread_id": "t" }),
+    )
+    .await
+    .unwrap();
+    repo.enqueue_deliveries("message.received", "gone", &event("m-missing"))
+        .await
+        .unwrap();
+    assert!(payloads(&pool, "wh").await.is_empty());
+    repo.enqueue_deliveries("message.received", "old", &event("m-t-projects"))
+        .await
+        .unwrap();
+    assert_eq!(payloads(&pool, "wh").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_delivery_in_flight_when_the_url_changes_is_superseded_not_retried() {
+    let pool = pool().await;
+    let repo = WebhookRepository::new(&pool);
+    let saved = repo
+        .upsert(request(
+            None,
+            "https://old.example/in",
+            vec!["message.received"],
+            true,
+            Some("s"),
+        ))
+        .await
+        .unwrap();
+    repo.enqueue_deliveries(
+        "message.received",
+        "k",
+        &serde_json::json!({ "account_id": "a" }),
+    )
+    .await
+    .unwrap();
+    let due = repo.load_due().await.unwrap();
+    let claimed = repo.claim(&due[0].id).await.unwrap().expect("claimed");
+    assert_eq!(claimed.url, "https://old.example/in");
+    // The request is out; the user moves the webhook meanwhile.
+    repo.upsert(request(
+        Some(&saved.id),
+        "https://new.example/in",
+        vec!["message.received"],
+        true,
+        None,
+    ))
+    .await
+    .unwrap();
+    repo.schedule_retry(&claimed.id, claimed.attempt_count, "timeout")
+        .await
+        .unwrap();
+    let history = repo.deliveries(&saved.id, 10).await.unwrap();
+    assert_eq!(history[0].status, "superseded");
+    assert!(repo.load_due().await.unwrap().is_empty());
+    // A setting that does not shape deliveries leaves the revision alone.
+    let before: i64 = sqlx::query_scalar("SELECT config_revision FROM local_webhooks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut same = request(
+        Some(&saved.id),
+        "https://new.example/in",
+        vec!["message.received"],
+        false,
+        None,
+    );
+    same.name = Some("renamed".into());
+    repo.upsert(same).await.unwrap();
+    let after: i64 = sqlx::query_scalar("SELECT config_revision FROM local_webhooks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn a_pending_delivery_of_an_older_revision_is_superseded_at_the_claim() {
+    let pool = pool().await;
+    insert_webhook(&pool, "wh", "https://h.example/in", "[]", 1, None, "t").await;
+    insert_delivery(&pool, "d", "wh", 0, "pending", "2020-01-01", "2020-01-01").await;
+    sqlx::query("UPDATE local_webhooks SET config_revision = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let repo = WebhookRepository::new(&pool);
+    assert!(repo.load_due().await.unwrap().is_empty());
+    assert!(repo.claim("d").await.unwrap().is_none());
+    let status: String = sqlx::query_scalar("SELECT status FROM webhook_deliveries WHERE id = 'd'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "superseded");
+}
+
+#[tokio::test]
+async fn a_delimiter_only_sender_rule_stays_unreadable_through_a_rename() {
+    let pool = pool().await;
+    let repo = WebhookRepository::new(&pool);
+    let saved = repo
+        .upsert(request(
+            None,
+            "https://h.example/in",
+            vec!["message.received"],
+            true,
+            None,
+        ))
+        .await
+        .unwrap();
+    set_filter(&pool, &saved.id, r#"{"senders":[","]}"#).await;
+    let listed = repo.list().await.unwrap();
+    assert!(listed[0].filter.is_none(), "reported as unreadable");
+
+    // A rename sends no filter; it must not turn the stored one into "everything".
+    let mut rename = request(
+        Some(&saved.id),
+        "https://h.example/in",
+        vec!["message.received"],
+        true,
+        None,
+    );
+    rename.name = Some("renamed".into());
+    repo.upsert(rename).await.unwrap();
+    let listed = repo.list().await.unwrap();
+    assert_eq!(listed[0].name, "renamed");
+    assert!(listed[0].filter.is_none());
+    repo.enqueue_deliveries(
+        "message.received",
+        "k",
+        &serde_json::json!({ "account_id": "a", "from_address": "x@y.test" }),
+    )
+    .await
+    .unwrap();
+    assert!(payloads(&pool, &saved.id).await.is_empty());
 }

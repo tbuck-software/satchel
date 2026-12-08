@@ -5157,7 +5157,8 @@
     "delivery": {
       "delivered": "Zugestellt",
       "failed": "Fehlgeschlagen: {reason}",
-      "pending": "Neuer Versuch nach {count} Versuch | Neuer Versuch nach {count} Versuchen"
+      "pending": "Neuer Versuch nach {count} Versuch | Neuer Versuch nach {count} Versuchen",
+      "superseded": "Verworfen: Einstellungen geändert"
     },
     "description": "Satchel schickt an eine Adresse deiner Wahl eine kurze Nachricht, wenn etwas passiert. Nur ausgehend: Nichts kann in Satchel hineinrufen.",
     "empty": "Noch keine Webhooks.",
