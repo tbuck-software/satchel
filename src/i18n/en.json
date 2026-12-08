@@ -4720,6 +4720,7 @@
     },
     "find": {
       "close": "Close find",
+      "inAttachment": "In attachment {name}",
       "label": "Find in this conversation",
       "next": "Next match",
       "none": "No matches",

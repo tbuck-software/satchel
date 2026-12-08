@@ -803,6 +803,11 @@ const senderPreferences = new Map<string, { category: string | null; isPriority:
  * Every image attachment in the demo mailbox thumbnails from it, so it has to
  * read as a screenshot; a flat swatch made the card look broken.
  */
+/** Contents of the mock's text files, by attachment id (ASCII, for `btoa`). */
+const MOCK_FILE_TEXT: Record<string, string> = {
+  'a-1': 'POST /oauth/token 401\ninvalid_grant: refresh token rotated\nretry scheduled\n',
+};
+
 const MOCK_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAVAAAADQBAMAAACjASSGAAAAKlBMVEX////09vjs7/P94uDe4ufc4efW2+H0v0+qsbphxVQX' +
   'cH/sal7WRUE0OkLa/vY3AAACuElEQVR42u2dMU5bQRCGx46xiCUk06PIMhfgBMgFB6AJDc2rnDYlJUegdvUaGtJwAAofIQdI' +
@@ -2601,7 +2606,7 @@ const handlers: Record<string, Handler> = {
     return {
       filename,
       mime_type: attachment?.contentType ?? 'application/octet-stream',
-      data_base64: isImage ? MOCK_PNG_BASE64 : attachment?.contentType === 'application/pdf' ? MOCK_PDF_BASE64 : btoa(filename),
+      data_base64: isImage ? MOCK_PNG_BASE64 : attachment?.contentType === 'application/pdf' ? MOCK_PDF_BASE64 : btoa(MOCK_FILE_TEXT[id] ?? filename),
       cached_path: null,
     };
   },

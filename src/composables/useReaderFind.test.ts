@@ -118,4 +118,54 @@ describe('useReaderFind', () => {
     await vi.waitFor(() => expect(api.count.value).toBe(1));
     api.close();
   });
+
+  it('stops once at an attachment whose name or text matches, and names it', async () => {
+    const read = vi.fn(async () => 'the invoice, again the invoice');
+    const source: FindSource = {
+      messages: async () => [{
+        id: 'm',
+        text: 'see invoice',
+        attachments: [
+          { id: 'f1', name: 'invoice.pdf' },
+          { id: 'f2', name: 'notes.txt', read },
+          { id: 'f3', name: 'photo.png' },
+        ],
+      }],
+      reveal: async () => {},
+    };
+    const { api } = mountFind(source, { m: 'see invoice' });
+    api.query.value = 'invoice';
+    api.open();
+    await vi.waitFor(() => expect(api.count.value).toBe(3));
+    expect(api.attachmentName.value).toBeNull();
+    api.next();
+    expect(api.attachmentName.value).toBe('invoice.pdf');
+    api.next();
+    expect(api.attachmentName.value).toBe('notes.txt');
+    api.next();
+    expect(api.attachmentName.value).toBeNull();
+    // Another query reuses the text read for this session.
+    api.query.value = 'again';
+    await vi.waitFor(() => expect(api.count.value).toBe(1));
+    expect(read).toHaveBeenCalledTimes(1);
+    api.close();
+    expect(api.attachmentName.value).toBeNull();
+  });
+
+  it('keeps searching the name when a file cannot be read', async () => {
+    const source: FindSource = {
+      messages: async () => [{
+        id: 'm',
+        text: '',
+        attachments: [{ id: 'f', name: 'log.txt', read: async () => { throw new Error('offline'); } }],
+      }],
+      reveal: async () => {},
+    };
+    const { api } = mountFind(source, { m: '' });
+    api.query.value = 'log';
+    api.open();
+    await vi.waitFor(() => expect(api.count.value).toBe(1));
+    expect(api.attachmentName.value).toBe('log.txt');
+    api.close();
+  });
 });

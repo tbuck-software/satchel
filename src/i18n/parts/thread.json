@@ -91,6 +91,7 @@
       },
       "find": {
         "close": "Close find",
+        "inAttachment": "In attachment {name}",
         "label": "Find in this conversation",
         "next": "Next match",
         "none": "No matches",
@@ -381,6 +382,7 @@
       },
       "find": {
         "close": "Suche schließen",
+        "inAttachment": "Im Anhang {name}",
         "label": "In dieser Unterhaltung suchen",
         "next": "Nächster Treffer",
         "none": "Keine Treffer",

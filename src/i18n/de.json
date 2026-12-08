@@ -4720,6 +4720,7 @@
     },
     "find": {
       "close": "Suche schließen",
+      "inAttachment": "Im Anhang {name}",
       "label": "In dieser Unterhaltung suchen",
       "next": "Nächster Treffer",
       "none": "Keine Treffer",

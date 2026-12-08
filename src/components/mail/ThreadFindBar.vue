@@ -14,6 +14,8 @@ const props = defineProps<{
   index: number;
   /** The search stopped at its limit. */
   capped: boolean;
+  /** The file holding the current match, when it is in an attachment. */
+  attachmentName?: string | null;
 }>();
 const emit = defineEmits<{
   'update:modelValue': [value: string];
@@ -33,6 +35,9 @@ const status = computed(() => {
     total: props.count,
   });
 });
+
+const where = computed(() =>
+  props.attachmentName ? t('thread.find.inAttachment', { name: props.attachmentName }) : '');
 
 /** Anywhere in the bar: handled here, before the global Escape would leave the thread. */
 function onBarKeydown(event: KeyboardEvent) {
@@ -85,14 +90,16 @@ defineExpose({ focus });
     <IconButton size="sm" :title="t('thread.find.close')" @click="emit('close')">
       <AppIcon :icon="X" size="sm" />
     </IconButton>
+    <p class="thread-find__where" aria-live="polite" data-thread-find-where v-text="where" />
   </div>
 </template>
 
 <style scoped>
 .thread-find {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-xs);
+  column-gap: var(--space-xs);
   width: min(24rem, calc(100% - 2 * var(--space-lg)));
   padding: var(--space-xs);
   border: var(--border-default);
@@ -104,6 +111,19 @@ defineExpose({ focus });
 .thread-find__field {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.thread-find__where {
+  flex-basis: 100%;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-find__where:not(:empty) {
+  padding: var(--space-2xs) var(--space-sm) 0;
 }
 
 .thread-find__status {

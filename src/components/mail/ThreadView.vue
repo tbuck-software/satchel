@@ -58,6 +58,9 @@ import { useToast } from '@/composables/useToast';
 import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
 import { useReaderFind } from '@/composables/useReaderFind';
 import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
+import { attachmentBytes } from '@/utils/attachmentBytes';
+import { isSearchableTextAttachment } from '@/utils/attachmentText';
+import { shownAttachments } from '@/utils/messageAttachments';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
@@ -323,6 +326,11 @@ async function revealForFind(messageId: string) {
   for (const details of element.querySelectorAll<HTMLDetailsElement>('details.quote-part')) details.open = true;
 }
 
+async function attachmentText(id: string): Promise<string> {
+  const data = await attachmentActions.downloadAttachment(id);
+  return new TextDecoder().decode(await attachmentBytes(data));
+}
+
 // Counted in the messages' own text, so folded and not yet mounted ones count too.
 const find = useReaderFind(readingColumn, {
   async messages() {
@@ -335,12 +343,21 @@ const find = useReaderFind(readingColumn, {
         // A body that will not load is searched as far as it got.
       }
     }
-    return loaded.map((message) => ({ id: message.id, html: message.bodyHtml, text: message.bodyText ?? '' }));
+    return loaded.map((message) => ({
+      id: message.id,
+      html: message.bodyHtml,
+      text: message.bodyText ?? '',
+      attachments: shownAttachments(message).map((attachment) => ({
+        id: attachment.id,
+        name: attachment.filename,
+        read: isSearchableTextAttachment(attachment) ? () => attachmentText(attachment.id) : undefined,
+      })),
+    }));
   },
   reveal: revealForFind,
 });
 watch(
-  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}`).join('|'),
+  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}:${message.attachments.length}`).join('|'),
   () => find.refreshSource(),
 );
 const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);
@@ -1218,6 +1235,7 @@ function showEntireThread() {
         :count="find.count.value"
         :index="find.index.value"
         :capped="find.capped.value"
+        :attachment-name="find.attachmentName.value"
         @next="find.next"
         @prev="find.prev"
         @close="dismissFind"
