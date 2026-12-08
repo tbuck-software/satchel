@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
 import type { BackendSharedContent } from '@/services/backend';
-import type { ComposerRequest } from '@/stores/composer';
+import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
 
-const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn() }));
+const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
 const events = vi.hoisted(() => ({ handler: null as null | (() => void), unlisten: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
 vi.mock('@tauri-apps/api/event', () => ({
@@ -26,22 +27,47 @@ const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedCont
   bcc: [],
   attachments: [],
   rejected: [],
+  omittedFiles: 0,
+  droppedShares: 0,
   ...overrides,
-});
-
-/** Dependencies that run the startup task at once. */
-const after = (open: (request: ComposerRequest) => Promise<unknown>) => ({
-  open,
-  afterStartup: (task: () => Promise<void>) => void task(),
 });
 
 const file = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
 
+function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome>) {
+  const composer = useComposerStore();
+  const opened: ComposerRequest[] = [];
+  const open = composer.openWithOutcome;
+  composer.openWithOutcome = async (request) => {
+    const outcome = await open(request);
+    if (outcome === 'opened') opened.push(request);
+    return outcome;
+  };
+  if (guard) composer.setReplaceGuard(guard);
+  const warn = vi.fn();
+  const install = () => installShareTarget({
+    composer,
+    afterStartup: (task) => void task(),
+    warn,
+    adoptDisposer: vi.fn(),
+  });
+  return { composer, opened, warn, install };
+}
+
 describe('share to composer draft', () => {
-  it('turns a shared link and title into body and subject', () => {
-    const request = shareToComposerRequest(share({ subject: 'Page', text: 'https://example.org/a\r\n' }));
-    expect(request).toMatchObject({ mode: 'new', subject: 'Page', body: 'https://example.org/a', unsavedBody: true });
-    expect(request.attachments).toEqual([]);
+  it('turns a shared link and title into body, anchor and subject', () => {
+    const request = shareToComposerRequest(share({ subject: 'Page', text: 'https://example.org/a?x=1&y=2\r\n' }));
+    expect(request).toMatchObject({ mode: 'new', subject: 'Page', body: 'https://example.org/a?x=1&y=2', unsavedBody: true });
+    expect(request.bodyHtml).toBe('<p><a href="https://example.org/a?x=1&#38;y=2">https://example.org/a?x=1&#38;y=2</a></p>');
+  });
+
+  it('never lets a hostile URL break out of the anchor, and links only http(s)', () => {
+    const hostile = shareToComposerRequest(share({ text: 'https://example.org/"onmouseover="alert(1)<script>' }));
+    expect(hostile.bodyHtml).not.toMatch(/<script|"onmouseover/);
+    expect(hostile.bodyHtml?.match(/href="[^"]*"/)).not.toBeNull();
+    for (const text of ['javascript:alert(1)', 'see https://example.org', 'mailto:a@example.org', 'plain text']) {
+      expect(shareToComposerRequest(share({ text })).bodyHtml).toBeNull();
+    }
   });
 
   it('keeps files as attachments and guards them as unsaved content', () => {
@@ -60,55 +86,112 @@ describe('share to composer draft', () => {
 
 describe('installShareTarget', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     vi.clearAllMocks();
     events.handler = null;
   });
 
   it('opens the share that was waiting at cold start', async () => {
     backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'hi' })).mockResolvedValue(null);
-    const openComposer = vi.fn(async (_request: ComposerRequest) => undefined);
-    await installShareTarget({ ...after(openComposer), warn: vi.fn(), adoptDisposer: vi.fn() });
-    expect(openComposer).toHaveBeenCalledOnce();
-    expect(openComposer).toHaveBeenCalledWith(expect.objectContaining({ body: 'hi' }));
+    const { opened, install } = setup();
+    await install();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ body: 'hi' });
   });
 
   it('opens a share that arrives while running, and each queued one in turn', async () => {
     backend.backendTakePendingShare.mockResolvedValue(null);
-    const openComposer = vi.fn(async (_request: ComposerRequest) => undefined);
-    const adoptDisposer = vi.fn();
-    await installShareTarget({ ...after(openComposer), warn: vi.fn(), adoptDisposer });
-    expect(adoptDisposer).toHaveBeenCalledWith(events.unlisten);
-    expect(openComposer).not.toHaveBeenCalled();
+    const { composer, opened, install } = setup();
+    await install();
+    expect(opened).toHaveLength(0);
 
     backend.backendTakePendingShare
       .mockResolvedValueOnce(share({ text: 'one' }))
       .mockResolvedValueOnce(share({ text: 'two' }))
       .mockResolvedValue(null);
     events.handler!();
-    await vi.waitFor(() => expect(openComposer).toHaveBeenCalledTimes(2));
-    expect(openComposer.mock.calls.map(([request]) => request.body)).toEqual(['one', 'two']);
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    // The second share meets the first one's composer and waits for its close.
+    composer.close();
+    await vi.waitFor(() => expect(opened).toHaveLength(2));
+    expect(opened.map((request) => request.body)).toEqual(['one', 'two']);
   });
 
   it('holds the composer back until startup has loaded the stores', async () => {
     backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'hi' })).mockResolvedValue(null);
-    const open = vi.fn(async (_request: ComposerRequest) => undefined);
+    const { composer } = setup();
     const queued: Array<() => Promise<void>> = [];
-    const installed = installShareTarget({ open, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
+    const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
     await vi.waitFor(() => expect(queued).toHaveLength(1));
-    expect(open).not.toHaveBeenCalled();
+    expect(composer.isOpen).toBe(false);
     await queued[0]!();
     await installed;
-    expect(open).toHaveBeenCalledOnce();
+    expect(composer.isOpen).toBe(true);
   });
 
-  it('warns about rejected files and skips a share that carried nothing else', async () => {
+  it('keeps a share whose replacement failed, and opens it exactly once on the next trigger', async () => {
+    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'shared' })).mockResolvedValue(null);
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>()
+      .mockResolvedValueOnce('unsaved')
+      .mockResolvedValue('replaced');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+
+    await install();
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveLength(0);
+    expect(composer.request?.body).toBe('existing draft');
+
+    // Nothing is pending in the backend any more; the held payload is retried.
+    events.handler!();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]).toMatchObject({ body: 'shared' });
+    events.handler!();
+    await vi.waitFor(() => expect(backend.backendTakePendingShare.mock.calls.length).toBeGreaterThan(2));
+    expect(opened).toHaveLength(1);
+  });
+
+  it('retries a held share when the composer closes', async () => {
+    backend.backendTakePendingShare.mockResolvedValueOnce(share({ attachments: [file] })).mockResolvedValue(null);
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+    expect(opened).toHaveLength(0);
+
+    composer.close();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]?.attachments).toEqual([file]);
+  });
+
+  it('drops a share the user chose not to replace their draft for', async () => {
+    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'shared' })).mockResolvedValue(null);
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+    composer.close();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(opened).toHaveLength(0);
+    expect(guard).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns about rejected files, omissions and dropped shares, and skips a share that carried nothing else', async () => {
     backend.backendTakePendingShare
-      .mockResolvedValueOnce(share({ rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }] }))
+      .mockResolvedValueOnce(share({
+        rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }],
+        omittedFiles: 3,
+        droppedShares: 2,
+      }))
       .mockResolvedValue(null);
-    const openComposer = vi.fn(async (_request: ComposerRequest) => undefined);
-    const warn = vi.fn();
-    await installShareTarget({ ...after(openComposer), warn, adoptDisposer: vi.fn() });
-    expect(warn).toHaveBeenCalledOnce();
-    expect(openComposer).not.toHaveBeenCalled();
+    const { composer, opened, warn, install } = setup();
+    await install();
+    expect(warn.mock.calls.map(([message]) => String(message).split(':')[0])).toEqual([
+      'mail.attachment.tooLarge',
+      'mail.attachment.shareOmitted',
+      'mail.attachment.shareDropped',
+    ]);
+    expect(opened).toHaveLength(0);
+    expect(composer.isOpen).toBe(false);
   });
 });

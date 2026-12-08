@@ -1592,6 +1592,8 @@
       "saveEllipsis": "Speichern…",
       "saveFailed": "Anhang konnte nicht gespeichert werden: {error}",
       "saved": "{filename} gespeichert.",
+      "shareDropped": "{count} frühere geteilte Inhalte konnten nicht behalten werden und wurden verworfen.",
+      "shareOmitted": "{count} weitere geteilte Dateien wurden nicht angehängt.",
       "showInFolder": "Im Ordner zeigen",
       "tooLarge": "„{name}\" ist größer als {limit}.",
       "totalExceeded": "Gesamtgröße überschritten: „{name}\" passt nicht mehr in das Limit von {limit} (bereits {used} belegt).",

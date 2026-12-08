@@ -59,6 +59,8 @@
       "saveEllipsis": "Save…",
       "saveFailed": "Could not save the attachment: {error}",
       "saved": "{filename} saved.",
+      "shareDropped": "{count} earlier shares could not be kept and were dropped.",
+      "shareOmitted": "{count} more shared files were not attached.",
       "showInFolder": "Show in folder",
       "tooLarge": "“{name}” is larger than {limit}.",
       "totalExceeded": "Total size exceeded: “{name}” no longer fits the {limit} budget ({used} already in use).",

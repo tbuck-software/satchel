@@ -64,6 +64,9 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 #[serde(rename_all = "camelCase", default)]
 struct NativeShare {
     pending: bool,
+    token: Option<String>,
+    omitted: u32,
+    dropped_shares: u32,
     subject: Option<String>,
     text: Option<String>,
     to: Vec<String>,
@@ -129,6 +132,10 @@ pub struct SharedContent {
     bcc: Vec<String>,
     attachments: Vec<OutgoingAttachmentInput>,
     rejected: Vec<RejectedShareFile>,
+    /// Files past the per-share cap that were never looked at.
+    omitted_files: u32,
+    /// Queued shares evicted before this one arrived.
+    dropped_shares: u32,
 }
 
 fn rejected(name: &str, reason: &str, used_bytes: u64) -> RejectedShareFile {
@@ -208,6 +215,8 @@ fn load(root: &Path, native: NativeShare, grants: &ReadGrants) -> SharedContent 
         bcc: native.bcc,
         attachments,
         rejected: rejections,
+        omitted_files: native.omitted,
+        dropped_shares: native.dropped_shares,
     }
 }
 
@@ -251,7 +260,21 @@ pub async fn take_pending_share(
             .app_cache_dir()
             .map_err(|error| error.to_string())?
             .join(INBOX_DIRECTORY);
-        return Ok(Some(load(&root, native, &state.read_grants)));
+        let token = native.token.clone();
+        let shared = load(&root, native, &state.read_grants);
+        // The copies are read; the native metadata can go. A failure here only
+        // leaves a stale folder for the 24 h sweep.
+        if let Some(token) = token {
+            let _ = app
+                .state::<NativeShareTarget<tauri::Wry>>()
+                .0
+                .run_mobile_plugin_async::<serde_json::Value>(
+                    "acknowledgeShare",
+                    serde_json::json!({ "token": token }),
+                )
+                .await;
+        }
+        return Ok(Some(shared));
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -303,6 +326,7 @@ mod tests {
         assert!(!path.exists());
         assert!(!path.parent().unwrap().exists());
         assert_eq!(shared.text.as_deref(), Some("hello"));
+        assert_eq!((shared.omitted_files, shared.dropped_shares), (0, 0));
     }
 
     #[test]
@@ -362,10 +386,14 @@ mod tests {
         let none: NativeShare = serde_json::from_str(r#"{"pending":false}"#).unwrap();
         assert!(!none.pending && none.files.is_empty());
         let some: NativeShare = serde_json::from_str(
-            r#"{"pending":true,"subject":null,"text":"t","files":[{"path":"/x","name":"n","mimeType":"a/b","size":1}],"rejected":[{"name":"r","reason":"tooLarge"}]}"#,
+            r#"{"pending":true,"token":"abc","omitted":3,"droppedShares":1,"subject":null,"text":"t","files":[{"path":"/x","name":"n","mimeType":"a/b","size":1}],"rejected":[{"name":"r","reason":"tooLarge"}]}"#,
         )
         .unwrap();
         assert_eq!(some.files[0].name, "n");
+        assert_eq!(
+            (some.token.as_deref(), some.omitted, some.dropped_shares),
+            (Some("abc"), 3, 1)
+        );
         assert_eq!(some.rejected[0].used_bytes, 0);
     }
 }

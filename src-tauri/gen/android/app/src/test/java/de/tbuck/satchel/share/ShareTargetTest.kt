@@ -8,6 +8,7 @@ import android.content.Intent
 import android.database.MatrixCursor
 import android.net.Uri
 import android.provider.OpenableColumns
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -76,6 +77,60 @@ class ShareTargetTest {
     assertEquals(2, parsed.refused.size)
   }
 
+  @Test fun userQualifiedOwnAuthoritiesAreRefused() {
+    val parsed = ShareIntent.parse(
+      Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        putParcelableArrayListExtra(
+          Intent.EXTRA_STREAM,
+          arrayListOf(
+            Uri.parse("content://0@$own/satchel_cache/secret"),
+            Uri.parse("content://10@${own.uppercase()}/satchel_cache/secret"),
+            Uri.parse("content://media/external/images/1"),
+          ),
+        )
+      },
+      own,
+    )!!
+    assertEquals(listOf("content://media/external/images/1"), parsed.uris.map { it.toString() })
+    assertEquals(2, parsed.refused.size)
+    assertTrue(ShareIntent.isOwnAuthority("0@$own", own))
+    assertTrue(ShareIntent.isOwnAuthority("10@$own", own))
+    assertFalse(ShareIntent.isOwnAuthority("0@other.provider", own))
+  }
+
+  @Test fun textOnlySendMultipleJoinsItemsInOrderUnderOneLimit() {
+    val parsed = ShareIntent.parse(
+      Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "text/plain"
+        putCharSequenceArrayListExtra(Intent.EXTRA_TEXT, arrayListOf("first", "https://example.org/b", "third"))
+      },
+      own,
+    )!!
+    assertEquals("first\nhttps://example.org/b\nthird", parsed.text)
+    val long = ShareIntent.parse(
+      Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        putCharSequenceArrayListExtra(Intent.EXTRA_TEXT, arrayListOf("a".repeat(150_000), "b".repeat(150_000)))
+      },
+      own,
+    )!!
+    assertEquals(ShareLimits.MAX_TEXT_CHARS, long.text!!.length)
+  }
+
+  @Test fun clipDataTextIsReadWhenThereIsNoExtraText() {
+    val parsed = ShareIntent.parse(send { clipData = ClipData.newPlainText("x", "from clip") }, own)!!
+    assertEquals("from clip", parsed.text)
+  }
+
+  @Test fun streamsBeyondTheCapAreCountedNotSilentlyDropped() {
+    val uris = ArrayList((0 until ShareLimits.MAX_URIS + 3).map { Uri.parse("content://media/external/images/$it") })
+    val parsed = ShareIntent.parse(
+      Intent(Intent.ACTION_SEND_MULTIPLE).apply { putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris) },
+      own,
+    )!!
+    assertEquals(ShareLimits.MAX_URIS, parsed.uris.size)
+    assertEquals(3, parsed.omitted)
+  }
+
   @Test fun clipDataIsTheFallbackForStreams() {
     val uri = Uri.parse("content://media/external/images/7")
     val parsed = ShareIntent.parse(send { clipData = ClipData.newRawUri("x", uri) }, own)!!
@@ -129,7 +184,7 @@ class ShareTargetTest {
     register(d, bytes(25_000_001)) // longer than what is left of the budget
     val staged = ShareInbox.stage(
       context,
-      ParsedShare(null, null, emptyList(), emptyList(), emptyList(), listOf(a, b, c, d), emptyList(), "*/*"),
+      ParsedShare(null, null, emptyList(), emptyList(), emptyList(), listOf(a, b, c, d), emptyList(), intentType = "*/*"),
     )
     assertEquals(2, staged.files.size)
     assertEquals(19_000_000L, staged.files.sumOf { it.size })
@@ -139,8 +194,8 @@ class ShareTargetTest {
       assertTrue(File(it.path).canonicalPath.startsWith(File(context.cacheDir, ShareInbox.DIRECTORY).canonicalPath))
       assertEquals(it.size, File(it.path).length())
     }
-    // Rejected copies leave nothing behind.
-    assertEquals(2, File(staged.files.first().path).parentFile!!.listFiles()!!.size)
+    // Rejected copies leave nothing behind: two files and the metadata.
+    assertEquals(3, File(staged.files.first().path).parentFile!!.listFiles()!!.size)
   }
 
   /** Declares a size without a stream, like a provider that knows a file is huge. */
@@ -160,7 +215,7 @@ class ShareTargetTest {
     Robolectric.buildContentProvider(SizedProvider::class.java).create("sized.test")
     val staged = ShareInbox.stage(
       context,
-      ParsedShare(null, null, emptyList(), emptyList(), emptyList(), listOf(Uri.parse("content://sized.test/1")), emptyList(), null),
+      ParsedShare(null, null, emptyList(), emptyList(), emptyList(), listOf(Uri.parse("content://sized.test/1")), emptyList(), intentType = null),
     )
     assertTrue(staged.files.isEmpty())
     assertEquals(listOf("tooLarge"), staged.rejected.map { it.reason })
@@ -170,10 +225,48 @@ class ShareTargetTest {
   @Test fun anUnreadableStreamIsReportedNotThrown() {
     val staged = ShareInbox.stage(
       context,
-      ParsedShare("s", "t", emptyList(), emptyList(), emptyList(), listOf(Uri.parse("content://share.test/missing")), emptyList(), null),
+      ParsedShare("s", "t", emptyList(), emptyList(), emptyList(), listOf(Uri.parse("content://share.test/missing")), emptyList(), intentType = null),
     )
     assertTrue(staged.files.isEmpty())
     assertEquals(listOf("readFailed"), staged.rejected.map { it.reason })
     assertEquals("t", staged.text)
+  }
+
+  @Test fun aStagedShareSurvivesProcessDeathUntilItIsAcknowledged() {
+    val a = Uri.parse("content://share.test/persist")
+    register(a, bytes(1234))
+    val staged = ShareInbox.stage(
+      context,
+      ParsedShare("subject", "text", listOf("a@example.org"), emptyList(), emptyList(), listOf(a), emptyList(), omitted = 2, intentType = "*/*"),
+    )
+    val directory = File(staged.files.single().path).parentFile!!
+    assertTrue(File(directory, "share.json").isFile)
+
+    val restored = stagedShareFromJson(JSONObject(File(directory, "share.json").readText()), directory)!!
+    assertEquals(staged.token, restored.token)
+    assertEquals("subject", restored.subject)
+    assertEquals(listOf("a@example.org"), restored.to)
+    assertEquals(2, restored.omitted)
+    assertEquals(1234L, restored.files.single().size)
+    assertEquals(staged.files.single().name, restored.files.single().name)
+
+    ShareInbox.acknowledge(context, staged.token)
+    assertFalse(directory.exists())
+  }
+
+  @Test fun textOnlySharesArePersistedToo() {
+    val staged = ShareInbox.stage(
+      context,
+      ParsedShare(null, "just text", emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), intentType = "text/plain"),
+    )
+    val directory = File(File(context.cacheDir, ShareInbox.DIRECTORY), staged.token)
+    assertEquals("just text", stagedShareFromJson(JSONObject(File(directory, "share.json").readText()), directory)!!.text)
+    ShareInbox.acknowledge(context, staged.token)
+  }
+
+  @Test fun acknowledgeIgnoresTokensThatAreNotOurs() {
+    val outside = File(context.cacheDir, "keep-me").apply { mkdirs() }
+    ShareInbox.acknowledge(context, "../keep-me")
+    assertTrue(outside.isDirectory)
   }
 }

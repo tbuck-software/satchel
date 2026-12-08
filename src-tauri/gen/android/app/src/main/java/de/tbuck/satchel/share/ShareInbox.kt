@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 
 /** One staged share, ready to hand to Rust. Files live under `cacheDir/share-inbox`. */
 class StagedShare(
+  val token: String,
   val subject: String?,
   val text: String?,
   val to: List<String>,
@@ -20,9 +21,16 @@ class StagedShare(
   val bcc: List<String>,
   val files: List<StagedFile>,
   val rejected: List<RejectedFile>,
+  /** Streams past the per-share cap, never opened. */
+  val omitted: Int = 0,
+  /** Queued shares evicted before this one; set when it is handed over. */
+  var droppedShares: Int = 0,
 ) {
   fun toJson(): JSONObject = JSONObject().apply {
     put("pending", true)
+    put("token", token)
+    put("omitted", omitted)
+    put("droppedShares", droppedShares)
     put("subject", subject ?: JSONObject.NULL)
     put("text", text ?: JSONObject.NULL)
     put("to", JSONArray(to))
@@ -35,6 +43,32 @@ class StagedShare(
       JSONObject().put("name", it.name).put("reason", it.reason).put("usedBytes", it.usedBytes)
     }))
   }
+}
+
+/** Rebuilds a share from its `share.json`, re-rooting file paths into [directory]. */
+internal fun stagedShareFromJson(json: JSONObject, directory: File): StagedShare? {
+  val token = json.optString("token")
+  if (token != directory.name) return null
+  fun strings(key: String) = json.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+  val files = json.optJSONArray("files")?.let { a ->
+    (0 until a.length()).mapNotNull { i ->
+      val o = a.getJSONObject(i)
+      val file = File(directory, File(o.getString("path")).name)
+      if (file.isFile) StagedFile(file.absolutePath, o.getString("name"), o.getString("mimeType"), file.length()) else null
+    }
+  }.orEmpty()
+  val rejected = json.optJSONArray("rejected")?.let { a ->
+    (0 until a.length()).map { i ->
+      val o = a.getJSONObject(i)
+      RejectedFile(o.getString("name"), o.getString("reason"), o.optLong("usedBytes"))
+    }
+  }.orEmpty()
+  return StagedShare(
+    token,
+    json.optString("subject").takeIf { it.isNotEmpty() && !json.isNull("subject") },
+    json.optString("text").takeIf { it.isNotEmpty() && !json.isNull("text") },
+    strings("to"), strings("cc"), strings("bcc"), files, rejected, json.optInt("omitted"),
+  )
 }
 
 class StagedFile(val path: String, val name: String, val mimeType: String, val size: Long)
@@ -55,7 +89,12 @@ object ShareInbox {
   private const val STALE_AFTER_MS = 24L * 60 * 60 * 1000
 
   private val executor = Executors.newSingleThreadExecutor { Thread(it, "satchel-share-stage").apply { isDaemon = true } }
+  private const val METADATA = "share.json"
+  private val tokenPattern = Regex("^[0-9a-f-]{36}$")
   private val queue = ArrayDeque<StagedShare>()
+  /** Handed to Rust, not yet acknowledged. */
+  private val inFlight = HashSet<String>()
+  private var evicted = 0
   private var listener: (() -> Unit)? = null
 
   /** Parse on the caller's thread (the intent is only valid there), copy on a worker. */
@@ -65,7 +104,10 @@ object ShareInbox {
     executor.execute {
       val staged = runCatching { stage(app, parsed) }.getOrNull() ?: return@execute
       synchronized(this) {
-        while (queue.size >= MAX_QUEUED) deleteStaged(queue.removeFirst())
+        while (queue.size >= MAX_QUEUED) {
+          deleteStaged(context, queue.removeFirst().token)
+          evicted++
+        }
         queue.addLast(staged)
       }
       synchronized(this) { listener }?.invoke()
@@ -73,7 +115,36 @@ object ShareInbox {
   }
 
   @Synchronized
-  fun take(): StagedShare? = queue.removeFirstOrNull()
+  fun take(): StagedShare? {
+    val share = queue.removeFirstOrNull() ?: return null
+    inFlight.add(share.token)
+    share.droppedShares = evicted
+    evicted = 0
+    return share
+  }
+
+  /** Rust has the content; the staged folder and its metadata can go. */
+  fun acknowledge(context: Context, token: String) {
+    synchronized(this) { inFlight.remove(token) }
+    deleteStaged(context, token)
+  }
+
+  /** Shares staged before a process death are still on disk; queue them again. */
+  fun restore(context: Context) {
+    val app = context.applicationContext
+    executor.execute {
+      val root = File(app.cacheDir, DIRECTORY)
+      sweepStale(root)
+      val restored = root.listFiles().orEmpty().sortedBy { it.lastModified() }.mapNotNull { directory ->
+        val known = synchronized(this) { directory.name in inFlight || queue.any { it.token == directory.name } }
+        if (known || !tokenPattern.matches(directory.name)) return@mapNotNull null
+        runCatching { stagedShareFromJson(JSONObject(File(directory, METADATA).readText()), directory) }.getOrNull()
+      }
+      if (restored.isEmpty()) return@execute
+      synchronized(this) { restored.forEach { if (queue.size < MAX_QUEUED) queue.addLast(it) } }
+      synchronized(this) { listener }?.invoke()
+    }
+  }
 
   fun setListener(value: (() -> Unit)?) {
     val notify = synchronized(this) {
@@ -86,14 +157,16 @@ object ShareInbox {
   fun stage(context: Context, parsed: ParsedShare): StagedShare {
     val root = File(context.cacheDir, DIRECTORY)
     sweepStale(root)
-    val directory = File(root, UUID.randomUUID().toString())
+    val token = UUID.randomUUID().toString()
+    val directory = File(root, token)
     val files = ArrayList<StagedFile>()
     val rejected = ArrayList<RejectedFile>()
     parsed.refused.forEach { rejected.add(RejectedFile(it, "readFailed")) }
     var used = 0L
-    if (parsed.uris.isNotEmpty() && !directory.mkdirs() && !directory.isDirectory) {
+    val writable = directory.mkdirs() || directory.isDirectory
+    if (!writable) {
       parsed.uris.forEach { rejected.add(RejectedFile(ShareIntent.fileName(null, it), "readFailed")) }
-      return StagedShare(parsed.subject, parsed.text, parsed.to, parsed.cc, parsed.bcc, emptyList(), rejected)
+      return StagedShare(token, parsed.subject, parsed.text, parsed.to, parsed.cc, parsed.bcc, emptyList(), rejected, parsed.omitted)
     }
     val singleStream = parsed.uris.size == 1
     parsed.uris.forEachIndexed { index, uri ->
@@ -129,8 +202,18 @@ object ShareInbox {
         rejected.add(RejectedFile(name, "readFailed"))
       }
     }
-    if (files.isEmpty()) directory.deleteRecursively()
-    return StagedShare(parsed.subject, parsed.text, parsed.to, parsed.cc, parsed.bcc, files, rejected)
+    val staged = StagedShare(token, parsed.subject, parsed.text, parsed.to, parsed.cc, parsed.bcc, files, rejected, parsed.omitted)
+    persist(directory, staged)
+    return staged
+  }
+
+  /** Metadata next to the copies, so a process death before the handover loses nothing. */
+  private fun persist(directory: File, staged: StagedShare) {
+    runCatching {
+      val temporary = File(directory, "$METADATA.tmp")
+      temporary.writeText(staged.toJson().toString())
+      if (!temporary.renameTo(File(directory, METADATA))) temporary.delete()
+    }
   }
 
   /** Bytes copied, or -1 when the stream is longer than [limit]. The declared size is not trusted. */
@@ -162,8 +245,9 @@ object ShareInbox {
     }
   }.getOrNull() ?: (null to -1L)
 
-  private fun deleteStaged(share: StagedShare) {
-    share.files.firstOrNull()?.let { File(it.path).parentFile?.deleteRecursively() }
+  private fun deleteStaged(context: Context, token: String) {
+    if (!tokenPattern.matches(token)) return
+    File(File(context.applicationContext.cacheDir, DIRECTORY), token).deleteRecursively()
   }
 
   private fun sweepStale(root: File) {

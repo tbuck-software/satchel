@@ -26,6 +26,8 @@ class MainActivity : TauriActivity() {
     // A recreated Activity or a launch from recents re-delivers the original
     // share intent; staging it again would share the same content twice.
     captureShare(intent, fresh = savedInstanceState == null)
+    // A share staged before a process death is still on disk.
+    if (savedInstanceState == null) runCatching { ShareInbox.restore(this) }
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     check(initializePlatformTls()) { "Android platform TLS verifier initialization failed" }

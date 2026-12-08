@@ -10,6 +10,11 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
 @InvokeArg
+class ShareAckArgs {
+  lateinit var token: String
+}
+
+@InvokeArg
 class ShareEventHandlerArgs {
   lateinit var handler: Channel
 }
@@ -19,11 +24,17 @@ class ShareEventHandlerArgs {
  * this plugin only tells Rust a share is ready and hands it over once.
  */
 @TauriPlugin
-class SharePlugin(activity: Activity) : Plugin(activity) {
+class SharePlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun setShareEventHandler(invoke: Invoke) {
     val channel = invoke.parseArgs(ShareEventHandlerArgs::class.java).handler
     ShareInbox.setListener { channel.send(JSObject()) }
+    invoke.resolve()
+  }
+
+  @Command
+  fun acknowledgeShare(invoke: Invoke) {
+    ShareInbox.acknowledge(activity, invoke.parseArgs(ShareAckArgs::class.java).token)
     invoke.resolve()
   }
 

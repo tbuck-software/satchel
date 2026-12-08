@@ -26,6 +26,8 @@ data class ParsedShare(
   val uris: List<Uri>,
   /** Names of streams that were not `content://` and so were never opened. */
   val refused: List<String>,
+  /** Streams beyond [ShareLimits.MAX_URIS] that were not looked at. */
+  val omitted: Int = 0,
   val intentType: String?,
 )
 
@@ -53,23 +55,44 @@ object ShareIntent {
     }
     val uris = ArrayList<Uri>()
     val refused = ArrayList<String>()
+    var omitted = 0
     for (uri in streams) {
-      if (uris.size >= ShareLimits.MAX_URIS) break
-      if (uri.scheme == "content" && !uri.authority.isNullOrEmpty() && uri.authority != ownAuthority) {
+      if (uris.size >= ShareLimits.MAX_URIS) {
+        omitted++
+        continue
+      }
+      if (uri.scheme == "content" && !isOwnAuthority(uri.authority, ownAuthority)) {
         uris.add(uri)
       } else {
         refused.add(fileName(null, uri))
       }
     }
-    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-      ?.take(ShareLimits.MAX_TEXT_CHARS)?.takeIf { it.isNotBlank() }
+    val text = sharedText(intent)?.take(ShareLimits.MAX_TEXT_CHARS)?.takeIf { it.isNotBlank() }
     val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
       ?.replace(Regex("[\\r\\n]+"), " ")?.trim()?.take(ShareLimits.MAX_SUBJECT_CHARS)?.takeIf { it.isNotEmpty() }
     val to = addresses(intent.getStringArrayExtra(Intent.EXTRA_EMAIL))
     val cc = addresses(intent.getStringArrayExtra(Intent.EXTRA_CC))
     val bcc = addresses(intent.getStringArrayExtra(Intent.EXTRA_BCC))
     if (text == null && subject == null && uris.isEmpty() && refused.isEmpty() && to.isEmpty()) return null
-    return ParsedShare(subject, text, to, cc, bcc, uris, refused, intent.type)
+    return ParsedShare(subject, text, to, cc, bcc, uris, refused, omitted, intent.type)
+  }
+
+  /**
+   * Android resolves `userId@authority` to the same provider, so the raw
+   * authority must not be what is compared. An empty authority is refused too.
+   */
+  fun isOwnAuthority(authority: String?, own: String): Boolean {
+    if (authority.isNullOrEmpty()) return true
+    return authority.substringAfterLast('@').equals(own, ignoreCase = true)
+  }
+
+  /** EXTRA_TEXT as one string, or as a list (ACTION_SEND_MULTIPLE) joined in order; ClipData text last. */
+  private fun sharedText(intent: Intent): String? {
+    val single = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    if (single != null) return single
+    val items = intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)?.map { it.toString() }
+      ?: intent.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).text?.toString() } }
+    return items?.filter { it.isNotBlank() }?.joinToString("\n")
   }
 
   /** Drops the payload so a re-delivered or recreated Activity cannot share it twice. */

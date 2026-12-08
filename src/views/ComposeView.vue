@@ -1037,7 +1037,9 @@ function sameBackupText(a: ComposerBackupContent, b: ComposerBackupContent) {
 const backupOffer = ref<ComposerBackup | null>(null);
 
 function offerLocalBackup() {
-  const blankNew = startsInRecipients.value && !props.initialSubject && !props.initialBody;
+  // A share's files belong to this composer, not to whichever orphan is lying around.
+  const blankNew = startsInRecipients.value && !props.initialSubject && !props.initialBody
+    && props.initialAttachments.length === 0;
   if (!draftId.value && !blankNew) return;
   const orphan = localBackup.findOrphan(draftId.value);
   if (!orphan) return;

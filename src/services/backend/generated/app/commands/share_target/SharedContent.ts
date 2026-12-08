@@ -9,4 +9,12 @@ export type SharedContent = {
     bcc: Array<string>;
     attachments: Array<OutgoingAttachmentInput>;
     rejected: Array<RejectedShareFile>;
+    /**
+     * Files past the per-share cap that were never looked at.
+     */
+    omittedFiles: number;
+    /**
+     * Queued shares evicted before this one arrived.
+     */
+    droppedShares: number;
 };

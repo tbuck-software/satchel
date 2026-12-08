@@ -637,7 +637,7 @@ export function useAppBootstrap(): void {
       const { installShareTarget } = await import('@/mobile/shareTarget');
       if (bootstrapDisposed) return;
       await installShareTarget({
-        open: (request) => composer.open(request),
+        composer,
         afterStartup: (task) => startupEvents.push(task),
         warn: (message) => useToast().warning(message),
         adoptDisposer,

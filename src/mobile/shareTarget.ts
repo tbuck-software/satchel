@@ -1,15 +1,33 @@
 import { listen } from '@tauri-apps/api/event';
+import { watch } from 'vue';
 import { backendTakePendingShare, type BackendSharedContent } from '@/services/backend';
 import { t } from '@/i18n/runtime';
 import { formatBytes } from '@/utils/formatBytes';
 import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from '@/utils/attachmentLimits';
-import type { ComposerRequest } from '@/stores/composer';
+import type { ComposerOpenOutcome, ComposerRequest, useComposerStore } from '@/stores/composer';
 
 /*
  * Android's Share sheet. The native side stages the shared files; the backend
  * hands them over as ordinary composer attachments. Loaded only once the shell
  * reports Android, so it stays out of the startup bundle.
  */
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+/** A lone http(s) URL as a real link; anything else stays plain text. */
+function linkHtml(body: string): string | null {
+  if (!body || /\s/.test(body)) return null;
+  let url: URL;
+  try {
+    url = new URL(body);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  return `<p><a href="${escapeHtml(url.href)}">${escapeHtml(body)}</a></p>`;
+}
 
 /** The draft a share opens: text and links become the body, files attachments. */
 export function shareToComposerRequest(shared: BackendSharedContent): ComposerRequest {
@@ -22,6 +40,7 @@ export function shareToComposerRequest(shared: BackendSharedContent): ComposerRe
     bcc: shared.bcc,
     subject: shared.subject ?? '',
     body,
+    bodyHtml: linkHtml(body),
     attachments,
     // Nothing else holds this content; the composer must not drop it silently.
     unsavedBody: body.length > 0 || attachments.length > 0,
@@ -43,7 +62,7 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 }
 
 export interface ShareTargetDependencies {
-  open(request: ComposerRequest): Promise<unknown>;
+  composer: Pick<ReturnType<typeof useComposerStore>, 'openWithOutcome' | 'isOpen'>;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
   warn(message: string): void;
@@ -55,34 +74,53 @@ export interface ShareTargetDependencies {
  * Open a composer for every share waiting in the backend, now and whenever the
  * Activity receives another. Cold start and warm start meet here: whichever
  * happens first, the drain after the listener is registered finds it.
+ *
+ * The backend hands a share over once and then deletes it, so what was received
+ * stays here until a composer really opened for it. An open draft that cannot
+ * be saved, or a question nobody answered, holds the share back for the next
+ * trigger: another share, or the composer closing.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
-  const openComposer = (request: ComposerRequest) => new Promise<void>((resolve) => {
+  const held: ComposerRequest[] = [];
+  const openComposer = (request: ComposerRequest) => new Promise<ComposerOpenOutcome>((resolve) => {
     deps.afterStartup(async () => {
+      let outcome: ComposerOpenOutcome = 'interrupted';
       try {
-        await deps.open(request);
+        outcome = await deps.composer.openWithOutcome(request);
       } finally {
-        resolve();
+        resolve(outcome);
       }
     });
   });
-  let draining: Promise<void> | null = null;
-  let again = false;
+
+  function announce(shared: BackendSharedContent) {
+    for (const file of shared.rejected) deps.warn(rejectedShareMessage(file));
+    if (shared.omittedFiles > 0) deps.warn(t('mail.attachment.shareOmitted', { count: shared.omittedFiles }));
+    if (shared.droppedShares > 0) deps.warn(t('mail.attachment.shareDropped', { count: shared.droppedShares }));
+  }
 
   async function drain(): Promise<void> {
     for (;;) {
       const shared = await backendTakePendingShare();
-      if (!shared) return;
-      for (const file of shared.rejected) deps.warn(rejectedShareMessage(file));
+      if (!shared) break;
+      announce(shared);
       const request = shareToComposerRequest(shared);
       const hasContent = Boolean(request.body) || (request.attachments?.length ?? 0) > 0 || Boolean(request.subject)
         || (request.to?.length ?? 0) > 0;
-      if (hasContent || shared.rejected.length === 0) await openComposer(request);
+      if (hasContent) held.push(request);
+    }
+    while (held.length > 0) {
+      const outcome = await openComposer(held[0]!);
+      // Not placed: keep it, and wait for the next trigger.
+      if (outcome === 'unsaved' || outcome === 'interrupted') return;
+      held.shift();
     }
   }
 
+  let draining: Promise<void> | null = null;
+  let again = false;
   function schedule(): Promise<void> {
-    // An event that lands mid-drain is covered by one more pass.
+    // A trigger that lands mid-drain is covered by one more pass.
     if (draining) {
       again = true;
       return draining;
@@ -98,9 +136,11 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return draining;
   }
 
-  const unlisten = await listen('mobile:share-ready', () => {
-    void schedule().catch((error) => console.warn('shared content could not be opened', error));
-  });
+  const run = () => void schedule().catch((error) => console.warn('shared content could not be opened', error));
+  const unlisten = await listen('mobile:share-ready', run);
   deps.adoptDisposer(unlisten);
+  deps.adoptDisposer(watch(() => deps.composer.isOpen, (open) => {
+    if (!open && held.length > 0) run();
+  }));
   await schedule();
 }

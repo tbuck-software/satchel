@@ -328,6 +328,34 @@ describe('composer fields and actions', () => {
     }
   });
 
+  it('does not offer an unrelated orphan draft to a composer that opened with a shared file', async () => {
+    const orphan = {
+      key: 'orphan-with-recipients',
+      draftId: null,
+      savedAt: new Date().toISOString(),
+      aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'Old subject', body: 'Old text', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+    };
+    expect(composerBackupPersistence.write(orphan)).toBe(true);
+    harness.initialDraftIdentity = null;
+    const pdf = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
+    const wrapper = render([], false, { initialBody: '', initialAttachments: [pdf] });
+    try {
+      await flushPromises();
+      expect(wrapper.findAll('button').some((button) => button.text() === 'Restore')).toBe(false);
+      expect(composerBackupPersistence.findOrphan()?.key).toBe(orphan.key);
+    } finally {
+      wrapper.unmount();
+      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+    }
+  });
+
   it.each(['removed@example.com', ''])('requires explicit sender selection for a restored backup from %j', async (fromAddress) => {
     const draft = {
       accountId: 'removed-account', fromAddress, fromName: null,
