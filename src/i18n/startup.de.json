@@ -1033,7 +1033,6 @@
     "pgp": {
       "keysTitle": "OpenPGP-Schlüssel",
       "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
-      "savePublicKey": "Öffentlichen Schlüssel speichern",
       "title": "OpenPGP"
     },
     "plugins": {

@@ -1033,7 +1033,6 @@
     "pgp": {
       "keysTitle": "OpenPGP keys",
       "noPassphraseStoredEnter": "No passphrase stored. Enter the passphrase to unlock this key.",
-      "savePublicKey": "Save public key",
       "title": "OpenPGP"
     },
     "plugins": {
