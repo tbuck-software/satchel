@@ -866,6 +866,56 @@ function restoreServerBody(message: Message): boolean {
   return true;
 }
 
+
+/* OpenPGP keys: the pane's operations work on this list, like the backend's table. */
+interface MockPgpKey {
+  id: string; label: string; key_type: 'private' | 'public'; fingerprint: string;
+  user_ids: string[]; passphrase: string; created_at: string;
+}
+const pgpKeys: MockPgpKey[] = [];
+const pgpUnlocked = new Set<string>();
+const pgpDefaults = new Map<string, string>();
+
+function mockFingerprint(seed: string): string {
+  let hash = 0x811c9dc5;
+  let out = '';
+  for (let round = 0; out.length < 40; round += 1) {
+    for (const char of `${seed}:${round}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    out += hash.toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 40).toUpperCase();
+}
+
+function pgpKeyDto(key: MockPgpKey) {
+  return {
+    id: key.id, label: key.label, key_type: key.key_type, fingerprint: key.fingerprint,
+    user_ids: key.user_ids, has_passphrase: key.passphrase !== '', is_unlocked: pgpUnlocked.has(key.id),
+    is_expired: false, can_encrypt: true, created_at: key.created_at, updated_at: key.created_at,
+  };
+}
+
+function mockPublicBlock(key: MockPgpKey): string {
+  return `-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n${btoa(`${key.fingerprint} ${key.user_ids.join(',')}`)}\n-----END PGP PUBLIC KEY BLOCK-----\n`;
+}
+
+/** Blocks the mock recognises: `Comment: uid=` and `Comment: passphrase=` lines carry what a real key holds inside. */
+function parseMockPgpBlocks(bundle: string): Omit<MockPgpKey, 'id' | 'label' | 'created_at'>[] {
+  const blocks: Omit<MockPgpKey, 'id' | 'label' | 'created_at'>[] = [];
+  const pattern = /-----BEGIN PGP (PUBLIC|PRIVATE) KEY BLOCK-----([\s\S]*?)-----END PGP \1 KEY BLOCK-----/g;
+  for (const match of bundle.matchAll(pattern)) {
+    const body = match[2] ?? '';
+    const uid = /Comment:\s*uid=(.+)/.exec(body)?.[1]?.trim();
+    const passphrase = /Comment:\s*passphrase=(.+)/.exec(body)?.[1]?.trim() ?? '';
+    blocks.push({
+      key_type: match[1] === 'PRIVATE' ? 'private' : 'public',
+      fingerprint: mockFingerprint(match[0]),
+      user_ids: uid ? [uid] : [],
+      passphrase,
+    });
+  }
+  return blocks;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -2731,23 +2781,116 @@ const handlers: Record<string, Handler> = {
   list_templates: () => [],
   list_aliases: () => [],
   list_smime_certificates: () => [],
-  list_pgp_keys: () => [],
-  // Only the chat fixture's own key: without a passphrase it stays locked.
+  list_pgp_keys: () => pgpKeys.map((key) => pgpKeyDto(key)),
+  // The chat fixture's own key keeps its fixed passphrase; stored keys use theirs.
   unlock_pgp_keys: (payload) => {
     const { key_id: keyId, passphrase } = input(payload) as { key_id: string | null; passphrase: string | null };
     if (keyId === MOCK_CHAT_KEY_ID && passphrase === MOCK_CHAT_KEY_PASSPHRASE) {
       chatKeyUnlocked = true;
       return { unlocked: 1, key_ids: [MOCK_CHAT_KEY_ID] };
     }
-    throw new Error(passphrase ? 'backend.errors.pgpPassphraseMismatch' : 'backend.errors.pgpNoPrivateKeys');
+    const targets = pgpKeys.filter((key) => key.key_type === 'private' && (keyId ? key.id === keyId : true));
+    const opened: string[] = [];
+    for (const key of targets) {
+      if (key.passphrase && key.passphrase !== (passphrase ?? '')) continue;
+      pgpUnlocked.add(key.id);
+      opened.push(key.id);
+    }
+    if (opened.length === 0) {
+      throw new Error(passphrase ? 'backend.errors.pgpPassphraseMismatch' : 'backend.errors.pgpNoPrivateKeys');
+    }
+    return { unlocked: opened.length, key_ids: opened };
   },
   pgp_engine_status: () => ({
-    available: false, engine: 'sequoia', can_decrypt: false, can_sign: false, can_encrypt: false,
+    available: true, engine: 'rpgp', can_decrypt: true, can_sign: true, can_encrypt: true,
   }),
   reset_stored_credentials: () => {
     // The mock's key never goes missing, and production refuses a reset then too.
     throw new Error('backend.errors.credentialsResetNotNeeded');
   },
+  validate_pgp_bundle_passphrase: (payload) => {
+    const { armored_bundle: bundle, passphrase } = input(payload) as { armored_bundle: string; passphrase: string };
+    const blocks = parseMockPgpBlocks(bundle).filter((block) => block.key_type === 'private');
+    const matching = blocks.filter((block) => block.passphrase === passphrase).length;
+    return { private_keys: blocks.length, matching_keys: matching, failing_keys: blocks.length - matching };
+  },
+  import_pgp_keys: (payload) => {
+    const { armored_bundle: bundle, label_prefix: prefix, passphrase } = input(payload) as {
+      armored_bundle: string; label_prefix: string | null; passphrase: string | null;
+    };
+    const blocks = parseMockPgpBlocks(bundle);
+    const imported: ReturnType<typeof pgpKeyDto>[] = [];
+    let skipped = 0;
+    for (const block of blocks) {
+      if (pgpKeys.some((key) => key.fingerprint === block.fingerprint && key.key_type === block.key_type)) {
+        skipped += 1;
+        continue;
+      }
+      const key = {
+        ...block,
+        id: `pgp-${pgpKeys.length + 1}-${block.fingerprint.slice(0, 8)}`,
+        label: `${prefix ? `${prefix} ` : ''}${block.user_ids[0] ?? block.fingerprint.slice(-8)}`,
+        passphrase: block.key_type === 'private' ? (passphrase ?? '') : '',
+        created_at: new Date().toISOString(),
+      };
+      pgpKeys.push(key);
+      imported.push(pgpKeyDto(key));
+    }
+    const failed = blocks.length === 0 ? 1 : 0;
+    return {
+      imported, skipped, failed, detected: blocks.length,
+      failures: failed ? [{ index: 1, key: 'backend.errors.pgpKeyBlockInvalid' }] : [],
+    };
+  },
+  generate_pgp_key: (payload) => {
+    const { name, email, label, passphrase } = input(payload) as {
+      name: string; email: string; label: string | null; passphrase: string | null;
+    };
+    if (!name.trim()) throw new Error('backend.errors.pgpNameRequired');
+    if (!email.includes('@')) throw new Error('backend.errors.pgpEmailInvalid');
+    const userId = `${name.trim()} <${email.trim()}>`;
+    const fingerprint = mockFingerprint(`${userId}#${pgpKeys.length}`);
+    const key = {
+      id: `pgp-${pgpKeys.length + 1}-${fingerprint.slice(0, 8)}`,
+      label: label?.trim() || userId,
+      key_type: 'private' as const,
+      fingerprint,
+      user_ids: [userId],
+      passphrase: passphrase?.trim() ?? '',
+      created_at: new Date().toISOString(),
+    };
+    pgpKeys.push(key);
+    return { key: pgpKeyDto(key), public_key: mockPublicBlock(key), fingerprint };
+  },
+  delete_pgp_key: (payload) => {
+    const index = pgpKeys.findIndex((key) => key.id === payload.keyId);
+    if (index < 0) throw new Error('backend.errors.pgpKeyNotFound');
+    pgpKeys.splice(index, 1);
+    pgpUnlocked.delete(String(payload.keyId));
+    for (const [address, keyId] of Array.from(pgpDefaults)) if (keyId === payload.keyId) pgpDefaults.delete(address);
+    return null;
+  },
+  export_pgp_public_key: (payload) => {
+    const key = pgpKeys.find((candidate) => candidate.id === payload.keyId);
+    if (!key) throw new Error('backend.errors.pgpKeyNotFound');
+    return mockPublicBlock(key);
+  },
+  list_default_pgp_keys: () => [...pgpDefaults].map(([address, key_id]) => ({ address, key_id })),
+  set_default_pgp_key: (payload) => {
+    const address = String(payload.address ?? '').trim().toLowerCase();
+    if (payload.keyId == null) {
+      pgpDefaults.delete(address);
+      return null;
+    }
+    const key = pgpKeys.find((candidate) => candidate.id === payload.keyId && candidate.key_type === 'private');
+    if (!key) throw new Error('backend.errors.pgpKeyNotFound');
+    if (!key.user_ids.some((userId) => userId.toLowerCase().includes(`<${address}>`))) {
+      throw new Error('backend.errors.pgpKeyNotForAddress');
+    }
+    pgpDefaults.set(address, key.id);
+    return null;
+  },
+  choose_save_path: () => null,
   credentials_status: () => ({
     total_accounts: accounts.length,
     encrypted_accounts: accounts.length,

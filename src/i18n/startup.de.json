@@ -295,6 +295,7 @@
       "pgpEmailInvalid": "Gib eine gültige E-Mail-Adresse für den OpenPGP-Schlüssel ein.",
       "pgpEncryptFailed": "Die Nachricht konnte nicht mit OpenPGP verschlüsselt werden.",
       "pgpKeyBlockInvalid": "Gib einen gültigen ASCII-kodierten OpenPGP-Schlüssel ein.",
+      "pgpKeyNotForAddress": "Dieser Schlüssel kann für die Adresse nicht signieren. Er braucht eine User-ID dafür und muss signieren und verschlüsseln können.",
       "pgpKeyNotFound": "Dieser OpenPGP-Schlüssel ist nicht mehr vorhanden.",
       "pgpMalformedMime": "Der entschlüsselte OpenPGP-Inhalt hat eine unvollständige oder fehlerhafte MIME-Struktur.",
       "pgpMalformedSigned": "Die Signaturstruktur im entschlüsselten OpenPGP-Inhalt ist unvollständig oder fehlerhaft.",
@@ -1032,6 +1033,7 @@
     "pgp": {
       "keysTitle": "OpenPGP-Schlüssel",
       "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
+      "savePublicKey": "Öffentlichen Schlüssel speichern",
       "title": "OpenPGP"
     },
     "plugins": {

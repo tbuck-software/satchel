@@ -557,6 +557,125 @@ pub async fn unlock_pgp_keys(
     })
 }
 
+/// One sender address and the private key the user chose to sign for it.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/pgp/"))]
+pub struct PgpDefaultKeyDto {
+    pub address: String,
+    pub key_id: String,
+}
+
+const DEFAULT_KEY_PREFIX: &str = "pgp.default_key.";
+
+fn default_key_setting(address: &str) -> String {
+    format!(
+        "{DEFAULT_KEY_PREFIX}{}",
+        address.trim().to_ascii_lowercase()
+    )
+}
+
+#[tauri::command]
+pub async fn list_default_pgp_keys(
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<Vec<PgpDefaultKeyDto>> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT key, value FROM app_settings WHERE key LIKE 'pgp.default_key.%' ORDER BY key",
+    )
+    .fetch_all(pool.inner())
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, key_id)| {
+            let address = key.strip_prefix(DEFAULT_KEY_PREFIX)?.to_string();
+            Some(PgpDefaultKeyDto { address, key_id })
+        })
+        .collect())
+}
+
+/// Sets, or with `key_id: None` clears, the key that signs for `address`.
+/// Only a private key that speaks for the address and can still sign and
+/// encrypt qualifies.
+#[tauri::command]
+pub async fn set_default_pgp_key(
+    app: tauri::AppHandle,
+    pool: tauri::State<'_, SqlitePool>,
+    address: String,
+    key_id: Option<String>,
+) -> CommandResult<()> {
+    let setting = default_key_setting(&address);
+    let Some(key_id) = key_id else {
+        sqlx::query("DELETE FROM app_settings WHERE key = ?")
+            .bind(&setting)
+            .execute(pool.inner())
+            .await
+            .map_err(|err| err.to_string())?;
+        return Ok(());
+    };
+    let row = load_private_key_rows(pool.inner(), Some(&key_id))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| CommandError::new("backend.errors.pgpKeyNotFound"))?;
+    let armored = decrypt_secret(
+        &row.armored_key,
+        &app,
+        crypto::SecretContext::pgp_armored_key(),
+    )?;
+    let metadata = pgp_engine::key_metadata(&armored)?;
+    let needle = address.trim().to_ascii_lowercase();
+    let usable = metadata
+        .user_ids
+        .iter()
+        .any(|user_id| user_id_matches_email(user_id, &needle))
+        && metadata.can_sign
+        && metadata.can_encrypt
+        && !metadata.is_expired;
+    if !usable {
+        return Err(CommandError::new("backend.errors.pgpKeyNotForAddress"));
+    }
+    sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(&setting)
+    .bind(&key_id)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(pool.inner())
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// The armored public key of a stored key; with a `path` granted by
+/// `choose_save_path` it is also written there. Never returns secret material.
+#[tauri::command]
+pub async fn export_pgp_public_key(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    key_id: String,
+    path: Option<String>,
+) -> CommandResult<String> {
+    let stored = sqlx::query_scalar::<_, String>("SELECT armored_key FROM pgp_keys WHERE id = ?")
+        .bind(&key_id)
+        .fetch_optional(pool.inner())
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| CommandError::new("backend.errors.pgpKeyNotFound"))?;
+    let armored = decrypt_secret(&stored, &app, crypto::SecretContext::pgp_armored_key())?;
+    let public = pgp_engine::public_armored(&armored)?;
+    if let Some(path) = path {
+        let destination = state.write_grants.take_export(&app, &path)?;
+        tokio::fs::write(destination.path(), &public)
+            .await
+            .map_err(|err| err.to_string())?;
+        destination.publish(&app).await?;
+    }
+    Ok(public)
+}
+
 #[tauri::command]
 pub async fn delete_pgp_key(
     state: tauri::State<'_, AppState>,
@@ -573,6 +692,11 @@ pub async fn delete_pgp_key(
         return Err(CommandError::new("backend.errors.pgpKeyNotFound"));
     }
 
+    sqlx::query("DELETE FROM app_settings WHERE key LIKE 'pgp.default_key.%' AND value = ?")
+        .bind(&key_id)
+        .execute(pool.inner())
+        .await
+        .map_err(|err| err.to_string())?;
     let mut sessions = state.pgp_unlock_sessions.lock().await;
     sessions.remove(&key_id);
     Ok(())
@@ -1674,6 +1798,14 @@ pub async fn own_private_key_for(
     .await
     .map_err(|err| err.to_string())?;
     let needle = address.trim().to_ascii_lowercase();
+    // The user's default for this address is tried first.
+    let preferred = sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
+        .bind(default_key_setting(&needle))
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut rows = rows;
+    rows.sort_by_key(|row| preferred.as_deref() != Some(row.id.as_str()));
     for row in rows {
         let Ok(armored) = decrypt_secret(
             &row.armored_key,

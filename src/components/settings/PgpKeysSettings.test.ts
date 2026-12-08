@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 import { mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendPgpKey } from '@/services/backend';
 import { answerConfirms } from '@/test/dialogs';
 
 const backend = vi.hoisted(() => ({
+  backendCommandsAvailable: vi.fn(() => true),
   backendErrorKey: vi.fn(() => null),
+  backendChooseSavePath: vi.fn(),
   backendDeletePgpKey: vi.fn(),
+  backendExportPgpPublicKey: vi.fn(),
+  backendListAccounts: vi.fn(async () => []),
+  backendListAliases: vi.fn(async () => []),
+  backendListDefaultPgpKeys: vi.fn(async () => []),
+  backendSetDefaultPgpKey: vi.fn(),
   backendGeneratePgpKey: vi.fn(),
   backendImportPgpKeys: vi.fn(),
   backendListPgpKeys: vi.fn(),
@@ -25,6 +33,7 @@ const messages = vi.hoisted(() => ({ reloadPgpMessages: vi.fn(async () => {}) })
 
 vi.mock('@/services/backend', () => backend);
 vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
+vi.mock('@/services/clipboard', () => ({ writeClipboardText: vi.fn(async () => {}) }));
 vi.mock('@/stores/messages', () => ({ useMessagesStore: () => messages }));
 
 import PgpKeysSettings from './PgpKeysSettings.vue';
@@ -61,6 +70,7 @@ async function renderWithKey(key: BackendPgpKey) {
 
 describe('PgpKeysSettings key deletion', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     vi.clearAllMocks();
     backend.backendDeletePgpKey.mockResolvedValue(undefined);
   });
@@ -116,6 +126,7 @@ describe('PgpKeysSettings key deletion', () => {
 
 describe('PgpKeysSettings', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     vi.clearAllMocks();
     backend.backendListPgpKeys.mockResolvedValue([pgpKey()]);
   });
@@ -140,6 +151,7 @@ describe('PgpKeysSettings', () => {
 
 describe('PgpKeysSettings without the plugin runtime', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     vi.clearAllMocks();
     backend.backendListPgpKeys.mockResolvedValue([pgpKey()]);
   });
@@ -150,5 +162,39 @@ describe('PgpKeysSettings without the plugin runtime', () => {
     expect(wrapper.text()).toContain('Import keys');
     expect(wrapper.text()).toContain('Generate');
     expect(wrapper.text()).not.toContain('plugin');
+  });
+});
+
+describe('PgpKeysSettings export and signing defaults', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <alex@example.com>'] })]);
+    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'Alex@Example.com' }] as never);
+  });
+
+  it('saves the public key to the path the backend dialog granted', async () => {
+    backend.backendChooseSavePath.mockResolvedValue('/granted/key.asc');
+    backend.backendExportPgpPublicKey.mockResolvedValue('-----BEGIN PGP PUBLIC KEY BLOCK-----');
+    const { wrapper } = await renderWithKey(pgpKey());
+    const save = wrapper.findAll('.key-card-actions button').find((button) => button.text() === 'Save public key');
+    await save!.trigger('click');
+    await vi.waitFor(() => expect(backend.backendExportPgpPublicKey).toHaveBeenCalledWith('key-1', '/granted/key.asc'));
+  });
+
+  it('writes nothing when the save dialog is cancelled', async () => {
+    backend.backendChooseSavePath.mockResolvedValue(null);
+    const { wrapper } = await renderWithKey(pgpKey());
+    const save = wrapper.findAll('.key-card-actions button').find((button) => button.text() === 'Save public key');
+    await save!.trigger('click');
+    await vi.waitFor(() => expect(backend.backendChooseSavePath).toHaveBeenCalled());
+    expect(backend.backendExportPgpPublicKey).not.toHaveBeenCalled();
+  });
+
+  it('offers a signing key per own address and stores the choice', async () => {
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.find('.default-key-row select').exists()).toBe(true));
+    await wrapper.find('.default-key-row select').setValue('key-1');
+    await vi.waitFor(() => expect(backend.backendSetDefaultPgpKey).toHaveBeenCalledWith('alex@example.com', 'key-1'));
   });
 });

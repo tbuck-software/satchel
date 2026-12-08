@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import {
+  backendListDefaultPgpKeys,
   backendListPgpKeys,
   backendPgpEngineStatus,
   backendCommandsAvailable,
@@ -12,6 +13,7 @@ export const usePgpStore = defineStore('pgp', () => {
   const keys = ref<BackendPgpKey[]>([]);
   const engine = ref<BackendPgpEngineStatus | null>(null);
   const loading = ref(false);
+  const defaultKeys = ref<Record<string, string>>({});
 
   const privateKeys = computed(() => keys.value.filter((key) => key.key_type === 'private'));
   const publicKeys = computed(() => keys.value.filter((key) => key.key_type === 'public'));
@@ -29,15 +31,26 @@ export const usePgpStore = defineStore('pgp', () => {
     if (!backendCommandsAvailable()) return;
     loading.value = true;
     try {
-      const [loadedKeys, status] = await Promise.all([
+      const [loadedKeys, status, defaults] = await Promise.all([
         backendListPgpKeys().catch(() => [] as BackendPgpKey[]),
         backendPgpEngineStatus().catch(() => null),
+        backendListDefaultPgpKeys().catch(() => []),
       ]);
       keys.value = loadedKeys;
       engine.value = status;
+      defaultKeys.value = Object.fromEntries(defaults.map((row) => [row.address, row.key_id]));
     } finally {
       loading.value = false;
     }
+  }
+
+  /**
+   * The unlocked private key that signs for `address`: the one the user chose
+   * for it, else the first unlocked key.
+   */
+  function signingKeyFor(address: string): BackendPgpKey | null {
+    const chosen = defaultKeys.value[asciiLowercase(address.trim())];
+    return unlockedPrivateKeys.value.find((key) => key.id === chosen) ?? unlockedPrivateKeys.value[0] ?? null;
   }
 
   /** Public key present for this recipient, matched via the key's user IDs. */
@@ -59,6 +72,8 @@ export const usePgpStore = defineStore('pgp', () => {
     privateKeys,
     publicKeys,
     unlockedPrivateKeys,
+    defaultKeys,
+    signingKeyFor,
     available,
     load,
     hasKeyFor,

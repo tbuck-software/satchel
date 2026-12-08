@@ -168,6 +168,7 @@ jobs:
           pnpm run bundle:check
           cargo fmt --all --check
           cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
+          cargo clippy -p satchel --features plugins --all-targets -- -D warnings
 
   # Builds run beside verify instead of after it; publish still needs both,
   # so nothing unverified ships. A failed verify costs build minutes, not
@@ -345,7 +346,12 @@ jobs:
           # No plugin runtime in this build: no plugins, and no JIT entitlement.
           test ! -e "${apps[0]}/Contents/Resources/plugins"
           codesign --display --entitlements :- "${apps[0]}" > "$RUNNER_TEMP/satchel-entitlements.plist"
-          ! /usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.allow-unsigned-executable-memory' "$RUNNER_TEMP/satchel-entitlements.plist" 2>/dev/null
+          for entitlement in com.apple.security.cs.allow-unsigned-executable-memory com.apple.security.cs.allow-jit; do
+            if /usr/libexec/PlistBuddy -c "Print :$entitlement" "$RUNNER_TEMP/satchel-entitlements.plist" >/dev/null 2>&1; then
+              echo "Signed app carries $entitlement" >&2
+              exit 1
+            fi
+          done
           if [ "$HAS_APPLE_CERTIFICATE" = true ]; then
             bash scripts/verify-notarization-ticket.sh "${apps[0]}"
             # Check the shipped copies too: packaging must retain the app ticket.

@@ -48,7 +48,7 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     () => allRecipients.value.length > 0 && missingSmimeRecipients.value.length === 0,
   );
 
-  const pgpSigningKey = computed(() => pgpStore.unlockedPrivateKeys[0] ?? null);
+  const pgpSigningKey = computed(() => pgpStore.signingKeyFor(options.fromAddress.value));
   const missingPgpRecipients = computed(() =>
     allRecipients.value.filter((email) => !pgpStore.hasKeyFor(email)),
   );

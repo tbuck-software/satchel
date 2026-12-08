@@ -7,6 +7,7 @@ import type { UnlockPgpKeysResult as WireUnlockPgpKeysResult } from './generated
 import type { ValidatePgpBundlePassphraseResult as WireValidatePgpBundlePassphraseResult } from './generated/app/commands/pgp/ValidatePgpBundlePassphraseResult';
 import type { GenerateSmimeResult as WireGenerateSmimeResult } from './generated/app/commands/smime/GenerateSmimeResult';
 import type { UnlockSmimeResult as WireUnlockSmimeResult } from './generated/app/commands/smime/UnlockSmimeResult';
+import type { PgpDefaultKeyDto as WirePgpDefaultKeyDto } from './generated/app/commands/pgp/PgpDefaultKeyDto';
 import type { PgpEngineStatus as WirePgpEngineStatus } from './generated/app/commands/pgp/PgpEngineStatus';
 import type { CertificateExceptionDto as WireCertificateExceptionDto } from './generated/app/commands/tls_exceptions/CertificateExceptionDto';
 import type { TrustExpiredCertificateInput as WireTrustExpiredCertificateInput } from './generated/app/commands/tls_exceptions/TrustExpiredCertificateInput';
@@ -38,6 +39,9 @@ export type BackendUnlockSmimeResult = WireUnlockSmimeResult;
 
 
 export type BackendPgpEngineStatus = WirePgpEngineStatus;
+
+
+export type BackendPgpDefaultKey = WirePgpDefaultKeyDto;
 
 
 export async function backendPgpEngineStatus(): Promise<BackendPgpEngineStatus> {
@@ -114,6 +118,23 @@ export async function backendUnlockPgpKeys(payload?: {
 
 export async function backendDeletePgpKey(keyId: string): Promise<void> {
   return invoke<void>('delete_pgp_key', { keyId });
+}
+
+
+/** The armored public key of a stored key; with a path from a save dialog it is also written there. */
+export async function backendExportPgpPublicKey(keyId: string, path?: string): Promise<string> {
+  return invoke<string>('export_pgp_public_key', { keyId, path: path ?? null });
+}
+
+
+export async function backendListDefaultPgpKeys(): Promise<BackendPgpDefaultKey[]> {
+  return invoke<BackendPgpDefaultKey[]>('list_default_pgp_keys');
+}
+
+
+/** Pass `null` to clear the default for the address. */
+export async function backendSetDefaultPgpKey(address: string, keyId: string | null): Promise<void> {
+  return invoke<void>('set_default_pgp_key', { address, keyId });
 }
 
 

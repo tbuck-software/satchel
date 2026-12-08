@@ -93,7 +93,6 @@ all: install-all
 install-all: _install-android-after-mac
 
 _install-android-after-mac: install
-	pnpm run plugins:build
 	node ./scripts/install-android.mjs --open
 
 release:

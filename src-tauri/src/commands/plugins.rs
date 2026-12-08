@@ -35,6 +35,16 @@ pub struct PluginDto {
     pub enforced_capabilities: Vec<PluginCapability>,
 }
 
+/// Plugin commands touch neither the profile nor the database in a build
+/// without the runtime.
+fn require_runtime() -> CommandResult<()> {
+    if cfg!(all(desktop, feature = "plugins")) {
+        Ok(())
+    } else {
+        Err(CommandError::new("backend.errors.pluginsUnavailable"))
+    }
+}
+
 /// Opens the folder Satchel loads the user's own plugins from — drop a plugin
 /// in and restart, as with editor or game add-ons. Created on first use, so a
 /// fresh profile has somewhere to put one.
@@ -42,9 +52,7 @@ pub struct PluginDto {
 pub fn open_plugins_folder(app: tauri::AppHandle) -> CommandResult<()> {
     use tauri_plugin_opener::OpenerExt;
 
-    if !cfg!(all(desktop, feature = "plugins")) {
-        return Err(CommandError::new("backend.errors.pluginsUnavailable"));
-    }
+    require_runtime()?;
     let unavailable = || CommandError::new("backend.errors.pluginsFolderUnavailable");
     let directory = crate::utils::profile_dir(&app)
         .map_err(|_| unavailable())?
@@ -63,6 +71,7 @@ pub async fn list_plugins(
     state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, crate::db::ReadPool>,
 ) -> CommandResult<Vec<PluginDto>> {
+    require_runtime()?;
     let grants = load_plugin_grants(pool.inner().as_ref()).await?;
     state.plugin_runtime.set_permission_grants(grants.clone())?;
     state
@@ -121,6 +130,7 @@ pub async fn execute_plugin_command(
     state: tauri::State<'_, AppState>,
     input: PluginCommandInput,
 ) -> CommandResult<String> {
+    require_runtime()?;
     // WASM execution blocks (wasmtime instantiate + run up to the plugin
     // timeout); keep it off the tokio worker threads.
     let runtime = state.plugin_runtime.clone();
@@ -138,7 +148,16 @@ pub async fn set_plugin_permission(
     pool: tauri::State<'_, SqlitePool>,
     input: PluginPermissionInput,
 ) -> CommandResult<()> {
-    PluginPermissionRepository::new(pool.inner())
+    set_plugin_permission_in(&state.plugin_runtime, pool.inner(), input).await
+}
+
+async fn set_plugin_permission_in(
+    runtime: &crate::plugins::runtime::PluginRuntime,
+    pool: &SqlitePool,
+    input: PluginPermissionInput,
+) -> CommandResult<()> {
+    require_runtime()?;
+    PluginPermissionRepository::new(pool)
         .upsert(PluginPermissionUpsertRequest {
             plugin_id: input.plugin_id,
             capability: input.capability.as_str().to_owned(),
@@ -146,8 +165,8 @@ pub async fn set_plugin_permission(
         })
         .await
         .map_err(CommandError::from)?;
-    let grants = load_plugin_grants(pool.inner()).await?;
-    state.plugin_runtime.set_permission_grants(grants)?;
+    let grants = load_plugin_grants(pool).await?;
+    runtime.set_permission_grants(grants)?;
     Ok(())
 }
 
@@ -166,11 +185,18 @@ pub async fn set_plugin_enabled(
     pool: tauri::State<'_, SqlitePool>,
     input: PluginEnabledInput,
 ) -> CommandResult<()> {
+    set_plugin_enabled_in(&state.plugin_runtime, pool.inner(), input).await
+}
+
+async fn set_plugin_enabled_in(
+    runtime: &crate::plugins::runtime::PluginRuntime,
+    pool: &SqlitePool,
+    input: PluginEnabledInput,
+) -> CommandResult<()> {
+    require_runtime()?;
     let reason = (!input.enabled).then_some(PluginDisabledReason::User);
-    store_plugin_disabled(pool.inner(), &input.plugin_id, reason).await?;
-    state
-        .plugin_runtime
-        .set_disabled_plugins(load_disabled_plugins(pool.inner()).await?)?;
+    store_plugin_disabled(pool, &input.plugin_id, reason).await?;
+    runtime.set_disabled_plugins(load_disabled_plugins(pool).await?)?;
     Ok(())
 }
 
@@ -221,6 +247,7 @@ pub async fn store_plugin_disabled(
 pub async fn list_plugin_audit_log(
     state: tauri::State<'_, AppState>,
 ) -> CommandResult<Vec<PluginAuditRecord>> {
+    require_runtime()?;
     state.plugin_runtime.audit_log().map_err(Into::into)
 }
 
@@ -228,6 +255,7 @@ pub async fn list_plugin_audit_log(
 pub async fn list_plugin_metrics(
     state: tauri::State<'_, AppState>,
 ) -> CommandResult<Vec<PluginMetrics>> {
+    require_runtime()?;
     state.plugin_runtime.metrics().map_err(Into::into)
 }
 
@@ -270,6 +298,59 @@ mod tests {
             serde_json::to_value(CommandError::from(error)).expect("command error JSON"),
             serde_json::json!({ "key": "backend.errors.pluginsUnavailable" })
         );
+    }
+
+    #[cfg(not(all(desktop, feature = "plugins")))]
+    #[tokio::test]
+    async fn a_build_without_the_runtime_writes_nothing_to_the_profile() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let runtime = crate::plugins::runtime::PluginRuntime::default();
+        let rows = |table: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table}"))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let settings_before = rows("app_settings").await;
+        let permissions_before = rows("plugin_permissions").await;
+
+        let permission = set_plugin_permission_in(
+            &runtime,
+            &pool,
+            PluginPermissionInput {
+                plugin_id: "satchel-plugin-pgp".into(),
+                capability: PluginCapability::ReadThreads,
+                granted: true,
+            },
+        )
+        .await;
+        let enabled = set_plugin_enabled_in(
+            &runtime,
+            &pool,
+            PluginEnabledInput {
+                plugin_id: "satchel-plugin-pgp".into(),
+                enabled: false,
+            },
+        )
+        .await;
+
+        for result in [permission, enabled] {
+            let key = serde_json::to_value(result.expect_err("refused")).unwrap();
+            assert_eq!(key["key"], "backend.errors.pluginsUnavailable");
+        }
+        assert_eq!(rows("app_settings").await, settings_before);
+        assert_eq!(rows("plugin_permissions").await, permissions_before);
     }
 
     #[test]

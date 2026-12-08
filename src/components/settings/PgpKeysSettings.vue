@@ -5,7 +5,13 @@ import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
 import {
   backendErrorKey,
+  backendChooseSavePath,
   backendDeletePgpKey,
+  backendExportPgpPublicKey,
+  backendListAccounts,
+  backendListAliases,
+  backendListDefaultPgpKeys,
+  backendSetDefaultPgpKey,
   backendGeneratePgpKey,
   backendImportPgpKeys,
   backendListPgpKeys,
@@ -21,13 +27,17 @@ import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useMessagesStore } from '@/stores/messages';
+import { usePgpStore } from '@/stores/pgp';
 
 const { t } = useI18n();
 const { ask } = useConfirm();
 const toast = useToast();
 const messages = useMessagesStore();
+const pgpStore = usePgpStore();
 
 const loadingKeys = ref(false);
+const defaults = ref<Record<string, string>>({});
+const addresses = ref<string[]>([]);
 const importingBundle = ref(false);
 const generatingKey = ref(false);
 const deletingKeyId = ref<string | null>(null);
@@ -78,6 +88,72 @@ async function loadKeys() {
     });
   } finally {
     loadingKeys.value = false;
+  }
+}
+
+async function loadDefaults() {
+  try {
+    const [rows, accounts, aliases] = await Promise.all([
+      backendListDefaultPgpKeys(),
+      backendListAccounts(),
+      backendListAliases(),
+    ]);
+    defaults.value = Object.fromEntries(rows.map((row) => [row.address, row.key_id]));
+    const own = [
+      ...accounts.filter((account) => account.kind === 'email').map((account) => account.email),
+      ...aliases.map((alias) => alias.email),
+    ].map((address) => address.trim().toLowerCase()).filter(Boolean);
+    addresses.value = [...new Set(own)];
+  } catch {
+    defaults.value = {};
+    addresses.value = [];
+  }
+}
+
+/** Private keys that can sign for the address: they carry a user ID for it. */
+function keysFor(address: string): BackendPgpKey[] {
+  return keys.value.filter((key) => key.key_type === 'private' && !key.is_expired
+    && key.user_ids.some((userId) => {
+      const id = userId.trim().toLowerCase();
+      return id === address || id.includes(`<${address}>`);
+    }));
+}
+
+const identitiesWithKeys = computed(() => addresses.value.filter((address) => keysFor(address).length > 0));
+
+async function setDefault(address: string, event: Event) {
+  const keyId = (event.target as HTMLSelectElement).value || null;
+  try {
+    await backendSetDefaultPgpKey(address, keyId);
+    statusText.value = t('settings.pgp.defaultKeySaved', { address });
+  } catch (error) {
+    toast.error(t('settings.pgp.defaultKeyFailed', { error: backendErrorLabel(error) }));
+  }
+  await loadDefaults();
+  void pgpStore.load();
+}
+
+async function copyKeyPublic(key: BackendPgpKey) {
+  try {
+    await writeClipboardText(await backendExportPgpPublicKey(key.id));
+    statusText.value = t('settings.pgp.publicKeyCopied');
+  } catch (error) {
+    toast.error(t('settings.pgp.publicKeyExportFailed', { error: backendErrorLabel(error) }));
+  }
+}
+
+async function savePublicKey(key: BackendPgpKey) {
+  try {
+    const path = await backendChooseSavePath({
+      suggestedName: `${key.fingerprint.replace(/\s+/g, '').slice(-16)}.asc`,
+      filterName: t('settings.pgp.publicKeyFileType'),
+      extensions: ['asc'],
+    });
+    if (!path) return;
+    await backendExportPgpPublicKey(key.id, path);
+    statusText.value = t('settings.pgp.publicKeySaved');
+  } catch (error) {
+    toast.error(t('settings.pgp.publicKeyExportFailed', { error: backendErrorLabel(error) }));
   }
 }
 
@@ -352,6 +428,7 @@ async function removeKey(key: BackendPgpKey) {
   try {
     await backendDeletePgpKey(key.id);
     await loadKeys();
+    await loadDefaults();
     statusText.value = t('settings.pgp.keyDeleted', { fingerprint: key.fingerprint });
   } catch (error) {
     const message = t('settings.pgp.keyDeleteFailed', { error: backendErrorLabel(error) });
@@ -467,7 +544,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   void Promise.all([
-    loadKeys(),
+    loadKeys().then(loadDefaults),
     backendPgpEngineStatus()
       .then((status) => {
         engineStatus.value = status;
@@ -526,6 +603,8 @@ onMounted(() => {
               <span class="key-fingerprint">{{ formatFingerprint(key.fingerprint) }}</span>
             </div>
             <div class="key-card-actions">
+              <AppButton size="sm" @click="copyKeyPublic(key)">{{ $t('settings.pgp.copyPublicKey') }}</AppButton>
+              <AppButton size="sm" @click="savePublicKey(key)">{{ $t('settings.pgp.savePublicKey') }}</AppButton>
               <AppButton
                 v-if="key.key_type === 'private' && !key.is_unlocked"
                 size="sm"
@@ -568,6 +647,27 @@ onMounted(() => {
             </AppButton>
           </div>
         </article>
+      </div>
+    </section>
+
+
+    <section v-if="identitiesWithKeys.length > 0" class="keys">
+      <header class="keys-header">
+        <h4>{{ $t('settings.pgp.defaultKeysTitle') }}</h4>
+      </header>
+      <p class="keys-desc">{{ $t('settings.pgp.defaultKeysDescription') }}</p>
+      <div class="setting-group">
+        <div v-for="address in identitiesWithKeys" :key="address" class="setting-row default-key-row">
+          <span class="setting-label">{{ address }}</span>
+          <select
+            :aria-label="$t('settings.pgp.defaultKeyFor', { address })"
+            :value="defaults[address] ?? ''"
+            @change="setDefault(address, $event)"
+          >
+            <option value="">{{ $t('settings.pgp.defaultKeyAutomatic') }}</option>
+            <option v-for="key in keysFor(address)" :key="key.id" :value="key.id">{{ key.label }}</option>
+          </select>
+        </div>
       </div>
     </section>
 
@@ -712,8 +812,8 @@ onMounted(() => {
 
 <style scoped>
 .pgp-engine-warning {
-  margin: 0 0 12px;
-  padding: 10px 12px;
+  margin: 0 0 var(--space-md);
+  padding: var(--space-2-5) var(--space-md);
   border: 1px solid color-mix(in srgb, var(--accent-amber) 45%, transparent);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--accent-amber) 10%, transparent);
@@ -725,7 +825,7 @@ onMounted(() => {
 .section {
   display: grid;
   min-width: 0;
-  gap: 20px;
+  gap: var(--space-5);
 }
 
 .section-header h3 {
@@ -737,7 +837,7 @@ onMounted(() => {
 }
 
 .section-desc {
-  margin: 4px 0 0;
+  margin: var(--space-xs) 0 0;
   font-size: var(--font-size-sm);
   color: var(--text-tertiary);
 }
@@ -745,8 +845,8 @@ onMounted(() => {
 .keys {
   display: grid;
   min-width: 0;
-  gap: 10px;
-  padding: 12px;
+  gap: var(--space-2-5);
+  padding: var(--space-md);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--bg-base) 75%, transparent);
 }
@@ -772,7 +872,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
 }
 
 .keys-header h4 {
@@ -790,11 +890,11 @@ onMounted(() => {
 .dropzone {
   border: 1px dashed var(--border-color);
   border-radius: var(--radius-sm);
-  padding: 14px;
+  padding: var(--space-3-5);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-md);
   background: color-mix(in srgb, var(--bg-overlay) 45%, transparent);
   transition:
     border-color var(--duration-fast) var(--ease-out),
@@ -827,14 +927,14 @@ onMounted(() => {
 
 .field-grid {
   display: grid;
-  gap: 10px;
+  gap: var(--space-2-5);
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-width: 0;
 }
 
@@ -857,7 +957,7 @@ onMounted(() => {
   background: var(--bg-base);
   color: var(--text-primary);
   font-size: var(--font-size-sm);
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-2-5);
   font-family: var(--font-sans);
 }
 
@@ -869,8 +969,8 @@ onMounted(() => {
 
 .secure-material {
   display: grid;
-  gap: 8px;
-  padding: 10px;
+  gap: var(--space-sm);
+  padding: var(--space-2-5);
   border: 1px solid var(--border-color-muted);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg-overlay) 40%, transparent);
@@ -884,13 +984,13 @@ onMounted(() => {
 
 .secure-material-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .key-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .inline-status {
@@ -922,8 +1022,8 @@ onMounted(() => {
 
 .key-card {
   display: grid;
-  gap: 10px;
-  padding: 14px 16px;
+  gap: var(--space-2-5);
+  padding: var(--space-3-5) var(--space-lg);
 }
 
 .key-card.expanded {
@@ -938,12 +1038,12 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-lg);
 }
 
 .key-info {
   display: grid;
-  gap: 2px;
+  gap: var(--space-2xs);
   min-width: 0;
 }
 
@@ -961,12 +1061,12 @@ onMounted(() => {
 
 .key-card-actions {
   display: inline-flex;
-  gap: 8px;
+  gap: var(--space-sm);
 }
 
 .unlock-editor {
   display: grid;
-  gap: 8px;
+  gap: var(--space-sm);
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
 }
@@ -982,12 +1082,12 @@ onMounted(() => {
   background: var(--bg-base);
   color: var(--text-primary);
   font-size: var(--font-size-sm);
-  padding: 8px 10px;
+  padding: var(--space-sm) var(--space-2-5);
   font-family: var(--font-sans);
 }
 
 .unlocked-pill {
-  margin-left: 6px;
+  margin-left: var(--space-1-5);
   font-size: var(--font-size-2xs);
   color: var(--accent-green);
   font-weight: var(--weight-bold);
@@ -999,7 +1099,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   width: fit-content;
-  margin-top: 2px;
+  margin-top: var(--space-2xs);
   font-size: var(--font-size-2xs);
   font-weight: var(--weight-bold);
   text-transform: uppercase;
@@ -1027,7 +1127,7 @@ onMounted(() => {
   border-top-color: currentColor;
   border-radius: var(--radius-full);
   animation: spin 0.7s linear infinite;
-  margin-right: 6px;
+  margin-right: var(--space-1-5);
 }
 
 .status {

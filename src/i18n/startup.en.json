@@ -295,6 +295,7 @@
       "pgpEmailInvalid": "Enter a valid email address for the OpenPGP key.",
       "pgpEncryptFailed": "The message could not be encrypted with OpenPGP.",
       "pgpKeyBlockInvalid": "Enter a valid armored OpenPGP key.",
+      "pgpKeyNotForAddress": "This key cannot sign for that address. It needs a user ID for it and must be able to sign and encrypt.",
       "pgpKeyNotFound": "This OpenPGP key no longer exists.",
       "pgpMalformedMime": "The decrypted OpenPGP content has an incomplete or malformed MIME structure.",
       "pgpMalformedSigned": "The signature structure in the decrypted OpenPGP content is incomplete or malformed.",
@@ -1032,6 +1033,7 @@
     "pgp": {
       "keysTitle": "OpenPGP keys",
       "noPassphraseStoredEnter": "No passphrase stored. Enter the passphrase to unlock this key.",
+      "savePublicKey": "Save public key",
       "title": "OpenPGP"
     },
     "plugins": {

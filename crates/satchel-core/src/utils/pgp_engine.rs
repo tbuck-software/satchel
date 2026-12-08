@@ -203,6 +203,14 @@ pub fn key_metadata(armored_key: &str) -> Result<PgpKeyMetadata, String> {
     active_engine().key_metadata(armored_key)
 }
 
+/// The armored public certificate of a stored key. A private block yields only
+/// its public part; no secret material leaves.
+pub fn public_armored(armored_key: &str) -> Result<String, String> {
+    RpgpEngine::parse_one_certificate(armored_key)?
+        .to_armored_string(ArmorOptions::default())
+        .map_err(|err| format!("could not armor a public key: {err}"))
+}
+
 /// Split a public or private armor block into one independently armored
 /// certificate per entry. Keyring exports commonly place several certificates
 /// in one armor block, but callers must store and address them separately.
@@ -2415,6 +2423,17 @@ mod tests {
         assert!(metadata.can_encrypt, "there must be an encryption subkey");
         assert_eq!(metadata.user_ids, vec![UID.to_string()]);
         assert_eq!(metadata.fingerprint.len(), 40, "v4 fingerprints are 40 hex");
+    }
+
+    #[test]
+    fn a_private_key_exports_only_its_public_certificate() {
+        let pair = generate("default", "0");
+        let exported = public_armored(&pair.private_armored).expect("public part");
+        assert!(exported.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
+        assert!(!exported.contains("PRIVATE"));
+        let metadata = RpgpEngine.key_metadata(&exported).expect("metadata");
+        assert_eq!(metadata.fingerprint, pair.fingerprint);
+        assert!(!metadata.has_secret_key);
     }
 
     #[test]
