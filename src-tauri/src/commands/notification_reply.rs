@@ -6,6 +6,9 @@
 //! banner cannot decide for the user (a chat, a mailing-list or unresolved
 //! reply target) is handed to the app with the typed text instead.
 
+// Only the macOS delegate calls this; Linux builds it for the tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use sqlx::SqlitePool;
 use tauri::AppHandle;
 
