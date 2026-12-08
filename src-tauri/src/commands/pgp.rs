@@ -569,6 +569,53 @@ pub struct PgpDefaultKeyDto {
     pub key_id: String,
 }
 
+/// An address as the caller wrote it and its identity (`utils::mailbox`).
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/pgp/"))]
+pub struct PgpIdentityDto {
+    pub address: String,
+    pub identity: String,
+}
+
+/// The identity of each address; one that names no single mailbox is left out.
+fn sender_identities_of(addresses: Vec<String>) -> Vec<PgpIdentityDto> {
+    let mut out: Vec<PgpIdentityDto> = Vec::new();
+    for address in addresses {
+        let address = address.trim().to_string();
+        let Some(identity) = normalized_mailbox(&address) else {
+            continue;
+        };
+        if !out.iter().any(|existing| existing.address == address) {
+            out.push(PgpIdentityDto { address, identity });
+        }
+    }
+    out
+}
+
+/// Identities for addresses the frontend holds (typed recipients), so it only
+/// ever compares strings. Addresses that name no single mailbox are left out.
+#[tauri::command]
+pub async fn resolve_pgp_identities(addresses: Vec<String>) -> CommandResult<Vec<PgpIdentityDto>> {
+    Ok(sender_identities_of(addresses))
+}
+
+/// Every address the user can send from, with the identity the key checks
+/// compare. The frontend only compares these strings; it never normalizes.
+#[tauri::command]
+pub async fn list_pgp_sender_identities(
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<Vec<PgpIdentityDto>> {
+    let addresses = sqlx::query_scalar::<_, String>(
+        "SELECT email FROM accounts WHERE kind = 'email'
+         UNION SELECT email FROM account_aliases ORDER BY 1",
+    )
+    .fetch_all(pool.inner())
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(sender_identities_of(addresses))
+}
+
 const DEFAULT_KEY_PREFIX: &str = "pgp.default_key.";
 
 /// The preference key is the normalized mailbox: local part as written, domain
@@ -582,6 +629,13 @@ fn default_key_setting(address: &str) -> String {
 /// the mailbox, and the key can sign and has not expired.
 fn key_can_sign_for(metadata: &pgp_engine::PgpKeyMetadata, address: &str) -> bool {
     metadata.can_sign && !metadata.is_expired && key_speaks_for(&metadata.user_ids, address)
+}
+
+/// Whether a key may encrypt to `address`: a self-certified user ID names the
+/// mailbox, and the key can encrypt and has not expired. Identities are
+/// compared whole; no raw substring of a user ID ever counts.
+fn key_can_encrypt_for(metadata: &pgp_engine::PgpKeyMetadata, address: &str) -> bool {
+    metadata.can_encrypt && !metadata.is_expired && key_speaks_for(&metadata.user_ids, address)
 }
 
 /// Sender check for a queued message: the stored key must still speak for
@@ -1922,18 +1976,13 @@ async fn match_recipient_public_keys(
     }
 
     for email in emails {
-        let needle = email.trim().to_ascii_lowercase();
+        let needle = email.trim();
         if needle.is_empty() {
             continue;
         }
-        let matched = key_material.iter().find(|(_, metadata)| {
-            metadata.can_encrypt
-                && !metadata.is_expired
-                && metadata
-                    .user_ids
-                    .iter()
-                    .any(|user_id| user_id_matches_email(user_id, &needle))
-        });
+        let matched = key_material
+            .iter()
+            .find(|(_, metadata)| key_can_encrypt_for(metadata, needle));
 
         match matched {
             Some((armored, metadata)) => {
@@ -1948,11 +1997,6 @@ async fn match_recipient_public_keys(
     Ok((keys, missing))
 }
 
-fn user_id_matches_email(user_id: &str, email: &str) -> bool {
-    let normalized = user_id.trim().to_ascii_lowercase();
-    normalized == email || normalized.contains(&format!("<{email}>"))
-}
-
 #[cfg(test)]
 mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
@@ -1960,8 +2004,8 @@ mod tests {
     use super::{
         apply_fingerprint_repairs, armored_key_can_sign_for, cleartext_signature_of,
         default_key_setting, delete_key_and_defaults, detached_signature_of, import_failure_key,
-        key_can_sign_for, key_speaks_for, mailboxes_of, normalized_mailbox, pgp_engine,
-        store_default_key, unlock_passphrase, user_id_matches_email, GenerateKeyRequest,
+        key_can_encrypt_for, key_can_sign_for, key_speaks_for, mailboxes_of, normalized_mailbox,
+        pgp_engine, store_default_key, unlock_passphrase, GenerateKeyRequest,
         IncomingPgpDetachedSignature, IncomingPgpSignature,
     };
 
@@ -2311,15 +2355,28 @@ mod tests {
     }
 
     #[test]
-    fn recipient_matching_uses_ascii_case_folding() {
-        assert!(user_id_matches_email(
-            "Alice <ALICE@EXAMPLE.COM>",
-            "alice@example.com"
-        ));
-        assert!(!user_id_matches_email(
-            "Älice <ÄLICE@EXAMPLE.COM>",
-            "älice@example.com"
-        ));
+    fn recipient_matching_compares_whole_identities() {
+        let mut alice = metadata(&["Alice <ALICE@EXAMPLE.COM>"], false, false);
+        alice.can_encrypt = true;
+        assert!(key_can_encrypt_for(&alice, "alice@example.com"));
+        assert!(key_can_encrypt_for(&alice, "Alice <Alice@Example.com>"));
+        let mut umlaut = metadata(&["Älice <ÄLICE@EXAMPLE.COM>"], false, false);
+        umlaut.can_encrypt = true;
+        assert!(!key_can_encrypt_for(&umlaut, "älice@example.com"));
+    }
+
+    #[test]
+    fn a_key_mentioning_bob_is_never_chosen_for_bob() {
+        for uid in [
+            "Alice (cc <bob@example.org>) <alice@example.org>",
+            r#""Bob <bob@example.org>" <alice@example.org>"#,
+            "Alice <alice@example.org> (bob@example.org)",
+        ] {
+            let mut alice = metadata(&[uid], false, false);
+            alice.can_encrypt = true;
+            assert!(key_can_encrypt_for(&alice, "alice@example.org"), "{uid}");
+            assert!(!key_can_encrypt_for(&alice, "bob@example.org"), "{uid}");
+        }
     }
 
     #[tokio::test]
@@ -2425,28 +2482,31 @@ mod tests {
     }
 
     #[test]
-    fn local_parts_that_differ_in_case_stay_apart() {
+    fn identities_are_lowercase_throughout() {
         let key = metadata(&["Anna <Anna@example.org>"], true, false);
         assert!(key_can_sign_for(&key, "Anna@EXAMPLE.org"));
-        assert!(!key_can_sign_for(&key, "anna@example.org"));
+        assert!(key_can_sign_for(&key, "anna@example.org"));
         assert_eq!(
             normalized_mailbox("Anna <Anna@Example.ORG>").as_deref(),
-            Some("Anna@example.org")
+            Some("anna@example.org")
         );
-        assert_ne!(
+        assert_eq!(
             default_key_setting("Anna@example.org"),
-            default_key_setting("anna@example.org")
+            default_key_setting("anna@EXAMPLE.org")
+        );
+        assert_eq!(
+            mailboxes_of(&key.user_ids),
+            vec!["anna@example.org".to_string()]
         );
     }
 
     #[test]
-    fn a_queued_message_is_checked_against_its_current_sender() {
+    fn a_stored_key_is_checked_against_the_sender_it_would_sign_for() {
         let (alice_private, _) = generate_key("Alice <alice@example.org>");
         assert!(armored_key_can_sign_for(
             &alice_private,
-            "alice@example.org"
+            "ALICE@example.org"
         ));
-        // The sender changed after composing: the old key must not sign.
         assert!(!armored_key_can_sign_for(&alice_private, "bob@example.org"));
         assert!(!armored_key_can_sign_for("not a key", "alice@example.org"));
     }
@@ -2556,5 +2616,28 @@ mod tests {
 
         assert!(store_default_key(&pool, &setting, "a").await.is_err());
         assert!(defaults(&pool).await.is_empty());
+    }
+
+    #[test]
+    fn sender_identities_are_normalized_by_the_backend() {
+        let rows = super::sender_identities_of(vec![
+            "Alice@Example.org".to_string(),
+            "alice@127.1".to_string(),
+            r#""Q R"@Example.org"#.to_string(),
+            "not an address".to_string(),
+            "Alice@Example.org".to_string(),
+        ]);
+        let pairs: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.address.as_str(), row.identity.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Alice@Example.org", "alice@example.org"),
+                ("alice@127.1", "alice@127.1"),
+                (r#""Q R"@Example.org"#, "q r@example.org"),
+            ]
+        );
     }
 }

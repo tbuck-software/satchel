@@ -3,12 +3,14 @@ import { computed, ref } from 'vue';
 import {
   backendListDefaultPgpKeys,
   backendListPgpKeys,
+  backendListPgpSenderIdentities,
+  backendResolvePgpIdentities,
   backendPgpEngineStatus,
   backendCommandsAvailable,
   type BackendPgpEngineStatus,
   type BackendPgpKey,
 } from '@/services/backend';
-import { canSignFor, senderMailbox } from '@/utils/pgpIdentity';
+import { canSignFor } from '@/utils/pgpIdentity';
 
 export type PgpSigningUnavailable = 'preference-unknown' | 'no-key' | 'locked';
 export type PgpSigningChoice =
@@ -23,6 +25,13 @@ export const usePgpStore = defineStore('pgp', () => {
   /** The key list or the defaults could not be read; Refresh retries them. */
   const keysFailed = ref(false);
   const defaultsFailed = ref(false);
+  const sendersFailed = ref(false);
+  /** Configured sender address to its backend-normalized identity. */
+  const senderIdentities = ref<Record<string, string>>({});
+  /** Typed addresses (recipients) to their backend identity; '' once the backend named none. */
+  const recipientIdentities = ref<Record<string, string>>({});
+  /** Any read failed: the cache may be stale, so nothing selects a key. */
+  const unreadable = computed(() => keysFailed.value || defaultsFailed.value || sendersFailed.value);
 
   const privateKeys = computed(() => keys.value.filter((key) => key.key_type === 'private'));
   const publicKeys = computed(() => keys.value.filter((key) => key.key_type === 'public'));
@@ -40,13 +49,18 @@ export const usePgpStore = defineStore('pgp', () => {
     if (!backendCommandsAvailable()) return;
     loading.value = true;
     try {
-      const [loadedKeys, status, defaults] = await Promise.all([
+      const [loadedKeys, status, defaults, senders] = await Promise.all([
         backendListPgpKeys().then((rows) => ({ rows }), () => null),
         backendPgpEngineStatus().catch(() => null),
         backendListDefaultPgpKeys().then((rows) => ({ rows }), () => null),
+        backendListPgpSenderIdentities().then((rows) => ({ rows }), () => null),
       ]);
       keysFailed.value = loadedKeys === null;
       defaultsFailed.value = defaults === null;
+      sendersFailed.value = senders === null;
+      if (senders) {
+        senderIdentities.value = Object.fromEntries(senders.rows.map((row) => [row.address, row.identity]));
+      }
       if (loadedKeys) keys.value = loadedKeys.rows;
       engine.value = status;
       if (defaults) {
@@ -61,12 +75,13 @@ export const usePgpStore = defineStore('pgp', () => {
   /**
    * The unlocked private key that signs for `address`: the one the user chose
    * for it, else another key that speaks for it. Every candidate must name the
-   * sender, be able to sign and be unexpired. While either read has failed
+   * sender identity, be able to sign and be unexpired. While any read has failed
    * nothing signs: a stale cache must not pick a key.
    */
   function signingChoice(address: string): PgpSigningChoice {
-    if (defaultsFailed.value || keysFailed.value) return { key: null, reason: 'preference-unknown' };
-    const mailbox = senderMailbox(address);
+    if (unreadable.value) return { key: null, reason: 'preference-unknown' };
+    const mailbox = senderIdentities.value[address.trim()];
+    if (!mailbox) return { key: null, reason: 'no-key' };
     const candidates = privateKeys.value.filter((key) => canSignFor(key, mailbox));
     if (candidates.length === 0) return { key: null, reason: 'no-key' };
     const chosen = defaultKeys.value[mailbox];
@@ -81,15 +96,30 @@ export const usePgpStore = defineStore('pgp', () => {
     return signingChoice(address).key;
   }
 
-  /** Public key present for this recipient, matched via the key's user IDs. */
+  /** Asks the backend for the identity of addresses not asked about yet. */
+  async function resolveIdentities(addresses: string[]) {
+    if (!backendCommandsAvailable()) return;
+    const wanted = [...new Set(addresses.map((address) => address.trim()))].filter(
+      (address) => address && !(address in recipientIdentities.value),
+    );
+    if (wanted.length === 0) return;
+    try {
+      const rows = await backendResolvePgpIdentities(wanted);
+      const next = { ...recipientIdentities.value };
+      for (const address of wanted) next[address] = '';
+      for (const row of rows) next[row.address] = row.identity;
+      recipientIdentities.value = next;
+    } catch {
+      // Asked again with the next change; until then no key counts as present.
+    }
+  }
+
+  /** A usable public key whose backend mailboxes include the recipient's identity. */
   function hasKeyFor(email: string): boolean {
-    const needle = asciiLowercase(email.trim());
-    if (!needle) return false;
-    return keys.value.some((key) =>
-      key.can_encrypt && !key.is_expired && key.user_ids.some((userId) => {
-        const normalized = asciiLowercase(userId.trim());
-        return normalized === needle || normalized.includes(`<${needle}>`);
-      }),
+    const identity = recipientIdentities.value[email.trim()];
+    if (!identity) return false;
+    return keys.value.some(
+      (key) => key.can_encrypt && !key.is_expired && key.mailboxes.includes(identity),
     );
   }
 
@@ -99,6 +129,9 @@ export const usePgpStore = defineStore('pgp', () => {
     loading,
     keysFailed,
     defaultsFailed,
+    sendersFailed,
+    senderIdentities,
+    unreadable,
     privateKeys,
     publicKeys,
     unlockedPrivateKeys,
@@ -107,10 +140,9 @@ export const usePgpStore = defineStore('pgp', () => {
     signingKeyFor,
     available,
     load,
+    recipientIdentities,
+    resolveIdentities,
     hasKeyFor,
   };
 });
 
-function asciiLowercase(value: string): string {
-  return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
-}

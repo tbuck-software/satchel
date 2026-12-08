@@ -17,7 +17,6 @@ import { splitSubjectPrefixes } from '@/utils/composerText';
 import { cleanContactName, isContactEmail } from '@/utils/contactIdentity';
 import { bytesToBase64 } from '@/utils/base64';
 import { joinComposerTextHistory, splitComposerTextHistory, splitComposerHtmlHistory } from '@/utils/composerHistory';
-import { senderMailbox } from '@/utils/pgpIdentity';
 /**
  * Stand-in command transport for `dev:mock` and the browser E2E suite.
  *
@@ -892,12 +891,17 @@ function mockFingerprint(seed: string): string {
   return out.slice(0, 40).toUpperCase();
 }
 
-/** The mock's user IDs are `Name <address>`; production derives this with one parser. */
+/** Mock addresses are plain ASCII, so the identity is the lowercase address; production parses and applies IDNA. */
+function mockIdentity(address: string): string {
+  return address.trim().toLowerCase();
+}
+
+/** The mock's user IDs are `Name <address>`. */
 function mockMailboxes(userIds: string[]): string[] {
   const out: string[] = [];
   for (const userId of userIds) {
     const address = /<([^<>]+)>/.exec(userId)?.[1] ?? (userId.includes('@') ? userId : '');
-    const mailbox = address ? senderMailbox(address) : '';
+    const mailbox = address ? mockIdentity(address) : '';
     if (mailbox && !out.includes(mailbox)) out.push(mailbox);
   }
   return out;
@@ -2907,9 +2911,15 @@ const handlers: Record<string, Handler> = {
     if (!key) throw new Error('backend.errors.pgpKeyNotFound');
     return mockPublicBlock(key);
   },
+  resolve_pgp_identities: (payload) => (payload.addresses as string[]).map((address) => ({
+    address: address.trim(), identity: mockIdentity(address),
+  })),
+  list_pgp_sender_identities: () => accounts
+    .filter((account) => account.kind === 'email')
+    .map((account) => ({ address: account.email, identity: mockIdentity(account.email) })),
   list_default_pgp_keys: () => [...pgpDefaults].map(([address, key_id]) => ({ address, key_id })),
   set_default_pgp_key: (payload) => {
-    const address = senderMailbox(String(payload.address ?? ''));
+    const address = mockIdentity(String(payload.address ?? ''));
     if (payload.keyId == null) {
       pgpDefaults.delete(address);
       return null;

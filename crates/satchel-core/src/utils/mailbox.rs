@@ -4,9 +4,10 @@
 
 use std::fmt;
 
-/// A mailbox in normal form: the local part exactly as written (RFC 5321 leaves
-/// its case to the receiving host), the domain folded to lowercase ASCII
-/// (IDN labels as punycode), so `BÜCHER.example` and `bücher.example` agree.
+/// A mailbox identity: the addr-spec with quotes removed and the local part
+/// lowercased (ASCII), and the domain in lowercase ASCII (IDN labels as
+/// punycode), so `Alice@BÜCHER.example` and `alice@xn--bcher-kva.example`
+/// agree. Case-sensitive local parts are deliberately not supported.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Mailbox {
     local: String,
@@ -14,12 +15,13 @@ pub struct Mailbox {
 }
 
 impl Mailbox {
-    /// The mailbox a header value or user ID names, or `None` when it names no
-    /// single mailbox (none found, or two angle-addrs).
+    /// The mailbox a header value or user ID names, or `None` unless the whole
+    /// value is exactly one mailbox (a list, or a bare address next to an
+    /// angle-addr, is none).
     pub fn parse(raw: &str) -> Option<Self> {
         let spec = addr_spec(raw)?;
         let at = spec.rfind('@')?;
-        let local = unquote(spec[..at].trim());
+        let local = unquote(spec[..at].trim()).to_ascii_lowercase();
         let domain = normalize_domain(spec[at + 1..].trim())?;
         (!local.is_empty()).then_some(Self { local, domain })
     }
@@ -88,23 +90,39 @@ fn unquote(local: &str) -> String {
     out
 }
 
-/// The addr-spec of the one angle-addr outside comments and quotes, else the
-/// first bare token holding an `@`. Comments (nested) and quoted display names
-/// contribute nothing.
+/// True when an `@` sits outside quotes, so a quoted display name is not an address.
+fn has_unquoted_at(token: &str) -> bool {
+    let (mut quoted, mut escaped) = (false, false);
+    for c in token.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '@' if !quoted => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The addr-spec of the value's only mailbox: the one angle-addr, or the one
+/// bare token holding an `@`. Comments (nested) and quoted display names
+/// contribute nothing. A top-level `,` or `;`, two angle-addrs, or a bare
+/// address next to an angle-addr make the value a list, not a mailbox.
 fn addr_spec(raw: &str) -> Option<String> {
     let mut angle: Option<String> = None;
     let mut angles = 0;
-    let mut bare: Option<String> = None;
+    let mut bare: Vec<String> = Vec::new();
     let mut token = String::new();
     let mut in_angle = false;
     let mut comment_depth = 0usize;
     let mut quoted = false;
     let mut escaped = false;
 
-    fn finish_token(token: &mut String, bare: &mut Option<String>) {
+    fn finish_token(token: &mut String, bare: &mut Vec<String>) {
         let candidate = std::mem::take(token);
-        if bare.is_none() && candidate.contains('@') {
-            *bare = Some(candidate);
+        if has_unquoted_at(&candidate) {
+            bare.push(candidate);
         }
     }
 
@@ -144,7 +162,8 @@ fn addr_spec(raw: &str) -> Option<String> {
                     token.clear();
                 }
             }
-            c if c.is_whitespace() || (!in_angle && matches!(c, ',' | ';')) => {
+            ',' | ';' if !in_angle => return None,
+            c if c.is_whitespace() => {
                 if !in_angle {
                     finish_token(&mut token, &mut bare);
                 }
@@ -156,9 +175,9 @@ fn addr_spec(raw: &str) -> Option<String> {
         return None;
     }
     finish_token(&mut token, &mut bare);
-    match angles {
-        0 => bare,
-        1 => angle,
+    match (angles, bare.len()) {
+        (0, 1) => bare.pop(),
+        (1, 0) => angle,
         _ => None,
     }
     .filter(|spec| !spec.is_empty())
@@ -234,13 +253,52 @@ mod tests {
     }
 
     #[test]
-    fn the_local_part_keeps_its_case_and_the_domain_loses_it() {
+    fn the_whole_identity_is_lowercase() {
         assert_eq!(
             norm("Anna@EXAMPLE.org").as_deref(),
-            Some("Anna@example.org")
+            Some("anna@example.org")
         );
-        assert!(!same_mailbox("Anna@example.org", "anna@example.org"));
+        assert!(same_mailbox("Anna@example.org", "anna@example.org"));
         assert!(same_mailbox("Anna@EXAMPLE.org", "Anna <Anna@example.ORG>"));
+        // ASCII only: `Ä` is not folded in a local part.
+        assert!(!same_mailbox("Älice@example.org", "älice@example.org"));
+    }
+
+    #[test]
+    fn a_list_is_not_a_mailbox() {
+        assert_eq!(norm("a@example.org, b@example.org"), None);
+        assert_eq!(norm("a@example.org; b@example.org"), None);
+        assert_eq!(norm("A <a@example.org>, B <b@example.org>"), None);
+        assert_eq!(norm("a@example.org, b@example.org (c)"), None);
+        assert_eq!(norm("A <a@example.org>,"), None);
+    }
+
+    #[test]
+    fn a_bare_address_next_to_an_angle_addr_is_not_a_mailbox() {
+        assert_eq!(norm("a@example.org <b@example.org>"), None);
+        assert_eq!(norm("<b@example.org> a@example.org"), None);
+        assert_eq!(norm("a@example.org b@example.org"), None);
+    }
+
+    #[test]
+    fn an_ip_like_domain_stays_as_written() {
+        assert_eq!(norm("alice@127.1").as_deref(), Some("alice@127.1"));
+        assert_eq!(
+            norm("Alice <alice@127.0.0.1>").as_deref(),
+            Some("alice@127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn a_quoted_local_part_is_unquoted_and_lowercased() {
+        assert_eq!(
+            norm(r#""Alice Smith"@Example.org"#).as_deref(),
+            Some("alice smith@example.org")
+        );
+        assert_eq!(
+            norm(r#"X <"Alice"@example.org>"#).as_deref(),
+            Some("alice@example.org")
+        );
     }
 
     #[test]

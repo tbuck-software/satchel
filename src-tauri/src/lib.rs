@@ -787,6 +787,8 @@ pub fn run() {
             commands::pgp::delete_pgp_key,
             commands::pgp::export_pgp_public_key,
             commands::pgp::list_default_pgp_keys,
+            commands::pgp::list_pgp_sender_identities,
+            commands::pgp::resolve_pgp_identities,
             commands::pgp::set_default_pgp_key,
             commands::smime::list_smime_certificates,
             commands::smime::add_smime_certificate,

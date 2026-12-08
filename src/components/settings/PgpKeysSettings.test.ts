@@ -11,8 +11,7 @@ const backend = vi.hoisted(() => ({
   backendChooseSavePath: vi.fn(),
   backendDeletePgpKey: vi.fn(),
   backendExportPgpPublicKey: vi.fn(),
-  backendListAccounts: vi.fn(async () => []),
-  backendListAliases: vi.fn(async () => []),
+  backendListPgpSenderIdentities: vi.fn(async (): Promise<Array<{ address: string; identity: string }>> => []),
   backendListDefaultPgpKeys: vi.fn(async () => []),
   backendSetDefaultPgpKey: vi.fn(),
   backendGeneratePgpKey: vi.fn(),
@@ -171,8 +170,8 @@ describe('PgpKeysSettings export and signing defaults', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
-    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <Alex@example.com>'], mailboxes: ['Alex@example.com'] })]);
-    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'Alex@Example.com' }] as never);
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <Alex@example.com>'], mailboxes: ['alex@example.com'] })]);
+    backend.backendListPgpSenderIdentities.mockResolvedValue([{ address: 'Alex@Example.com', identity: 'alex@example.com' }]);
   });
 
   it('saves the public key to the path the backend dialog granted', async () => {
@@ -197,7 +196,7 @@ describe('PgpKeysSettings export and signing defaults', () => {
     const wrapper = mount(PgpKeysSettings);
     await vi.waitFor(() => expect(wrapper.find('.default-key-row select').exists()).toBe(true));
     await wrapper.find('.default-key-row select').setValue('key-1');
-    await vi.waitFor(() => expect(backend.backendSetDefaultPgpKey).toHaveBeenCalledWith('Alex@example.com', 'key-1'));
+    await vi.waitFor(() => expect(backend.backendSetDefaultPgpKey).toHaveBeenCalledWith('alex@example.com', 'key-1'));
   });
 });
 
@@ -206,11 +205,11 @@ describe('PgpKeysSettings identity and recovery', () => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
     backend.backendListDefaultPgpKeys.mockResolvedValue([]);
-    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'old@example.org' }] as never);
+    backend.backendListPgpSenderIdentities.mockResolvedValue([{ address: 'old@example.org', identity: 'old@example.org' }]);
   });
 
   it('offers a signing-only key as a default', async () => {
-    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'alex@example.com' }] as never);
+    backend.backendListPgpSenderIdentities.mockResolvedValue([{ address: 'alex@example.com', identity: 'alex@example.com' }]);
     backend.backendListPgpKeys.mockResolvedValue([
       pgpKey({ user_ids: ['Alex <alex@example.com>'], mailboxes: ['alex@example.com'], can_encrypt: false, can_sign: true }),
     ]);
@@ -261,7 +260,7 @@ describe('PgpKeysSettings identity and recovery', () => {
   });
 
   it('lists a key under an own address that differs only in IDN spelling, using backend mailboxes', async () => {
-    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'alice@BÜCHER.example' }] as never);
+    backend.backendListPgpSenderIdentities.mockResolvedValue([{ address: 'alice@BÜCHER.example', identity: 'alice@xn--bcher-kva.example' }]);
     backend.backendListPgpKeys.mockResolvedValue([
       pgpKey({ user_ids: ['Alice <alice@bücher.example>'], mailboxes: ['alice@xn--bcher-kva.example'] }),
     ]);
@@ -271,7 +270,7 @@ describe('PgpKeysSettings identity and recovery', () => {
   });
 
   it('offers no key for an address that only appears in a comment of the user ID', async () => {
-    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'old@example.org' }] as never);
+    backend.backendListPgpSenderIdentities.mockResolvedValue([{ address: 'old@example.org', identity: 'old@example.org' }]);
     backend.backendListPgpKeys.mockResolvedValue([
       pgpKey({ user_ids: ['Alice (previous <old@example.org>) <alice@example.org>'], mailboxes: ['alice@example.org'] }),
     ]);

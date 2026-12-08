@@ -110,6 +110,8 @@ const COMMANDS: &[&str] = &[
     "delete_pgp_key",
     "export_pgp_public_key",
     "list_default_pgp_keys",
+    "list_pgp_sender_identities",
+    "resolve_pgp_identities",
     "set_default_pgp_key",
     "list_smime_certificates",
     "add_smime_certificate",

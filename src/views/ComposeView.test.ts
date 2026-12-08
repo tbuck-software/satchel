@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => ({
   push: vi.fn(),
   templatesLoad: vi.fn(),
   cryptoLoad: vi.fn(),
+  signingUnreadable: { value: false },
   templatesLoadFailed: false,
   startAutosave: vi.fn(),
   captureBaseline: vi.fn(),
@@ -141,6 +142,7 @@ vi.mock('@/composables/useComposerCrypto', () => ({
     cryptoSign: ref(false),
     cryptoEncrypt: ref(false),
     cryptoHint: ref(''),
+    signingUnreadable: harness.signingUnreadable,
   }),
 }));
 vi.mock('@/composables/useComposerInlineAttachments', () => ({
@@ -250,6 +252,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   harness.templatesLoad.mockResolvedValue(undefined);
   harness.cryptoLoad.mockResolvedValue(undefined);
+  harness.signingUnreadable.value = false;
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
   harness.discardDraft.mockResolvedValue(undefined);
@@ -789,6 +792,61 @@ describe('composer setup', () => {
     expect(harness.templatesLoad).toHaveBeenCalledTimes(2);
     expect(wrapper.find('.compose-notices').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it('keeps the signing choice of a restored draft but blocks Send while the keys are unreadable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    harness.signingUnreadable.value = true;
+    harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
+    harness.fetchDraft.mockResolvedValue({
+      id: 'draft-1', account_id: 'account-1', to: ['boss@example.com'], cc: [], bcc: [], subject: 'S',
+      body: 'Draft body', updated_at: '',
+      send_options: { pgp_sign_with_key_id: 'key-1' },
+    });
+    const wrapper = render([], true, { initialDraftId: 'draft-1', initialBody: '' });
+    try {
+      await flushPromises();
+      expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(harness.draftSetup.mock.calls.at(-1)![0].buildInput()).toMatchObject({ sendOptions: { pgp_sign_with_key_id: 'key-1' } });
+      // The existing retry notice is up until a refresh succeeds.
+      expect(wrapper.get('.compose-notices').text()).toContain('certificates and keys');
+
+      harness.signingUnreadable.value = false;
+      await wrapper.get('.compose-notices button').trigger('click');
+      await flushPromises();
+      expect(wrapper.find('.compose-notices').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('keeps the signing choice of a restored local backup but blocks Send while the keys are unreadable', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    harness.signingUnreadable.value = true;
+    harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
+    composerBackupPersistence.write({
+      key: 'signed-backup', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: { pgp_sign_with_key_id: 'key-1' },
+        to: ['boss@example.com'], cc: [], bcc: [], subject: 'Restored', body: 'Backup body', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+    });
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    try {
+      await flushPromises();
+      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+      await flushPromises();
+      expect(wrapper.get<HTMLTextAreaElement>('.plain-editor').element.value).toBe('Backup body');
+      expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(harness.draftSetup.mock.calls.at(-1)![0].buildInput()).toMatchObject({ sendOptions: { pgp_sign_with_key_id: 'key-1' } });
+    } finally {
+      wrapper.unmount();
+      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+    }
   });
 
   it('offers a retry in the composer itself when the PGP keys cannot be read', async () => {

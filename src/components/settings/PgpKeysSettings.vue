@@ -8,9 +8,8 @@ import {
   backendChooseSavePath,
   backendDeletePgpKey,
   backendExportPgpPublicKey,
-  backendListAccounts,
-  backendListAliases,
   backendListDefaultPgpKeys,
+  backendListPgpSenderIdentities,
   backendSetDefaultPgpKey,
   backendGeneratePgpKey,
   backendImportPgpKeys,
@@ -28,7 +27,7 @@ import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useMessagesStore } from '@/stores/messages';
 import { usePgpStore } from '@/stores/pgp';
-import { canSignFor, senderMailbox } from '@/utils/pgpIdentity';
+import { canSignFor } from '@/utils/pgpIdentity';
 
 const { t } = useI18n();
 const { ask } = useConfirm();
@@ -96,17 +95,13 @@ async function loadKeys() {
 
 async function loadDefaults() {
   try {
-    const [rows, accounts, aliases] = await Promise.all([
+    const [rows, senders] = await Promise.all([
       backendListDefaultPgpKeys(),
-      backendListAccounts(),
-      backendListAliases(),
+      backendListPgpSenderIdentities(),
     ]);
     defaults.value = Object.fromEntries(rows.map((row) => [row.address, row.key_id]));
-    const own = [
-      ...accounts.filter((account) => account.kind === 'email').map((account) => account.email),
-      ...aliases.map((alias) => alias.email),
-    ].map((address) => senderMailbox(address)).filter(Boolean);
-    addresses.value = [...new Set(own)];
+    // The backend normalizes; the pane only compares strings.
+    addresses.value = [...new Set(senders.map((sender) => sender.identity))];
     defaultsFailed.value = false;
   } catch {
     defaultsFailed.value = true;

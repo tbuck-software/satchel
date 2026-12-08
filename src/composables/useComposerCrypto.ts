@@ -48,6 +48,7 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     () => allRecipients.value.length > 0 && missingSmimeRecipients.value.length === 0,
   );
 
+  watch(allRecipients, (list) => void pgpStore.resolveIdentities(list), { immediate: true });
   const pgpSigning = computed(() => pgpStore.signingChoice(options.fromAddress.value));
   const pgpSigningKey = computed(() => pgpSigning.value.key);
   const missingPgpRecipients = computed(() =>
@@ -66,11 +67,15 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     }
   });
 
-  watch(pgpSigningKey, (key) => {
-    if (pgpSignKeyId.value && pgpSignKeyId.value !== key?.id) {
+  // Unreadable keys keep a restored signing choice; Send waits (`signingUnreadable`).
+  watch([pgpSigningKey, () => pgpStore.unreadable], ([key, unreadable]) => {
+    if (!unreadable && pgpSignKeyId.value && pgpSignKeyId.value !== key?.id) {
       pgpSignKeyId.value = null;
     }
   });
+  const signingUnreadable = computed(
+    () => cryptoMethod.value === 'pgp' && Boolean(pgpSignKeyId.value) && pgpStore.unreadable,
+  );
 
   watch(canSmimeEncrypt, (canEncrypt) => {
     if (!canEncrypt) smimeEncrypt.value = false;
@@ -187,7 +192,7 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
   /** Rejects when the PGP keys or preferences are unreadable, so the composer offers its retry. */
   async function load(): Promise<unknown[]> {
     const results = await Promise.all([smimeStore.load(), pgpStore.load()]);
-    if (pgpStore.keysFailed || pgpStore.defaultsFailed) {
+    if (pgpStore.unreadable) {
       throw new Error(options.t('compose.crypto.pgpPreferenceUnknown'));
     }
     return results;
@@ -206,5 +211,6 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     cryptoSign,
     cryptoEncrypt,
     cryptoHint,
+    signingUnreadable,
   };
 }

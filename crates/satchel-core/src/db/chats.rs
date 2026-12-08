@@ -98,6 +98,13 @@ struct ChatMessageRow {
     binned: i64,
 }
 
+/// The identity of an address (`utils::mailbox`), for deciding whether two
+/// addresses are the same person; an unparseable value falls back to its
+/// lowercase text.
+fn identity(value: &str) -> String {
+    crate::utils::mailbox::normalized_mailbox(value).unwrap_or_else(|| lower(value))
+}
+
 fn lower(value: &str) -> String {
     value.trim().to_ascii_lowercase()
 }
@@ -157,7 +164,7 @@ async fn own_addresses(
     Ok(configured_addresses(conn, account_id, account_email)
         .await?
         .iter()
-        .map(|email| lower(email))
+        .map(|email| identity(email))
         .collect())
 }
 
@@ -263,9 +270,13 @@ pub async fn join_allowed(
     .bind(child)
     .fetch_all(&mut *conn)
     .await?;
-    Ok(senders
-        .iter()
-        .all(|sender| own.contains(sender) || chat.recipients.contains(sender)))
+    Ok(senders.iter().all(|sender| {
+        own.contains(&identity(sender))
+            || chat
+                .recipients
+                .iter()
+                .any(|recipient| identity(recipient) == identity(sender))
+    }))
 }
 
 /// `From`, `To` and `Cc` of a message, lowercased, in header order.
@@ -301,8 +312,8 @@ fn summarize(
     configured: &[String],
     all_rows: &[ChatMessageRow],
 ) -> ChatThread {
-    let own: Vec<String> = configured.iter().map(|email| lower(email)).collect();
-    let is_own = |addr: &str| own.contains(&lower(addr));
+    let own: Vec<String> = configured.iter().map(|email| identity(email)).collect();
+    let is_own = |addr: &str| own.contains(&identity(addr));
     // The user's own: sent from here, or delivered with a DMARC pass the
     // receiving provider vouched for.
     let own_trusted = |row: &ChatMessageRow| {
@@ -434,7 +445,7 @@ fn summarize(
     let spelled = |address: &str| {
         configured
             .iter()
-            .find(|candidate| lower(candidate) == lower(address))
+            .find(|candidate| identity(candidate) == identity(address))
             .cloned()
             .unwrap_or_else(|| address.trim().to_string())
     };
@@ -584,10 +595,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_own_address_keeps_the_spelling_the_account_has_it_in() {
+    async fn the_own_address_is_matched_by_identity_whatever_its_spelling() {
         let pool = pool().await;
-        sqlx::query("UPDATE account_aliases SET email = 'Chat@Example.test'")
-            .execute(&pool)
+        // The alias goes through the real save path, as the settings do.
+        let alias = crate::db::aliases::AliasRepository::new(&pool)
+            .upsert(crate::db::aliases::AliasUpsertRequest {
+                id: Some("alias".to_string()),
+                account_id: "acc".to_string(),
+                email: "Chat@Bücher.Example".to_string(),
+                display_name: None,
+                is_default: false,
+            })
             .await
             .unwrap();
         Msg {
@@ -595,27 +613,30 @@ mod tests {
             thread: "one",
             received: "2026-08-01T10:00:00Z",
             from: ("Lena", "lena@example.test"),
-            to: &["chat@example.test"],
+            to: &["chat@xn--bcher-kva.example"],
             chat: None,
         }
         .inbox(&pool)
         .await;
         let chat = ChatRepository::new(&pool).thread("one").await.unwrap();
-        assert_eq!(chat.own_address, "Chat@Example.test");
+        assert_eq!(chat.own_address, alias.email);
+        // The peer's address for the alias is the same identity, so it is no recipient.
+        assert_eq!(chat.recipients, vec!["lena@example.test".to_string()]);
 
-        // A reply written from the lowercased spelling still names the configured one.
+        // A reply written from another spelling of the same identity is still the user's.
         Msg {
             id: "m2",
             thread: "one",
             received: "2026-08-01T11:00:00Z",
-            from: ("Tom", "chat@example.test"),
+            from: ("Tom", "CHAT@BÜCHER.example"),
             to: &["Lena <lena@example.test>"],
             chat: None,
         }
         .sent(&pool)
         .await;
         let chat = ChatRepository::new(&pool).thread("one").await.unwrap();
-        assert_eq!(chat.own_address, "Chat@Example.test");
+        assert_eq!(chat.own_address, alias.email);
+        assert_eq!(chat.reply_to_message_id.as_deref(), Some("m2"));
     }
 
     #[tokio::test]

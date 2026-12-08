@@ -1475,6 +1475,10 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "list_pgp_sender_identities": {
+            "kind": "object",
+            "fields": {}
+        },
         "list_plugin_audit_log": {
             "kind": "object",
             "fields": {}
@@ -2152,6 +2156,20 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "resolve_pgp_identities": {
+            "kind": "object",
+            "fields": {
+                "addresses": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }

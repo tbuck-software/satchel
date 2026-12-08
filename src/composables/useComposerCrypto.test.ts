@@ -64,6 +64,10 @@ function createHarness(): Harness {
   const cc = ref<string[]>([]);
   const bcc = ref<string[]>([]);
   const fromAddress = ref(sender);
+  // The backend reports these identities; the composable only compares strings.
+  const pgp = usePgpStore();
+  pgp.senderIdentities = { [sender]: sender, 'other@example.com': 'other@example.com' };
+  pgp.recipientIdentities = { [recipient]: recipient, 'bob@example.com': 'bob@example.com' };
   return {
     to,
     cc,
@@ -258,5 +262,46 @@ describe('useComposerCrypto', () => {
     pgp.keysFailed = false;
     await expect(policy.load()).resolves.toBeDefined();
     loading.mockRestore();
+  });
+
+  it('never counts a key that only mentions a recipient in a comment', async () => {
+    const pgp = usePgpStore();
+    pgp.engine = { available: true, engine: 'native', can_decrypt: true, can_sign: true, can_encrypt: true };
+    // The backend derived `mailboxes` from "Alice (cc <bob@example.com>) <recipient@example.com>".
+    pgp.keys = [pgpKey({ user_ids: ['Alice (cc <bob@example.com>) <recipient@example.com>'], mailboxes: [recipient] })];
+    const { policy, to } = createHarness();
+    policy.cryptoMethod.value = 'pgp';
+    to.value = ['bob@example.com'];
+    await nextTick();
+    expect(policy.canEncryptSelected.value).toBe(false);
+    expect(policy.cryptoHint.value).toContain('compose.crypto.missingPgpKeys:bob@example.com');
+    to.value = [recipient];
+    await nextTick();
+    expect(pgp.hasKeyFor(recipient)).toBe(true);
+  });
+
+  it('keeps a restored signing choice while the keys are unreadable, and blocks sending', async () => {
+    const pgp = usePgpStore();
+    pgp.engine = { available: true, engine: 'native', can_decrypt: true, can_sign: true, can_encrypt: true };
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`], mailboxes: [sender] })];
+    const { policy, fromAddress } = createHarness();
+    fromAddress.value = sender;
+    policy.cryptoMethod.value = 'pgp';
+    await nextTick();
+    pgp.keysFailed = true;
+    policy.pgpSignKeyId.value = 'key-1'; // as a restored draft sets it
+    await nextTick();
+    expect(policy.pgpSignKeyId.value).toBe('key-1');
+    expect(policy.signingUnreadable.value).toBe(true);
+
+    pgp.keysFailed = false;
+    await nextTick();
+    expect(policy.pgpSignKeyId.value).toBe('key-1');
+    expect(policy.signingUnreadable.value).toBe(false);
+
+    // Turning signing off also lifts the block.
+    pgp.keysFailed = true;
+    policy.pgpSignKeyId.value = null;
+    expect(policy.signingUnreadable.value).toBe(false);
   });
 });
