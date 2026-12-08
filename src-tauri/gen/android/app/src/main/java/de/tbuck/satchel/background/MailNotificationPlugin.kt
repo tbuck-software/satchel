@@ -36,6 +36,8 @@ class ShowMailNotificationArgs {
   var threadId: String = ""
   var preview: String = ""
   var sound: Boolean = true
+  var reply: String = SatchelNotifications.REPLY_COMPOSER
+  var replyTarget: String? = null
 }
 
 /**
@@ -131,6 +133,8 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
         args.subject,
         args.preview,
         args.sound,
+        args.reply,
+        args.replyTarget,
       )
       // A notification Android dropped resolves as well, carrying why. Only a
       // real handover failure rejects, so Rust can tell "not shown" from

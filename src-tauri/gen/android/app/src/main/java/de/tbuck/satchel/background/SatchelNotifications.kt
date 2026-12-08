@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import de.tbuck.satchel.MainActivity
 import de.tbuck.satchel.R
@@ -35,6 +36,12 @@ object NativeUiStrings {
   const val NEW_MESSAGE = "notification_new_message"
   const val SYNCING = "notification_syncing"
   const val REPLY = "notification_reply"
+  const val REPLY_PLACEHOLDER = "notification_reply_placeholder"
+  const val REPLY_SUBJECT_FALLBACK = "notification_reply_subject_fallback"
+  const val REPLY_DRAFT_TITLE = "notification_reply_draft_title"
+  const val REPLY_DRAFT_MESSAGE = "notification_reply_draft_message"
+  const val REPLY_OUTBOX_TITLE = "notification_reply_outbox_title"
+  const val REPLY_OUTBOX_MESSAGE = "notification_reply_outbox_message"
   const val SUMMARY = "notification_summary"
   const val BACKGROUND_SYNC_CHANNEL = "notification_background_sync_channel"
   const val BACKGROUND_SYNC_DESCRIPTION = "notification_background_sync_description"
@@ -81,6 +88,12 @@ object SatchelNotifications {
   const val ACTION_ARCHIVE = "satchel.archive"
   const val ACTION_READ = "satchel.read"
   const val ACTION_REPLY = "satchel.reply"
+  const val EXTRA_REPLY_TARGET = "satchel.replyTarget"
+  const val KEY_REPLY_TEXT = "satchel.replyText"
+  /** `BannerReply` values from `commands/notification_reply.rs`. */
+  const val REPLY_DIRECT = "direct"
+  const val REPLY_COMPOSER = "composer"
+  const val REPLY_NONE = "none"
 
   /**
    * Why a mail was not put on screen. Matches `reason::PERMISSION_DENIED` in
@@ -121,6 +134,8 @@ object SatchelNotifications {
     subject: String,
     preview: String,
     sound: Boolean,
+    reply: String = REPLY_COMPOSER,
+    replyTarget: String? = null,
   ): String? {
     ensureChannel(context)
     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return REASON_PERMISSION_DENIED
@@ -177,13 +192,44 @@ object SatchelNotifications {
       notification
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.ARCHIVE), backgroundActionIntent(context, eventId, threadId, ACTION_ARCHIVE))
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.READ), backgroundActionIntent(context, eventId, threadId, ACTION_READ))
-        .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId))
+      if (reply == REPLY_DIRECT && !replyTarget.isNullOrBlank()) {
+        notification.addAction(inlineReplyAction(context, eventId, threadId, safeAccountId, replyTarget))
+      } else if (reply != REPLY_NONE) {
+        notification.addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId))
+      }
     }
     // The message id is the notification tag. Unlike a 32-bit hash, this
     // cannot make two different messages overwrite one another.
     manager.notify(eventId, 0, notification.build())
     updateGroupSummary(context, safeAccountId, safeAccountLabel)
     return null
+  }
+
+  /** The banner once a reply was typed: the text, and no second chance to submit it. */
+  fun showReplying(context: Context, eventId: String, text: String?) {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val posted = manager.activeNotifications
+      .firstOrNull { it.mailEventId() == eventId }?.notification ?: return
+    val kept = Bundle().apply {
+      for (key in listOf(EXTRA_THREAD_ID, EXTRA_ACCOUNT_ID, EXTRA_ACCOUNT_LABEL, EXTRA_SENDER, EXTRA_SUBJECT)) {
+        posted.extras.getString(key)?.let { putString(key, it) }
+      }
+    }
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_notification)
+      .setContentTitle(kept.getString(EXTRA_SENDER))
+      .setContentText(kept.getString(EXTRA_SUBJECT))
+      .setSubText(kept.getString(EXTRA_ACCOUNT_LABEL))
+      .setContentIntent(posted.contentIntent)
+      .setAutoCancel(true)
+      .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setCategory(NotificationCompat.CATEGORY_EMAIL)
+      .setGroup(posted.group)
+      .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+      .addExtras(kept)
+    if (text != null) builder.setRemoteInputHistory(arrayOf<CharSequence>(text))
+    manager.notify(eventId, 0, builder.build())
   }
 
   fun dismissThreads(context: Context, threadIds: Collection<String>) {
@@ -345,6 +391,48 @@ object SatchelNotifications {
     )
   }
 
+  private fun inlineReplyAction(
+    context: Context,
+    eventId: String,
+    threadId: String,
+    accountId: String,
+    replyTarget: String,
+  ): NotificationCompat.Action {
+    val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+      action = NotificationActionReceiver.ACTION_NOTIFICATION_REPLY
+      data = notificationUri("inline-reply", eventId)
+      putExtra(EXTRA_EVENT_ID, eventId)
+      putExtra(EXTRA_THREAD_ID, threadId)
+      putExtra(EXTRA_ACCOUNT_ID, accountId)
+      putExtra(EXTRA_REPLY_TARGET, replyTarget)
+    }
+    // The system writes the typed text into the intent, so it has to be
+    // mutable; it names our own unexported receiver.
+    val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+    val pending = PendingIntent.getBroadcast(
+      context,
+      "$eventId:inline-reply".hashCode() and Int.MAX_VALUE,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+    )
+    return NotificationCompat.Action.Builder(
+      R.drawable.ic_notification,
+      NativeUiStrings.get(context, NativeUiStrings.REPLY),
+      pending,
+    )
+      .addRemoteInput(
+        RemoteInput.Builder(KEY_REPLY_TEXT)
+          .setLabel(NativeUiStrings.get(context, NativeUiStrings.REPLY_PLACEHOLDER))
+          .build(),
+      )
+      .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+      .setAllowGeneratedReplies(false)
+      .setShowsUserInterface(false)
+      // Sending mail from a locked screen asks for the unlock first.
+      .setAuthenticationRequired(true)
+      .build()
+  }
+
   private fun notificationUri(operation: String, eventId: String): Uri = Uri.Builder()
     .scheme("satchel-notification")
     .authority(operation)
@@ -360,6 +448,10 @@ object SatchelNotifications {
  */
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action == ACTION_NOTIFICATION_REPLY) {
+      NotificationReplyIntake.accept(context, intent)
+      return
+    }
     if (intent.action != ACTION_NOTIFICATION_ACTION) return
     val actionId = intent.getStringExtra(SatchelNotifications.EXTRA_ACTION_ID)
     if (actionId != SatchelNotifications.ACTION_ARCHIVE && actionId != SatchelNotifications.ACTION_READ) return
@@ -378,6 +470,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
   companion object {
     const val ACTION_NOTIFICATION_ACTION = "de.tbuck.satchel.NOTIFICATION_ACTION"
+    const val ACTION_NOTIFICATION_REPLY = "de.tbuck.satchel.NOTIFICATION_REPLY"
   }
 }
 
