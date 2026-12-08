@@ -101,6 +101,8 @@ describe('sender sweep', () => {
     const threads = useThreadsStore();
     // Only the first rows are loaded; the sweep reaches the rest by id.
     threads.threads = [loadedThread('s-0'), loadedThread('s-1')];
+    // The fixture's list is empty; this test is about the transition, not the refresh that follows.
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
 
     const filed = await useThreadActions().sweepSender({
       accountId: 'acc-1', email: 'news@shop.example', action: 'archive',
@@ -118,11 +120,106 @@ describe('sender sweep', () => {
     targetCount.value = 5;
     vi.mocked(backendTransitionThreads).mockImplementationOnce(async (input) => ({
       applied: input.threads.slice(1).map((entry) => entry.thread_id),
-      failed: [{ thread_id: input.threads[0]!.thread_id, error: 'database is locked' }],
+      failed: [{ thread_id: input.threads[0]!.thread_id, code: 'other', found: null, error: 'database is locked' }],
     }));
     await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
     const receipt = useToast().state.toasts.find((toast) => toast.tone === 'success')!;
     expect(receipt.message).toBe('4 of 5 conversations done');
+  });
+
+  it('leaves a thread another device already archived out of the Undo receipt', async () => {
+    targetCount.value = 3;
+    vi.mocked(backendTransitionThreads).mockImplementationOnce(async (input) => ({
+      applied: input.threads.slice(1).map((entry) => entry.thread_id),
+      failed: [{ thread_id: input.threads[0]!.thread_id, code: 'state_changed', found: 'done', error: 'changed' }],
+    }));
+    const threads = useThreadsStore();
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+
+    const filed = await useThreadActions().sweepSender({
+      accountId: 'acc-1', email: 'news@shop.example', action: 'archive',
+    });
+
+    expect(filed).toBe(2);
+    const receipt = useToast().state.toasts.find((toast) => toast.tone === 'success')!;
+    const items = receipt.action?.batch?.items as Array<{ threadId: string }>;
+    expect(items.map((item) => item.threadId)).toEqual(['s-1', 's-2']);
+  });
+
+  it('leaves a loaded target alone that moved on since the sweep listed it', async () => {
+    targetCount.value = 3;
+    const threads = useThreadsStore();
+    // Done cannot go back to Waiting, and a snoozed thread would lose its wake time.
+    threads.threads = [
+      { ...loadedThread('s-0'), workflowState: 'waiting' },
+      { ...loadedThread('s-1'), workflowState: 'snoozed', snoozeUntil: '2026-09-01T08:00:00.000Z' },
+      loadedThread('s-2'),
+    ];
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+
+    await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+
+    const sent = vi.mocked(backendTransitionThreads).mock.calls[0]![0].threads;
+    expect(sent).toEqual([{ thread_id: 's-2', from: 'inbox' }]);
+    const undo = useToast().state.toasts.find((toast) => toast.tone === 'success')!.action!;
+    await undo.handler();
+    const restore = vi.mocked(backendTransitionThreads).mock.calls.at(-1)![0];
+    expect(restore).toMatchObject({ to: 'inbox' });
+    expect(restore.threads.map((entry) => entry.thread_id)).toEqual(['s-2']);
+  });
+
+  it('checks each batch against the row as it is when the batch starts', async () => {
+    targetCount.value = SENDER_SWEEP_BATCH + 1;
+    const threads = useThreadsStore();
+    const last = `s-${SENDER_SWEEP_BATCH}`;
+    threads.threads = [loadedThread(last)];
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+    let release!: () => void;
+    vi.mocked(backendTransitionThreads).mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { applied: input.threads.map((entry) => entry.thread_id), failed: [] };
+    });
+
+    const sweeping = useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    // The last target is snoozed while the first batch files.
+    threads.threads = [{ ...loadedThread(last), workflowState: 'snoozed', snoozeUntil: '2026-09-01T08:00:00.000Z' }];
+    release();
+    await sweeping;
+
+    const sent = vi.mocked(backendTransitionThreads).mock.calls.flatMap(([input]) => input.threads);
+    expect(sent).toHaveLength(SENDER_SWEEP_BATCH);
+    expect(sent.some((entry) => entry.thread_id === last)).toBe(false);
+  });
+
+  it('deselects and moves on only for the threads that were filed', async () => {
+    targetCount.value = 2;
+    const threads = useThreadsStore();
+    const deselect = vi.spyOn(threads, 'deselectThreads');
+    vi.mocked(backendTransitionThreads).mockImplementationOnce(async () => ({
+      applied: ['s-0'],
+      failed: [{ thread_id: 's-1', code: 'state_changed', found: 'snoozed', error: 'backend.errors.workflowStateChanged' }],
+    }) as never);
+
+    await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+
+    expect(deselect).toHaveBeenCalledWith(['s-0']);
+  });
+
+  it('gives unread back only for a thread that was unread when the sweep filed it', async () => {
+    targetCount.value = 2;
+    unreadIds.add('s-0');
+    unreadIds.add('s-1');
+    const threads = useThreadsStore();
+    // The listing called both unread; s-0 was read meanwhile.
+    threads.threads = [{ ...loadedThread('s-0'), unreadCount: 0 }, loadedThread('s-1')];
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+
+    await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+    calls.length = 0;
+    await useToast().state.toasts.find((toast) => toast.tone === 'success')!.action!.handler();
+
+    expect(sizes('set_threads_read')).toEqual([1]);
   });
 
   it('keeps the latest thread when asked', async () => {

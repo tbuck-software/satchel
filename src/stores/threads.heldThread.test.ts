@@ -141,4 +141,55 @@ describe('the open thread under a change made elsewhere', () => {
 
     expect(visibleIds(store)).toEqual(['th-0', 'th-1']);
   });
+
+  it('does not rebuild the list projection when the selection moves', async () => {
+    const store = useThreadsStore();
+    store.threads = [thread(0), thread(1), thread(2)];
+    open(store, 'th-0');
+    await nextTick();
+    const projection = store.visibleThreads;
+
+    for (const id of ['th-1', 'th-2', 'th-1']) {
+      open(store, id);
+      await nextTick();
+      // A recompute would hand out a new array on every j/k.
+      expect(store.visibleThreads).toBe(projection);
+    }
+  });
+
+  it('lands one neighbour for a batch, whatever order it was clicked in', async () => {
+    const store = useThreadsStore();
+    store.threads = [thread(0), thread(1), thread(2), thread(3)];
+    open(store, 'th-1');
+    await nextTick();
+
+    // Clicked back to front: the open row used to land on a row leaving too.
+    store.focusNeighborThread(['th-2', 'th-1']);
+
+    expect(store.activeThreadId).toBe('th-3');
+  });
+
+  it('falls back to the row before the batch at the end of the list', async () => {
+    const store = useThreadsStore();
+    store.threads = [thread(0), thread(1), thread(2)];
+    open(store, 'th-2');
+    await nextTick();
+
+    store.focusNeighborThread(['th-1', 'th-2']);
+
+    expect(store.activeThreadId).toBe('th-0');
+  });
+
+  it('lands on the next row of the list drawn on screen, not on one the search skips', async () => {
+    const store = useThreadsStore();
+    store.threads = [thread(0), thread(1), thread(2), thread(3)];
+    // A search draws hits only: th-2 is a mailbox row it does not show.
+    store.setSelectionList([thread(0), thread(1), thread(3)]);
+    open(store, 'th-1');
+    await nextTick();
+
+    store.focusNeighborThread(['th-1']);
+
+    expect(store.activeThreadId).toBe('th-3');
+  });
 });

@@ -699,6 +699,18 @@ pub async fn move_threads_reporting(
         })
 }
 
+/// Move threads into a folder under an Undo receipt, like trash and spam.
+pub async fn move_threads_to_folder_with_undo(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    ids: &[String],
+    folder_id: &str,
+) -> Result<TrashReceipt, String> {
+    move_threads_with_receipt(pool, queue, ids, MoveTarget::Folder(folder_id), true)
+        .await
+        .map(|(_, receipt)| receipt)
+}
+
 /// Threads per write transaction of a bulk move. One batch of this size
 /// holds the write lock for well under a second on a loaded machine.
 const MOVE_BATCH_THREADS: usize = 200;
@@ -1180,12 +1192,14 @@ impl<'a> BulkMove<'a> {
         let now = self.now.as_str();
         if !snapshots.is_empty() {
             sqlx::query(
-                "INSERT INTO mail_action_threads (receipt_id, thread_id, account_id, workflow_state, board_column, snooze_until, action_at)
-                 SELECT ?, t.id, t.account_id, t.workflow_state, t.board_column, t.snooze_until, ?
+                "INSERT INTO mail_action_threads (receipt_id, thread_id, account_id, workflow_state, board_column, snooze_until, action_at, workflow_untouched, changed_at_before)
+                 SELECT ?, t.id, t.account_id, t.workflow_state, COALESCE(t.board_column, t.workflow_state), t.snooze_until, ?, ?, t.workflow_changed_at
                  FROM json_each(?) j JOIN threads t ON t.id = j.value ORDER BY j.key",
             )
             .bind(&self.receipt_id)
             .bind(now)
+            // A folder move leaves the workflow fields alone; Undo must too.
+            .bind(matches!(self.target, MoveTarget::Folder(_)))
             .bind(json_ids(&snapshots)?)
             .execute(&mut **tx)
             .await

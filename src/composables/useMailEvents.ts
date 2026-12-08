@@ -41,22 +41,28 @@ export function useMailEvents(handlers: MailEventHandlers): () => void {
     void (async () => {
       try {
         const { listen } = await import('@tauri-apps/api/event');
-        const registered: Array<() => void> = [];
+        const pending: Array<Promise<() => void>> = [];
 
         if (handlers.onIncoming) {
-          registered.push(await listen('mail:incoming', () => handlers.onIncoming?.()));
+          pending.push(listen('mail:incoming', () => handlers.onIncoming?.()));
         }
         if (handlers.onThreadsUpdated) {
-          registered.push(
-            await listen<{ thread_id?: string; thread_ids?: string[] }>('thread:updated', event => {
+          pending.push(
+            listen<{ thread_id?: string; thread_ids?: string[] }>('thread:updated', event => {
               const ids = event.payload?.thread_ids ?? (event.payload?.thread_id ? [event.payload.thread_id] : []);
               if (ids.length) handlers.onThreadsUpdated?.(ids);
             }),
           );
         }
         if (handlers.onResync) {
-          registered.push(await listen('mail:resync', () => handlers.onResync?.()));
+          pending.push(listen('mail:resync', () => handlers.onResync?.()));
         }
+
+        // One rejected listen() must not drop the ones that succeeded.
+        const settled = await Promise.allSettled(pending);
+        const registered = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+        const failed = settled.find(result => result.status === 'rejected');
+        if (failed) console.warn('mail event subscription failed', failed.reason);
 
         // The component may have unmounted while `listen()` was in flight —
         // without this the listener would outlive it and fire into a dead view.

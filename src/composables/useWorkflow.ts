@@ -3,7 +3,6 @@ import type { BatchTransitionResult } from '@/services/backend';
 import type { WorkflowRowMutation } from '@/stores/threads/collection';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useThreadsStore } from '@/stores/threads';
-import { useWorkflowStore } from '@/stores/workflow';
 import { useToast } from '@/composables/useToast';
 import {
   backendDismissMobileNotifications,
@@ -11,6 +10,7 @@ import {
 } from '@/services/backend';
 import { recordFrontendDiagnostic } from '@/utils/diagnostics';
 import { t } from '@/i18n/runtime';
+import { translateBackendError } from '@/utils/backendErrors';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
 /**
@@ -61,30 +61,6 @@ function workflowFailureMessage(count: number, state: WorkflowState, rawDetail: 
   return t('thread.workflow.failedMany', { count, label, detail });
 }
 
-const WORKFLOW_STATES: readonly WorkflowState[] = [
-  'inbox',
-  'todo',
-  'waiting',
-  'aside',
-  'done',
-  'snoozed',
-];
-
-/**
- * The transition compare-and-swap names the authoritative state whenever a
- * request loses a race (a rule, a blocked sender, another device, or the
- * folder reconcile resurfacing already-done mail). Message format asserted
- * by the Rust workflow suite.
- */
-function concurrentTransitionFoundState(message: string): WorkflowState | null {
-  const match =
-    /workflow state changed concurrently \(expected \w+, found (\w+)\)/.exec(message);
-  const found = match?.[1];
-  return found && (WORKFLOW_STATES as string[]).includes(found)
-    ? (found as WorkflowState)
-    : null;
-}
-
 /** Destinations that file the row away, so it animates out of the list. */
 function transitionAnimatesOut(from: WorkflowState, to: WorkflowState): boolean {
   return to === 'done'
@@ -118,7 +94,6 @@ function rollbacks(targets: TransitionTarget[]): WorkflowRowMutation[] {
 export function useWorkflow() {
   const threadsStore = useThreadsStore();
   const mailboxesStore = useMailboxesStore();
-  const workflowStore = useWorkflowStore();
   const toast = useToast();
 
   /**
@@ -132,18 +107,24 @@ export function useWorkflow() {
   async function transitionMany(
     threadIds: string[],
     to: WorkflowState,
-    reason: 'manual' | 'rule' | 'snooze_expired' | 'reply_received' = 'manual',
+    _reason: 'manual' | 'rule' | 'snooze_expired' | 'reply_received' = 'manual',
     snoozeUntil?: string | null,
     options: {
       refresh?: boolean;
       /** Undo supplies the confirmed state from its receipt, independent of loaded rows. */
       restoreFrom?: Record<string, WorkflowState>;
       /**
-       * The state the backend reported for threads the list has not loaded —
-       * a sender sweep files Inbox mail far below the loaded page. A loaded
-       * row's own state still wins.
+       * The state the caller listed the threads in, sent as the compare-and-swap
+       * `from`: the backend rejects a thread that has moved on (a sender sweep files
+       * Inbox mail far below the loaded page, over several batches).
        */
       knownFrom?: Record<string, WorkflowState>;
+      /**
+       * Filled with the state each thread this call changed really left, which
+       * is what an Undo restores. Threads already in the end state (another
+       * device's change) are reached but get no entry.
+       */
+      leftStates?: Record<string, WorkflowState>;
     } = {},
   ): Promise<string[]> {
     const rowsById = new Map(threadsStore.threads.map((thread) => [thread.id, thread]));
@@ -156,7 +137,7 @@ export function useWorkflow() {
       const thread = rowsById.get(threadId);
       // Still animating out from a previous check-off — a second trigger
       // during that short interval would file it twice.
-      const from = options.restoreFrom?.[threadId] ?? thread?.workflowState ?? options.knownFrom?.[threadId];
+      const from = options.restoreFrom?.[threadId] ?? options.knownFrom?.[threadId] ?? thread?.workflowState;
       if (!from || (!options.restoreFrom && (from === to || leaving.has(threadId)))) continue;
       targets.push({
         threadId,
@@ -169,10 +150,8 @@ export function useWorkflow() {
     const animating = targets.filter((target) => rowsById.has(target.threadId) && !options.restoreFrom
       && transitionAnimatesOut(target.from, to));
     if (animating.length > 0) {
-      for (const target of animating) {
-        threadsStore.focusNeighborThread(target.threadId);
-        threadsStore.beginThreadLeave(target.threadId, to);
-      }
+      threadsStore.focusNeighborThread(animating.map((target) => target.threadId));
+      for (const target of animating) threadsStore.beginThreadLeave(target.threadId, to);
       // One animation for the batch, not one per row.
       await new Promise((resolve) => setTimeout(resolve, leaveAnimationDelay()));
     }
@@ -185,20 +164,13 @@ export function useWorkflow() {
     })));
     for (const target of animating) threadsStore.endThreadLeave(target.threadId);
 
-    const track = (applied: TransitionTarget[]) => {
-      const at = new Date().toISOString();
-      for (const target of applied) {
-        workflowStore.trackTransition({ from: target.from, to, reason, at });
-      }
-    };
-
     let outcome: BatchTransitionResult;
     try {
-      outcome = await withPersistenceSlot(() => backendTransitionThreads({
+      outcome = await threadsStore.trackListWrite(() => withPersistenceSlot(() => backendTransitionThreads({
         threads: targets.map((target) => ({ thread_id: target.threadId, from: target.from })),
         to,
         snooze_until: snoozeUntil ?? null,
-      }));
+      })), targets.map((target) => target.threadId));
     } catch (err) {
       const message = backendErrorLabel(err);
       recordFrontendDiagnostic(
@@ -217,6 +189,7 @@ export function useWorkflow() {
     const targetsById = new Map(targets.map((target) => [target.threadId, target]));
     const applied = outcome.applied.flatMap((threadId) => {
       const target = targetsById.get(threadId);
+      if (target && options.leftStates) options.leftStates[threadId] = target.from;
       return target ? [target] : [];
     });
     const reverted: TransitionTarget[] = [];
@@ -229,11 +202,11 @@ export function useWorkflow() {
       // Sync may merge or delete a thread between a list refresh and the
       // click. Keeping that confirmed-missing projection would leave a
       // permanent ghost row whose every action fails.
-      if (failure.error === 'thread not found') {
+      if (failure.code === 'not_found') {
         discarded.push(target.threadId);
         continue;
       }
-      const found = concurrentTransitionFoundState(failure.error);
+      const found = failure.code === 'state_changed' ? failure.found : null;
       if (found === to) {
         // The requested end state already holds on the server — a stale list
         // projection re-offered an already-filed thread. Converge quietly.
@@ -254,10 +227,12 @@ export function useWorkflow() {
       }
       recordFrontendDiagnostic(
         'workflow.transition_failed',
-        `thread=${target.threadId} from=${target.from} to=${to} error=${failure.error}`,
+        `thread=${target.threadId} from=${target.from} to=${to} code=${failure.code} error=${failure.error}`,
       );
       reverted.push(target);
-      failuresByMessage.set(failure.error, (failuresByMessage.get(failure.error) ?? 0) + 1);
+      // The detail may be raw English (`other`): it goes to diagnostics only.
+      const label = translateBackendError(failure.error) ?? t('backend.errors.unexpected');
+      failuresByMessage.set(label, (failuresByMessage.get(label) ?? 0) + 1);
     }
 
     // One publication for every correction the backend asked for.
@@ -283,7 +258,6 @@ export function useWorkflow() {
       // list, and a full reload replaces the array with page one.
       await Promise.all([threadsStore.refreshHead(), mailboxesStore.load()]);
     }
-    track(applied);
     return appliedIds;
   }
 

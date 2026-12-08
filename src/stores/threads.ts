@@ -58,6 +58,7 @@ export const useThreadsStore = defineStore('threads', () => {
   };
 
   const filterBuckets = createThreadFilterBuckets({
+    findThread: collection.find,
     threads: collection.threads,
     accounts: () => accountsStore.accounts,
     activeAccountId: () => accountsStore.activeAccountId,
@@ -99,6 +100,7 @@ export const useThreadsStore = defineStore('threads', () => {
     },
     reloadMailboxes: () => mailboxesStore.load(),
     adjustMailboxUnread: (changes) => mailboxesStore.adjustUnreadThreads(changes),
+    trackMailboxUnreadWrite: (write) => mailboxesStore.trackUnreadWrite(write),
     discardThread,
   });
   filterBuckets.onScopeChange(() => void persistence.surface.load());

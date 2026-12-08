@@ -247,6 +247,18 @@ const localOnlyWorkflowAccounts = new Map<string, string>(
   workflowSyncParam && workflowSyncReasons[workflowSyncParam] ? [['acc-work', workflowSyncReasons[workflowSyncParam]]] : [],
 );
 const trashReceipts = new Map<string, Thread[]>();
+const folderMoveReceipts = new Map<string, Array<{ thread: Thread; folders: string[] }>>();
+/** Folder receipts a later move of the same thread overtook, as the backend invalidates them. */
+const supersededReceipts = new Set<string>();
+
+function supersedeFolderReceipts(threadIds: readonly string[]) {
+  const moving = new Set(threadIds);
+  for (const [token, entries] of folderMoveReceipts) {
+    if (!entries.some((entry) => moving.has(entry.thread.id))) continue;
+    folderMoveReceipts.delete(token);
+    supersededReceipts.add(token);
+  }
+}
 let nextTrashReceipt = 0;
 
 /*
@@ -1352,6 +1364,19 @@ function mockTraySnapshot(): BackendTraySnapshot {
   };
 }
 
+/** Mirrors `WorkflowState::can_transition_to`. */
+function canTransition(from: WorkflowState, to: WorkflowState): boolean {
+  if (from === to || to === 'inbox' || to === 'aside' || from === 'aside') return true;
+  const allowed: Partial<Record<WorkflowState, WorkflowState[]>> = {
+    inbox: ['todo', 'done', 'waiting', 'snoozed'],
+    todo: ['waiting', 'done', 'snoozed'],
+    waiting: ['todo', 'done', 'snoozed'],
+    snoozed: ['todo', 'done'],
+    done: ['todo', 'snoozed'],
+  };
+  return allowed[from]?.includes(to) ?? false;
+}
+
 const handlers: Record<string, Handler> = {
   account_transfer: ({ action, session }) => {
     const id = String(session);
@@ -1730,11 +1755,38 @@ const handlers: Record<string, Handler> = {
   },
   transition_threads: (payload) => {
     const scope = input(payload);
-    const rows = (scope.threads as Array<{ thread_id: string }>) ?? [];
+    const rows = (scope.threads as Array<{ thread_id: string; from: WorkflowState }>) ?? [];
     const applied: string[] = [];
+    const failed: Array<{ thread_id: string; code: string; found: WorkflowState | null; error: string }> = [];
     for (const row of rows) {
+      // The core validates the edge before it looks at the thread.
+      if (!canTransition(row.from, scope.to as WorkflowState)) {
+        failed.push({
+          thread_id: row.thread_id,
+          code: 'invalid_transition',
+          found: null,
+          error: 'backend.errors.workflowInvalidTransition',
+        });
+        continue;
+      }
       const thread = findThread(row.thread_id);
-      if (!thread) continue;
+      if (!thread) {
+        failed.push({ thread_id: row.thread_id, code: 'not_found', found: null, error: 'backend.errors.threadNotFound' });
+        continue;
+      }
+      // Compare-and-swap on `from`, like the core.
+      if (thread.workflowState !== row.from) {
+        failed.push({
+          thread_id: row.thread_id,
+          code: 'state_changed',
+          found: thread.workflowState,
+          error: JSON.stringify({
+            key: 'backend.errors.workflowStateChanged',
+            params: { expected: row.from, found: thread.workflowState },
+          }),
+        });
+        continue;
+      }
       thread.workflowState = scope.to as WorkflowState;
       thread.workflowChangedAt = new Date().toISOString();
       thread.snoozeUntil = (scope.snooze_until as string | null) ?? undefined;
@@ -1743,9 +1795,11 @@ const handlers: Record<string, Handler> = {
         thread.unreadCount = 0;
         for (const message of messages[thread.id] ?? []) message.isRead = true;
       }
+      // A transition changes the stamp, which ends the Undo of a folder move.
+      supersedeFolderReceipts([thread.id]);
       applied.push(thread.id);
     }
-    return { applied, failed: [] };
+    return { applied, failed };
   },
   set_threads_read: (payload) => {
     const isRead = input(payload).is_read as boolean;
@@ -1766,10 +1820,18 @@ const handlers: Record<string, Handler> = {
     const thread = findThread(payload.threadId as string);
     if (thread) thread.category = (payload.category ?? null) as Thread['category'];
   },
-  set_thread_muted: (payload) => {
-    const scope = input(payload);
-    const thread = findThread(scope.thread_id as string);
-    if (thread) thread.isMuted = scope.muted as boolean;
+  set_threads_muted: (payload) => {
+    const muted = input(payload).muted as boolean;
+    for (const id of ids(payload)) {
+      const thread = findThread(id);
+      if (!thread) continue;
+      thread.isMuted = muted;
+      // Muting reads the thread, like the backend's single transaction.
+      if (muted) {
+        thread.unreadCount = 0;
+        for (const message of messages[id] ?? []) message.isRead = true;
+      }
+    }
   },
   set_thread_priority: (payload) => {
     const scope = input(payload);
@@ -1785,6 +1847,7 @@ const handlers: Record<string, Handler> = {
     thread.sharedWith = (scope.shared_with as string[] | undefined) ?? [];
   },
   trash_threads: (payload) => {
+    supersedeFolderReceipts(ids(payload));
     const removed: Thread[] = [];
     for (const id of ids(payload)) {
       const index = threads.findIndex((thread) => thread.id === id);
@@ -1796,6 +1859,10 @@ const handlers: Record<string, Handler> = {
   },
   undo_trash: (payload) => {
     const token = payload.receiptId as string;
+    if (supersededReceipts.has(token)) throw new Error('backend.errors.mailUndoUnavailable');
+    // A folder move puts the mail back where it was and leaves the workflow alone.
+    for (const entry of folderMoveReceipts.get(token) ?? []) entry.thread.mailboxNames = entry.folders;
+    folderMoveReceipts.delete(token);
     const restored = trashReceipts.get(token) ?? [];
     for (const thread of restored) if (!findThread(thread.id)) threads.push(thread);
     trashReceipts.delete(token);
@@ -1804,6 +1871,7 @@ const handlers: Record<string, Handler> = {
     spamReceiptThreads.delete(token);
   },
   mark_threads_spam: (payload) => {
+    supersedeFolderReceipts(ids(payload));
     const removed: Thread[] = [];
     for (const id of ids(payload)) {
       const index = threads.findIndex((thread) => thread.id === id);
@@ -1870,7 +1938,26 @@ const handlers: Record<string, Handler> = {
     if (mode !== 'off' && mode !== 'mark' && mode !== 'move') throw new Error('backend.errors.spamFilterUnavailable');
     spamFilterMode = mode;
   },
-  move_threads_to_folder: () => null,
+  move_threads_to_folder: (payload) => {
+    const scope = input(payload);
+    const target = String(scope.target_folder_id ?? '');
+    const name = mockFolderName(target) ?? target;
+    supersedeFolderReceipts(ids(payload));
+    const before: Array<{ thread: Thread; folders: string[] }> = [];
+    for (const id of ids(payload)) {
+      const thread = findThread(id);
+      if (!thread) continue;
+      before.push({ thread, folders: [...(thread.mailboxNames ?? [])] });
+      thread.mailboxNames = [name];
+    }
+    const token = `move-${++nextTrashReceipt}`;
+    folderMoveReceipts.set(token, before);
+    return {
+      undo_token: before.length ? token : null,
+      undo_thread_ids: before.map((entry) => entry.thread.id),
+      permanently_deleted: [],
+    };
+  },
   dismiss_mobile_notifications: () => undefined,
   get_sender_preference: (payload) => {
     const email = (payload.senderEmail as string) ?? '';
@@ -1890,7 +1977,6 @@ const handlers: Record<string, Handler> = {
       isPriority: (scope.is_priority as boolean | undefined) ?? previous.isPriority,
     });
   },
-  list_recent_transitions: () => [],
   run_rules_for_thread: () => [],
   run_rules_for_threads: () => [],
 

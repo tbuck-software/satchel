@@ -28,10 +28,6 @@ const setWorkflowStateMock = vi.fn((threadId: string, state: string, snoozeUntil
   thread.workflowState = state;
   thread.snoozeUntil = snoozeUntil;
 });
-const markReadMock = vi.fn((threadId: string, read: boolean) => {
-  const thread = threadState.threads.find((entry) => entry.id === threadId);
-  if (thread && read) thread.unreadCount = 0;
-});
 const applyWorkflowStatesMock = vi.fn((mutations: Array<Record<string, unknown>>) => {
   for (const mutation of mutations) {
     const thread = threadState.threads.find((entry) => entry.id === mutation.threadId);
@@ -49,12 +45,13 @@ const threadState = {
   threads: [] as Array<Record<string, unknown>>,
   find: (threadId: string) => threadState.threads.find((entry) => entry.id === threadId),
   ensureThreadLoaded: vi.fn(),
+  ensureThreadsLoaded: vi.fn(),
+  trackListWrite: <T>(write: () => Promise<T>) => write(),
   clearSelection: vi.fn(),
   deselectThreads: vi.fn(),
   focusNeighborThread: vi.fn(),
   setWorkflowState: setWorkflowStateMock,
   applyWorkflowStates: applyWorkflowStatesMock,
-  markRead: markReadMock,
   load: loadThreadsMock,
   // Post-action refreshes merge (refreshHead) instead of reloading page one.
   refreshHead: refreshHeadMock,
@@ -121,7 +118,13 @@ vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => mailboxState }))
 vi.mock('@/composables/useWorkflow', () => ({
   useWorkflow: () => ({
     transition: (...args: unknown[]) => transitionMock(...args),
-    transitionMany: (...args: unknown[]) => transitionManyMock(...args),
+    // Like the real one, report the state each changed thread left.
+    transitionMany: async (...args: unknown[]) => {
+      const applied = await transitionManyMock(...args) as string[];
+      const left = (args[4] as { leftStates?: Record<string, unknown> } | undefined)?.leftStates;
+      for (const id of applied ?? []) if (left) left[id] = threadState.find(id)?.workflowState;
+      return applied;
+    },
   }),
 }));
 vi.mock('@/composables/useToast', () => ({
@@ -186,9 +189,11 @@ describe('useThreadActions', () => {
     spamMock.mockResolvedValue({ undo_token: 'spam-receipt', undo_thread_ids: ['thread-1'], permanently_deleted: [] });
     // `transition` reports whether the backend accepted the change;
     // `transitionMany` reports the ids it actually changed.
+    moveMock.mockResolvedValue({ undo_token: null, undo_thread_ids: [], permanently_deleted: [] });
     transitionMock.mockResolvedValue(true);
     transitionManyMock.mockImplementation(async (threadIds: string[]) => [...threadIds]);
     threadState.ensureThreadLoaded.mockReset();
+    threadState.ensureThreadsLoaded.mockReset();
     threadState.clearSelection.mockReset();
     threadState.deselectThreads.mockReset();
     threadState.focusNeighborThread.mockReset();
@@ -196,7 +201,6 @@ describe('useThreadActions', () => {
     starMock.mockClear();
     setWorkflowStateMock.mockClear();
     applyWorkflowStatesMock.mockClear();
-    markReadMock.mockClear();
     threadState.activeThreadId = 'thread-1';
     threadState.selectedThreadIds = [];
     threadState.threads = [seedThread()];
@@ -287,17 +291,17 @@ describe('useThreadActions', () => {
     let finish!: (ids: string[]) => void;
     transitionManyMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     refreshHeadMock.mockImplementationOnce(async () => { threadState.threads = []; });
-    threadState.ensureThreadLoaded.mockImplementationOnce(async () => {
-      threadState.threads = [seedThread({ workflowState: 'done' })];
+    threadState.ensureThreadsLoaded.mockImplementation(async () => {
+      if (threadState.threads.length === 0) threadState.threads = [seedThread({ workflowState: 'done' })];
     });
     const actions = useThreadActions();
     const first = actions.archive(['thread-1']);
     const second = actions[action](['thread-1']);
     finish(['thread-1']);
     await Promise.all([first, second]);
-    expect(threadState.ensureThreadLoaded).toHaveBeenCalledExactlyOnceWith('thread-1');
+    expect(threadState.ensureThreadsLoaded).toHaveBeenLastCalledWith(['thread-1']);
     if (action === 'trash') expect(trashMock).toHaveBeenCalledExactlyOnceWith(['thread-1']);
-    else expect(transitionManyMock).toHaveBeenLastCalledWith(['thread-1'], 'aside', 'manual', undefined, { refresh: false });
+    else expect(transitionManyMock).toHaveBeenLastCalledWith(['thread-1'], 'aside', 'manual', undefined, expect.objectContaining({ refresh: false }));
     expect(toasts.at(-1)?.action).toBeDefined();
   });
 
@@ -308,7 +312,7 @@ describe('useThreadActions', () => {
     await actions.archive(['thread-1']);
 
     // The batch defers the (expensive) list refresh to a single call at the end.
-    expect(transitionManyMock).toHaveBeenCalledWith(['thread-1'], 'done', 'manual', undefined, { refresh: false });
+    expect(transitionManyMock).toHaveBeenCalledWith(['thread-1'], 'done', 'manual', undefined, expect.objectContaining({ refresh: false }));
     expect(refreshHeadMock).toHaveBeenCalledTimes(1);
     const toast = toasts.at(-1);
     expect(toast?.action?.label).toBe('Undo');
@@ -334,11 +338,11 @@ describe('useThreadActions', () => {
     expect(actions.allDone([])).toBe(false);
 
     await actions.toggleDone(['done-1', 'done-2']);
-    expect(transitionManyMock).toHaveBeenLastCalledWith(['done-1', 'done-2'], 'inbox', 'manual', undefined, { refresh: false });
+    expect(transitionManyMock).toHaveBeenLastCalledWith(['done-1', 'done-2'], 'inbox', 'manual', undefined, expect.objectContaining({ refresh: false }));
 
     // A mixed set still has something to check off.
     await actions.toggleDone(['done-1', 'open-1']);
-    expect(transitionManyMock).toHaveBeenLastCalledWith(['done-1', 'open-1'], 'done', 'manual', undefined, { refresh: false });
+    expect(transitionManyMock).toHaveBeenLastCalledWith(['done-1', 'open-1'], 'done', 'manual', undefined, expect.objectContaining({ refresh: false }));
   });
 
   it('gives an unread thread its unread mark back when Done is undone', async () => {
@@ -491,7 +495,7 @@ describe('useThreadActions', () => {
       'aside',
       'manual',
       undefined,
-      { refresh: false },
+      expect.objectContaining({ refresh: false }),
     );
     expect(toasts.at(-1)?.message).toContain('set aside');
     expect(toasts.at(-1)?.action?.label).toBe('Undo');
@@ -507,7 +511,7 @@ describe('useThreadActions', () => {
       'waiting',
       'manual',
       undefined,
-      { refresh: false },
+      expect.objectContaining({ refresh: false }),
     );
     expect(toasts.at(-2)?.message).toContain('waiting for a reply');
     // The mail left the list: the last toast says where it went and goes there.
@@ -520,7 +524,7 @@ describe('useThreadActions', () => {
 
     await actions.trash(['thread-1']);
 
-    expect(threadState.focusNeighborThread).toHaveBeenCalledWith('thread-1');
+    expect(threadState.focusNeighborThread).toHaveBeenCalledWith(['thread-1']);
     expect(trashMock).toHaveBeenCalledWith(['thread-1']);
     const toast = toasts.at(-1);
     expect(toast?.action?.label).toBe('Undo');
@@ -601,9 +605,14 @@ describe('useThreadActions', () => {
   it('reports a move a later batch stopped with its counts and reason', async () => {
     threadState.threads = [seedThread(), seedThread({ id: 'thread-2' }), seedThread({ id: 'thread-3' })];
     moveMock.mockResolvedValueOnce({
-      applied: ['thread-1'],
-      remaining: ['thread-2', 'thread-3'],
-      reason_key: 'backend.errors.mailMoveInterrupted',
+      undo_token: null,
+      undo_thread_ids: ['thread-1'],
+      permanently_deleted: [],
+      stopped_early: {
+        applied: ['thread-1'],
+        remaining: ['thread-2', 'thread-3'],
+        reason_key: 'backend.errors.mailMoveInterrupted',
+      },
     });
 
     await useThreadActions().moveToFolder(['thread-1', 'thread-2', 'thread-3'], 'folder-work', 'Work');
@@ -615,6 +624,33 @@ describe('useThreadActions', () => {
       tone: 'warning',
       message: 'Moved 1 of 3 to “Work”; the rest could not be moved. The move was interrupted before it finished. Try again.',
     });
+  });
+
+  it('offers Undo for a folder move and hands the receipt back', async () => {
+    moveMock.mockResolvedValueOnce({ undo_token: 'move-receipt', undo_thread_ids: ['thread-1'], permanently_deleted: [] });
+
+    await useThreadActions().moveToFolder(['thread-1'], 'folder-work', 'Work');
+
+    expect(toasts.at(-1)?.action?.label).toBe('Undo');
+    await toasts.at(-1)!.action!.handler();
+    expect(undoTrashMock).toHaveBeenCalledWith('move-receipt');
+    // A row still loaded (a second page, say) carries the destination folder: re-read it with the missing ones.
+    await vi.waitFor(() => expect(threadState.ensureThreadsLoaded)
+      .toHaveBeenCalledWith(['thread-1'], { refreshLoaded: true }));
+  });
+
+  it('selects nothing for a restored row that is still not in the list', async () => {
+    moveMock.mockResolvedValueOnce({ undo_token: 'move-receipt', undo_thread_ids: ['thread-1'], permanently_deleted: [] });
+    await useThreadActions().moveToFolder(['thread-1'], 'folder-work', 'Work');
+    // The restore read was overtaken by a write and brought nothing back.
+    threadState.threads = [];
+    threadState.selectThread.mockClear();
+
+    await toasts.at(-1)!.action!.handler();
+    await vi.waitFor(() => expect(threadState.ensureThreadsLoaded).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(threadState.selectThread).not.toHaveBeenCalled();
   });
 
   it('reports a refused folder move without modifying the list', async () => {
@@ -661,8 +697,8 @@ describe('useThreadActions', () => {
       events.push('block');
       expect(input).toEqual({ pattern: 'sender@example.com', accountId: 'acc-1' });
     });
-    threadState.focusNeighborThread.mockImplementation((threadId: string) => {
-      events.push(`focus:${threadId}`);
+    threadState.focusNeighborThread.mockImplementation((threadIds: string[]) => {
+      events.push(`focus:${threadIds.join(',')}`);
     });
     const actions = useThreadActions();
 
@@ -757,7 +793,7 @@ describe('useThreadActions', () => {
 
     await actions.markSpam(['thread-1']);
 
-    expect(threadState.focusNeighborThread).toHaveBeenCalledWith('thread-1');
+    expect(threadState.focusNeighborThread).toHaveBeenCalledWith(['thread-1']);
     expect(spamMock).toHaveBeenCalledWith(['thread-1']);
     expect(threadState.deselectThreads).toHaveBeenCalledWith(['thread-1']);
     expect(threadState.clearSelection).not.toHaveBeenCalled();

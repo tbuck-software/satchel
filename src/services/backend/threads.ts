@@ -169,8 +169,8 @@ export async function backendSetThreadCategory(
 }
 
 
-export async function backendSetThreadMuted(threadId: string, muted: boolean): Promise<void> {
-  return invoke<void>('set_thread_muted', { input: { thread_id: threadId, muted } });
+export async function backendSetThreadsMuted(threadIds: string[], muted: boolean): Promise<void> {
+  return invoke<void>('set_threads_muted', { input: { thread_ids: threadIds, muted } });
 }
 
 

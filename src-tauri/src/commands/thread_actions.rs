@@ -11,18 +11,19 @@ use crate::AppState;
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/thread_actions/", optional_fields = nullable))]
-pub struct MuteThreadInput {
-    pub thread_id: String,
+pub struct MuteThreadsInput {
+    pub thread_ids: Vec<String>,
     pub muted: bool,
 }
 
+/// One transaction for the whole selection, like `set_threads_starred`.
 #[tauri::command]
-pub async fn set_thread_muted(
+pub async fn set_threads_muted(
     pool: tauri::State<'_, SqlitePool>,
-    input: MuteThreadInput,
+    input: MuteThreadsInput,
 ) -> CommandResult<()> {
     satchel_core::db::threads::ThreadRepository::new(pool.inner())
-        .set_muted(&input.thread_id, input.muted)
+        .set_many_muted(&input.thread_ids, input.muted)
         .await
         .map_err(Into::into)
 }
