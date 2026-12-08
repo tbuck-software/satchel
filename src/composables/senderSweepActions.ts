@@ -85,29 +85,34 @@ function archiveSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): P
   const ids = targets.map((target) => target.thread_id);
   const knownFrom = Object.fromEntries(targets.map((target) => [target.thread_id, target.workflow_state]));
   return ctx.queue.run(ids, async () => {
-    // A loaded row that moved on since the listing is not ours to file: Undo could not put it back.
-    const loaded = new Map(targets.flatMap((target) => {
-      const row = ctx.threads.find(target.thread_id);
-      return row ? [[target.thread_id, row] as const] : [];
-    }));
-    const mine = targets.filter((target) => (loaded.get(target.thread_id)?.workflowState ?? target.workflow_state) === target.workflow_state);
     const applied: string[] = [];
-    // Threads another device already filed are reached but not ours to undo.
-    const leftStates: Record<string, WorkflowState> = {};
-    for (const batch of batches(mine.map((target) => target.thread_id))) {
-      applied.push(...await ctx.workflow.transitionMany(batch, 'done', 'manual', undefined, {
+    const snapshot: StateSnapshot[] = [];
+    for (const batch of batches(targets)) {
+      // Loaded state and unread are read as each batch starts: earlier batches take time. A
+      // loaded row that moved on is not ours to file (Undo could not put it back); a row not
+      // loaded is held to its listed state by the backend's compare-and-swap.
+      const mine = batch.filter((target) => {
+        const row = ctx.threads.find(target.thread_id);
+        return !row || row.workflowState === target.workflow_state;
+      });
+      const unread = new Set(mine.filter((target) => (ctx.threads.find(target.thread_id)?.unreadCount ?? target.unread_count) > 0)
+        .map((target) => target.thread_id));
+      // Threads another device already filed are reached but not ours to undo.
+      const leftStates: Record<string, WorkflowState> = {};
+      applied.push(...await ctx.workflow.transitionMany(mine.map((target) => target.thread_id), 'done', 'manual', undefined, {
         refresh: false,
         knownFrom,
         leftStates,
       }));
+      for (const target of mine) {
+        if (!leftStates[target.thread_id]) continue;
+        snapshot.push({
+          threadId: target.thread_id,
+          previousState: target.workflow_state,
+          ...(unread.has(target.thread_id) ? { wasUnread: true } : {}),
+        });
+      }
     }
-    const snapshot: StateSnapshot[] = mine
-      .filter((target) => leftStates[target.thread_id])
-      .map((target) => ({
-        threadId: target.thread_id,
-        previousState: target.workflow_state,
-        ...((loaded.get(target.thread_id)?.unreadCount ?? target.unread_count) > 0 ? { wasUnread: true } : {}),
-      }));
     if (applied.length === 0) return 0;
     const total = targets.length;
     const label = t('thread.state.done');
@@ -120,8 +125,8 @@ function archiveSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): P
           : t('sweep.result.archivedOf', { count, total }),
       });
     }
-    ctx.threads.deselectThreads(ids);
-    ctx.continueTriageAfterFiling(ids);
+    ctx.threads.deselectThreads(applied);
+    ctx.continueTriageAfterFiling(applied);
     await ctx.refreshLists();
     return snapshot.length;
   });

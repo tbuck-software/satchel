@@ -28,8 +28,12 @@ export type ThreadCollectionSurface = Pick<
 export interface ThreadWatch {
   /** Measure from now on, e.g. before a repeated read. */
   restart(): void;
-  /** Ids no write touched since the watch began and no removal took out. */
-  usable(): Set<string>;
+  /**
+   * Ids no write touched since the watch began, no removal took out and no newer
+   * fetch has published. Call it right before publishing: it claims `fetched`
+   * (default: every watched id) for this fetch.
+   */
+  usable(fetched?: Iterable<string>): Set<string>;
   /** Ids a write other than a removal touched since: their read is out of date. */
   stale(): string[];
   release(): void;
@@ -255,8 +259,12 @@ export function createThreadCollection(
 
   // One generation per row, kept only while a read watches: a read publishes
   // the rows no local write touched since it began. Negative means removed.
+  // `published` holds the fetch each row last took data from: an older fetch
+  // must not overwrite a newer one.
   const gens = new Map<string, number>();
+  const published = new Map<string, number>();
   let watching = 0;
+  let fetches = 0;
   const gen = (id: string) => gens.get(id) ?? 0;
 
   function touch(ids: Iterable<string>, gone?: boolean) {
@@ -268,14 +276,27 @@ export function createThreadCollection(
     watching += 1;
     const watched = [...ids];
     let at: Array<readonly [string, number]> = [];
+    let fetch = 0;
     const keep = (include: (now: number, then: number) => boolean) => at.filter(([id, then]) => include(gen(id), then)).map(([id]) => id);
-    const restart = () => { at = watched.map((id) => [id, gen(id)] as const); };
-    restart();
     return {
-      restart,
-      usable: () => new Set(keep((now, then) => now === then && now >= 0)),
+      restart() {
+        fetch = ++fetches;
+        at = watched.map((id) => [id, gen(id)] as const);
+      },
+      usable(fetched) {
+        const read = fetched && new Set(fetched);
+        const ok = new Set(keep((now, then) => now === then && now >= 0));
+        for (const id of ok) {
+          if (read && !read.has(id)) continue;
+          if ((published.get(id) ?? 0) > fetch) ok.delete(id);
+          else published.set(id, fetch);
+        }
+        return ok;
+      },
       stale: () => keep((now, then) => now !== then && now >= 0),
-      release() { if (--watching === 0) gens.clear(); },
+      release() {
+        if (--watching === 0) { gens.clear(); published.clear(); }
+      },
     };
   }
 

@@ -20,6 +20,7 @@ import {
   backendUpdateThreadOrganization,
   type BackendListThreadsInput,
   type BackendSenderPreference,
+  type BackendThread,
   type BackendThreadCursor,
   type BackendThreadPage,
   type BackendTrashReceipt,
@@ -27,7 +28,7 @@ import {
 } from '@/services/backend';
 import type { Account, Thread } from '@/types/mail';
 import type { InboxSenderBucket } from '@/stores/settings';
-import { MAX_LOADED_THREADS, type ThreadCollection } from '@/stores/threads/collection';
+import { MAX_LOADED_THREADS, type ThreadCollection, type ThreadWatch } from '@/stores/threads/collection';
 import type { ThreadFilterBuckets } from '@/stores/threads/filter-buckets';
 import {
   smartInboxSummaryScopeKey,
@@ -292,33 +293,44 @@ export function createThreadPersistence({
       // Asking for a row again undoes an earlier removal of it. A write that touches the
       // rows meanwhile makes the read repeat; a removal keeps them out.
       collection.touch(missing, false);
-      const read = await listReader().read(() => backendGetThreads(missing), missing, true);
-      if (!read) return;
-      // A row that left the list while the request ran stays gone.
-      const models = read.value
-        .filter((row) => read.usable.has(row.id))
-        .map((row) => toThreadModel(row, accounts()))
-        .filter((row) => !loadedAtStart.has(row.id) || collection.find(row.id));
-      if (refreshLoaded) {
-        // A loaded row may carry the state from before the action (its folder, for one).
-        const fresh = new Map(models.map((row) => [row.id, row]));
-        collection.replaceAll(threads.value.map((row) => fresh.get(row.id) ?? row));
-      }
-      collection.appendUnique(models);
-      // Same cap as paging; the rows asked for are pinned so the trim cannot drop them again.
-      const pinned = [selection.getActiveThreadId(), ...selection.getSelectedThreadIds(), ...missing];
-      const boundary = collection.enforceWindow(pinned);
-      if (boundary) {
-        windowStartCursor = cursorOf(boundary);
-        hasPreviousThreads.value = true;
-      }
-      // At the top of a full window nothing can leave at the front: shed the tail, anchor or not.
-      if (threads.value.length > MAX_LOADED_THREADS) {
-        const tail = collection.enforceWindow(pinned, 'backward', { anchorless: true });
-        if (tail) {
-          threadPageCursor.value = cursorOf(tail);
-          hasMoreThreads.value = true;
-        }
+      const options = {
+        watched: missing,
+        strict: true,
+        publish: (fetched: BackendThread[], usable: ThreadWatch['usable']) => {
+          // A row that left the list while the request ran stays gone.
+          const ok = usable();
+          const models = fetched
+            .filter((row) => ok.has(row.id))
+            .map((row) => toThreadModel(row, accounts()))
+            .filter((row) => !loadedAtStart.has(row.id) || collection.find(row.id));
+          if (refreshLoaded) {
+            // A loaded row may carry the state from before the action (its folder, for one).
+            const fresh = new Map(models.map((row) => [row.id, row]));
+            collection.replaceAll(threads.value.map((row) => fresh.get(row.id) ?? row));
+          }
+          collection.appendUnique(models);
+          // Same cap as paging; the rows asked for are pinned so the trim cannot drop them again.
+          const pinned = [selection.getActiveThreadId(), ...selection.getSelectedThreadIds(), ...missing];
+          const boundary = collection.enforceWindow(pinned);
+          if (boundary) {
+            windowStartCursor = cursorOf(boundary);
+            hasPreviousThreads.value = true;
+          }
+          // At the top of a full window nothing can leave at the front: shed the tail, anchor or not.
+          if (threads.value.length > MAX_LOADED_THREADS) {
+            const tail = collection.enforceWindow(pinned, 'backward', { anchorless: true });
+            if (tail) {
+              threadPageCursor.value = cursorOf(tail);
+              hasMoreThreads.value = true;
+            }
+          }
+        },
+      };
+      // Writes outlasting the deadline: ask once more when they settle, so the reveal is not lost.
+      const fetch = () => listReader().read(() => backendGetThreads(missing), options);
+      if (!await fetch()) {
+        if (listWrites > 0) await waitForListWrites(2 ** 31 - 1);
+        await fetch();
       }
     } catch {
       // A row that cannot be fetched is the caller's fallback to handle.
@@ -391,14 +403,18 @@ export function createThreadPersistence({
       isCurrent,
       /**
        * Null when no stable result arrived in time: the caller keeps what it shows.
-       * `usable` are the watched rows no local write touched meanwhile; a strict
-       * read repeats when a write touched one.
+       * `publish` runs with the watch still held and no await between `usable()` and
+       * the caller's mutation, so a write cannot slip in between. A strict read
+       * repeats when a write touched a watched row.
        */
       async read<T>(
         read: () => Promise<T>,
-        watched: Iterable<string> = [],
-        strict = false,
-      ): Promise<{ value: T; version: number; usable: Set<string> } | null> {
+        { watched = [], strict = false, publish }: {
+          watched?: Iterable<string>;
+          strict?: boolean;
+          publish?: (value: T, usable: ThreadWatch['usable']) => void;
+        } = {},
+      ): Promise<{ value: T; version: number } | null> {
         // One watch for all attempts: a removal stays marked while the read repeats.
         const seen = collection.watch(watched);
         try {
@@ -408,7 +424,8 @@ export function createThreadPersistence({
             seen.restart();
             const value = await read();
             if (isCurrent(version) && !(strict && seen.stale().length)) {
-              return { value, version, usable: seen.usable() };
+              publish?.(value, seen.usable);
+              return { value, version };
             }
             if (Date.now() >= deadline) return null;
           }
@@ -687,7 +704,7 @@ export function createThreadPersistence({
       adjustMailboxUnread(badgeChanges(1));
       adjustSummaryUnread(changes);
       try {
-        await trackMailboxUnreadWrite(() => backendSetThreadsRead(normalized, isRead));
+        await trackListWrite(() => trackMailboxUnreadWrite(() => backendSetThreadsRead(normalized, isRead)), normalized);
         // Only a committed unread reverses a pending notification dismissal.
         // Leave other threads and failed writes alone.
         for (const id of normalized) {
@@ -1029,6 +1046,7 @@ export function createThreadPersistence({
     const inputKey = threadListInputKey(input);
     try {
       const snapshot = new Map(threads.value.map(thread => [thread.id, thread]));
+      let published = false;
       const stable = await listReader().read(async () => {
         const head = await backendListThreads(input);
         const headIds = new Set(head.threads.map(thread => thread.id));
@@ -1038,53 +1056,60 @@ export function createThreadPersistence({
             .map(thread => thread.id)
           : [];
         return { page: head, tailIds: ids, tailRows: ids.length ? await backendGetThreads(ids) : [] };
-      }, snapshot.keys());
-      // A filter change (or a full load) started while we were fetching — that
-      // one owns the array now.
-      if (!isCurrent()
-        || inputKey !== threadListInputKey(buildBackendThreadListInput())) {
+      }, {
+        watched: snapshot.keys(),
+        publish: ({ page, tailIds, tailRows }, usable) => {
+          // A filter change (or a full load) started while we were fetching — that
+          // one owns the array now.
+          if (!isCurrent() || inputKey !== threadListInputKey(buildBackendThreadListInput())) return;
+          // A row a local write touched, a newer fetch replaced, or that left the list, since the
+          // read began stays as it is.
+          const ok = usable([...page.threads.map((row) => row.id), ...tailIds]);
+          const unchanged = (id: string) => ok.has(id) && !!collection.find(id);
+
+          const compare = filter.compareThreads;
+          const fresh = page.threads.flatMap(row => {
+            const current = collection.find(row.id);
+            if (snapshot.has(row.id) && !unchanged(row.id)) return current ? [current] : [];
+            return [toThreadModel(row, accounts())];
+          }).sort(compare);
+          const refreshed = new Set(fresh.map((thread) => thread.id));
+          // Revalidate the tail too: a resumed mobile webview can miss moves and deletions.
+          const revalidated = new Map(tailRows.map(row => [row.id, toThreadModel(row, accounts())]));
+          const queried = new Set(tailIds);
+          // A row the head page covers but does not list has left the list: it was
+          // moved or deleted elsewhere. The row the reader holds, checked rows and
+          // rows changed since the snapshot stay.
+          // Checked rows (search results included) stay while the selection owns them.
+          const keepIds = new Set([filter.heldThreadId(), retainedDetailThreadId, ...selection.getSelectedThreadIds()]);
+          const lastHeadRow = page.has_more ? page.threads.at(-1) : undefined;
+          const headEdge = lastHeadRow && toThreadModel(lastHeadRow, accounts());
+          const leftHead = (thread: Thread) => !keepIds.has(thread.id)
+            && (!input.account_id || thread.accountId === input.account_id)
+            && (!headEdge || sortsAheadOf(thread, headEdge));
+          const retained = threads.value.flatMap(thread => {
+            if (refreshed.has(thread.id)) return [];
+            if (!unchanged(thread.id)) return [thread];
+            if (!queried.has(thread.id)) return leftHead(thread) ? [] : [thread];
+            const updated = revalidated.get(thread.id);
+            return updated ? [updated] : [];
+          }).sort(compare);
+          // Merge the refreshed head with the revalidated tail without resetting its cursor.
+          collection.replaceAll(mergeOrdered(fresh, retained, compare));
+          // Published: the tail was revalidated, nothing is owed any more.
+          rowRevalidationOwed = false;
+          published = true;
+        },
+      });
+      if (!isCurrent() || inputKey !== threadListInputKey(buildBackendThreadListInput())) {
         return;
       }
-      if (!stable || !(stable.version === listRevision && listWrites === 0)) {
+      if (!stable) {
         // Never publish a read a write overlapped; read again when they settle.
         revalidateAfterWrites('head');
         return;
       }
-      const { page, tailIds, tailRows } = stable.value;
-      // A row a local write touched, or that left the list, since the read began stays as it is.
-      const unchanged = (id: string) => stable.usable.has(id) && !!collection.find(id);
-
-      const compare = filter.compareThreads;
-      const fresh = page.threads.flatMap(row => {
-        const current = collection.find(row.id);
-        if (snapshot.has(row.id) && !unchanged(row.id)) return current ? [current] : [];
-        return [toThreadModel(row, accounts())];
-      }).sort(compare);
-      const refreshed = new Set(fresh.map((thread) => thread.id));
-      // Revalidate the tail too: a resumed mobile webview can miss moves and deletions.
-      const revalidated = new Map(tailRows.map(row => [row.id, toThreadModel(row, accounts())]));
-      const queried = new Set(tailIds);
-      // A row the head page covers but does not list has left the list: it was
-      // moved or deleted elsewhere. The row the reader holds, checked rows and
-      // rows changed since the snapshot stay.
-      // Checked rows (search results included) stay while the selection owns them.
-      const keepIds = new Set([filter.heldThreadId(), retainedDetailThreadId, ...selection.getSelectedThreadIds()]);
-      const lastHeadRow = page.has_more ? page.threads.at(-1) : undefined;
-      const headEdge = lastHeadRow && toThreadModel(lastHeadRow, accounts());
-      const leftHead = (thread: Thread) => !keepIds.has(thread.id)
-        && (!input.account_id || thread.accountId === input.account_id)
-        && (!headEdge || sortsAheadOf(thread, headEdge));
-      const retained = threads.value.flatMap(thread => {
-        if (refreshed.has(thread.id)) return [];
-        if (!unchanged(thread.id)) return [thread];
-        if (!queried.has(thread.id)) return leftHead(thread) ? [] : [thread];
-        const updated = revalidated.get(thread.id);
-        return updated ? [updated] : [];
-      }).sort(compare);
-      // Merge the refreshed head with the revalidated tail without resetting its cursor.
-      collection.replaceAll(mergeOrdered(fresh, retained, compare));
-      // Published: the tail was revalidated, nothing is owed any more.
-      rowRevalidationOwed = false;
+      if (!published) return;
       connection.clearBackendError('threads');
       await refreshSmartInboxSummary(isCurrent);
 
@@ -1110,18 +1135,24 @@ export function createThreadPersistence({
     if (!ids.length) return;
     const generation = loadRequestId;
     try {
-      const read = await listReader().read(() => backendGetThreads(ids), ids);
-      if (!read || generation !== loadRequestId) return;
-      const updated = new Map(read.value.map(row => [row.id, toThreadModel(row, accounts())]));
-      const removed: string[] = [];
-      const next = threads.value.flatMap(thread => {
-        if (!read.usable.has(thread.id)) return [thread];
-        const row = updated.get(thread.id);
-        if (!row) removed.push(thread.id);
-        return row ? [row] : [];
+      const read = await listReader().read(() => backendGetThreads(ids), {
+        watched: ids,
+        publish: (rows, usable) => {
+          if (generation !== loadRequestId) return;
+          const ok = usable();
+          const updated = new Map(rows.map(row => [row.id, toThreadModel(row, accounts())]));
+          const removed: string[] = [];
+          const next = threads.value.flatMap(thread => {
+            if (!ok.has(thread.id)) return [thread];
+            const row = updated.get(thread.id);
+            if (!row) removed.push(thread.id);
+            return row ? [row] : [];
+          });
+          collection.replaceAll(next.sort(filter.compareThreads));
+          removed.forEach(id => discardThread(id));
+        },
       });
-      collection.replaceAll(next.sort(filter.compareThreads));
-      removed.forEach(id => discardThread(id));
+      if (!read || generation !== loadRequestId) return;
       connection.clearBackendError('threads');
     } catch (error) {
       connection.reportBackendError('threads', error);

@@ -168,6 +168,44 @@ describe('sender sweep', () => {
     expect(restore.threads.map((entry) => entry.thread_id)).toEqual(['s-2']);
   });
 
+  it('checks each batch against the row as it is when the batch starts', async () => {
+    targetCount.value = SENDER_SWEEP_BATCH + 1;
+    const threads = useThreadsStore();
+    const last = `s-${SENDER_SWEEP_BATCH}`;
+    threads.threads = [loadedThread(last)];
+    vi.spyOn(threads, 'refreshHead').mockResolvedValue();
+    let release!: () => void;
+    vi.mocked(backendTransitionThreads).mockImplementationOnce(async (input) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { applied: input.threads.map((entry) => entry.thread_id), failed: [] };
+    });
+
+    const sweeping = useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    // The last target is snoozed while the first batch files.
+    threads.threads = [{ ...loadedThread(last), workflowState: 'snoozed', snoozeUntil: '2026-09-01T08:00:00.000Z' }];
+    release();
+    await sweeping;
+
+    const sent = vi.mocked(backendTransitionThreads).mock.calls.flatMap(([input]) => input.threads);
+    expect(sent).toHaveLength(SENDER_SWEEP_BATCH);
+    expect(sent.some((entry) => entry.thread_id === last)).toBe(false);
+  });
+
+  it('deselects and moves on only for the threads that were filed', async () => {
+    targetCount.value = 2;
+    const threads = useThreadsStore();
+    const deselect = vi.spyOn(threads, 'deselectThreads');
+    vi.mocked(backendTransitionThreads).mockImplementationOnce(async () => ({
+      applied: ['s-0'],
+      failed: [{ thread_id: 's-1', code: 'state_changed', found: 'snoozed', error: 'backend.errors.workflowStateChanged' }],
+    }) as never);
+
+    await useThreadActions().sweepSender({ accountId: 'acc-1', email: 'news@shop.example', action: 'archive' });
+
+    expect(deselect).toHaveBeenCalledWith(['s-0']);
+  });
+
   it('gives unread back only for a thread that was unread when the sweep filed it', async () => {
     targetCount.value = 2;
     unreadIds.add('s-0');

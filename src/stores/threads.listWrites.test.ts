@@ -7,6 +7,7 @@ import {
   backendListSmartInboxSummary,
   backendListThreads,
   backendSetThreadsMuted,
+  backendSetThreadsRead,
   backendTrashThreads,
 } from '@/services/backend';
 import { MAX_LOADED_THREADS } from '@/stores/threads/collection';
@@ -22,6 +23,7 @@ vi.mock('@/services/backend', () => ({
   backendGetThreads: vi.fn(),
   backendTrashThreads: vi.fn(),
   backendSetThreadsMuted: vi.fn(),
+  backendSetThreadsRead: vi.fn(),
   backendDismissMobileNotifications: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -586,5 +588,88 @@ describe('list reads and writes in flight', () => {
     await refreshing;
 
     expect(threads.find('r')?.subject).toBe('back in A');
+  });
+
+  it('does not append the restored row after a trash that starts in the turn the read resolves', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+    await threads.load();
+    let release!: (rows: unknown) => void;
+    vi.mocked(backendGetThreads).mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => { release = resolve; }) as never)
+      .mockResolvedValue([row('p', B)] as never);
+    const restoring = threads.ensureThreadsLoaded(['p']);
+    await Promise.resolve();
+    trash.mockResolvedValueOnce({ undo_token: 't', undo_thread_ids: ['p'], permanently_deleted: [] } as never);
+
+    release([row('p', B)]);
+    const trashing = threads.trashThreads(['p']);
+    await Promise.all([restoring, trashing]);
+
+    expect(threads.find('p')).toBeUndefined();
+  });
+
+  it('asks again when writes outlast the deadline, so the restored row is still revealed', async () => {
+    vi.useFakeTimers();
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+    await threads.load();
+    vi.mocked(backendGetThreads).mockReset().mockResolvedValue([row('p', B)] as never);
+    // An unrelated write stays pending for longer than one deadline.
+    let settle!: () => void;
+    vi.mocked(backendSetThreadsMuted).mockReturnValueOnce(new Promise<void>((resolve) => { settle = resolve; }));
+    const muting = threads.setThreadsMuted(['a'], true);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const restoring = threads.ensureThreadsLoaded(['p']);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(threads.find('p')).toBeUndefined();
+    settle();
+    await muting;
+    await restoring;
+
+    expect(threads.find('p')).toBeDefined();
+  });
+
+  it('does not let an older targeted fetch overwrite a newer one', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A), row('r', B)], { id: 'r' }, true) as never);
+    await threads.load();
+    let releaseOld!: (rows: unknown) => void;
+    vi.mocked(backendGetThreads).mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => { releaseOld = resolve; }) as never)
+      .mockResolvedValue([{ ...row('r', B), subject: 'newer' }] as never);
+
+    const older = threads.refreshThreads(['r']);
+    await Promise.resolve();
+    await threads.refreshThreads(['r']);
+    expect(threads.find('r')?.subject).toBe('newer');
+    releaseOld([{ ...row('r', B), subject: 'older' }]);
+    await older;
+
+    expect(threads.find('r')?.subject).toBe('newer');
+  });
+
+  it('waits for a pending mark-read before a targeted read publishes', async () => {
+    const threads = useThreadsStore();
+    const unread = { ...row('a', A), unread_count: 1 };
+    listThreads.mockResolvedValueOnce(page([unread], null, false) as never);
+    await threads.load();
+    let committed = false;
+    vi.mocked(backendGetThreads).mockReset()
+      .mockImplementation(async () => [{ ...row('a', A), unread_count: committed ? 0 : 1 }] as never);
+    let finish!: () => void;
+    vi.mocked(backendSetThreadsRead).mockReturnValueOnce(new Promise<void>((resolve) => {
+      finish = () => { committed = true; resolve(); };
+    }));
+
+    const marking = threads.setThreadsRead(['a'], true);
+    await Promise.resolve();
+    const reading = threads.ensureThreadsLoaded(['a'], { refreshLoaded: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finish();
+    await Promise.all([marking, reading]);
+
+    expect(threads.find('a')?.unreadCount).toBe(0);
   });
 });

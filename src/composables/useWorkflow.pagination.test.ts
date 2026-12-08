@@ -300,6 +300,21 @@ describe('useWorkflow concurrent-transition convergence', () => {
     expect(useToast().state.toasts).toEqual([]);
   });
 
+  it('sends the listed state as the compare-and-swap, whatever the loaded row says', async () => {
+    const threads = useThreadsStore();
+    const workflow = useWorkflow();
+    await threads.load();
+    const id = threads.threads[0]!.id;
+    // The row moved on after the caller listed it in the Inbox.
+    threads.applyWorkflowStates([{ threadId: id, state: 'snoozed', snoozeUntil: '2026-09-01T08:00:00.000Z' }]);
+
+    const pending = workflow.transitionMany([id], 'done', 'manual', undefined, { refresh: false, knownFrom: { [id]: 'inbox' } });
+    await vi.advanceTimersByTimeAsync(THREAD_LEAVE_MS);
+    await pending;
+
+    expect(transitionThreads.mock.calls[0]![0].threads).toEqual([{ thread_id: id, from: 'inbox' }]);
+  });
+
   it('adopts the authoritative state instead of resurrecting a stale one', async () => {
     const threads = useThreadsStore();
     const workflow = useWorkflow();

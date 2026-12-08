@@ -114,9 +114,9 @@ export function useWorkflow() {
       /** Undo supplies the confirmed state from its receipt, independent of loaded rows. */
       restoreFrom?: Record<string, WorkflowState>;
       /**
-       * The state the backend reported for threads the list has not loaded —
-       * a sender sweep files Inbox mail far below the loaded page. A loaded
-       * row's own state still wins.
+       * The state the caller listed the threads in, sent as the compare-and-swap
+       * `from`: the backend rejects a thread that has moved on (a sender sweep files
+       * Inbox mail far below the loaded page, over several batches).
        */
       knownFrom?: Record<string, WorkflowState>;
       /**
@@ -137,7 +137,7 @@ export function useWorkflow() {
       const thread = rowsById.get(threadId);
       // Still animating out from a previous check-off — a second trigger
       // during that short interval would file it twice.
-      const from = options.restoreFrom?.[threadId] ?? thread?.workflowState ?? options.knownFrom?.[threadId];
+      const from = options.restoreFrom?.[threadId] ?? options.knownFrom?.[threadId] ?? thread?.workflowState;
       if (!from || (!options.restoreFrom && (from === to || leaving.has(threadId)))) continue;
       targets.push({
         threadId,
