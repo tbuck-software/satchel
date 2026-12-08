@@ -46,6 +46,41 @@ enum SatchelManagedMailNotification {
     }
 }
 
+/// Calendar reminders: scheduled ahead, so everything a tap needs travels in
+/// the request itself.
+enum SatchelCalendarNotification {
+    static let category = "satchel.calendar"
+    private static let identifierPrefix = "satchel-calendar:"
+
+    static func identifier(for id: String) -> String { identifierPrefix + id }
+
+    static func userInfo(eventId: String, startsAt: String) -> [String: Any] {
+        ["satchelCalendar": ["eventId": eventId, "startsAt": startsAt]]
+    }
+
+    /// The route of a tapped reminder, or nil for anything else.
+    static func tapRoute(category actualCategory: String, userInfo: [AnyHashable: Any]) -> [String: Any]? {
+        guard actualCategory == category,
+              let calendar = userInfo["satchelCalendar"] as? [String: Any],
+              let eventId = calendar["eventId"] as? String, !eventId.isEmpty else { return nil }
+        var route: [String: Any] = ["type": "calendar-tap", "calendarEventId": eventId]
+        if let startsAt = calendar["startsAt"] as? String { route["startsAt"] = startsAt }
+        return route
+    }
+
+    /// Pending reminders to remove before adding `wanted`. A request whose time
+    /// has passed is about to fire and stays.
+    static func cancelled(
+        pending: [(identifier: String, fireAt: Date?)], wanted: Set<String>, now: Date
+    ) -> [String] {
+        pending.filter { request in
+            request.identifier.hasPrefix(identifierPrefix)
+                && !wanted.contains(request.identifier)
+                && (request.fireAt.map { $0 > now } ?? false)
+        }.map { $0.identifier }
+    }
+}
+
 /// The notification plugin's iOS content stores `extra` under `__EXTRA__`,
 /// but its actionPerformed event omits it. Decode the persisted content instead.
 enum SatchelNotificationResponse {

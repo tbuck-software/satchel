@@ -386,7 +386,8 @@
         "contactGroupConflict": "The name is already taken, or the group changed on Google. Check it and try again.",
         "contactGroupFailed": "Google did not accept the change to the group.",
         "contactChangedMeanwhile": "This contact was changed while the form was open. Close it and open the contact again.",
-        "contactExportFormatInvalid": "That export format is not supported."
+        "contactExportFormatInvalid": "That export format is not supported.",
+        "notificationSettingsUnavailable": "The notification settings could not be opened."
       }
     }
   },
@@ -777,7 +778,8 @@
         "contactGroupConflict": "Der Name ist schon vergeben, oder die Gruppe wurde bei Google geändert. Prüfe das und versuche es erneut.",
         "contactGroupFailed": "Google hat die Änderung an der Gruppe nicht angenommen.",
         "contactChangedMeanwhile": "Dieser Kontakt wurde geändert, während das Formular offen war. Schließe es und öffne den Kontakt erneut.",
-        "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt."
+        "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt.",
+        "notificationSettingsUnavailable": "Die Mitteilungseinstellungen konnten nicht geöffnet werden."
       }
     }
   }

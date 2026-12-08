@@ -41,6 +41,7 @@ pub struct UiStrings {
     pub notification_no_subject: String,
     pub notification_channel_name: String,
     pub notification_channel_description: String,
+    pub notification_calendar_channel_name: String,
     pub notification_new_message: String,
     pub notification_syncing: String,
     pub notification_reply: String,

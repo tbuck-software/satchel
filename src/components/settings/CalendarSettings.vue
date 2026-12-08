@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { Check } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import NavItem from '@/components/ui/NavItem.vue';
+import AppBanner from '@/components/ui/AppBanner.vue';
+import { ensureNotificationPermission } from '@/composables/useNotifications';
+import {
+  backendNotificationPermission,
+  backendOpenNotificationSettings,
+  type NotificationPermission,
+} from '@/services/backend/reminders';
 import GoogleConnections from '@/components/settings/GoogleConnections.vue';
 import AvailabilitySettings from '@/components/settings/AvailabilitySettings.vue';
 import { useCalendarUiStore } from '@/stores/calendarUi';
@@ -48,6 +55,39 @@ const sources = computed(() => {
 
 onMounted(() => void invites.load());
 
+const permission = ref<NotificationPermission>('unknown');
+const permissionError = ref('');
+
+async function readPermission() {
+  try {
+    permission.value = await backendNotificationPermission();
+  } catch {
+    permission.value = 'unknown';
+  }
+}
+
+async function fixPermission() {
+  permissionError.value = '';
+  try {
+    if (permission.value === 'prompt') await ensureNotificationPermission();
+    else await backendOpenNotificationSettings();
+  } catch (error) {
+    permissionError.value = localizedBackendError(error);
+  }
+  await readPermission();
+}
+
+// The user comes back from the system settings through a focus or visibility change.
+onMounted(() => {
+  void readPermission();
+  window.addEventListener('focus', readPermission);
+  document.addEventListener('visibilitychange', readPermission);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', readPermission);
+  document.removeEventListener('visibilitychange', readPermission);
+});
+
 const reminderOptions = computed(() => [
   { value: 'none', label: t('calendar.reminders.none') },
   ...REMINDER_PRESETS.map((minutes) => ({ value: String(minutes), label: reminderLabel(minutes) })),
@@ -89,6 +129,21 @@ async function syncNow() {
     <GoogleConnections purpose="calendar" @connected="syncNow" />
     <GoogleConnections purpose="calendar_write" />
     <GoogleConnections provider="outlook" purpose="calendar" @connected="syncNow" />
+
+    <AppBanner
+      v-if="permission === 'denied' || permission === 'prompt'"
+      tone="warning"
+      variant="card"
+      data-testid="notifications-off"
+      :title="$t('settings.calendar.notificationsOff')"
+      :detail="permissionError || $t('settings.calendar.notificationsOffHint')"
+    >
+      <template #actions>
+        <AppButton variant="soft" size="sm" @click="fixPermission">
+          {{ permission === 'prompt' ? $t('settings.calendar.allowNotifications') : $t('settings.calendar.openNotificationSettings') }}
+        </AppButton>
+      </template>
+    </AppBanner>
 
     <label class="default-reminder">
       <span class="default-reminder__text">

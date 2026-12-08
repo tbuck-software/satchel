@@ -478,33 +478,56 @@ pub fn show_notification_with_id(
 pub enum ReminderDelivery {
     /// The system accepted it.
     Shown,
-    /// The user refused notification permission: retrying cannot help, so the
-    /// reminder counts as handled and only the in-app toast carries it.
+    /// The user refused notification permission: only the window can carry it.
     PermissionDenied,
 }
 
-/// Show a calendar reminder. On macOS in a bundled app the click comes back
-/// through `UserNotifications` with the event id (see `utils::mac_notify`);
-/// elsewhere the plugin cannot report clicks and the in-app toast opens the
-/// event. An `Err` is retryable: the caller must not mark the reminder delivered.
+/// One calendar reminder as the platforms post it; each reads its own subset.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ReminderNotification {
+    /// Names the request on phones: a pending one with this id is replaced.
+    pub id: String,
+    /// The same for the desktop backends, which want a number.
+    pub numeric_id: i32,
+    pub title: String,
+    pub body: String,
+    pub event_id: String,
+    pub starts_at: String,
+}
+
+/// Show a calendar reminder now. A click comes back with the event on macOS
+/// (bundled app), Android and iOS; elsewhere the in-app toast opens it. An
+/// `Err` is retryable: the caller must not mark the reminder delivered.
 pub async fn show_calendar_reminder(
     app: &AppHandle,
-    notification_id: i32,
-    title: &str,
-    body: &str,
-    event_id: &str,
-    occurrence: &str,
+    notification: &ReminderNotification,
 ) -> Result<ReminderDelivery, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let response =
+            crate::commands::mobile_notifications::show_calendar_reminder(app, notification)
+                .await?;
+        match mobile_delivery_outcome(&response) {
+            MailDeliveryOutcome::Suppressed(note)
+                if note.starts_with(reason::PERMISSION_DENIED) =>
+            {
+                Ok(ReminderDelivery::PermissionDenied)
+            }
+            MailDeliveryOutcome::Suppressed(note) => Err(note),
+            _ => Ok(ReminderDelivery::Shown),
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         use crate::utils::mac_notify::NativeDelivery;
-        let title = decode_html_entities(title);
+        let title = decode_html_entities(&notification.title);
         match crate::utils::mac_notify::deliver_calendar_reminder(
-            notification_id,
+            notification.numeric_id,
             &title,
-            body,
-            event_id,
-            occurrence,
+            &notification.body,
+            &notification.event_id,
+            &notification.starts_at,
         )
         .await?
         {
@@ -514,11 +537,17 @@ pub async fn show_calendar_reminder(
             NativeDelivery::NotBundled | NativeDelivery::Unavailable => {}
         }
     }
-    let _ = (event_id, occurrence);
-    show_notification_with_id(app, title, body, Some(notification_id))?;
-    // Known limit: on Linux the plugin cannot confirm that the notification
-    // daemon accepted it, so `Shown` there means dispatched, not displayed.
-    Ok(ReminderDelivery::Shown)
+    // Windows, Linux and an unbundled macOS build: dispatched, nothing confirms it.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        show_notification_with_id(
+            app,
+            &notification.title,
+            &notification.body,
+            Some(notification.numeric_id),
+        )?;
+        Ok(ReminderDelivery::Shown)
+    }
 }
 
 /// Show a notification for a new mail that navigates to `thread_id` when clicked.

@@ -26,6 +26,14 @@ private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenter
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let request = notification.request
+        if request.content.categoryIdentifier == SatchelCalendarNotification.category {
+            if #available(iOS 14.0, *) {
+                completionHandler([.banner, .list, .sound])
+            } else {
+                completionHandler([.alert, .sound])
+            }
+            return
+        }
         if Self.managedEventId(request) != nil {
             // The old plugin force-unwraps an in-memory map entry when
             // presenting; these requests never belonged to that plugin.
@@ -57,6 +65,15 @@ private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenter
         let request = response.notification.request
         let actionId = response.actionIdentifier == UNNotificationDefaultActionIdentifier
             ? "tap" : response.actionIdentifier
+        if request.content.categoryIdentifier == SatchelCalendarNotification.category {
+            if actionId == "tap", let route = SatchelCalendarNotification.tapRoute(
+                category: request.content.categoryIdentifier, userInfo: request.content.userInfo
+            ) {
+                Self.emit(route)
+            }
+            completionHandler()
+            return
+        }
         let result = request.trigger is UNPushNotificationTrigger
             ? SatchelNotificationResponse.unrelated
             : SatchelNotificationResponse.decode(
@@ -120,6 +137,39 @@ private struct MailNotificationOutcome: Encodable {
     var reason: String? = nil
 
     static let permissionDenied = Self(shown: false, reason: "permission_denied")
+}
+
+private struct CalendarReminderArgs: Decodable {
+    let id: String
+    let title: String
+    let body: String
+    let eventId: String
+    let startsAt: String
+    let fireAtMs: Double?
+
+    var identifier: String { SatchelCalendarNotification.identifier(for: id) }
+
+    func request(trigger: UNNotificationTrigger?) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.categoryIdentifier = SatchelCalendarNotification.category
+        content.sound = .default
+        content.userInfo = SatchelCalendarNotification.userInfo(eventId: eventId, startsAt: startsAt)
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
+    }
+}
+
+private struct CalendarReminderPlanArgs: Decodable {
+    let reminders: [CalendarReminderArgs]
+}
+
+private struct ScheduleOutcome: Encodable {
+    let scheduled: Bool
+}
+
+private struct PermissionAnswer: Encodable {
+    let state: String
 }
 
 private struct ActiveMailNotifications: Encodable {
@@ -195,6 +245,113 @@ private final class SatchelMailNotificationsPlugin: Plugin {
             }
         } catch {
             invoke.reject("Invalid mail notification arguments")
+        }
+    }
+
+    @objc func showCalendarReminder(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(CalendarReminderArgs.self)
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { settings in
+                guard Self.allowsMailNotification(settings) else {
+                    invoke.resolve(MailNotificationOutcome.permissionDenied)
+                    return
+                }
+                center.add(args.request(trigger: nil)) { error in
+                    if let error {
+                        invoke.reject("Unable to post calendar reminder: \(error.localizedDescription)")
+                    } else {
+                        invoke.resolve(MailNotificationOutcome(shown: true))
+                    }
+                }
+            }
+        } catch {
+            invoke.reject("Invalid calendar reminder arguments")
+        }
+    }
+
+    /// Make these the complete set of future reminders.
+    @objc func scheduleCalendarReminders(_ invoke: Invoke) {
+        do {
+            let args = try invoke.parseArgs(CalendarReminderPlanArgs.self)
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { settings in
+                let allowed = Self.allowsMailNotification(settings)
+                let wanted = allowed ? args.reminders : []
+                center.getPendingNotificationRequests { pending in
+                    let now = Date()
+                    let obsolete = SatchelCalendarNotification.cancelled(
+                        pending: pending.map { request in
+                            (request.identifier, (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate())
+                        },
+                        wanted: Set(wanted.map { $0.identifier }),
+                        now: now
+                    )
+                    center.removePendingNotificationRequests(withIdentifiers: obsolete)
+                    let group = DispatchGroup()
+                    let lock = NSLock()
+                    var failure: String?
+                    var calendar = Calendar(identifier: .gregorian)
+                    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+                    for reminder in wanted {
+                        guard let millis = reminder.fireAtMs else { continue }
+                        let date = Date(timeIntervalSince1970: millis / 1000)
+                        guard date > now else { continue }
+                        var components = calendar.dateComponents(
+                            [.year, .month, .day, .hour, .minute, .second], from: date
+                        )
+                        components.timeZone = calendar.timeZone
+                        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                        group.enter()
+                        center.add(reminder.request(trigger: trigger)) { error in
+                            if let error {
+                                lock.lock()
+                                failure = error.localizedDescription
+                                lock.unlock()
+                            }
+                            group.leave()
+                        }
+                    }
+                    group.notify(queue: .global()) {
+                        if let failure {
+                            invoke.reject("Unable to schedule calendar reminders: \(failure)")
+                        } else {
+                            invoke.resolve(ScheduleOutcome(scheduled: allowed))
+                        }
+                    }
+                }
+            }
+        } catch {
+            invoke.reject("Invalid calendar reminder plan")
+        }
+    }
+
+    @objc func notificationPermission(_ invoke: Invoke) {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let state = settings.authorizationStatus == .notDetermined
+                ? "prompt"
+                : (Self.allowsMailNotification(settings) ? "granted" : "denied")
+            invoke.resolve(PermissionAnswer(state: state))
+        }
+    }
+
+    @objc func openNotificationSettings(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            var address = UIApplication.openSettingsURLString
+            if #available(iOS 16.0, *) {
+                address = UIApplication.openNotificationSettingsURLString
+            }
+            guard let url = URL(string: address) else {
+                invoke.reject("Unable to open notification settings")
+                return
+            }
+            UIApplication.shared.open(url, options: [:]) { opened in
+                if opened {
+                    invoke.resolve()
+                } else {
+                    invoke.reject("Unable to open notification settings")
+                }
+            }
         }
     }
 

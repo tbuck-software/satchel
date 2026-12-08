@@ -3439,6 +3439,10 @@ const handlers: Record<string, Handler> = {
   // access to Google, every other one stays local.
   create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
+  // A browser has no system permission to read, like Linux and Windows.
+  notification_permission_status: () => 'unknown',
+  open_notification_settings: () => { throw new Error('backend.errors.notificationSettingsUnavailable'); },
+  confirm_calendar_reminder_shown: () => null,
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);
     if (!event) throw new Error('backend.errors.calendarEventNotFound');

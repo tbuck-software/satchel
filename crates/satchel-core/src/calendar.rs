@@ -21,6 +21,7 @@ mod ics;
 mod ics_series;
 mod outlook;
 pub mod reminders;
+pub mod schedule;
 pub mod series;
 pub(crate) mod vtimezone;
 pub(crate) mod zones;

@@ -1,0 +1,271 @@
+use std::sync::Mutex;
+
+use super::*;
+use crate::calendar::due::{claim_due, mark_delivered, DeliveryState};
+use crate::db::calendar::{CalendarEventWrite, CalendarRepository, EventFlags};
+
+async fn pool() -> SqlitePool {
+    crate::utils::crypto::seed_master_key_for_tests();
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::init(&pool).await.unwrap();
+    sqlx::query("INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, sync_state, color, is_active, created_at, updated_at) VALUES ('a', 'Me', 'me@example.com', 'imap', '{}', '', '{}', '', 1, 'now', 'now')").execute(&pool).await.unwrap();
+    pool
+}
+
+fn at(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+async fn put(
+    pool: &SqlitePool,
+    id: &str,
+    starts: DateTime<Utc>,
+    reminders: &str,
+    raw: Option<&str>,
+) {
+    let starts_at = due::stamp(starts);
+    let ends_at = due::stamp(starts + Duration::hours(1));
+    CalendarRepository::new(pool)
+        .upsert_event(CalendarEventWrite {
+            id,
+            account_id: "a",
+            uid: id,
+            title: id,
+            description: None,
+            location: None,
+            starts_at: &starts_at,
+            ends_at: &ends_at,
+            all_day: false,
+            attendees_json: "[]",
+            source: "local",
+            remote_href: None,
+            remote_etag: None,
+            collection_href: None,
+            raw_ics: raw,
+            flags: EventFlags::default(),
+            reminders_json: Some(reminders),
+            response_status: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// The system's pending list, as the platform code treats it.
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<Vec<(String, DateTime<Utc>)>>>,
+    refuse: bool,
+}
+
+impl Fake {
+    fn calls(&self) -> Vec<Vec<(String, DateTime<Utc>)>> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Alarms for Fake {
+    async fn replace(&self, plan: &[PlannedReminder]) -> Result<Handover, String> {
+        self.calls.lock().unwrap().push(
+            plan.iter()
+                .map(|planned| (planned.reminder.title.clone(), planned.fire_at))
+                .collect(),
+        );
+        Ok(if self.refuse {
+            Handover::Refused
+        } else {
+            Handover::Accepted
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_plan_covers_seven_days_soonest_first() {
+    let pool = pool().await;
+    let now = at("2026-12-08T09:00:00Z");
+    put(&pool, "past", at("2026-12-08T09:10:00Z"), "[15]", None).await;
+    put(&pool, "soon", at("2026-12-08T10:00:00Z"), "[15, 45]", None).await;
+    put(&pool, "edge", at("2026-12-15T09:15:00Z"), "[15]", None).await;
+    put(&pool, "beyond", at("2026-12-15T09:16:00Z"), "[15]", None).await;
+    // Four weeks ahead, but its reminder is due inside the window.
+    put(&pool, "early", at("2027-01-09T09:00:00Z"), "[40320]", None).await;
+
+    let plan = upcoming(&pool, now).await.unwrap();
+    let seen: Vec<_> = plan
+        .iter()
+        .map(|planned| (planned.reminder.event_id.as_str(), planned.reminder.minutes))
+        .collect();
+    assert_eq!(
+        seen,
+        [("soon", 45), ("soon", 15), ("early", 40320), ("edge", 15)]
+    );
+    let ids: std::collections::HashSet<_> = plan.iter().map(|planned| &planned.id).collect();
+    assert_eq!(ids.len(), plan.len());
+}
+
+#[tokio::test]
+async fn the_plan_keeps_the_soonest_sixty_four() {
+    let pool = pool().await;
+    let now = at("2026-12-08T09:00:00Z");
+    for index in 0..70 {
+        let starts = now + Duration::hours(2) + Duration::minutes(index);
+        put(&pool, &format!("e{index:02}"), starts, "[15]", None).await;
+    }
+    let plan = upcoming(&pool, now).await.unwrap();
+    assert_eq!(plan.len(), MAX_PENDING);
+    assert_eq!(plan[0].reminder.event_id, "e00");
+    assert_eq!(plan[63].reminder.event_id, "e63");
+}
+
+#[tokio::test]
+async fn a_series_is_planned_per_occurrence() {
+    let pool = pool().await;
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261001T100000Z\r\nDTEND:20261001T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:s\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    put(&pool, "s", at("2026-10-01T10:00:00Z"), "[15]", Some(raw)).await;
+    let plan = upcoming(&pool, at("2026-12-08T09:00:00Z")).await.unwrap();
+    assert_eq!(plan.len(), 7);
+    assert_eq!(plan[0].fire_at, at("2026-12-08T09:45:00Z"));
+    assert_eq!(plan[6].fire_at, at("2026-12-14T09:45:00Z"));
+}
+
+#[tokio::test]
+async fn edits_reschedule_and_deletes_cancel_and_nothing_is_resent_unchanged() {
+    let pool = pool().await;
+    let now = at("2026-12-08T09:00:00Z");
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-09T10:00:00Z"), "[15]", None).await;
+
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    assert_eq!(alarms.calls(), [[("e".into(), at("2026-12-09T09:45:00Z"))]]);
+
+    put(&pool, "e", at("2026-12-10T10:00:00Z"), "[15]", None).await;
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    assert_eq!(
+        alarms.calls()[1],
+        [("e".into(), at("2026-12-10T09:45:00Z"))]
+    );
+
+    sqlx::query("DELETE FROM calendar_events")
+        .execute(&pool)
+        .await
+        .unwrap();
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    assert_eq!(alarms.calls()[2], []);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM calendar_reminder_schedule")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn a_new_process_sends_even_an_empty_plan_to_drop_stale_requests() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    Scheduler::default()
+        .sync(&pool, &alarms, true, at("2026-12-08T09:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(alarms.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn the_worker_knows_what_the_system_already_holds() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    scheduler
+        .sync(&pool, &alarms, true, at("2026-12-08T09:00:00Z"))
+        .await
+        .unwrap();
+    // A later pass no longer lists the passed firing but must remember it.
+    scheduler
+        .sync(&pool, &alarms, true, at("2026-12-08T09:45:30Z"))
+        .await
+        .unwrap();
+
+    let due = claim_due(&pool, at("2026-12-08T09:46:00Z")).await.unwrap();
+    assert!(handed_over(&pool, &due[0]).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_moved_firing_is_not_mistaken_for_the_one_handed_over() {
+    let pool = pool().await;
+    let raw = |hour: &str| {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:s\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261208T100000Z\r\nDTSTART:20261208T{hour}0000Z\r\nDTEND:20261208T{hour}3000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    };
+    let first = raw("12");
+    put(&pool, "s", at("2026-12-01T10:00:00Z"), "[]", Some(&first)).await;
+    let alarms = Fake::default();
+    Scheduler::default()
+        .sync(&pool, &alarms, true, at("2026-12-08T09:00:00Z"))
+        .await
+        .unwrap();
+    // The occurrence moves earlier; its new reminder is already due.
+    let moved = raw("10");
+    put(&pool, "s", at("2026-12-01T10:00:00Z"), "[]", Some(&moved)).await;
+    let due = claim_due(&pool, at("2026-12-08T09:50:00Z")).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(!handed_over(&pool, &due[0]).await.unwrap());
+}
+
+#[tokio::test]
+async fn without_permission_everything_is_withdrawn() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    let now = at("2026-12-08T09:00:00Z");
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    scheduler.sync(&pool, &alarms, false, now).await.unwrap();
+    assert_eq!(alarms.calls()[1], []);
+    let due = claim_due(&pool, at("2026-12-08T09:46:00Z")).await.unwrap();
+    assert!(!handed_over(&pool, &due[0]).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_refused_handover_is_not_recorded_and_is_tried_again() {
+    let pool = pool().await;
+    let alarms = Fake {
+        refuse: true,
+        ..Fake::default()
+    };
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    let now = at("2026-12-08T09:00:00Z");
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    assert_eq!(alarms.calls().len(), 2);
+    let due = claim_due(&pool, at("2026-12-08T09:46:00Z")).await.unwrap();
+    assert!(!handed_over(&pool, &due[0]).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_shown_reminder_is_not_planned_and_the_first_confirmation_wins() {
+    let pool = pool().await;
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    let due = claim_due(&pool, at("2026-12-08T09:45:00Z")).await.unwrap();
+    for state in [DeliveryState::InApp, DeliveryState::Os] {
+        mark_delivered(&pool, &due[0], at("2026-12-08T09:45:01Z"), state)
+            .await
+            .unwrap();
+    }
+    let state: String = sqlx::query_scalar("SELECT delivery_state FROM calendar_reminder_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "in_app");
+    // A clock set back must not plan it again.
+    assert!(upcoming(&pool, at("2026-12-08T09:00:00Z"))
+        .await
+        .unwrap()
+        .is_empty());
+}

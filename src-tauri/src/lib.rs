@@ -400,7 +400,7 @@ pub fn run() {
             commands::server_rules::spawn_api_rules_worker(pool.clone(), state.queue.clone());
             sync::maintenance::spawn_followup_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_task_reminder_worker(pool.clone(), app_handle.clone());
-            sync::maintenance::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
+            sync::calendar_reminders::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_webhook_worker(pool.clone());
 
             // Bridge AppEvent -> Tauri events for the frontend.
@@ -855,6 +855,9 @@ pub fn run() {
             commands::categories::set_thread_priority,
             commands::categories::set_sender_preference,
             commands::categories::get_sender_preference,
+            commands::calendar_reminders::confirm_calendar_reminder_shown,
+            commands::calendar_reminders::notification_permission_status,
+            commands::calendar_reminders::open_notification_settings,
             commands::calendar::respond_to_invite,
             commands::calendar::list_invites,
             commands::calendar::list_calendar_events,
@@ -1046,6 +1049,7 @@ pub fn run() {
             // and the frontend re-syncs when it hears this.
             #[cfg(mobile)]
             if let tauri::RunEvent::Resumed = event {
+                sync::calendar_reminders::nudge();
                 let _ = app.emit("mobile:resumed", ());
             }
             // Quitting used to end the process outright, so up to ten seconds

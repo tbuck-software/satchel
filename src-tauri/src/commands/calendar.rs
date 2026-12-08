@@ -13,6 +13,7 @@ pub use crate::db::calendar::{
 use crate::email::calendar::{
     build_invite_reply_ics, extract_ics_block, is_invitation_method, parse_invite,
 };
+use crate::sync::calendar_reminders::nudge;
 use crate::sync::outbox::build_send_action;
 use crate::AppState;
 
@@ -245,6 +246,7 @@ pub async fn create_calendar_event(
         },
     )
     .await
+    .inspect(|_| nudge())
     .map_err(Into::into)
 }
 
@@ -257,6 +259,7 @@ pub async fn delete_calendar_event(
 ) -> CommandResult<()> {
     satchel_core::calendar::delete_event(pool.inner(), &state.queue, &id, scope)
         .await
+        .inspect(|_| nudge())
         .map_err(Into::into)
 }
 
@@ -269,6 +272,7 @@ pub async fn respond_to_calendar_event(
 ) -> CommandResult<CalendarEventDto> {
     satchel_core::calendar::respond_to_event(pool.inner(), &id, &response)
         .await
+        .inspect(|_| nudge())
         .map_err(Into::into)
 }
 
@@ -278,7 +282,9 @@ pub async fn respond_to_invite(
     pool: tauri::State<'_, SqlitePool>,
     input: InviteResponse,
 ) -> CommandResult<()> {
-    queue_invite_response(state.inner(), pool.inner(), input).await
+    queue_invite_response(state.inner(), pool.inner(), input)
+        .await
+        .inspect(|_| nudge())
 }
 
 /// Persist one logical RSVP for background delivery. The deterministic queue
@@ -454,6 +460,7 @@ pub async fn sync_google_calendar(
         ))
     })
     .await
+    .inspect(|_| nudge())
 }
 
 /// Mirror the calendars of every active Outlook account (or one account)
@@ -467,7 +474,7 @@ pub async fn sync_outlook_calendar(
     let accounts = AccountRepository::new(pool.inner())
         .list_active_outlook_calendar_accounts(account_id.as_deref())
         .await?;
-    Ok(sync_calendar_accounts(
+    let summary = sync_calendar_accounts(
         pool.inner(),
         accounts,
         "backend.errors.outlookCalendarSyncFailed",
@@ -477,7 +484,9 @@ pub async fn sync_outlook_calendar(
             ))
         },
     )
-    .await)
+    .await;
+    nudge();
+    Ok(summary)
 }
 
 type CalendarSyncFuture<'a> = Pin<Box<dyn Future<Output = Result<usize, String>> + Send + 'a>>;
