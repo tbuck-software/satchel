@@ -116,7 +116,9 @@ export interface ThreadPersistenceSurface {
   ensureThreadLoaded(threadId: string, options?: EnsureThreadLoadedOptions): Promise<ThreadLoadResult>;
   /** Bring back rows an earlier move or trim took out of the list: one fetch, one publication. */
   /** One fetch for the ids the list lacks; `refreshLoaded` re-reads the loaded ones in the same call. */
-  ensureThreadsLoaded(threadIds: readonly string[], options?: { refreshLoaded?: boolean }): Promise<void>;
+  /** False when the rows could not be read: writes kept overlapping, or the request failed. */
+  ensureThreadsLoaded(threadIds: readonly string[], options?: { refreshLoaded?: boolean }): Promise<boolean>;
+  whenListWritesQuiet(): Promise<void>;
   releaseRetainedThread(threadId: string): void;
   setPriority(threadId: string, priority: Thread['priority']): Promise<void>;
   setThreadsMuted(threadIds: string[], muted: boolean): Promise<void>;
@@ -283,13 +285,13 @@ export function createThreadPersistence({
   async function ensureThreadsLoaded(
     threadIds: readonly string[],
     { refreshLoaded = false }: { refreshLoaded?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const wanted = [...new Set(threadIds)].filter(Boolean);
-    if (!backendCommandsAvailable()) return;
+    if (!backendCommandsAvailable()) return true;
     try {
       const loadedAtStart = new Set(wanted.filter((id) => collection.find(id)));
       const missing = refreshLoaded ? wanted : wanted.filter((id) => !loadedAtStart.has(id));
-      if (missing.length === 0) return;
+      if (missing.length === 0) return true;
       // Asking for a row again undoes an earlier removal of it. A write that touches the
       // rows meanwhile makes the read repeat; a removal keeps them out.
       collection.touch(missing, false);
@@ -328,12 +330,12 @@ export function createThreadPersistence({
       };
       // Writes outlasting the deadline: ask once more when they settle, so the reveal is not lost.
       const fetch = () => listReader().read(() => backendGetThreads(missing), options);
-      if (!await fetch()) {
-        if (listWrites > 0) await waitForListWrites(2 ** 31 - 1);
-        await fetch();
-      }
+      if (await fetch()) return true;
+      if (listWrites > 0) await waitForListWrites(2 ** 31 - 1);
+      return Boolean(await fetch());
     } catch {
       // A row that cannot be fetched is the caller's fallback to handle.
+      return false;
     }
   }
 
@@ -394,6 +396,16 @@ export function createThreadPersistence({
       const settle = () => { clearTimeout(timer); resolve(true); };
       listWriteWaiters.push(settle);
     });
+  }
+
+  /** Resolves once no list write has run for a full second. */
+  async function whenListWritesQuiet(): Promise<void> {
+    for (;;) {
+      if (listWrites > 0) await waitForListWrites(2 ** 31 - 1);
+      const version = listRevision;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      if (version === listRevision && listWrites === 0) return;
+    }
   }
 
   function listReader() {
@@ -1278,6 +1290,7 @@ export function createThreadPersistence({
       hasPreviousThreads,
       ensureThreadLoaded,
       ensureThreadsLoaded,
+      whenListWritesQuiet,
       releaseRetainedThread,
       setPriority,
       setThreadsMuted,

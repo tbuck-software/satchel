@@ -95,7 +95,10 @@ export function useThreadActions() {
 
   async function restorePlace(threadIds: string[], refreshLoaded = false) {
     let ids = [...new Set(threadIds)];
-    if (refreshLoaded || ids.some((id) => !threads.find(id))) await threads.ensureThreadsLoaded(ids, { refreshLoaded });
+    if ((refreshLoaded || ids.some((id) => !threads.find(id)))
+      && await threads.ensureThreadsLoaded(ids, { refreshLoaded }) === false) {
+      offerRestoreRetry(ids);
+    }
     // A read a write overtook may not have brought every row back: only select what exists.
     ids = ids.filter((id) => threads.find(id));
     const [first] = ids;
@@ -113,6 +116,32 @@ export function useThreadActions() {
     if (route?.name === 'thread') {
       await router?.replace({ name: 'thread', params: { id: first } });
     }
+  }
+
+  /**
+   * The restore itself stands; only the list could not be read. Offers a retry
+   * and makes one of its own once writes go quiet, without moving the cursor:
+   * by then the reader may be somewhere else.
+   */
+  function offerRestoreRetry(ids: string[]) {
+    const reload = (wanted: string[]) => threads.ensureThreadsLoaded(wanted, { refreshLoaded: true });
+    const retry = async (items: unknown[]) => {
+      const wanted = items as string[];
+      if (await reload(wanted) === false) return false;
+      await restorePlace(wanted);
+      return true;
+    };
+    const toastId = toast.warning(t('thread.result.restoreNotShown'), {
+      timeout: 30_000,
+      action: {
+        label: t('common.retry'),
+        handler: () => retry(ids),
+        batch: { key: 'restore:reload', items: ids, handler: retry },
+      },
+    });
+    void threads.whenListWritesQuiet()
+      .then(() => reload(ids))
+      .then((loaded) => { if (loaded !== false) toast.dismiss(toastId); });
   }
 
   async function restoreStatesNow(snapshot: StateSnapshot[], reveal = true) {

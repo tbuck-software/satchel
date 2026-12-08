@@ -630,6 +630,39 @@ describe('list reads and writes in flight', () => {
     expect(threads.find('p')).toBeDefined();
   });
 
+  it('reports that it gave up while writes keep arriving, and when they go quiet', async () => {
+    vi.useFakeTimers();
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+    await threads.load();
+    // Every read is overtaken by another write until the writes stop.
+    let busy = true;
+    vi.mocked(backendGetThreads).mockReset().mockImplementation(async () => {
+      if (busy) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await threads.trackListWrite(async () => {}, ['a']);
+      }
+      return [row('p', B)] as never;
+    });
+
+    const restoring = threads.ensureThreadsLoaded(['p']);
+    let quiet = false;
+    void threads.whenListWritesQuiet().then(() => { quiet = true; });
+    await vi.advanceTimersByTimeAsync(500);
+    await threads.trackListWrite(async () => {}, ['a']);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(quiet).toBe(false);
+    await vi.advanceTimersByTimeAsync(11_000);
+
+    await expect(restoring).resolves.toBe(false);
+    expect(threads.find('p')).toBeUndefined();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quiet).toBe(true);
+    await expect(threads.ensureThreadsLoaded(['p'])).resolves.toBe(true);
+    expect(threads.find('p')).toBeDefined();
+  });
+
   it('does not let an older targeted fetch overwrite a newer one', async () => {
     const threads = useThreadsStore();
     listThreads.mockResolvedValueOnce(page([row('a', A), row('r', B)], { id: 'r' }, true) as never);
