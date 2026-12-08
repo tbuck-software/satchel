@@ -79,7 +79,8 @@ export interface ShareTargetDependencies {
  * The native queue is the only copy. A share is peeked, opened, and only then
  * acknowledged, so a draft that cannot be saved or a question nobody answered
  * leaves it at the head until another share arrives or the composer closes;
- * resume and focus do not ask about it again. Nothing waits in the WebView.
+ * resume and focus ask again only when the queue holds something new. Nothing
+ * waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
   /** Tokens already opened in this process; a failed ack must not open them twice. */
@@ -116,17 +117,20 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return true;
   }
 
-  /** The head the composer last refused. */
-  let held: string | null = null;
+  /** The head the composer last refused, and what was queued then. */
+  let held: { token: string; queued: Set<string> } | null = null;
+  const unchanged = (shared: BackendSharedContent) =>
+    held?.token === shared.token && shared.queued.every((token) => held?.queued.has(token));
 
   async function drain(retryHeld: boolean): Promise<void> {
     for (;;) {
       const shared = await backendTakePendingShare();
-      if (!shared || (!retryHeld && shared.token === held)) return;
+      if (!shared || (!retryHeld && unchanged(shared))) return;
       if (!(await place(shared))) {
-        held = shared.token;
+        held = { token: shared.token, queued: new Set(shared.queued) };
         return;
       }
+      held = null;
       try {
         await backendAckPendingShare(shared.token);
       } catch (error) {
