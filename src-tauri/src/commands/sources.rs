@@ -610,22 +610,24 @@ where
     })
 }
 
-/// Whether the document is an RSS, Atom or RDF feed, whatever its entry
-/// count: a feed that has not published yet is still a feed.
+/// Whether the document's root element is RSS, Atom or RDF, whatever its entry
+/// count: a feed that has not published yet is still a feed. Comments and
+/// markup further down never count.
 fn is_feed_document(xml: &str) -> bool {
-    let head: String = xml
-        .chars()
-        .take(64 * 1024)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    ["<rss", "<feed", "<rdf:rdf"].iter().any(|tag| {
-        head.match_indices(tag).any(|(at, _)| {
-            matches!(
-                head.as_bytes().get(at + tag.len()),
-                Some(b' ' | b'>' | b'\t' | b'\r' | b'\n' | b'/')
-            )
-        })
-    })
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(element) | Event::Empty(element)) => {
+                let name = element.local_name().into_inner();
+                return ["rss", "feed", "rdf"]
+                    .iter()
+                    .any(|root| name.eq_ignore_ascii_case(root));
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// The feed's own title: the first `<title>` before the first item.
@@ -1653,6 +1655,26 @@ fn stable_key(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_feed_root_makes_a_document_a_feed() {
+        assert!(is_feed_document(
+            r#"<?xml version="1.0"?><rss version="2.0"><channel/></rss>"#
+        ));
+        assert!(is_feed_document(
+            "<!-- hi --><feed xmlns=\"http://www.w3.org/2005/Atom\"/>"
+        ));
+        assert!(is_feed_document("<rdf:RDF xmlns:rdf=\"x\"></rdf:RDF>"));
+        // An HTML page that quotes a feed in a comment or a code sample is not one.
+        assert!(!is_feed_document(
+            "<!doctype html><html><body><!-- <rss version=\"2.0\"> --><pre>&lt;feed&gt;</pre></body></html>"
+        ));
+        assert!(!is_feed_document(
+            "<html><head><link rel=\"alternate\"></head></html>"
+        ));
+        assert!(!is_feed_document("not xml at all"));
+    }
+
     #[tokio::test]
     async fn source_ingest_sanitizes_html_and_keeps_original() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
