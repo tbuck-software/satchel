@@ -13,6 +13,9 @@ pub const IMAP_UID_EXPUNGE_UNSUPPORTED: &str = "backend.errors.imapUidExpungeUns
 pub const IMAP_MOVE_COPY_REFUSED: &str = "backend.errors.imapMoveCopyRefused";
 
 /// Replaying an IMAP COPY may duplicate messages in the destination.
+/// The source folder's UIDVALIDITY moved since the move was queued: its UIDs
+/// may name other messages now, so no retry can make the move safe.
+pub const IMAP_SOURCE_GENERATION_CHANGED: &str = "backend.errors.imapSourceGenerationChanged";
 pub const IMAP_MOVE_COPY_NEEDS_REVIEW: &str = "backend.errors.imapMoveCopyNeedsReview";
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -335,7 +338,8 @@ fn is_token_char(byte: u8) -> bool {
 }
 
 /// Config refusals no retry can change.
-const PERMANENT_CONFIG_KEYS: [&str; 3] = [
+const PERMANENT_CONFIG_KEYS: [&str; 4] = [
+    IMAP_SOURCE_GENERATION_CHANGED,
     crate::providers::security::PLAINTEXT_REFUSED_KEY,
     crate::providers::security::CONTRADICTION_KEY,
     "backend.errors.pop3PlaintextRejected",

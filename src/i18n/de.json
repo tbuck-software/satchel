@@ -359,6 +359,7 @@
       "imapMoveCopyRefused": "Der Server hat das Kopieren dieser Nachrichten abgelehnt. Prüfe den Zielordner in Webmail und versuche es erneut.",
       "imapMutationInvalidRef": "Die Nachrichtenkennung ist unvollständig. Synchronisiere den Ordner vor dem nächsten Versuch.",
       "imapPresetLoginRejected": "{provider} wurde erkannt, hat die Anmeldung aber abgelehnt. Prüfe, ob IMAP freigeschaltet ist oder ein App-Passwort benötigt wird.",
+      "imapSourceGenerationChanged": "Der Quellordner hat sich auf dem Server geändert, seit dieses Verschieben eingereiht wurde. Es wurde nicht ausgeführt. Synchronisiere den Ordner und verschiebe die Nachrichten erneut.",
       "imapUidExpungeUnsupported": "Dieser Server kann ausgewählte Nachrichten nicht sicher löschen. Nutze Webmail oder frage deinen Anbieter nach UIDPLUS oder IMAP4rev2.",
       "imapUidValidityChanged": "Ordner „{folder}“ wurde auf dem Server geändert. Synchronisiere ihn vor dem nächsten Versuch.",
       "imapUidValidityMissing": "Die Kennung von „{folder}“ ist unbestätigt. Synchronisiere den Ordner vor dem nächsten Versuch.",

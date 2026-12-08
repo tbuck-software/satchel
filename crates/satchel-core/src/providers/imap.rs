@@ -276,14 +276,26 @@ fn collect_copyuid<'a>(
             })
             .collect()
     }
+    // The allowance is the whole command's: several responses together may
+    // not name more pairs than the request had UIDs.
+    let start = receipt.copies.len();
+    let mut seen = 0u64;
+    let mut spoiled = false;
     move |response| {
         let code = match response {
             Response::Data { code, .. } | Response::Done { code, .. } => code,
             _ => return,
         };
+        if spoiled {
+            return;
+        }
         if let Some(ResponseCode::CopyUid(uidvalidity, sources, targets)) = code {
             let (source_count, target_count) = (count(sources), count(targets));
-            if source_count != target_count || source_count > limit as u64 {
+            seen = seen.saturating_add(source_count);
+            if source_count != target_count || seen > limit as u64 {
+                // An inconsistent command's receipt is discarded whole.
+                spoiled = true;
+                receipt.copies.truncate(start);
                 return;
             }
             let (sources, targets) = (expand(sources), expand(targets));
@@ -8867,6 +8879,8 @@ Content-Type: text/html\r\n\r\n\
         for reply in [
             "* OK [COPYUID 38505 1:4000000000 1:4000000000] Moved\r\n",
             "* OK [COPYUID 38505 7,9:10 304,319] Moved\r\n",
+            // Each answer is within the request; together they are not.
+            "* OK [COPYUID 38505 7:8 304:305] a\r\n* OK [COPYUID 38505 9:10 306:307] b\r\n",
         ] {
             let (mut session, server) = scripted_mailbox(vec![(
                 "UID MOVE 7,9:10 \"Target\"".into(),

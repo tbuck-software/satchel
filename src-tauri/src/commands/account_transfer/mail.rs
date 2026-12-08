@@ -80,9 +80,19 @@ fn portable(provider: &str, source: &Value) -> CommandResult<Value> {
     config.extend(fields(incoming, FLAT_SMTP));
     let mut result = Map::new();
     result.insert(provider.to_owned(), Value::Object(config));
-    if let Some(smtp) = source.get("smtp").or_else(|| incoming.get("smtp")) {
-        check_security(smtp, "tls", "security")?;
-        result.insert("smtp".into(), Value::Object(fields(smtp, CONNECTION)));
+    // The provider reads each SMTP field from the root `smtp` first, then from
+    // the incoming block's own `smtp`: merge field by field in that order.
+    let mut smtp = Map::new();
+    for block in [incoming.get("smtp"), source.get("smtp")]
+        .into_iter()
+        .flatten()
+        .filter(|block| block.is_object())
+    {
+        check_security(block, "tls", "security")?;
+        smtp.extend(fields(block, CONNECTION));
+    }
+    if !smtp.is_empty() {
+        result.insert("smtp".into(), Value::Object(smtp));
     }
     // The provider merges the blocks (nested over inline over flat); only the
     // merged config says whether the settings contradict each other.
@@ -170,6 +180,15 @@ mod tests {
         );
         assert_eq!(portable("gmail", &input).unwrap(), json!({}));
         assert!(portable("script", &input).is_err());
+    }
+
+    #[test]
+    fn root_and_inline_smtp_blocks_merge_field_by_field() {
+        let input = json!({"imap":{"host":"h","password":"p","smtp":{"security":"implicit","port":465}},"smtp":{"port":2525}});
+        assert_eq!(
+            portable("imap", &input).unwrap()["smtp"],
+            json!({"security":"implicit","port":2525})
+        );
     }
 
     #[test]

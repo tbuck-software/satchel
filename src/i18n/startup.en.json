@@ -231,6 +231,7 @@
       "imapMoveCopyRefused": "The server refused to copy these messages. Check the destination folder in webmail and retry.",
       "imapMutationInvalidRef": "The message ID is incomplete. Sync the folder before retrying.",
       "imapPresetLoginRejected": "{provider} was detected but rejected the login. Check whether IMAP is enabled or an app password is required.",
+      "imapSourceGenerationChanged": "The source folder changed on the server since this move was queued, so it was not carried out. Sync the folder and move the messages again.",
       "imapUidExpungeUnsupported": "This server cannot delete selected messages safely. Use webmail or ask your provider for UIDPLUS or IMAP4rev2.",
       "imapUidValidityChanged": "Folder \"{folder}\" changed on the server. Sync the folder before retrying.",
       "imapUidValidityMissing": "Cannot verify folder \"{folder}\". Sync the folder before retrying.",

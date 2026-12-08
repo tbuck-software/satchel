@@ -118,23 +118,6 @@ async fn stop_account_within(entry: ActiveAccount, grace: Duration) {
     }
 }
 
-/// Stop every supervisor at once: all are signalled first, so the grace is
-/// shared rather than paid per account.
-async fn stop_all_within(active: &ActiveAccounts, grace: Duration) {
-    let entries: Vec<ActiveAccount> = active
-        .lock()
-        .await
-        .drain()
-        .map(|(_, entry)| entry)
-        .collect();
-    futures::future::join_all(
-        entries
-            .into_iter()
-            .map(|entry| stop_account_within(entry, grace)),
-    )
-    .await;
-}
-
 impl Drop for ConsumerTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -201,10 +184,15 @@ impl IdleControl {
         (Self { sender, active }, receiver)
     }
 
-    /// Signal every supervisor to end its IDLE and log out, and wait for them
-    /// no longer than `deadline` in total; stragglers are aborted.
-    pub async fn shutdown_all(&self, deadline: Duration) {
-        let _ = tokio::time::timeout(deadline, stop_all_within(&self.active, deadline)).await;
+    /// Ask every supervisor to end its IDLE and log out, without waiting.
+    /// LOGOUT is best effort: it happens only if it finishes before the
+    /// process does, and the server times the connection out otherwise.
+    pub fn signal_all(&self) {
+        if let Ok(active) = self.active.try_lock() {
+            for entry in active.values() {
+                let _ = entry.shutdown.send(true);
+            }
+        }
     }
 
     pub fn add_account(&self, id: impl Into<String>) {
@@ -902,15 +890,15 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
     #[tokio::test]
-    async fn shutting_down_all_supervisors_is_bounded_by_one_deadline() {
+    async fn the_exit_signal_reaches_every_supervisor() {
         let (control, _commands) = IdleControl::test_channel();
+        let mut stops = Vec::new();
         for id in ["a", "b", "c"] {
-            let (entry, _stop) = active(std::future::pending());
+            let (entry, stop) = active(std::future::pending());
             control.active.lock().await.insert(id.into(), entry);
+            stops.push(stop);
         }
-        let started = tokio::time::Instant::now();
-        control.shutdown_all(Duration::from_millis(200)).await;
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(control.active.lock().await.is_empty());
+        control.signal_all();
+        assert!(stops.iter().all(|stop| *stop.borrow()));
     }
 }

@@ -257,7 +257,9 @@ pub(crate) async fn validate_imap_source_generations(
 ) -> crate::sync::errors::SyncResult<()> {
     let current_generations = snapshot_imap_source_generations(pool, account_id, refs).await?;
     if !source_generations_match(refs, expected_generations, &current_generations) {
-        return Err("IMAP source folder UIDVALIDITY changed; refusing stale blocked move".into());
+        return Err(crate::sync::errors::SyncError::Permanent(
+            satchel_core::sync::errors::IMAP_SOURCE_GENERATION_CHANGED.into(),
+        ));
     }
     Ok(())
 }

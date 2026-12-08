@@ -1010,12 +1010,10 @@ pub fn run() {
                 }
             }
             if matches!(&event, tauri::RunEvent::Exit) {
-                // Let each IDLE end with DONE and LOGOUT; quitting waits at
-                // most this long for all of them together.
+                // Best effort and never waited for: a LOGOUT that does not
+                // finish before the process ends is timed out by the server.
                 if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
-                    tauri::async_runtime::block_on(
-                        idle.shutdown_all(std::time::Duration::from_secs(2)),
-                    );
+                    idle.signal_all();
                 }
                 app.state::<AppState>().delivery_reconciler.shutdown();
             }

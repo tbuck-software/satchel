@@ -1465,19 +1465,19 @@ fn read_security(block: Option<&serde_json::Value>, key: &str) -> Option<MailSec
 
 fn stated_security(provider: &str, config: &serde_json::Value) -> ConnectionSecurity {
     let incoming = incoming_pointer(provider, config);
-    let smtp = smtp_pointer(incoming, config);
     let incoming_block = if incoming.is_empty() {
         Some(config)
     } else {
         config.pointer(incoming)
     };
+    // The provider's order for SMTP: root block, then the incoming block's own
+    // `smtp`, then the flat key.
+    let smtp_security = read_security(config.pointer("/smtp"), "security")
+        .or_else(|| read_security(config.pointer(&format!("{incoming}/smtp")), "security"))
+        .or_else(|| read_security(incoming_block, "smtp_security"));
     ConnectionSecurity {
         incoming: read_security(incoming_block, "security"),
-        smtp: if smtp.is_empty() {
-            read_security(incoming_block, "smtp_security")
-        } else {
-            read_security(config.pointer(&smtp), "security")
-        },
+        smtp: smtp_security,
     }
 }
 
@@ -1538,6 +1538,23 @@ fn config_with_security(
     };
     if !pop3_without_smtp {
         apply(&mut value, smtp_target, smtp_key, tls_key, security.smtp)?;
+        if security.smtp.is_none() {
+            // Automatic: no explicit mode may survive in any place the
+            // provider would inherit one from.
+            for place in [format!("{incoming}/smtp"), "/smtp".to_string()] {
+                if let Some(block) = value.pointer_mut(&place).and_then(|b| b.as_object_mut()) {
+                    block.remove("security");
+                }
+            }
+            let owner = if incoming.is_empty() {
+                Some(&mut value)
+            } else {
+                value.pointer_mut(incoming)
+            };
+            if let Some(block) = owner.and_then(serde_json::Value::as_object_mut) {
+                block.remove("smtp_security");
+            }
+        }
         if security.smtp.is_some() {
             // The provider falls back through every one of these for `tls`;
             // a stale `false` in a lower one would contradict the new mode.
@@ -2869,5 +2886,27 @@ mod tests {
         .unwrap();
         crate::providers::imap::ImapProvider::from_account_config(&out, "u")
             .expect("the merged config must resolve");
+    }
+    #[test]
+    fn automatic_clears_an_explicit_mode_in_every_place_it_is_inherited_from() {
+        let config = r#"{"imap":{"host":"h","password":"p","smtp_security":"implicit"},"smtp":{"host":"s","security":"implicit"}}"#;
+        let stated: serde_json::Value = serde_json::from_str(config).unwrap();
+        assert_eq!(
+            stated_security("imap", &stated).smtp,
+            Some(MailSecurity::Implicit)
+        );
+        let out = config_with_security(
+            "imap",
+            config,
+            ConnectionSecurity {
+                incoming: None,
+                smtp: None,
+            },
+        )
+        .unwrap();
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(stated_security("imap", &out).smtp, None);
+        assert!(out["smtp"].get("security").is_none());
+        assert!(out["imap"].get("smtp_security").is_none());
     }
 }
