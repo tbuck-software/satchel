@@ -1948,7 +1948,7 @@
       "noSubject": "(ohne Betreff)",
       "read": "Gelesen",
       "reply": "Antworten",
-      "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Sie liegt in deinen Entwürfen.",
+      "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
       "replyDraftTitle": "Antwort als Entwurf gespeichert",
       "replyPlaceholder": "Deine Antwort",
       "replySend": "Senden",

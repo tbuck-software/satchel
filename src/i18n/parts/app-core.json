@@ -557,7 +557,7 @@
         "replySend": "Senden",
         "replyPlaceholder": "Deine Antwort",
         "replyDraftTitle": "Antwort als Entwurf gespeichert",
-        "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Sie liegt in deinen Entwürfen.",
+        "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
         "sendFailed": "Mail konnte nicht gesendet werden",
         "summary": "{count} neue E-Mails",
         "syncing": "Inhalte werden synchronisiert",

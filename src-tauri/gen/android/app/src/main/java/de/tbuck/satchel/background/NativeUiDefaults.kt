@@ -84,7 +84,7 @@ object NativeUiDefaults {
     "notification_reply_subject_fallback" to "Antwort",
     "notification_reply_placeholder" to "Deine Antwort",
     "notification_reply_draft_title" to "Antwort als Entwurf gespeichert",
-    "notification_reply_draft_message" to "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Sie liegt in deinen Entwürfen.",
+    "notification_reply_draft_message" to "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
     "notification_summary" to "{count} neue E-Mails",
     "notification_background_sync_channel" to "Hintergrund-Synchronisierung",
     "notification_background_sync_description" to "Hält die Verbindung für neue E-Mails offen",
