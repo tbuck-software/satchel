@@ -1304,15 +1304,15 @@ impl<'a> BulkMove<'a> {
             .await
             .map_err(|e| e.to_string())?;
         }
-        let committed = |ids: Vec<String>, state: &str| {
-            ids.into_iter().map(move |thread_id| CommittedThread {
-                thread_id,
-                workflow_state: state.to_string(),
-                snooze_until: None,
-            })
-        };
-        self.receipt.committed.extend(committed(to_inbox, "inbox"));
-        self.receipt.committed.extend(committed(to_done, "done"));
+        for (ids, state) in [(to_inbox, "inbox"), (to_done, "done")] {
+            self.receipt
+                .committed
+                .extend(ids.into_iter().map(|thread_id| CommittedThread {
+                    thread_id,
+                    workflow_state: state.to_string(),
+                    snooze_until: None,
+                }));
+        }
         crate::db::threads::refresh_thread_projections_batch_tx(tx, &refresh, now)
             .await
             .map_err(|e| e.to_string())
