@@ -1033,6 +1033,31 @@ pub struct ImapProvider {
     /// How far back history is kept with its body, in days. `None` keeps all.
     pub body_window_days: Option<u32>,
     rejection: super::traits::CredentialRejection,
+    idle_gauge: Option<IdleGauge>,
+}
+
+/// Counts the IDLE connections that still owe their server a LOGOUT.
+#[derive(Debug, Clone, Default)]
+pub struct IdleGauge(Arc<std::sync::atomic::AtomicUsize>);
+
+impl IdleGauge {
+    pub fn is_idle(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == 0
+    }
+
+    /// One connection counts until the returned guard drops.
+    pub fn open(&self) -> IdleConnection {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        IdleConnection(self.clone())
+    }
+}
+
+pub struct IdleConnection(IdleGauge);
+
+impl Drop for IdleConnection {
+    fn drop(&mut self) {
+        (self.0).0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// How much history a fresh account keeps in full.
@@ -1624,7 +1649,13 @@ impl ImapProvider {
             }),
             body_window_days: configured_body_window_days(config_json),
             rejection: Default::default(),
+            idle_gauge: None,
         })
+    }
+
+    /// Report this provider's IDLE connections to `gauge`.
+    pub fn track_idle(&mut self, gauge: IdleGauge) {
+        self.idle_gauge = Some(gauge);
     }
 
     pub async fn test_smtp_connection(&self) -> Result<(), String> {
@@ -3598,6 +3629,8 @@ impl MailProvider for ImapProvider {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> crate::sync::errors::SyncResult<()> {
         let mut reconnect = IdleReconnectBackoff::default();
+        // Held while a connection is up, so quit knows whom to wait for.
+        let mut _open = None;
         // One connection serves every round: IDLE is ended with DONE and
         // issued again on the same session. Only a failed round drops it.
         let mut live: Option<async_imap::Session<TlsStream<TcpStream>>> = None;
@@ -3624,6 +3657,7 @@ impl MailProvider for ImapProvider {
                         let _ = timeout(Self::op_timeout(), session.logout()).await;
                         return Err("imap IDLE unavailable: server does not advertise IDLE".into());
                     }
+                    _open = self.idle_gauge.as_ref().map(IdleGauge::open);
                     session
                 }
             };
@@ -3670,6 +3704,10 @@ impl MailProvider for ImapProvider {
                 return Ok(());
             }
 
+            if live.is_none() {
+                _open = None;
+            }
+
             // Fire the callback after every round, not only on a server event:
             // mail that arrived while the connection was down (laptop standby, Wi-Fi
             // change) would otherwise stay invisible until the next push.
@@ -3679,7 +3717,11 @@ impl MailProvider for ImapProvider {
             // Only a round the connection did not survive backs off; mail
             // arriving seconds into a round is a healthy round.
             let delay = reconnect.after_round(healthy);
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                // The loop top logs the kept session out.
+                Ok(_) = shutdown.wait_for(|stop| *stop) => continue,
+            }
             if delay > IDLE_RECONNECT_BASE {
                 // Mail delivered during the wait raises no IDLE event on
                 // the next connection; only a sync sees it.

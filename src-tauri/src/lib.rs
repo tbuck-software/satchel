@@ -1078,13 +1078,14 @@ pub fn run() {
                     api.prevent_exit();
                 }
             }
+            // Every quit ends here, including ⌘Q, which skips `ExitRequested`.
             if matches!(&event, tauri::RunEvent::Exit) {
-                // Best effort and never waited for: a LOGOUT that does not
-                // finish before the process ends is timed out by the server.
-                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
-                    idle.signal_all();
-                }
                 app.state::<AppState>().delivery_reconciler.shutdown();
+                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+                    if !idle.log_out_within(sync::idle::QUIT_LOGOUT_BUDGET) {
+                        tracing::debug!("quit before every IDLE connection logged out");
+                    }
+                }
             }
         });
 }
