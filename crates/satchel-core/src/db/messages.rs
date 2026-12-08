@@ -18,7 +18,9 @@ pub use reads::{
     MessagePreviewRecord, MessageReadError, MessageReadRecord, MessageReadRepository,
     MessageSourceRecord, UnsubscribeHeaders,
 };
-use search_pred::{parse_search_query, push_branch_filters, uses_cc, ParsedSearchQuery, Pred};
+use search_pred::{
+    parse_search_query, push_branch_filters, resolve_accounts, uses_cc, ParsedSearchQuery, Pred,
+};
 pub use search_pred::{remote_search_query, RemoteAccount, RemoteDialect};
 pub use sent::{
     ReplyThreadContext, SentAttachmentMetadata, SentMessageError, SentMessageRecord,
@@ -173,6 +175,7 @@ impl<'a> MessageSearchRepository<'a> {
             .iter()
             .map(|branch| parse_search_query(branch))
             .collect();
+        resolve_accounts(self.pool, &mut branches).await?;
         if branches.len() > 1 {
             branches.retain(branch_is_usable);
         }
@@ -252,6 +255,7 @@ impl<'a> MessageSearchRepository<'a> {
                 }
             }
         }
+        resolve_accounts(pool, &mut branches).await?;
         if branches.len() > 1 {
             branches.retain(branch_is_usable);
         }

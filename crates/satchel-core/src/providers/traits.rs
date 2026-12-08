@@ -64,6 +64,13 @@ pub fn normalize_list_id(value: &str) -> Option<String> {
     (!inner.is_empty() && inner.len() <= 255).then_some(inner)
 }
 
+/// The normalized `List-Id` of a raw header block.
+pub fn list_id_from_headers(headers: &str) -> Option<String> {
+    super::imap::parse_header_value(headers, "List-Id")
+        .as_deref()
+        .and_then(normalize_list_id)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageEnvelope {
     pub remote_id: String,

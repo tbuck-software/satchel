@@ -480,9 +480,7 @@ fn list_id_block<'c>(
         .fetch_all(&mut *connection)
         .await?;
         for (rowid, headers) in rows {
-            let list_id = crate::providers::imap::parse_header_value(&headers, "List-Id")
-                .as_deref()
-                .and_then(crate::providers::traits::normalize_list_id);
+            let list_id = crate::providers::traits::list_id_from_headers(&headers);
             if let Some(list_id) = list_id {
                 sqlx::query("UPDATE messages SET list_id = ? WHERE rowid = ?")
                     .bind(list_id)

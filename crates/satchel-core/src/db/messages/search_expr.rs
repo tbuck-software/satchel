@@ -15,8 +15,12 @@ const MAX_DEPTH: usize = 8;
 pub(super) enum Tok {
     Atom(String),
     Or,
-    Open { negated: bool },
+    Open {
+        negated: bool,
+    },
     Close,
+    /// A `)` with nothing left to close, right behind a real one: `(a OR b))`.
+    Stray,
 }
 
 /// Splits into atoms, `OR` and group delimiters. A `(` only opens a group at
@@ -53,6 +57,13 @@ pub(super) fn lex(raw: &str) -> Vec<Tok> {
                 closes += 1;
             }
         }
+        let mut strays = 0;
+        if closes > 0 && rest.matches('"').count() % 2 == 0 {
+            while rest.ends_with(')') && !rest.contains('(') {
+                rest = &rest[..rest.len() - 1];
+                strays += 1;
+            }
+        }
         if !rest.is_empty() {
             out.push(Tok::Atom(rest.to_string()));
         }
@@ -60,6 +71,7 @@ pub(super) fn lex(raw: &str) -> Vec<Tok> {
             out.push(Tok::Close);
             depth -= 1;
         }
+        out.extend(std::iter::repeat_n(Tok::Stray, strays));
     }
     out
 }
@@ -116,6 +128,10 @@ impl Expander {
         while let Some(tok) = self.tokens.get(self.pos).cloned() {
             match tok {
                 Tok::Or | Tok::Close => break,
+                Tok::Stray => {
+                    self.pos += 1;
+                    self.unbalanced = true;
+                }
                 Tok::Atom(atom) => {
                     self.pos += 1;
                     for conj in &mut acc {
@@ -358,5 +374,21 @@ mod tests {
             );
             assert_eq!(exp.branches.len(), 1);
         }
+    }
+
+    #[test]
+    fn a_stray_closing_bracket_is_reported_but_f_of_x_stays_a_word() {
+        for raw in ["(pizza OR lunch))", "(a OR b)) c"] {
+            let expansion = expand_search_query(raw);
+            assert_eq!(expansion.warnings.len(), 1, "{raw}");
+            assert_eq!(expansion.warnings[0].value, "unbalanced");
+        }
+        assert!(expand_search_query("f(x) pizza").warnings.is_empty());
+        assert!(expand_search_query("(f(x) OR pizza)").warnings.is_empty());
+        assert!(expand_search_query("pizza :) OR lunch").warnings.is_empty());
+        assert_eq!(
+            expand_search_query("(pizza OR lunch))").branches,
+            vec!["pizza lunch"]
+        );
     }
 }

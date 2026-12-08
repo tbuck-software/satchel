@@ -2340,3 +2340,76 @@ fn provider_queries_keep_repeated_conditions_and_negation() {
     let graph = remote("-from:bob invoice", Graph, "a@b.test", "A", None, false).unwrap();
     assert!(graph.contains("NOT from:"), "{graph}");
 }
+
+#[test]
+fn an_expression_that_lost_a_condition_sends_no_request() {
+    use RemoteDialect::{Gmail, Graph};
+    let q = "budget -(account:work OR (is:read from:ann))";
+    for dialect in [Gmail, Graph] {
+        assert_eq!(remote(q, dialect, "me@work.test", "Mara", None, true), None);
+        assert_eq!(remote(q, dialect, "me@home.test", "Mara", None, true), None);
+    }
+    // Any other fallback or ignored operator does the same.
+    assert_eq!(remote("(a OR b", Gmail, "a@b.test", "A", None, false), None);
+    assert_eq!(
+        remote("a larger:big", Gmail, "a@b.test", "A", None, false),
+        None
+    );
+}
+
+#[test]
+fn provider_date_bounds_keep_the_time_of_day() {
+    use RemoteDialect::{Gmail, Graph};
+    let q = "plan after:2026-03-01T10:00:00Z before:2026-03-01T12:00:00Z";
+    let after = chrono::DateTime::parse_from_rfc3339("2026-03-01T10:00:00Z")
+        .unwrap()
+        .timestamp();
+    let gmail = remote(q, Gmail, "a@b.test", "A", None, false).unwrap();
+    assert!(gmail.contains(&format!("after:{after}")), "{gmail}");
+    assert!(
+        gmail.contains(&format!("before:{}", after + 7200)),
+        "{gmail}"
+    );
+    // Graph states whole days only: a bound with a time cannot be stated.
+    assert_eq!(remote(q, Graph, "a@b.test", "A", None, false), None);
+    assert_eq!(
+        remote("plan after:2026-03-01", Graph, "a@b.test", "A", None, false).as_deref(),
+        Some("plan received>=2026-03-01")
+    );
+}
+
+#[tokio::test]
+async fn account_labels_fold_case_with_unicode_rules() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    sqlx::query("UPDATE accounts SET label = 'BÜRO' WHERE id = 'acc-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_message(
+        &pool,
+        SeedMessage {
+            id: "m-1",
+            ..Default::default()
+        },
+    )
+    .await;
+    for q in ["account:büro", "account:BÜRO", "account:bü"] {
+        assert_eq!(search_ids(&pool, q).await, ["m-1"], "{q}");
+    }
+    assert!(search_ids(&pool, "account:buro").await.is_empty());
+    assert!(search_ids(&pool, "-account:büro").await.is_empty());
+}
+
+#[test]
+fn the_remote_account_matches_an_uppercase_umlaut_label() {
+    let q = remote(
+        "a account:büro",
+        RemoteDialect::Gmail,
+        "x@y.test",
+        "X",
+        Some("BÜRO"),
+        false,
+    );
+    assert_eq!(q.as_deref(), Some("a"));
+}

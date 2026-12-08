@@ -21,7 +21,7 @@ import { joinComposerTextHistory, splitComposerTextHistory, splitComposerHtmlHis
  * The fixtures live in `@/data/mock`, which nothing else may import.
  */
 import { assertCommandPayload } from './commandContract';
-import { matchesMockSearch, planIsEmpty, planMockSearch, type MockSearchContext } from './mockSearch';
+import { matchesMockSearch, planIsEmpty, planMockRemoteSearch, planMockSearch, type MockSearchContext } from './mockSearch';
 import { isInvitation } from '@/utils/inviteMethods';
 import {
   mockAccounts,
@@ -2088,11 +2088,18 @@ const handlers: Record<string, Handler> = {
     const account = accounts.find(account => account.id === accountId);
     if (!account) throw new Error('account not found');
     if (!['gmail', 'outlook'].includes(account.provider)) return [];
+    const query = String(request.query ?? '').trim();
+    // Eligibility comes first, as in the backend: no request, so no failure either.
+    const remote = planMockRemoteSearch(planMockSearch(query), {
+      accountText: `${account.email} ${account.displayName ?? ''} ${account.label ?? ''}`.toLowerCase(),
+      provider: account.provider as 'gmail' | 'outlook',
+      workflowLabels: account.provider === 'gmail' && !localOnlyWorkflowAccounts.has(account.id),
+    });
+    if (!remote || planIsEmpty(remote)) return [];
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockServerSearchFailure') === accountId) {
       throw new Error('network is unreachable');
     }
-    const plan = planMockSearch(String(request.query ?? '').trim());
-    if (planIsEmpty(plan)) return [];
+    const plan = remote;
     const local = handlers.search_message_hits!({ input: { query: String(request.query ?? '').trim(), account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
     const known = new Set(local.hits.map(hit => hit.id));
     return serverMessages.filter(entry => entry.accountId === accountId

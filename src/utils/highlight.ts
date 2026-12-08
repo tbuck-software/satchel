@@ -52,19 +52,27 @@ export function stripHighlight(raw: string): string {
 
 /** Presentation only: operators still go unchanged to the backend parser. */
 export function searchHighlightTerms(query: string): string[] {
-  // Words inside a negated group `-( … )` are exclusions, not matches.
-  let negatedDepth = 0;
+  // One entry per open group; true when the group is negated, `-( … )`.
+  const groups: boolean[] = [];
   return (query.match(/(?:[^\s"]*"[^"]*"|\S+)/g) ?? []).flatMap((raw) => {
-    const opens = raw.match(/^-?\(+/)?.[0] ?? '';
-    const token = raw.slice(opens.length).replace(/\)+$/, '');
-    const inNegated = negatedDepth > 0 || opens.startsWith('-');
-    if (opens.startsWith('-') || negatedDepth > 0) {
-      negatedDepth += opens.replace('-', '').length;
+    let rest = raw;
+    for (;;) {
+      const negated = rest.startsWith('-(');
+      if (!negated && !rest.startsWith('(')) break;
+      groups.push(negated || groups.some(Boolean));
+      rest = rest.slice(negated ? 2 : 1);
     }
-    if (negatedDepth > 0) negatedDepth = Math.max(0, negatedDepth - (raw.length - raw.replace(/\)+$/, '').length));
-    if (inNegated || !token || token === 'OR' || raw.startsWith('-')) return [];
-    if (token.includes(':') && !token.startsWith('subject:')) return [];
-    const text = token.replace(/^subject:/, '').replace(/"/g, '').replace(/\*$/, '');
+    const excluded = groups.some(Boolean) || raw.startsWith('-');
+    // Only a `)` that closes an open group is a delimiter; `f(x)` keeps its own.
+    if (((rest.match(/"/g) ?? []).length % 2) === 0) {
+      while (groups.length > 0 && rest.endsWith(')')) {
+        groups.pop();
+        rest = rest.slice(0, -1);
+      }
+    }
+    if (excluded || !rest || rest === 'OR') return [];
+    if (rest.includes(':') && !rest.startsWith('subject:')) return [];
+    const text = rest.replace(/^subject:/, '').replace(/"/g, '').replace(/\*$/, '');
     return text ? [text] : [];
   });
 }

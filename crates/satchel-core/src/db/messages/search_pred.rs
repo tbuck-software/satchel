@@ -23,6 +23,8 @@ pub(super) enum Pred {
     Before(String),
     After(String),
     Account(String),
+    /// `Account` resolved to account ids before SQL is built (`resolve_accounts`).
+    AccountIds(Vec<String>),
     Filename(String),
     List(String),
     Larger(i64),
@@ -437,15 +439,14 @@ fn push_pred(query: &mut QueryBuilder<'_, Sqlite>, pred: &Pred, cc_index_ready: 
             query.push("m.date >= ");
             query.push_bind(date.clone());
         }
-        Pred::Account(account) => {
-            let pattern = like_pattern(account, false);
-            query.push("m.account_id IN (SELECT id FROM accounts WHERE lower(email) LIKE ");
-            query.push_bind(pattern.clone());
-            query.push(" ESCAPE '\\' OR lower(display_name) LIKE ");
-            query.push_bind(pattern.clone());
-            query.push(" ESCAPE '\\' OR lower(label) LIKE ");
-            query.push_bind(pattern);
-            query.push(" ESCAPE '\\')");
+        Pred::AccountIds(ids) => {
+            query.push("m.account_id IN (SELECT value FROM json_each(");
+            query.push_bind(serde_json::to_string(ids).unwrap_or_else(|_| "[]".into()));
+            query.push("))");
+        }
+        // Always resolved first; matches nothing rather than everything.
+        Pred::Account(_) => {
+            query.push("0");
         }
         Pred::Filename(filename) => {
             query.push(
@@ -576,9 +577,18 @@ pub fn remote_search_query(
     dialect: RemoteDialect,
     account: &RemoteAccount<'_>,
 ) -> Option<String> {
+    let expansion = super::search_expr::expand_search_query(raw);
+    // A dropped group or fallback may have lost a condition (`-account:work`),
+    // so nothing is sent rather than a wider query.
+    if !expansion.warnings.is_empty() {
+        return None;
+    }
     let mut branches = Vec::new();
-    'branch: for branch in super::search_expr::expand_search_query(raw).branches {
+    'branch: for branch in expansion.branches {
         let parsed = parse_search_query(&branch);
+        if !parsed.warnings.is_empty() {
+            return None;
+        }
         let mut atoms: Vec<String> = Vec::new();
         let mut positive = false;
         for constraint in &parsed.constraints {
@@ -648,7 +658,17 @@ fn render_remote(
     dialect: RemoteDialect,
     account: &RemoteAccount<'_>,
 ) -> Option<String> {
-    let day = |date: &str| date.get(..10).map(str::to_string);
+    // Gmail takes exact seconds; Graph only whole days, so a bound with a
+    // time of day cannot be stated there.
+    let secs = |date: &str| {
+        chrono::DateTime::parse_from_rfc3339(date)
+            .ok()
+            .map(|dt| dt.timestamp())
+    };
+    let day = |date: &str| {
+        let dt = chrono::DateTime::parse_from_rfc3339(date).ok()?;
+        (dt.time() == chrono::NaiveTime::MIN).then(|| dt.format("%Y-%m-%d").to_string())
+    };
     match dialect {
         RemoteDialect::Gmail => match pred {
             Pred::From(v) => Some(format!("from:{}", quoted(v))),
@@ -665,13 +685,13 @@ fn render_remote(
             Pred::Unread => Some("is:unread".into()),
             Pred::Read => Some("is:read".into()),
             Pred::Starred => Some("is:starred".into()),
-            Pred::Before(date) => day(date).map(|d| format!("before:{}", d.replace('-', "/"))),
-            Pred::After(date) => day(date).map(|d| format!("after:{}", d.replace('-', "/"))),
+            Pred::Before(date) => secs(date).map(|t| format!("before:{t}")),
+            Pred::After(date) => secs(date).map(|t| format!("after:{t}")),
             Pred::Filename(v) => Some(format!("filename:{}", quoted(v))),
             Pred::List(v) => Some(format!("list:{}", quoted(v))),
             Pred::Larger(bytes) => Some(format!("larger:{bytes}")),
             Pred::Smaller(bytes) => Some(format!("smaller:{bytes}")),
-            Pred::Account(_) => None,
+            Pred::Account(_) | Pred::AccountIds(_) => None,
         },
         RemoteDialect::Graph => match pred {
             Pred::From(v) => Some(format!("from:{}", quoted(v))),
@@ -696,4 +716,45 @@ fn gmail_workflow_label(state: &str, account: &RemoteAccount<'_>) -> Option<Stri
     account
         .workflow_labels
         .then(|| format!("label:satchel-{state}"))
+}
+
+/// Turns `account:` values into account ids. Matching happens here, in Rust, so
+/// that case folding is Unicode-aware (`BÜRO`); SQLite `lower()` is ASCII-only.
+pub(super) async fn resolve_accounts(
+    pool: &sqlx::SqlitePool,
+    branches: &mut [ParsedSearchQuery],
+) -> Result<(), sqlx::Error> {
+    let wanted = |b: &ParsedSearchQuery| {
+        b.constraints
+            .iter()
+            .any(|c| matches!(c.pred, Pred::Account(_)))
+    };
+    if !branches.iter().any(wanted) {
+        return Ok(());
+    }
+    let accounts: Vec<(String, String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, email, display_name, label FROM accounts")
+            .fetch_all(pool)
+            .await?;
+    for branch in branches {
+        for constraint in &mut branch.constraints {
+            if let Pred::Account(value) = &constraint.pred {
+                let ids = accounts
+                    .iter()
+                    .filter(|(_, email, name, label)| {
+                        RemoteAccount {
+                            email,
+                            display_name: name,
+                            label: label.as_deref(),
+                            workflow_labels: false,
+                        }
+                        .matches(value)
+                    })
+                    .map(|(id, ..)| id.clone())
+                    .collect();
+                constraint.pred = Pred::AccountIds(ids);
+            }
+        }
+    }
+    Ok(())
 }

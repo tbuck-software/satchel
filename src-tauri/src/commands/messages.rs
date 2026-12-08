@@ -3880,6 +3880,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetching_the_source_later_fills_the_list_id() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'Account', 'me@example.test', 'gmail', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at) VALUES ('f', 'a', 'Inbox', 'Inbox', 'inbox', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, created_at, updated_at) VALUES ('m', 'a', 'f', 'bob@example.test', '[]', '', '', '')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        // The repair has already run: only the write path can fill the column now.
+        satchel_core::db::data_repairs::run_repair(
+            &pool,
+            &satchel_core::db::data_repairs::LIST_ID,
+            100,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let raw = b"From: bob@example.test\r\nList-Id: News <news.example.com>\r\nContent-Type: text/plain\r\n\r\nHi";
+        let reference = crate::db::remote_content::ContentReference::load(&pool, "m")
+            .await
+            .unwrap();
+        super::persist_raw_message_metadata(&pool, &reference, raw)
+            .await
+            .unwrap();
+        let list_id: Option<String> =
+            sqlx::query_scalar("SELECT list_id FROM messages WHERE id = 'm'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(list_id.as_deref(), Some("news.example.com"));
+    }
+
+    #[tokio::test]
     async fn source_reparse_clears_stale_html_and_forged_authentication() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -5181,6 +5224,7 @@ async fn persist_raw_message_metadata(
         "UPDATE messages
          SET original_source = ?,
              raw_headers = COALESCE(?, raw_headers),
+             list_id = COALESCE(?, list_id),
              raw_size = ?,
              smime_encrypted = ?,
              smime_signed = ?,
@@ -5195,7 +5239,12 @@ async fn persist_raw_message_metadata(
          WHERE id = ?",
     )
     .bind(raw)
-    .bind(headers)
+    .bind(&headers)
+    .bind(
+        headers
+            .as_deref()
+            .and_then(crate::providers::traits::list_id_from_headers),
+    )
     .bind(raw_size)
     .bind(parsed.smime_encrypted)
     .bind(parsed.smime_signed)

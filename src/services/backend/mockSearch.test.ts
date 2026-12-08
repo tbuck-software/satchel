@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchesMockSearch, planIsEmpty, planMockSearch } from './mockSearch';
+import { matchesMockSearch, planIsEmpty, planMockRemoteSearch, planMockSearch } from './mockSearch';
 import type { Message, Thread } from '@/types/mail';
 
 function message(over: Partial<Message> = {}): Message {
@@ -113,5 +113,37 @@ describe('mock search language', () => {
     const plan = planMockSearch('larger:big newer_than:2026-01-01 invoice');
     expect(plan.warnings.map((w) => w.operator)).toEqual(['larger', 'newer_than']);
     expect(plan.branches[0]!.text).toEqual(['invoice']);
+  });
+
+  it('reports a stray closing bracket but keeps f(x) a word', () => {
+    expect(planMockSearch('(pizza OR lunch))').warnings).toEqual([{ operator: 'or', value: 'unbalanced' }]);
+    expect(planMockSearch('(pizza OR lunch))').branches[0]!.text).toEqual(['pizza', 'lunch']);
+    expect(planMockSearch('f(x) pizza').warnings).toEqual([]);
+    expect(planMockSearch('f(x) pizza').branches[0]!.text).toEqual(['f(x)', 'pizza']);
+    expect(planMockSearch('(f(x) OR pizza)').warnings).toEqual([]);
+    expect(planMockSearch('pizza :)').warnings).toEqual([]);
+  });
+
+  it('keeps the time of day on a date bound', () => {
+    const ops = planMockSearch('after:2026-03-01T10:00:00Z before:2026-03-01T12:00:00Z').branches[0]!.ops;
+    expect(ops.map((op) => op.value)).toEqual(['2026-03-01T10:00:00Z', '2026-03-01T12:00:00Z']);
+    expect(hit('after:2026-03-01T10:00:00Z before:2026-03-01T12:00:00Z', message({ timestamp: '2026-03-01T11:00:00Z' }))).toBe(true);
+    expect(hit('after:2026-03-01T10:00:00Z before:2026-03-01T12:00:00Z', message({ timestamp: '2026-03-01T13:00:00Z' }))).toBe(false);
+  });
+
+  it('plans provider search like the backend', () => {
+    const gmail = { accountText: 'me@corp.test work', provider: 'gmail' as const, workflowLabels: false };
+    const graph = { ...gmail, provider: 'outlook' as const };
+    const remote = (q: string, account = gmail) => planMockRemoteSearch(planMockSearch(q), account);
+    expect(remote('a -(account:work OR (is:read from:ann))')).toBeNull();
+    expect(remote('a (is:read OR is:unread)', graph)).toBeNull();
+    expect(remote('a is:read OR b', graph)!.branches).toHaveLength(1);
+    expect(remote('a account:other')).toBeNull();
+    expect(remote('-a')).toBeNull();
+    expect(remote('a is:done')).toBeNull();
+    expect(remote('a is:done', { ...gmail, workflowLabels: true })).not.toBeNull();
+    expect(remote('a after:2026-03-01T10:00:00Z', graph)).toBeNull();
+    expect(remote('a after:2026-03-01T10:00:00Z')).not.toBeNull();
+    expect(remote('a after:2026-03-01', graph)).not.toBeNull();
   });
 });

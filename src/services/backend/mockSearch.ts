@@ -31,7 +31,7 @@ const FOLDER_IN = ['sent', 'drafts', 'trash', 'archive', 'spam'];
 const OPERATORS = ['from', 'to', 'cc', 'subject', 'in', 'is', 'has', 'before', 'after', 'account', 'filename', 'list', 'larger', 'smaller', 'newer_than', 'older_than'];
 const DAY_MS = 86_400_000;
 
-type Tok = { kind: 'atom'; value: string } | { kind: 'or' } | { kind: 'open'; negated: boolean } | { kind: 'close' };
+type Tok = { kind: 'atom'; value: string } | { kind: 'or' } | { kind: 'open'; negated: boolean } | { kind: 'close' } | { kind: 'stray' };
 
 function words(raw: string): string[] {
   const out: string[] = [];
@@ -64,8 +64,14 @@ function lex(raw: string): Tok[] {
     if ((rest.match(/"/g)?.length ?? 0) % 2 === 0) {
       while (depth > closes && rest.endsWith(')')) { rest = rest.slice(0, -1); closes += 1; }
     }
+    // A `)` left over right behind a real close, as in `(a OR b))`.
+    let strays = 0;
+    if (closes > 0 && (rest.match(/"/g)?.length ?? 0) % 2 === 0) {
+      while (rest.endsWith(')') && !rest.includes('(')) { rest = rest.slice(0, -1); strays += 1; }
+    }
     if (rest) out.push({ kind: 'atom', value: rest });
     for (; closes > 0; closes -= 1) { out.push({ kind: 'close' }); depth -= 1; }
+    for (; strays > 0; strays -= 1) out.push({ kind: 'stray' });
   }
   return out;
 }
@@ -102,6 +108,7 @@ function expand(raw: string, warnings: MockSearchWarning[]): string[] {
     for (let tok = tokens[pos]; tok && tok.kind !== 'or' && tok.kind !== 'close'; tok = tokens[pos]) {
       pos += 1;
       if (tok.kind === 'atom') { acc = acc.map((conj) => [...conj, tok.value]); continue; }
+      if (tok.kind === 'stray') { unbalanced = true; continue; }
       if (depth >= MAX_DEPTH) { tooDeep = true; pos = tokens.length; break; }
       depth += 1;
       let inner = parseOr();
@@ -171,9 +178,12 @@ function parseBranch(raw: string, warnings: MockSearchWarning[]): MockSearchBran
     if (operator === 'is') valid = ['unread', 'read', 'starred', 'flagged', 'done', 'snoozed'].includes(value);
     if (operator === 'has') valid = value === 'attachment';
     if (operator === 'before' || operator === 'after') {
-      const day = relativeDay(value) ?? (Number.isFinite(Date.parse(value)) ? dayOf(Date.parse(value)) : null);
+      const parsed = Date.parse(value);
+      // A time of day stays a full timestamp, as the real parser keeps it.
+      const timed = value.includes('t') && Number.isFinite(parsed) && parsed % DAY_MS !== 0;
+      const day = relativeDay(value) ?? (Number.isFinite(parsed) ? dayOf(parsed) : null);
       valid = day !== null;
-      if (day) value = day;
+      if (day) value = timed ? new Date(parsed).toISOString().replace('.000Z', 'Z') : day;
     }
     if (operator === 'newer_than' || operator === 'older_than') {
       const day = relativeDay(value);
@@ -257,4 +267,46 @@ function matchesBranch(branch: MockSearchBranch, ctx: MockSearchContext): boolea
 
 export function matchesMockSearch(plan: MockSearchPlan, ctx: MockSearchContext): boolean {
   return plan.branches.some((branch) => matchesBranch(branch, ctx));
+}
+
+export interface MockRemoteAccount {
+  /** Address, display name and label, lowercased. */
+  accountText: string;
+  provider: 'gmail' | 'outlook';
+  /** Satchel's own Done/Snoozed labels hold the workflow state (Gmail only). */
+  workflowLabels: boolean;
+}
+
+/** Whether the provider can state this condition; mirrors `render_remote`. */
+function remoteCan(op: MockConstraint, account: MockRemoteAccount): boolean {
+  const { operator, value } = op;
+  if (operator === 'before' || operator === 'after') return account.provider === 'gmail' || value.length === 10;
+  if (['from', 'to', 'cc', 'subject', 'has', 'filename', 'larger', 'smaller'].includes(operator)) return true;
+  if (account.provider !== 'gmail') return false;
+  if (operator === 'list') return true;
+  if (operator === 'is') return ['unread', 'read', 'starred', 'flagged'].includes(value) || account.workflowLabels;
+  if (operator === 'in') return ['inbox', 'sent', 'drafts', 'trash', 'spam'].includes(value)
+    || (['done', 'snoozed'].includes(value) && account.workflowLabels);
+  return false;
+}
+
+/**
+ * The alternatives a provider search would carry for one account, or null
+ * when no request may be sent. Mirrors `remote_search_query`: any warning
+ * sends nothing, alternatives naming another account or using a condition the
+ * provider cannot state are dropped, and exclusions alone select nothing.
+ */
+export function planMockRemoteSearch(plan: MockSearchPlan, account: MockRemoteAccount): MockSearchPlan | null {
+  if (plan.warnings.length > 0) return null;
+  const branches: MockSearchBranch[] = [];
+  for (const branch of plan.branches) {
+    const accountOps = branch.ops.filter((op) => op.operator === 'account');
+    const rest = branch.ops.filter((op) => op.operator !== 'account');
+    if (accountOps.some((op) => account.accountText.includes(op.value) === op.negated)) continue;
+    if (!rest.every((op) => remoteCan(op, account))) continue;
+    const words = branch.text.filter((term) => /[\p{L}\p{N}]/u.test(term));
+    if (!rest.some((op) => !op.negated) && words.length === 0) continue;
+    branches.push({ text: branch.text, excluded: branch.excluded, ops: branch.ops });
+  }
+  return branches.length ? { branches, warnings: [] } : null;
 }

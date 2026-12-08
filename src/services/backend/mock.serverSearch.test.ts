@@ -49,6 +49,27 @@ it('runs provider search through the same query language, per account', async ()
   expect(await search('acc-work', 'larger:big')).toBe(0);
 });
 
+it('asks no provider for what it cannot state or what dropped a condition', async () => {
+  const search = (account_id: string, query: string) =>
+    sendCommand<BackendServerSearchHit[]>('server_search', { input: { account_id, query } }).then(hits => hits.length);
+  // Graph cannot check read state: both alternatives drop, nothing is asked.
+  expect(await search('acc-server-other', 'needle (is:read OR is:unread)')).toBe(0);
+  // A negated group the expander drops must not widen into plain `needle`.
+  expect(await search('acc-work', 'needle -(account:other OR (is:read from:ann))')).toBe(0);
+  expect(await search('acc-server-other', 'needle -(account:other OR (is:read from:ann))')).toBe(0);
+  // Two bounds on one day are not collapsed into an empty day for Graph.
+  expect(await search('acc-server-other', 'needle after:2026-03-01T10:00:00Z before:2026-03-01T12:00:00Z')).toBe(0);
+  expect(await search('acc-work', 'needle after:2000-01-01T10:00:00Z')).toBe(2);
+});
+
+it('decides eligibility before the simulated network failure', async () => {
+  window.history.replaceState({}, '', '/?mockServerSearch=1&mockServerSearchFailure=acc-server-other');
+  const search = (query: string) => sendCommand<BackendServerSearchHit[]>('server_search', { input: { account_id: 'acc-server-other', query } });
+  expect(await search('needle account:work')).toEqual([]);
+  expect(await search('needle (is:read OR is:unread)')).toEqual([]);
+  await expect(search('needle')).rejects.toThrow('network is unreachable');
+});
+
 it('can fail one provider account while the other still returns results', async () => {
   window.history.replaceState({}, '', '/?mockServerSearch=1&mockServerSearchFailure=acc-server-other');
   const responses = await Promise.allSettled(['acc-work', 'acc-server-other'].map(account_id =>

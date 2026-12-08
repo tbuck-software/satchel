@@ -49,6 +49,7 @@ describe('search term highlighting', () => {
     expect(searchHighlightTerms('(invoice OR receipt) from:ann')).toEqual(['invoice', 'receipt']);
     expect(searchHighlightTerms('budget -(april OR (may june)) plan')).toEqual(['budget', 'plan']);
     expect(searchHighlightTerms('OR ( )')).toEqual([]);
+    expect(searchHighlightTerms('f(x) (g(y) OR z)')).toEqual(['f(x)', 'g(y)', 'z']);
   });
 
   it('matches literal metacharacters, case and overlapping terms without losing text', () => {
