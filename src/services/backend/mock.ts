@@ -21,6 +21,7 @@ import { joinComposerTextHistory, splitComposerTextHistory, splitComposerHtmlHis
  * The fixtures live in `@/data/mock`, which nothing else may import.
  */
 import { assertCommandPayload } from './commandContract';
+import { matchesMockSearch, planIsEmpty, planMockRemoteSearch, planMockSearch, type MockSearchContext } from './mockSearch';
 import { isInvitation } from '@/utils/inviteMethods';
 import {
   mockAccounts,
@@ -895,6 +896,18 @@ function inThreadList(thread: Thread, scope: Record<string, unknown>): boolean {
     if (pattern && !folders.some(folder => pattern.test(folder))) return false;
   }
   return true;
+}
+
+/** What `matchesMockSearch` needs to know about one message. */
+function mockSearchContext(message: Message, thread: Thread): MockSearchContext {
+  const account = accounts.find(entry => entry.id === thread.accountId);
+  // The unsubscribe host stands in for the `List-Id` the real store keeps.
+  const listHost = message.listUnsubscribe?.match(/(?:https?:\/\/|mailto:[^@>]*@)([^/>?\s]+)/)?.[1];
+  return {
+    message, thread, listId: listHost?.toLowerCase(),
+    accountText: `${account?.email ?? ''} ${account?.displayName ?? ''} ${account?.label ?? ''}`.toLowerCase(),
+    inWorkflowFilter: (state, filter) => matchesWorkflowFilter(state as Thread['workflowState'], filter as WorkflowFilter),
+  };
 }
 
 function byDateDesc(a: Thread, b: Thread): number {
@@ -2075,15 +2088,23 @@ const handlers: Record<string, Handler> = {
     const account = accounts.find(account => account.id === accountId);
     if (!account) throw new Error('account not found');
     if (!['gmail', 'outlook'].includes(account.provider)) return [];
+    const query = String(request.query ?? '').trim();
+    // Eligibility comes first, as in the backend: no request, so no failure either.
+    const remote = planMockRemoteSearch(planMockSearch(query), {
+      accountText: `${account.email} ${account.displayName ?? ''} ${account.label ?? ''}`.toLowerCase(),
+      provider: account.provider as 'gmail' | 'outlook',
+      workflowLabels: account.provider === 'gmail' && !localOnlyWorkflowAccounts.has(account.id),
+    });
+    if (!remote || planIsEmpty(remote)) return [];
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockServerSearchFailure') === accountId) {
       throw new Error('network is unreachable');
     }
-    const query = String(request.query ?? '').trim().toLowerCase();
-    const local = handlers.search_message_hits!({ input: { query, account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
+    const plan = remote;
+    const local = handlers.search_message_hits!({ input: { query: String(request.query ?? '').trim(), account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
     const known = new Set(local.hits.map(hit => hit.id));
     return serverMessages.filter(entry => entry.accountId === accountId
-      && query && `${entry.message.subject} ${entry.message.bodyText}`.toLowerCase().includes(query)
-      && !known.has(entry.message.id)).map(({ remoteId, message }) => ({
+      && !known.has(entry.message.id)
+      && matchesMockSearch(plan, mockSearchContext(entry.message, entry.thread))).map(({ remoteId, message }) => ({
       remote_id: remoteId, subject: message.subject, snippet: message.bodyText,
       from: message.from.email, date: message.timestamp,
     }));
@@ -2103,30 +2124,9 @@ const handlers: Record<string, Handler> = {
   },
   search_message_hits: (payload) => {
     const request = input(payload);
-    const query = String(request.query ?? '').trim().toLowerCase();
-    const tokens = query.match(/(?:[^\s"]+|"[^"]*")+/g) ?? [];
-    const notes: Array<{ operator: string; value: string }> = [];
-    const filters = tokens.map((token) => {
-      const colon = token.indexOf(':');
-      const known = ['from', 'to', 'cc', 'subject', 'in', 'is', 'has', 'before', 'after'];
-      return colon < 0 || !known.includes(token.slice(0, colon))
-        ? { operator: '', value: token.replaceAll('"', '') }
-        : { operator: token.slice(0, colon), value: token.slice(colon + 1).replaceAll('"', '') };
-    }).filter((token) => {
-      if (!token.value) return false;
-      let valid = true;
-      if (token.operator === 'in') valid = ['inbox', 'todo', 'waiting', 'aside', 'done', 'snoozed', 'later', 'sent', 'drafts', 'trash', 'archive', 'spam'].includes(token.value);
-      if (token.operator === 'is') valid = ['unread', 'starred', 'flagged'].includes(token.value);
-      if (token.operator === 'has') valid = token.value === 'attachment';
-      if (token.operator === 'before' || token.operator === 'after') {
-        const relative = token.value.match(/^(\d+)([dwmy])$/);
-        const milliseconds = relative ? Date.now() - Number(relative[1]) * (relative[2] === 'w' ? 7 : relative[2] === 'm' ? 30 : relative[2] === 'y' ? 365 : 1) * 86_400_000 : Date.parse(token.value);
-        valid = Number.isFinite(milliseconds);
-        if (valid) token.value = new Date(milliseconds).toISOString().slice(0, 10);
-      }
-      if (!valid) notes.push({ ...token });
-      return valid;
-    });
+    const query = String(request.query ?? '').trim();
+    const plan = planMockSearch(query);
+    const notes = plan.warnings;
     const accountId = request.account_id;
     const listScope = (request.list_scope ?? null) as Record<string, unknown> | null;
     const cursor = request.cursor as { date: string; id: string } | null;
@@ -2134,24 +2134,9 @@ const handlers: Record<string, Handler> = {
     const seen = new Set<string>();
     const hits = Object.values(messages).flat().filter((message) => {
       const thread = findThread(message.threadId);
-      if (!query || !filters.some((token) => token.operator || !token.value.startsWith('-')) || !thread || (accountId ? thread.accountId !== accountId : !accountVisible(thread.accountId))) return false;
+      if (!query || planIsEmpty(plan) || !thread || (accountId ? thread.accountId !== accountId : !accountVisible(thread.accountId))) return false;
       if (listScope && !inThreadList(thread, listScope)) return false;
-      const text = `${message.subject} ${message.bodyText} ${message.from.name} ${message.from.email}`.toLowerCase();
-      return filters.every(({ operator, value }) => {
-        switch (operator) {
-          case 'subject': return message.subject.toLowerCase().includes(value);
-          case 'from': return `${message.from.name} ${message.from.email}`.toLowerCase().includes(value);
-          case 'to': return message.to.some((person) => `${person.name} ${person.email}`.toLowerCase().includes(value));
-          case 'cc': return message.cc?.some((person) => `${person.name} ${person.email}`.toLowerCase().includes(value)) ?? false;
-          case 'is': return value === 'unread' ? !message.isRead : ['starred', 'flagged'].includes(value) ? thread.isStarred : false;
-          case 'has': return value === 'attachment' && (thread.hasAttachments || message.attachments.length > 0);
-          case 'in': return ['inbox', 'todo', 'waiting', 'aside', 'done', 'snoozed', 'later'].includes(value)
-            ? matchesWorkflowFilter(thread.workflowState, value as WorkflowFilter) : thread.mailboxNames.some((name) => name.toLowerCase() === value);
-          case 'before': return message.timestamp < value;
-          case 'after': return message.timestamp > value;
-          default: return value.startsWith('-') ? !text.includes(value.slice(1)) : text.includes(value);
-        }
-      });
+      return matchesMockSearch(plan, mockSearchContext(message, thread));
     }).sort((left, right) => right.timestamp.localeCompare(left.timestamp) || right.threadId.localeCompare(left.threadId) || right.id.localeCompare(left.id))
       .filter((message) => {
         if (seen.has(message.threadId)) return false;

@@ -1715,8 +1715,8 @@ async fn import_parsed_message_inner(
     .map_err(|err| err.to_string())?;
 
     sqlx::query(
-        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, list_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&message_id)
     .bind(account_id)
@@ -1739,6 +1739,9 @@ async fn import_parsed_message_inner(
     .bind(&remote_id)
     .bind(raw_size as i64)
     .bind(&parsed.raw_headers)
+    .bind(crate::providers::traits::list_id_from_headers(
+        &parsed.raw_headers,
+    ))
     .bind(&now)
     .bind(&now)
     .execute(&mut *tx)
@@ -2679,6 +2682,43 @@ mod tests {
         assert_eq!(cleaned, "<p>Hi</p>");
         assert!(original.contains("<script>"));
         assert_eq!(source, raw);
+    }
+
+    #[tokio::test]
+    async fn mail_imported_after_the_list_id_repair_is_found_by_list() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        satchel_core::db::data_repairs::run_repair(
+            &pool,
+            &satchel_core::db::data_repairs::LIST_ID,
+            100,
+            None,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let folder_id = super::ensure_import_folder(&pool, "account").await.unwrap();
+        let raw = b"From: sender@example.test\r\nMessage-ID: <list-import>\r\nList-Id: Dev <Dev.Lists.Example.org>\r\nContent-Type: text/plain\r\n\r\nHi";
+        let parsed = crate::providers::imap::parse_raw_rfc822(raw).unwrap();
+        let cache_dir = tempfile::tempdir().unwrap();
+        super::import_parsed_message_inner(
+            cache_dir.path(),
+            &pool,
+            "account",
+            "me@example.test",
+            &folder_id,
+            parsed,
+            raw,
+        )
+        .await
+        .unwrap();
+        let list_id: Option<String> = sqlx::query_scalar(
+            "SELECT list_id FROM messages WHERE message_id_header = '<list-import>'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(list_id.as_deref(), Some("dev.lists.example.org"));
     }
 
     #[tokio::test]

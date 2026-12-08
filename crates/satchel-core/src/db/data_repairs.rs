@@ -221,6 +221,7 @@ pub fn registered_repairs() -> &'static [DataRepair] {
         super::sent_copies::SENT_LOCAL_COPIES,
         super::attachment_flag::LISTED_ATTACHMENT_FLAGS,
         super::attachment_flag::ATTACHMENT_CID_BOUNDARY_FLAGS,
+        LIST_ID,
     ]
 }
 
@@ -440,6 +441,55 @@ fn legacy_mime_block<'c>(
             }
         }
         Ok(Some(last))
+    })
+}
+
+/// Fills `list_id` from the stored headers of messages that existed before
+/// migration 0265. Only rows whose full headers were stored can be filled;
+/// the others get their value when a provider delivers them again.
+pub const LIST_ID: DataRepair = DataRepair {
+    name: "list_id",
+    block: list_id_block,
+    prepare: None,
+};
+
+fn list_id_block<'c>(
+    connection: &'c mut SqliteConnection,
+    cursor: &'c str,
+    limit: i64,
+    _prepared: Option<Prepared>,
+) -> BoxFuture<'c, Result<Option<String>, sqlx::Error>> {
+    Box::pin(async move {
+        let after: i64 = cursor.parse().unwrap_or(0);
+        let last: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(rowid) FROM (SELECT rowid FROM messages WHERE rowid > ? ORDER BY rowid LIMIT ?)",
+        )
+        .bind(after)
+        .bind(limit)
+        .fetch_one(&mut *connection)
+        .await?;
+        let Some(last) = last else {
+            return Ok(None);
+        };
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT rowid, raw_headers FROM messages
+             WHERE rowid > ? AND rowid <= ? AND list_id IS NULL AND raw_headers IS NOT NULL",
+        )
+        .bind(after)
+        .bind(last)
+        .fetch_all(&mut *connection)
+        .await?;
+        for (rowid, headers) in rows {
+            let list_id = crate::providers::traits::list_id_from_headers(&headers);
+            if let Some(list_id) = list_id {
+                sqlx::query("UPDATE messages SET list_id = ? WHERE rowid = ?")
+                    .bind(list_id)
+                    .bind(rowid)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+        }
+        Ok(Some(last.to_string()))
     })
 }
 

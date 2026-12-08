@@ -970,8 +970,8 @@ async fn persist_provider_message(
     // without its parts is missing information, not reporting a message that
     // lost its attachments; the stored parts decide below.
     sqlx::query(
-        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name, list_id, provider_size)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
             folder_id = excluded.folder_id,
             thread_id = excluded.thread_id,
@@ -1013,6 +1013,8 @@ async fn persist_provider_message(
             chat_version = COALESCE(excluded.chat_version, messages.chat_version),
             chat_group_id = COALESCE(excluded.chat_group_id, messages.chat_group_id),
             chat_group_name = COALESCE(excluded.chat_group_name, messages.chat_group_name),
+            list_id = COALESCE(excluded.list_id, messages.list_id),
+            provider_size = COALESCE(excluded.provider_size, messages.provider_size),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,
             draft_attachments_json = CASE
@@ -1091,6 +1093,8 @@ async fn persist_provider_message(
     .bind(message.chat.as_ref().map(|chat| chat.version.as_str()))
     .bind(message.chat.as_ref().and_then(|chat| chat.group_id.as_deref()))
     .bind(message.chat.as_ref().and_then(|chat| chat.group_name.as_deref()))
+    .bind(message.list_id.as_deref())
+    .bind(message.provider_size)
     // The guards of the conflict clause; their placeholders come after every
     // one of the inserted values. A provider that does not report markers
     // keeps the stored one.
@@ -1805,6 +1809,8 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -3318,6 +3324,61 @@ mod tests {
             None,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn ingested_mail_answers_size_and_list_searches() {
+        use satchel_core::db::messages::{MessageSearchRepository, SearchQuery};
+        let pool = ingest_pool().await;
+        for (id, subject, size, list) in [
+            (
+                "big",
+                "Quarterly archive",
+                Some(3_000_000),
+                Some("dev.lists.example.org"),
+            ),
+            ("small", "Short note", Some(900), None),
+            ("unknown", "No size known", None, None),
+        ] {
+            let mut message = envelope(id);
+            message.subject = subject.into();
+            message.from_address = "ann@example.com".into();
+            message.date_rfc3339 = "2026-03-01T10:00:00Z".into();
+            message.provider_size = size;
+            message.list_id = list.map(str::to_string);
+            ingest(&pool, "inbox", &message).await.unwrap();
+        }
+        let search = |raw: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let mut subjects: Vec<String> = MessageSearchRepository::new(&pool)
+                    .search(&SearchQuery {
+                        query: raw.into(),
+                        account_id: None,
+                        limit: None,
+                        cursor: None,
+                        list_scope: None,
+                    })
+                    .await
+                    .unwrap()
+                    .hits
+                    .into_iter()
+                    .map(|hit| hit.subject)
+                    .collect();
+                subjects.sort();
+                subjects
+            }
+        };
+        assert_eq!(search("larger:1M").await, ["Quarterly archive"]);
+        assert_eq!(search("smaller:1M").await, ["Short note"]);
+        assert_eq!(search("list:dev").await, ["Quarterly archive"]);
+        // The stored size survives a flag refresh that carries none.
+        let mut refresh = envelope("big");
+        refresh.subject = "Quarterly archive".into();
+        refresh.from_address = "ann@example.com".into();
+        refresh.date_rfc3339 = "2026-03-01T10:00:00Z".into();
+        ingest(&pool, "inbox", &refresh).await.unwrap();
+        assert_eq!(search("larger:1M").await, ["Quarterly archive"]);
     }
 
     async fn queue_mutation(pool: &sqlx::SqlitePool, status: &str, payload: serde_json::Value) {
@@ -5099,6 +5160,8 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5294,6 +5357,8 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5393,6 +5458,8 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,

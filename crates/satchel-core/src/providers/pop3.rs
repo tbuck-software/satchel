@@ -614,6 +614,7 @@ fn split_headers(raw: &[u8]) -> (String, usize) {
 }
 
 fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelope {
+    let message_len = raw.len();
     let (header, body_offset) = split_headers(&raw);
     let parsed_body = parse_message_body(&header, Some(&raw[body_offset..]));
     let subject = parse_header_value(&header, "Subject").unwrap_or_else(|| "(no subject)".into());
@@ -668,6 +669,10 @@ fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelop
         },
         list_unsubscribe: parse_header_value(&header, "List-Unsubscribe"),
         list_unsubscribe_post: parse_header_value(&header, "List-Unsubscribe-Post"),
+        list_id: parse_header_value(&header, "List-Id")
+            .as_deref()
+            .and_then(crate::providers::traits::normalize_list_id),
+        provider_size: i64::try_from(message_len).ok(),
         auth_spf: auth_results.as_ref().and_then(|results| results.0.clone()),
         auth_dkim: auth_results.as_ref().and_then(|results| results.1.clone()),
         auth_dmarc: auth_results.as_ref().and_then(|results| results.2.clone()),

@@ -2332,6 +2332,29 @@
       "title": "Keine Treffer"
     },
     "noSubject": "(kein Betreff)",
+    "operators": {
+      "account": "Ein Konto, nach Adresse oder Name",
+      "after": "Ab einem Datum oder Alter (7d, 2w)",
+      "attachment": "Hat einen Anhang",
+      "before": "Vor einem Datum oder Alter (1m, 1y)",
+      "cc": "Empfänger in Kopie",
+      "done": "Im Zustand Erledigt; auch is:snoozed",
+      "exclude": "Ein Wort ausschließen",
+      "filename": "Name des Anhangs; * und ? sind Platzhalter",
+      "from": "Absender, nach Adresse oder Name",
+      "group": "Alternativen mit Klammern gruppieren",
+      "in": "Ordner oder Zustand: inbox, sent, drafts, trash, archive, spam, todo, waiting, done, snoozed",
+      "is": "Ungelesen; auch is:read",
+      "larger": "Größer als eine Größe (K, M oder G)",
+      "list": "Mailingliste, nach ihrer List-Id",
+      "newerThan": "Neuer als ein Alter: 7d, 2w, 1m, 1y",
+      "olderThan": "Älter als ein Alter: 7d, 2w, 1m, 1y",
+      "or": "Eine der beiden Seiten; nebeneinanderstehende Wörter binden stärker als OR",
+      "smaller": "Kleiner als eine Größe (K, M oder G)",
+      "starred": "Mit Stern",
+      "subject": "Wörter im Betreff",
+      "to": "Empfänger"
+    },
     "pendingHits": "{count} neuer Treffer – aktualisieren | {count} neue Treffer – aktualisieren",
     "placeholder": "Alle Nachrichten durchsuchen …",
     "queryLabel": "Suchbegriff",
@@ -2355,11 +2378,18 @@
       "retry": "Erneut versuchen",
       "running": "Server-Suche läuft …"
     },
+    "suggestions": "Operator-Vorschläge",
     "tips": "Suchtipps",
+    "tipsHeading": "Such-Operatoren",
     "title": "Suche",
     "warning": {
+      "age": "„{operator}:{value}“ wird ignoriert – gib ein Alter wie 7d, 2w, 1m oder 1y an.",
       "candidateLimit": "Diese Suche berücksichtigt Treffer ab dem {date}. Mit before:{cutoff} findest du ältere Nachrichten.",
       "date": "„{operator}:{value}\" wird ignoriert – Datum bitte als JJJJ-MM-TT oder relativ (7d, 2w, gestern).",
+      "negatedGroup": "Eine verneinte Gruppe „-( … )“ wird ignoriert – sie darf nur einzelne Wörter oder Operatoren mit OR enthalten.",
+      "size": "„{operator}:{value}“ wird ignoriert – gib eine Größe wie 500K, 5M oder 1G an.",
+      "tooComplex": "Diese Suche hat zu viele OR-Alternativen oder Gruppen – nur die ersten 16 werden durchsucht.",
+      "unbalanced": "Eine Klammer ist nicht geschlossen – die Wörter werden als einfacher Text gesucht.",
       "unknown": "„{operator}:{value}\" wird ignoriert – unbekannter Wert."
     }
   },

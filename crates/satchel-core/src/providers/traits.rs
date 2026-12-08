@@ -52,6 +52,25 @@ pub struct RemoteIdTranslation {
     pub target_id: String,
 }
 
+/// The id inside the angle brackets of a `List-Id` value, lowercased:
+/// `Dev list <dev.lists.example.org>` is `dev.lists.example.org`.
+pub fn normalize_list_id(value: &str) -> Option<String> {
+    let value = value.trim();
+    let inner = match (value.rfind('<'), value.rfind('>')) {
+        (Some(open), Some(close)) if open < close => &value[open + 1..close],
+        _ => value,
+    };
+    let inner = inner.trim().to_lowercase();
+    (!inner.is_empty() && inner.len() <= 255).then_some(inner)
+}
+
+/// The normalized `List-Id` of a raw header block.
+pub fn list_id_from_headers(headers: &str) -> Option<String> {
+    super::imap::parse_header_value(headers, "List-Id")
+        .as_deref()
+        .and_then(normalize_list_id)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageEnvelope {
     pub remote_id: String,
@@ -127,6 +146,13 @@ pub struct MessageEnvelope {
     /// one-click HTTP POST is available without user confirmation.
     #[serde(default)]
     pub list_unsubscribe_post: Option<String>,
+    /// The mailing list's `List-Id` (RFC 2919), reduced by `normalize_list_id`.
+    #[serde(default)]
+    pub list_id: Option<String>,
+    /// The size the provider reports for the whole message, when it does so
+    /// without an extra request. Search sizes fall back on it.
+    #[serde(default)]
+    pub provider_size: Option<i64>,
     /// SPF verdict from the receiving provider's Authentication-Results header (RFC 8601).
     #[serde(default)]
     pub auth_spf: Option<String>,

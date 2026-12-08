@@ -1092,6 +1092,8 @@ mod tests {
             trust: Default::default(),
             list_unsubscribe: None,
             list_unsubscribe_post: None,
+            list_id: None,
+            provider_size: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,

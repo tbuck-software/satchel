@@ -1815,7 +1815,8 @@ fn is_server_rejection(error: &async_imap::error::Error) -> bool {
 }
 
 /// What the incremental fetch asks for, per message.
-const MESSAGE_FETCH_ITEMS: &str = "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT])";
+const MESSAGE_FETCH_ITEMS: &str =
+    "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER] BODY.PEEK[TEXT])";
 
 /// What the listing ahead of it asks for: enough to plan, nothing to parse.
 const MESSAGE_LISTING_ITEMS: &str = "(UID RFC822.SIZE)";
@@ -5774,6 +5775,9 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
 
     let list_unsubscribe = parse_header_value(&header, "List-Unsubscribe");
     let list_unsubscribe_post = parse_header_value(&header, "List-Unsubscribe-Post");
+    let list_id = parse_header_value(&header, "List-Id")
+        .as_deref()
+        .and_then(crate::providers::traits::normalize_list_id);
     let (auth_spf, auth_dkim, auth_dmarc) = parse_header_value(&header, "Authentication-Results")
         .map(|value| crate::providers::traits::trusted_authentication_results(&value, receiver))
         .unwrap_or((None, None, None));
@@ -5812,6 +5816,8 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
         },
         list_unsubscribe,
         list_unsubscribe_post,
+        list_id,
+        provider_size: entry.size.map(i64::from),
         auth_spf,
         auth_dkim,
         auth_dmarc,
@@ -8578,9 +8584,7 @@ Content-Type: text/html\r\n\r\n\
         assert_eq!(fetched.entries.len(), 5);
         let _ = session.logout().await;
         let commands = server.await.unwrap();
-        assert!(commands[0].ends_with(
-            "UID FETCH 1,2,3 (UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODY.PEEK[TEXT])"
-        ));
+        assert!(commands[0].ends_with(&format!("UID FETCH 1,2,3 {}", super::MESSAGE_FETCH_ITEMS)));
         assert!(commands[1].contains("UID FETCH 4,5 "));
     }
 
