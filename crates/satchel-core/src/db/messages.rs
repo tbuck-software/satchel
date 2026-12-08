@@ -93,7 +93,7 @@ const SEARCH_MARK_END: &str = "\u{2}";
 /// Lightweight search hit for the omni panel and the search page.
 ///
 /// Deliberately not a `MessageDto`: search-as-you-type must not pay for body
-/// transport, plugin transforms or PGP/S/MIME decryption per row. Opening a hit
+/// transport or PGP/S/MIME decryption per row. Opening a hit
 /// loads the full message through the regular thread path.
 #[derive(Debug, Clone, Serialize, FromRow)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]

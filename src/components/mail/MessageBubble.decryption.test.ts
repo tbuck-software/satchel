@@ -23,7 +23,7 @@ vi.mock('@/services/backend', async (importOriginal) => ({
 import { useMessagesStore } from '@/stores/messages';
 import MessageBubble from './MessageBubble.vue';
 
-it('decrypts a cached message from its button even when the plugin supplied no PGP status', async () => {
+it('decrypts a cached message from its button even without a PGP status', async () => {
   setActivePinia(createPinia());
   const messages = useMessagesStore();
   const message: Message = {
