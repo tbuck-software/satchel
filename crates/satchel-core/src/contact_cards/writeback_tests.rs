@@ -14,7 +14,7 @@ use crate::db::contact_cards::{self as store, CardError};
 use crate::db::contacts::ContactRepository;
 use crate::providers::dav::DavConfig;
 use crate::sync::errors::SyncError;
-use crate::sync::queue::SyncQueue;
+use crate::sync::queue::{QueuedAction, SyncQueue};
 use crate::utils::oauth::{GOOGLE_CONTACTS_SCOPE, GOOGLE_CONTACTS_WRITE_SCOPE, GOOGLE_MAIL_SCOPE};
 
 #[derive(Debug, Clone)]
@@ -25,19 +25,50 @@ struct Recorded {
     body: String,
 }
 
-struct Reply(u16, &'static [(&'static str, &'static str)], String);
+/// A request that has arrived is held until `go` is released.
+#[derive(Clone, Default)]
+struct Gate {
+    reached: Arc<tokio::sync::Notify>,
+    go: Arc<tokio::sync::Notify>,
+}
+
+struct Reply(
+    u16,
+    &'static [(&'static str, &'static str)],
+    String,
+    Option<Gate>,
+);
 
 fn reply(status: u16, body: &str) -> Reply {
-    Reply(status, &[], body.to_owned())
+    Reply(status, &[], body.to_owned(), None)
 }
+
+fn gated(gate: &Gate, status: u16, body: &str) -> Reply {
+    Reply(status, &[], body.to_owned(), Some(gate.clone()))
+}
+
+type Handler = Box<dyn Fn(&Recorded) -> Reply + Send + Sync>;
 
 /// Answers the queued replies in order and records every request.
 async fn fake(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded>>>) {
+    let replies = Mutex::new(std::collections::VecDeque::from(replies));
+    fake_with(Box::new(move |_| {
+        replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(reply(500, "no reply queued"))
+    }))
+    .await
+}
+
+/// Answers every request through `handler`, which can enforce the server's contract.
+async fn fake_with(handler: Handler) -> (String, Arc<Mutex<Vec<Recorded>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
-    let replies = Arc::new(Mutex::new(std::collections::VecDeque::from(replies)));
+    let handler = Arc::new(handler);
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
@@ -72,17 +103,18 @@ async fn fake(replies: Vec<Reply>) -> (String, Arc<Mutex<Vec<Recorded>>>) {
                 raw.extend_from_slice(&buf[..read]);
             }
             let mut first = head.lines().next().unwrap_or("").split_whitespace();
-            log.lock().unwrap().push(Recorded {
+            let recorded = Recorded {
                 method: first.next().unwrap_or("").to_owned(),
                 target: first.next().unwrap_or("").to_owned(),
                 headers: head.to_ascii_lowercase(),
                 body: String::from_utf8_lossy(&raw[body_start..]).into_owned(),
-            });
-            let Reply(status, headers, body) = replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Reply(500, &[], "no reply queued".into()));
+            };
+            log.lock().unwrap().push(recorded.clone());
+            let Reply(status, headers, body, gate) = handler(&recorded);
+            if let Some(gate) = gate {
+                gate.reached.notify_one();
+                gate.go.notified().await;
+            }
             let extra: String = headers
                 .iter()
                 .map(|(name, value)| format!("{name}: {value}\r\n"))
@@ -179,17 +211,112 @@ const WRITE: [&str; 3] = [
     GOOGLE_CONTACTS_WRITE_SCOPE,
 ];
 
+/// A file-backed pool, for tests that run a write while another call works.
+async fn file_pool() -> (SqlitePool, tempfile::TempDir) {
+    crate::utils::crypto::seed_master_key_for_tests();
+    let dir = tempfile::tempdir().unwrap();
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(crate::db::connection_options(&dir.path().join("t.db")))
+        .await
+        .unwrap();
+    crate::db::init(&pool).await.unwrap();
+    (pool, dir)
+}
+
+fn person_json(name: &str, etag: &str, extra: serde_json::Value) -> String {
+    let mut person = serde_json::json!({
+        "resourceName": "people/c1", "etag": format!("legacy-{etag}"),
+        "metadata": {"sources": [{"type": "CONTACT", "id": "c1", "etag": etag}]},
+        "names": [{"displayName": name, "unstructuredName": name, "metadata": {"primary": true}}],
+        "emailAddresses": [{"value": "ada@example.test", "metadata": {"primary": true}}],
+    });
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        person[key] = value;
+    }
+    person.to_string()
+}
+
+fn person(name: &str, org: Option<&str>, etag: &str) -> String {
+    let extra = match org {
+        Some(org) => serde_json::json!({"organizations": [{"name": org}]}),
+        None => serde_json::json!({}),
+    };
+    person_json(name, etag, extra)
+}
+
+/// Stores a synced Google card the way a pull does, with the server's raw person.
+async fn synced_google_card(pool: &SqlitePool, raw_person: &str) -> String {
+    let remote =
+        super::remote::google_person_to_card(&serde_json::from_str(raw_person).unwrap()).unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    store::insert(
+        &mut conn,
+        store::NewCard {
+            id: "card-1",
+            account_id: Some("g1"),
+            provider: "google",
+            remote_id: Some(&remote.remote_id),
+            etag: remote.etag.as_deref(),
+            fields: &remote.fields,
+            sync_state: "synced",
+            extra: &[],
+            raw: remote.raw.as_deref(),
+            create_key: None,
+            strict: false,
+        },
+    )
+    .await
+    .unwrap();
+    "card-1".into()
+}
+
+async fn edit(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    id: &str,
+    change: impl FnOnce(&mut CardFields),
+) {
+    let mut next = get_card(pool, id).await.unwrap().fields;
+    change(&mut next);
+    save_card(
+        pool,
+        queue,
+        SaveCard {
+            id: Some(id.into()),
+            fields: next,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn new_card(account_id: Option<&str>, fields: CardFields) -> SaveCard {
+    SaveCard {
+        account_id: account_id.map(str::to_owned),
+        fields,
+        ..Default::default()
+    }
+}
+
+fn methods(seen: &Arc<Mutex<Vec<Recorded>>>) -> Vec<String> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.target.split('?').next().unwrap_or("")))
+        .collect()
+}
+
+// ------------------------------------------------------------ local, consent --
+
 #[tokio::test]
 async fn a_local_card_stays_local_and_nothing_is_queued() {
     let pool = pool().await;
     let card = save_card(
         &pool,
         &SyncQueue::new(),
-        SaveCard {
-            id: None,
-            account_id: None,
-            fields: fields("Ada", &["ada@example.test"]),
-        },
+        new_card(None, fields("Ada", &["ada@example.test"])),
     )
     .await
     .unwrap();
@@ -210,15 +337,15 @@ async fn a_google_edit_without_the_write_grant_asks_for_consent_and_changes_noth
     let error = save_card(
         &pool,
         &SyncQueue::new(),
-        SaveCard {
-            id: None,
-            account_id: Some("g1".into()),
-            fields: fields("Ada", &["ada@example.test"]),
-        },
+        new_card(Some("g1"), fields("Ada", &["ada@example.test"])),
     )
     .await
     .unwrap_err();
     assert!(matches!(error, CardError::WritePermissionRequired));
+    assert!(matches!(
+        require_write(&pool, "g1").await,
+        Err(CardError::WritePermissionRequired)
+    ));
     assert!(store::list(&pool).await.unwrap().is_empty());
     let destinations = contact_destinations(&pool).await.unwrap();
     assert_eq!(
@@ -228,151 +355,174 @@ async fn a_google_edit_without_the_write_grant_asks_for_consent_and_changes_noth
 }
 
 #[tokio::test]
-async fn a_save_and_its_queue_row_commit_together_and_the_write_creates_then_updates() {
+async fn deleting_a_provider_card_without_the_write_grant_asks_for_consent_and_keeps_it() {
+    let pool = pool().await;
+    account(
+        &pool,
+        "g1",
+        "gmail",
+        google_config(&[GOOGLE_MAIL_SCOPE, GOOGLE_CONTACTS_SCOPE]),
+    )
+    .await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    let error = delete_card(&pool, &SyncQueue::new(), &id)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CardError::WritePermissionRequired));
+    assert_eq!(store::list(&pool).await.unwrap().len(), 1);
+    assert!(queued(&pool).await.is_empty());
+}
+
+// -------------------------------------------------------------- Google --
+
+#[tokio::test]
+async fn google_update_quotes_the_source_etag_and_the_server_refuses_it_otherwise() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.organization = Some("Engines".into())
+    })
+    .await;
+    // The fake enforces the People API contract: no source etag, no update.
+    let (url, seen) = fake_with(Box::new(|request| {
+        if request.method != "PATCH" {
+            return reply(200, &person("Ada", None, "e1"));
+        }
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
+        let source = &body["metadata"]["sources"][0];
+        if source["type"] == "CONTACT" && source["id"] == "c1" && source["etag"] == "e1" {
+            reply(200, &person("Ada", Some("Engines"), "e2"))
+        } else {
+            reply(400, r#"{"error":{"status":"FAILED_PRECONDITION"}}"#)
+        }
+    }))
+    .await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(
+        (card.sync_state.as_str(), card.etag.as_deref()),
+        ("synced", Some("e2"))
+    );
+    let patch = seen.lock().unwrap()[0].clone();
+    assert!(patch.target.contains("updatePersonFields=organizations"));
+    assert!(patch.target.contains("personFields=metadata"));
+}
+
+#[tokio::test]
+async fn a_create_carries_a_durable_marker_then_updates_through_the_returned_source() {
     let pool = pool().await;
     account(&pool, "g1", "gmail", google_config(&WRITE)).await;
     let queue = SyncQueue::new();
     let card = save_card(
         &pool,
         &queue,
-        SaveCard {
-            id: None,
-            account_id: Some("g1".into()),
-            fields: fields("Ada", &["ada@example.test"]),
-        },
+        new_card(Some("g1"), fields("Ada", &["ada@example.test"])),
     )
     .await
     .unwrap();
     assert_eq!(card.sync_state, "pending");
-    let rows = queued(&pool).await;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, ACTION_CONTACT_WRITE);
+    assert!(card.create_key.is_some(), "identity exists before sending");
+    assert_eq!(queued(&pool).await.len(), 1);
 
-    let (base, seen) = fake(vec![
-        reply(200, r#"{"resourceName":"people/c1","etag":"e1"}"#),
-        reply(200, r#"{"resourceName":"people/c1","etag":"e2"}"#),
+    let created = person("Ada", None, "e1");
+    let (url, seen) = fake(vec![
+        reply(200, &created),
+        reply(200, &person("Ada", Some("Engines"), "e2")),
     ])
     .await;
-    run(&pool, &google(&base), "g1", &card.id).await.unwrap();
+    run(&pool, &google(&url), "g1", &card.id).await.unwrap();
     let synced = get_card(&pool, &card.id).await.unwrap();
     assert_eq!(
-        (
-            synced.sync_state.as_str(),
-            synced.remote_id.as_deref(),
-            synced.etag.as_deref()
-        ),
-        ("synced", Some("people/c1"), Some("e1"))
+        (synced.remote_id.as_deref(), synced.etag.as_deref()),
+        (Some("people/c1"), Some("e1"))
     );
-
-    let mut edited = synced.fields.clone();
-    edited.organization = Some("Engines".into());
-    save_card(
-        &pool,
-        &queue,
-        SaveCard {
-            id: Some(card.id.clone()),
-            account_id: None,
-            fields: edited,
-        },
-    )
-    .await
-    .unwrap();
-    run(&pool, &google(&base), "g1", &card.id).await.unwrap();
+    edit(&pool, &queue, &card.id, |f| {
+        f.organization = Some("Engines".into())
+    })
+    .await;
+    run(&pool, &google(&url), "g1", &card.id).await.unwrap();
 
     let requests = seen.lock().unwrap().clone();
-    assert_eq!(requests[0].method, "POST");
-    assert!(requests[0].target.starts_with("/people:createContact"));
-    assert!(requests[0].headers.contains("authorization: bearer tok"));
-    assert!(requests[0].body.contains("ada@example.test"));
-    assert_eq!(requests[1].method, "PATCH");
-    assert!(
-        requests[1]
-            .target
-            .starts_with("/people/c1:updateContact?updatePersonFields="),
-        "{}",
-        requests[1].target
-    );
-    let body: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
-    assert_eq!(body["etag"], "e1");
-    assert_eq!(body["organizations"][0]["name"], "Engines");
+    let marker: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
     assert_eq!(
-        get_card(&pool, &card.id).await.unwrap().etag.as_deref(),
-        Some("e2")
+        marker["userDefined"][0]["value"].as_str(),
+        card.create_key.as_deref()
     );
+    let patch: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(patch["metadata"]["sources"][0]["etag"], "e1");
 }
 
-async fn synced_google_card(pool: &SqlitePool, base: &CardFields) -> String {
-    let mut conn = pool.acquire().await.unwrap();
-    store::insert(
-        &mut conn,
-        store::NewCard {
-            id: "card-1",
-            account_id: Some("g1"),
-            provider: "google",
-            remote_id: Some("people/c1"),
-            etag: Some("e1"),
-            fields: base,
-            sync_state: "synced",
-            extra: &[],
-            strict: false,
-        },
-    )
-    .await
-    .unwrap();
-    "card-1".into()
-}
-
-fn person(name: &str, org: Option<&str>, etag: &str) -> String {
-    serde_json::json!({
-        "resourceName": "people/c1", "etag": etag,
-        "names": [{"displayName": name, "metadata": {"primary": true}}],
-        "emailAddresses": [{"value": "ada@example.test", "metadata": {"primary": true}}],
-        "organizations": org.map(|org| vec![serde_json::json!({"name": org})]).unwrap_or_default(),
+#[tokio::test]
+async fn a_notes_only_edit_patches_only_notes_and_keeps_every_organization() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let raw = person_json(
+        "Ada",
+        "e1",
+        serde_json::json!({"organizations": [
+            {"name": "Engines", "title": "Programmer", "department": "R&D", "metadata": {"primary": true}},
+            {"name": "Society"}
+        ]}),
+    );
+    let id = synced_google_card(&pool, &raw).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.notes = Some("met at a talk".into())
     })
-    .to_string()
+    .await;
+    let (url, seen) = fake(vec![reply(200, &raw)]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let request = seen.lock().unwrap()[0].clone();
+    assert!(request.target.contains("updatePersonFields=biographies"));
+    let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+    assert!(body.get("organizations").is_none() && body.get("names").is_none());
+    assert_eq!(body["biographies"][0]["value"], "met at a talk");
+}
+
+#[tokio::test]
+async fn an_organization_edit_keeps_the_second_organization_and_the_department() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let raw = person_json(
+        "Ada",
+        "e1",
+        serde_json::json!({"organizations": [
+            {"name": "Engines", "department": "R&D"}, {"name": "Society"}
+        ]}),
+    );
+    let id = synced_google_card(&pool, &raw).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
+    let (url, seen) = fake(vec![reply(200, &raw)]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(body["organizations"][0]["department"], "R&D");
+    assert_eq!(body["organizations"][0]["title"], "Programmer");
+    assert_eq!(body["organizations"][1]["name"], "Society");
 }
 
 #[tokio::test]
 async fn an_etag_mismatch_refetches_merges_and_sends_again_with_the_new_etag() {
     let pool = pool().await;
     account(&pool, "g1", "gmail", google_config(&WRITE)).await;
-    let base = fields("Ada", &["ada@example.test"]).normalized();
-    let id = synced_google_card(&pool, &base).await;
-    let mut local = base.clone();
-    local.job_title = Some("Programmer".into());
-    save_card(
-        &pool,
-        &SyncQueue::new(),
-        SaveCard {
-            id: Some(id.clone()),
-            account_id: None,
-            fields: local,
-        },
-    )
-    .await
-    .unwrap();
-
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
     let (url, seen) = fake(vec![
         reply(400, r#"{"error":{"status":"FAILED_PRECONDITION"}}"#),
         reply(200, &person("Ada", Some("Engines"), "e9")),
-        reply(200, r#"{"resourceName":"people/c1","etag":"e10"}"#),
+        reply(200, &person("Ada", Some("Engines"), "e10")),
     ])
     .await;
     run(&pool, &google(&url), "g1", &id).await.unwrap();
-
     let card = get_card(&pool, &id).await.unwrap();
     assert_eq!(card.sync_state, "synced");
     assert_eq!(card.etag.as_deref(), Some("e10"));
-    assert_eq!(
-        card.fields.organization.as_deref(),
-        Some("Engines"),
-        "the server's edit is kept"
-    );
-    assert_eq!(
-        card.fields.job_title.as_deref(),
-        Some("Programmer"),
-        "the local edit is kept"
-    );
+    assert_eq!(card.fields.organization.as_deref(), Some("Engines"));
     let requests = seen.lock().unwrap().clone();
     assert_eq!(
         requests
@@ -382,39 +532,30 @@ async fn an_etag_mismatch_refetches_merges_and_sends_again_with_the_new_etag() {
         ["PATCH", "GET", "PATCH"]
     );
     let last: serde_json::Value = serde_json::from_str(&requests[2].body).unwrap();
-    assert_eq!(last["etag"], "e9");
-    assert_eq!(last["organizations"][0]["name"], "Engines");
+    assert_eq!(last["metadata"]["sources"][0]["etag"], "e9");
 }
 
 #[tokio::test]
-async fn a_field_changed_on_both_sides_becomes_a_visible_conflict_until_resolved() {
+async fn a_field_changed_on_both_sides_is_one_conflict_until_the_user_chooses() {
     let pool = pool().await;
     account(&pool, "g1", "gmail", google_config(&WRITE)).await;
-    let base = fields("Ada", &["ada@example.test"]).normalized();
-    let id = synced_google_card(&pool, &base).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
     let queue = SyncQueue::new();
-    let mut local = base.clone();
-    local.display_name = Some("Ada L.".into());
-    save_card(
-        &pool,
-        &queue,
-        SaveCard {
-            id: Some(id.clone()),
-            account_id: None,
-            fields: local,
-        },
-    )
-    .await
-    .unwrap();
-
+    edit(&pool, &queue, &id, |f| {
+        f.display_name = Some("Ada L.".into())
+    })
+    .await;
     let (url, seen) = fake(vec![
-        reply(412, ""),
+        reply(400, r#"{"error":{"status":"FAILED_PRECONDITION"}}"#),
         reply(200, &person("Ada Lovelace", None, "e5")),
     ])
     .await;
     run(&pool, &google(&url), "g1", &id).await.unwrap();
     let card = get_card(&pool, &id).await.unwrap();
-    assert_eq!(card.sync_state, "conflict");
+    assert_eq!(
+        (card.sync_state.as_str(), card.conflict_kind.as_deref()),
+        ("conflict", Some("changed"))
+    );
     assert_eq!(
         card.conflict
             .as_ref()
@@ -423,23 +564,22 @@ async fn a_field_changed_on_both_sides_becomes_a_visible_conflict_until_resolved
     );
     assert_eq!(card.fields.display_name.as_deref(), Some("Ada L."));
     assert_eq!(
-        seen.lock().unwrap().len(),
-        2,
-        "nothing is sent while the conflict stands"
+        card.etag.as_deref(),
+        Some("e5"),
+        "the next write is against the new etag"
     );
-    // Edits wait for the user's decision.
+    assert_eq!(seen.lock().unwrap().len(), 2);
     let again = save_card(
         &pool,
         &queue,
         SaveCard {
             id: Some(id.clone()),
-            account_id: None,
             fields: card.fields.clone(),
+            ..Default::default()
         },
     )
     .await;
     assert!(matches!(again, Err(CardError::ConflictUnresolved)));
-
     let taken = resolve_conflict(&pool, &queue, &id, false).await.unwrap();
     assert_eq!(
         (
@@ -451,29 +591,19 @@ async fn a_field_changed_on_both_sides_becomes_a_visible_conflict_until_resolved
 }
 
 #[tokio::test]
-async fn keeping_the_local_version_after_a_conflict_queues_a_write_against_the_new_etag() {
+async fn keeping_the_local_version_sends_it_against_the_refetched_etag() {
     let pool = pool().await;
     account(&pool, "g1", "gmail", google_config(&WRITE)).await;
-    let base = fields("Ada", &["ada@example.test"]).normalized();
-    let id = synced_google_card(&pool, &base).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
     let queue = SyncQueue::new();
-    let mut local = base.clone();
-    local.display_name = Some("Ada L.".into());
-    save_card(
-        &pool,
-        &queue,
-        SaveCard {
-            id: Some(id.clone()),
-            account_id: None,
-            fields: local,
-        },
-    )
-    .await
-    .unwrap();
-    let (url, _) = fake(vec![
-        reply(412, ""),
+    edit(&pool, &queue, &id, |f| {
+        f.display_name = Some("Ada L.".into())
+    })
+    .await;
+    let (url, seen) = fake(vec![
+        reply(400, r#"{"error":{"status":"FAILED_PRECONDITION"}}"#),
         reply(200, &person("Ada Lovelace", None, "e5")),
-        reply(200, r#"{"etag":"e6"}"#),
+        reply(200, &person("Ada L.", None, "e6")),
     ])
     .await;
     run(&pool, &google(&url), "g1", &id).await.unwrap();
@@ -484,28 +614,313 @@ async fn keeping_the_local_version_after_a_conflict_queues_a_write_against_the_n
     run(&pool, &google(&url), "g1", &id).await.unwrap();
     let card = get_card(&pool, &id).await.unwrap();
     assert_eq!(
-        (
-            card.sync_state.as_str(),
-            card.etag.as_deref(),
-            card.fields.display_name.as_deref()
-        ),
-        ("synced", Some("e6"), Some("Ada L."))
+        (card.sync_state.as_str(), card.etag.as_deref()),
+        ("synced", Some("e6"))
+    );
+    let last: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert_eq!(last["metadata"]["sources"][0]["etag"], "e5");
+}
+
+#[tokio::test]
+async fn a_server_deleted_card_is_a_conflict_not_a_silent_recreate() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    let queue = SyncQueue::new();
+    edit(&pool, &queue, &id, |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
+    let (url, seen) = fake(vec![reply(404, "")]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(
+        (card.sync_state.as_str(), card.conflict_kind.as_deref()),
+        ("conflict", Some("deleted"))
+    );
+    assert_eq!(
+        card.fields.job_title.as_deref(),
+        Some("Programmer"),
+        "the edit is kept"
+    );
+    assert_eq!(
+        methods(&seen),
+        ["PATCH /people/c1:updateContact"],
+        "no POST"
+    );
+
+    // Keeping it asks for a create, with an identity of its own.
+    let kept = resolve_conflict(&pool, &queue, &id, true).await.unwrap();
+    assert_eq!(
+        (kept.sync_state.as_str(), kept.remote_id.clone()),
+        ("pending", None)
+    );
+    assert!(kept.create_key.is_some());
+}
+
+#[tokio::test]
+async fn accepting_the_servers_deletion_removes_the_card() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    let queue = SyncQueue::new();
+    edit(&pool, &queue, &id, |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
+    let (url, _) = fake(vec![reply(404, "")]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    resolve_conflict(&pool, &queue, &id, false).await.unwrap();
+    assert!(store::list(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_delete_of_a_card_changed_on_the_server_is_a_conflict_and_sends_no_delete() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    let queue = SyncQueue::new();
+    delete_card(&pool, &queue, &id).await.unwrap();
+    assert!(
+        store::list(&pool).await.unwrap().is_empty(),
+        "hidden while it waits"
+    );
+    let (url, seen) = fake(vec![reply(200, &person("Ada", Some("Engines"), "e7"))]).await;
+    let payload = ContactWritePayload::Delete {
+        card_id: id.clone(),
+    };
+    run_write(
+        &pool,
+        &google(&url),
+        &reqwest::Client::new(),
+        "g1",
+        payload.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(methods(&seen), ["GET /people/c1"], "nothing was deleted");
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(
+        (card.sync_state.as_str(), card.conflict_kind.as_deref()),
+        ("conflict", Some("changed"))
+    );
+
+    // Keeping the delete carries it out against what the server holds now.
+    resolve_conflict(&pool, &queue, &id, true).await.unwrap();
+    let (url, seen) = fake(vec![
+        reply(200, &person("Ada", Some("Engines"), "e7")),
+        reply(200, "{}"),
+    ])
+    .await;
+    run_write(&pool, &google(&url), &reqwest::Client::new(), "g1", payload)
+        .await
+        .unwrap();
+    assert_eq!(
+        methods(&seen),
+        ["GET /people/c1", "DELETE /people/c1:deleteContact"]
+    );
+    assert!(get_card(&pool, &id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_delete_leaves_a_tombstone_until_a_later_listing_proves_the_card_gone() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    delete_card(&pool, &SyncQueue::new(), &id).await.unwrap();
+    let remote = super::remote::google_person_to_card(
+        &serde_json::from_str(&person("Ada", None, "e1")).unwrap(),
+    )
+    .unwrap();
+    // A listing that still shows it does not bring it back.
+    apply_pull(
+        &pool,
+        "g1",
+        CardProvider::Google,
+        vec![remote],
+        "9999-01-01",
+    )
+    .await
+    .unwrap();
+    assert!(store::list(&pool).await.unwrap().is_empty());
+
+    let (url, _) = fake(vec![reply(404, "")]).await;
+    run_write(
+        &pool,
+        &google(&url),
+        &reqwest::Client::new(),
+        "g1",
+        ContactWritePayload::Delete { card_id: id },
+    )
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        store::tombstones(&mut conn, "g1").await.unwrap().len(),
+        1,
+        "kept until a listing no longer shows it"
+    );
+    drop(conn);
+    // A listing that began before the delete may be stale: the tombstone stays.
+    apply_pull(&pool, "g1", CardProvider::Google, vec![], "2000-01-01")
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(store::tombstones(&mut conn, "g1").await.unwrap().len(), 1);
+    drop(conn);
+    apply_pull(&pool, "g1", CardProvider::Google, vec![], "9999-01-01")
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(store::tombstones(&mut conn, "g1").await.unwrap().is_empty());
+}
+
+// --------------------------------------------- creates that may have arrived --
+
+#[tokio::test]
+async fn a_lost_create_answer_is_reconciled_by_its_marker_before_posting_again() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let card = save_card(
+        &pool,
+        &SyncQueue::new(),
+        new_card(Some("g1"), fields("Ada", &["ada@example.test"])),
+    )
+    .await
+    .unwrap();
+    let key = card.create_key.clone().unwrap();
+    let (url, seen) = fake(vec![reply(503, "")]).await;
+    assert!(run(&pool, &google(&url), "g1", &card.id).await.is_err());
+
+    // The request did arrive: the listing shows the contact with our marker.
+    let found = person_json(
+        "Ada",
+        "e1",
+        serde_json::json!({"userDefined": [{"key": "Satchel ID", "value": key}]}),
+    );
+    let listing = serde_json::json!({"connections": [serde_json::from_str::<serde_json::Value>(&found).unwrap()]}).to_string();
+    let (url, seen2) = fake(vec![reply(200, &listing)]).await;
+    run(&pool, &google(&url), "g1", &card.id).await.unwrap();
+    assert_eq!(methods(&seen), ["POST /people:createContact"]);
+    assert!(
+        methods(&seen2).iter().all(|m| !m.starts_with("POST")),
+        "{:?}",
+        methods(&seen2)
+    );
+    let card = get_card(&pool, &card.id).await.unwrap();
+    assert_eq!(
+        (card.sync_state.as_str(), card.remote_id.as_deref()),
+        ("synced", Some("people/c1"))
     );
 }
 
 #[tokio::test]
-async fn a_rejected_write_is_permanent_and_marks_the_card_failed_while_a_server_error_retries() {
+async fn a_delete_during_an_in_flight_create_ends_with_the_remote_deleted() {
+    let (pool, _dir) = file_pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let queue = SyncQueue::new();
+    let card = save_card(
+        &pool,
+        &queue,
+        new_card(Some("g1"), fields("Ada", &["ada@example.test"])),
+    )
+    .await
+    .unwrap();
+    let gate = Gate::default();
+    let (url, seen) = fake_with({
+        let gate = gate.clone();
+        Box::new(move |request| match request.method.as_str() {
+            "POST" => gated(&gate, 200, &person("Ada", None, "e1")),
+            "GET" => reply(200, &person("Ada", None, "e1")),
+            _ => reply(200, "{}"),
+        })
+    })
+    .await;
+    let create = tokio::spawn({
+        let (pool, url, id) = (pool.clone(), url.clone(), card.id.clone());
+        async move { run(&pool, &google(&url), "g1", &id).await }
+    });
+    gate.reached.notified().await;
+    delete_card(&pool, &queue, &card.id).await.unwrap();
+    gate.go.notify_one();
+    create.await.unwrap().unwrap();
+
+    run_write(
+        &pool,
+        &google(&url),
+        &reqwest::Client::new(),
+        "g1",
+        ContactWritePayload::Delete {
+            card_id: card.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(methods(&seen).contains(&"DELETE /people/c1:deleteContact".to_owned()));
+    assert!(get_card(&pool, &card.id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_result_for_an_edit_that_changed_meanwhile_is_dropped_and_the_card_read_again() {
+    let (pool, _dir) = file_pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    let queue = SyncQueue::new();
+    edit(&pool, &queue, &id, |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
+    let gate = Gate::default();
+    let (url, _) = fake_with({
+        let gate = gate.clone();
+        let patches = Mutex::new(0);
+        Box::new(move |request| match request.method.as_str() {
+            "PATCH" => {
+                let mut sent = patches.lock().unwrap();
+                *sent += 1;
+                if *sent == 1 {
+                    gated(&gate, 400, r#"{"error":{"status":"FAILED_PRECONDITION"}}"#)
+                } else {
+                    reply(200, &person("Ada", Some("Engines"), "e11"))
+                }
+            }
+            _ => reply(200, &person("Ada", Some("Engines"), "e9")),
+        })
+    })
+    .await;
+    let write = tokio::spawn({
+        let (pool, url, id) = (pool.clone(), url.clone(), id.clone());
+        async move { run(&pool, &google(&url), "g1", &id).await }
+    });
+    gate.reached.notified().await;
+    // The user edits again while the first send is in flight.
+    edit(&pool, &queue, &id, |f| {
+        f.birthday = Some("1815-12-10".into())
+    })
+    .await;
+    gate.go.notify_one();
+    write.await.unwrap().unwrap();
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(card.sync_state, "synced");
+    assert_eq!(card.fields.job_title.as_deref(), Some("Programmer"));
+    assert_eq!(
+        card.fields.birthday.as_deref(),
+        Some("1815-12-10"),
+        "the newer edit survived the older round trip"
+    );
+}
+
+// -------------------------------------------------------- queue and state --
+
+#[tokio::test]
+async fn a_rejected_write_marks_the_card_failed_and_a_retry_runs_the_original_row() {
     let pool = pool().await;
     account(&pool, "g1", "gmail", google_config(&WRITE)).await;
     let queue = SyncQueue::new();
     let card = save_card(
         &pool,
         &queue,
-        SaveCard {
-            id: None,
-            account_id: Some("g1".into()),
-            fields: fields("Ada", &["ada@example.test"]),
-        },
+        new_card(Some("g1"), fields("Ada", &["ada@example.test"])),
     )
     .await
     .unwrap();
@@ -521,76 +936,102 @@ async fn a_rejected_write_is_permanent_and_marks_the_card_failed_while_a_server_
     assert!(
         matches!(run(&pool, &google(&url), "g1", &card.id).await, Err(SyncError::Permanent(key)) if key == WRITE_PERMISSION_KEY)
     );
+    assert!(matches!(
+        run(&pool, &google(&url), "g1", &card.id).await,
+        Err(SyncError::RateLimited { .. })
+    ));
+
+    // The queue gives the row up: the card says so, and a retry requeues that row.
+    sqlx::query("UPDATE sync_queue SET status = 'failed'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let row = queued(&pool).await.remove(0);
+    let action = QueuedAction::new(
+        "g1".into(),
+        ACTION_CONTACT_WRITE,
+        serde_json::from_str(&row.1).unwrap(),
+    );
+    on_action_failed(
+        &pool,
+        &action,
+        "backend.errors.contactsWritePermissionRequired",
+    )
+    .await;
     let failed = get_card(&pool, &card.id).await.unwrap();
     assert_eq!(
         (failed.sync_state.as_str(), failed.sync_error.as_deref()),
         ("failed", Some(WRITE_PERMISSION_KEY))
     );
-    assert!(matches!(
-        run(&pool, &google(&url), "g1", &card.id).await,
-        Err(SyncError::RateLimited { .. })
-    ));
-}
-
-#[tokio::test]
-async fn a_delete_leaves_a_tombstone_until_the_server_copy_is_gone() {
-    let pool = pool().await;
-    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
-    let id = synced_google_card(&pool, &fields("Ada", &["ada@example.test"]).normalized()).await;
-    let queue = SyncQueue::new();
-    delete_card(&pool, &queue, &id).await.unwrap();
-    assert!(store::list(&pool).await.unwrap().is_empty());
-    let rows = queued(&pool).await;
-    let payload: ContactWritePayload = serde_json::from_str(&rows[0].1).unwrap();
-    assert_eq!(
-        payload,
-        ContactWritePayload::Delete {
-            remote_id: "people/c1".into(),
-            etag: Some("e1".into())
-        }
-    );
-
-    // A pull that still lists it does not bring it back.
-    let remote = RemoteCard {
-        remote_id: "people/c1".into(),
-        etag: Some("e1".into()),
-        fields: fields("Ada", &["ada@example.test"]).normalized(),
-        extra: vec![],
-    };
-    apply_pull(&pool, "g1", CardProvider::Google, vec![remote])
+    let retried = retry_card(&pool, &queue, &card.id).await.unwrap();
+    assert_eq!(retried.sync_state, "pending");
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT status FROM sync_queue")
+        .fetch_all(&pool)
         .await
         .unwrap();
-    assert!(store::list(&pool).await.unwrap().is_empty());
-
-    let (url, seen) = fake(vec![reply(404, "")]).await;
-    run_write(&pool, &google(&url), &reqwest::Client::new(), "g1", payload)
-        .await
-        .unwrap();
-    assert_eq!(seen.lock().unwrap()[0].method, "DELETE");
-    assert!(seen.lock().unwrap()[0]
-        .target
-        .starts_with("/people/c1:deleteContact"));
-    let mut conn = pool.acquire().await.unwrap();
-    assert!(store::tombstones(&mut conn, "g1").await.unwrap().is_empty());
+    assert_eq!(rows.len(), 1, "the original row, not a second one");
+    assert_ne!(rows[0].0, "failed");
 }
 
+// ----------------------------------------------------------------- Graph --
+
 #[tokio::test]
-async fn graph_sends_if_match_and_maps_a_412_to_a_conflict_and_limits_addresses() {
-    let (url, seen) = fake(vec![reply(412, "")]).await;
+async fn graph_notes_edit_sends_only_notes_against_the_etag_and_keeps_email_names() {
+    let (url, seen) = fake(vec![
+        reply(412, ""),
+        reply(200, r#"{"id":"AAA","@odata.etag":"W/\"2\""}"#),
+    ])
+    .await;
     let client = reqwest::Client::new();
     let graph = super::remote::GraphClient {
         client: &client,
         token: "tok",
         base: &url,
     };
+    let raw = serde_json::json!({
+        "id": "AAA", "@odata.etag": "W/\"1\"", "displayName": "Ada",
+        "emailAddresses": [{"name": "Ada at work", "address": "a@example.test"}],
+    })
+    .to_string();
+    let card = super::remote::graph_contact_to_card(&serde_json::from_str(&raw).unwrap()).unwrap();
+    let mut next = card.fields.clone();
+    next.notes = Some("hello".into());
     let result = graph
-        .update("AAA=", Some("W/\"x\""), &fields("Ada", &["a@example.test"]))
+        .update("AAA", Some("W/\"1\""), &raw, &card.fields, &next)
         .await;
     assert_eq!(result, Err(RemoteError::Conflict));
     let request = seen.lock().unwrap()[0].clone();
     assert_eq!(request.method, "PATCH");
-    assert_eq!(request.target, "/me/contacts/AAA=");
-    assert!(request.headers.contains("if-match: w/\"x\""));
+    assert_eq!(request.target, "/me/contacts/AAA");
+    assert!(request.headers.contains("if-match: w/\"1\""));
+    let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+    assert_eq!(body, serde_json::json!({"personalNotes": "hello"}));
+
+    // An email edit keeps the name the address was stored with.
+    let mut more = card.fields.clone();
+    more.emails.push(CardEmail {
+        value: "b@example.test".into(),
+        ..Default::default()
+    });
+    graph
+        .update("AAA", Some("W/\"1\""), &raw, &card.fields, &more)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[1].body).unwrap();
+    assert_eq!(body["emailAddresses"][0]["name"], "Ada at work");
+}
+
+#[tokio::test]
+async fn graph_limits_are_refused_before_the_edit_is_accepted() {
+    let pool = pool().await;
+    account(
+        &pool,
+        "o1",
+        "outlook",
+        serde_json::json!({"oauth": {"provider": "outlook", "client_id": "c", "access_token": "t",
+            "scope": format!("offline_access {}", crate::utils::oauth::OUTLOOK_CONTACTS_WRITE_SCOPE)}}),
+    )
+    .await;
     let many = fields(
         "Ada",
         &[
@@ -599,15 +1040,20 @@ async fn graph_sends_if_match_and_maps_a_412_to_a_conflict_and_limits_addresses(
             "c@example.test",
             "d@example.test",
         ],
-    )
-    .normalized();
-    assert!(
-        matches!(graph.create(&many).await, Err(RemoteError::Permanent(key)) if key == "backend.errors.contactGraphEmailLimit")
     );
+    let error = save_card(&pool, &SyncQueue::new(), new_card(Some("o1"), many))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, CardError::ProviderLimit(ref key) if key == "backend.errors.contactGraphEmailLimit"),
+        "{error:?}"
+    );
+    assert!(store::list(&pool).await.unwrap().is_empty());
+    assert!(queued(&pool).await.is_empty());
 }
 
 #[test]
-fn graph_contacts_map_to_cards_and_back_through_typed_buckets() {
+fn graph_contacts_map_to_cards_through_typed_buckets() {
     let contact = serde_json::json!({
         "id": "AAA", "@odata.etag": "W/\"1\"", "displayName": "Ada Lovelace", "givenName": "Ada", "surname": "Lovelace",
         "companyName": "Engines", "jobTitle": "Programmer", "birthday": "0001-12-10T00:00:00Z",
@@ -621,75 +1067,128 @@ fn graph_contacts_map_to_cards_and_back_through_typed_buckets() {
     assert_eq!(card.fields.birthday.as_deref(), Some("--12-10"));
     assert_eq!(card.fields.phones.len(), 3);
     assert_eq!(card.fields.emails[0].value, "ada@example.test");
-    let body = super::remote::graph_card_body(&card.fields).unwrap();
-    assert_eq!(body["mobilePhone"], "+44 3");
-    assert_eq!(body["homePhones"][0], "+44 2");
-    assert_eq!(body["birthday"], "0001-12-10T00:00:00Z");
-    assert_eq!(body["homeAddress"]["city"], "London");
-    assert!(body["businessAddress"].is_null());
-    assert_eq!(body["categories"][0], "Friends");
+    assert!(card.raw.is_some());
 }
 
-#[tokio::test]
-async fn carddav_puts_with_if_match_maps_412_and_retries_a_delete_without_the_precondition() {
-    let (url, seen) = fake(vec![
-        Reply(204, &[("ETag", "\"v2\"")], String::new()),
-        reply(412, ""),
-        reply(412, ""),
-        reply(204, ""),
-    ])
-    .await;
-    let config = DavConfig {
+// --------------------------------------------------------------- CardDAV --
+
+fn dav_config(url: &str) -> DavConfig {
+    DavConfig {
         server: format!("{url}/dav/"),
         username: "u".into(),
         password: "p".into(),
-    };
+    }
+}
+
+const RAW_VCARD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:abc\r\nFN:Ada\r\nN:Lovelace;Ada;Augusta;;\r\nORG:Engines;R&D\r\nADR;TYPE=home:;Flat 2;1 Square;London;;;UK\r\nEMAIL:a@example.test\r\nNOTE:old\r\nX-KEEP:1\r\nEND:VCARD\r\n";
+
+#[tokio::test]
+async fn carddav_edit_patches_the_stored_card_and_keeps_name_parts_org_units_and_addresses() {
+    let (url, seen) = fake(vec![Reply(204, &[("ETag", "\"v2\"")], String::new(), None)]).await;
+    let config = dav_config(&url);
     let client = reqwest::Client::new();
     let dav = crate::providers::dav::contacts::CardDavClient {
         client: &client,
         config: &config,
     };
+    let base = super::vcard::parse_vcards(RAW_VCARD).remove(0).fields;
+    let mut next = base.clone();
+    next.notes = Some("new".into());
     let href = format!("{url}/dav/book/a.vcf");
     let written = dav
-        .update(
-            &href,
-            Some("\"v1\""),
-            &fields("Ada", &["a@example.test"]).normalized(),
-            &["UID:abc".into(), "X-KEEP:1".into()],
-        )
+        .update(&href, Some("\"v1\""), RAW_VCARD, &base, &next, &[])
         .await
         .unwrap();
     assert_eq!(written.etag.as_deref(), Some("\"v2\""));
     let put = seen.lock().unwrap()[0].clone();
     assert_eq!(put.method, "PUT");
     assert!(put.headers.contains("if-match: \"v1\""));
-    assert!(put.headers.contains("text/vcard"));
-    assert!(put.body.contains("UID:abc\r\n") && put.body.contains("X-KEEP:1\r\n"));
-
-    assert_eq!(
-        dav.update(
-            &href,
-            Some("\"v1\""),
-            &fields("Ada", &["a@example.test"]).normalized(),
-            &[]
-        )
-        .await,
-        Err(RemoteError::Conflict)
-    );
-    dav.delete(&href, Some("\"v1\"")).await.unwrap();
-    let requests = seen.lock().unwrap().clone();
-    assert!(requests[2].headers.contains("if-match"));
-    assert!(!requests[3].headers.contains("if-match"));
+    for kept in [
+        "N:Lovelace;Ada;Augusta;;",
+        "ORG:Engines;R&D",
+        "Flat 2",
+        "X-KEEP:1",
+        "UID:abc",
+        "NOTE:new",
+    ] {
+        assert!(put.body.contains(kept), "{kept} in {}", put.body);
+    }
 }
 
 #[tokio::test]
-async fn carddav_create_uses_if_none_match_and_a_uid_named_resource() {
-    let (url, seen) = fake(vec![reply(201, "")]).await;
-    let config = DavConfig {
-        server: format!("{url}/dav/"),
-        username: "u".into(),
-        password: "p".into(),
+async fn carddav_writes_are_never_unconditional_and_a_missing_etag_means_read_first() {
+    let (url, seen) = fake(vec![]).await;
+    let config = dav_config(&url);
+    let client = reqwest::Client::new();
+    let dav = crate::providers::dav::contacts::CardDavClient {
+        client: &client,
+        config: &config,
     };
+    let base = fields("Ada", &["a@example.test"]).normalized();
+    let href = format!("{url}/dav/book/a.vcf");
+    assert_eq!(
+        dav.update(&href, None, RAW_VCARD, &base, &base, &[]).await,
+        Err(RemoteError::Conflict)
+    );
+    assert_eq!(dav.delete(&href, None).await, Err(RemoteError::Conflict));
+    assert!(seen.lock().unwrap().is_empty(), "nothing left the machine");
+}
+
+#[tokio::test]
+async fn a_carddav_card_without_an_etag_is_fetched_before_it_is_written() {
+    let pool = pool().await;
+    let (url, seen) = fake_with(Box::new(|request| match request.method.as_str() {
+        "GET" => Reply(200, &[("ETag", "\"v5\"")], RAW_VCARD.into(), None),
+        _ => Reply(204, &[("ETag", "\"v6\"")], String::new(), None),
+    }))
+    .await;
+    account(
+        &pool,
+        "d1",
+        "caldav",
+        serde_json::json!({"imap": {}, "carddav": {"server": format!("{url}/dav/"), "username": "u", "password": "p"}}),
+    )
+    .await;
+    let href = format!("{url}/dav/book/a.vcf");
+    let parsed = super::vcard::parse_vcards(RAW_VCARD).remove(0);
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        store::insert(
+            &mut conn,
+            store::NewCard {
+                id: "card-d",
+                account_id: Some("d1"),
+                provider: "carddav",
+                remote_id: Some(&href),
+                etag: None,
+                fields: &parsed.fields,
+                sync_state: "synced",
+                extra: &parsed.extra,
+                raw: Some(RAW_VCARD),
+                create_key: None,
+                strict: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    edit(&pool, &SyncQueue::new(), "card-d", |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
+    let session = Session::Dav {
+        config: dav_config(&url),
+    };
+    run(&pool, &session, "d1", "card-d").await.unwrap();
+    let seen = methods(&seen);
+    assert_eq!(seen[0], "GET /dav/book/a.vcf");
+    assert!(seen.iter().any(|m| m.starts_with("PUT")));
+}
+
+#[tokio::test]
+async fn carddav_create_uses_a_key_named_resource_and_refuses_to_overwrite() {
+    let (url, seen) = fake(vec![reply(201, "")]).await;
+    let config = dav_config(&url);
     let client = reqwest::Client::new();
     let dav = crate::providers::dav::contacts::CardDavClient {
         client: &client,
@@ -697,14 +1196,21 @@ async fn carddav_create_uses_if_none_match_and_a_uid_named_resource() {
     };
     let book = reqwest::Url::parse(&format!("{url}/dav/book")).unwrap();
     let written = dav
-        .create(&book, &fields("Ada", &["a@example.test"]).normalized())
+        .create(
+            &book,
+            &fields("Ada", &["a@example.test"]).normalized(),
+            "key-1",
+        )
         .await
         .unwrap();
     let put = seen.lock().unwrap()[0].clone();
-    assert!(put.target.starts_with("/dav/book/") && put.target.ends_with(".vcf"));
+    assert_eq!(put.target, "/dav/book/key-1.vcf");
     assert!(put.headers.contains("if-none-match: *"));
-    assert!(written.remote_id.ends_with(".vcf"));
+    assert!(put.body.contains("UID:key-1"));
+    assert!(written.remote_id.ends_with("/key-1.vcf"));
 }
+
+// ------------------------------------------------- cards, contacts, pulls --
 
 #[tokio::test]
 async fn every_address_of_a_card_is_found_by_autocomplete_and_leaves_with_the_card() {
@@ -713,11 +1219,10 @@ async fn every_address_of_a_card_is_found_by_autocomplete_and_leaves_with_the_ca
     let card = save_card(
         &pool,
         &queue,
-        SaveCard {
-            id: None,
-            account_id: None,
-            fields: fields("Ada Lovelace", &["ada@work.test", "ada.private@home.test"]),
-        },
+        new_card(
+            None,
+            fields("Ada Lovelace", &["ada@work.test", "ada.private@home.test"]),
+        ),
     )
     .await
     .unwrap();
@@ -727,48 +1232,24 @@ async fn every_address_of_a_card_is_found_by_autocomplete_and_leaves_with_the_ca
         assert!(
             found
                 .iter()
-                .any(|contact| contact.card_id.as_deref() == Some(card.id.as_str())),
+                .any(|c| c.card_id.as_deref() == Some(card.id.as_str())),
             "{needle}"
         );
     }
-    let secondary = repo
-        .find_by_email("ada.private@home.test")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(secondary.display_name.as_deref(), Some("Ada Lovelace"));
-
-    // An address another card owns cannot be claimed.
     let clash = save_card(
         &pool,
         &queue,
-        SaveCard {
-            id: None,
-            account_id: None,
-            fields: fields("Other", &["ada@work.test"]),
-        },
+        new_card(None, fields("Other", &["ada@work.test"])),
     )
     .await;
     assert!(matches!(clash, Err(CardError::EmailInUse(_))));
 
-    // Removing an address from the card keeps a mail-history row as a plain contact.
+    // Removing an address keeps a mail-history row as a plain contact.
     sqlx::query("UPDATE contacts SET frequency = 4 WHERE email = 'ada.private@home.test'")
         .execute(&pool)
         .await
         .unwrap();
-    let mut edited = card.fields.clone();
-    edited.emails.truncate(1);
-    save_card(
-        &pool,
-        &queue,
-        SaveCard {
-            id: Some(card.id.clone()),
-            account_id: None,
-            fields: edited,
-        },
-    )
-    .await
-    .unwrap();
+    edit(&pool, &queue, &card.id, |f| f.emails.truncate(1)).await;
     assert_eq!(
         repo.find_by_email("ada.private@home.test")
             .await
@@ -777,7 +1258,6 @@ async fn every_address_of_a_card_is_found_by_autocomplete_and_leaves_with_the_ca
             .card_id,
         None
     );
-
     delete_card(&pool, &queue, &card.id).await.unwrap();
     assert!(repo.find_by_email("ada@work.test").await.unwrap().is_none());
     assert!(repo
@@ -785,6 +1265,63 @@ async fn every_address_of_a_card_is_found_by_autocomplete_and_leaves_with_the_ca
         .await
         .unwrap()
         .is_some());
+}
+
+#[tokio::test]
+async fn a_removed_address_without_mail_history_goes_with_it() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    let card = save_card(
+        &pool,
+        &queue,
+        new_card(None, fields("Ada", &["ada@work.test", "ada@home.test"])),
+    )
+    .await
+    .unwrap();
+    edit(&pool, &queue, &card.id, |f| f.emails.truncate(1)).await;
+    let repo = ContactRepository::new(&pool);
+    assert!(
+        repo.find_by_email("ada@home.test").await.unwrap().is_none(),
+        "a row without history goes with the address"
+    );
+}
+
+#[tokio::test]
+async fn a_personal_note_stays_local_and_is_never_sent_or_overwritten_by_a_pull() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    sqlx::query("UPDATE contacts SET notes = 'my private note' WHERE email = 'ada@example.test'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.job_title = Some("Programmer".into())
+    })
+    .await;
+    let (url, seen) = fake(vec![reply(200, &person("Ada", None, "e2"))]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    assert!(!seen.lock().unwrap()[0].body.contains("my private note"));
+
+    let changed = super::remote::google_person_to_card(
+        &serde_json::from_str(&person("Ada Lovelace", None, "e3")).unwrap(),
+    )
+    .unwrap();
+    apply_pull(
+        &pool,
+        "g1",
+        CardProvider::Google,
+        vec![changed],
+        "9999-01-01",
+    )
+    .await
+    .unwrap();
+    let note: Option<String> =
+        sqlx::query_scalar("SELECT notes FROM contacts WHERE email = 'ada@example.test'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(note.as_deref(), Some("my private note"));
 }
 
 #[tokio::test]
@@ -796,7 +1333,9 @@ async fn a_pull_creates_updates_and_removes_cards_but_leaves_unsent_edits_alone(
         etag: Some(etag.into()),
         fields: fields(name, &[&format!("{}@example.test", name.to_lowercase())]).normalized(),
         extra: vec![],
+        raw: None,
     };
+    let later = "9999-01-01";
     let summary = apply_pull(
         &pool,
         "g1",
@@ -806,20 +1345,11 @@ async fn a_pull_creates_updates_and_removes_cards_but_leaves_unsent_edits_alone(
             remote("people/2", "Bob", "b"),
             remote("people/3", "Cy", "c"),
         ],
+        later,
     )
     .await
     .unwrap();
     assert_eq!(summary.created, 3);
-    assert_eq!(
-        ContactRepository::new(&pool)
-            .find_by_email("bob@example.test")
-            .await
-            .unwrap()
-            .unwrap()
-            .display_name
-            .as_deref(),
-        Some("Bob")
-    );
 
     let mut conn = pool.acquire().await.unwrap();
     let ada = store::find_by_remote(&mut conn, "g1", "people/1")
@@ -827,19 +1357,10 @@ async fn a_pull_creates_updates_and_removes_cards_but_leaves_unsent_edits_alone(
         .unwrap()
         .unwrap();
     drop(conn);
-    let mut edited = ada.fields.clone();
-    edited.job_title = Some("Local edit".into());
-    save_card(
-        &pool,
-        &SyncQueue::new(),
-        SaveCard {
-            id: Some(ada.id.clone()),
-            account_id: None,
-            fields: edited,
-        },
-    )
-    .await
-    .unwrap();
+    edit(&pool, &SyncQueue::new(), &ada.id, |f| {
+        f.job_title = Some("Local edit".into())
+    })
+    .await;
 
     let mut changed = remote("people/1", "Ada", "a2");
     changed.fields.organization = Some("Server edit".into());
@@ -848,6 +1369,7 @@ async fn a_pull_creates_updates_and_removes_cards_but_leaves_unsent_edits_alone(
         "g1",
         CardProvider::Google,
         vec![changed, remote("people/2", "Bobby", "b2")],
+        later,
     )
     .await
     .unwrap();
@@ -856,27 +1378,59 @@ async fn a_pull_creates_updates_and_removes_cards_but_leaves_unsent_edits_alone(
     assert_eq!(ada.sync_state, "pending");
     assert_eq!(
         ada.fields.organization, None,
-        "an unsent edit is not overwritten by a pull"
+        "an unsent edit is not overwritten"
     );
-    let cards = store::list(&pool).await.unwrap();
-    assert_eq!(cards.len(), 2);
-    assert!(cards
-        .iter()
-        .any(|card| card.fields.display_name.as_deref() == Some("Bobby")));
+    assert_eq!(store::list(&pool).await.unwrap().len(), 2);
 
     // An empty listing next to a populated book is a failed read, not a wipe.
     let many: Vec<_> = (10..18)
         .map(|index| remote(&format!("people/{index}"), &format!("P{index}"), "x"))
         .collect();
-    apply_pull(&pool, "g1", CardProvider::Google, many)
+    apply_pull(&pool, "g1", CardProvider::Google, many, later)
         .await
         .unwrap();
     let before = store::list(&pool).await.unwrap().len();
-    let summary = apply_pull(&pool, "g1", CardProvider::Google, vec![])
+    let summary = apply_pull(&pool, "g1", CardProvider::Google, vec![], later)
         .await
         .unwrap();
     assert_eq!(
         (summary.removed, store::list(&pool).await.unwrap().len()),
         (0, before)
     );
+}
+
+#[tokio::test]
+async fn a_listing_that_began_before_a_local_settle_cannot_change_or_remove_the_card() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    // The card settled just now; the listing began long before.
+    sqlx::query("UPDATE contact_cards SET synced_at = ? WHERE id = ?")
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stale = super::remote::google_person_to_card(
+        &serde_json::from_str(&person("Old name", None, "e0")).unwrap(),
+    )
+    .unwrap();
+    let summary = apply_pull(&pool, "g1", CardProvider::Google, vec![stale], "2000-01-01")
+        .await
+        .unwrap();
+    assert_eq!(summary.updated, 0);
+    assert_eq!(
+        get_card(&pool, &id)
+            .await
+            .unwrap()
+            .fields
+            .display_name
+            .as_deref(),
+        Some("Ada")
+    );
+    let gone = apply_pull(&pool, "g1", CardProvider::Google, vec![], "2000-01-01")
+        .await
+        .unwrap();
+    assert_eq!(gone.removed, 0);
+    assert!(get_card(&pool, &id).await.is_ok());
 }

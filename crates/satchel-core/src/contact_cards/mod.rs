@@ -113,6 +113,67 @@ pub struct CardFields {
     pub categories: Vec<String>,
 }
 
+/// Which groups of a card differ between two states. A provider write sends
+/// only these, so an edit of one field cannot rewrite what it did not touch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub names: bool,
+    pub emails: bool,
+    pub phones: bool,
+    pub organization: bool,
+    pub birthday: bool,
+    pub addresses: bool,
+    pub notes: bool,
+    pub categories: bool,
+}
+
+impl Changes {
+    pub fn between(base: &CardFields, now: &CardFields) -> Self {
+        Self {
+            names: base.display_name != now.display_name
+                || base.given_name != now.given_name
+                || base.family_name != now.family_name,
+            emails: base.emails != now.emails,
+            phones: base.phones != now.phones,
+            organization: base.organization != now.organization || base.job_title != now.job_title,
+            birthday: base.birthday != now.birthday,
+            addresses: base.addresses != now.addresses,
+            notes: base.notes != now.notes,
+            categories: base.categories != now.categories,
+        }
+    }
+
+    pub fn none(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// Limits a provider has that the editor cannot show; checked before an edit
+/// is accepted, so a save never succeeds locally and fails on the server.
+pub fn validate_for_provider(provider: CardProvider, fields: &CardFields) -> Result<(), String> {
+    if provider != CardProvider::Graph {
+        return Ok(());
+    }
+    if fields.emails.len() > remote::GRAPH_MAX_EMAILS {
+        return Err("backend.errors.contactGraphEmailLimit".into());
+    }
+    // Home, work and other hold one address each; an untyped one takes a free slot.
+    let mut taken = [false; 3];
+    let mut untyped = 0;
+    for address in &fields.addresses {
+        match address.kind.as_deref() {
+            Some("home") if !taken[0] => taken[0] = true,
+            Some("work") if !taken[1] => taken[1] = true,
+            Some("other") if !taken[2] => taken[2] = true,
+            _ => untyped += 1,
+        }
+    }
+    if untyped > taken.iter().filter(|used| !**used).count() {
+        return Err("backend.errors.contactGraphAddressLimit".into());
+    }
+    Ok(())
+}
+
 pub fn clean(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_owned())

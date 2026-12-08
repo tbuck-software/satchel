@@ -526,47 +526,19 @@ pub async fn search_contacts(
 
 #[tauri::command]
 pub async fn upsert_contact(
-    state: tauri::State<'_, crate::AppState>,
     pool: tauri::State<'_, SqlitePool>,
     input: ContactInput,
 ) -> CommandResult<ContactDto> {
-    // An address that belongs to a card is edited through the card, so the
-    // change is queued for the provider and not overwritten by the next pull.
+    // A card's name and details are edited through the card; this row only
+    // keeps the personal note, which never leaves the device.
+    let mut input = input;
     if let Some(email) = normalize_email(&input.email) {
-        let repository = ContactRepository::new(pool.inner());
-        if let Some(card_id) = repository
+        let linked = ContactRepository::new(pool.inner())
             .find_by_email(&email)
             .await?
-            .and_then(|contact| contact.card_id)
-        {
-            let card =
-                satchel_core::contact_cards::writeback::get_card(pool.inner(), &card_id).await?;
-            let mut fields = card.fields;
-            if let Some(name) = input
-                .display_name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-            {
-                fields.display_name = Some(name);
-            }
-            if let Some(notes) = input.notes.clone() {
-                fields.notes = Some(notes);
-            }
-            satchel_core::contact_cards::writeback::save_card(
-                pool.inner(),
-                &state.queue,
-                satchel_core::contact_cards::writeback::SaveCard {
-                    id: Some(card_id),
-                    account_id: None,
-                    fields,
-                },
-            )
-            .await?;
-            return repository
-                .get_by_email(&email)
-                .await
-                .map(Into::into)
-                .map_err(Into::into);
+            .is_some_and(|contact| contact.card_id.is_some());
+        if linked {
+            input.display_name = None;
         }
     }
     ContactRepository::new(pool.inner())

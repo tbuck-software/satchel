@@ -70,6 +70,7 @@ const COMMANDS: &[&str] = &[
     "set_contact_avatar",
     "delete_contact",
     "list_contact_cards",
+    "get_contact_card",
     "list_contact_destinations",
     "save_contact_card",
     "delete_contact_card",

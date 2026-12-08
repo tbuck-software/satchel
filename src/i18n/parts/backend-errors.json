@@ -353,6 +353,8 @@
         "contactsWritePermissionRequired": "Satchel may not change the contacts of this account yet. Allow editing and try again.",
         "oauthContactsWritePermissionRequired": "Permission to change contacts was not granted. Allow it in the sign-in window and try again.",
         "contactGraphEmailLimit": "Outlook keeps at most three email addresses per contact.",
+        "contactGraphAddressLimit": "Outlook keeps one address of each kind (home, work, other) per contact.",
+        "contactTooLarge": "This contact is too large for the address book to accept.",
         "contactAddressBookReadOnly": "This address book is read-only.",
         "contactWriteFailed": "The provider did not accept the change.",
         "contactExportFormatInvalid": "That export format is not supported."
@@ -713,6 +715,8 @@
         "contactsWritePermissionRequired": "Satchel darf die Kontakte dieses Kontos noch nicht ändern. Erlaube das Bearbeiten und versuche es erneut.",
         "oauthContactsWritePermissionRequired": "Die Erlaubnis, Kontakte zu ändern, wurde nicht erteilt. Erlaube sie im Anmeldefenster und versuche es erneut.",
         "contactGraphEmailLimit": "Outlook speichert höchstens drei E-Mail-Adressen pro Kontakt.",
+        "contactGraphAddressLimit": "Outlook speichert pro Kontakt eine Adresse je Art (privat, geschäftlich, andere).",
+        "contactTooLarge": "Dieser Kontakt ist zu groß für das Adressbuch.",
         "contactAddressBookReadOnly": "Dieses Adressbuch ist schreibgeschützt.",
         "contactWriteFailed": "Der Anbieter hat die Änderung nicht angenommen.",
         "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt."

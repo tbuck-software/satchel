@@ -6,4 +6,12 @@ export type ContactImportResult = {
      */
     skipped: number;
     failed: number;
+    /**
+     * Cards left out for being over a size or property bound.
+     */
+    oversized: number;
+    /**
+     * The file held more cards than one import takes.
+     */
+    truncated: boolean;
 };

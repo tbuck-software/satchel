@@ -7,7 +7,7 @@ use sqlx::SqlitePool;
 
 use super::remote::{RemoteCard, RemoteError};
 use super::CardProvider;
-use crate::db::contact_cards::{self as store, CardError, NewCard};
+use crate::db::contact_cards::{self as store, CardError, NewCard, PullGuard};
 
 /// Rows per transaction: a first pull of a large address book must not hold
 /// the write lock for its whole length.
@@ -21,11 +21,17 @@ pub struct PullSummary {
 }
 
 /// Apply a complete listing of one account's address book.
+///
+/// `started_at` is when the listing began. It is older than anything this
+/// device did since, so it may only change a card that was last settled before
+/// it, and only while the card is still the revision it was read at; a newer
+/// local edit, create or delete wins over it.
 pub async fn apply_pull(
     pool: &SqlitePool,
     account_id: &str,
     provider: CardProvider,
     cards: Vec<RemoteCard>,
+    started_at: &str,
 ) -> Result<PullSummary, CardError> {
     let mut summary = PullSummary::default();
     let tombstones = {
@@ -36,45 +42,50 @@ pub async fn apply_pull(
         cards.iter().map(|card| card.remote_id.as_str()).collect();
 
     for batch in cards.chunks(PULL_BATCH) {
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        // Read inside the transaction: a write may have settled since the listing began.
+        let stored = store::remote_index(&mut tx, account_id).await?;
         for remote in batch {
-            if tombstones.contains(&remote.remote_id) {
+            if tombstones.contains_key(&remote.remote_id) {
                 continue;
             }
-            match store::find_by_remote(&mut tx, account_id, &remote.remote_id).await? {
-                None => {
-                    store::insert(
-                        &mut tx,
-                        NewCard {
-                            id: &format!("card-{}", uuid::Uuid::new_v4()),
-                            account_id: Some(account_id),
-                            provider: provider.as_str(),
-                            remote_id: Some(&remote.remote_id),
-                            etag: remote.etag.as_deref(),
-                            fields: &remote.fields,
-                            sync_state: "synced",
-                            extra: &remote.extra,
-                            strict: false,
-                        },
-                    )
-                    .await?;
-                    summary.created += 1;
-                }
-                Some(card) if card.sync_state == "synced" => {
-                    let unchanged = remote.etag.is_some() && remote.etag == card.etag;
-                    if !unchanged && (remote.fields != card.fields || remote.etag != card.etag) {
-                        store::apply_remote(
-                            &mut tx,
-                            &card.id,
-                            &remote.fields,
-                            remote.etag.as_deref(),
-                            &remote.extra,
-                        )
-                        .await?;
-                        summary.updated += 1;
-                    }
-                }
-                Some(_) => {}
+            let Some(entry) = stored.get(&remote.remote_id) else {
+                store::insert(
+                    &mut tx,
+                    NewCard {
+                        id: &format!("card-{}", uuid::Uuid::new_v4()),
+                        account_id: Some(account_id),
+                        provider: provider.as_str(),
+                        remote_id: Some(&remote.remote_id),
+                        etag: remote.etag.as_deref(),
+                        fields: &remote.fields,
+                        sync_state: "synced",
+                        extra: &remote.extra,
+                        raw: remote.raw.as_deref(),
+                        create_key: None,
+                        strict: false,
+                    },
+                )
+                .await?;
+                summary.created += 1;
+                continue;
+            };
+            let unchanged = remote.etag.is_some() && remote.etag == entry.etag;
+            if entry.sync_state == "synced" && entry.pending_op == "upsert" && !unchanged {
+                let applied = store::apply_remote_where(
+                    &mut tx,
+                    &entry.id,
+                    &remote.fields,
+                    remote.etag.as_deref(),
+                    &remote.extra,
+                    remote.raw.as_deref(),
+                    Some(PullGuard {
+                        revision: entry.revision,
+                        listed_after: started_at,
+                    }),
+                )
+                .await?;
+                summary.updated += usize::from(applied);
             }
         }
         tx.commit().await?;
@@ -83,22 +94,29 @@ pub async fn apply_pull(
     // Deleted on the server. An empty listing next to a populated book is
     // treated as a failed read, not as "everything was deleted".
     let mut conn = pool.acquire().await?;
-    let known = store::remote_ids(&mut conn, account_id).await?;
+    let known = store::remote_index(&mut conn, account_id).await?;
     let synced = known
-        .iter()
-        .filter(|(_, _, state)| state == "synced")
+        .values()
+        .filter(|entry| entry.sync_state == "synced")
         .count();
     if !cards.is_empty() || synced <= 5 {
-        for (id, remote_id, state) in known {
-            if state == "synced" && !seen.contains(remote_id.as_str()) {
-                store::delete(&mut conn, &id).await?;
+        for (remote_id, entry) in known {
+            let settled_before = entry.synced_at.as_deref().is_none_or(|at| at < started_at);
+            if entry.sync_state == "synced"
+                && entry.pending_op == "upsert"
+                && settled_before
+                && !seen.contains(remote_id.as_str())
+                && store::delete_if_unchanged(&mut conn, &entry.id, entry.revision, started_at)
+                    .await?
+            {
                 summary.removed += 1;
             }
         }
     }
-    // A tombstone whose card is gone from the listing has done its job.
-    for remote_id in &tombstones {
-        if !seen.contains(remote_id.as_str()) {
+    // A tombstone retires only when a listing that began after the delete was
+    // decided no longer shows the card: an earlier one may simply be stale.
+    for (remote_id, decided_at) in &tombstones {
+        if !seen.contains(remote_id.as_str()) && decided_at.as_str() < started_at {
             store::remove_tombstone(&mut conn, account_id, remote_id).await?;
         }
     }
@@ -115,6 +133,7 @@ pub async fn pull_oauth_account(
     use crate::utils::oauth::{
         access_token_from_account_config, fresh_account_config_for_provider, OAuthProvider,
     };
+    let started_at = chrono::Utc::now().to_rfc3339();
     let config = fresh_account_config_for_provider(pool, account_id, provider)
         .await
         .map_err(|error| error.encoded())?;
@@ -151,7 +170,7 @@ pub async fn pull_oauth_account(
         RemoteError::Permanent(message) | RemoteError::Transient(message) => message,
         other => format!("{other:?}"),
     })?;
-    apply_pull(pool, account_id, card_provider, cards)
+    apply_pull(pool, account_id, card_provider, cards, &started_at)
         .await
         .map_err(|error| error.to_string())
 }

@@ -744,6 +744,7 @@ pub fn run() {
             commands::contacts::set_contact_avatar,
             commands::contacts::delete_contact,
             commands::contact_cards::list_contact_cards,
+            commands::contact_cards::get_contact_card,
             commands::contact_cards::list_contact_destinations,
             commands::contact_cards::save_contact_card,
             commands::contact_cards::delete_contact_card,

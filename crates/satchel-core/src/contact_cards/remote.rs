@@ -11,15 +11,19 @@ use serde_json::{json, Value};
 
 use super::{
     clean, normalize_birthday, normalize_kind, CardAddress, CardEmail, CardFields, CardPhone,
+    Changes,
 };
 
 pub const GOOGLE_PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 
-/// Person fields this module reads and writes. Google clears a field that is
-/// in the update mask but absent from the body, so the mask lists them all.
-const GOOGLE_FIELDS: &str =
-    "names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies";
+/// What a read asks for. `metadata` carries the source etag an update needs,
+/// `userDefined` the marker a create leaves for finding it again.
+const GOOGLE_READ_FIELDS: &str =
+    "metadata,names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,userDefined";
+const GOOGLE_MARKER_KEY: &str = "Satchel ID";
+/// A named property of our own, so a create can be found again by its key.
+const GRAPH_MARKER_ID: &str = "String {00020329-0000-0000-C000-000000000046} Name SatchelCreateKey";
 const GRAPH_SELECT: &str = "id,displayName,givenName,surname,companyName,jobTitle,birthday,emailAddresses,businessPhones,homePhones,mobilePhone,homeAddress,businessAddress,otherAddress,personalNotes,categories";
 
 /// Outlook keeps three addresses per contact.
@@ -44,6 +48,9 @@ pub struct RemoteCard {
     pub etag: Option<String>,
     pub fields: CardFields,
     pub extra: Vec<String>,
+    /// The server's own representation (JSON, or the vCard text), kept so a
+    /// later edit patches it instead of rebuilding it from the model.
+    pub raw: Option<String>,
 }
 
 /// What a write answered with.
@@ -51,6 +58,7 @@ pub struct RemoteCard {
 pub struct Written {
     pub remote_id: String,
     pub etag: Option<String>,
+    pub raw: Option<String>,
 }
 
 fn transport(error: reqwest::Error) -> RemoteError {
@@ -70,7 +78,12 @@ async fn classify(response: Response) -> RemoteError {
     let body = response.text().await.unwrap_or_default();
     match status {
         StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT => RemoteError::Conflict,
-        StatusCode::BAD_REQUEST if body.contains("FAILED_PRECONDITION") => RemoteError::Conflict,
+        // Google answers a stale source etag with 400 and `failedPrecondition`.
+        StatusCode::BAD_REQUEST
+            if body.contains("FAILED_PRECONDITION") || body.contains("failedPrecondition") =>
+        {
+            RemoteError::Conflict
+        }
         StatusCode::NOT_FOUND | StatusCode::GONE => RemoteError::NotFound,
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => RemoteError::Forbidden,
         StatusCode::TOO_MANY_REQUESTS => RemoteError::RateLimited(retry_after),
@@ -121,6 +134,29 @@ fn primary_first(items: &[Value]) -> Option<&Value> {
         .iter()
         .find(|item| google_primary(item))
         .or_else(|| items.first())
+}
+
+/// The contact source of a person: the part of `metadata.sources` an update
+/// must quote, with its etag.
+fn google_source(person: &Value) -> Option<&Value> {
+    person["metadata"]["sources"]
+        .as_array()?
+        .iter()
+        .find(|source| source["type"] == "CONTACT")
+}
+
+fn google_etag(person: &Value) -> Option<String> {
+    google_source(person)
+        .and_then(|source| text(source, "etag"))
+        .or_else(|| text(person, "etag"))
+}
+
+fn google_marker(person: &Value) -> Option<String> {
+    person["userDefined"]
+        .as_array()?
+        .iter()
+        .find(|item| item["key"] == GOOGLE_MARKER_KEY)
+        .and_then(|item| text(item, "value"))
 }
 
 pub fn google_person_to_card(person: &Value) -> Option<RemoteCard> {
@@ -186,9 +222,10 @@ pub fn google_person_to_card(person: &Value) -> Option<RemoteCard> {
     .normalized();
     Some(RemoteCard {
         remote_id,
-        etag: text(person, "etag"),
+        etag: google_etag(person),
         fields,
         extra: Vec::new(),
+        raw: Some(person.to_string()),
     })
 }
 
@@ -201,19 +238,64 @@ fn google_type(kind: Option<&str>) -> Value {
     }
 }
 
-pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
-    let mut body = serde_json::Map::new();
-    if let Some(etag) = etag {
-        body.insert("etag".into(), json!(etag));
-    }
-    let typed = |value: Value, kind: Option<&str>, key: &str| {
-        let mut value = value;
-        let kind = google_type(kind);
-        if !kind.is_null() {
-            value[key] = kind;
+fn with_type(mut item: Value, kind: Option<&str>) -> Value {
+    let kind = google_type(kind);
+    if kind.is_null() {
+        if let Some(map) = item.as_object_mut() {
+            map.remove("type");
         }
-        value
+    } else {
+        item["type"] = kind;
+    }
+    item
+}
+
+/// Request-side copy of an item the server sent: its output-only parts removed.
+fn writable(item: &Value) -> Value {
+    let mut item = item.clone();
+    if let Some(map) = item.as_object_mut() {
+        for key in [
+            "metadata",
+            "formattedType",
+            "formattedValue",
+            "canonicalForm",
+        ] {
+            map.remove(key);
+        }
+    }
+    item
+}
+
+fn set_or_remove(item: &mut Value, key: &str, value: Option<&str>) {
+    match value {
+        Some(value) => item[key] = json!(value),
+        None => {
+            if let Some(map) = item.as_object_mut() {
+                map.remove(key);
+            }
+        }
+    }
+}
+
+fn google_date(birthday: &str) -> Option<Value> {
+    let (year, rest) = match birthday.strip_prefix("--") {
+        Some(rest) => (None, rest.to_owned()),
+        None => (
+            birthday.get(0..4).and_then(|year| year.parse::<u32>().ok()),
+            birthday.get(5..)?.to_owned(),
+        ),
     };
+    let (month, day) = rest.split_once('-')?;
+    let mut date = json!({ "month": month.parse::<u32>().ok()?, "day": day.parse::<u32>().ok()? });
+    if let Some(year) = year {
+        date["year"] = json!(year);
+    }
+    Some(date)
+}
+
+/// A whole card for a create.
+pub fn google_create_body(fields: &CardFields, create_key: &str) -> Value {
+    let mut body = serde_json::Map::new();
     if fields.given_name.is_some() || fields.family_name.is_some() {
         body.insert(
             "names".into(),
@@ -229,13 +311,7 @@ pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
                 fields
                     .emails
                     .iter()
-                    .map(|email| {
-                        typed(
-                            json!({ "value": email.value }),
-                            email.kind.as_deref(),
-                            "type",
-                        )
-                    })
+                    .map(|email| with_type(json!({ "value": email.value }), email.kind.as_deref()))
                     .collect(),
             ),
         );
@@ -247,13 +323,7 @@ pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
                 fields
                     .phones
                     .iter()
-                    .map(|phone| {
-                        typed(
-                            json!({ "value": phone.value }),
-                            phone.kind.as_deref(),
-                            "type",
-                        )
-                    })
+                    .map(|phone| with_type(json!({ "value": phone.value }), phone.kind.as_deref()))
                     .collect(),
             ),
         );
@@ -264,25 +334,8 @@ pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
             json!([{ "name": fields.organization, "title": fields.job_title }]),
         );
     }
-    if let Some(birthday) = &fields.birthday {
-        let (year, rest) = match birthday.strip_prefix("--") {
-            Some(rest) => (None, rest.to_owned()),
-            None => (
-                birthday.get(0..4).and_then(|year| year.parse::<u32>().ok()),
-                birthday[5..].to_owned(),
-            ),
-        };
-        if let Some((month, day)) = rest.split_once('-') {
-            let (month, day) = (
-                month.parse::<u32>().unwrap_or(1),
-                day.parse::<u32>().unwrap_or(1),
-            );
-            let mut date = json!({ "month": month, "day": day });
-            if let Some(year) = year {
-                date["year"] = json!(year);
-            }
-            body.insert("birthdays".into(), json!([{ "date": date }]));
-        }
+    if let Some(date) = fields.birthday.as_deref().and_then(google_date) {
+        body.insert("birthdays".into(), json!([{ "date": date }]));
     }
     if !fields.addresses.is_empty() {
         body.insert(
@@ -292,7 +345,7 @@ pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
                     .addresses
                     .iter()
                     .map(|address| {
-                        typed(
+                        with_type(
                             json!({
                                 "streetAddress": address.street,
                                 "city": address.city,
@@ -301,7 +354,6 @@ pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
                                 "country": address.country,
                             }),
                             address.kind.as_deref(),
-                            "type",
                         )
                     })
                     .collect(),
@@ -314,7 +366,200 @@ pub fn google_card_body(fields: &CardFields, etag: Option<&str>) -> Value {
             json!([{ "value": notes, "contentType": "TEXT_PLAIN" }]),
         );
     }
+    body.insert(
+        "userDefined".into(),
+        json!([{ "key": GOOGLE_MARKER_KEY, "value": create_key }]),
+    );
     Value::Object(body)
+}
+
+/// The patch for an edit: the contact source with its etag, and only the
+/// groups that changed, each built from the server's own items so what the
+/// model does not carry (middle names, units, PO boxes) survives. `None`
+/// when nothing the server stores has changed.
+pub fn google_update_body(
+    raw: &Value,
+    base: &CardFields,
+    fields: &CardFields,
+) -> Option<(Value, Vec<&'static str>)> {
+    let changes = Changes::between(base, fields);
+    let existing = |key: &str| raw[key].as_array().cloned().unwrap_or_default();
+    let mut body = serde_json::Map::new();
+    let mut mask = Vec::new();
+    if changes.names {
+        let names = existing("names");
+        let mut name = primary_first(&names)
+            .map(writable)
+            .unwrap_or_else(|| json!({}));
+        if fields.given_name.is_some() || fields.family_name.is_some() {
+            set_or_remove(&mut name, "givenName", fields.given_name.as_deref());
+            set_or_remove(&mut name, "familyName", fields.family_name.as_deref());
+            if let Some(map) = name.as_object_mut() {
+                map.remove("displayName");
+                map.remove("unstructuredName");
+            }
+        } else if let Some(display) = &fields.display_name {
+            for key in ["givenName", "familyName", "displayName"] {
+                if let Some(map) = name.as_object_mut() {
+                    map.remove(key);
+                }
+            }
+            name["unstructuredName"] = json!(display);
+        }
+        body.insert("names".into(), json!([name]));
+        mask.push("names");
+    }
+    if changes.emails {
+        let old = existing("emailAddresses");
+        let items: Vec<Value> = fields
+            .emails
+            .iter()
+            .map(|email| {
+                let found = old.iter().find(|item| {
+                    text(item, "value")
+                        .is_some_and(|value| value.eq_ignore_ascii_case(&email.value))
+                });
+                with_type(
+                    found
+                        .map(writable)
+                        .unwrap_or_else(|| json!({ "value": email.value })),
+                    email.kind.as_deref(),
+                )
+            })
+            .collect();
+        body.insert("emailAddresses".into(), Value::Array(items));
+        mask.push("emailAddresses");
+    }
+    if changes.phones {
+        let old = existing("phoneNumbers");
+        let items: Vec<Value> = fields
+            .phones
+            .iter()
+            .map(|phone| {
+                let found = old
+                    .iter()
+                    .find(|item| text(item, "value").as_deref() == Some(&phone.value));
+                with_type(
+                    found
+                        .map(writable)
+                        .unwrap_or_else(|| json!({ "value": phone.value })),
+                    phone.kind.as_deref(),
+                )
+            })
+            .collect();
+        body.insert("phoneNumbers".into(), Value::Array(items));
+        mask.push("phoneNumbers");
+    }
+    if changes.organization {
+        let mut items = existing("organizations");
+        if fields.organization.is_none() && fields.job_title.is_none() {
+            if !items.is_empty() {
+                items.remove(0);
+            }
+        } else {
+            let mut first = items.first().map(writable).unwrap_or_else(|| json!({}));
+            set_or_remove(&mut first, "name", fields.organization.as_deref());
+            set_or_remove(&mut first, "title", fields.job_title.as_deref());
+            if items.is_empty() {
+                items.push(first);
+            } else {
+                items[0] = first;
+            }
+        }
+        body.insert(
+            "organizations".into(),
+            Value::Array(items.iter().map(writable).collect()),
+        );
+        mask.push("organizations");
+    }
+    if changes.birthday {
+        let mut items = existing("birthdays");
+        match fields.birthday.as_deref().and_then(google_date) {
+            Some(date) => {
+                let mut first = items.first().map(writable).unwrap_or_else(|| json!({}));
+                first["date"] = date;
+                if let Some(map) = first.as_object_mut() {
+                    map.remove("text");
+                }
+                if items.is_empty() {
+                    items.push(first);
+                } else {
+                    items[0] = first;
+                }
+            }
+            None => {
+                if !items.is_empty() {
+                    items.remove(0);
+                }
+            }
+        }
+        body.insert(
+            "birthdays".into(),
+            Value::Array(items.iter().map(writable).collect()),
+        );
+        mask.push("birthdays");
+    }
+    if changes.addresses {
+        let old = existing("addresses");
+        let items: Vec<Value> = fields
+            .addresses
+            .iter()
+            .enumerate()
+            .map(|(index, address)| {
+                let mut item = old.get(index).map(writable).unwrap_or_else(|| json!({}));
+                set_or_remove(&mut item, "streetAddress", address.street.as_deref());
+                set_or_remove(&mut item, "city", address.city.as_deref());
+                set_or_remove(&mut item, "region", address.region.as_deref());
+                set_or_remove(&mut item, "postalCode", address.postal_code.as_deref());
+                set_or_remove(&mut item, "country", address.country.as_deref());
+                if let Some(map) = item.as_object_mut() {
+                    map.remove("formattedValue");
+                }
+                with_type(item, address.kind.as_deref())
+            })
+            .collect();
+        body.insert("addresses".into(), Value::Array(items));
+        mask.push("addresses");
+    }
+    if changes.notes {
+        let mut items = existing("biographies");
+        match &fields.notes {
+            Some(notes) => {
+                let mut first = items.first().map(writable).unwrap_or_else(|| json!({}));
+                first["value"] = json!(notes);
+                first["contentType"] = json!("TEXT_PLAIN");
+                if items.is_empty() {
+                    items.push(first);
+                } else {
+                    items[0] = first;
+                }
+            }
+            None => {
+                if !items.is_empty() {
+                    items.remove(0);
+                }
+            }
+        }
+        body.insert(
+            "biographies".into(),
+            Value::Array(items.iter().map(writable).collect()),
+        );
+        mask.push("biographies");
+    }
+    if mask.is_empty() {
+        return None;
+    }
+    // Google compares this with the contact's current source etag.
+    let source = google_source(raw)?;
+    body.insert(
+        "metadata".into(),
+        json!({ "sources": [{
+            "type": "CONTACT",
+            "id": source["id"],
+            "etag": source["etag"],
+        }] }),
+    );
+    Some((Value::Object(body), mask))
 }
 
 pub struct GoogleClient<'a> {
@@ -334,7 +579,7 @@ impl GoogleClient<'_> {
         loop {
             let mut request = self
                 .request(Method::GET, format!("{}/people/me/connections", self.base))
-                .query(&[("personFields", GOOGLE_FIELDS), ("pageSize", "1000")]);
+                .query(&[("personFields", GOOGLE_READ_FIELDS), ("pageSize", "1000")]);
             if let Some(token) = &page_token {
                 request = request.query(&[("pageToken", token.as_str())]);
             }
@@ -356,49 +601,79 @@ impl GoogleClient<'_> {
     pub async fn get(&self, remote_id: &str) -> Result<RemoteCard, RemoteError> {
         let person = send(
             self.request(Method::GET, format!("{}/{remote_id}", self.base))
-                .query(&[("personFields", GOOGLE_FIELDS)]),
+                .query(&[("personFields", GOOGLE_READ_FIELDS)]),
         )
         .await?;
         google_person_to_card(&person)
             .ok_or_else(|| RemoteError::Permanent("contact response had no resource name".into()))
     }
 
-    pub async fn create(&self, fields: &CardFields) -> Result<Written, RemoteError> {
+    /// The contact an earlier, unanswered create left behind.
+    pub async fn find_created(&self, create_key: &str) -> Result<Option<RemoteCard>, RemoteError> {
+        Ok(self.list().await?.into_iter().find(|card| {
+            card.raw
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|person| google_marker(&person))
+                .as_deref()
+                == Some(create_key)
+        }))
+    }
+
+    pub async fn create(
+        &self,
+        fields: &CardFields,
+        create_key: &str,
+    ) -> Result<Written, RemoteError> {
         let person = send(
             self.request(Method::POST, format!("{}/people:createContact", self.base))
-                .query(&[("personFields", GOOGLE_FIELDS)])
-                .json(&google_card_body(fields, None)),
+                .query(&[("personFields", GOOGLE_READ_FIELDS)])
+                .json(&google_create_body(fields, create_key)),
         )
         .await?;
         Ok(Written {
             remote_id: text(&person, "resourceName").ok_or_else(|| {
                 RemoteError::Permanent("contact response had no resource name".into())
             })?,
-            etag: text(&person, "etag"),
+            etag: google_etag(&person),
+            raw: Some(person.to_string()),
         })
     }
 
+    /// Patch the changed groups. With nothing to send the stored state stands.
     pub async fn update(
         &self,
         remote_id: &str,
         etag: Option<&str>,
+        raw: &str,
+        base: &CardFields,
         fields: &CardFields,
     ) -> Result<Written, RemoteError> {
-        let person = send(
+        let person: Value = serde_json::from_str(raw)
+            .map_err(|_| RemoteError::Permanent("stored contact was unreadable".into()))?;
+        let Some((body, mask)) = google_update_body(&person, base, fields) else {
+            return Ok(Written {
+                remote_id: remote_id.to_owned(),
+                etag: etag.map(str::to_owned),
+                raw: Some(raw.to_owned()),
+            });
+        };
+        let updated = send(
             self.request(
                 Method::PATCH,
                 format!("{}/{remote_id}:updateContact", self.base),
             )
             .query(&[
-                ("updatePersonFields", GOOGLE_FIELDS),
-                ("personFields", GOOGLE_FIELDS),
+                ("updatePersonFields", mask.join(",").as_str()),
+                ("personFields", GOOGLE_READ_FIELDS),
             ])
-            .json(&google_card_body(fields, etag)),
+            .json(&body),
         )
         .await?;
         Ok(Written {
             remote_id: remote_id.to_owned(),
-            etag: text(&person, "etag"),
+            etag: google_etag(&updated),
+            raw: Some(updated.to_string()),
         })
     }
 
@@ -490,6 +765,7 @@ pub fn graph_contact_to_card(contact: &Value) -> Option<RemoteCard> {
         etag: text(contact, "@odata.etag"),
         fields,
         extra: Vec::new(),
+        raw: Some(contact.to_string()),
     })
 }
 
@@ -508,12 +784,7 @@ fn graph_address_body(address: Option<&CardAddress>) -> Value {
 
 /// Graph has typed buckets, not typed lists: one mobile number, home and
 /// business lists, one address each for home, business and other.
-pub fn graph_card_body(fields: &CardFields) -> Result<Value, RemoteError> {
-    if fields.emails.len() > GRAPH_MAX_EMAILS {
-        return Err(RemoteError::Permanent(
-            "backend.errors.contactGraphEmailLimit".into(),
-        ));
-    }
+fn graph_phone_buckets(fields: &CardFields) -> (Option<String>, Vec<String>, Vec<String>) {
     let mut mobile = None;
     let (mut home, mut business) = (Vec::new(), Vec::new());
     for phone in &fields.phones {
@@ -523,47 +794,148 @@ pub fn graph_card_body(fields: &CardFields) -> Result<Value, RemoteError> {
             _ => business.push(phone.value.clone()),
         }
     }
-    let address = |kind: &str| {
-        fields
-            .addresses
-            .iter()
-            .find(|address| address.kind.as_deref() == Some(kind))
-    };
-    // An address with another or no kind takes the first free slot.
-    let mut slots = [address("home"), address("work"), address("other")];
-    for extra in fields
-        .addresses
-        .iter()
-        .filter(|address| !matches!(address.kind.as_deref(), Some("home" | "work" | "other")))
-    {
-        if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(extra);
+    (mobile, home, business)
+}
+
+/// The first address of a kind takes its slot; the rest fill what is free.
+fn graph_slots(fields: &CardFields) -> [Option<&CardAddress>; 3] {
+    let mut slots: [Option<&CardAddress>; 3] = [None, None, None];
+    let mut rest = Vec::new();
+    for address in &fields.addresses {
+        let index = match address.kind.as_deref() {
+            Some("home") => Some(0),
+            Some("work") => Some(1),
+            Some("other") => Some(2),
+            _ => None,
+        };
+        match index {
+            Some(index) if slots[index].is_none() => slots[index] = Some(address),
+            _ => rest.push(address),
         }
     }
-    let birthday = fields
-        .birthday
-        .as_deref()
-        .map(|birthday| match birthday.strip_prefix("--") {
-            Some(rest) => format!("0001-{rest}T00:00:00Z"),
-            None => format!("{birthday}T00:00:00Z"),
-        });
+    for address in rest {
+        if let Some(slot) = slots.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(address);
+        }
+    }
+    slots
+}
+
+const GRAPH_SLOT_KEYS: [&str; 3] = ["homeAddress", "businessAddress", "otherAddress"];
+
+fn graph_birthday(birthday: &str) -> String {
+    match birthday.strip_prefix("--") {
+        Some(rest) => format!("0001-{rest}T00:00:00Z"),
+        None => format!("{birthday}T00:00:00Z"),
+    }
+}
+
+/// A whole contact for a create, with the marker a lost answer can be found by.
+pub fn graph_create_body(fields: &CardFields, create_key: &str) -> Result<Value, RemoteError> {
+    super::validate_for_provider(super::CardProvider::Graph, fields)
+        .map_err(RemoteError::Permanent)?;
+    let (mobile, home, business) = graph_phone_buckets(fields);
+    let slots = graph_slots(fields);
     Ok(json!({
         "displayName": fields.display_name,
         "givenName": fields.given_name,
         "surname": fields.family_name,
         "companyName": fields.organization,
         "jobTitle": fields.job_title,
-        "birthday": birthday,
+        "birthday": fields.birthday.as_deref().map(graph_birthday),
         "personalNotes": fields.notes.clone().unwrap_or_default(),
         "categories": fields.categories,
-        "emailAddresses": fields.emails.iter().map(|email| json!({"address": email.value, "name": fields.label().unwrap_or_else(|| email.value.clone())})).collect::<Vec<_>>(),
+        "emailAddresses": fields.emails.iter().map(|email| json!({"address": email.value, "name": email.value})).collect::<Vec<_>>(),
         "businessPhones": business,
         "homePhones": home,
         "mobilePhone": mobile,
         "homeAddress": graph_address_body(slots[0]),
         "businessAddress": graph_address_body(slots[1]),
         "otherAddress": graph_address_body(slots[2]),
+        "singleValueExtendedProperties": [{ "id": GRAPH_MARKER_ID, "value": create_key }],
     }))
+}
+
+/// The properties that changed, nothing else: a notes edit sends `personalNotes` alone.
+pub fn graph_update_body(
+    raw: &Value,
+    base: &CardFields,
+    fields: &CardFields,
+) -> Result<Option<Value>, RemoteError> {
+    super::validate_for_provider(super::CardProvider::Graph, fields)
+        .map_err(RemoteError::Permanent)?;
+    let mut body = serde_json::Map::new();
+    let mut put = |key: &str, value: Value| {
+        body.insert(key.to_owned(), value);
+    };
+    if base.display_name != fields.display_name {
+        put("displayName", json!(fields.display_name));
+    }
+    if base.given_name != fields.given_name {
+        put("givenName", json!(fields.given_name));
+    }
+    if base.family_name != fields.family_name {
+        put("surname", json!(fields.family_name));
+    }
+    if base.organization != fields.organization {
+        put("companyName", json!(fields.organization));
+    }
+    if base.job_title != fields.job_title {
+        put("jobTitle", json!(fields.job_title));
+    }
+    if base.birthday != fields.birthday {
+        put(
+            "birthday",
+            json!(fields.birthday.as_deref().map(graph_birthday)),
+        );
+    }
+    if base.notes != fields.notes {
+        put(
+            "personalNotes",
+            json!(fields.notes.clone().unwrap_or_default()),
+        );
+    }
+    if base.categories != fields.categories {
+        put("categories", json!(fields.categories));
+    }
+    if base.emails != fields.emails {
+        let old = raw["emailAddresses"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let items: Vec<Value> = fields
+            .emails
+            .iter()
+            .map(|email| {
+                // An address that was already there keeps the name it has.
+                let name = old
+                    .iter()
+                    .find(|item| {
+                        text(item, "address").is_some_and(|a| a.eq_ignore_ascii_case(&email.value))
+                    })
+                    .and_then(|item| text(item, "name"))
+                    .unwrap_or_else(|| email.value.clone());
+                json!({ "address": email.value, "name": name })
+            })
+            .collect();
+        put("emailAddresses", Value::Array(items));
+    }
+    if base.phones != fields.phones {
+        let (mobile, home, business) = graph_phone_buckets(fields);
+        put("businessPhones", json!(business));
+        put("homePhones", json!(home));
+        put("mobilePhone", json!(mobile));
+    }
+    if base.addresses != fields.addresses {
+        let before = graph_slots(base);
+        let after = graph_slots(fields);
+        for (index, key) in GRAPH_SLOT_KEYS.iter().enumerate() {
+            if before[index] != after[index] {
+                put(key, graph_address_body(after[index]));
+            }
+        }
+    }
+    Ok((!body.is_empty()).then_some(Value::Object(body)))
 }
 
 pub struct GraphClient<'a> {
@@ -612,16 +984,38 @@ impl GraphClient<'_> {
             .ok_or_else(|| RemoteError::Permanent("contact response had no id".into()))
     }
 
-    pub async fn create(&self, fields: &CardFields) -> Result<Written, RemoteError> {
+    /// The contact an earlier, unanswered create left behind.
+    pub async fn find_created(&self, create_key: &str) -> Result<Option<RemoteCard>, RemoteError> {
+        let filter = format!(
+            "singleValueExtendedProperties/any(ep: ep/id eq '{GRAPH_MARKER_ID}' and ep/value eq '{create_key}')"
+        );
+        let page = send(
+            self.request(Method::GET, format!("{}/me/contacts", self.base))
+                .query(&[("$filter", filter.as_str()), ("$select", GRAPH_SELECT)]),
+        )
+        .await?;
+        Ok(page["value"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(graph_contact_to_card))
+    }
+
+    pub async fn create(
+        &self,
+        fields: &CardFields,
+        create_key: &str,
+    ) -> Result<Written, RemoteError> {
         let contact = send(
             self.request(Method::POST, format!("{}/me/contacts", self.base))
-                .json(&graph_card_body(fields)?),
+                .json(&graph_create_body(fields, create_key)?),
         )
         .await?;
         Ok(Written {
             remote_id: text(&contact, "id")
                 .ok_or_else(|| RemoteError::Permanent("contact response had no id".into()))?,
             etag: text(&contact, "@odata.etag"),
+            raw: Some(contact.to_string()),
         })
     }
 
@@ -629,21 +1023,33 @@ impl GraphClient<'_> {
         &self,
         remote_id: &str,
         etag: Option<&str>,
+        raw: &str,
+        base: &CardFields,
         fields: &CardFields,
     ) -> Result<Written, RemoteError> {
+        let contact: Value = serde_json::from_str(raw)
+            .map_err(|_| RemoteError::Permanent("stored contact was unreadable".into()))?;
+        let Some(body) = graph_update_body(&contact, base, fields)? else {
+            return Ok(Written {
+                remote_id: remote_id.to_owned(),
+                etag: etag.map(str::to_owned),
+                raw: Some(raw.to_owned()),
+            });
+        };
         let mut request = self
             .request(
                 Method::PATCH,
                 format!("{}/me/contacts/{remote_id}", self.base),
             )
-            .json(&graph_card_body(fields)?);
+            .json(&body);
         if let Some(etag) = etag {
             request = request.header(header::IF_MATCH, etag);
         }
-        let contact = send(request).await?;
+        let updated = send(request).await?;
         Ok(Written {
             remote_id: remote_id.to_owned(),
-            etag: text(&contact, "@odata.etag"),
+            etag: text(&updated, "@odata.etag"),
+            raw: Some(updated.to_string()),
         })
     }
 

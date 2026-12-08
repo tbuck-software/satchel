@@ -14,6 +14,10 @@ export type ContactCardDto = {
      * The server's version while `sync_state` is `conflict`.
      */
     conflict?: CardFields | null;
+    /**
+     * changed | deleted while `sync_state` is `conflict`.
+     */
+    conflict_kind?: string | null;
     created_at: string;
     updated_at: string;
 };

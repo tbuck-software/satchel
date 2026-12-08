@@ -3,9 +3,11 @@
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use satchel_core::contact_cards::vcard::{parse_vcards, write_csv, write_vcard, VcardVersion};
+use satchel_core::contact_cards::vcard::{
+    csv_header, csv_rows, parse_vcards_bytes, write_vcard, VcardVersion,
+};
 use satchel_core::contact_cards::writeback::{self, SaveCard};
-use satchel_core::contact_cards::CardFields;
+use satchel_core::contact_cards::{CardEmail, CardFields};
 use satchel_core::db::contact_cards::{self as store, CardError, ContactCard};
 
 use super::error::{CommandError, CommandResult};
@@ -26,6 +28,8 @@ pub struct ContactCardDto {
     pub sync_error: Option<String>,
     /// The server's version while `sync_state` is `conflict`.
     pub conflict: Option<CardFields>,
+    /// changed | deleted while `sync_state` is `conflict`.
+    pub conflict_kind: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -40,6 +44,7 @@ impl From<ContactCard> for ContactCardDto {
             sync_state: card.sync_state,
             sync_error: card.sync_error,
             conflict: card.conflict,
+            conflict_kind: card.conflict_kind,
             created_at: card.created_at,
             updated_at: card.updated_at,
         }
@@ -86,6 +91,10 @@ pub struct ContactImportResult {
     /// Cards whose address already belongs to a contact, or that were empty.
     pub skipped: i64,
     pub failed: i64,
+    /// Cards left out for being over a size or property bound.
+    pub oversized: i64,
+    /// The file held more cards than one import takes.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +118,7 @@ impl From<CardError> for CommandError {
             CardError::AccountUnsupported => Self::new("backend.errors.contactAccountUnsupported"),
             CardError::WritePermissionRequired => Self::new(writeback::WRITE_PERMISSION_KEY),
             CardError::ConflictUnresolved => Self::new("backend.errors.contactConflictUnresolved"),
+            CardError::ProviderLimit(key) => Self::new(&key),
             CardError::Queue(error) => {
                 tracing::error!(%error, "contact write could not be queued");
                 Self::new("backend.errors.contactPersistenceFailed")
@@ -130,6 +140,23 @@ pub async fn list_contact_cards(
         .into_iter()
         .map(Into::into)
         .collect())
+}
+
+#[tauri::command]
+pub async fn get_contact_card(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+    id: String,
+) -> CommandResult<ContactCardDto> {
+    let mut conn = pool
+        .inner()
+        .as_ref()
+        .acquire()
+        .await
+        .map_err(CardError::from)?;
+    Ok(store::get(&mut conn, &id)
+        .await?
+        .ok_or(CardError::NotFound)?
+        .into())
 }
 
 #[tauri::command]
@@ -161,6 +188,7 @@ pub async fn save_contact_card(
             id: input.id,
             account_id: input.account_id,
             fields: input.fields,
+            ..Default::default()
         },
     )
     .await?
@@ -211,16 +239,21 @@ pub async fn import_contacts_vcard(
     path: String,
     account_id: Option<String>,
 ) -> CommandResult<ContactImportResult> {
+    if let Some(account) = &account_id {
+        writeback::require_write(pool.inner(), account).await?;
+    }
     let (file, _access) = state.read_grants.open_file(&app, &path).await?;
     super::file_limits::guard_import_size(std::path::Path::new(&path)).await?;
     let raw = super::file_limits::read_bounded(file).await?;
-    let text = String::from_utf8_lossy(&raw);
+    let parsed = parse_vcards_bytes(&raw);
     let mut result = ContactImportResult {
         imported: 0,
         skipped: 0,
         failed: 0,
+        oversized: parsed.oversized as i64,
+        truncated: parsed.truncated,
     };
-    for card in parse_vcards(&text) {
+    for card in parsed.cards {
         let outcome = writeback::save_card(
             pool.inner(),
             &state.queue,
@@ -228,6 +261,8 @@ pub async fn import_contacts_vcard(
                 id: None,
                 account_id: account_id.clone(),
                 fields: card.fields,
+                uid: card.uid,
+                extra: card.extra,
             },
         )
         .await;
@@ -247,7 +282,20 @@ pub async fn import_contacts_vcard(
     Ok(result)
 }
 
+/// The UID a card goes out with: the one it came in with, else its own id.
+fn export_uid(card: &ContactCard) -> String {
+    let from_server = card
+        .remote_raw
+        .as_deref()
+        .and_then(|raw| parse_vcards_bytes(raw.as_bytes()).cards.into_iter().next())
+        .and_then(|parsed| parsed.uid);
+    from_server
+        .or_else(|| card.create_key.clone())
+        .unwrap_or_else(|| card.id.clone())
+}
+
 /// Write the address book to a file the user chose: vCard 3.0 or 4.0, or CSV.
+/// Cards and plain correspondents are read a page at a time.
 #[tauri::command]
 pub async fn export_contacts(
     app: tauri::AppHandle,
@@ -256,28 +304,79 @@ pub async fn export_contacts(
     path: String,
     format: String,
 ) -> CommandResult<ContactExportResult> {
-    let destination = state.write_grants.take_export(&app, &path)?;
-    let cards = store::list(pool.inner()).await?;
-    let body = match format.as_str() {
-        "csv" => write_csv(cards.iter().map(|card| &card.fields)),
-        "vcard4" | "vcard3" => {
-            let version = VcardVersion::parse((format == "vcard4").then_some("4.0"));
-            cards
-                .iter()
-                .map(|card| write_vcard(&card.fields, &card.id, &[], version))
-                .collect::<String>()
-        }
+    use tokio::io::AsyncWriteExt;
+    let version = match format.as_str() {
+        "csv" => None,
+        "vcard4" | "vcard3" => Some(VcardVersion::parse((format == "vcard4").then_some("4.0"))),
         _ => {
             return Err(CommandError::new(
                 "backend.errors.contactExportFormatInvalid",
             ))
         }
     };
-    tokio::fs::write(destination.path(), body)
+    let destination = state.write_grants.take_export(&app, &path)?;
+    let io = |error: std::io::Error| CommandError::unexpected(format!("write {path}: {error}"));
+    let file = tokio::fs::File::create(destination.path())
         .await
-        .map_err(|error| CommandError::unexpected(format!("write {path}: {error}")))?;
+        .map_err(io)?;
+    let mut out = tokio::io::BufWriter::new(file);
+    if version.is_none() {
+        out.write_all(csv_header().as_bytes()).await.map_err(io)?;
+    }
+    let mut count = 0i64;
+    let mut after: Option<String> = None;
+    loop {
+        let cards = store::page(pool.inner(), after.as_deref(), store::CARD_PAGE).await?;
+        let Some(last) = cards.last() else { break };
+        after = Some(last.id.clone());
+        let chunk = match version {
+            None => csv_rows(cards.iter().map(|card| &card.fields)),
+            Some(version) => cards
+                .iter()
+                .map(|card| {
+                    write_vcard(&card.fields, &export_uid(card), &card.vcard_extra, version)
+                })
+                .collect(),
+        };
+        count += cards.len() as i64;
+        out.write_all(chunk.as_bytes()).await.map_err(io)?;
+    }
+    let mut after: Option<String> = None;
+    loop {
+        let rows =
+            store::plain_contacts_page(pool.inner(), after.as_deref(), store::CARD_PAGE).await?;
+        let Some((last, _)) = rows.last() else { break };
+        after = Some(last.clone());
+        let fields: Vec<CardFields> = rows
+            .into_iter()
+            .map(|(email, name)| CardFields {
+                display_name: name,
+                emails: vec![CardEmail {
+                    value: email,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let chunk = match version {
+            None => csv_rows(&fields),
+            Some(version) => fields
+                .iter()
+                .map(|f| {
+                    let uid = f
+                        .emails
+                        .first()
+                        .map(|e| e.value.clone())
+                        .unwrap_or_default();
+                    write_vcard(f, &uid, &[], version)
+                })
+                .collect(),
+        };
+        count += fields.len() as i64;
+        out.write_all(chunk.as_bytes()).await.map_err(io)?;
+    }
+    out.flush().await.map_err(io)?;
+    drop(out);
     destination.publish(&app).await?;
-    Ok(ContactExportResult {
-        count: cards.len() as i64,
-    })
+    Ok(ContactExportResult { count })
 }

@@ -481,6 +481,7 @@ async fn sync_carddav(
     account_id: &str,
     config: &DavConfig,
 ) -> Result<(usize, usize), String> {
+    let started_at = chrono::Utc::now().to_rfc3339();
     let collections = discover_collections(client, config, DavKind::AddressBook).await?;
     let mut synced = 0;
     let mut address_book = Vec::new();
@@ -496,7 +497,8 @@ async fn sync_carddav(
                     pool,
                     &email,
                     parsed.display_name.as_deref(),
-                    parsed.note.as_deref(),
+                    // The server's note belongs to the card; a personal note is the user's.
+                    None,
                 )
                 .await?
                 {
@@ -511,6 +513,7 @@ async fn sync_carddav(
         account_id,
         crate::contact_cards::CardProvider::Carddav,
         cards,
+        &started_at,
     )
     .await
     {

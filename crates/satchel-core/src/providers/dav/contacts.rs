@@ -9,7 +9,9 @@ use super::{
     ensure_same_origin, resolve_dav_href, xml_elements, xml_text, DavCollection, DavConfig,
 };
 use crate::contact_cards::remote::{RemoteCard, RemoteError, Written};
-use crate::contact_cards::vcard::{parse_vcards, write_vcard, VcardVersion};
+use crate::contact_cards::vcard::{
+    parse_vcards_bytes, patch_vcard, write_vcard, ParsedCard, VcardVersion, MAX_CARD_BYTES,
+};
 use crate::contact_cards::CardFields;
 
 /// One `address-data` answer.
@@ -39,19 +41,32 @@ pub(super) fn extract_entries(xml: &str, base: &Url) -> Vec<CardEntry> {
 /// The UID travels in `extra` so a write-back keeps the card's identity.
 const UID_PREFIX: &str = "UID:";
 
-pub(super) fn entry_to_card(entry: &CardEntry) -> Option<RemoteCard> {
-    let href = entry.href.clone()?;
-    let parsed = parse_vcards(&entry.data).into_iter().next()?;
+fn remote_card(href: String, etag: Option<String>, parsed: ParsedCard, raw: String) -> RemoteCard {
     let mut extra = parsed.extra;
     if let Some(uid) = parsed.uid {
         extra.insert(0, format!("{UID_PREFIX}{uid}"));
     }
-    Some(RemoteCard {
+    RemoteCard {
         remote_id: href,
-        etag: entry.etag.clone(),
+        etag,
         fields: parsed.fields,
         extra,
-    })
+        raw: Some(raw),
+    }
+}
+
+pub(super) fn entry_to_card(entry: &CardEntry) -> Option<RemoteCard> {
+    let href = entry.href.clone()?;
+    let parsed = parse_vcards_bytes(entry.data.as_bytes())
+        .cards
+        .into_iter()
+        .next()?;
+    Some(remote_card(
+        href,
+        entry.etag.clone(),
+        parsed,
+        entry.data.clone(),
+    ))
 }
 
 fn split_uid(extra: &[String]) -> (Option<String>, Vec<String>) {
@@ -65,6 +80,30 @@ fn split_uid(extra: &[String]) -> (Option<String>, Vec<String>) {
         .cloned()
         .collect();
     (uid, rest)
+}
+
+/// A server answer read up to a bound; a larger one is refused, not truncated.
+async fn read_limited(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, RemoteError> {
+    let too_large = || RemoteError::Permanent("backend.errors.contactTooLarge".into());
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        RemoteError::Transient(format!("CardDAV read failed: {}", error.without_url()))
+    })? {
+        if body.len() + chunk.len() > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 fn map_status(status: StatusCode, context: &str) -> RemoteError {
@@ -109,17 +148,19 @@ impl CardDavClient<'_> {
         create: bool,
         etag: Option<&str>,
     ) -> Result<Option<String>, RemoteError> {
-        let mut request = self
+        // Never an unconditional overwrite: an edit names the etag it was made on.
+        let condition = match (create, etag.filter(|value| !value.trim().is_empty())) {
+            (false, Some(etag)) => (header::IF_MATCH, etag),
+            (true, _) => (header::IF_NONE_MATCH, "*"),
+            (false, None) => return Err(RemoteError::Conflict),
+        };
+        let request = self
             .client
             .request(Method::PUT, url.clone())
             .basic_auth(&self.config.username, Some(&self.config.password))
             .header(header::CONTENT_TYPE, "text/vcard; charset=utf-8")
+            .header(condition.0, condition.1)
             .body(body);
-        request = match (create, etag.filter(|value| !value.trim().is_empty())) {
-            (false, Some(etag)) => request.header(header::IF_MATCH, etag),
-            (true, _) => request.header(header::IF_NONE_MATCH, "*"),
-            (false, None) => request,
-        };
         let response = request.send().await.map_err(|error| {
             RemoteError::Transient(format!("CardDAV write failed: {}", error.without_url()))
         })?;
@@ -152,24 +193,23 @@ impl CardDavClient<'_> {
             .get(header::ETAG)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let data = response.text().await.map_err(|error| {
-            RemoteError::Transient(format!("CardDAV read failed: {}", error.without_url()))
-        })?;
-        entry_to_card(&CardEntry {
-            href: Some(url.to_string()),
+        let data = read_limited(response, MAX_CARD_BYTES).await?;
+        let parsed = parse_vcards_bytes(&data)
+            .cards
+            .into_iter()
+            .next()
+            .ok_or_else(|| RemoteError::Permanent("CardDAV card could not be read".into()))?;
+        Ok(remote_card(
+            url.to_string(),
             etag,
-            data,
-        })
-        .ok_or_else(|| RemoteError::Permanent("CardDAV card could not be read".into()))
+            parsed,
+            String::from_utf8_lossy(&data).into_owned(),
+        ))
     }
 
-    /// Create a card in `collection`; the resource name is the card's UID.
-    pub async fn create(
-        &self,
-        collection: &Url,
-        fields: &CardFields,
-    ) -> Result<Written, RemoteError> {
-        let uid = uuid::Uuid::new_v4().to_string();
+    /// The resource a create with this key writes to: chosen before the
+    /// request, so a repeat after a lost answer meets the same card.
+    fn resource(collection: &Url, create_key: &str) -> Result<Url, RemoteError> {
         let base = if collection.path().ends_with('/') {
             collection.clone()
         } else {
@@ -177,69 +217,95 @@ impl CardDavClient<'_> {
             base.set_path(&format!("{}/", collection.path()));
             base
         };
-        let url = base
-            .join(&format!("{uid}.vcf"))
-            .map_err(|error| RemoteError::Permanent(error.to_string()))?;
-        let etag = self
-            .put(
-                &url,
-                write_vcard(fields, &uid, &[], VcardVersion::V3),
-                true,
-                None,
-            )
-            .await?;
+        base.join(&format!("{create_key}.vcf"))
+            .map_err(|error| RemoteError::Permanent(error.to_string()))
+    }
+
+    /// The card an earlier, unanswered create left behind, if it arrived.
+    pub async fn find_created(
+        &self,
+        collection: &Url,
+        create_key: &str,
+    ) -> Result<Option<RemoteCard>, RemoteError> {
+        let url = Self::resource(collection, create_key)?;
+        match self.get(url.as_str()).await {
+            Ok(card) => Ok(Some(card)),
+            Err(RemoteError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Create a card in `collection`. The key is its UID and resource name; the
+    /// request refuses to overwrite, so a repeat cannot duplicate it.
+    pub async fn create(
+        &self,
+        collection: &Url,
+        fields: &CardFields,
+        create_key: &str,
+    ) -> Result<Written, RemoteError> {
+        let url = Self::resource(collection, create_key)?;
+        let body = write_vcard(fields, create_key, &[], VcardVersion::V3);
+        let etag = self.put(&url, body.clone(), true, None).await?;
         Ok(Written {
             remote_id: url.to_string(),
             etag,
+            raw: Some(body),
         })
     }
 
+    /// Edit the card as the server has it. Without an etag there is nothing to
+    /// match against, so the caller must read the card first.
     pub async fn update(
         &self,
         remote_id: &str,
         etag: Option<&str>,
+        raw: &str,
+        base: &CardFields,
         fields: &CardFields,
         extra: &[String],
     ) -> Result<Written, RemoteError> {
         let url = self.url(remote_id)?;
-        let (uid, rest) = split_uid(extra);
-        let uid = uid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let etag = self
-            .put(
-                &url,
-                write_vcard(fields, &uid, &rest, VcardVersion::V3),
-                false,
-                etag,
-            )
-            .await?;
+        let Some(etag) = etag.filter(|value| !value.trim().is_empty()) else {
+            return Err(RemoteError::Conflict);
+        };
+        let body = match patch_vcard(raw, base, fields) {
+            Some(body) => body,
+            None => {
+                let (uid, rest) = split_uid(extra);
+                let uid =
+                    uid.ok_or_else(|| RemoteError::Permanent("CardDAV card has no UID".into()))?;
+                write_vcard(fields, &uid, &rest, VcardVersion::V3)
+            }
+        };
+        let new_etag = self.put(&url, body.clone(), false, Some(etag)).await?;
         Ok(Written {
             remote_id: url.to_string(),
-            etag,
+            etag: new_etag,
+            raw: Some(body),
         })
     }
 
-    /// A precondition failure on delete is retried without it: the user asked
-    /// for the card to go, whatever changed on the server.
+    /// A delete is sent against the etag it was decided on; a card that has
+    /// changed since is the user's call, not ours.
     pub async fn delete(&self, remote_id: &str, etag: Option<&str>) -> Result<(), RemoteError> {
         let url = self.url(remote_id)?;
-        let mut etag = etag.filter(|value| !value.trim().is_empty());
-        loop {
-            let mut request = self
-                .client
-                .delete(url.clone())
-                .basic_auth(&self.config.username, Some(&self.config.password));
-            if let Some(value) = etag {
-                request = request.header(header::IF_MATCH, value);
-            }
-            let response = request.send().await.map_err(|error| {
+        let Some(etag) = etag.filter(|value| !value.trim().is_empty()) else {
+            return Err(RemoteError::Conflict);
+        };
+        let response = self
+            .client
+            .delete(url.clone())
+            .basic_auth(&self.config.username, Some(&self.config.password))
+            .header(header::IF_MATCH, etag)
+            .send()
+            .await
+            .map_err(|error| {
                 RemoteError::Transient(format!("CardDAV delete failed: {}", error.without_url()))
             })?;
-            match response.status() {
-                status if status.is_success() => return Ok(()),
-                StatusCode::NOT_FOUND | StatusCode::GONE => return Ok(()),
-                StatusCode::PRECONDITION_FAILED if etag.is_some() => etag = None,
-                status => return Err(map_status(status, "delete")),
-            }
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            StatusCode::NOT_FOUND | StatusCode::GONE => Ok(()),
+            status => Err(map_status(status, "delete")),
         }
     }
 

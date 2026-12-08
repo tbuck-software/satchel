@@ -1031,6 +1031,17 @@ export default {
                 }
             }
         },
+        "get_contact_card": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "get_message_source": {
             "kind": "object",
             "fields": {
