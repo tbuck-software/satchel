@@ -245,3 +245,14 @@ printf "%s\\n" "$@" > "$SATCHEL_XCODEGEN_ARGS"
     expect(workflow).toContain("-scheme satchel_iOS -sdk iphonesimulator -configuration debug");
   });
 });
+
+describe("iOS swipe back", () => {
+  it("lets an edge swipe step through the web history, where sheets and screens live", () => {
+    const swift = readFileSync(
+      new URL("../../src-tauri/ios/Sources/SatchelIOS/SatchelMobileIntegration.swift", import.meta.url),
+      "utf8",
+    );
+    expect(swift).toContain("override func load(webview: WKWebView)");
+    expect(swift).toContain("webview.allowsBackForwardNavigationGestures = true");
+  });
+});

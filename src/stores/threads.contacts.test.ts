@@ -36,7 +36,6 @@ function thread(input: Partial<Thread> & Pick<Thread, 'id' | 'participants'>): T
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

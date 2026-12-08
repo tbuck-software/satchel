@@ -91,13 +91,16 @@
       },
       "find": {
         "close": "Close find",
+        "inAttachment": "In attachment {name}",
         "label": "Find in this conversation",
         "next": "Next match",
         "none": "No matches",
         "placeholder": "Find in conversation",
         "position": "{current} of {total}",
         "positionCapped": "{current} of {total}+",
-        "previous": "Previous match"
+        "previous": "Previous match",
+        "searchLarger": "Search {count} larger attachment too | Search {count} larger attachments too",
+        "searchingLarger": "Searching {count} larger attachment… | Searching {count} larger attachments…"
       },
       "followUp": {
         "done": "Follow-up done",
@@ -186,6 +189,7 @@
         "removedFromTopic": "Removed from topic “{topic}”",
         "removedFromTopicPartially": "{count} removed from topic “{topic}”; {failed} could not be removed.",
         "restoreFailed": "Restoring failed.",
+        "restoreNotShown": "Restored, but the list could not be updated yet.",
         "snoozed": "Email snoozed | {count} emails snoozed",
         "trashFailed": "Deleting failed.",
         "deletionQueued": "Thread stays in Trash until the server confirms deletion | {count} threads stay in Trash until the server confirms deletion",
@@ -381,13 +385,16 @@
       },
       "find": {
         "close": "Suche schließen",
+        "inAttachment": "Im Anhang {name}",
         "label": "In dieser Unterhaltung suchen",
         "next": "Nächster Treffer",
         "none": "Keine Treffer",
         "placeholder": "In Unterhaltung suchen",
         "position": "{current} von {total}",
         "positionCapped": "{current} von {total}+",
-        "previous": "Vorheriger Treffer"
+        "previous": "Vorheriger Treffer",
+        "searchLarger": "Auch {count} größeren Anhang durchsuchen | Auch {count} größere Anhänge durchsuchen",
+        "searchingLarger": "{count} größerer Anhang wird durchsucht… | {count} größere Anhänge werden durchsucht…"
       },
       "followUp": {
         "done": "Nachfassen erledigt",
@@ -476,6 +483,7 @@
         "removedFromTopic": "Aus Thema „{topic}“ entfernt",
         "removedFromTopicPartially": "{count} aus Thema „{topic}“ entfernt; {failed} konnten nicht entfernt werden.",
         "restoreFailed": "Wiederherstellen fehlgeschlagen.",
+        "restoreNotShown": "Wiederhergestellt, aber die Liste ließ sich noch nicht aktualisieren.",
         "snoozed": "E-Mail auf Wiedervorlage | {count} E-Mails auf Wiedervorlage",
         "trashFailed": "Löschen fehlgeschlagen.",
         "deletionQueued": "Die Unterhaltung bleibt bis zur Bestätigung durch den Server im Papierkorb | {count} Unterhaltungen bleiben bis zur Bestätigung durch den Server im Papierkorb",

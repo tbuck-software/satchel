@@ -229,7 +229,7 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
     const owner = accounts.find(account => account.id === accountId)!;
     const from = { name: sender, email: `${sender.toLowerCase()}@example.net` };
     threads.push({ ...template, id, accountId, subject, priority: 0, messageCount: 1, senderKnown: true, hasAttachments: false,
-      snippet: 'A quiet weekend, with time to catch up.', tags: [], dueDate: undefined,
+      snippet: 'A quiet weekend, with time to catch up.', dueDate: undefined,
       participants: [from, { name: 'Tom', email: owner.email }],
       lastMessageAt: new Date(Date.now() - (index + 1) * 3600_000).toISOString(),
       lastMessageAtMs: Date.now() - (index + 1) * 3600_000,
@@ -450,7 +450,6 @@ function seedMeasurementThreads() {
       workflowState: 'inbox',
       priority: 1,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
   }
   const extraCount = searchNumber('mockExtraThreads', 20_000);
@@ -486,7 +485,6 @@ function seedMeasurementThreads() {
       senderKnown: true,
       priority: 1,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
   }
 }
@@ -727,7 +725,7 @@ function mockIngestFeedItem(accountId: string, index: number): boolean {
     snippet: `${title}: the short version.`, lastMessageAt: when, sortDate: when,
     lastMessageAtMs: Date.parse(when), messageCount: 1, unreadCount: 1, hasAttachments: false,
     workflowState: 'inbox', priority: 0,
-    mailboxNames: ['Feed'], tags: [], category: 'updates',
+    mailboxNames: ['Feed'], category: 'updates',
   });
   messages[threadId] = [{
     id: `m-${threadId}`, threadId, from: author, to: [], subject: title,
@@ -805,6 +803,11 @@ const senderPreferences = new Map<string, { category: string | null; isPriority:
  * Every image attachment in the demo mailbox thumbnails from it, so it has to
  * read as a screenshot; a flat swatch made the card look broken.
  */
+/** Contents of the mock's text files, by attachment id (ASCII, for `btoa`). */
+const MOCK_FILE_TEXT: Record<string, string> = {
+  'a-1': 'POST /oauth/token 401\ninvalid_grant: refresh token rotated\nretry scheduled\n',
+};
+
 const MOCK_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAVAAAADQBAMAAACjASSGAAAAKlBMVEX////09vjs7/P94uDe4ufc4efW2+H0v0+qsbphxVQX' +
   'cH/sal7WRUE0OkLa/vY3AAACuElEQVR42u2dMU5bQRCGx46xiCUk06PIMhfgBMgFB6AJDc2rnDYlJUegdvUaGtJwAAofIQdI' +
@@ -870,7 +873,6 @@ function threadDto(thread: Thread) {
     draft_snippet: thread.draftSnippet ?? (threadDrafts(thread.id).at(-1)?.bodyText.slice(0, 180) || null),
     priority: thread.priority,
     board_position: thread.boardPosition ?? null,
-    tags: thread.tags ?? [],
     assignee: thread.assignee ?? null,
     shared_with: thread.sharedWith ?? [],
     participants: JSON.stringify(thread.participants),
@@ -1560,7 +1562,7 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
       threads.push({
         id: `th-folder-${account.id}-${name}`, accountId: account.id, subject: name, participants: [],
         snippet: '', lastMessageAt: new Date(0).toISOString(), lastMessageAtMs: 0, messageCount: 1,
-        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name], tags: [],
+        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name],
       });
     }
   }
@@ -2604,9 +2606,18 @@ const handlers: Record<string, Handler> = {
     return {
       filename,
       mime_type: attachment?.contentType ?? 'application/octet-stream',
-      data_base64: isImage ? MOCK_PNG_BASE64 : attachment?.contentType === 'application/pdf' ? MOCK_PDF_BASE64 : btoa(filename),
+      data_base64: isImage ? MOCK_PNG_BASE64 : attachment?.contentType === 'application/pdf' ? MOCK_PDF_BASE64 : btoa(MOCK_FILE_TEXT[id] ?? filename),
       cached_path: null,
     };
+  },
+  // The mock keeps nothing local, so every file counts as a download.
+  download_attachment_within: (payload) => {
+    const id = (input(payload).attachment_id as string | undefined) ?? '';
+    const size = Object.values(messages).flat().flatMap((message) => message.attachments)
+      .find((entry) => entry.id === id)?.size;
+    return size === undefined || size > (payload.maxRemoteBytes as number)
+      ? null
+      : handlers.download_attachment!(payload);
   },
   export_message: () => null,
   get_message_source: (payload) => {
@@ -2948,7 +2959,6 @@ const handlers: Record<string, Handler> = {
         workflowState: awaitsReply ? 'waiting' : 'done',
         priority: 1,
         mailboxNames: ['Sent'],
-        tags: [],
       });
     }
 

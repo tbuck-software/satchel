@@ -18,7 +18,6 @@ const harness = vi.hoisted(() => {
     unreadCount: 1,
     isStarred: false,
     isMuted: false,
-    tags: [],
     workflowState: 'inbox',
   };
   return {
@@ -89,6 +88,7 @@ vi.mock('@/stores/ui', () => ({
     isSinglePane: true,
     openOmni: vi.fn(),
     registerOverlay: () => () => {},
+    registerBackNavigation: () => () => {},
     dismissTopmostOverlay: vi.fn(),
   }),
 }));

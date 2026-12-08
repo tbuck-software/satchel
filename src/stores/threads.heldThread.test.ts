@@ -23,7 +23,6 @@ function thread(index: number, workflowState: WorkflowState = 'inbox'): Thread {
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

@@ -40,7 +40,6 @@ function page() {
       is_starred: false,
       is_muted: false,
       workflow_state: 'inbox' as const,
-      tags: [],
       mailbox_names: JSON.stringify(['INBOX']),
       folder_type: 'inbox',
     }],

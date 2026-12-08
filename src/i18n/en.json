@@ -4720,13 +4720,16 @@
     },
     "find": {
       "close": "Close find",
+      "inAttachment": "In attachment {name}",
       "label": "Find in this conversation",
       "next": "Next match",
       "none": "No matches",
       "placeholder": "Find in conversation",
       "position": "{current} of {total}",
       "positionCapped": "{current} of {total}+",
-      "previous": "Previous match"
+      "previous": "Previous match",
+      "searchLarger": "Search {count} larger attachment too | Search {count} larger attachments too",
+      "searchingLarger": "Searching {count} larger attachment… | Searching {count} larger attachments…"
     },
     "followUp": {
       "change": "Change follow-up…",
@@ -4829,6 +4832,7 @@
       "removedFromTopicPartially": "{count} removed from topic “{topic}”; {failed} could not be removed.",
       "restoreEmpty": "No conversations could be restored.",
       "restoreFailed": "Restoring failed.",
+      "restoreNotShown": "Restored, but the list could not be updated yet.",
       "snoozed": "Email snoozed | {count} emails snoozed",
       "spamFailed": "Marking as spam failed.",
       "spammed": "Thread marked as spam | {count} threads marked as spam",

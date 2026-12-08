@@ -259,6 +259,34 @@ pub async fn download_attachment(
         .map_err(CommandError::from)
 }
 
+/// For readers nobody asked to download, such as Find: every local source is
+/// used, but a provider fetch of more than `max_remote_bytes`, or of unknown
+/// size, is refused with `None`.
+#[tauri::command]
+pub async fn download_attachment_within(
+    app: AppHandle,
+    pool: tauri::State<'_, SqlitePool>,
+    input: DownloadAttachmentInput,
+    max_remote_bytes: u64,
+) -> CommandResult<Option<DownloadAttachmentResult>> {
+    let cache_dir = attachment_cache_directory(&app)?;
+    download_within(&cache_dir, pool.inner(), input, max_remote_bytes)
+        .await
+        .map_err(CommandError::from)
+}
+
+async fn download_within(
+    cache_dir: &std::path::Path,
+    pool: &SqlitePool,
+    input: DownloadAttachmentInput,
+    max_remote_bytes: u64,
+) -> Result<Option<DownloadAttachmentResult>, String> {
+    match prepare_within(cache_dir, pool, input, Some(max_remote_bytes)).await? {
+        Some(prepared) => download_prepared_attachment(pool, prepared).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 pub async fn download_attachment_inner(
     app: &AppHandle,
     pool: &SqlitePool,
@@ -324,6 +352,7 @@ struct AttachmentTarget {
     account_email: String,
     message_id: String,
     content_base64: Option<String>,
+    size: Option<i64>,
 }
 
 pub async fn prepare_attachment_inner(
@@ -356,6 +385,19 @@ async fn prepare_referenced_attachment(
     pool: &SqlitePool,
     input: DownloadAttachmentInput,
 ) -> Result<ReferencedAttachment, String> {
+    // Without a limit nothing is withheld.
+    prepare_within(cache_dir, pool, input, None)
+        .await?
+        .ok_or_else(|| "backend.errors.messageNotAvailableLocally".to_string())
+}
+
+/// `None` when only the provider has the bytes and `max_remote_bytes` forbids the fetch.
+async fn prepare_within(
+    cache_dir: &std::path::Path,
+    pool: &SqlitePool,
+    input: DownloadAttachmentInput,
+    max_remote_bytes: Option<u64>,
+) -> Result<Option<ReferencedAttachment>, String> {
     let message_id: String = sqlx::query_scalar("SELECT message_id FROM attachments WHERE id = ?")
         .bind(&input.attachment_id)
         .fetch_optional(pool)
@@ -367,7 +409,7 @@ async fn prepare_referenced_attachment(
     let row: Option<AttachmentTarget> = sqlx::query_as(
         "SELECT a.id, a.filename, a.content_type AS mime, a.cached_path, m.account_id,
                 acc.provider AS provider_kind, acc.config, a.remote_part_id,
-                acc.email AS account_email, m.id AS message_id, a.content_base64
+                acc.email AS account_email, m.id AS message_id, a.content_base64, a.size
          FROM attachments a
          JOIN messages m ON m.id = a.message_id
          JOIN accounts acc ON acc.id = m.account_id
@@ -389,6 +431,7 @@ async fn prepare_referenced_attachment(
         account_email,
         message_id,
         content_base64,
+        size: known_size,
     }) = row
     else {
         return Err("backend.errors.messageNotAvailableLocally".into());
@@ -407,7 +450,7 @@ async fn prepare_referenced_attachment(
             if let Some(size) = validated_cached_file_size(cache_dir, path).await {
                 let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
                 reference.ensure_current(&mut tx).await?;
-                return Ok(ReferencedAttachment {
+                return Ok(Some(ReferencedAttachment {
                     result: PreparedAttachmentResult {
                         remote_uidvalidity: reference.uidvalidity(),
                         filename,
@@ -416,7 +459,7 @@ async fn prepare_referenced_attachment(
                         cached_path: path.to_string(),
                     },
                     reference,
-                });
+                }));
             }
         }
     }
@@ -448,6 +491,14 @@ async fn prepare_referenced_attachment(
     } else {
         let remote_part_id = remote_part_id
             .ok_or_else(|| "backend.errors.messageNotAvailableLocally".to_string())?;
+        let fits = |limit| {
+            known_size
+                .and_then(|size| u64::try_from(size).ok())
+                .is_some_and(|size| size <= limit)
+        };
+        if max_remote_bytes.is_some_and(|limit| !fits(limit)) {
+            return Ok(None);
+        }
         let config =
             crate::utils::oauth::refresh_account_config(pool, &account_id, &provider_kind, &config)
                 .await
@@ -516,7 +567,7 @@ async fn prepare_referenced_attachment(
 
     tx.commit().await.map_err(|err| err.to_string())?;
 
-    Ok(ReferencedAttachment {
+    Ok(Some(ReferencedAttachment {
         result: PreparedAttachmentResult {
             remote_uidvalidity: reference.uidvalidity(),
             filename: final_filename,
@@ -525,7 +576,7 @@ async fn prepare_referenced_attachment(
             cached_path: path_string,
         },
         reference,
-    })
+    }))
 }
 
 fn imported_attachment(
@@ -1020,6 +1071,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Find reads attachments nobody asked to download: only a provider fetch
+    /// is limited, never what is already on disk or in the database.
+    #[tokio::test]
+    async fn a_limited_read_refuses_only_a_download_over_the_limit() {
+        use super::{download_within, DownloadAttachmentInput};
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::raw_sql("INSERT INTO accounts (id,display_name,email,provider,config,credentials_ref,created_at,updated_at)
+            VALUES ('a','A','me@example.test','imap','not a config','','','');
+            INSERT INTO folders (id,account_id,name,full_path,remote_id,folder_type,uidvalidity,created_at,updated_at)
+            VALUES ('f','a','Inbox','INBOX','INBOX','inbox',7,'','');
+            INSERT INTO threads (id,account_id,subject,last_message_date,created_at,updated_at) VALUES ('t','a','Subject','','','');
+            INSERT INTO messages (id,account_id,folder_id,thread_id,remote_id,remote_uidvalidity,from_address,to_addresses,date,created_at,updated_at)
+            VALUES ('m','a','f','t','42',7,'sender@example.test','[]','','','');
+            INSERT INTO attachments (id,message_id,filename,content_type,size,remote_part_id,cached_path,created_at)
+            VALUES ('evicted','m','evicted.log','text/plain',2000000,'1','/gone/evicted.log',''),
+                   ('unknown','m','unknown.log','text/plain',NULL,'2',NULL,''),
+                   ('small','m','small.log','text/plain',10,'3',NULL,'');
+            INSERT INTO attachments (id,message_id,filename,content_type,size,content_base64,created_at)
+            VALUES ('stored','m','stored.log','text/plain',2000000,'eHh4eA==','');")
+            .execute(&pool).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let read = |id: &str| {
+            download_within(
+                dir.path(),
+                &pool,
+                DownloadAttachmentInput {
+                    attachment_id: id.into(),
+                },
+                1_000_000,
+            )
+        };
+
+        assert!(read("evicted").await.unwrap().is_none());
+        assert!(read("unknown").await.unwrap().is_none());
+        // Under the limit the provider is asked, which this account cannot be.
+        assert!(read("small").await.is_err());
+        let stored = read("stored").await.unwrap().unwrap();
+        assert_eq!(stored.data_base64.as_deref(), Some("eHh4eA=="));
+        assert_eq!(stored.remote_uidvalidity, Some(7));
+        // And from its cache file afterwards.
+        sqlx::query("UPDATE attachments SET content_base64 = NULL, size = 2000000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(read("stored").await.unwrap().is_some());
     }
 
     /// The parts a strict signed entity lists are served from the generation

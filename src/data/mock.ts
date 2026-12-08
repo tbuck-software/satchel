@@ -103,7 +103,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 3,
     mailboxNames: ['INBOX'],
-    tags: ['bug', 'staging'],
     dueDate: new Date(Date.now() + 4 * 60 * 60_000).toISOString(),
   },
   {
@@ -122,7 +121,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'snoozed',
     priority: 2,
     mailboxNames: ['INBOX'],
-    tags: ['finance'],
     snoozeUntil: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
   },
   {
@@ -138,7 +136,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: ['team'],
   },
   {
     id: 'th-4',
@@ -153,7 +150,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['events'],
   },
   {
     id: 'th-5',
@@ -171,7 +167,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'done',
     priority: 1,
     mailboxNames: ['Archive'],
-    tags: ['hr'],
   },
   {
     id: 'th-6',
@@ -186,7 +181,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 2,
     mailboxNames: ['INBOX'],
-    tags: ['cloud'],
     category: 'updates',
     isStarred: true,
   },
@@ -203,7 +197,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 2,
     mailboxNames: ['INBOX'],
-    tags: ['ai'],
     category: 'updates',
     isStarred: true,
   },
@@ -220,7 +213,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: ['maps'],
     category: 'updates',
     isStarred: true,
   },
@@ -237,7 +229,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: ['release'],
     category: 'updates',
   },
   {
@@ -253,7 +244,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 2,
     mailboxNames: ['INBOX'],
-    tags: ['ci'],
     category: 'updates',
   },
   {
@@ -269,7 +259,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 2,
     mailboxNames: ['INBOX'],
-    tags: ['ci'],
     category: 'updates',
   },
   {
@@ -285,7 +274,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: [],
     category: 'updates',
   },
   {
@@ -301,7 +289,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: [],
     category: 'updates',
   },
   {
@@ -317,7 +304,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 2,
     mailboxNames: ['INBOX'],
-    tags: ['alert'],
     category: 'updates',
   },
   {
@@ -333,7 +319,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: ['planning'],
     category: 'updates',
   },
   {
@@ -349,7 +334,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: ['finance'],
     category: 'updates',
   },
   {
@@ -365,7 +349,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['delivery'],
     category: 'updates',
   },
   {
@@ -381,7 +364,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['shopping'],
     category: 'updates',
   },
   {
@@ -397,7 +379,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['travel'],
     category: 'updates',
   },
   {
@@ -413,7 +394,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['business'],
     category: 'updates',
   },
   {
@@ -429,7 +409,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['deploy'],
     category: 'updates',
   },
   {
@@ -445,7 +424,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['offers'],
     category: 'promotions',
   },
   {
@@ -461,7 +439,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['news'],
     category: 'promotions',
   },
   {
@@ -477,7 +454,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['news'],
     category: 'promotions',
   },
   {
@@ -493,7 +469,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['news'],
     category: 'promotions',
   },
   {
@@ -509,7 +484,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['newsletter'],
     category: 'promotions',
   },
   {
@@ -525,7 +499,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['newsletter'],
     category: 'promotions',
   },
   {
@@ -541,7 +514,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['social'],
     category: 'social',
   },
   {
@@ -557,7 +529,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: ['social'],
     category: 'social',
   },
   {
@@ -573,7 +544,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: ['personal'],
     category: 'personal',
   },
   /*
@@ -597,7 +567,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['Spam'],
-    tags: [],
     category: 'personal',
   })),
   /*
@@ -620,7 +589,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'done',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: [],
     category: 'personal',
     senderKnown: true,
   })),
@@ -645,7 +613,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: [folder],
-    tags: [],
     category: 'updates',
     senderKnown: true,
   })),
@@ -662,7 +629,6 @@ const mockThreadSeeds: Omit<Thread, 'lastMessageAtMs'>[] = [
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['INBOX'],
-    tags: [],
     category: 'personal',
     // The core sets this when the thread holds a message we sent: the
     // correspondence below is what makes these senders known.
@@ -857,6 +823,12 @@ baseMessages.push(...knownCorrespondents.flatMap(({ id, subject, sender, snippet
     attachments: [],
   },
 ]));
+
+// A file on a message that opens folded: Find has to list it without opening the message.
+const foldedWithFile = baseMessages.find((message) => message.id === 'm-th-30-sent');
+if (foldedWithFile) {
+  foldedWithFile.attachments = [{ id: 'a-30', filename: 'upgrade-checklist.txt', contentType: 'text/plain', size: 412 }];
+}
 
 // An earlier message with a remote image: the reader blocks it, and Find must not fetch it either.
 const trackedEarlier = baseMessages.find((message) => message.id === 'm-th-31-sent');
@@ -1243,7 +1215,6 @@ function chatThread(id: string, subject: string, participants: Thread['participa
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: [],
     senderKnown: true,
   };
 }

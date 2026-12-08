@@ -977,6 +977,7 @@ pub fn run() {
             commands::unsubscribe::unsubscribe,
             commands::attachments::list_attachments_for_messages,
             commands::attachments::download_attachment,
+            commands::attachments::download_attachment_within,
             commands::attachments::open_attachment_default,
             commands::attachments::toggle_attachment_quick_look,
             commands::inline_cache::inline_image_cache_status,

@@ -292,6 +292,7 @@ const COMMANDS: &[&str] = &[
     "unsubscribe",
     "list_attachments_for_messages",
     "download_attachment",
+    "download_attachment_within",
     "open_attachment_default",
     "toggle_attachment_quick_look",
     "inline_image_cache_status",

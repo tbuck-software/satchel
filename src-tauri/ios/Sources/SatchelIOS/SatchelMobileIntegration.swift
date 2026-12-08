@@ -2,6 +2,7 @@ import Foundation
 import Tauri
 import UIKit
 import UserNotifications
+import WebKit
 
 @_silgen_name("satchel_mobile_event")
 private func satchel_mobile_event(_ json: UnsafePointer<CChar>)
@@ -140,6 +141,11 @@ private final class SatchelMailNotificationsPlugin: Plugin {
     override init() {
         super.init()
         SatchelMobileIntegration.shared.install()
+    }
+
+    /// An edge swipe steps back through the web history, where sheets and screens live.
+    override func load(webview: WKWebView) {
+        webview.allowsBackForwardNavigationGestures = true
     }
 
     @objc func showMailNotification(_ invoke: Invoke) {

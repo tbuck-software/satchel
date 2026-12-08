@@ -31,7 +31,7 @@ const STORE_KEYS = [
   'setThreadsMuted', 'setThreadsRead', 'setThreadsStarred', 'setViewportStart', 'showInReader',
   'similarThreadGroups', 'smartInboxBuckets', 'smartInboxTotalCount',
   'smartListEntries', 'threadLoadInFlight', 'threads', 'toggleSelectionForThread',
-  'trackListWrite', 'trashThreads', 'visibleThreadOrder', 'visibleThreads', 'workflowFilter',
+  'removalGuard', 'trackListWrite', 'trashThreads', 'visibleThreadOrder', 'visibleThreads', 'whenListWritesQuiet', 'workflowFilter',
 ];
 
 beforeEach(() => {

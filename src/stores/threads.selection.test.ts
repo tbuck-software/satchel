@@ -36,7 +36,6 @@ function seedThread(index: number): Thread {
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

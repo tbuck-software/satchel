@@ -15,7 +15,7 @@ function thread(id: string, accountId: string, mailboxNames: string[]): Thread {
   return {
     id, accountId, subject: id, participants: [], snippet: '', lastMessageAt: iso, lastMessageAtMs: Date.parse(iso),
     messageCount: 1, unreadCount: 1, hasAttachments: false, workflowState: 'inbox', priority: 0, isStarred: false,
-    hasInvite: false, mailboxNames, tags: [],
+    hasInvite: false, mailboxNames,
   };
 }
 

@@ -181,6 +181,27 @@ describe('messages store', () => {
     expect(downloadAttachmentMock).not.toHaveBeenCalled();
   });
 
+  it('lists the files of folded messages for Find without opening them', async () => {
+    previewMock.mockResolvedValue(['old', 'middle', 'latest'].map(id => backendMessage({ id })) as never);
+    bodiesMock.mockImplementation(async ids => ids.map(id => ({ ...inlineBody('<p>Body</p>'), id })));
+    const store = useMessagesStore();
+    await store.loadByThread('th-live');
+    expect(store.getByThread('th-live')[0]?.attachments).toEqual([]);
+    const loaded = await store.messagesForExport('th-live', ['old', 'middle', 'latest']);
+    attachmentsMock.mockClear();
+    attachmentsMock.mockResolvedValue([
+      inlineAttachmentRow({ id: 'att-log', message_id: 'old', filename: 'log.txt', content_type: 'text/plain', is_inline: 0 }),
+      // No provenance on the body: a decrypted part stays hidden.
+      inlineAttachmentRow({ id: 'att-pgp-old-mime-1', message_id: 'old', filename: 'secret.txt' }),
+    ] as never);
+
+    const listed = await store.withListedAttachments(loaded);
+
+    expect(attachmentsMock).toHaveBeenCalledExactlyOnceWith(['old', 'middle', 'latest']);
+    expect(listed[0]?.attachments.map(attachment => attachment.filename)).toEqual(['log.txt']);
+    expect(downloadAttachmentMock).not.toHaveBeenCalled();
+  });
+
   it('rejects an incomplete export and reloads the failed body on retry', async () => {
     previewMock.mockResolvedValue(['old', 'middle', 'latest'].map(id => backendMessage({ id })) as never);
     bodiesMock.mockImplementation(async ids => ids.map(id => ({

@@ -84,7 +84,6 @@ pub struct ThreadRecord {
     pub draft_snippet: Option<String>,
     pub priority: u8,
     pub board_position: Option<f64>,
-    pub tags: Vec<String>,
     pub assignee: Option<String>,
     pub shared_with: Vec<String>,
     pub participants: String,
@@ -1615,7 +1614,6 @@ struct ThreadRow {
     draft_snippet: Option<String>,
     priority: i64,
     board_position: Option<f64>,
-    tags: Option<String>,
     assignee: Option<String>,
     shared_with: Option<String>,
     participants: Option<String>,
@@ -6195,16 +6193,6 @@ const THREAD_RECORD_SQL: &str = "
             threads.board_position,
             threads.assignee,
             threads.shared_with,
-            (
-              SELECT COALESCE(json_group_array(name), '[]')
-              FROM (
-                SELECT tags.name
-                FROM thread_tags
-                JOIN tags ON tags.id = thread_tags.tag_id
-                WHERE thread_tags.thread_id = threads.id
-                ORDER BY tags.name COLLATE NOCASE
-              )
-            ) AS tags,
             threads.participants,
             (
               SELECT COALESCE(json_group_array(json_object('name', name, 'email', email)), '[]')
@@ -6387,7 +6375,6 @@ fn thread_record_from_row(row: ThreadRow) -> ThreadRecord {
             .map(|snippet| decode_html_entities(&decode_mime_encoded_words(&snippet))),
         priority: row.priority.clamp(0, 3) as u8,
         board_position: row.board_position,
-        tags: parse_string_array(row.tags),
         assignee: row.assignee,
         shared_with: parse_string_array(row.shared_with),
         sent_participants: normalize_participants_json(
@@ -6823,16 +6810,6 @@ fn thread_list_query(
             threads.board_position,
             threads.assignee,
             threads.shared_with,
-            (
-              SELECT COALESCE(json_group_array(name), '[]')
-              FROM (
-                SELECT tags.name
-                FROM thread_tags
-                JOIN tags ON tags.id = thread_tags.tag_id
-                WHERE thread_tags.thread_id = threads.id
-                ORDER BY tags.name COLLATE NOCASE
-              )
-            ) AS tags,
             threads.participants,
             (
               SELECT COALESCE(json_group_array(json_object('name', name, 'email', email)), '[]')
@@ -7044,7 +7021,6 @@ async fn list_threads_inner(
                 .map(|snippet| decode_html_entities(&decode_mime_encoded_words(&snippet))),
             priority: row.priority.clamp(0, 3) as u8,
             board_position: row.board_position,
-            tags: parse_string_array(row.tags),
             assignee: row.assignee,
             shared_with: parse_string_array(row.shared_with),
             sent_participants: normalize_participants_json(

@@ -1181,12 +1181,12 @@
       "plainAriaLabel": "Nachricht (Nur-Text)"
     },
     "context": {
-      "empty": "Keine Nachrichten im Verlauf.",
+      "empty": "Keine Nachrichten in dieser Unterhaltung.",
       "hide": "Unterhaltung ausblenden",
       "hideQuoted": "Zitierten Text ausblenden",
       "included": "Verlauf wird mitgesendet",
-      "loadFailed": "Der Verlauf konnte nicht geladen werden: {error}",
-      "loading": "Verlauf wird geladen…",
+      "loadFailed": "Die Unterhaltung konnte nicht geladen werden: {error}",
+      "loading": "Unterhaltung wird geladen…",
       "noTextContent": "(Kein Textinhalt)",
       "remove": "Zitierten Verlauf aus dieser Nachricht entfernen",
       "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)",
@@ -1730,7 +1730,7 @@
     "delivery": {
       "feedAndInbox": "Feeds und Inbox",
       "feedOnly": "Nur Feeds",
-      "hint": "Nur Feeds hält den Posteingang für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen.",
+      "hint": "Nur Feeds hält die Inbox für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen.",
       "inboxTag": "auch in der Inbox",
       "label": "Wohin neue Artikel kommen"
     },
@@ -2965,7 +2965,7 @@
       "deletedRule": "eine hier entfernte Regel",
       "disabled": "Aus",
       "fact": {
-        "archive": "Posteingang überspringen",
+        "archive": "Inbox überspringen",
         "body": "Text",
         "category": "Kategorie",
         "delete": "Löschen",
@@ -3145,7 +3145,7 @@
       "noAutoImportBody": "Der Import startet erst nach deinem Klick. macOS kann beim ersten Mal einen normalen Kontakte-Systemdialog anzeigen.",
       "noAutoImportTitle": "Kein Import beim App-Start",
       "ofTotal": "von {count}",
-      "pinned": "Fixiert",
+      "pinned": "Angeheftet",
       "priorityHint": "Deine eigene Wahl zuerst, dann Kontakte, Absender-Logos und Initialen.",
       "refreshImport": "Import aktualisieren",
       "searchPlaceholder": "Kontakt suchen",
@@ -4720,13 +4720,16 @@
     },
     "find": {
       "close": "Suche schließen",
+      "inAttachment": "Im Anhang {name}",
       "label": "In dieser Unterhaltung suchen",
       "next": "Nächster Treffer",
       "none": "Keine Treffer",
       "placeholder": "In Unterhaltung suchen",
       "position": "{current} von {total}",
       "positionCapped": "{current} von {total}+",
-      "previous": "Vorheriger Treffer"
+      "previous": "Vorheriger Treffer",
+      "searchLarger": "Auch {count} größeren Anhang durchsuchen | Auch {count} größere Anhänge durchsuchen",
+      "searchingLarger": "{count} größerer Anhang wird durchsucht… | {count} größere Anhänge werden durchsucht…"
     },
     "followUp": {
       "change": "Nachfassen ändern …",
@@ -4829,6 +4832,7 @@
       "removedFromTopicPartially": "{count} aus Thema „{topic}“ entfernt; {failed} konnten nicht entfernt werden.",
       "restoreEmpty": "Keine Unterhaltung konnte wiederhergestellt werden.",
       "restoreFailed": "Wiederherstellen fehlgeschlagen.",
+      "restoreNotShown": "Wiederhergestellt, aber die Liste ließ sich noch nicht aktualisieren.",
       "snoozed": "E-Mail auf Wiedervorlage | {count} E-Mails auf Wiedervorlage",
       "spamFailed": "Als Spam markieren fehlgeschlagen.",
       "spammed": "Unterhaltung als Spam markiert | {count} Unterhaltungen als Spam markiert",
@@ -5175,7 +5179,7 @@
     },
     "events": {
       "messageReceived": "In einem Konto trifft eine Nachricht ein.",
-      "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
+      "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, auf Wiedervorlage gelegt oder ändert sich anders."
     },
     "eventsLabel": "Senden, wenn",
     "failedCount": "{count} fehlgeschlagene Zustellung | {count} fehlgeschlagene Zustellungen",
@@ -5217,7 +5221,7 @@
     "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
     "sent": {
       "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-      "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, erledigt, zurückgestellt …): die IDs der Threads und ihr neuer Zustand, etwa erledigt oder zurückgestellt bis zu einem Zeitpunkt. Kein Betreff, kein Text."
+      "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, erledigt, auf Wiedervorlage …): die IDs der Unterhaltungen und ihr neuer Zustand, etwa erledigt oder auf Wiedervorlage bis zu einem Zeitpunkt. Kein Betreff, kein Text."
     },
     "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
     "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",

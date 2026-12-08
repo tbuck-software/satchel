@@ -46,6 +46,8 @@ const threadState = {
   find: (threadId: string) => threadState.threads.find((entry) => entry.id === threadId),
   ensureThreadLoaded: vi.fn(),
   ensureThreadsLoaded: vi.fn(),
+  whenListWritesQuiet: vi.fn(async () => {}),
+  removalGuard: () => ({ removed: () => false, release: () => {} }),
   trackListWrite: <T>(write: () => Promise<T>) => write(),
   clearSelection: vi.fn(),
   deselectThreads: vi.fn(),
@@ -71,6 +73,7 @@ const mailboxState = {
   load: loadMailboxesMock,
 };
 
+const dismissToastMock = vi.hoisted(() => vi.fn());
 const toasts: Array<{
   message: string;
   tone: string;
@@ -143,7 +146,9 @@ vi.mock('@/composables/useToast', () => ({
     },
     warning: (message: string, opts?: Record<string, unknown>) => {
       toasts.push({ message, tone: 'warning', action: opts?.action as never });
+      return `toast-${toasts.length}`;
     },
+    dismiss: dismissToastMock,
     error: (message: string) => {
       toasts.push({ message, tone: 'error' });
     },
@@ -651,6 +656,35 @@ describe('useThreadActions', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(threadState.selectThread).not.toHaveBeenCalled();
+  });
+
+  it('offers a retry when the restored rows cannot be read, and retries once writes go quiet', async () => {
+    moveMock.mockResolvedValueOnce({ undo_token: 'move-receipt', undo_thread_ids: ['thread-1'], permanently_deleted: [] });
+    await useThreadActions().moveToFolder(['thread-1'], 'folder-work', 'Work');
+    threadState.threads = [];
+    let quiet!: () => void;
+    threadState.whenListWritesQuiet.mockReturnValueOnce(new Promise<void>((resolve) => { quiet = resolve; }));
+    threadState.ensureThreadsLoaded.mockResolvedValue(false);
+    dismissToastMock.mockClear();
+    threadState.selectThread.mockClear();
+
+    await toasts.at(-1)!.action!.handler();
+    await vi.waitFor(() => expect(toasts.at(-1)?.action?.label).toBe('Try again'));
+    const offer = toasts.at(-1)!;
+    // Still failing: the offer stays.
+    await expect(offer.action!.handler()).resolves.toBe(false);
+
+    threadState.ensureThreadsLoaded.mockImplementation(async () => {
+      threadState.threads = [seedThread()];
+      return true;
+    });
+    quiet();
+    await vi.waitFor(() => expect(dismissToastMock).toHaveBeenCalledWith(`toast-${toasts.length}`));
+    // The retry made on its own leaves the cursor where the reader is.
+    expect(threadState.selectThread).not.toHaveBeenCalled();
+
+    await expect(offer.action!.handler()).resolves.toBe(true);
+    expect(threadState.selectThread).toHaveBeenCalledWith('thread-1');
   });
 
   it('reports a refused folder move without modifying the list', async () => {

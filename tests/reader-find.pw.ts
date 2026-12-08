@@ -173,6 +173,51 @@ test('finds text in expanded HTML quoted history inside its frame', async ({ pag
   await expect.poll(() => markedTexts(page)).toContain('ticket reference 77310');
 });
 
+test('finds an attachment by its name and by the text in it, and says which file', async ({ page }) => {
+  await page.goto('/thread/th-1');
+  await expect(page.locator('h1', { hasText: 'Staging login 500 after deployment' })).toBeVisible({ timeout: 15_000 });
+  const where = bar(page).locator('[data-thread-find-where]');
+  const card = page.locator('[data-reader-attachment-card="a-1"]');
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('invalid_grant');
+  await expect(bar(page).getByRole('status')).toHaveText('1 of 1');
+  await expect(where).toHaveText('In attachment error-log.txt');
+  await expect(card).toHaveAttribute('data-find-current', '');
+  await expect(card).toBeInViewport();
+
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('error-log');
+  await expect(where).toHaveText('In attachment error-log.txt');
+  await expect.poll(() => markedTexts(page)).toContain('error-log');
+
+  await page.keyboard.press('Escape');
+  await expect(card).not.toHaveAttribute('data-find-current', '');
+});
+
+test('finds a file in a message that has not been opened yet', async ({ page }) => {
+  await page.goto('/thread/th-30');
+  await expect(page.locator('h1', { hasText: 'Release notes for 4.2' })).toBeVisible({ timeout: 15_000 });
+  const earlier = page.locator('[data-thread-message-id="m-th-30-sent"]');
+  await expect(earlier).toHaveAttribute('aria-expanded', 'false');
+
+  await page.keyboard.press('ControlOrMeta+F');
+  await page.keyboard.type('upgrade-checklist');
+  await expect(bar(page).locator('[data-thread-find-where]')).toHaveText('In attachment upgrade-checklist.txt');
+  await expect(earlier).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('[data-reader-attachment-card="a-30"]')).toHaveAttribute('data-find-current', '');
+});
+
+test('keeps the find buttons beside the field on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/thread/th-1');
+  await expect(page.locator('h1', { hasText: 'Staging login 500 after deployment' })).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('ControlOrMeta+F');
+  const field = await bar(page).getByRole('searchbox').boundingBox();
+  const close = await bar(page).getByRole('button', { name: 'Close find' }).boundingBox();
+  expect(close!.y).toBeLessThan(field!.y + field!.height);
+});
+
 test('reading a folded message for Find fetches no remote image', async ({ page }) => {
   const remote: string[] = [];
   page.on('request', (request) => {

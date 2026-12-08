@@ -247,7 +247,6 @@ function makeThread(id: string, overrides: Partial<Thread> = {}): Thread {
     workflowState: 'inbox',
     priority: 0,
     mailboxNames: ['Inbox'],
-    tags: [],
     ...overrides,
   };
 }

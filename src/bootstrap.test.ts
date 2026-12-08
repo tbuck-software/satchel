@@ -176,7 +176,6 @@ function inboxThread(id: string): Thread {
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

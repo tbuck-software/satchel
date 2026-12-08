@@ -19,7 +19,7 @@ const all = Array.from({ length: 3200 }, (_, index) => ({
   id: `th-${String(index).padStart(5, '0')}`, account_id: 'acc-work', subject: `Subject ${index}`, normalized_subject: `Subject ${index}`,
   snippet: '', last_message_date: new Date(Date.UTC(2026, 0, 1) - index * 60_000).toISOString(),
   message_count: 1, workflow_state: 'inbox' as const, unread_count: 0, has_attachments: false,
-  priority: 1, tags: [], participants: '[]', mailbox_names: '["INBOX"]',
+  priority: 1, participants: '[]', mailbox_names: '["INBOX"]',
 }));
 
 describe('store and virtual list pagination', () => {

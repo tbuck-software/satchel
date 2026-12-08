@@ -69,7 +69,6 @@ function makeRow(index: number) {
     is_starred: false,
     is_muted: false,
     workflow_state: 'inbox',
-    tags: [],
     mailbox_names: '["INBOX"]',
     has_attachments: false,
     priority: 1,

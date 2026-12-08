@@ -24,7 +24,7 @@ function row(): Thread {
     participants: [{ name: 'Sender', email: 'sender@example.com' }],
     snippet: '', lastMessageAt: '2026-09-04T10:00:00Z', lastMessageAtMs: Date.parse('2026-09-04T10:00:00Z'), messageCount: 1,
     unreadCount: 0, hasAttachments: false, workflowState: 'inbox', priority: 1,
-    mailboxNames: ['INBOX'], tags: [],
+    mailboxNames: ['INBOX'],
   };
 }
 

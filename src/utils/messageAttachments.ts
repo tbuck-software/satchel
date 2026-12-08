@@ -63,3 +63,21 @@ export function listedAttachments(
     && !(bodyPending && attachment.isInline && attachment.contentId)
     && !isShownInBody(attachment, html));
 }
+
+/** One card per file: some senders attach the same part twice. */
+export function shownAttachments(
+  message: Pick<Message, 'attachments' | 'bodyHtml' | 'bodyLoaded'>,
+): MessageAttachment[] {
+  const seen = new Set<string>();
+  return listedAttachments(message).filter((attachment) => {
+    const key = [
+      attachment.filename.trim().toLowerCase(),
+      attachment.contentType.trim().toLowerCase(),
+      attachment.size ?? 0,
+      attachment.contentId ?? '',
+    ].join('\u0000');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

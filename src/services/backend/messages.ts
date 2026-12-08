@@ -114,6 +114,17 @@ export async function backendDownloadAttachment(
   });
 }
 
+/** `null` when the file would have to be downloaded and is larger than `maxRemoteBytes` or of unknown size. */
+export async function backendDownloadAttachmentWithin(
+  attachmentId: string,
+  maxRemoteBytes: number,
+): Promise<BackendDownloadAttachmentResult | null> {
+  return invoke<BackendDownloadAttachmentResult | null>('download_attachment_within', {
+    input: { attachment_id: attachmentId },
+    maxRemoteBytes,
+  });
+}
+
 /**
  * Open a prepared attachment with the operating system's registered app.
  *

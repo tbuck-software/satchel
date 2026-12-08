@@ -11,6 +11,7 @@ import type { BackendDownloadAttachmentResult } from '@/types/messages';
 import { useToast } from '@/composables/useToast';
 import { useAttachmentActions } from '@/composables/useAttachmentActions';
 import { attachmentBytes } from '@/utils/attachmentBytes';
+import { isTextMime } from '@/utils/attachmentText';
 import ModalShell from '@/components/ui/ModalShell.vue';
 
 const PdfPreview = defineAsyncComponent(() => import('./PdfPreview.vue'));
@@ -91,9 +92,7 @@ onBeforeUnmount(() => {
 const mime = computed(() => data.value?.mime_type || props.mimeType || '');
 const isImage = computed(() => mime.value.startsWith('image/'));
 const isPdf = computed(() => mime.value === 'application/pdf');
-const isText = computed(
-  () => mime.value.startsWith('text/') || mime.value === 'application/json',
-);
+const isText = computed(() => isTextMime(mime.value));
 const decodedText = computed(() => {
   if (!isText.value || !bytes.value) return '';
   try {

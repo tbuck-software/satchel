@@ -42,7 +42,6 @@ function backendThread(index: number) {
     unread_count: 0,
     has_attachments: false,
     priority: 1,
-    tags: [] as string[],
     participants: '[{"name":"Alice","email":"alice@example.com"}]',
     mailbox_names: '["INBOX"]',
   };

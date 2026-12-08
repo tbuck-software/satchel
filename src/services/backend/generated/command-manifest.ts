@@ -855,6 +855,24 @@ export default {
                 }
             }
         },
+        "download_attachment_within": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::attachments::DownloadAttachmentInput"
+                    }
+                },
+                "maxRemoteBytes": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "download_topic_file": {
             "kind": "object",
             "fields": {

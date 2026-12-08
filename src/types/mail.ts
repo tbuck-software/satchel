@@ -131,7 +131,6 @@ export interface Thread {
   priority: Priority;
   boardPosition?: number;
   mailboxNames: string[];
-  tags: string[];
   assignee?: string;
   sharedWith?: string[];
   dueDate?: string;

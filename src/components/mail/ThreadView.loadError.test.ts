@@ -53,7 +53,6 @@ vi.mock('@/stores/threads', () => ({
       unreadCount: 0,
       isStarred: false,
       isMuted: false,
-      tags: [],
       workflowState: 'inbox',
     }],
     find(this: { threads: Array<{ id: string }> }, id: string) {
@@ -75,7 +74,7 @@ vi.mock('@/stores/topics', () => ({
   }),
 }));
 vi.mock('@/stores/ui', () => ({
-  useUiStore: () => ({ isMobile: false, openOmni: vi.fn() }),
+  useUiStore: () => ({ isMobile: false, openOmni: vi.fn(), registerBackNavigation: () => () => {} }),
 }));
 vi.mock('@/stores/composer', () => ({
   useComposerStore: () => ({

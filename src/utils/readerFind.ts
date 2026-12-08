@@ -14,6 +14,8 @@ export interface FindHit {
   range: Range;
   /** The message whose body holds the match; null outside a message. */
   messageId: string | null;
+  /** The attachment whose file name holds the match. */
+  attachmentId: string | null;
   /** The mail frame the range lives in; null for text in the app's own document. */
   frame: HTMLIFrameElement | null;
 }
@@ -27,6 +29,8 @@ export interface FindResult {
 export const MAX_HITS = 1000;
 /** Marks an expanded quoted part of a message, searched like its body. */
 export const READER_QUOTE_ATTRIBUTE = 'data-reader-quote';
+/** An attachment's file name; its value is the attachment id. */
+const ATTACHMENT_NAME_ATTRIBUTE = 'data-reader-attachment';
 const HIGHLIGHT_ALL = 'satchel-find';
 const HIGHLIGHT_CURRENT = 'satchel-find-current';
 const FRAME_STYLE_ID = 'satchel-find-style';
@@ -52,19 +56,22 @@ interface TextRoot {
   root: Node;
   frame: HTMLIFrameElement | null;
   messageId: string | null;
+  attachmentId: string | null;
 }
 
-/** Each message body's own text, plus the document of every mail frame in it. */
+/** Each message body's own text, the document of every mail frame in it, and its file names. */
 function textRoots(container: ParentNode): TextRoot[] {
   const roots: TextRoot[] = [];
   // Quoted history sits beside its message's body, in reading order once expanded.
-  for (const body of container.querySelectorAll(`[${READER_BODY_ATTRIBUTE}], [${READER_QUOTE_ATTRIBUTE}]`)) {
+  const selector = `[${READER_BODY_ATTRIBUTE}], [${READER_QUOTE_ATTRIBUTE}], [${ATTACHMENT_NAME_ATTRIBUTE}]`;
+  for (const body of container.querySelectorAll(selector)) {
     const messageId = body.closest<HTMLElement>('[data-thread-message-id]')?.dataset.threadMessageId ?? null;
-    roots.push({ root: body, frame: null, messageId });
+    const attachmentId = body.getAttribute(ATTACHMENT_NAME_ATTRIBUTE);
+    roots.push({ root: body, frame: null, messageId, attachmentId });
     for (const frame of body.querySelectorAll<HTMLIFrameElement>('iframe.satchel-email-document')) {
       const doc = frame.contentDocument;
       // The frame's own document cannot tell that the frame itself is hidden.
-      if (doc?.body && frame.checkVisibility?.() !== false) roots.push({ root: doc.body, frame, messageId });
+      if (doc?.body && frame.checkVisibility?.() !== false) roots.push({ root: doc.body, frame, messageId, attachmentId });
     }
   }
   return roots;
@@ -184,8 +191,8 @@ export function findInReader(container: ParentNode, query: string): FindResult {
   const needle = fold(query.trim());
   if (!needle) return { hits: [], capped: false };
   const hits: FindHit[] = [];
-  for (const { root, frame, messageId } of textRoots(container)) {
-    for (const range of rangesIn(root, needle, MAX_HITS - hits.length)) hits.push({ range, frame, messageId });
+  for (const { root, frame, messageId, attachmentId } of textRoots(container)) {
+    for (const range of rangesIn(root, needle, MAX_HITS - hits.length)) hits.push({ range, frame, messageId, attachmentId });
     if (hits.length >= MAX_HITS) break;
   }
   return { hits, capped: hits.length >= MAX_HITS };
@@ -288,6 +295,13 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
     if ((overflow === 'auto' || overflow === 'scroll') && parent.scrollHeight > parent.clientHeight) return parent;
   }
   return null;
+}
+
+/** Same as `revealHit` for a whole element, such as an attachment card. */
+export function revealElement(element: Element) {
+  const range = element.ownerDocument.createRange();
+  range.selectNode(element);
+  revealHit({ range, frame: null, messageId: null, attachmentId: null });
 }
 
 /** Brings the match itself to the middle of the reader's scroll area unless it is already comfortably in view. */

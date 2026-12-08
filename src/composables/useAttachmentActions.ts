@@ -2,6 +2,7 @@ import type { Attachment, Message } from '@/types/mail';
 import type { BackendDownloadAttachmentResult } from '@/types/messages';
 import {
   backendDownloadAttachment,
+  backendDownloadAttachmentWithin,
   backendOpenAttachmentDefault,
   backendOpenMessageFileInWindow,
   backendToggleAttachmentQuickLook,
@@ -35,6 +36,11 @@ export function useAttachmentActions() {
 
   async function downloadAttachment(attachmentId: string): Promise<BackendDownloadAttachmentResult> {
     return backendDownloadAttachment(attachmentId);
+  }
+
+  /** Never downloads more than `maxRemoteBytes`; `null` when that would be needed. */
+  async function downloadAttachmentWithin(attachmentId: string, maxRemoteBytes: number) {
+    return backendDownloadAttachmentWithin(attachmentId, maxRemoteBytes);
   }
 
   async function saveDownloadedAttachment(
@@ -184,6 +190,7 @@ export function useAttachmentActions() {
 
   return {
     downloadAttachment,
+    downloadAttachmentWithin,
     saveDownloadedAttachment,
     downloadAndSaveAttachment,
     openAttachmentDefault,
