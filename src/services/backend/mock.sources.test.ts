@@ -52,4 +52,41 @@ describe('mock feeds and webhooks', () => {
     await sendCommand('delete_webhook', { id: hook.id });
     expect(await sendCommand<BackendWebhook[]>('list_webhooks')).toEqual([]);
   });
+
+  it('records a failed poll on the feed and reports it, like the backend', async () => {
+    const { sendCommand } = await import('./mock');
+    const feed = await sendCommand<BackendSource>('create_source', {
+      input: { name: 'Down', kind: 'rss', identity: 'https://broken.example.test/feed', config: {} },
+    });
+    // The first poll of a new subscription does not fail the subscription.
+    expect(feed.last_sync_error).toContain('feedHttpStatus');
+    await expect(sendCommand('poll_source', { sourceId: feed.id })).rejects.toThrow('backend.errors.feedHttpStatus');
+    const [listed] = await sendCommand<BackendSource[]>('list_sources');
+    expect(listed!.last_sync_error).toContain('feedHttpStatus');
+    expect(listed!.last_sync_error_at).not.toBeNull();
+  });
+
+  it('puts delivered articles in the Inbox without renaming anything', async () => {
+    const { sendCommand } = await import('./mock');
+    const feed = await sendCommand<BackendSource>('create_source', {
+      input: { name: 'Blog', kind: 'rss', identity: 'https://blog.example.test/feed', config: { deliver_to_inbox: false } },
+    });
+    await sendCommand('update_source', { input: { id: feed.id, deliver_to_inbox: true } });
+    const rows = (await sendCommand<{ threads: { account_id: string; mailbox_names: string }[] }>('list_threads', {
+      input: { mailbox_kind: 'section', mailbox_value: 'inbox', limit: 500 },
+    })).threads.filter((thread) => thread.account_id === feed.id);
+    expect(rows).not.toEqual([]);
+    expect(rows.every((thread) => thread.mailbox_names.includes('Feed'))).toBe(true);
+  });
+
+  it('imports names and addresses as an OPML export wrote them', async () => {
+    const { sendCommand } = await import('./mock');
+    const opml = `<?xml version="1.0"?><opml version="2.0"><body>
+      <outline type="rss" text="A &amp; B" xmlUrl="https://a.example.test/feed?x=1&amp;y=2"/></body></opml>`;
+    await sendCommand('import_opml', { input: { opml } });
+    const [feed] = await sendCommand<BackendSource[]>('list_sources');
+    expect(feed).toMatchObject({ display_name: 'A & B', identity: 'https://a.example.test/feed?x=1&y=2' });
+    await expect(sendCommand('import_opml', { input: { opml: '<!DOCTYPE x [<!ENTITY e "x">]><opml><body/></opml>' } }))
+      .rejects.toThrow();
+  });
 });

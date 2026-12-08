@@ -154,6 +154,11 @@ function mapBackendMessage(row: BackendMessage, threadId: string): Message {
   const fallbackText = bodyTextCandidate || snippetCandidate || row.subject;
   const htmlCandidate = (row.body_html || '').trim();
 
+  const sourcePayload = parseSourcePayload(row.source_payload);
+  // A feed article or hook item has no sender address or recipient; the
+  // backend's `rss:src-…` marker and an invented "You" are not for display.
+  const isSourceItem = Boolean(sourcePayload);
+
   return withoutInvalidContent({
     id: row.id,
     remoteUidValidity: row.remote_uidvalidity ?? null,
@@ -161,12 +166,12 @@ function mapBackendMessage(row: BackendMessage, threadId: string): Message {
     threadId: row.thread_id || threadId,
     from: {
       name: row.from_name || t('common.unknown'),
-      email: row.from_address || 'unknown@satchel.local',
+      email: isSourceItem ? '' : row.from_address || 'unknown@satchel.local',
     },
     to:
       row.to_addresses.length > 0
         ? row.to_addresses.map((email) => ({ name: email, email }))
-        : [{ name: t('common.you'), email: 'you@satchel.local' }],
+        : isSourceItem ? [] : [{ name: t('common.you'), email: 'you@satchel.local' }],
     cc:
       row.cc_addresses.length > 0
         ? row.cc_addresses.map((email) => ({ name: email, email }))
@@ -190,7 +195,7 @@ function mapBackendMessage(row: BackendMessage, threadId: string): Message {
     authSpf: row.auth_spf ?? null,
     authDkim: row.auth_dkim ?? null,
     authDmarc: row.auth_dmarc ?? null,
-    sourcePayload: parseSourcePayload(row.source_payload),
+    sourcePayload,
   });
 }
 

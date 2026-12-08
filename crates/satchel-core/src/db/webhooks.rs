@@ -19,45 +19,73 @@ pub struct WebhookFilter {
     pub senders: Vec<String>,
 }
 
+/// What one sender entry stands for: a full address or everything at a domain.
+enum SenderRule {
+    Address(String),
+    Domain(String),
+}
+
+fn parse_sender_rule(raw: &str) -> Option<SenderRule> {
+    let value = raw.trim().to_lowercase();
+    let usable =
+        |part: &str| !part.is_empty() && !part.contains(char::is_whitespace) && !part.contains('@');
+    if let Some(domain) = value.strip_prefix('@') {
+        return usable(domain).then(|| SenderRule::Domain(domain.to_owned()));
+    }
+    let (local, domain) = value.split_once('@')?;
+    (usable(local) && usable(domain)).then_some(SenderRule::Address(value))
+}
+
 impl WebhookFilter {
-    fn is_empty(&self) -> bool {
-        self.account_ids.is_empty() && self.senders.is_empty()
+    /// Whether every sender entry is an address or an `@domain`.
+    pub fn is_valid(&self) -> bool {
+        self.senders
+            .iter()
+            .all(|entry| parse_sender_rule(entry).is_some())
     }
 
-    /// `thread_accounts` are the accounts of a `thread.updated` batch. A
-    /// sender filter cannot be checked there, so such an event is not sent.
-    fn matches(
-        &self,
-        event_name: &str,
-        payload: &serde_json::Value,
-        thread_accounts: &[String],
-    ) -> bool {
-        if self.is_empty() {
+    /// Trimmed, lower-cased and de-duplicated, as stored.
+    pub fn normalized(&self) -> Self {
+        let mut senders: Vec<String> = Vec::new();
+        for entry in &self.senders {
+            let entry = entry.trim().to_lowercase();
+            if !entry.is_empty() && !senders.contains(&entry) {
+                senders.push(entry);
+            }
+        }
+        let mut account_ids: Vec<String> = Vec::new();
+        for id in &self.account_ids {
+            if !account_ids.contains(id) {
+                account_ids.push(id.clone());
+            }
+        }
+        Self {
+            account_ids,
+            senders,
+        }
+    }
+
+    /// Exact address or exact domain; never a substring (`@example.org` does
+    /// not match `@example.org.uk`). An entry that is neither never matches.
+    fn permits_sender(&self, from_address: Option<&str>) -> bool {
+        if self.senders.is_empty() {
             return true;
         }
-        let accounts_ok = self.account_ids.is_empty()
-            || if event_name == "message.received" {
-                payload
-                    .get("account_id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|id| self.account_ids.iter().any(|allowed| allowed == id))
-            } else {
-                thread_accounts
-                    .iter()
-                    .any(|id| self.account_ids.iter().any(|allowed| allowed == id))
-            };
-        let senders_ok = self.senders.is_empty()
-            || (event_name == "message.received"
-                && payload
-                    .get("from_address")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_lowercase)
-                    .is_some_and(|from| {
-                        self.senders
-                            .iter()
-                            .any(|needle| from.contains(&needle.trim().to_lowercase()))
-                    }));
-        accounts_ok && senders_ok
+        let Some(from) = from_address.map(|value| value.trim().to_lowercase()) else {
+            return false;
+        };
+        let domain = from.rsplit_once('@').map(|(_, domain)| domain);
+        self.senders
+            .iter()
+            .any(|entry| match parse_sender_rule(entry) {
+                Some(SenderRule::Address(address)) => address == from,
+                Some(SenderRule::Domain(allowed)) => domain == Some(allowed.as_str()),
+                None => false,
+            })
+    }
+
+    fn permits_account(&self, account_id: &str) -> bool {
+        self.account_ids.is_empty() || self.account_ids.iter().any(|allowed| allowed == account_id)
     }
 }
 
@@ -234,6 +262,8 @@ impl<'a> WebhookRepository<'a> {
         let name = input.name.as_deref().map(str::trim);
         let secret = input.secret.filter(|value| !value.trim().is_empty());
 
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let before = Self::delivery_shape(&mut transaction, &id).await?;
         sqlx::query(
             "INSERT INTO local_webhooks
                 (id, name, url, events_json, enabled, secret, filter_json, include_preview,
@@ -268,8 +298,21 @@ impl<'a> WebhookRepository<'a> {
         .bind(&filter_json)
         .bind(input.include_preview.map(i64::from))
         .bind(input.clear_secret)
-        .execute(self.pool)
+        .execute(&mut *transaction)
         .await?;
+
+        let after = Self::delivery_shape(&mut transaction, &id).await?;
+        // Queued deliveries were built for the old endpoint, secret, filter and
+        // preview choice; sending them to the new one would leak or mislead.
+        if before.is_some_and(|before| Some(before) != after) {
+            sqlx::query(
+                "DELETE FROM webhook_deliveries WHERE webhook_id = ? AND status = 'pending'",
+            )
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
 
         sqlx::query_as::<_, StoredWebhook>(&format!(
             "SELECT {WEBHOOK_SELECT} FROM local_webhooks w WHERE w.id = ?"
@@ -278,6 +321,21 @@ impl<'a> WebhookRepository<'a> {
         .fetch_one(self.pool)
         .await
         .map(Into::into)
+        .map_err(Into::into)
+    }
+
+    /// What a queued delivery depends on: where it goes, how it is signed and what it may carry.
+    async fn delivery_shape(
+        transaction: &mut sqlx::SqliteConnection,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>, String, i64, String)>, WebhookError> {
+        sqlx::query_as(
+            "SELECT url, secret, filter_json, include_preview, events_json
+             FROM local_webhooks WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(transaction)
+        .await
         .map_err(Into::into)
     }
 
@@ -365,6 +423,10 @@ impl<'a> WebhookRepository<'a> {
     /// Invalid event lists are treated as empty, matching the old worker
     /// behavior. A failure in one insert rolls back every delivery in this
     /// fan-out, so a partial event cannot be observed by the worker.
+    ///
+    /// Each webhook gets a payload built for it: a filtered webhook never
+    /// sees the ids of threads it is not allowed to know about, and the
+    /// idempotency key of a `thread.updated` is made from the ids it does get.
     pub async fn enqueue_deliveries(
         &self,
         event_name: &str,
@@ -378,18 +440,30 @@ impl<'a> WebhookRepository<'a> {
         .fetch_all(&mut *transaction)
         .await?;
         let now = chrono::Utc::now().to_rfc3339();
-        let thread_accounts = if event_name == "thread.updated" && !rows.is_empty() {
+        let threads: Vec<ThreadState> = if event_name == "thread.updated" && !rows.is_empty() {
             let ids = payload
                 .get("thread_ids")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!([]));
-            sqlx::query_scalar::<_, String>(
-                "SELECT DISTINCT account_id FROM threads
+            let mut found = sqlx::query_as::<_, ThreadState>(
+                "SELECT id, account_id, workflow_state, snooze_until FROM threads
                  WHERE id IN (SELECT value FROM json_each(?))",
             )
             .bind(ids.to_string())
             .fetch_all(&mut *transaction)
-            .await?
+            .await?;
+            // The order of the event, not of the table.
+            let order: Vec<String> = payload
+                .get("thread_ids")
+                .and_then(serde_json::Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            found.sort_by_key(|thread| order.iter().position(|id| id == &thread.id));
+            found
         } else {
             Vec::new()
         };
@@ -399,19 +473,64 @@ impl<'a> WebhookRepository<'a> {
             if !events.iter().any(|event| event == event_name) {
                 continue;
             }
-            let filter: WebhookFilter = serde_json::from_str(&filter_json).unwrap_or_default();
-            if !filter.matches(event_name, payload, &thread_accounts) {
+            // A filter that cannot be read is no reason to send everything.
+            let Ok(filter) = serde_json::from_str::<WebhookFilter>(&filter_json) else {
                 continue;
-            }
-            // The preview is message content; only webhooks that opted in get it.
-            let payload_json = if include_preview == 0 && payload.get("preview").is_some() {
-                let mut trimmed = payload.clone();
-                trimmed
-                    .as_object_mut()
-                    .map(|object| object.remove("preview"));
-                serde_json::to_string(&trimmed)?
-            } else {
-                serde_json::to_string(payload)?
+            };
+            let (key, body) = match event_name {
+                "thread.updated" => {
+                    // A thread change does not say who wrote, so a sender filter cannot admit it.
+                    if !filter.senders.is_empty() {
+                        continue;
+                    }
+                    let permitted: Vec<&ThreadState> = threads
+                        .iter()
+                        .filter(|thread| filter.permits_account(&thread.account_id))
+                        .collect();
+                    if permitted.is_empty() {
+                        continue;
+                    }
+                    let ids: Vec<&str> =
+                        permitted.iter().map(|thread| thread.id.as_str()).collect();
+                    let key = format!(
+                        "thread.updated:{}:{}",
+                        ids.join(","),
+                        chrono::Utc::now().timestamp_micros()
+                    );
+                    let body = serde_json::json!({
+                        "thread_ids": ids,
+                        "thread_id": if ids.len() == 1 { Some(ids[0]) } else { None },
+                        "threads": permitted.iter().map(|thread| serde_json::json!({
+                            "id": thread.id,
+                            "workflow_state": thread.workflow_state,
+                            "snooze_until": thread.snooze_until,
+                        })).collect::<Vec<_>>(),
+                    });
+                    (key, body)
+                }
+                _ => {
+                    let account_ok = filter.account_ids.is_empty()
+                        || payload
+                            .get("account_id")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|id| filter.permits_account(id));
+                    let sender_ok = filter.permits_sender(
+                        payload
+                            .get("from_address")
+                            .and_then(serde_json::Value::as_str),
+                    );
+                    if !account_ok || !sender_ok {
+                        continue;
+                    }
+                    let mut body = payload.clone();
+                    // The preview is message content; only webhooks that opted in get it.
+                    if include_preview == 0 {
+                        if let Some(object) = body.as_object_mut() {
+                            object.remove("preview");
+                        }
+                    }
+                    (idempotency_key.to_owned(), body)
+                }
             };
             sqlx::query(
                 "INSERT INTO webhook_deliveries
@@ -422,8 +541,8 @@ impl<'a> WebhookRepository<'a> {
             .bind(format!("wd-{}", uuid::Uuid::new_v4()))
             .bind(&webhook_id)
             .bind(event_name)
-            .bind(idempotency_key)
-            .bind(&payload_json)
+            .bind(&key)
+            .bind(serde_json::to_string(&body)?)
             .bind(&now)
             .bind(&now)
             .bind(&now)
@@ -502,6 +621,14 @@ impl<'a> WebhookRepository<'a> {
         .await?;
         Ok(())
     }
+}
+
+#[derive(FromRow)]
+struct ThreadState {
+    id: String,
+    account_id: String,
+    workflow_state: Option<String>,
+    snooze_until: Option<String>,
 }
 
 #[derive(FromRow)]

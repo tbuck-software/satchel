@@ -355,6 +355,7 @@
       "feedLookupFailed": "Der Hostname des Feeds ließ sich nicht auflösen.",
       "feedNotAFeed": "Diese Adresse liefert keinen RSS- oder Atom-Feed.",
       "feedRedirectRejected": "Der Feed leitete auf eine nicht erlaubte Adresse oder zu oft weiter.",
+      "feedStorageFailed": "Artikel konnten nicht gespeichert werden. Satchel versucht es bei der nächsten Prüfung erneut.",
       "feedTargetRejected": "Diese Feed-Adresse ist nicht erlaubt. Verwende eine öffentliche http- oder https-Adresse.",
       "feedTimedOut": "Der Feed hat zu lange nicht geantwortet.",
       "feedTooLarge": "Der Feed ist zu groß.",
@@ -653,6 +654,7 @@
       "vacationPersistenceFailed": "Die Abwesenheitseinstellungen konnten nicht gespeichert werden. Bitte versuche es erneut.",
       "vacationRemoteUpdateFailed": "Die Abwesenheitseinstellungen konnten beim Anbieter nicht aktualisiert werden. Bitte versuche es erneut.",
       "webhookEventInvalid": "Wähle mindestens ein bekanntes Ereignis für den Webhook.",
+      "webhookFilterInvalid": "Nutze im Absenderfilter vollständige Adressen oder {'@'}Domain-Einträge.",
       "webhookNameInvalid": "Gib dem Webhook einen kürzeren Namen.",
       "webhookPersistenceFailed": "Webhooks sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "webhookTestConnect": "Der Test konnte keine Verbindung zur Adresse aufbauen.",
@@ -1728,7 +1730,7 @@
     "delivery": {
       "feedAndInbox": "Feeds und Inbox",
       "feedOnly": "Nur Feeds",
-      "hint": "Nur Feeds hält die Inbox für Mails frei. Erledigte Artikel verschwinden aus beiden Listen.",
+      "hint": "Nur Feeds hält den Posteingang für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen.",
       "inboxTag": "auch in der Inbox",
       "label": "Wohin neue Artikel kommen"
     },
@@ -5169,9 +5171,10 @@
     "historyEmpty": "Noch nichts gesendet.",
     "historyLabel": "Letzte Zustellungen",
     "includePreview": "Textvorschau neuer Nachrichten mitsenden",
-    "includePreviewHint": "Standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was in der Nachricht steht.",
+    "includePreviewHint": "Für neue Webhooks standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was drinsteht. Webhooks aus der Zeit vor dieser Einstellung senden weiter eine kurze Vorschau, bis du sie ausschaltest.",
     "lastDelivered": "Letzte Zustellung erfolgreich {when}",
     "lastFailed": "Letzte Zustellung fehlgeschlagen {when}: {reason}",
+    "loadFailed": "Die Webhooks konnten nicht geladen werden.",
     "name": "Name",
     "namePlaceholder": "Heimserver, Chat-Brücke…",
     "new": "Neuer Webhook",
@@ -5195,7 +5198,7 @@
     "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
     "sent": {
       "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-      "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, verschoben…): deren IDs. Kein Betreff, kein Text."
+      "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, erledigt, zurückgestellt …): die IDs der Threads und ihr neuer Zustand, etwa erledigt oder zurückgestellt bis zu einem Zeitpunkt. Kein Betreff, kein Text."
     },
     "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
     "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",
@@ -5205,6 +5208,7 @@
     "test": "Test senden",
     "testFailed": "Test fehlgeschlagen: {error}",
     "testOk": "Die Adresse hat die Testanfrage angenommen.",
+    "testUnsaved": "Speichere zuerst Adresse und Secret. Der Test verwendet das Gespeicherte.",
     "testing": "Sende…",
     "toggleFailed": "Webhook konnte nicht umgeschaltet werden: {error}",
     "unsigned": "unsigniert",

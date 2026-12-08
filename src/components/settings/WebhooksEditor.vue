@@ -3,7 +3,9 @@ import { computed, nextTick, onMounted, ref } from 'vue';
 import { Plus } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import CollectionLoadState from '@/components/ui/CollectionLoadState.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
@@ -52,6 +54,8 @@ const form = ref({
 });
 /** A secret that was just made: the only time it can be read or copied. */
 const freshSecret = ref<string | null>(null);
+/** Whether `freshSecret` is already stored: copying it is then all that is left to do. */
+const freshSecretStored = ref(false);
 /** Whether saving drops the stored secret. */
 const dropSecret = ref(false);
 const sign = ref(true);
@@ -63,12 +67,20 @@ const eventDescriptions = computed(() => ({
   'thread.updated': t('webhooks.events.threadUpdated'),
 }));
 
+/** A failed load is not an empty list: it gets a retry, not "No webhooks yet". */
+const loadFailed = ref(false);
+const loading = ref(false);
+
 async function load() {
   if (!backendCommandsAvailable()) return;
+  loading.value = true;
   try {
     webhooks.value = await backendListWebhooks();
+    loadFailed.value = false;
   } catch {
-    webhooks.value = [];
+    loadFailed.value = true;
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -136,6 +148,7 @@ function startAdding() {
   history.value = [];
   sign.value = true;
   dropSecret.value = false;
+  freshSecretStored.value = false;
   freshSecret.value = generateWebhookSecret();
   void nextTick(() => nameInput.value?.focus());
 }
@@ -152,6 +165,7 @@ async function startEditing(webhook: BackendWebhook) {
     senders: filter.senders.join('\n'),
   };
   freshSecret.value = null;
+  freshSecretStored.value = false;
   dropSecret.value = false;
   sign.value = webhook.has_secret;
   history.value = [];
@@ -171,6 +185,7 @@ function closeEditor() {
 
 function newSecret() {
   freshSecret.value = generateWebhookSecret();
+  freshSecretStored.value = false;
   dropSecret.value = false;
   sign.value = true;
 }
@@ -208,6 +223,14 @@ function senderList(): string[] {
 }
 
 /** A sender filter never matches a thread change, so say so before saving it. */
+/** The test posts to the stored address with the stored secret, so edits to either must be saved first. */
+const testNeedsSave = computed(() => {
+  const stored = editing.value;
+  if (!stored) return false;
+  const secretChanged = dropSecret.value || (Boolean(freshSecret.value) && sign.value && !freshSecretStored.value);
+  return form.value.url.trim() !== stored.url || secretChanged;
+});
+
 const senderFilterHidesThreads = computed(() =>
   senderList().length > 0 && form.value.events.includes('thread.updated'));
 
@@ -231,6 +254,7 @@ async function save() {
     if (editingId.value === '' && freshSecret.value && sign.value) {
       // The editor stays open on the new webhook: this is the one chance to copy the secret.
       editingId.value = saved.id;
+      freshSecretStored.value = true;
       dropSecret.value = false;
       toast.success(t('webhooks.savedCopySecret'));
     } else {
@@ -349,7 +373,15 @@ onMounted(load);
         </div>
       </template>
 
-      <div v-if="webhooks.length === 0 && editingId === null" class="setting-row setting-row--single">
+      <CollectionLoadState
+        :loading="loading"
+        :failed="loadFailed"
+        :has-content="webhooks.length > 0"
+        :error-label="$t('webhooks.loadFailed')"
+        @retry="load"
+      />
+
+      <div v-if="webhooks.length === 0 && editingId === null && !loadFailed" class="setting-row setting-row--single">
         <span class="setting-hint">{{ $t('webhooks.empty') }}</span>
       </div>
 
@@ -371,17 +403,15 @@ onMounted(load);
 
           <fieldset class="field webhooks__group">
             <legend class="setting-label">{{ $t('webhooks.eventsLabel') }}</legend>
-            <label v-for="event in EVENT_NAMES" :key="event" class="webhooks__check">
-              <input
-                type="checkbox"
-                :checked="form.events.includes(event)"
-                @change="toggleEvent(event, ($event.target as HTMLInputElement).checked)"
-              />
-              <span>
-                <strong>{{ eventLabel(event) }}</strong>
-                <small>{{ eventDescriptions[event] }}</small>
-              </span>
-            </label>
+            <AppCheckbox
+              v-for="event in EVENT_NAMES"
+              :key="event"
+              :model-value="form.events.includes(event)"
+              @update:model-value="toggleEvent(event, $event)"
+            >
+              <strong>{{ eventLabel(event) }}</strong>
+              <template #hint>{{ eventDescriptions[event] }}</template>
+            </AppCheckbox>
           </fieldset>
 
           <ToggleSwitch v-model="form.includePreview">{{ $t('webhooks.includePreview') }}</ToggleSwitch>
@@ -389,14 +419,12 @@ onMounted(load);
 
           <fieldset v-if="mailAccounts.length > 1" class="field webhooks__group">
             <legend class="setting-label">{{ $t('webhooks.accountsLabel') }}</legend>
-            <label v-for="account in mailAccounts" :key="account.id" class="webhooks__check">
-              <input
-                type="checkbox"
-                :checked="form.accountIds.includes(account.id)"
-                @change="toggleAccount(account.id, ($event.target as HTMLInputElement).checked)"
-              />
-              <span>{{ account.email }}</span>
-            </label>
+            <AppCheckbox
+              v-for="account in mailAccounts"
+              :key="account.id"
+              :model-value="form.accountIds.includes(account.id)"
+              @update:model-value="toggleAccount(account.id, $event)"
+            >{{ account.email }}</AppCheckbox>
             <span class="setting-hint">{{ $t('webhooks.accountsHint') }}</span>
           </fieldset>
 
@@ -458,7 +486,8 @@ onMounted(load);
               v-if="editing"
               variant="ghost"
               size="sm"
-              :disabled="testing"
+              :disabled="testing || testNeedsSave"
+              :title="testNeedsSave ? $t('webhooks.testUnsaved') : undefined"
               @click="sendTest"
             >
               {{ testing ? $t('webhooks.testing') : $t('webhooks.test') }}
@@ -570,19 +599,6 @@ onMounted(load);
 
 .webhooks__group {
   gap: var(--space-sm);
-}
-
-.webhooks__check {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-sm);
-  color: var(--text-primary);
-  font-size: var(--font-size-sm);
-}
-
-.webhooks__check small {
-  display: block;
-  color: var(--text-secondary);
 }
 
 .webhooks__warn {

@@ -52,11 +52,20 @@ are off until you switch them on per feed.
 
 Webhooks are outbound only and sent only to addresses you add. A request is a
 JSON POST carrying event metadata: for a new message the event name, account,
-thread, sender name and address and subject, and the text preview only if you
-switch it on for that webhook; for thread changes only the thread ids. Message
-bodies, attachments, recipients and credentials are never sent. With a secret,
-requests carry an HMAC-SHA256 signature; the secret stays in the local database and is
-never shown again after it is created. Redirects are not followed.
+thread, sender name and address and subject, and a short text preview (about
+200 characters, for feed articles too) only if you switch it on for that
+webhook. Webhooks that existed before this setting keep their previous
+behaviour and keep sending the preview until you switch it off; new webhooks
+start without it. For thread changes the request carries the ids of the
+threads and their new workflow state (for example done, or snoozed until a
+time), and only the threads your account filter allows. Message bodies,
+attachments, recipients and credentials are never sent. A sender filter matches
+an exact address or an exact domain, and a filter that cannot be read sends
+nothing. Changing a webhook's address, secret, preview setting or filter
+discards deliveries still waiting for it. With a secret, requests carry an
+HMAC-SHA256 signature; the secret stays in the local database, is never shown
+again after it is created and is replaced by a placeholder in the portable
+settings export. Redirects are not followed.
 
 Pairing a push device on Android registers Satchel with Firebase Cloud Messaging.
 Google receives the installation identifier, network metadata, delivery time and

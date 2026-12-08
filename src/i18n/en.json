@@ -355,6 +355,7 @@
       "feedLookupFailed": "The feed's host name could not be resolved.",
       "feedNotAFeed": "This address does not serve an RSS or Atom feed.",
       "feedRedirectRejected": "The feed redirected to an address that is not allowed, or too often.",
+      "feedStorageFailed": "Articles could not be saved. Satchel tries again on the next check.",
       "feedTargetRejected": "This feed address is not allowed. Use a public http or https address.",
       "feedTimedOut": "The feed took too long to answer.",
       "feedTooLarge": "The feed is too large.",
@@ -653,6 +654,7 @@
       "vacationPersistenceFailed": "Vacation settings could not be saved. Please try again.",
       "vacationRemoteUpdateFailed": "Vacation settings could not be updated with the provider. Please try again.",
       "webhookEventInvalid": "Choose at least one known event for the webhook.",
+      "webhookFilterInvalid": "Use full addresses or {'@'}domain entries in the sender filter.",
       "webhookNameInvalid": "Give the webhook a shorter name.",
       "webhookPersistenceFailed": "Webhooks are currently unavailable. Please try again.",
       "webhookTestConnect": "The test could not connect to the address.",
@@ -1728,7 +1730,7 @@
     "delivery": {
       "feedAndInbox": "Feeds and Inbox",
       "feedOnly": "Feeds only",
-      "hint": "Feeds only keeps the Inbox for mail. Articles you finish leave both lists.",
+      "hint": "Feeds only keeps the Inbox for mail. Switching also moves the articles already here. Articles you finish leave both lists.",
       "inboxTag": "also in Inbox",
       "label": "Where new articles land"
     },
@@ -5169,9 +5171,10 @@
     "historyEmpty": "Nothing sent yet.",
     "historyLabel": "Recent deliveries",
     "includePreview": "Include the text preview of new messages",
-    "includePreviewHint": "Off by default: the webhook then learns who wrote and the subject, but not what the message says.",
+    "includePreviewHint": "Off by default for new webhooks: the webhook then learns who wrote and the subject, but not what the message says. Webhooks from before this setting keep sending a short preview until you switch it off.",
     "lastDelivered": "Last delivery succeeded {when}",
     "lastFailed": "Last delivery failed {when}: {reason}",
+    "loadFailed": "The webhooks could not be loaded.",
     "name": "Name",
     "namePlaceholder": "Home server, chat bridge…",
     "new": "New webhook",
@@ -5195,7 +5198,7 @@
     "sendersPlaceholder": "boss{'@'}example.com\n{'@'}example.org",
     "sent": {
       "messageReceived": "a new message arrived: event, account, thread, sender name and address, subject. The text preview is sent only if you switch it on for that webhook.",
-      "threadUpdated": "threads changed (read, filed, moved…): the ids of the threads. No subject, no text."
+      "threadUpdated": "threads changed (read, filed, done, snoozed…): the ids of the threads and their new state, for example done or snoozed until a time. No subject, no text."
     },
     "sentIntro": "Each request is a JSON POST with event metadata. Nothing else leaves your device.",
     "sentNever": "Message bodies, attachments, recipients and credentials are never sent.",
@@ -5205,6 +5208,7 @@
     "test": "Send test",
     "testFailed": "Test failed: {error}",
     "testOk": "The address accepted the test request.",
+    "testUnsaved": "Save the address and secret first. The test uses what is stored.",
     "testing": "Sending…",
     "toggleFailed": "Could not switch webhook: {error}",
     "unsigned": "unsigned",

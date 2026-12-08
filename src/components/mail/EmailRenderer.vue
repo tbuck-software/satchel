@@ -257,6 +257,7 @@ const documentPalette = computed(() => {
   return {
     canvas: style.getPropertyValue('--bg-surface').trim(),
     ink: style.getPropertyValue('--text-primary').trim(),
+    link: style.getPropertyValue('--text-accent').trim(),
   };
 });
 
@@ -545,6 +546,7 @@ const hasPgpSegments = computed(() =>
           :html="isolatedDocument"
           :canvas-color="documentPalette?.canvas"
           :text-color="documentPalette?.ink"
+          :link-color="documentPalette?.link"
           :allow-remote-images="imagesEffectivelyAllowed"
           :zoom="settings.readerZoom"
           :flush="ui.isMobile"
@@ -638,6 +640,7 @@ const hasPgpSegments = computed(() =>
               :html="quoteIsolatedDocument(part)"
               :canvas-color="documentPalette?.canvas"
               :text-color="documentPalette?.ink"
+          :link-color="documentPalette?.link"
               :allow-remote-images="imagesEffectivelyAllowed"
               :zoom="settings.readerZoom"
               pass-through-touch-scroll

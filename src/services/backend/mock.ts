@@ -726,7 +726,7 @@ function mockIngestFeedItem(accountId: string, index: number): boolean {
     snippet: `${title}: the short version.`, lastMessageAt: when, sortDate: when,
     lastMessageAtMs: Date.parse(when), messageCount: 1, unreadCount: 1, hasAttachments: false,
     workflowState: 'inbox', priority: 0,
-    mailboxNames: [state.deliver_to_inbox ? 'Inbox' : 'Feed'], tags: [], category: 'updates',
+    mailboxNames: ['Feed'], tags: [], category: 'updates',
   });
   messages[threadId] = [{
     id: `m-${threadId}`, threadId, from: author, to: [], subject: title,
@@ -738,14 +738,23 @@ function mockIngestFeedItem(accountId: string, index: number): boolean {
   return true;
 }
 
+/** A feed's own folder is never the Inbox by name; its delivery choice decides. */
+function threadInInbox(thread: Thread): boolean {
+  const feed = feedStates.get(thread.accountId);
+  if (feed) return feed.deliver_to_inbox;
+  return (thread.mailboxNames ?? []).some((folder) => folder.toLowerCase() === 'inbox');
+}
+
+/** Like the backend: a failed poll is recorded on the feed and then reported. */
 function mockPollFeed(accountId: string): number {
   const state = feedStates.get(accountId);
   const account = feedAccount(accountId);
   if (!state || !account) throw new Error('rss source not found');
   state.last_sync_at = new Date().toISOString();
   if (feedHost(account.email).includes('broken')) {
-    state.last_sync_error = JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } });
-    return 0;
+    const failure = JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } });
+    state.last_sync_error = failure;
+    throw new Error(failure);
   }
   state.last_sync_error = null;
   return mockIngestFeedItem(accountId, state.taken) ? 1 : 0;
@@ -1101,8 +1110,7 @@ function inThreadList(thread: Thread, scope: Record<string, unknown>): boolean {
       return ['inbox', 'todo'].includes(thread.workflowState)
         && accounts.some((account) => account.id === thread.accountId && account.kind === 'rss');
     }
-    if (mailbox === 'inbox' && (!['inbox', 'todo'].includes(thread.workflowState)
-      || !folders.some(folder => folder.toLowerCase() === 'inbox'))) return false;
+    if (mailbox === 'inbox' && (!['inbox', 'todo'].includes(thread.workflowState) || !threadInInbox(thread))) return false;
     const patterns: Record<string, RegExp> = {
       archive: /archive|archiv/i, sent: /sent/i, drafts: /draft/i,
       trash: /trash|deleted/i, spam: /spam|junk/i,
@@ -2278,7 +2286,7 @@ const handlers: Record<string, Handler> = {
     const inbox = threads
       .filter((thread) => thread.workflowState === 'inbox' && (accountId ? thread.accountId === accountId : accountVisible(thread.accountId))
         // A feed's items stay out of the Inbox unless the feed delivers there.
-        && !(feedAccount(thread.accountId) && !(thread.mailboxNames ?? []).includes('Inbox')))
+        && !(feedAccount(thread.accountId) && !threadInInbox(thread)))
       .sort(byDateDesc);
     const keys = ['priority', 'pinned', 'invitations', 'notifications', 'newsletter'] as const;
     const buckets = keys.flatMap((key) => {
@@ -3194,7 +3202,10 @@ const handlers: Record<string, Handler> = {
       notify: Boolean(config.notify), deliver_to_inbox: Boolean(config.deliver_to_inbox),
       paused: false, last_sync_at: null, last_sync_error: null, taken: 0,
     });
-    if (fields.kind === 'rss') mockPollFeed(id);
+    if (fields.kind === 'rss') {
+      // The first poll of a new feed never fails the subscription; the error stays on the row.
+      try { mockPollFeed(id); } catch { /* recorded on the feed */ }
+    }
     return sourceDto(accounts.find((account) => account.id === id)!);
   },
   update_source: ({ input }) => {
@@ -3214,9 +3225,6 @@ const handlers: Record<string, Handler> = {
     if (fields.paused != null) state.paused = fields.paused;
     if (fields.deliver_to_inbox != null) {
       state.deliver_to_inbox = fields.deliver_to_inbox;
-      for (const thread of threads.filter((entry) => entry.accountId === account.id)) {
-        thread.mailboxNames = [state.deliver_to_inbox ? 'Inbox' : 'Feed'];
-      }
     }
     return sourceDto(account);
   },
@@ -3237,10 +3245,13 @@ const handlers: Record<string, Handler> = {
   export_opml: () => accounts.filter((account) => account.kind === 'rss').length,
   import_opml: ({ input }) => {
     const fields = input as { opml: string; poll_minutes?: number; notify?: boolean; deliver_to_inbox?: boolean };
-    const outlines = [...fields.opml.matchAll(/<outline\b[^>]*>/gi)].flatMap((match) => {
-      const attr = (name: string) => new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i').exec(match[0])?.[1];
-      const url = attr('xmlUrl');
-      return url && /^https?:\/\//i.test(url) ? [{ url, name: attr('title') || attr('text') || url }] : [];
+    // A real XML parser, like the backend: entities decode, a DTD is refused.
+    const document = /<!DOCTYPE/i.test(fields.opml) ? null : new DOMParser().parseFromString(fields.opml, 'application/xml');
+    const outlines = [...(document?.querySelectorAll('outline') ?? [])].flatMap((outline) => {
+      const url = outline.getAttribute('xmlUrl')?.trim();
+      return url && /^https?:\/\//i.test(url)
+        ? [{ url, name: outline.getAttribute('title') || outline.getAttribute('text') || url }]
+        : [];
     });
     if (outlines.length === 0) throw new Error('OPML contains no feed outlines');
     const summary = { created: 0, skipped: 0, errors: [] as string[] };

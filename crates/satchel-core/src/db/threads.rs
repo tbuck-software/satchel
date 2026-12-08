@@ -5733,7 +5733,7 @@ mod tests {
                  SELECT 1 FROM messages
                  JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
                  WHERE messages.thread_id = threads.id
-                   AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+                   AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
                )",
         )
         .bind(account_id)
@@ -5769,7 +5769,7 @@ mod tests {
                SELECT 1 FROM messages
                JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
                WHERE messages.thread_id = threads.id
-                 AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+                 AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
              )), memberships AS (
                SELECT id, unread_count, bucket FROM scoped
                UNION ALL
@@ -5820,7 +5820,7 @@ mod tests {
               SELECT 1 FROM messages
               JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
               WHERE messages.thread_id = threads.id
-                AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+                AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
             )), memberships AS (
               SELECT id, subject, unread_count, last_message_date, sender_name, sender_email, bucket
               FROM scoped
@@ -6558,7 +6558,7 @@ fn smart_inbox_summary_query(account_id: Option<&str>) -> QueryBuilder<'static, 
           SELECT 1 FROM messages
           JOIN folders ON folders.id = COALESCE(messages.pending_folder_id, messages.folder_id)
           WHERE messages.thread_id = threads.id
-            AND LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox'
+            AND (LOWER(TRIM(COALESCE(folders.remote_id, folders.name))) = 'inbox' OR (folders.folder_type = 'inbox' AND EXISTS (SELECT 1 FROM accounts feed_account WHERE feed_account.id = folders.account_id AND feed_account.kind = 'rss')))
         )), memberships AS (
           SELECT id, subject, unread_count, last_message_date, sender_name, sender_email, bucket
           FROM scoped WHERE bucket != 'personal'

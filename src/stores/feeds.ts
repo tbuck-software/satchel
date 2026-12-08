@@ -92,9 +92,12 @@ export const useFeedsStore = defineStore('feeds', () => {
 
   /** Fetches now; resolves with the number of new items. */
   async function poll(id: string): Promise<number> {
-    const imported = await loader.mutate(() => backendPollSource(id));
-    await load();
-    return imported;
+    try {
+      return await loader.mutate(() => backendPollSource(id));
+    } finally {
+      // Success or failure, the row now carries the new time or the recorded error.
+      await load();
+    }
   }
 
   async function importOpml(

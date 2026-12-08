@@ -1,4 +1,6 @@
-use satchel_core::db::webhooks::{WebhookError, WebhookRepository, WebhookUpsertRequest};
+use satchel_core::db::webhooks::{
+    WebhookError, WebhookFilter, WebhookRepository, WebhookUpsertRequest,
+};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
@@ -566,4 +568,216 @@ async fn an_upsert_without_a_secret_keeps_the_stored_one() {
             .await
             .unwrap();
     assert_eq!((enabled, secret.as_deref()), (1, Some("signing")));
+}
+
+async fn seed_thread(pool: &SqlitePool, account: &str, id: &str, state: Option<&str>) {
+    sqlx::query(
+        "INSERT OR IGNORE INTO accounts
+            (id, display_name, email, provider, config, credentials_ref,
+             sync_state, color, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, 'imap', '{}', 'x', '{}', 'c', 1, 't', 't')",
+    )
+    .bind(account)
+    .bind(account)
+    .bind(format!("{account}@example.test"))
+    .execute(pool)
+    .await
+    .expect("account");
+    sqlx::query(
+        "INSERT INTO threads (id, account_id, last_message_date, workflow_state, created_at, updated_at)
+         VALUES (?, ?, '', ?, 't', 't')",
+    )
+    .bind(id)
+    .bind(account)
+    .bind(state)
+    .execute(pool)
+    .await
+    .expect("thread");
+}
+
+async fn set_filter(pool: &SqlitePool, id: &str, filter_json: &str) {
+    sqlx::query("UPDATE local_webhooks SET filter_json = ? WHERE id = ?")
+        .bind(filter_json)
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("filter");
+}
+
+async fn payloads(pool: &SqlitePool, webhook: &str) -> Vec<(String, serde_json::Value)> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT idempotency_key, payload_json FROM webhook_deliveries WHERE webhook_id = ?",
+    )
+    .bind(webhook)
+    .fetch_all(pool)
+    .await
+    .expect("rows");
+    rows.into_iter()
+        .map(|(key, body)| (key, serde_json::from_str(&body).expect("json")))
+        .collect()
+}
+
+#[tokio::test]
+async fn sender_filters_match_exactly_and_a_malformed_filter_fails_closed() {
+    let pool = pool().await;
+    for (id, filter) in [
+        ("wh-domain", r#"{"senders":["@example.org"]}"#),
+        ("wh-address", r#"{"senders":["Boss@Example.org"]}"#),
+        ("wh-broken", "{not json"),
+        ("wh-junk", r#"{"senders":["example"]}"#),
+    ] {
+        insert_webhook(
+            &pool,
+            id,
+            "https://h.example/in",
+            r#"["message.received"]"#,
+            1,
+            None,
+            "t",
+        )
+        .await;
+        set_filter(&pool, id, filter).await;
+    }
+    let repo = WebhookRepository::new(&pool);
+    for (from, key) in [
+        ("someone@example.org", "k1"),
+        ("someone@example.org.uk", "k2"),
+        ("boss@example.org", "k3"),
+    ] {
+        repo.enqueue_deliveries(
+            "message.received",
+            key,
+            &serde_json::json!({ "account_id": "a", "from_address": from }),
+        )
+        .await
+        .unwrap();
+    }
+    let keys = |rows: Vec<(String, serde_json::Value)>| {
+        let mut keys: Vec<String> = rows.into_iter().map(|(key, _)| key).collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(payloads(&pool, "wh-domain").await), ["k1", "k3"]);
+    assert_eq!(keys(payloads(&pool, "wh-address").await), ["k3"]);
+    assert!(payloads(&pool, "wh-broken").await.is_empty());
+    assert!(payloads(&pool, "wh-junk").await.is_empty());
+}
+
+#[tokio::test]
+async fn thread_updates_carry_only_the_permitted_threads_and_their_state() {
+    let pool = pool().await;
+    seed_thread(&pool, "acc-a", "t-a", Some("done")).await;
+    seed_thread(&pool, "acc-b", "t-b", None).await;
+    for (id, filter) in [
+        ("wh-a", r#"{"account_ids":["acc-a"]}"#),
+        ("wh-all", "{}"),
+        ("wh-sender", r#"{"senders":["@example.org"]}"#),
+        ("wh-none", r#"{"account_ids":["acc-c"]}"#),
+    ] {
+        insert_webhook(
+            &pool,
+            id,
+            "https://h.example/in",
+            r#"["thread.updated"]"#,
+            1,
+            None,
+            "t",
+        )
+        .await;
+        set_filter(&pool, id, filter).await;
+    }
+    WebhookRepository::new(&pool)
+        .enqueue_deliveries(
+            "thread.updated",
+            "ignored",
+            &serde_json::json!({ "thread_ids": ["t-a", "t-b"] }),
+        )
+        .await
+        .unwrap();
+
+    let only_a = payloads(&pool, "wh-a").await;
+    assert_eq!(only_a.len(), 1);
+    assert_eq!(only_a[0].1["thread_ids"], serde_json::json!(["t-a"]));
+    assert_eq!(only_a[0].1["threads"][0]["workflow_state"], "done");
+    assert!(only_a[0].0.contains("t-a") && !only_a[0].0.contains("t-b"));
+    let all = payloads(&pool, "wh-all").await;
+    assert_eq!(all[0].1["thread_ids"], serde_json::json!(["t-a", "t-b"]));
+    assert!(payloads(&pool, "wh-sender").await.is_empty());
+    assert!(payloads(&pool, "wh-none").await.is_empty());
+}
+
+#[tokio::test]
+async fn pending_deliveries_are_dropped_when_the_target_or_content_changes() {
+    let pool = pool().await;
+    let repo = WebhookRepository::new(&pool);
+    let saved = repo
+        .upsert(request(
+            None,
+            "https://old.example/in",
+            vec!["message.received"],
+            true,
+            Some("s1"),
+        ))
+        .await
+        .unwrap();
+    let id = saved.id.clone();
+    let queue = || async {
+        repo.enqueue_deliveries(
+            "message.received",
+            &format!("k-{}", uuid::Uuid::new_v4()),
+            &serde_json::json!({ "account_id": "a" }),
+        )
+        .await
+        .unwrap();
+    };
+    let pending = || async {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id = ? AND status = 'pending'",
+        )
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        n
+    };
+    let edit = |mutate: fn(&mut WebhookUpsertRequest)| {
+        let mut req = request(
+            Some(&id),
+            "https://old.example/in",
+            vec!["message.received"],
+            true,
+            None,
+        );
+        mutate(&mut req);
+        req
+    };
+
+    queue().await;
+    repo.upsert(edit(|r| r.enabled = false)).await.unwrap();
+    assert_eq!(pending().await, 1, "a toggle keeps the queue");
+    repo.upsert(edit(|r| r.enabled = true)).await.unwrap();
+
+    repo.upsert(edit(|r| r.url = "https://new.example/in".into()))
+        .await
+        .unwrap();
+    assert_eq!(pending().await, 0, "new endpoint");
+
+    for change in [
+        (|r: &mut WebhookUpsertRequest| r.secret = Some("s2".into()))
+            as fn(&mut WebhookUpsertRequest),
+        |r| r.include_preview = Some(true),
+        |r| {
+            r.filter = Some(WebhookFilter {
+                account_ids: vec!["a".into()],
+                senders: vec![],
+            })
+        },
+    ] {
+        queue().await;
+        assert_eq!(pending().await, 1);
+        let mut req = edit(|r| r.url = "https://new.example/in".into());
+        change(&mut req);
+        repo.upsert(req).await.unwrap();
+        assert_eq!(pending().await, 0);
+    }
 }

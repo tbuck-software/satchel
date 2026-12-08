@@ -228,6 +228,11 @@ async fn successful_webhook_ingest_publishes_the_existing_incoming_event() {
     let mut receiver = events.subscribe();
     publish_source_event(&pool, &events, &source.id, &item, &result).await;
 
+    // The list refresh comes first, then the alert.
+    assert!(matches!(
+        receiver.recv().await.unwrap(),
+        AppEvent::ThreadsUpdated(_)
+    ));
     match receiver.recv().await.unwrap() {
         AppEvent::NewMail {
             thread_id, subject, ..
@@ -427,20 +432,30 @@ async fn a_new_feed_stays_out_of_the_inbox_until_asked() {
         deliver_to_inbox: Some(deliver),
         paused: None,
     };
+    let smart_total = |pool: sqlx::SqlitePool| async move {
+        satchel_core::db::threads::ThreadRepository::new(&pool)
+            .smart_inbox_summary(None)
+            .await
+            .unwrap()
+            .total_count
+    };
+    assert_eq!(smart_total(pool.clone()).await, 0);
     update_source_inner(&pool, update(true)).await.unwrap();
-    // The client reads the folder name to place a thread in its Inbox list.
-    let folder_name: String = sqlx::query_scalar("SELECT name FROM folders WHERE account_id = ?")
-        .bind(&source.id)
+    // The Smart Inbox counts what the Inbox list shows.
+    assert_eq!(smart_total(pool.clone()).await, 1);
+    let folder_type: String = sqlx::query_scalar("SELECT folder_type FROM folders WHERE id = ?")
+        .bind(format!("fld-{}", source.id))
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(folder_name, "Inbox");
+    assert_eq!(folder_type, "inbox");
     assert_eq!(
         listed_ids(&pool, "inbox").await,
         std::slice::from_ref(&thread)
     );
     update_source_inner(&pool, update(false)).await.unwrap();
     assert!(listed_ids(&pool, "inbox").await.is_empty());
+    assert_eq!(smart_total(pool.clone()).await, 0);
 
     // Done leaves the Feeds list too.
     sqlx::query("UPDATE threads SET workflow_state = 'done' WHERE id = ?")
@@ -566,4 +581,235 @@ async fn a_malformed_item_does_not_block_the_others() {
             .await
             .unwrap();
     assert_eq!(html, "<p>Escaped <b>markup</b></p>");
+}
+
+async fn folder_row(pool: &sqlx::SqlitePool, id: &str) -> (String, String) {
+    sqlx::query_as("SELECT name, folder_type FROM folders WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The delivery switch used to rewrite every folder of the account, so a
+/// trashed article's folder turned into "Feed" or "Inbox".
+#[tokio::test]
+async fn the_delivery_switch_leaves_trash_and_archive_alone() {
+    use satchel_lib::commands::sources::{update_source_inner, UpdateSourceInput};
+    let pool = memory_pool().await;
+    let source = feed(&pool, serde_json::json!({})).await;
+    for (id, name, kind) in [
+        ("trash-x", "Trash", "trash"),
+        ("arch-x", "Archive", "archive"),
+    ] {
+        sqlx::query("INSERT INTO folders (id,account_id,name,full_path,folder_type,remote_id,message_count,unread_count,sync_enabled,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,0,0,1,0,'','')")
+            .bind(id).bind(&source.id).bind(name).bind(name).bind(kind).bind(name)
+            .execute(&pool).await.unwrap();
+    }
+    let trashed = ingest_source_inner(&pool, &source.id, item("gone"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE messages SET folder_id = 'trash-x' WHERE id = ?")
+        .bind(&trashed.message_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for deliver in [true, false, true] {
+        update_source_inner(
+            &pool,
+            UpdateSourceInput {
+                id: source.id.clone(),
+                name: None,
+                color: None,
+                poll_minutes: None,
+                notify: None,
+                deliver_to_inbox: Some(deliver),
+                paused: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            folder_row(&pool, "trash-x").await,
+            ("Trash".into(), "trash".into())
+        );
+        assert_eq!(
+            folder_row(&pool, "arch-x").await,
+            ("Archive".into(), "archive".into())
+        );
+        assert_eq!(
+            folder_row(&pool, &format!("fld-{}", source.id)).await,
+            ("Feed".into(), if deliver { "inbox" } else { "feed" }.into())
+        );
+    }
+    // New articles land in the feed's own folder, not in whichever row came first.
+    let fresh = ingest_source_inner(&pool, &source.id, item("fresh"))
+        .await
+        .unwrap();
+    let folder: String = sqlx::query_scalar("SELECT folder_id FROM messages WHERE id = ?")
+        .bind(&fresh.message_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(folder, format!("fld-{}", source.id));
+}
+
+#[tokio::test]
+async fn concurrent_edits_of_different_fields_both_survive() {
+    use satchel_lib::commands::sources::{
+        list_sources_inner, update_source_inner, UpdateSourceInput,
+    };
+    let pool = memory_pool().await;
+    let source = feed(&pool, serde_json::json!({})).await;
+    let edit = |notify, paused| UpdateSourceInput {
+        id: source.id.clone(),
+        name: None,
+        color: None,
+        poll_minutes: None,
+        notify,
+        deliver_to_inbox: None,
+        paused,
+    };
+    let (a, b) = tokio::join!(
+        update_source_inner(&pool, edit(Some(true), None)),
+        update_source_inner(&pool, edit(None, Some(true)))
+    );
+    a.unwrap();
+    b.unwrap();
+    let listed = &list_sources_inner(&pool).await.unwrap()[0];
+    assert!(listed.notify && listed.paused);
+}
+
+#[tokio::test]
+async fn article_events_do_not_depend_on_the_notification_setting_and_previews_are_bounded() {
+    use satchel_lib::commands::sources::IngestResult;
+    let pool = memory_pool().await;
+    let quiet = feed(&pool, serde_json::json!({"notify": false})).await;
+    let loud = feed(&pool, serde_json::json!({"notify": true})).await;
+    let mut article = item("long");
+    article.body = Some(format!("{} end", "word ".repeat(400)));
+    let events = EventBus::new(16);
+    let mut rx = events.subscribe();
+    for source in [&quiet, &loud] {
+        let result: IngestResult = ingest_source_inner(&pool, &source.id, article.clone())
+            .await
+            .unwrap();
+        publish_source_event(&pool, &events, &source.id, &article, &result).await;
+    }
+    let mut refreshed = 0;
+    let mut notified = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AppEvent::ThreadsUpdated(ids) => refreshed += ids.len(),
+            AppEvent::NewMail { preview, .. } => notified.push(preview),
+            _ => {}
+        }
+    }
+    assert_eq!(refreshed, 2, "both feeds refresh the list");
+    assert_eq!(notified.len(), 1, "only the notifying feed alerts");
+    assert!(notified[0].chars().count() <= 201);
+    let snippets: Vec<String> = sqlx::query_scalar("SELECT snippet FROM threads")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(snippets
+        .iter()
+        .all(|snippet| snippet.chars().count() <= 201));
+}
+
+#[tokio::test]
+async fn a_manual_poll_failure_is_recorded_on_the_feed() {
+    use satchel_lib::commands::sources::{list_sources_inner, poll_source_inner};
+    let pool = memory_pool().await;
+    let source = feed(&pool, serde_json::json!({})).await;
+    sqlx::query("UPDATE accounts SET last_sync_error = NULL, last_sync_error_at = NULL, sync_status = 'idle' WHERE id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(poll_source_inner(&pool, &source.id, None).await.is_err());
+    let listed = &list_sources_inner(&pool).await.unwrap()[0];
+    assert!(listed
+        .last_sync_error
+        .as_deref()
+        .is_some_and(|key| key.starts_with("backend.errors.feed")));
+    assert!(listed.last_sync_error_at.is_some());
+}
+
+/// A storage failure used to be skipped and the item marked seen for good.
+#[tokio::test]
+async fn a_storage_failure_keeps_the_checkpoint_so_the_next_poll_retries() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            let body = "<rss><channel><item><title>Keep me</title><guid>keep</guid>\
+                <pubDate>Fri, 17 Jul 2026 10:00:00 +0000</pubDate></item></channel></rss>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let pool = memory_pool().await;
+    let source = create_source_inner(
+        &pool,
+        CreateSourceInput {
+            name: "Feed".into(),
+            kind: "rss".into(),
+            identity: format!("http://feed.test:{}/feed", address.port()),
+            color: None,
+            config: serde_json::json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE accounts SET sync_state = '{}' WHERE id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM messages WHERE account_id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let client_for = |_target: reqwest::Url| async move {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("feed.test", address)
+            .build()
+            .map_err(|error| error.to_string())
+    };
+    sqlx::query("CREATE TRIGGER no_messages BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let failed =
+        satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, true, &client_for)
+            .await;
+    assert_eq!(failed.unwrap_err(), "backend.errors.feedStorageFailed");
+    let state: String = sqlx::query_scalar("SELECT sync_state FROM accounts WHERE id = ?")
+        .bind(&source.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        !state.contains("keep") && !state.contains("rss_etag"),
+        "{state}"
+    );
+
+    sqlx::query("DROP TRIGGER no_messages")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let created =
+        satchel_lib::commands::sources::poll_rss_with_client(&pool, &source.id, true, &client_for)
+            .await
+            .unwrap();
+    assert_eq!(created, 1);
 }

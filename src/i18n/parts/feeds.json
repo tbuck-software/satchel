@@ -42,7 +42,7 @@
         "feedOnly": "Feeds only",
         "feedAndInbox": "Feeds and Inbox",
         "inboxTag": "also in Inbox",
-        "hint": "Feeds only keeps the Inbox for mail. Articles you finish leave both lists."
+        "hint": "Feeds only keeps the Inbox for mail. Switching also moves the articles already here. Articles you finish leave both lists."
       },
       "opml": {
         "import": "Import OPML",
@@ -69,7 +69,7 @@
       "sentIntro": "Each request is a JSON POST with event metadata. Nothing else leaves your device.",
       "sent": {
         "messageReceived": "a new message arrived: event, account, thread, sender name and address, subject. The text preview is sent only if you switch it on for that webhook.",
-        "threadUpdated": "threads changed (read, filed, moved…): the ids of the threads. No subject, no text."
+        "threadUpdated": "threads changed (read, filed, done, snoozed…): the ids of the threads and their new state, for example done or snoozed until a time. No subject, no text."
       },
       "sentNever": "Message bodies, attachments, recipients and credentials are never sent.",
       "sentSignature": "With a secret, every request carries x-satchel-webhook-signature: sha256=HMAC-SHA256 of \"<timestamp>.<body>\", plus x-satchel-webhook-timestamp. Check the signature and reject old timestamps.",
@@ -93,7 +93,7 @@
         "threadUpdated": "A thread is read, filed, snoozed or otherwise changes."
       },
       "includePreview": "Include the text preview of new messages",
-      "includePreviewHint": "Off by default: the webhook then learns who wrote and the subject, but not what the message says.",
+      "includePreviewHint": "Off by default for new webhooks: the webhook then learns who wrote and the subject, but not what the message says. Webhooks from before this setting keep sending a short preview until you switch it off.",
       "accountsLabel": "Only for these accounts",
       "accountsHint": "None ticked means all accounts.",
       "sendersLabel": "Only for these senders",
@@ -141,7 +141,9 @@
       "deleteTitle": "Delete this webhook?",
       "deleteConfirm": "Delete the webhook to {url}? Satchel will stop sending there.",
       "deleted": "Webhook to {url} deleted.",
-      "deleteFailed": "Could not delete webhook: {error}"
+      "deleteFailed": "Could not delete webhook: {error}",
+      "loadFailed": "The webhooks could not be loaded.",
+      "testUnsaved": "Save the address and secret first. The test uses what is stored."
     }
   },
   "de": {
@@ -188,7 +190,7 @@
         "feedOnly": "Nur Feeds",
         "feedAndInbox": "Feeds und Inbox",
         "inboxTag": "auch in der Inbox",
-        "hint": "Nur Feeds hält die Inbox für Mails frei. Erledigte Artikel verschwinden aus beiden Listen."
+        "hint": "Nur Feeds hält den Posteingang für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen."
       },
       "opml": {
         "import": "OPML importieren",
@@ -214,7 +216,7 @@
       "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
       "sent": {
         "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-        "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, verschoben…): deren IDs. Kein Betreff, kein Text."
+        "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, erledigt, zurückgestellt …): die IDs der Threads und ihr neuer Zustand, etwa erledigt oder zurückgestellt bis zu einem Zeitpunkt. Kein Betreff, kein Text."
       },
       "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",
       "sentSignature": "Mit Secret trägt jede Anfrage x-satchel-webhook-signature: sha256=HMAC-SHA256 über \"<Zeitstempel>.<Body>\" sowie x-satchel-webhook-timestamp. Prüfe die Signatur und lehne alte Zeitstempel ab.",
@@ -238,7 +240,7 @@
         "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
       },
       "includePreview": "Textvorschau neuer Nachrichten mitsenden",
-      "includePreviewHint": "Standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was in der Nachricht steht.",
+      "includePreviewHint": "Für neue Webhooks standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was drinsteht. Webhooks aus der Zeit vor dieser Einstellung senden weiter eine kurze Vorschau, bis du sie ausschaltest.",
       "accountsLabel": "Nur für diese Konten",
       "accountsHint": "Ohne Haken gelten alle Konten.",
       "sendersLabel": "Nur für diese Absender",
@@ -286,7 +288,9 @@
       "deleteTitle": "Diesen Webhook löschen?",
       "deleteConfirm": "Webhook an {url} löschen? Satchel sendet dorthin dann nichts mehr.",
       "deleted": "Webhook an {url} gelöscht.",
-      "deleteFailed": "Webhook konnte nicht gelöscht werden: {error}"
+      "deleteFailed": "Webhook konnte nicht gelöscht werden: {error}",
+      "loadFailed": "Die Webhooks konnten nicht geladen werden.",
+      "testUnsaved": "Speichere zuerst Adresse und Secret. Der Test verwendet das Gespeicherte."
     }
   }
 }

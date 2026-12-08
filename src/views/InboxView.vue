@@ -163,15 +163,17 @@ const listItems = computed(() => {
   // so they follow the same rows the list renders.
   return ui.isMobile ? layoutPhoneInbox(threads.smartListEntries) : threads.smartListEntries;
 });
+const feedsViewActive = computed(() => threads.mailboxFilter.kind === 'section' && threads.mailboxFilter.value === 'feeds');
 // The topics folder lives inside the smart folder section when there is one;
 // otherwise (classic list, empty smart inbox) it keeps its spot above the list.
 const smartFolderRowVisible = computed(() =>
   listItems.value.some((item) => item.kind === 'folder-row'),
 );
 
-// The topics card above the list; Later keeps to the mail that comes back.
+// The topics card above the list; Later keeps to the mail that comes back and
+// Feeds holds subscriptions, not conversations to file under a topic.
 const topicsCardVisible = computed(() =>
-  !activeBundle.value && !smartFolderRowVisible.value && !laterViewActive.value,
+  !activeBundle.value && !smartFolderRowVisible.value && !laterViewActive.value && !feedsViewActive.value,
 );
 
 type KeyboardListTargetKind = 'thread' | 'bucket' | 'group' | 'topics' | 'new-senders' | 'new-sender';
@@ -374,7 +376,6 @@ const listTitle = computed(() => {
   return key ? t(key) : filter;
 });
 
-const feedsViewActive = computed(() => threads.mailboxFilter.kind === 'section' && threads.mailboxFilter.value === 'feeds');
 
 const workflowEmpty = computed(() => {
   if (feedsViewActive.value && !threads.activeContact) {

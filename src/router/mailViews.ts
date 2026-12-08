@@ -24,11 +24,16 @@ export function showMailList(workflow: WorkflowFilter, mailbox: MailboxFilter) {
   threads.setMailboxFilter(mailbox);
 }
 
-export function selectMailListView(view: MailListView) {
+export function selectMailListView(view: MailListView, options: { account?: string } = {}) {
   if (view === 'feeds') {
-    // A mail account's scope would leave the list empty: feeds are accounts of their own.
     const accounts = useAccountsStore();
-    if (accounts.activeAccount?.kind !== 'rss') accounts.setActiveAccount('');
+    if (options.account !== undefined) {
+      // The caller names the scope: '' is every feed.
+      accounts.setActiveAccount(options.account);
+    } else if (accounts.activeAccount?.kind !== 'rss') {
+      // A mail account's scope would leave the list empty: feeds are accounts of their own.
+      accounts.setActiveAccount('');
+    }
   }
   if (SECTIONS.has(view)) showMailList('all', { kind: 'section', value: view });
   else showMailList(view as WorkflowFilter, { kind: 'all', value: null });

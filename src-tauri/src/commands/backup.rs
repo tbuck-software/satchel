@@ -3517,6 +3517,25 @@ mod tests {
         assert!(export.redacted_sensitive);
     }
 
+    #[tokio::test]
+    async fn platform_export_redacts_the_webhook_secret_by_default() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        sqlx::query("UPDATE local_webhooks SET secret = 'whsec-the-signing-secret'")
+            .execute(&pool)
+            .await
+            .expect("store a secret");
+
+        let (redacted, _) = collect_platform_export(&pool, true).await.expect("export");
+        assert!(!serde_json::to_string(&redacted)
+            .unwrap()
+            .contains("whsec-the-signing-secret"));
+        let (opted_in, _) = collect_platform_export(&pool, false).await.expect("export");
+        assert!(serde_json::to_string(&opted_in)
+            .unwrap()
+            .contains("whsec-the-signing-secret"));
+    }
+
     /// The manifest describes the file, not the request: an export that keeps
     /// the secrets must not claim to be redacted.
     #[tokio::test]

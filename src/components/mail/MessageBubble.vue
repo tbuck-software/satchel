@@ -192,6 +192,8 @@ const spoofingWarning = computed(() =>
         dmarc: props.message.authDmarc,
       }),
 );
+/** A feed article or hook item: no sender address, no recipients, no mail security. */
+const isSourceItem = computed(() => Boolean(props.message.sourcePayload));
 const bodyLoaded = computed(() => props.message.bodyLoaded !== false);
 const showBodySkeleton = ref(false);
 let bodySkeletonTimer: ReturnType<typeof setTimeout> | undefined;
@@ -612,6 +614,7 @@ function openSenderDetails() {
               {{ collapsedSnippet }}
             </span>
             <MessageSecurityBadge
+              v-if="!isSourceItem"
               :smime-state="smimeDisplayState"
               :pgp-state="pgpIndicatorState"
               :authentication="authenticationTone"
@@ -643,6 +646,7 @@ function openSenderDetails() {
             </AppButton>
             <span v-if="props.message.from.email && (props.message.to.length || props.message.cc?.length)" class="message-address-separator" aria-hidden="true">&middot;</span>
             <MessageRecipientDetails
+              v-if="!isSourceItem"
               ref="recipientDetailsRef"
               :from="props.message.from"
               :to="props.message.to"

@@ -1,4 +1,5 @@
 use crate::commands::error::CommandResult;
+use crate::events::bus::AppEvent;
 #[cfg(test)]
 use crate::workflow::states::WorkflowState;
 use crate::AppState;
@@ -22,7 +23,16 @@ pub async fn transition_threads_inner(
     state: &AppState,
     input: BatchTransitionInput,
 ) -> BatchTransitionDto {
-    satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input).await
+    let result =
+        satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input)
+            .await;
+    // Webhooks and plugins hear local state changes (Done, snooze) too.
+    if !result.applied.is_empty() {
+        state
+            .events
+            .publish(AppEvent::ThreadsUpdated(result.applied.clone()));
+    }
+    result
 }
 
 pub async fn transition_thread_inner(
@@ -30,7 +40,13 @@ pub async fn transition_thread_inner(
     state: &AppState,
     input: TransitionInput,
 ) -> Result<TransitionDto, String> {
-    satchel_core::workflow::transitions::transition_thread_inner(pool, &state.queue, input).await
+    let result =
+        satchel_core::workflow::transitions::transition_thread_inner(pool, &state.queue, input)
+            .await?;
+    state
+        .events
+        .publish(AppEvent::ThreadsUpdated(vec![result.thread_id.clone()]));
+    Ok(result)
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -443,6 +459,7 @@ mod tests {
             .await
             .expect("diverge");
 
+        let mut events = state.events.subscribe();
         let result = transition_threads_inner(
             &pool,
             &state,
@@ -461,6 +478,11 @@ mod tests {
         .await;
 
         assert_eq!(result.applied, vec!["thread", "thread-b"]);
+        // Only what was applied is announced, so webhooks never hear of a refused row.
+        match events.try_recv() {
+            Ok(AppEvent::ThreadsUpdated(ids)) => assert_eq!(ids, ["thread", "thread-b"]),
+            other => panic!("expected a ThreadsUpdated event, got {other:?}"),
+        }
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].thread_id, "thread-c");
         assert_eq!(result.failed[0].code, TransitionFailureCode::StateChanged);

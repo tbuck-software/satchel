@@ -171,6 +171,14 @@ pub async fn upsert_webhook(
         return Err(CommandError::new("backend.errors.webhookNameInvalid"));
     }
 
+    let filter = match input.filter {
+        Some(filter) if !filter.is_valid() => {
+            return Err(CommandError::new("backend.errors.webhookFilterInvalid"));
+        }
+        Some(filter) => Some(filter.normalized()),
+        None => None,
+    };
+
     WebhookRepository::new(pool.inner())
         .upsert(WebhookUpsertRequest {
             id: input.id,
@@ -180,7 +188,7 @@ pub async fn upsert_webhook(
             enabled: input.enabled,
             secret: input.secret,
             clear_secret: input.clear_secret,
-            filter: input.filter,
+            filter,
             include_preview: input.include_preview,
         })
         .await

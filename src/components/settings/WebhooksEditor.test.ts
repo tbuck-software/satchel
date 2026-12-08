@@ -203,4 +203,36 @@ describe('webhooks settings', () => {
       .element as HTMLInputElement;
     expect(toggle.checked).toBe(true);
   });
+
+  it('says the list could not be loaded, with a retry, instead of "No webhooks yet"', async () => {
+    backend.backendListWebhooks.mockRejectedValueOnce(new Error('locked'));
+    const wrapper = mount(WebhooksEditor);
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('The webhooks could not be loaded.');
+    });
+    expect(wrapper.text()).not.toContain('No webhooks yet.');
+
+    backend.backendListWebhooks.mockResolvedValueOnce([webhook()]);
+    await wrapper.find('.collection-error button').trigger('click');
+    await vi.waitFor(() => {
+      expect(wrapper.find('.webhook-row').exists()).toBe(true);
+    });
+    expect(wrapper.text()).not.toContain('could not be loaded');
+  });
+
+  it('keeps Send test off while the address or secret has unsaved edits', async () => {
+    const wrapper = await renderWithWebhook();
+    await openEditor(wrapper);
+    const sendTest = () => wrapper.findAll('.webhooks__form-actions button')
+      .find((b) => b.text() === 'Send test')!;
+    expect(sendTest().attributes('disabled')).toBeUndefined();
+
+    await wrapper.find('input[type="url"]').setValue('https://elsewhere.test/in');
+    expect(sendTest().attributes('disabled')).toBeDefined();
+    await wrapper.find('input[type="url"]').setValue('https://example.test/satchel');
+    expect(sendTest().attributes('disabled')).toBeUndefined();
+
+    await wrapper.findAll('.webhooks__secret-actions button')[0]!.trigger('click');
+    expect(sendTest().attributes('disabled')).toBeDefined();
+  });
 });
