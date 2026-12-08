@@ -42,6 +42,7 @@ async fn source_ingest_is_idempotent_and_uses_unified_threads() {
     init_credential_key();
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "CI".into(),
             kind: "webhook".into(),
@@ -101,6 +102,7 @@ async fn concurrent_source_ingest_returns_one_create_and_one_dedup() {
     init_credential_key();
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "Concurrent CI".into(),
             kind: "webhook".into(),
@@ -160,6 +162,7 @@ async fn source_payload_limit_is_enforced() {
     init_credential_key();
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "Script".into(),
             kind: "script".into(),
@@ -199,6 +202,7 @@ async fn successful_webhook_ingest_publishes_the_existing_incoming_event() {
     init_credential_key();
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "Monitoring".into(),
             kind: "webhook".into(),
@@ -293,6 +297,7 @@ async fn rss_initial_watermark_subsequent_item_and_conditional_get_work_end_to_e
     init_credential_key();
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "Feed".into(),
             kind: "rss".into(),
@@ -361,6 +366,7 @@ async fn feed(
 ) -> satchel_lib::commands::sources::SourceDto {
     create_source_inner(
         pool,
+        None,
         CreateSourceInput {
             name: "Blog".into(),
             kind: "rss".into(),
@@ -538,6 +544,7 @@ async fn a_malformed_item_does_not_block_the_others() {
     let pool = memory_pool().await;
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "Feed".into(),
             kind: "rss".into(),
@@ -758,6 +765,7 @@ async fn a_storage_failure_keeps_the_checkpoint_so_the_next_poll_retries() {
     let pool = memory_pool().await;
     let source = create_source_inner(
         &pool,
+        None,
         CreateSourceInput {
             name: "Feed".into(),
             kind: "rss".into(),
@@ -812,4 +820,77 @@ async fn a_storage_failure_keeps_the_checkpoint_so_the_next_poll_retries() {
             .await
             .unwrap();
     assert_eq!(created, 1);
+}
+
+/// The first article reached webhooks only once a later poll ran: the
+/// create and OPML paths published nothing.
+#[tokio::test]
+async fn the_first_poll_announces_the_article_it_committed() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0u8; 4096];
+        let _ = socket.read(&mut request).await.unwrap();
+        let body =
+            "<rss><channel><item><title>First</title><guid>one</guid></item></channel></rss>";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let pool = memory_pool().await;
+    let source = feed(&pool, serde_json::json!({"notify": false})).await;
+    sqlx::query("UPDATE accounts SET email = ?, sync_state = '{}' WHERE id = ?")
+        .bind(format!("http://feed.test:{}/feed", address.port()))
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM messages WHERE account_id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let client_for = |_target: reqwest::Url| async move {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("feed.test", address)
+            .build()
+            .map_err(|error| error.to_string())
+    };
+    let events = EventBus::new(8);
+    let mut rx = events.subscribe();
+    satchel_lib::commands::sources::poll_rss_with_client_and_events(
+        &pool,
+        &source.id,
+        true,
+        &events,
+        &client_for,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rx.try_recv(), Ok(AppEvent::ThreadsUpdated(ids)) if ids.len() == 1));
+}
+
+/// A failing config lookup must not hide a committed article from webhooks.
+#[tokio::test]
+async fn an_unreadable_config_still_announces_the_committed_article() {
+    use satchel_lib::commands::sources::IngestResult;
+    let pool = memory_pool().await;
+    let source = feed(&pool, serde_json::json!({"notify": true})).await;
+    let article = item("kept");
+    let result: IngestResult = ingest_source_inner(&pool, &source.id, article.clone())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET config = 'enc:v1:garbage' WHERE id = ?")
+        .bind(&source.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let events = EventBus::new(4);
+    let mut rx = events.subscribe();
+    publish_source_event(&pool, &events, &source.id, &article, &result).await;
+    assert!(matches!(rx.try_recv(), Ok(AppEvent::ThreadsUpdated(_))));
 }
