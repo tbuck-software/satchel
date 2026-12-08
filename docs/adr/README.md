@@ -34,4 +34,5 @@ keine Statusquelle.
 | 0025 | Plugin-Runtime hinter Feature-Flag | teilweise ersetzt durch 0030 |
 | 0026 | Server-Regeln für Gmail und Outlook über die Provider-API | vorgeschlagen |
 | 0027 | „Dieser und die folgenden“ nur in lokalen Kalendern | angenommen |
+| 0029 | Server-Regeln für IMAP über ManageSieve, fremde Skripte sichtbar | vorgeschlagen |
 | 0030 | Kein PGP-Plugin, Releases ohne Plugins | angenommen |
