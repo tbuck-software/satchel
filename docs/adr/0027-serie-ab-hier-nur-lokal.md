@@ -1,4 +1,4 @@
-# 0025 „Dieser und die folgenden“ nur in lokalen Kalendern
+# 0027 „Dieser und die folgenden“ nur in lokalen Kalendern
 
 Status: angenommen 2026-12-08
 

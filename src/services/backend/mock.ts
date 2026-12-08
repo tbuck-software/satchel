@@ -1166,7 +1166,7 @@ function mockReminders(reminders: number[] | null | undefined): string | undefin
 /** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
 const mockDelegatedEvents = new Set<string>();
 
-/** "This and following" exists for local calendars only (ADR 0025). */
+/** "This and following" exists for local calendars only (ADR 0027). */
 function assertMockScope(event: BackendCalendarEvent, scope: MockScope) {
   if (scope === 'following' && event.source !== 'local') {
     throw new Error('backend.errors.calendarFollowingRemoteUnsupported');
