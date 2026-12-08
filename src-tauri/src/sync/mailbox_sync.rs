@@ -1252,11 +1252,35 @@ async fn resolve_unknown_flag_messages(
         externally_changed_threads,
     )
     .await?
-        && resolution.unsettled.is_none()
     {
-        resolution.unsettled = Some((group_resume.flatten(), None));
+        // The group's first cursor precedes every message that failed to
+        // store, and any lookup failure that ended the loop stays on record.
+        let failure = resolution.unsettled.take().and_then(|(_, failure)| failure);
+        resolution.unsettled = Some((group_resume.flatten(), failure));
     }
     Ok(resolution)
+}
+
+/// Of two resume cursors the one that comes first in the run's records;
+/// `None` (the folder's stored cursor) precedes everything.
+fn earlier_resume(
+    updates: &[satchel_core::providers::traits::RemoteFlagUpdate],
+    a: Option<String>,
+    b: Option<String>,
+) -> Option<String> {
+    let position = |cursor: &Option<String>| {
+        cursor.as_ref().map_or(0, |cursor| {
+            updates
+                .iter()
+                .position(|update| update.resume_cursor.as_ref() == Some(cursor))
+                .unwrap_or(usize::MAX)
+        })
+    };
+    if position(&b) < position(&a) {
+        b
+    } else {
+        a
+    }
 }
 
 /// Ingest one group; `false` when a message of it failed and must be retried.
@@ -1430,6 +1454,19 @@ async fn stamp_inbox_fetch(
     Ok(())
 }
 
+/// Whether any folder's stored cursor still has deferred history.
+async fn any_folder_history_behind(pool: &SqlitePool, account_id: &str) -> Result<bool, String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT sync_state FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?
+        .flatten();
+    let state =
+        serde_json::from_str::<ImapSyncState>(raw.as_deref().unwrap_or("{}")).unwrap_or_default();
+    Ok(state.cursors.values().any(|cursor| history_behind(cursor)))
+}
+
 /// Record each committed Inbox fetch. Advance the incoming effects cutoff
 /// once deferred new mail and any generation recovery have caught up.
 async fn finalize_folder_ingest(
@@ -1450,7 +1487,10 @@ async fn finalize_folder_ingest(
     let incremental_complete = if is_imap {
         next_cursor.is_some_and(imap_incremental_complete)
     } else {
+        // The Inbox being current says nothing about a label whose history is
+        // still deferred; the cutoff waits for every folder.
         !next_cursor.is_some_and(history_behind)
+            && !any_folder_history_behind(pool, &account.id).await?
     };
     let recovery_complete = is_imap
         && incremental_complete
@@ -2115,7 +2155,20 @@ async fn sync_one_account(
                     .await?;
                     messages_synced += resolution.ingested;
                     let unsettled = resolution.unsettled;
-                    if let Some((resume, failure)) = unsettled {
+                    // The earliest record that is not settled: a lookup that
+                    // did not finish, or flags a concurrent local change kept
+                    // from applying.
+                    let stale = applied.stale.first().map(|update| update.resume_cursor.clone());
+                    let (resume, failure) = match (unsettled, stale) {
+                        (Some((resume, failure)), Some(stale)) => (
+                            Some(earlier_resume(&batch.flag_updates, resume, stale)),
+                            failure,
+                        ),
+                        (Some((resume, failure)), None) => (Some(resume), failure),
+                        (None, Some(stale)) => (Some(stale), None),
+                        (None, None) => (None, None),
+                    };
+                    if let Some(resume) = resume {
                         batch.next.cursor =
                             resume.or_else(|| state.cursors.get(&folder.id).cloned());
                         if let Some(failure) = failure {
@@ -3019,7 +3072,56 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(cutoff(pool).await, "2026-10-12T10:05:00Z");
+        assert_eq!(cutoff(pool.clone()).await, "2026-10-12T10:05:00Z");
+
+        // A custom label still has deferred history: a current Inbox must not
+        // move the cutoff past it.
+        let state = super::ImapSyncState {
+            cursors: [("label".to_string(), behind.to_string())].into(),
+            ..Default::default()
+        };
+        super::persist_sync_cursors(
+            &pool,
+            "account",
+            &state,
+            &crate::sync::queue::SyncQueue::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(done),
+            Some("2026-10-12T10:10:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool.clone()).await, "2026-10-12T10:05:00Z");
+        super::persist_sync_cursors(
+            &pool,
+            "account",
+            &super::ImapSyncState::default(),
+            &crate::sync::queue::SyncQueue::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        super::finalize_folder_ingest(
+            &pool,
+            &account,
+            "inbox",
+            &outcome,
+            Some(done),
+            Some("2026-10-12T10:15:00Z"),
+            "now",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cutoff(pool).await, "2026-10-12T10:15:00Z");
     }
 
     #[tokio::test]

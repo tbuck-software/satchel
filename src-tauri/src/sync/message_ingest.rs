@@ -2792,9 +2792,6 @@ mod tests {
 
     #[tokio::test]
     async fn inline_images_wait_for_the_attachment_backfill() {
-        let _http_fixture = crate::sync::mailbox_sync::PROVIDER_HTTP_FIXTURES
-            .lock()
-            .await;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

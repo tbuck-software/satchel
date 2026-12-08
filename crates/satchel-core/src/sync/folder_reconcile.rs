@@ -242,6 +242,10 @@ pub struct AppliedFlagUpdates {
     pub changed_threads: HashSet<String>,
     /// Updates for messages not stored here; the caller fetches them in full.
     pub unknown: Vec<crate::providers::traits::RemoteFlagUpdate>,
+    /// Updates held back because a stored copy changed after the fetch and the
+    /// server's flags differ from it. Which flag the local change touched is
+    /// not known, so neither is applied; the caller asks again next run.
+    pub stale: Vec<crate::providers::traits::RemoteFlagUpdate>,
 }
 
 /// Apply read/star values to the stored copies of each message, inside the
@@ -279,6 +283,7 @@ pub async fn apply_remote_flag_updates_in_transaction(
             continue;
         }
         let (read_owned, star_owned) = owners.get(&update.remote_id).copied().unwrap_or_default();
+        let mut held_back = false;
         for (id, thread_id, was_read, was_starred, changed_since) in rows {
             let read = if read_owned {
                 was_read
@@ -290,7 +295,11 @@ pub async fn apply_remote_flag_updates_in_transaction(
             } else {
                 i64::from(update.is_starred)
             };
-            if changed_since || (was_read, was_starred) == (read, starred) {
+            if (was_read, was_starred) == (read, starred) {
+                continue;
+            }
+            if changed_since {
+                held_back = true;
                 continue;
             }
             sqlx::query(
@@ -304,6 +313,9 @@ pub async fn apply_remote_flag_updates_in_transaction(
             .await
             .map_err(|err| err.to_string())?;
             applied.changed_threads.insert(thread_id);
+        }
+        if held_back {
+            applied.stale.push(update.clone());
         }
     }
     let threads = applied.changed_threads.iter().cloned().collect::<Vec<_>>();
@@ -2786,6 +2798,74 @@ mod tests {
         assert_eq!(state("new").await, (0, 0), "the newer local change stays");
         assert_eq!(applied.unknown.len(), 1);
         assert_eq!(applied.unknown[0].remote_id, "absent");
+    }
+
+    #[tokio::test]
+    async fn a_local_read_during_the_fetch_does_not_lose_the_remote_star() {
+        use crate::providers::traits::RemoteFlagUpdate;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        crate::db::init(&pool).await.expect("migrations");
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('a', 'A', 'a@example.test', 'gmail', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('inbox', 'a', 'INBOX', 'INBOX', 'inbox', 'INBOX', '2026-01-01', '2026-01-01')",
+            // The user read it after the fetch began; the job already ran.
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, remote_id, from_address, to_addresses, date, is_read, is_starred, created_at, updated_at)
+             VALUES ('m1', 'a', 'inbox', 'th', 'm1', 'x@example.test', '[]', '2026-01-01', 1, 0, '2026-01-01', '2026-06-02T00:00:00+00:00')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect("seed");
+        }
+        let update = RemoteFlagUpdate {
+            remote_id: "m1".into(),
+            is_read: false,
+            is_starred: true,
+            resume_cursor: Some("before".into()),
+        };
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let applied = super::apply_remote_flag_updates_in_transaction(
+            &mut tx,
+            "a",
+            std::slice::from_ref(&update),
+            "2026-06-01T00:00:00+00:00",
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        // Neither flag is guessed at; the update comes back for a later run.
+        assert_eq!(applied.stale.len(), 1);
+        let state: (i64, i64) =
+            sqlx::query_as("SELECT is_read, is_starred FROM messages WHERE id = 'm1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, (1, 0));
+        // The next run's fetch is newer than the local change: the star lands
+        // and the read state is whatever the server now says.
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let again = super::apply_remote_flag_updates_in_transaction(
+            &mut tx,
+            "a",
+            &[RemoteFlagUpdate {
+                is_read: true,
+                ..update
+            }],
+            "2026-06-03T00:00:00+00:00",
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(again.stale.is_empty());
+        let state: (i64, i64) =
+            sqlx::query_as("SELECT is_read, is_starred FROM messages WHERE id = 'm1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, (1, 1));
     }
 
     #[tokio::test]

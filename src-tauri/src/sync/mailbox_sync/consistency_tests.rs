@@ -3180,3 +3180,34 @@ async fn starring_a_waiting_thread_leaves_it_waiting() {
         .unwrap();
     assert_eq!(starred, 1);
 }
+
+#[tokio::test]
+async fn a_failed_store_moves_the_cursor_back_before_the_earliest_unstored_message() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, _requests, task) = server(|line, _| {
+        let id = line.split("/messages/").nth(1).unwrap()[..3].to_string();
+        if id == "u01" {
+            return ("400 Bad Request", "{}".into());
+        }
+        ("200 OK", labelled_response(&id, &["INBOX"]))
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    // u00 is fetched, u01 fails to fetch, and then u00 cannot be stored.
+    sqlx::raw_sql(
+        "CREATE TRIGGER fail_u00 BEFORE INSERT ON messages WHEN NEW.remote_id = 'u00'
+         BEGIN SELECT RAISE(ABORT, 'fixture store failure'); END;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut budget = 50;
+    let outcome = resolve_unknown(&pool, unknown_updates(2), &mut budget).await;
+    let (resume, failure) = outcome.unsettled.expect("unsettled");
+    assert_eq!(resume.as_deref(), Some("cursor-00"));
+    assert!(failure.is_some(), "the lookup failure stays on record");
+    assert_eq!(stored_count(&pool).await, 0);
+    task.abort();
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
