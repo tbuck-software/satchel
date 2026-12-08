@@ -50,8 +50,11 @@ describe('mock contact cards', () => {
     await save(sendCommand, { id: null, account_id: null, fields: fields() });
     const path = await sendCommand<string>('choose_save_path', { suggestedName: 'c.vcf', filterName: 'v', extensions: ['vcf'] });
     const result = await sendCommand<{ count: number }>('export_contacts', { path, format: 'vcard3' });
+    expect(result.count).toBe(1);
+    const all = await sendCommand<string>('choose_save_path', { suggestedName: 'c.vcf', filterName: 'v', extensions: ['vcf'] });
+    const everyone = await sendCommand<{ count: number }>('export_contacts', { path: all, format: 'vcard3', includeCorrespondents: true });
     // The card, and every correspondent that belongs to no card.
     const plain = (await sendCommand<Array<{ card_id?: string | null }>>('list_contacts', {})).filter((row) => !row.card_id).length;
-    expect(result.count).toBe(1 + plain);
+    expect(everyone.count).toBe(1 + plain);
   });
 });

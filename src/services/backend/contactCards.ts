@@ -75,6 +75,11 @@ export async function backendImportContactsVcard(path: string, accountId?: strin
 
 export type ContactExportFormat = 'vcard3' | 'vcard4' | 'csv';
 
-export async function backendExportContacts(path: string, format: ContactExportFormat): Promise<{ count: number }> {
-  return invoke<{ count: number }>('export_contacts', { path, format });
+/** `includeCorrespondents` adds a minimal card for every address that was never saved as a contact. */
+export async function backendExportContacts(
+  path: string,
+  format: ContactExportFormat,
+  includeCorrespondents = false,
+): Promise<{ count: number }> {
+  return invoke<{ count: number }>('export_contacts', { path, format, includeCorrespondents });
 }

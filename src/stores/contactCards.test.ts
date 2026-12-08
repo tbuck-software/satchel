@@ -164,6 +164,6 @@ describe('contact cards store', () => {
     expect(backend.backendImportContactsVcard).toHaveBeenCalledWith('/tmp/a.vcf', 'a1');
     await store.exportFile('csv', 'CSV');
     expect(backend.backendChooseSavePath).toHaveBeenCalledWith(expect.objectContaining({ extensions: ['csv'] }));
-    expect(backend.backendExportContacts).toHaveBeenCalledWith('/tmp/out.csv', 'csv');
+    expect(backend.backendExportContacts).toHaveBeenCalledWith('/tmp/out.csv', 'csv', false);
   });
 });

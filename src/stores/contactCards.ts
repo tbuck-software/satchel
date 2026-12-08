@@ -192,6 +192,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   async function exportFile(
     format: ContactExportFormat,
     filterName: string,
+    includeCorrespondents = false,
   ): Promise<{ count: number } | null> {
     const csv = format === 'csv';
     const path = await backendChooseSavePath({
@@ -199,7 +200,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
       filterName,
       extensions: csv ? ['csv'] : ['vcf'],
     });
-    return path ? backendExportContacts(path, format) : null;
+    return path ? backendExportContacts(path, format, includeCorrespondents) : null;
   }
 
   // The queue settles a write after the fact, so a card's state can change

@@ -344,7 +344,6 @@ fn export_uid(card: &ContactCard) -> String {
 }
 
 /// Write the address book to a file the user chose: vCard 3.0 or 4.0, or CSV.
-/// Cards and plain correspondents are read a page at a time.
 #[tauri::command]
 pub async fn export_contacts(
     app: tauri::AppHandle,
@@ -352,6 +351,7 @@ pub async fn export_contacts(
     pool: tauri::State<'_, SqlitePool>,
     path: String,
     format: String,
+    include_correspondents: Option<bool>,
 ) -> CommandResult<ContactExportResult> {
     use tokio::io::AsyncWriteExt;
     let version = match format.as_str() {
@@ -369,13 +369,36 @@ pub async fn export_contacts(
         .await
         .map_err(io)?;
     let mut out = tokio::io::BufWriter::new(file);
+    let count = write_export(
+        pool.inner(),
+        &mut out,
+        version,
+        include_correspondents.unwrap_or(false),
+    )
+    .await?;
+    out.flush().await.map_err(io)?;
+    drop(out);
+    destination.publish(&app).await?;
+    Ok(ContactExportResult { count })
+}
+
+/// The saved cards and, on request, a minimal one for every correspondent
+/// without a card. Both are read a page at a time. Returns how many went out.
+async fn write_export<W: tokio::io::AsyncWrite + Unpin>(
+    pool: &SqlitePool,
+    out: &mut W,
+    version: Option<VcardVersion>,
+    include_correspondents: bool,
+) -> CommandResult<i64> {
+    use tokio::io::AsyncWriteExt;
+    let io = |error: std::io::Error| CommandError::unexpected(format!("write export: {error}"));
     if version.is_none() {
         out.write_all(csv_header().as_bytes()).await.map_err(io)?;
     }
     let mut count = 0i64;
     let mut after: Option<String> = None;
     loop {
-        let cards = store::page(pool.inner(), after.as_deref(), store::CARD_PAGE).await?;
+        let cards = store::page(pool, after.as_deref(), store::CARD_PAGE).await?;
         let Some(last) = cards.last() else { break };
         after = Some(last.id.clone());
         let chunk = match version {
@@ -392,10 +415,12 @@ pub async fn export_contacts(
         count += cards.len() as i64;
         out.write_all(chunk.as_bytes()).await.map_err(io)?;
     }
+    if !include_correspondents {
+        return Ok(count);
+    }
     let mut after: Option<String> = None;
     loop {
-        let rows =
-            store::plain_contacts_page(pool.inner(), after.as_deref(), store::CARD_PAGE).await?;
+        let rows = store::plain_contacts_page(pool, after.as_deref(), store::CARD_PAGE).await?;
         let Some((last, _)) = rows.last() else { break };
         after = Some(last.clone());
         let fields: Vec<CardFields> = rows
@@ -426,8 +451,43 @@ pub async fn export_contacts(
         count += fields.len() as i64;
         out.write_all(chunk.as_bytes()).await.map_err(io)?;
     }
-    out.flush().await.map_err(io)?;
-    drop(out);
-    destination.publish(&app).await?;
-    Ok(ContactExportResult { count })
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_export_holds_saved_contacts_and_correspondents_only_on_request() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        crate::db::init(&pool).await.unwrap();
+        writeback::save_card(
+            &pool,
+            &satchel_core::sync::queue::SyncQueue::new(),
+            SaveCard {
+                fields: CardFields {
+                    display_name: Some("Saved Person".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        satchel_core::db::contacts::ContactRepository::new(&pool)
+            .touch("wrote@example.test", Some("Only Wrote"))
+            .await
+            .unwrap();
+        for (include, expected) in [(false, 1), (true, 2)] {
+            let mut out = Vec::new();
+            let count = write_export(&pool, &mut out, Some(VcardVersion::V3), include)
+                .await
+                .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(count, expected);
+            assert!(text.contains("Saved Person"));
+            assert_eq!(text.contains("wrote@example.test"), include);
+        }
+    }
 }

@@ -374,10 +374,10 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
         }
         return result;
       },
-      // Visible cards and the correspondents that belong to no card.
-      export_contacts: () => ({
+      // Visible cards and, on request, the correspondents that belong to no card.
+      export_contacts: ({ includeCorrespondents }: { includeCorrespondents?: unknown } = {}) => ({
         count: cards.filter((card) => !(card.deleting && card.sync_state === 'pending')).length
-          + env.contacts.filter((contact) => !contact.card_id).length,
+          + (includeCorrespondents === true ? env.contacts.filter((contact) => !contact.card_id).length : 0),
       }),
     },
   };

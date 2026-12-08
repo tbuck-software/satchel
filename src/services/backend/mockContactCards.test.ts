@@ -148,14 +148,15 @@ describe('mock contact cards queue', () => {
     expect(detail.destination).toMatchObject({ account_id: 'g1', can_write: true });
   });
 
-  it('counts only visible cards and plain correspondents in an export', () => {
+  it('counts visible cards, and plain correspondents only on request, in an export', () => {
     const { save, list, call, contacts } = setup();
     const card = save('Pat');
     list(); list();
     contacts.push({ id: 'p', email: 'plain@example.test', card_id: null } as BackendContact);
-    expect(call<{ count: number }>('export_contacts')).toEqual({ count: 2 });
+    expect(call<{ count: number }>('export_contacts')).toEqual({ count: 1 });
+    expect(call<{ count: number }>('export_contacts', { includeCorrespondents: true })).toEqual({ count: 2 });
     call('delete_contact_card', { id: card.id });
     // Hidden while its delete waits for the server.
-    expect(call<{ count: number }>('export_contacts')).toEqual({ count: 1 });
+    expect(call<{ count: number }>('export_contacts', { includeCorrespondents: true })).toEqual({ count: 1 });
   });
 });
