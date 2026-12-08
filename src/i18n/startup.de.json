@@ -229,7 +229,7 @@
       "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
-      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt an einen Server im Netz senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
+      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
       "mailSecurityContradiction": "Die Verbindungseinstellungen dieses Kontos widersprechen sich (Verschlüsselung aus, aber eine Verbindungssicherheit gewählt). Öffne die Verbindungseinstellungen des Kontos und wähle eines von beiden.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
       "messageBodyProviderUnsupported": "Das Nachladen von Nachrichten wird für {provider}-Konten nicht unterstützt.",

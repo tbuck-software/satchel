@@ -1817,7 +1817,7 @@ impl ImapProvider {
             .ok_or_else(|| "IMAP provider config missing".to_string())?;
 
         if !cfg.tls {
-            return Err("IMAP MVP currently requires tls=true".into());
+            return Err(super::security::PLAINTEXT_REFUSED_KEY.into());
         }
 
         let tcp_stream = timeout(

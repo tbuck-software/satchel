@@ -8,7 +8,7 @@ use satchel_core::db::accounts::{
     AccountError, AccountRepository, AccountSummary, ConnectionSecurity, CreateEmailAccount,
     PasswordChange, SecurityChange,
 };
-use satchel_core::providers::security::MailSecurity;
+use satchel_core::providers::security::{MailSecurity, StoredPlaintext};
 
 use super::error::{CommandError, CommandResult};
 
@@ -343,6 +343,9 @@ async fn verify_incoming(provider: &str, config: &str, email: &str) -> Result<()
 pub struct AccountConnectionSecurityDto {
     pub incoming: Option<MailSecurity>,
     pub smtp: Option<MailSecurity>,
+    /// Set while the server is still stored with `tls: false`.
+    pub incoming_plaintext: Option<StoredPlaintext>,
+    pub smtp_plaintext: Option<StoredPlaintext>,
 }
 
 #[tauri::command]
@@ -350,13 +353,15 @@ pub async fn get_account_connection_security(
     pool: tauri::State<'_, SqlitePool>,
     account_id: String,
 ) -> CommandResult<AccountConnectionSecurityDto> {
-    let (_, security) = AccountRepository::new(pool.inner())
+    let (security, plaintext) = AccountRepository::new(pool.inner())
         .connection_security(&account_id)
         .await
         .map_err(CommandError::from)?;
     Ok(AccountConnectionSecurityDto {
         incoming: security.incoming,
         smtp: security.smtp,
+        incoming_plaintext: plaintext.incoming,
+        smtp_plaintext: plaintext.smtp,
     })
 }
 

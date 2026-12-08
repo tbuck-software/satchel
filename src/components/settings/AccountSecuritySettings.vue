@@ -6,6 +6,7 @@ import {
   backendGetAccountConnectionSecurity,
   backendUpdateAccountConnectionSecurity,
   translateBackendError,
+  type StoredPlaintext,
 } from '@/services/backend';
 import { useToast } from '@/composables/useToast';
 import { useConnectionStore } from '@/stores/connection';
@@ -27,15 +28,31 @@ type Choice = '' | 'implicit' | 'starttls';
 const incoming = ref<Choice>('');
 const outgoing = ref<Choice>('');
 const saved = ref({ incoming: '' as Choice, smtp: '' as Choice });
+/** Set while a server is still stored without encryption (`tls: false`). */
+const incomingPlaintext = ref<StoredPlaintext | null>(null);
+const outgoingPlaintext = ref<StoredPlaintext | null>(null);
 const loaded = ref(false);
 const busy = ref(false);
 
 // The choices are locked while a save runs: what was tested is what is kept.
-const options = computed(() => [
-  { value: '', label: t('settings.accounts.security.auto'), disabled: busy.value },
-  { value: 'implicit', label: t('settings.accounts.security.implicit'), disabled: busy.value },
-  { value: 'starttls', label: t('settings.accounts.security.starttls'), disabled: busy.value },
-]);
+// An unencrypted server offers no "Automatic": that would keep it as it is,
+// and nothing is selected until a security is chosen.
+function optionsFor(plaintext: StoredPlaintext | null) {
+  const automatic = { value: '', label: t('settings.accounts.security.auto'), disabled: busy.value };
+  return [
+    ...(plaintext ? [] : [automatic]),
+    { value: 'implicit', label: t('settings.accounts.security.implicit'), disabled: busy.value },
+    { value: 'starttls', label: t('settings.accounts.security.starttls'), disabled: busy.value },
+  ];
+}
+const incomingOptions = computed(() => optionsFor(incomingPlaintext.value));
+const outgoingOptions = computed(() => optionsFor(outgoingPlaintext.value));
+
+function plaintextNote(plaintext: StoredPlaintext): string {
+  return plaintext === 'localOnly'
+    ? t('settings.accounts.security.plaintextLocal')
+    : t('settings.accounts.security.plaintextRefused');
+}
 
 const dirty = computed(() => incoming.value !== saved.value.incoming || outgoing.value !== saved.value.smtp);
 
@@ -47,6 +64,8 @@ async function load() {
     saved.value = { incoming: current.incoming ?? '', smtp: current.smtp ?? '' };
     incoming.value = saved.value.incoming;
     outgoing.value = saved.value.smtp;
+    incomingPlaintext.value = current.incoming_plaintext ?? null;
+    outgoingPlaintext.value = current.smtp_plaintext ?? null;
     loaded.value = true;
   } catch {
     // Without the current values there is nothing to edit.
@@ -70,6 +89,9 @@ async function save() {
       submitted.smtp || null,
     );
     saved.value = submitted;
+    // A chosen security replaces the stored `tls: false`.
+    if (submitted.incoming) incomingPlaintext.value = null;
+    if (submitted.smtp) outgoingPlaintext.value = null;
     toast.success(t('settings.accounts.security.saved'));
     connection.requestRetry();
   } catch (error) {
@@ -87,15 +109,21 @@ async function save() {
       <div class="setting-info">
         <span class="setting-label">{{ t('settings.accounts.security.incoming') }}</span>
         <span>{{ t('settings.accounts.security.incomingHint') }}</span>
+        <span v-if="incomingPlaintext" class="account-security__warning" data-testid="account-security-incoming-plaintext">
+          {{ plaintextNote(incomingPlaintext) }}
+        </span>
       </div>
-      <SegmentedControl v-model="incoming" :options="options" :aria-label="t('settings.accounts.security.incoming')" />
+      <SegmentedControl v-model="incoming" :options="incomingOptions" :aria-label="t('settings.accounts.security.incoming')" />
     </div>
     <div class="setting-row setting-row--stack-phone">
       <div class="setting-info">
         <span class="setting-label">{{ t('settings.accounts.security.outgoing') }}</span>
         <span>{{ t('settings.accounts.security.outgoingHint') }}</span>
+        <span v-if="outgoingPlaintext" class="account-security__warning" data-testid="account-security-outgoing-plaintext">
+          {{ plaintextNote(outgoingPlaintext) }}
+        </span>
       </div>
-      <SegmentedControl v-model="outgoing" :options="options" :aria-label="t('settings.accounts.security.outgoing')" />
+      <SegmentedControl v-model="outgoing" :options="outgoingOptions" :aria-label="t('settings.accounts.security.outgoing')" />
     </div>
     <div v-if="dirty" class="setting-row setting-row--single account-security__actions">
       <p class="account-security__note">{{ t('settings.accounts.security.checkNote') }}</p>
@@ -113,6 +141,10 @@ async function save() {
 <style scoped>
 .account-security {
   display: grid;
+}
+
+.account-security__warning {
+  color: var(--accent-amber-soft);
 }
 
 .account-security__note {

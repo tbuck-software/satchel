@@ -40,6 +40,32 @@ impl MailSecurity {
     }
 }
 
+/// What a stored legacy `tls: false` does until a security is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "core/providers/security/")
+)]
+#[serde(rename_all = "camelCase")]
+pub enum StoredPlaintext {
+    /// No connection is made.
+    Refused,
+    /// Still connects unencrypted, because the server is on this machine.
+    LocalOnly,
+}
+
+impl StoredPlaintext {
+    /// For the transports that allow plaintext to loopback (SMTP, POP3).
+    pub fn to_host(host: &str) -> Self {
+        if is_loopback_host(host) {
+            Self::LocalOnly
+        } else {
+            Self::Refused
+        }
+    }
+}
+
 /// Message keys for a config that can never connect safely. Permanent: a
 /// queued send must fail at once, not retry until the settings are edited.
 pub const PLAINTEXT_REFUSED_KEY: &str = "backend.errors.mailPlaintextRefused";

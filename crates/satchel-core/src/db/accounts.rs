@@ -5,7 +5,12 @@ use thiserror::Error;
 
 use crate::{
     accounts::{decrypt_account_config, encrypt_account_config, AccountConfig},
-    providers::security::MailSecurity,
+    providers::{
+        imap::ImapProvider,
+        pop3::Pop3Provider,
+        security::{MailSecurity, StoredPlaintext},
+        smtp::SmtpRuntimeConfig,
+    },
     utils::oauth::{self, OAuthIdentity, OAuthProvider, OAuthTokenPayload},
 };
 
@@ -92,6 +97,13 @@ pub struct PasswordChange {
 pub struct ConnectionSecurity {
     pub incoming: Option<MailSecurity>,
     pub smtp: Option<MailSecurity>,
+}
+
+/// Which servers of an account are still stored with `tls: false`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountPlaintext {
+    pub incoming: Option<StoredPlaintext>,
+    pub smtp: Option<StoredPlaintext>,
 }
 
 /// A password account's config with new connection security in place, checked
@@ -904,15 +916,19 @@ impl<'a> AccountRepository<'a> {
         })
     }
 
-    /// The connection security an account's config states.
+    /// The connection security an account's config states, and where it still
+    /// says `tls: false`.
     pub async fn connection_security(
         &self,
         account_id: &str,
-    ) -> Result<(String, ConnectionSecurity), AccountError> {
+    ) -> Result<(ConnectionSecurity, AccountPlaintext), AccountError> {
         let (provider, config) = self.mail_config(account_id).await?;
         let value: serde_json::Value =
             serde_json::from_str(&config).map_err(|_| AccountError::ConfigurationInvalid)?;
-        Ok((provider.clone(), stated_security(&provider, &value)))
+        Ok((
+            stated_security(&provider, &value),
+            stored_plaintext(&provider, &config),
+        ))
     }
 
     /// The account's config with `security` in place of the stored choice.
@@ -1667,6 +1683,31 @@ fn stated_security(provider: &str, config: &serde_json::Value) -> ConnectionSecu
         incoming: read_security(incoming_block, "security"),
         smtp: smtp_security,
     }
+}
+
+/// Read off the provider's own parse, so it cannot disagree with what the
+/// next connection does. An unreadable config has nothing to report.
+fn stored_plaintext(provider: &str, config: &str) -> AccountPlaintext {
+    let smtp = |smtp: &SmtpRuntimeConfig| (!smtp.tls).then(|| StoredPlaintext::to_host(&smtp.host));
+    if provider == POP3_PROVIDER {
+        Pop3Provider::from_account_config(config, "")
+            .ok()
+            .and_then(|parsed| parsed.config)
+            .map(|cfg| AccountPlaintext {
+                incoming: (!cfg.tls).then(|| StoredPlaintext::to_host(&cfg.host)),
+                smtp: smtp(&cfg.smtp),
+            })
+    } else {
+        ImapProvider::from_account_config(config, "")
+            .ok()
+            .and_then(|parsed| parsed.config)
+            .map(|cfg| AccountPlaintext {
+                // IMAP never connects without TLS, not even to loopback.
+                incoming: (!cfg.tls).then_some(StoredPlaintext::Refused),
+                smtp: smtp(&cfg.smtp),
+            })
+    }
+    .unwrap_or_default()
 }
 
 /// Set (or clear, for `None`) the stated security of both servers. Naming a
@@ -3111,6 +3152,43 @@ mod tests {
         assert_eq!(name("existing").await.unwrap(), "Existing");
         // The first connection still names the account after the profile.
         assert_eq!(name("fresh").await.unwrap(), "OAuth User");
+    }
+
+    #[test]
+    fn a_stored_tls_false_is_reported_until_a_security_replaces_it() {
+        use super::{config_with_security, stored_plaintext, AccountPlaintext, ConnectionSecurity};
+        use crate::providers::security::{MailSecurity, StoredPlaintext::*};
+
+        let imap = r#"{"imap":{"host":"127.0.0.1","password":"p","tls":false},
+                       "smtp":{"host":"127.0.0.1","tls":false}}"#;
+        // IMAP refuses plaintext even on this machine; SMTP does not.
+        assert_eq!(
+            stored_plaintext("imap", imap),
+            AccountPlaintext {
+                incoming: Some(Refused),
+                smtp: Some(LocalOnly)
+            }
+        );
+        let pop3 = r#"{"pop3":{"host":"pop.example.test","password":"p","tls":false}}"#;
+        assert_eq!(stored_plaintext("pop3", pop3).incoming, Some(Refused));
+        assert_eq!(stored_plaintext("pop3", pop3).smtp, None);
+
+        let chosen = config_with_security(
+            "imap",
+            imap,
+            ConnectionSecurity {
+                incoming: Some(MailSecurity::Starttls),
+                smtp: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored_plaintext("imap", &chosen),
+            AccountPlaintext {
+                incoming: None,
+                smtp: Some(LocalOnly)
+            }
+        );
     }
 
     #[test]

@@ -2235,7 +2235,12 @@ const handlers: Record<string, Handler> = {
   },
   get_account_connection_security: ({ accountId }) => {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
-    return { incoming: connectionSecurity[String(accountId)]?.incoming ?? null, smtp: connectionSecurity[String(accountId)]?.smtp ?? null };
+    return {
+      incoming: connectionSecurity[String(accountId)]?.incoming ?? null,
+      smtp: connectionSecurity[String(accountId)]?.smtp ?? null,
+      incoming_plaintext: null,
+      smtp_plaintext: null,
+    };
   },
   update_account_connection_security: ({ accountId, incoming, smtp }) => {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');

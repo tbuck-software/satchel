@@ -8,6 +8,7 @@ import type { OpenOAuthFlow as WireOpenOAuthFlow } from './generated/app/command
 import type { OptionalWireFields } from './wireTypes';
 import type { AccountDto as WireAccountDto } from './generated/app/commands/accounts/AccountDto';
 import type { AccountConnectionSecurityDto } from './generated/app/commands/accounts/AccountConnectionSecurityDto';
+import type { StoredPlaintext as WireStoredPlaintext } from './generated/core/providers/security/StoredPlaintext';
 import type { MailSecurity } from './generated/core/providers/security/MailSecurity';
 import type { DiscoveredService as WireDiscoveredService } from './generated/app/commands/onboarding/DiscoveredService';
 import type { AccountDiscoveryDto as WireAccountDiscoveryDto } from './generated/app/commands/onboarding/AccountDiscoveryDto';
@@ -124,6 +125,9 @@ export async function backendUpdateAccountPassword(accountId: string, password: 
 
 
 /** What an IMAP or POP3 account states about connection security; `null` follows the port. */
+/** What a stored `tls: false` does until a security is chosen. */
+export type StoredPlaintext = WireStoredPlaintext;
+
 export async function backendGetAccountConnectionSecurity(accountId: string): Promise<AccountConnectionSecurityDto> {
   return invoke<AccountConnectionSecurityDto>('get_account_connection_security', { accountId });
 }

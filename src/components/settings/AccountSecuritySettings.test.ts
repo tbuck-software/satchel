@@ -57,4 +57,23 @@ describe('the connection security of an existing account', () => {
     expect(update).toHaveBeenCalledWith('acc-1', 'implicit', 'starttls');
     expect(wrapper.find('[data-testid="account-security-save"]').exists()).toBe(false);
   });
+
+  it('shows a stored unencrypted server as needing a choice and leaves it until one is made', async () => {
+    get.mockResolvedValue({ incoming: null, smtp: null, incoming_plaintext: 'refused', smtp_plaintext: 'localOnly' });
+    const wrapper = mount(AccountSecuritySettings, { props: { accountId: 'acc-1' } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="account-security-incoming-plaintext"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="account-security-outgoing-plaintext"]').exists()).toBe(true);
+    // Neither "Automatic" nor a security may look chosen for an unencrypted server.
+    expect(wrapper.findAll('button[aria-pressed="true"]')).toHaveLength(0);
+    expect(wrapper.findAll('button').map((b) => b.text())).toEqual(['SSL/TLS', 'STARTTLS', 'SSL/TLS', 'STARTTLS']);
+
+    await wrapper.findAll('button').filter((b) => b.text() === 'STARTTLS')[0]!.trigger('click');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    // The untouched side sends no choice, so the backend keeps it as stored.
+    expect(update).toHaveBeenCalledWith('acc-1', 'starttls', null);
+    expect(wrapper.find('[data-testid="account-security-incoming-plaintext"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="account-security-outgoing-plaintext"]').exists()).toBe(true);
+  });
 });
