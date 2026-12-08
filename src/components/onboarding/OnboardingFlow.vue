@@ -241,7 +241,7 @@ watch([provider, normalizedEmail, password, username, incomingHost, incomingPort
   testInputRevision += 1;
   testStatus.value = '';
 }, { flush: 'sync' });
-watch([provider, normalizedEmail, password, username, incomingHost, incomingPort], () => {
+watch([provider, normalizedEmail, password, username, incomingHost, incomingPort, incomingSecurity, smtpHost, smtpPort, smtpSecurity], () => {
   pendingReceiveOnly.value = null;
 }, { flush: 'sync' });
 
@@ -391,6 +391,9 @@ function applyDiscoveredServers(result: BackendAccountDiscovery) {
   incomingPort.value = String(incoming?.port ?? parsePort(incomingPort.value, defaultIncomingPort.value));
   smtpHost.value ||= smtp?.host ?? `smtp.${emailDomain.value}`;
   smtpPort.value = String(smtp?.port ?? parsePort(smtpPort.value, 587));
+  // Show what the probe actually used, so a later edit starts from it.
+  if (incoming?.security) incomingSecurity.value = incoming.security;
+  if (smtp?.security) smtpSecurity.value = smtp.security;
 }
 
 async function seedSignature(accountId: string) {
@@ -1196,7 +1199,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .manual-grid { display: grid; grid-template-columns: minmax(0, 1fr) 76px; gap: 10px; }
 .manual-grid--wide { grid-template-columns: minmax(0, 1fr); }
 .manual-grid label { display: grid; gap: 5px; }
-.manual-grid input, .manual-grid select { padding: 9px 10px; font-size: var(--font-size-2xs); }
+.manual-grid input, .manual-grid select { padding: var(--space-2-5) var(--space-2-5); font-size: var(--font-size-2xs); }
 .manual-grid select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: var(--radius-sm); color: var(--text-primary); background: color-mix(in srgb, var(--bg-base) 62%, transparent); }
 .manual-grid .security-field { grid-column: 1 / -1; }
 .manual-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }

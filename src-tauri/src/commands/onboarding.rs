@@ -60,6 +60,8 @@ pub struct DiscoveredService {
     pub label: String,
     pub host: Option<String>,
     pub port: Option<u16>,
+    /// The connection security the probe used, when one was stated.
+    pub security: Option<MailSecurity>,
     pub collections: Option<usize>,
 }
 
@@ -101,6 +103,7 @@ struct MailCandidate {
 #[derive(Debug, Clone, Default)]
 struct Autoconfig {
     imap: Vec<MailCandidate>,
+    pop3: Vec<MailCandidate>,
     smtp: Vec<MailCandidate>,
     /// ManageSieve servers. Not part of the Thunderbird format; some
     /// providers publish them as `incomingServer type="managesieve"`.
@@ -266,7 +269,15 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         .as_deref()
         .is_some_and(|value| value.eq_ignore_ascii_case("pop3"))
     {
-        return discover_pop3_account(&input, &email, domain, &usernames, &configured_smtp).await;
+        return discover_pop3_account(
+            &input,
+            &email,
+            domain,
+            &usernames,
+            &autoconfig.pop3,
+            &configured_smtp,
+        )
+        .await;
     }
 
     let imap_candidates = if let Some(server) = input.imap.as_ref() {
@@ -830,6 +841,7 @@ fn mail_service(
         label: label.to_string(),
         host: candidate.map(|value| value.host.clone()),
         port: candidate.map(|value| value.port),
+        security: candidate.and_then(|value| value.security),
         collections,
     }
 }
@@ -846,6 +858,7 @@ fn dav_service(kind: &str, label: &str, value: Option<&(String, usize)>) -> Disc
         label: label.to_string(),
         host: value.map(|(server, _)| server.clone()),
         port: None,
+        security: None,
         collections: value.map(|(_, collections)| *collections),
     }
 }
@@ -889,7 +902,7 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
             }
             let body = response.text().await.ok()?;
             let parsed = parse_autoconfig_xml(&body);
-            (!parsed.imap.is_empty()).then_some(parsed)
+            (!parsed.imap.is_empty() || !parsed.pop3.is_empty()).then_some(parsed)
         });
     }
     while let Some(result) = attempts.next().await {
@@ -930,11 +943,12 @@ fn trusted_http_autoconfig(config: &Autoconfig) -> bool {
             .iter()
             .any(|suffix| host_matches_suffix(host, suffix))
     };
-    !config.imap.is_empty()
+    (!config.imap.is_empty() || !config.pop3.is_empty())
         && !config.smtp.is_empty()
         && config
             .imap
             .iter()
+            .chain(config.pop3.iter())
             .chain(config.smtp.iter())
             .all(|candidate| trusted(&candidate.host))
         && config
@@ -964,16 +978,18 @@ fn parse_autoconfig_xml(xml: &str) -> Autoconfig {
         prefer_initial_last_username: xml.to_ascii_lowercase().contains("campusid"),
         ..Default::default()
     };
-    for (tag, target) in [
-        ("incomingServer", &mut parsed.imap),
-        ("outgoingServer", &mut parsed.smtp),
+    for (tag, target, kind) in [
+        ("incomingServer", &mut parsed.imap, Some("imap")),
+        ("incomingServer", &mut parsed.pop3, Some("pop3")),
+        ("outgoingServer", &mut parsed.smtp, None),
     ] {
         for block in xml_blocks(xml, tag) {
-            if tag == "incomingServer"
-                && !block.opening.contains("type=\"imap\"")
-                && !block.opening.contains("type='imap'")
-            {
-                continue;
+            if let Some(kind) = kind {
+                if !block.opening.contains(&format!("type=\"{kind}\""))
+                    && !block.opening.contains(&format!("type='{kind}'"))
+                {
+                    continue;
+                }
             }
             let Some(host) = xml_tag_text(block.body, "hostname") else {
                 continue;
@@ -1035,6 +1051,7 @@ fn parse_autoconfig_xml(xml: &str) -> Autoconfig {
         }
     }
     parsed.imap = unique_mail_candidates(parsed.imap);
+    parsed.pop3 = unique_mail_candidates(parsed.pop3);
     parsed.smtp = unique_mail_candidates(parsed.smtp);
     parsed
 }
@@ -1095,8 +1112,9 @@ fn unique_strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> 
         .collect()
 }
 
-/// Implicit TLS only. Port 110 is plaintext — this client has no `STLS` — so
-/// probing it would end in a login the user never agreed to send in the clear.
+/// Implicit TLS only. Port 110 is plaintext until `STLS`; probing it unasked
+/// would end in a login the user never agreed to send in the clear. A
+/// provider that advertises STARTTLS reaches us through autoconfig instead.
 const POP3_DISCOVERY_PORTS: &[u16] = &[995];
 
 /// The POP3 half of a discovered account config.
@@ -1129,6 +1147,7 @@ async fn discover_pop3_account(
     email: &str,
     domain: &str,
     usernames: &[String],
+    configured_pop3: &[MailCandidate],
     configured_smtp: &[MailCandidate],
 ) -> CommandResult<AccountDiscoveryDto> {
     let candidates = if let Some(server) = input.pop3.as_ref() {
@@ -1140,7 +1159,7 @@ async fn discover_pop3_account(
     } else {
         mail_candidates(
             domain,
-            &[],
+            configured_pop3,
             "pop",
             POP3_DISCOVERY_PORTS,
             reverse_hostname(domain).await.as_deref(),
@@ -1227,6 +1246,7 @@ async fn discover_pop3_account(
                 label: "onboarding.services.mail".to_string(),
                 host: Some(pop3.host),
                 port: Some(pop3.port),
+                security: pop3.security,
                 collections: None,
             },
             DiscoveredService {
@@ -1240,6 +1260,7 @@ async fn discover_pop3_account(
                 label: "onboarding.services.smtp".to_string(),
                 host: smtp.as_ref().map(|(server, _)| server.host.clone()),
                 port: smtp.as_ref().map(|(server, _)| server.port),
+                security: smtp.as_ref().and_then(|(server, _)| server.security),
                 collections: None,
             },
         ],
@@ -1351,6 +1372,41 @@ mod tests {
                 security: Some(MailSecurity::Starttls),
             }]
         );
+    }
+
+    #[test]
+    fn pop3_autoconfig_is_read_and_a_plaintext_entry_is_dropped() {
+        let xml = r#"
+          <clientConfig><emailProvider>
+            <incomingServer type="pop3"><hostname>pop.example.org</hostname><port>995</port><socketType>SSL</socketType></incomingServer>
+            <incomingServer type="pop3"><hostname>pop2.example.org</hostname><port>110</port><socketType>STARTTLS</socketType></incomingServer>
+            <incomingServer type="pop3"><hostname>plain.example.org</hostname><port>110</port><socketType>plain</socketType></incomingServer>
+          </emailProvider></clientConfig>"#;
+        let parsed = parse_autoconfig_xml(xml);
+        assert!(parsed.imap.is_empty());
+        assert_eq!(
+            parsed.pop3,
+            vec![
+                MailCandidate {
+                    host: "pop.example.org".into(),
+                    port: 995,
+                    security: Some(MailSecurity::Implicit),
+                },
+                MailCandidate {
+                    host: "pop2.example.org".into(),
+                    port: 110,
+                    security: Some(MailSecurity::Starttls),
+                },
+            ]
+        );
+        let candidates = mail_candidates(
+            "example.org",
+            &parsed.pop3,
+            "pop",
+            POP3_DISCOVERY_PORTS,
+            None,
+        );
+        assert_eq!(candidates[1].security, Some(MailSecurity::Starttls));
     }
 
     #[test]

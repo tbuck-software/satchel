@@ -350,6 +350,32 @@ describe('testing a hand-entered mail server', () => {
     }
   });
 
+  it('drops the receive-only offer when an SMTP field changes and fills the selectors from discovery', async () => {
+    const wrapper = await openTheManualCard('pop3');
+    backend.backendDiscoverAccount.mockResolvedValueOnce({
+      ready: true,
+      username: 'person@example.test',
+      config: { pop3: { host: 'pop.example.test', port: 110 } },
+      services: [
+        { kind: 'mail', status: 'connected', label: 'onboarding.services.mail', host: 'pop.example.test', port: 110, security: 'starttls' },
+        { kind: 'smtp', status: 'needs_input', label: 'onboarding.services.smtp' },
+      ],
+    });
+    try {
+      await wrapper.findAll('button').find((button) => button.text().includes('Check again'))!.trigger('click');
+      await settle();
+      const selects = wrapper.findAll('select');
+      expect((selects[0]!.element as HTMLSelectElement).value).toBe('starttls');
+      expect(wrapper.text()).toContain('Continue without verified sending');
+
+      await selects[1]!.setValue('implicit');
+      await wrapper.vm.$nextTick();
+      expect(wrapper.text()).not.toContain('Continue without verified sending');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('names the class of failure rather than the Rust chain', async () => {
     backend.backendTestImapConnection.mockRejectedValue(
       new Error('imap: connect: tls handshake: invalid peer certificate: UnknownIssuer'),
