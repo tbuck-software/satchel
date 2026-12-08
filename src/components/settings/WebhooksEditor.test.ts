@@ -23,6 +23,11 @@ const toast = vi.hoisted(() => ({
 
 vi.mock('@/services/backend', () => backend);
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ emailAccounts: [] }) }));
+const mailboxRows = vi.hoisted(() => [
+  { id: 'fld-inbox', account_id: 'a', account_email: 'a@example.test', name: 'INBOX', mailbox_type: 'inbox', thread_count: 0, unread_count: 0 },
+  { id: 'fld-work', account_id: 'a', account_email: 'a@example.test', name: 'Work', mailbox_type: 'custom', thread_count: 0, unread_count: 0 },
+]);
+vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => ({ mailboxes: mailboxRows, load: vi.fn(async () => undefined) }) }));
 vi.mock('@/services/clipboard', () => ({ writeClipboardText: vi.fn(async () => undefined) }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
 
@@ -234,5 +239,91 @@ describe('webhooks settings', () => {
 
     await wrapper.findAll('.webhooks__secret-actions button')[0]!.trigger('click');
     expect(sendTest().attributes('disabled')).toBeDefined();
+  });
+
+  it('keeps Send test off while the filter, events or preview choice have unsaved edits', async () => {
+    const wrapper = await renderWithWebhook();
+    await openEditor(wrapper);
+    const sendTest = () => wrapper.findAll('.webhooks__form-actions button')
+      .find((b) => b.text() === 'Send test')!;
+    const groups = () => wrapper.findAll('fieldset');
+
+    // Event list: untick one, then put it back.
+    const events = groups()[0]!.findAll('input[type="checkbox"]');
+    await events[0]!.setValue(false);
+    expect(sendTest().attributes('disabled')).toBeDefined();
+    await events[0]!.setValue(true);
+    expect(sendTest().attributes('disabled')).toBeUndefined();
+
+    // Preview choice.
+    const preview = wrapper.find('.webhooks__fields .toggle-switch input[type="checkbox"]');
+    await preview.setValue(true);
+    expect(sendTest().attributes('disabled')).toBeDefined();
+    await preview.setValue(false);
+    expect(sendTest().attributes('disabled')).toBeUndefined();
+
+    // Folder filter.
+    const folders = groups().find((group) => group.text().includes('Only these folders'))!;
+    await folders.findAll('input[type="checkbox"]')[1]!.setValue(true);
+    expect(sendTest().attributes('disabled')).toBeDefined();
+    await folders.findAll('input[type="checkbox"]')[1]!.setValue(false);
+    expect(sendTest().attributes('disabled')).toBeUndefined();
+  });
+
+  it('saves the picked folders as part of the filter', async () => {
+    const wrapper = await renderWithWebhook();
+    await openEditor(wrapper);
+    const folders = wrapper.findAll('fieldset').find((group) => group.text().includes('Only these folders'))!;
+    await folders.findAll('input[type="checkbox"]')[1]!.setValue(true);
+    await wrapper.find('form').trigger('submit');
+    await vi.waitFor(() => expect(backend.backendUpsertWebhook).toHaveBeenCalled());
+    expect(backend.backendUpsertWebhook.mock.calls[0]![0].filter).toEqual({
+      account_ids: [], senders: [], folders: ['fld-work'],
+    });
+  });
+
+  it('keeps a folder that no longer exists in the filter instead of widening it', async () => {
+    const wrapper = await renderWithWebhook(webhook({ filter_json: '{"folders":["gone"]}' }));
+    await openEditor(wrapper);
+    await wrapper.find('form').trigger('submit');
+    await vi.waitFor(() => expect(backend.backendUpsertWebhook).toHaveBeenCalled());
+    expect(backend.backendUpsertWebhook.mock.calls[0]![0].filter.folders).toEqual(['gone']);
+  });
+
+  it.each([
+    '{not json',
+    '{"accountIds":["a"]}',
+    '{"senders":"boss@example.org"}',
+    '{"senders":[""]}',
+    '[]',
+  ])('shows an unreadable filter %s and blocks saving until it is repaired', async (stored) => {
+    const wrapper = await renderWithWebhook(webhook({ filter_json: stored }));
+    expect(wrapper.find('.webhook-events').text()).toContain('filter unreadable');
+    await openEditor(wrapper);
+    expect(wrapper.find('.webhooks__unreadable').exists()).toBe(true);
+    const save = () => wrapper.findAll('.webhooks__form-actions button').find((b) => b.text() === 'Save')!;
+    expect(save().attributes('disabled')).toBeDefined();
+    await wrapper.find('form').trigger('submit');
+    expect(backend.backendUpsertWebhook).not.toHaveBeenCalled();
+
+    await wrapper.find('.webhooks__unreadable button').trigger('click');
+    expect(wrapper.find('.webhooks__unreadable').exists()).toBe(false);
+    expect(save().attributes('disabled')).toBeUndefined();
+    await wrapper.find('form').trigger('submit');
+    await vi.waitFor(() => expect(backend.backendUpsertWebhook).toHaveBeenCalled());
+    expect(backend.backendUpsertWebhook.mock.calls[0]![0].filter).toEqual({ account_ids: [], senders: [], folders: [] });
+  });
+
+  it('does not touch an unreadable filter when only the switch is flipped', async () => {
+    const wrapper = await renderWithWebhook(webhook({ filter_json: '{not json' }));
+    await wrapper.find('.webhook-row .webhooks__actions input[type="checkbox"]').setValue(false);
+    await vi.waitFor(() => expect(backend.backendUpsertWebhook).toHaveBeenCalled());
+    expect(backend.backendUpsertWebhook.mock.calls[0]![0]).not.toHaveProperty('filter');
+  });
+
+  it('treats an empty object as an unrestricted filter', async () => {
+    const wrapper = await renderWithWebhook(webhook({ filter_json: '{}' }));
+    await openEditor(wrapper);
+    expect(wrapper.find('.webhooks__unreadable').exists()).toBe(false);
   });
 });

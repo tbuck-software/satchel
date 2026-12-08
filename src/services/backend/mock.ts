@@ -938,7 +938,9 @@ function messageDto(message: Message): BackendMessage {
     auth_spf: message.authSpf ?? null,
     auth_dkim: message.authDkim ?? null,
     auth_dmarc: message.authDmarc ?? null,
-    source_payload: message.sourcePayload ? JSON.stringify(message.sourcePayload) : null,
+    // Like the backend preview: the payload arrives with the body, only its kind travels here.
+    source_payload: null,
+    source_kind: message.sourcePayload?.kind ?? null,
   };
 }
 
@@ -3274,11 +3276,15 @@ const handlers: Record<string, Handler> = {
   list_webhooks: () => webhooks.map((webhook) => ({ ...webhook })),
   upsert_webhook: ({ input }) => {
     const fields = input as { id?: string | null; name?: string | null; url: string; events: string[]; enabled: boolean;
-      secret?: string | null; clear_secret?: boolean; filter?: { account_ids: string[]; senders: string[] } | null;
+      secret?: string | null; clear_secret?: boolean; filter?: { account_ids: string[]; senders: string[]; folders: string[] } | null;
       include_preview?: boolean | null };
     if (!webhookUrlValid(fields.url)) throw new Error('backend.errors.webhookUrlInvalid');
     if ((fields.events ?? []).some((event) => !['message.received', 'thread.updated'].includes(event))) {
       throw new Error('backend.errors.webhookEventInvalid');
+    }
+    const listsOf = fields.filter ? [fields.filter.account_ids, fields.filter.senders, fields.filter.folders] : [];
+    if (listsOf.some((list) => list.some((entry) => entry.trim() === ''))) {
+      throw new Error('backend.errors.webhookFilterInvalid');
     }
     const now = new Date().toISOString();
     const existing = fields.id ? webhooks.find((webhook) => webhook.id === fields.id) : undefined;

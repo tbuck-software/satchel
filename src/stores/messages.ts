@@ -157,7 +157,8 @@ function mapBackendMessage(row: BackendMessage, threadId: string): Message {
   const sourcePayload = parseSourcePayload(row.source_payload);
   // A feed article or hook item has no sender address or recipient; the
   // backend's `rss:src-…` marker and an invented "You" are not for display.
-  const isSourceItem = Boolean(sourcePayload);
+  const sourceKind = row.source_kind ?? sourcePayload?.kind ?? undefined;
+  const isSourceItem = Boolean(sourcePayload || sourceKind);
 
   return withoutInvalidContent({
     id: row.id,
@@ -196,6 +197,7 @@ function mapBackendMessage(row: BackendMessage, threadId: string): Message {
     authDkim: row.auth_dkim ?? null,
     authDmarc: row.auth_dmarc ?? null,
     sourcePayload,
+    sourceKind,
   });
 }
 
@@ -294,6 +296,7 @@ function mergeMessagePreview(preview: Message, existing?: Message): Message {
     authDkim: existing.authDkim,
     authDmarc: existing.authDmarc,
     sourcePayload: existing.sourcePayload ?? preview.sourcePayload,
+    sourceKind: existing.sourceKind ?? preview.sourceKind,
     attachments: stableAttachments,
     inlineImagesPending: existing.inlineImagesPending,
     inlineImagesError: existing.inlineImagesError,

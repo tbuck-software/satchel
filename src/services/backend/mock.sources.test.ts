@@ -36,6 +36,18 @@ describe('mock feeds and webhooks', () => {
     expect(await ids('inbox')).toEqual([]);
   });
 
+  it('refuses a webhook filter with a blank entry and stores the folder list', async () => {
+    const { sendCommand } = await import('./mock');
+    const base = { url: 'https://hooks.example.test/in', events: ['message.received'], enabled: true };
+    await expect(sendCommand('upsert_webhook', {
+      input: { ...base, filter: { account_ids: [], senders: [], folders: [' '] } },
+    })).rejects.toThrow('backend.errors.webhookFilterInvalid');
+    const saved = await sendCommand<BackendWebhook>('upsert_webhook', {
+      input: { ...base, filter: { account_ids: [], senders: [], folders: ['fld-1'] } },
+    });
+    expect(JSON.parse(saved.filter_json)).toEqual({ account_ids: [], senders: [], folders: ['fld-1'] });
+  });
+
   it('accepts only HTTPS or local webhook URLs, and updates in place', async () => {
     const { sendCommand } = await import('./mock');
     expect(await sendCommand<BackendWebhook[]>('list_webhooks')).toEqual([]);

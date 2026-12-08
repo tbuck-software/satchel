@@ -383,6 +383,27 @@ describe('messages store', () => {
     expect(messages.getByThread('th-second')[0]?.sourcePayload).toBeUndefined();
   });
 
+  /** The preview leaves the payload out, so the reader needs the kind to know an article from mail. */
+  it('shows an article from its preview alone with no invented sender address or recipient', async () => {
+    previewMock.mockResolvedValue([
+      backendMessage({
+        from_address: 'rss:src-123',
+        to_addresses: [],
+        source_payload: null,
+        source_kind: 'rss',
+      }) as never,
+    ]);
+    const messages = useMessagesStore();
+
+    await messages.loadByThread('th-live');
+
+    const [article] = messages.getByThread('th-live');
+    expect(article?.sourcePayload).toBeUndefined();
+    expect(article?.sourceKind).toBe('rss');
+    expect(article?.from.email).toBe('');
+    expect(article?.to).toEqual([]);
+  });
+
   it('shares duplicate loads until the visible message body is hydrated', async () => {
     previewMock.mockResolvedValue([backendMessage() as never]);
     let resolveBodies!: (value: never[]) => void;

@@ -21,6 +21,7 @@ import {
 } from '@/services/backend';
 import { writeClipboardText } from '@/services/clipboard';
 import { useAccountsStore } from '@/stores/accounts';
+import { useMailboxesStore } from '@/stores/mailboxes';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { formatMoment } from '@/utils/listTime';
 import { generateWebhookSecret } from '@/utils/webhookSecret';
@@ -33,6 +34,7 @@ const { t } = useI18n();
 const { ask } = useConfirm();
 const toast = useToast();
 const accounts = useAccountsStore();
+const mailboxes = useMailboxesStore();
 
 const EVENT_NAMES = ['message.received', 'thread.updated'] as const;
 
@@ -50,8 +52,11 @@ const form = ref({
   events: [...EVENT_NAMES] as string[],
   includePreview: false,
   accountIds: [] as string[],
+  folderIds: [] as string[],
   senders: '',
 });
+/** The stored filter could not be read; saving stays off until it is replaced on purpose. */
+const filterUnreadable = ref(false);
 /** A secret that was just made: the only time it can be read or copied. */
 const freshSecret = ref<string | null>(null);
 /** Whether `freshSecret` is already stored: copying it is then all that is left to do. */
@@ -93,13 +98,37 @@ function eventList(webhook: BackendWebhook): string[] {
   }
 }
 
-function filterOf(webhook: BackendWebhook): { account_ids: string[]; senders: string[] } {
+interface StoredFilter { account_ids: string[]; senders: string[]; folders: string[] }
+
+const FILTER_KEYS = ['account_ids', 'senders', 'folders'];
+
+/**
+ * Reads a stored filter as strictly as the backend does. `null` means
+ * unreadable, which the backend treats as "send nothing": the editor must not
+ * turn it into an empty filter and write that back.
+ */
+function filterOf(webhook: BackendWebhook): StoredFilter | null {
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(webhook.filter_json) as { account_ids?: string[]; senders?: string[] };
-    return { account_ids: parsed.account_ids ?? [], senders: parsed.senders ?? [] };
+    parsed = JSON.parse(webhook.filter_json);
   } catch {
-    return { account_ids: [], senders: [] };
+    return null;
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  if (Object.keys(record).some((key) => !FILTER_KEYS.includes(key))) return null;
+  const list = (key: string): string[] | null => {
+    const value = record[key];
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) return null;
+    if (!value.every((entry) => typeof entry === 'string' && entry.trim() !== '')) return null;
+    return value as string[];
+  };
+  const account_ids = list('account_ids');
+  const senders = list('senders');
+  const folders = list('folders');
+  if (!account_ids || !senders || !folders) return null;
+  return { account_ids, senders, folders };
 }
 
 function eventLabel(event: string): string {
@@ -137,14 +166,16 @@ function statusText(webhook: BackendWebhook): string {
 function summary(webhook: BackendWebhook): string {
   const parts = [eventList(webhook).map(eventLabel).join(', ') || t('webhooks.noEvents')];
   const filter = filterOf(webhook);
-  if (filter.account_ids.length || filter.senders.length) parts.push(t('webhooks.filtered'));
+  if (!filter) parts.push(t('webhooks.filterUnreadableShort'));
+  else if (filter.account_ids.length || filter.senders.length || filter.folders.length) parts.push(t('webhooks.filtered'));
   parts.push(webhook.has_secret ? t('webhooks.signed') : t('webhooks.unsigned'));
   return parts.join(' · ');
 }
 
 function startAdding() {
   editingId.value = '';
-  form.value = { name: '', url: '', events: [...EVENT_NAMES], includePreview: false, accountIds: [], senders: '' };
+  form.value = { name: '', url: '', events: [...EVENT_NAMES], includePreview: false, accountIds: [], folderIds: [], senders: '' };
+  filterUnreadable.value = false;
   history.value = [];
   sign.value = true;
   dropSecret.value = false;
@@ -156,13 +187,15 @@ function startAdding() {
 async function startEditing(webhook: BackendWebhook) {
   editingId.value = webhook.id;
   const filter = filterOf(webhook);
+  filterUnreadable.value = filter === null;
   form.value = {
     name: webhook.name,
     url: webhook.url,
     events: eventList(webhook),
     includePreview: webhook.include_preview !== 0,
-    accountIds: filter.account_ids,
-    senders: filter.senders.join('\n'),
+    accountIds: filter?.account_ids ?? [],
+    folderIds: filter?.folders ?? [],
+    senders: (filter?.senders ?? []).join('\n'),
   };
   freshSecret.value = null;
   freshSecretStored.value = false;
@@ -218,24 +251,60 @@ function toggleAccount(id: string, on: boolean) {
     : form.value.accountIds.filter((entry) => entry !== id);
 }
 
+function toggleFolder(id: string, on: boolean) {
+  form.value.folderIds = on
+    ? [...form.value.folderIds, id]
+    : form.value.folderIds.filter((entry) => entry !== id);
+}
+
+/** Folders the user can pick, plus stored ids that no longer exist so they stay visible. */
+const folderChoices = computed(() => {
+  const known = mailboxes.mailboxes
+    .filter((box) => box.mailbox_type !== 'aside')
+    .map((box) => ({
+      id: box.id,
+      label: mailAccounts.value.length > 1 ? `${box.account_email} · ${box.name}` : box.name,
+      missing: false,
+    }));
+  const ids = new Set(known.map((entry) => entry.id));
+  const missing = form.value.folderIds
+    .filter((id) => !ids.has(id))
+    .map((id) => ({ id, label: t('webhooks.folderMissing'), missing: true }));
+  return [...known, ...missing];
+});
+
 function senderList(): string[] {
   return form.value.senders.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
 }
 
-/** A sender filter never matches a thread change, so say so before saving it. */
-/** The test posts to the stored address with the stored secret, so edits to either must be saved first. */
+const sameSet = (left: string[], right: string[]) =>
+  left.length === right.length && [...left].sort().join('\n') === [...right].sort().join('\n');
+
+/** The test posts with what is stored, so unsaved edits to any of it must be saved first. */
 const testNeedsSave = computed(() => {
   const stored = editing.value;
   if (!stored) return false;
   const secretChanged = dropSecret.value || (Boolean(freshSecret.value) && sign.value && !freshSecretStored.value);
-  return form.value.url.trim() !== stored.url || secretChanged;
+  const filter = filterOf(stored);
+  const filterChanged = filter === null
+    ? !filterUnreadable.value
+    : filterUnreadable.value
+      || !sameSet(form.value.accountIds, filter.account_ids)
+      || !sameSet(form.value.folderIds, filter.folders)
+      || !sameSet(senderList(), filter.senders);
+  return form.value.url.trim() !== stored.url
+    || secretChanged
+    || filterChanged
+    || !sameSet(form.value.events, eventList(stored))
+    || form.value.includePreview !== (stored.include_preview !== 0);
 });
 
+/** A sender filter never matches a thread change, so say so before saving it. */
 const senderFilterHidesThreads = computed(() =>
   senderList().length > 0 && form.value.events.includes('thread.updated'));
 
 async function save() {
-  if (busy.value) return;
+  if (busy.value || filterUnreadable.value) return;
   busy.value = true;
   try {
     const saved = await backendUpsertWebhook({
@@ -247,7 +316,7 @@ async function save() {
       // A stored secret stays unless it is replaced or dropped here.
       secret: sign.value ? freshSecret.value ?? undefined : undefined,
       clearSecret: dropSecret.value || undefined,
-      filter: { account_ids: form.value.accountIds, senders: senderList() },
+      filter: { account_ids: form.value.accountIds, senders: senderList(), folders: form.value.folderIds },
       includePreview: form.value.includePreview,
     });
     await load();
@@ -319,7 +388,14 @@ async function remove(webhook: BackendWebhook) {
   }
 }
 
-onMounted(load);
+function repairFilter() {
+  filterUnreadable.value = false;
+}
+
+onMounted(() => {
+  void load();
+  if (backendCommandsAvailable()) void mailboxes.load();
+});
 </script>
 
 <template>
@@ -417,6 +493,12 @@ onMounted(load);
           <ToggleSwitch v-model="form.includePreview">{{ $t('webhooks.includePreview') }}</ToggleSwitch>
           <p class="setting-hint">{{ $t('webhooks.includePreviewHint') }}</p>
 
+          <div v-if="filterUnreadable" class="field webhooks__unreadable" role="alert">
+            <span class="setting-label">{{ $t('webhooks.filterUnreadableTitle') }}</span>
+            <p class="setting-hint">{{ $t('webhooks.filterUnreadableBody') }}</p>
+            <AppButton variant="secondary" size="sm" @click="repairFilter">{{ $t('webhooks.filterRepair') }}</AppButton>
+          </div>
+
           <fieldset v-if="mailAccounts.length > 1" class="field webhooks__group">
             <legend class="setting-label">{{ $t('webhooks.accountsLabel') }}</legend>
             <AppCheckbox
@@ -426,6 +508,17 @@ onMounted(load);
               @update:model-value="toggleAccount(account.id, $event)"
             >{{ account.email }}</AppCheckbox>
             <span class="setting-hint">{{ $t('webhooks.accountsHint') }}</span>
+          </fieldset>
+
+          <fieldset v-if="folderChoices.length" class="field webhooks__group">
+            <legend class="setting-label">{{ $t('webhooks.foldersLabel') }}</legend>
+            <AppCheckbox
+              v-for="folder in folderChoices"
+              :key="folder.id"
+              :model-value="form.folderIds.includes(folder.id)"
+              @update:model-value="toggleFolder(folder.id, $event)"
+            >{{ folder.label }}</AppCheckbox>
+            <span class="setting-hint">{{ $t('webhooks.foldersHint') }}</span>
           </fieldset>
 
           <label class="field">
@@ -495,7 +588,7 @@ onMounted(load);
             <AppButton v-if="editing" variant="ghost" size="sm" @click="remove(editing)">{{ $t('webhooks.delete') }}</AppButton>
             <span class="webhooks__spacer" />
             <AppButton variant="ghost" size="sm" @click="closeEditor">{{ $t('common.cancel') }}</AppButton>
-            <AppButton type="submit" variant="primary" size="sm" :disabled="!form.url.trim() || busy">
+            <AppButton type="submit" variant="primary" size="sm" :disabled="!form.url.trim() || busy || filterUnreadable">
               {{ editing ? $t('common.save') : $t('webhooks.add') }}
             </AppButton>
           </div>
@@ -604,6 +697,16 @@ onMounted(load);
 .webhooks__warn {
   margin: 0;
   color: var(--accent-amber);
+}
+
+.webhooks__unreadable {
+  padding: var(--space-sm);
+  border: 1px solid var(--accent-amber);
+  border-radius: var(--radius-md);
+}
+
+.webhooks__unreadable p {
+  margin: 0;
 }
 
 .webhooks__secret {

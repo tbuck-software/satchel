@@ -14,6 +14,7 @@ import { useToast } from '@/composables/useToast';
 import { backendChooseSavePath, type BackendFeedPreview, type BackendSource } from '@/services/backend';
 import { useAccountsStore } from '@/stores/accounts';
 import { useFeedsStore } from '@/stores/feeds';
+import { useFeedsManagement } from '@/stores/feedsManagement';
 import { useThreadsStore } from '@/stores/threads';
 import { translateBackendError } from '@/utils/backendErrors';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
@@ -28,6 +29,7 @@ const { t } = useI18n();
 const { ask } = useConfirm();
 const toast = useToast();
 const feeds = useFeedsStore();
+const manage = useFeedsManagement();
 const accounts = useAccountsStore();
 const threads = useThreadsStore();
 
@@ -84,7 +86,7 @@ async function lookUp() {
   lookupError.value = '';
   found.value = null;
   try {
-    const preview = await feeds.preview(address);
+    const preview = await manage.preview(address);
     found.value = preview;
     name.value = preview.title || new URL(preview.feed_url).hostname;
   } catch (error) {
@@ -98,7 +100,7 @@ async function subscribe() {
   if (!found.value || !name.value.trim() || subscribing.value) return;
   subscribing.value = true;
   try {
-    const feed = await feeds.create({
+    const feed = await manage.create({
       name: name.value.trim(),
       url: found.value.feed_url,
       color: color.value,
@@ -135,9 +137,9 @@ async function guarded(id: string, work: () => Promise<void>) {
   }
 }
 
-async function change(feed: BackendSource, patch: Parameters<typeof feeds.update>[1]) {
+async function change(feed: BackendSource, patch: Parameters<typeof manage.update>[1]) {
   await guarded(feed.id, async () => {
-    await feeds.update(feed.id, patch);
+    await manage.update(feed.id, patch);
     // A feed that moves in or out of the Inbox changes what the lists hold.
     await Promise.all([accounts.load(), threads.load()]);
   });
@@ -154,7 +156,7 @@ async function rename(feed: BackendSource, event: Event) {
 
 async function fetchNow(feed: BackendSource) {
   await guarded(feed.id, async () => {
-    const imported = await feeds.poll(feed.id);
+    const imported = await manage.poll(feed.id);
     await Promise.all([accounts.load(), threads.load()]);
     toast.info(imported > 0
       ? t('feeds.fetched', { count: imported }, imported)
@@ -171,7 +173,7 @@ async function remove(feed: BackendSource) {
   });
   if (!confirmed) return;
   await guarded(feed.id, async () => {
-    await feeds.remove(feed.id);
+    await manage.remove(feed.id);
     await Promise.all([accounts.load(), threads.load()]);
     toast.success(t('feeds.removed', { name: feed.display_name }));
   });
@@ -220,7 +222,7 @@ async function importOpml(event: Event) {
   if (!file) return;
   opmlBusy.value = true;
   try {
-    const result = await feeds.importOpml(await file.text(), {
+    const result = await manage.importOpml(await file.text(), {
       pollMinutes: 30,
       notify: false,
       deliverToInbox: false,
@@ -245,7 +247,7 @@ async function exportOpml() {
       extensions: ['opml'],
     });
     if (!path) return;
-    const count = await feeds.exportOpml(path);
+    const count = await manage.exportOpml(path);
     toast.success(t('feeds.opml.exported', { count }, count));
   } catch (error) {
     toast.error(t('feeds.opml.exportFailed', { error: backendErrorLabel(error) }));
@@ -254,7 +256,38 @@ async function exportOpml() {
   }
 }
 
-onMounted(() => void feeds.load());
+// ── Sources from before feeds (scripts, incoming webhooks) ──
+const otherSources = ref<BackendSource[]>([]);
+
+async function loadOtherSources() {
+  try {
+    otherSources.value = await manage.listOtherSources();
+  } catch {
+    // The feeds list reports its own load failure; this section just stays hidden.
+    otherSources.value = [];
+  }
+}
+
+async function removeOther(source: BackendSource) {
+  const confirmed = await ask({
+    title: t('feeds.others.removeTitle', { name: source.display_name }),
+    body: t('feeds.others.removeBody'),
+    confirmLabel: t('feeds.others.removeConfirm'),
+    tone: 'danger',
+  });
+  if (!confirmed) return;
+  await guarded(source.id, async () => {
+    await manage.removeOtherSource(source.id);
+    otherSources.value = otherSources.value.filter((entry) => entry.id !== source.id);
+    await Promise.all([accounts.load(), threads.load()]);
+    toast.success(t('feeds.others.removed', { name: source.display_name }));
+  });
+}
+
+onMounted(() => {
+  void feeds.load();
+  void loadOtherSources();
+});
 </script>
 
 <template>
@@ -383,9 +416,10 @@ onMounted(() => void feeds.load());
               <span v-if="found.feed_url !== url.trim()" class="setting-hint">
                 {{ $t('feeds.foundAt', { url: found.feed_url }) }}
               </span>
-              <ul class="feed-preview__items" :aria-label="$t('feeds.latest')">
+              <ul v-if="found.items.length" class="feed-preview__items" :aria-label="$t('feeds.latest')">
                 <li v-for="item in found.items" :key="item.url ?? item.title">{{ item.title }}</li>
               </ul>
+              <span v-else class="setting-hint">{{ $t('feeds.noArticlesYet') }}</span>
             </div>
             <label class="field">
               <span class="setting-label">{{ $t('common.name') }}</span>
@@ -448,6 +482,26 @@ onMounted(() => void feeds.load());
         </div>
       </div>
     </div>
+
+    <template v-if="otherSources.length">
+      <header class="feeds-settings__head">
+        <h4 class="setting-label">{{ $t('feeds.others.title') }}</h4>
+        <p>{{ $t('feeds.others.description') }}</p>
+      </header>
+      <div class="setting-group">
+        <div v-for="source in otherSources" :key="source.id" class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">{{ source.display_name }}</span>
+            <span class="setting-hint">{{ $t(source.kind === 'script' ? 'feeds.others.kindScript' : 'feeds.others.kindWebhook') }}</span>
+          </div>
+          <div class="feeds-settings__actions">
+            <AppButton variant="ghost" size="sm" :disabled="busyIds.has(source.id)" @click="removeOther(source)">
+              {{ $t('common.remove') }}
+            </AppButton>
+          </div>
+        </div>
+      </div>
+    </template>
   </section>
 </template>
 

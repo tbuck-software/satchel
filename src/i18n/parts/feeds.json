@@ -61,6 +61,17 @@
         "title": "No new articles",
         "description": "Everything from your feeds has been read or filed. New articles appear here.",
         "manage": "Manage feeds"
+      },
+      "noArticlesYet": "No articles yet. New ones will show up here once the feed publishes.",
+      "others": {
+        "title": "Other sources",
+        "description": "Script and incoming-webhook sources from earlier versions. They keep working; remove the ones you no longer use.",
+        "kindScript": "Script source",
+        "kindWebhook": "Incoming webhook source",
+        "removeTitle": "Remove {name}?",
+        "removeBody": "Its items disappear from Satchel. Whatever pushes to it will get an error from now on.",
+        "removeConfirm": "Remove source",
+        "removed": "Removed {name}."
       }
     },
     "webhooks": {
@@ -143,7 +154,14 @@
       "deleted": "Webhook to {url} deleted.",
       "deleteFailed": "Could not delete webhook: {error}",
       "loadFailed": "The webhooks could not be loaded.",
-      "testUnsaved": "Save the address and secret first. The test uses what is stored."
+      "testUnsaved": "Save the address and secret first. The test uses what is stored.",
+      "filterUnreadableShort": "filter unreadable, nothing is sent",
+      "filterUnreadableTitle": "The saved filter cannot be read",
+      "filterUnreadableBody": "Until it is repaired, this webhook sends nothing. Repairing replaces it with the filter set below, which starts out unrestricted.",
+      "filterRepair": "Repair filter",
+      "foldersLabel": "Only these folders",
+      "foldersHint": "Leave all unchecked for every folder.",
+      "folderMissing": "A folder that no longer exists"
     }
   },
   "de": {
@@ -208,6 +226,17 @@
         "title": "Keine neuen Artikel",
         "description": "Alles aus deinen Feeds ist gelesen oder abgelegt. Neue Artikel erscheinen hier.",
         "manage": "Feeds verwalten"
+      },
+      "noArticlesYet": "Noch keine Artikel. Neue erscheinen hier, sobald der Feed etwas veröffentlicht.",
+      "others": {
+        "title": "Weitere Quellen",
+        "description": "Skript- und Eingangs-Webhook-Quellen aus früheren Versionen. Sie funktionieren weiter; entferne die, die du nicht mehr brauchst.",
+        "kindScript": "Skript-Quelle",
+        "kindWebhook": "Eingangs-Webhook-Quelle",
+        "removeTitle": "{name} entfernen?",
+        "removeBody": "Die Einträge verschwinden aus Satchel. Was dorthin sendet, bekommt ab jetzt einen Fehler.",
+        "removeConfirm": "Quelle entfernen",
+        "removed": "{name} entfernt."
       }
     },
     "webhooks": {
@@ -290,7 +319,14 @@
       "deleted": "Webhook an {url} gelöscht.",
       "deleteFailed": "Webhook konnte nicht gelöscht werden: {error}",
       "loadFailed": "Die Webhooks konnten nicht geladen werden.",
-      "testUnsaved": "Speichere zuerst Adresse und Secret. Der Test verwendet das Gespeicherte."
+      "testUnsaved": "Speichere zuerst Adresse und Secret. Der Test verwendet das Gespeicherte.",
+      "filterUnreadableShort": "Filter unlesbar, nichts wird gesendet",
+      "filterUnreadableTitle": "Der gespeicherte Filter lässt sich nicht lesen",
+      "filterUnreadableBody": "Solange er nicht repariert ist, sendet dieser Webhook nichts. Das Reparieren ersetzt ihn durch den Filter unten, der zunächst nichts einschränkt.",
+      "filterRepair": "Filter reparieren",
+      "foldersLabel": "Nur diese Ordner",
+      "foldersHint": "Ohne Auswahl gelten alle Ordner.",
+      "folderMissing": "Ein Ordner, den es nicht mehr gibt"
     }
   }
 }

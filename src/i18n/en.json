@@ -1760,6 +1760,7 @@
       "all": "All feeds"
     },
     "neverFetched": "Not fetched yet",
+    "noArticlesYet": "No articles yet. New ones will show up here once the feed publishes.",
     "notify": "Notify about new articles",
     "notifyTag": "notifies",
     "opml": {
@@ -1770,6 +1771,16 @@
       "import": "Import OPML",
       "importFailed": "Import failed: {error}",
       "imported": "{created} feeds imported, {skipped} skipped, {errors} failed."
+    },
+    "others": {
+      "description": "Script and incoming-webhook sources from earlier versions. They keep working; remove the ones you no longer use.",
+      "kindScript": "Script source",
+      "kindWebhook": "Incoming webhook source",
+      "removeBody": "Its items disappear from Satchel. Whatever pushes to it will get an error from now on.",
+      "removeConfirm": "Remove source",
+      "removeTitle": "Remove {name}?",
+      "removed": "Removed {name}.",
+      "title": "Other sources"
     },
     "pause": "Pause this feed",
     "paused": "paused",
@@ -5167,7 +5178,14 @@
     },
     "eventsLabel": "Send when",
     "failedCount": "{count} failed delivery | {count} failed deliveries",
+    "filterRepair": "Repair filter",
+    "filterUnreadableBody": "Until it is repaired, this webhook sends nothing. Repairing replaces it with the filter set below, which starts out unrestricted.",
+    "filterUnreadableShort": "filter unreadable, nothing is sent",
+    "filterUnreadableTitle": "The saved filter cannot be read",
     "filtered": "filtered",
+    "folderMissing": "A folder that no longer exists",
+    "foldersHint": "Leave all unchecked for every folder.",
+    "foldersLabel": "Only these folders",
     "historyEmpty": "Nothing sent yet.",
     "historyLabel": "Recent deliveries",
     "includePreview": "Include the text preview of new messages",

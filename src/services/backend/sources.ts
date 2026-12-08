@@ -32,6 +32,7 @@ export type BackendWebhookDelivery = WireWebhookDeliveryDto;
 export interface BackendWebhookFilter {
   account_ids: string[];
   senders: string[];
+  folders: string[];
 }
 
 export type SourceCapabilities = WireSourceCapabilities;

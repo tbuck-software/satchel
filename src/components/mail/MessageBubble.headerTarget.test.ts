@@ -128,3 +128,24 @@ describe('the message header on the desktop', () => {
     expect(wrapper.get('.message-collapse-toggle').attributes('aria-label')).toBe('Expand message');
   });
 });
+
+describe('the header of a feed article', () => {
+  it('shows the author as plain text, with no sender details to open', async () => {
+    wrapper = render({
+      message: {
+        ...message(),
+        from: { name: 'Jane Writer', email: '' },
+        to: [],
+        sourceKind: 'rss',
+      },
+      canReply: false,
+    });
+    await flushPromises();
+
+    expect(wrapper.find('.sender-name-text').text()).toBe('Jane Writer');
+    expect(wrapper.find('button.sender-name-trigger').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('rss:src');
+    expect(wrapper.text()).not.toContain('you@satchel.local');
+  });
+});
+

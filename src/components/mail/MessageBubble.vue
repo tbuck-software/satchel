@@ -193,7 +193,7 @@ const spoofingWarning = computed(() =>
       }),
 );
 /** A feed article or hook item: no sender address, no recipients, no mail security. */
-const isSourceItem = computed(() => Boolean(props.message.sourcePayload));
+const isSourceItem = computed(() => Boolean(props.message.sourcePayload || props.message.sourceKind));
 const bodyLoaded = computed(() => props.message.bodyLoaded !== false);
 const showBodySkeleton = ref(false);
 let bodySkeletonTimer: ReturnType<typeof setTimeout> | undefined;
@@ -599,7 +599,10 @@ function openSenderDetails() {
             :draggable="canDragMessage"
             @dragstart="onMessageDragStart"
           >
+            <!-- An article's author is just a name: no address or details to open. -->
+            <span v-if="isSourceItem" class="sender-name-text text-md font-semibold text-primary">{{ senderName }}</span>
             <AppButton
+              v-else
               class="sender-identity-trigger sender-name-trigger text-md font-semibold text-primary"
               :aria-label="$t('mail.recipients.showSenderDetails', { name: senderName })"
               :draggable="!ui.isMobile && Boolean(props.message.from.email)"

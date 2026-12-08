@@ -1760,6 +1760,7 @@
       "all": "Alle Feeds"
     },
     "neverFetched": "Noch nicht abgerufen",
+    "noArticlesYet": "Noch keine Artikel. Neue erscheinen hier, sobald der Feed etwas veröffentlicht.",
     "notify": "Bei neuen Artikeln benachrichtigen",
     "notifyTag": "benachrichtigt",
     "opml": {
@@ -1770,6 +1771,16 @@
       "import": "OPML importieren",
       "importFailed": "Import fehlgeschlagen: {error}",
       "imported": "{created} Feeds importiert, {skipped} übersprungen, {errors} fehlgeschlagen."
+    },
+    "others": {
+      "description": "Skript- und Eingangs-Webhook-Quellen aus früheren Versionen. Sie funktionieren weiter; entferne die, die du nicht mehr brauchst.",
+      "kindScript": "Skript-Quelle",
+      "kindWebhook": "Eingangs-Webhook-Quelle",
+      "removeBody": "Die Einträge verschwinden aus Satchel. Was dorthin sendet, bekommt ab jetzt einen Fehler.",
+      "removeConfirm": "Quelle entfernen",
+      "removeTitle": "{name} entfernen?",
+      "removed": "{name} entfernt.",
+      "title": "Weitere Quellen"
     },
     "pause": "Diesen Feed pausieren",
     "paused": "pausiert",
@@ -5167,7 +5178,14 @@
     },
     "eventsLabel": "Senden, wenn",
     "failedCount": "{count} fehlgeschlagene Zustellung | {count} fehlgeschlagene Zustellungen",
+    "filterRepair": "Filter reparieren",
+    "filterUnreadableBody": "Solange er nicht repariert ist, sendet dieser Webhook nichts. Das Reparieren ersetzt ihn durch den Filter unten, der zunächst nichts einschränkt.",
+    "filterUnreadableShort": "Filter unlesbar, nichts wird gesendet",
+    "filterUnreadableTitle": "Der gespeicherte Filter lässt sich nicht lesen",
     "filtered": "gefiltert",
+    "folderMissing": "Ein Ordner, den es nicht mehr gibt",
+    "foldersHint": "Ohne Auswahl gelten alle Ordner.",
+    "foldersLabel": "Nur diese Ordner",
     "historyEmpty": "Noch nichts gesendet.",
     "historyLabel": "Letzte Zustellungen",
     "includePreview": "Textvorschau neuer Nachrichten mitsenden",
