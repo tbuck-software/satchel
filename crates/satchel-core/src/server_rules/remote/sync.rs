@@ -537,12 +537,12 @@ pub async fn reconcile(
         }
     }
 
-    // A create whose answer was lost is never taken up by guessing. Any rule
-    // that appeared since the attempt, whatever it says, leaves the question
-    // to the person (release or retry): it may be somebody else's. Only an
-    // attempt after which nothing new appeared is dropped and made again.
+    // An attempt that is still open is ambiguous (timeout, 5xx, lost answer,
+    // an id we cannot use): the request may still land later. Whatever the
+    // list shows now, it is never resent or adopted by itself; the person
+    // releases it or retries, knowing a duplicate is possible.
     for rule_id in links.keys().cloned().collect::<Vec<_>>() {
-        let Some(link) = links.get(&rule_id) else {
+        let Some(link) = links.get_mut(&rule_id) else {
             continue;
         };
         if link.remote_id.is_some()
@@ -551,25 +551,7 @@ pub async fn reconcile(
         {
             continue;
         }
-        let before: BTreeSet<String> = link.attempt_ids().into_iter().collect();
-        let claimed: BTreeSet<&str> = links
-            .values()
-            .filter_map(|other| other.remote_id.as_deref())
-            .collect();
-        let appeared = remote.iter().any(|rule| {
-            !before.contains(&rule.id)
-                && !claimed.contains(rule.id.as_str())
-                && !deleted.contains(&rule.id)
-        });
-        let Some(link) = links.get_mut(&rule_id) else {
-            continue;
-        };
-        if appeared {
-            link.conflict = Some(CONFLICT_UNRESOLVED.into());
-        } else {
-            link.end_attempt();
-            link.conflict = None;
-        }
+        link.conflict = Some(CONFLICT_UNRESOLVED.into());
         put(pool, link).await?;
     }
 
@@ -749,6 +731,10 @@ pub async fn reconcile(
                 partial_error.get_or_insert(error_key(&error));
             }
             Err(error) => {
+                // A definite refusal created nothing; anything else may still land.
+                if error.is_permanent() {
+                    link.end_attempt();
+                }
                 link.last_error = Some(error_key(&error));
                 put(pool, &mut link).await?;
                 links.insert(item.rule_id.clone(), link);

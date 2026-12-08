@@ -494,19 +494,49 @@ async fn turning_off_after_a_lost_create_keeps_the_question_open_and_deletes_not
 }
 
 #[tokio::test]
-async fn an_attempt_that_never_landed_is_dropped_when_turning_off() {
+async fn an_ambiguous_failure_is_unresolved_even_when_nothing_new_shows() {
     let pool = pool().await;
     add_rule(&pool, "r1", from(A), &["mark_read"]).await;
     turn_on(&pool).await;
     let api = FakeApi::default();
+    // A timeout: the request may still be on its way.
     *api.create_error.lock().unwrap() = Some(SyncError::Transient("timeout".into()));
     assert!(run(&pool, &api).await.is_err());
     assert!(links(&pool).await[0].has_attempt());
 
+    run(&pool, &api).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+    assert_eq!(api.count("create"), 1, "not resent by itself");
+
+    // Turning off keeps the question open; Retry is the person's call.
     set_enabled(&pool, false).await;
     run(&pool, &api).await.unwrap();
-    assert_eq!(api.count("create"), 1);
-    assert!(links(&pool).await.is_empty());
+    assert!(links(&pool).await[0].holds_copy());
+    set_enabled(&pool, true).await;
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(
+        store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Retry)
+            .await
+            .unwrap()
+    );
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+}
+
+#[tokio::test]
+async fn a_definite_refusal_may_be_resent_normally() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.create_error.lock().unwrap() =
+        Some(SyncError::Permanent("gmail filter create 400".into()));
+    assert!(run(&pool, &api).await.is_err());
+    assert!(!links(&pool).await[0].has_attempt());
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+    assert_eq!(links(&pool).await[0].remote_id.as_deref(), Some("F1"));
 }
 
 #[tokio::test]
