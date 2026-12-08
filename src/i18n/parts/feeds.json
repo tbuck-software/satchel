@@ -230,7 +230,7 @@
       "noArticlesYet": "Noch keine Artikel. Neue erscheinen hier, sobald der Feed etwas veröffentlicht.",
       "others": {
         "title": "Weitere Quellen",
-        "description": "Skript- und Eingangs-Webhook-Quellen aus früheren Versionen. Sie funktionieren weiter; entferne die, die du nicht mehr brauchst.",
+        "description": "Skript- und Eingangs-Webhook-Quellen aus früheren Versionen laufen weiter. Entferne die, die du nicht mehr brauchst.",
         "kindScript": "Skript-Quelle",
         "kindWebhook": "Eingangs-Webhook-Quelle",
         "removeTitle": "{name} entfernen?",

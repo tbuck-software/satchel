@@ -1773,7 +1773,7 @@
       "imported": "{created} Feeds importiert, {skipped} übersprungen, {errors} fehlgeschlagen."
     },
     "others": {
-      "description": "Skript- und Eingangs-Webhook-Quellen aus früheren Versionen. Sie funktionieren weiter; entferne die, die du nicht mehr brauchst.",
+      "description": "Skript- und Eingangs-Webhook-Quellen aus früheren Versionen laufen weiter. Entferne die, die du nicht mehr brauchst.",
       "kindScript": "Skript-Quelle",
       "kindWebhook": "Eingangs-Webhook-Quelle",
       "removeBody": "Die Einträge verschwinden aus Satchel. Was dorthin sendet, bekommt ab jetzt einen Fehler.",

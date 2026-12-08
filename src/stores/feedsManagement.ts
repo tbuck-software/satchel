@@ -1,16 +1,13 @@
+import { backendListSources, type BackendFeedPreview, type BackendSource, type OpmlImportSummary } from '@/services/backend';
 import {
   backendCreateSource,
   backendDeleteSource,
   backendExportOpml,
   backendImportOpml,
-  backendListSources,
   backendPollSource,
   backendPreviewFeed,
   backendUpdateSource,
-  type BackendFeedPreview,
-  type BackendSource,
-  type OpmlImportSummary,
-} from '@/services/backend';
+} from '@/services/backend/sourcesAdmin';
 import { useFeedsStore } from './feeds';
 
 export type FeedPatch = Omit<Parameters<typeof backendUpdateSource>[0], 'id'>;

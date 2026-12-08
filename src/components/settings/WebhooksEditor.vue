@@ -11,17 +11,20 @@ import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
 import {
   backendCommandsAvailable,
+  backendListMailboxes,
+  type BackendMailbox,
+  type BackendWebhook,
+  type BackendWebhookDelivery,
+} from '@/services/backend';
+import {
   backendDeleteWebhook,
   backendListWebhookDeliveries,
   backendListWebhooks,
   backendTestWebhook,
   backendUpsertWebhook,
-  type BackendWebhook,
-  type BackendWebhookDelivery,
-} from '@/services/backend';
+} from '@/services/backend/webhooksAdmin';
 import { writeClipboardText } from '@/services/clipboard';
 import { useAccountsStore } from '@/stores/accounts';
-import { useMailboxesStore } from '@/stores/mailboxes';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { formatMoment } from '@/utils/listTime';
 import { generateWebhookSecret } from '@/utils/webhookSecret';
@@ -34,10 +37,11 @@ const { t } = useI18n();
 const { ask } = useConfirm();
 const toast = useToast();
 const accounts = useAccountsStore();
-const mailboxes = useMailboxesStore();
 
 const EVENT_NAMES = ['message.received', 'thread.updated'] as const;
 
+/** Read here rather than through the mailbox store, which would split that store out of the startup chunk. */
+const mailboxes = ref<BackendMailbox[]>([]);
 const webhooks = ref<BackendWebhook[]>([]);
 const history = ref<BackendWebhookDelivery[]>([]);
 /** `''` is a new webhook; otherwise the id being edited; `null` is no editor. */
@@ -259,7 +263,7 @@ function toggleFolder(id: string, on: boolean) {
 
 /** Folders the user can pick, plus stored ids that no longer exist so they stay visible. */
 const folderChoices = computed(() => {
-  const known = mailboxes.mailboxes
+  const known = mailboxes.value
     .filter((box) => box.mailbox_type !== 'aside')
     .map((box) => ({
       id: box.id,
@@ -394,7 +398,9 @@ function repairFilter() {
 
 onMounted(() => {
   void load();
-  if (backendCommandsAvailable()) void mailboxes.load();
+  if (backendCommandsAvailable()) {
+    backendListMailboxes().then((rows) => { mailboxes.value = rows; }, () => { mailboxes.value = []; });
+  }
 });
 </script>
 

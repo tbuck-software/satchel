@@ -21,6 +21,7 @@ const backend = vi.hoisted(() => ({
 const toast = vi.hoisted(() => ({ info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
 
 vi.mock('@/services/backend', () => backend);
+vi.mock('@/services/backend/sourcesAdmin', () => backend);
 vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ load: vi.fn(async () => undefined) }) }));
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({ load: vi.fn(async () => undefined) }) }));

@@ -137,6 +137,12 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * recovery can raise at any time (write failed, permission, not found, too
  * large) ship in the startup catalogue; dialog-only ones load with their
  * dialog. 221.8 → 222.0 KiB. The card code itself stays in lazy chunks.
+ * Feeds, since 2026-12-08: the Feeds list view (sidebar rows, the
+ * `feeds` mail view, the delivery rule in the thread filter, source kind in
+ * message previews) and the backend.* error keys of feeds and webhooks;
+ * 222.0 → 222.6 KiB. Subscribing, editing, OPML and the webhook calls stay out
+ * of startup (feedsManagement, sourcesAdmin and webhooksAdmin are not in the
+ * backend barrel; src/stores/feeds.startup.test.ts guards it).
  * Main 224 KiB since 2026-12-08: the PGP sender checks ship their backend.*
  * error messages in the startup catalogue and the backend client gains two
  * identity commands; 222.0 → 223.5 KiB, German catalogue 35.7 KiB. */

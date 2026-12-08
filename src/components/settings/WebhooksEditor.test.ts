@@ -8,6 +8,7 @@ const backend = vi.hoisted(() => ({
   backendCommandsAvailable: vi.fn(() => true),
   backendErrorKey: vi.fn(() => null),
   backendDeleteWebhook: vi.fn(),
+  backendListMailboxes: vi.fn(async (): Promise<unknown[]> => []),
   backendListWebhooks: vi.fn(async (): Promise<unknown[]> => []),
   backendListWebhookDeliveries: vi.fn(async (): Promise<unknown[]> => []),
   backendTestWebhook: vi.fn(async () => undefined),
@@ -22,12 +23,12 @@ const toast = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/backend', () => backend);
+vi.mock('@/services/backend/webhooksAdmin', () => backend);
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ emailAccounts: [] }) }));
 const mailboxRows = vi.hoisted(() => [
   { id: 'fld-inbox', account_id: 'a', account_email: 'a@example.test', name: 'INBOX', mailbox_type: 'inbox', thread_count: 0, unread_count: 0 },
   { id: 'fld-work', account_id: 'a', account_email: 'a@example.test', name: 'Work', mailbox_type: 'custom', thread_count: 0, unread_count: 0 },
 ]);
-vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => ({ mailboxes: mailboxRows, load: vi.fn(async () => undefined) }) }));
 vi.mock('@/services/clipboard', () => ({ writeClipboardText: vi.fn(async () => undefined) }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
 
@@ -75,6 +76,7 @@ describe('webhooks settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     backend.backendDeleteWebhook.mockResolvedValue(undefined);
+    backend.backendListMailboxes.mockResolvedValue(mailboxRows);
     backend.backendUpsertWebhook.mockResolvedValue(webhook());
   });
 

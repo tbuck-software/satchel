@@ -28,6 +28,12 @@ describe('feed store split', () => {
     }
   });
 
+  it('keeps the admin calls out of the backend barrel, which the startup graph reaches', () => {
+    const barrel = readFileSync(join(root, 'services/backend/index.ts'), 'utf8');
+    expect(barrel).not.toContain('sourcesAdmin');
+    expect(barrel).not.toContain('webhooksAdmin');
+  });
+
   it('lets only the Feeds settings page import the management module', () => {
     const importers = sources(root)
       .filter((file) => /stores\/feedsManagement['"]/.test(readFileSync(file, 'utf8')))
