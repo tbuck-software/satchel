@@ -33,6 +33,7 @@ const GROUPWARE_CALENDAR_SYNC_ERROR_KEY: &str = "backend.errors.groupwareCalenda
 const GROUPWARE_CONTACT_SYNC_ERROR_KEY: &str = "backend.errors.groupwareContactSyncFailed";
 const GROUPWARE_TASK_SYNC_ERROR_KEY: &str = "backend.errors.groupwareTaskSyncFailed";
 
+pub mod contacts;
 pub mod tasks;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -483,10 +484,12 @@ async fn sync_carddav(
     let collections = discover_collections(client, config, DavKind::AddressBook).await?;
     let mut synced = 0;
     let mut address_book = Vec::new();
+    let mut cards = Vec::new();
     for collection in &collections {
-        let vcards = fetch_addressbook_vcards(client, config, collection).await?;
-        for vcard in &vcards {
-            let parsed = parse_vcard(vcard);
+        let entries = fetch_addressbook_vcards(client, config, collection).await?;
+        cards.extend(entries.iter().filter_map(contacts::entry_to_card));
+        for entry in &entries {
+            let parsed = parse_vcard(&entry.data);
             address_book.extend(parsed.emails.iter().cloned());
             for email in parsed.emails {
                 if upsert_carddav_contact(
@@ -501,6 +504,17 @@ async fn sync_carddav(
                 }
             }
         }
+    }
+    // Every collection was read: the cards replace the previous ones too.
+    if let Err(error) = crate::contact_cards::sync::apply_pull(
+        pool,
+        account_id,
+        crate::contact_cards::CardProvider::Carddav,
+        cards,
+    )
+    .await
+    {
+        tracing::warn!(error = ?error, "CardDAV card persistence failed");
     }
     // Every collection was read: the list replaces the previous one, so a
     // contact deleted on the server stops making its sender known.
@@ -525,7 +539,7 @@ async fn fetch_addressbook_vcards(
     client: &reqwest::Client,
     config: &DavConfig,
     collection: &DavCollection,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<contacts::CardEntry>, String> {
     let report = Method::from_bytes(b"REPORT").unwrap();
     if let Ok(xml) = dav_xml_request(
         client,
@@ -537,7 +551,7 @@ async fn fetch_addressbook_vcards(
     )
     .await
     {
-        return Ok(extract_address_data(&xml));
+        return Ok(contacts::extract_entries(&xml, &collection.href));
     }
     if let Ok(xml) = dav_xml_request(
         client,
@@ -549,7 +563,7 @@ async fn fetch_addressbook_vcards(
     )
     .await
     {
-        return Ok(extract_address_data(&xml));
+        return Ok(contacts::extract_entries(&xml, &collection.href));
     }
     fetch_vcards_via_multiget(client, config, collection).await
 }
@@ -558,7 +572,7 @@ async fn fetch_vcards_via_multiget(
     client: &reqwest::Client,
     config: &DavConfig,
     collection: &DavCollection,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<contacts::CardEntry>, String> {
     let propfind = Method::from_bytes(b"PROPFIND").unwrap();
     let listing = dav_xml_request(
         client,
@@ -596,7 +610,7 @@ async fn fetch_vcards_via_multiget(
             &addressbook_multiget_body(chunk),
         )
         .await?;
-        vcards.extend(extract_address_data(&xml));
+        vcards.extend(contacts::extract_entries(&xml, &collection.href));
     }
     Ok(vcards)
 }
@@ -614,13 +628,6 @@ fn addressbook_multiget_body(hrefs: &[Url]) -> String {
     }
     body.push_str("\n</c:addressbook-multiget>");
     body
-}
-
-fn extract_address_data(xml: &str) -> Vec<String> {
-    xml_elements(xml, "response")
-        .into_iter()
-        .filter_map(|response| xml_text(&response, "address-data"))
-        .collect()
 }
 
 async fn upsert_carddav_contact(

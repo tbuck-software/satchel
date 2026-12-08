@@ -27,6 +27,8 @@ pub struct ContactRecord {
     pub frequency: i64,
     pub last_contacted: Option<String>,
     pub notes: Option<String>,
+    /// The address-book card this address belongs to, if any.
+    pub card_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -127,7 +129,7 @@ impl From<sqlx::Error> for ContactError {
     }
 }
 
-const CONTACT_SELECT: &str = "SELECT id, email, display_name, avatar_url, avatar_source, avatar_locked, avatar_updated_at, frequency, last_contacted, notes, created_at, updated_at FROM contacts";
+const CONTACT_SELECT: &str = "SELECT id, email, display_name, avatar_url, avatar_source, avatar_locked, avatar_updated_at, frequency, last_contacted, notes, card_id, created_at, updated_at FROM contacts";
 
 /// Owns local contact records and all contact-specific persistence policy.
 pub struct ContactRepository<'a> {

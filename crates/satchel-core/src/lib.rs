@@ -21,6 +21,7 @@ pub mod autocrypt;
 pub mod backup;
 pub mod calendar;
 pub mod chat;
+pub mod contact_cards;
 pub mod credentials_reset;
 pub mod db;
 pub mod drafts;
