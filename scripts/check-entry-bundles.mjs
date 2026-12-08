@@ -132,9 +132,13 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * main 219.7 → 220.2, viewer 130.8 → 133.0 KiB. No application code moved.
  * Main 222 KiB since 2026-12-08: the thread store keeps list reads from
  * publishing rows a local write changed meanwhile (per-row generations,
- * fetch ordering, Undo restore retry); 220.6 → 221.8 KiB. */
+ * fetch ordering, Undo restore retry); 220.6 → 221.8 KiB.
+ * Main 222.5 KiB since 2026-12-08: contact cards ship 13 command-error
+ * messages in the startup catalogue (every backend.* key does, and the
+ * profile sheet that raises them also opens from the mail views);
+ * 221.8 → 222.1 KiB. The card code itself stays in lazy chunks. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 222 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'index.html': { entryGzip: 108 * 1024, initialGzip: 222.5 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
   'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
