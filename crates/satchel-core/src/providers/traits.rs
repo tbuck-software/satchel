@@ -64,6 +64,81 @@ pub fn normalize_list_id(value: &str) -> Option<String> {
     (!inner.is_empty() && inner.len() <= 255).then_some(inner)
 }
 
+/// The number of mailboxes in a From header value (groups count their members).
+/// `None` when it cannot be counted with confidence: nothing in it, or a part
+/// that is not an address.
+pub fn from_mailbox_count(raw: &str) -> Option<i64> {
+    let (mut count, mut seen_text) = (0i64, false);
+    let (mut quoted, mut angle, mut comment) = (false, false, 0u32);
+    let mut escaped = false;
+    let mut segment_has_at = false;
+    let finish = |has_at: &mut bool, text: &mut bool, count: &mut i64| -> bool {
+        let ok = !*text || *has_at;
+        if *text && *has_at {
+            *count += 1;
+        }
+        *has_at = false;
+        *text = false;
+        ok
+    };
+    for c in raw.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if comment > 0 {
+            match c {
+                '\\' => escaped = true,
+                '(' => comment += 1,
+                ')' => comment -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        if quoted {
+            match c {
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => {}
+            }
+            seen_text = true;
+            continue;
+        }
+        match c {
+            '"' => {
+                quoted = true;
+                seen_text = true;
+            }
+            '(' => comment = 1,
+            '<' => {
+                angle = true;
+                seen_text = true;
+            }
+            '>' => angle = false,
+            '@' => {
+                segment_has_at = true;
+                seen_text = true;
+            }
+            // A group name ends at its colon; it is not a mailbox.
+            ':' if !angle => {
+                seen_text = false;
+                segment_has_at = false;
+            }
+            ',' | ';' if !angle => {
+                if !finish(&mut segment_has_at, &mut seen_text, &mut count) {
+                    return None;
+                }
+            }
+            c if !c.is_whitespace() => seen_text = true,
+            _ => {}
+        }
+    }
+    if !finish(&mut segment_has_at, &mut seen_text, &mut count) || quoted || angle {
+        return None;
+    }
+    (count > 0).then_some(count)
+}
+
 /// The normalized `List-Id` of a raw header block.
 pub fn list_id_from_headers(headers: &str) -> Option<String> {
     super::imap::parse_header_value(headers, "List-Id")
@@ -149,6 +224,10 @@ pub struct MessageEnvelope {
     /// The mailing list's `List-Id` (RFC 2919), reduced by `normalize_list_id`.
     #[serde(default)]
     pub list_id: Option<String>,
+    /// How many mailboxes the From header named (`from_mailbox_count`); `None`
+    /// when it could not be counted. Providers store only the first address.
+    #[serde(default)]
+    pub from_mailbox_count: Option<i64>,
     /// The size the provider reports for the whole message, when it does so
     /// without an extra request. Search sizes fall back on it.
     #[serde(default)]
@@ -726,7 +805,23 @@ pub enum IdleEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_authentication_results, trusted_authentication_results};
+    use super::{from_mailbox_count, parse_authentication_results, trusted_authentication_results};
+
+    #[test]
+    fn counts_the_mailboxes_of_a_from_header() {
+        for (raw, want) in [
+            ("ann@x.test", Some(1)),
+            ("\"Doe, Ann\" <ann@x.test>", Some(1)),
+            ("Ann (a, b) <ann@x.test>", Some(1)),
+            ("Ann <ann@x.test>, Bob <bob@x.test>", Some(2)),
+            ("Team: ann@x.test, bob@x.test;", Some(2)),
+            ("Alice Example", None),
+            ("", None),
+            ("\"unbalanced <a@x.test>", None),
+        ] {
+            assert_eq!(from_mailbox_count(raw), want, "{raw}");
+        }
+    }
 
     #[test]
     fn rejects_sender_authentication_results_and_unknown_receivers() {

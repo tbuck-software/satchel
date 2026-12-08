@@ -5818,6 +5818,9 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
         list_unsubscribe_post,
         list_id,
         provider_size: entry.size.map(i64::from),
+        from_mailbox_count: parse_header_value(&header, "From")
+            .as_deref()
+            .and_then(crate::providers::traits::from_mailbox_count),
         auth_spf,
         auth_dkim,
         auth_dmarc,
@@ -5848,6 +5851,24 @@ fn strip_parenthesized_comments(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_two_author_from_header_is_counted_through_the_ingest_expression() {
+        let count = |header: &str| {
+            super::parse_header_value(header, "From")
+                .as_deref()
+                .and_then(crate::providers::traits::from_mailbox_count)
+        };
+        assert_eq!(
+            count("Subject: s\r\nFrom: Ann <ann@x.test>, Bob <bob@x.test>\r\n"),
+            Some(2)
+        );
+        assert_eq!(
+            count("Subject: s\r\nFrom: =?utf-8?Q?Ann?= <ann@x.test>\r\n"),
+            Some(1)
+        );
+        assert_eq!(count("Subject: s\r\n"), None);
+    }
+
     #[test]
     fn runtime_config_debug_hides_the_password() {
         let config: super::FlatImapConfig =

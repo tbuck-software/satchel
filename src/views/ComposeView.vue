@@ -919,6 +919,7 @@ async function initializeThreadContext() {
   cc.value = prefill.cc;
   showCcBcc.value = prefill.cc.length > 0;
   replyToMessageId.value = prefill.replyToMessageId;
+  if (prefill.targetMissing) toast.info(t('app.notifications.mailGone'));
   appendThreadBody(prefill);
 }
 

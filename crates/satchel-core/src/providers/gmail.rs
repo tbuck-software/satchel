@@ -2810,6 +2810,7 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
         list_unsubscribe_post,
         list_id,
         provider_size,
+        from_mailbox_count: crate::providers::traits::from_mailbox_count(&from_raw),
         auth_spf,
         auth_dkim,
         auth_dmarc,

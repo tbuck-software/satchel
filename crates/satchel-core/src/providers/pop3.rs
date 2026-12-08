@@ -673,6 +673,9 @@ fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelop
             .as_deref()
             .and_then(crate::providers::traits::normalize_list_id),
         provider_size: i64::try_from(message_len).ok(),
+        from_mailbox_count: parse_header_value(&header, "From")
+            .as_deref()
+            .and_then(crate::providers::traits::from_mailbox_count),
         auth_spf: auth_results.as_ref().and_then(|results| results.0.clone()),
         auth_dkim: auth_results.as_ref().and_then(|results| results.1.clone()),
         auth_dmarc: auth_results.as_ref().and_then(|results| results.2.clone()),

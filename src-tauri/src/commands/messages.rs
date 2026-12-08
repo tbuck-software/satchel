@@ -2409,6 +2409,33 @@ pub(crate) async fn send_message_inner(
     mode: SendMode,
     expected_revision: Option<i64>,
 ) -> CommandResult<SendMessageResult> {
+    send_message_tracked(
+        app,
+        state,
+        pool,
+        account_id,
+        input,
+        mode,
+        expected_revision,
+        &mut None,
+    )
+    .await
+}
+
+/// Like [`send_message_inner`], and says which Outbox item this very attempt
+/// created: `enqueued` is set the moment the send is in the queue, even if the
+/// call then returns an error. Callers that recover from a failure use that id
+/// and nothing else.
+pub(crate) async fn send_message_tracked(
+    app: tauri::AppHandle,
+    state: &AppState,
+    pool: &SqlitePool,
+    account_id: String,
+    input: OutgoingMessageInput,
+    mode: SendMode,
+    expected_revision: Option<i64>,
+    enqueued: &mut Option<String>,
+) -> CommandResult<SendMessageResult> {
     let mut input = input;
     // Only Satchel's own sends (a rule's forward) are automatic.
     input.auto_submitted = None;
@@ -2455,6 +2482,7 @@ pub(crate) async fn send_message_inner(
     )
     .await
     .map_err(CommandError::from)?;
+    *enqueued = Some(queued_id.clone());
 
     if let Some(when) = scheduled_for {
         let event_name = if undo_delay_active {

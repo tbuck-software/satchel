@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 use tauri::AppHandle;
 
 use crate::commands::messages::{
-    parse_address_json, send_message_inner, OutgoingMessageInput, SendMode,
+    parse_address_json, send_message_tracked, OutgoingMessageInput, SendMode,
 };
 
 /// The notification a reply answers: the thread and account it displayed.
@@ -26,13 +26,18 @@ pub(crate) struct ReplyBinding {
     pub thread_id: String,
     /// Absent on banners delivered before the account travelled in `userInfo`.
     pub account_id: Option<String>,
-    /// The normalized address the banner promised to send to. A reply goes out
+    /// The address the banner promised to send to: local part as written, domain lower-cased. A reply goes out
     /// only if it still resolves to exactly this one.
     pub target: Option<String>,
 }
 
 pub(crate) fn normalize_target(address: &str) -> String {
-    address.trim().to_ascii_lowercase()
+    // The local part is case-sensitive in principle: keep it, fold the domain.
+    let address = address.trim();
+    match address.rsplit_once('@') {
+        Some((local, domain)) => format!("{local}@{}", domain.to_ascii_lowercase()),
+        None => address.to_string(),
+    }
 }
 
 /// What a banner's Reply button does.
@@ -118,6 +123,7 @@ struct TargetRow {
     subject: Option<String>,
     from_address: String,
     reply_to: Option<String>,
+    from_mailbox_count: Option<i64>,
 }
 
 /// Every address the user owns, across all accounts and aliases.
@@ -153,7 +159,7 @@ fn pick_target(reply_to: Option<&str>, from: &str, own: &[String]) -> Option<Str
 
 async fn resolve(pool: &SqlitePool, message_id: &str) -> Result<Resolved, String> {
     let row = sqlx::query_as::<_, TargetRow>(
-        "SELECT account_id, thread_id, subject, from_address, reply_to
+        "SELECT account_id, thread_id, subject, from_address, reply_to, from_mailbox_count
          FROM messages WHERE id = ? LIMIT 1",
     )
     .bind(message_id)
@@ -200,6 +206,8 @@ async fn resolve(pool: &SqlitePool, message_id: &str) -> Result<Resolved, String
     // alias with an external Reply-To, or a From without a mailbox, is not a
     // person the banner may answer.
     let safe = target.is_some()
+        // Providers keep only the first From address: it must have been the only one.
+        && row.from_mailbox_count == Some(1)
         && is_external_mailbox(&row.from_address, &own)
         && message_list_status(pool, message_id).await? == ListStatus::NotList;
     Ok(resolved(
@@ -293,8 +301,9 @@ pub(crate) async fn plan_reply(
         draft.to.clear();
     }
     let send = match (resolved.safety, resolved.target) {
-        (Safety::Safe, Some(target)) if !target_changed => Some(Box::new(OutgoingMessageInput {
-            to: vec![target],
+        (Safety::Safe, Some(_)) if !target_changed => Some(Box::new(OutgoingMessageInput {
+            // Exactly the spelling the banner promised.
+            to: vec![promised.unwrap_or_default().to_string()],
             subject,
             body,
             thread_id: Some(resolved.thread_id),
@@ -405,41 +414,18 @@ pub(crate) async fn fallback_draft(
     .map_err(|error| format!("build reply draft: {error}"))
 }
 
-/// Whether a send for this reply reached the outbox since `started`.
-async fn reply_in_outbox(
-    pool: &SqlitePool,
-    account_id: &str,
-    message_id: &str,
-    started: &str,
-) -> bool {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sync_queue
-         WHERE account_id = ? AND action_type = ?
-           AND julianday(created_at) >= julianday(?)
-           AND json_extract(payload, '$.input.reply_to_message_id') = ?)",
-    )
-    .bind(account_id)
-    .bind(satchel_core::sync::queue::ACTION_SEND_MESSAGE)
-    .bind(started)
-    .bind(message_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(true)
-}
-
-/// A send that returned an error: if it had already created an Outbox item,
-/// that item is the recovery copy and a draft would be a second chance to
-/// send; otherwise nothing exists yet and the text becomes a draft. An
-/// unreadable queue counts as "enqueued", the safe side of a double send.
+/// A send that returned an error: if this attempt had already created an
+/// Outbox item (`enqueued`, its own queue id), that item is the recovery copy
+/// and a draft would be a second chance to send; otherwise nothing exists yet
+/// and the text becomes a draft.
 pub(crate) async fn settle_unsent(
     pool: &SqlitePool,
     queue: &satchel_core::sync::queue::SyncQueue,
     plan: &ReplyPlan,
-    message_id: &str,
+    enqueued: Option<String>,
     thread_id: String,
-    started: &str,
 ) -> Result<ReplyOutcome, String> {
-    if reply_in_outbox(pool, &plan.account_id, message_id, started).await {
+    if enqueued.is_some() {
         return Ok(ReplyOutcome::InOutbox { thread_id });
     }
     save_reply_draft(pool, queue, &plan.draft).await?;
@@ -468,9 +454,9 @@ pub(crate) async fn deliver_reply(
             return Ok(ReplyOutcome::SavedAsDraft { thread_id });
         }
     };
-    let started = chrono::Utc::now().to_rfc3339();
+    let mut enqueued = None;
     if let Some(input) = plan.send.clone() {
-        match send_message_inner(
+        match send_message_tracked(
             app.clone(),
             state,
             pool,
@@ -478,6 +464,7 @@ pub(crate) async fn deliver_reply(
             *input,
             SendMode::Composer,
             None,
+            &mut enqueued,
         )
         .await
         {
@@ -486,15 +473,7 @@ pub(crate) async fn deliver_reply(
                 tracing::warn!(target: "notify", "quick reply not queued: {}", error.encoded());
             }
         }
-        let outcome = settle_unsent(
-            pool,
-            &state.queue,
-            &plan,
-            &binding.message_id,
-            thread_id,
-            &started,
-        )
-        .await?;
+        let outcome = settle_unsent(pool, &state.queue, &plan, enqueued, thread_id).await?;
         let _ = app.emit("drafts:changed", ());
         return Ok(outcome);
     }
@@ -597,6 +576,7 @@ mod tests {
         headers: Option<&'a str>,
         chat: bool,
         subject: &'a str,
+        from_count: Option<i64>,
     }
 
     impl<'a> Mail<'a> {
@@ -611,6 +591,7 @@ mod tests {
                 headers: Some("Subject: s"),
                 chat: false,
                 subject: "Lunch",
+                from_count: Some(1),
             }
         }
 
@@ -618,8 +599,8 @@ mod tests {
             sqlx::query(
                 "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address,
                                        to_addresses, subject, reply_to, raw_headers, chat_version,
-                                       date, created_at, updated_at)
-                 VALUES (?, ?, 'f', 't', ?, '[]', ?, ?, ?, ?, '', '', '')",
+                                       from_mailbox_count, date, created_at, updated_at)
+                 VALUES (?, ?, 'f', 't', ?, '[]', ?, ?, ?, ?, ?, '', '', '')",
             )
             .bind(self.id)
             .bind(self.account)
@@ -628,6 +609,7 @@ mod tests {
             .bind(self.reply_to)
             .bind(self.headers)
             .bind(self.chat.then_some("1.0"))
+            .bind(self.from_count)
             .execute(pool)
             .await
             .unwrap();
@@ -1026,6 +1008,70 @@ mod tests {
         assert!(old.send.is_none());
     }
 
+    /// Only the domain is case-insensitive: `Sales@` and `sales@` may be
+    /// different mailboxes, so a case-only change sends nothing.
+    #[tokio::test]
+    async fn a_case_only_local_part_change_sends_nothing() {
+        let pool = pool().await;
+        Mail {
+            from: "Sales@Example.Test",
+            ..Mail::new("m")
+        }
+        .insert(&pool)
+        .await;
+        let banner = posted(&pool, "m").await;
+        assert_eq!(banner.target.as_deref(), Some("Sales@example.test"));
+        // The bound spelling is what goes out.
+        let plan = plan_reply(&pool, &banner, "ok", "Reply").await.unwrap();
+        let out = sent(plan);
+        assert_eq!(out.to, vec!["Sales@example.test".to_string()]);
+        // A different domain case alone is still the same recipient.
+        sqlx::query("UPDATE messages SET from_address = 'Sales@EXAMPLE.test' WHERE id = 'm'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(plan_reply(&pool, &banner, "ok", "Reply")
+            .await
+            .unwrap()
+            .send
+            .is_some());
+        sqlx::query("UPDATE messages SET from_address = 'sales@example.test' WHERE id = 'm'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let changed = plan_reply(&pool, &banner, "ok", "Reply").await.unwrap();
+        assert!(changed.send.is_none());
+        assert!(changed.draft.to.is_empty());
+        // A banner posted with a lowercased target before this change.
+        let old = ReplyBinding {
+            target: Some("sales@example.test".into()),
+            ..binding("m")
+        };
+        sqlx::query("UPDATE messages SET from_address = 'Sales@example.test' WHERE id = 'm'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let old = plan_reply(&pool, &old, "ok", "Reply").await.unwrap();
+        assert!(old.send.is_none());
+        assert!(old.draft.to.is_empty());
+    }
+
+    #[tokio::test]
+    async fn inline_reply_needs_exactly_one_known_from_mailbox() {
+        let pool = pool().await;
+        for (id, count, want) in [
+            ("one", Some(1), BannerReply::Direct),
+            ("unknown", None, BannerReply::Composer),
+            ("two", Some(2), BannerReply::Composer),
+        ] {
+            let mail = Mail {
+                from_count: count,
+                ..Mail::new(id)
+            };
+            assert_eq!(mode(&pool, mail).await, want, "{id}");
+        }
+    }
+
     #[tokio::test]
     async fn a_deleted_message_still_keeps_the_text_as_a_draft() {
         let pool = pool().await;
@@ -1062,17 +1108,28 @@ mod tests {
     }
 
     /// A permanent rejection with undo-send 0 fails after the Outbox item
-    /// exists: that item is the copy, and no draft may be made beside it.
+    /// exists: that item, identified by this attempt's own queue id, is the
+    /// copy, and no draft may be made beside it. Another send of the same
+    /// reply in the queue proves nothing about this attempt.
     #[tokio::test]
-    async fn a_failed_send_that_was_enqueued_makes_no_second_copy() {
+    async fn only_this_attempts_own_outbox_item_prevents_the_draft() {
         let pool = pool().await;
         let queue = satchel_core::sync::queue::SyncQueue::new();
         Mail::new("m").insert(&pool).await;
         let plan = plan(&pool, "m", "hello").await.unwrap();
-        let started = chrono::Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO sync_queue (id, account_id, action_type, payload, status, last_error,
+                                    created_at, updated_at)
+             VALUES ('other', 'a', 'send_message',
+                     '{\"input\":{\"reply_to_message_id\":\"m\"}}', 'failed', '550 rejected',
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
-        // Nothing enqueued (an error before the queue): a draft.
-        let outcome = settle_unsent(&pool, &queue, &plan, "m", "t".into(), &started)
+        // Nothing of this attempt was enqueued: a draft, whatever else is queued.
+        let outcome = settle_unsent(&pool, &queue, &plan, None, "t".into())
             .await
             .unwrap();
         assert_eq!(
@@ -1083,18 +1140,8 @@ mod tests {
         );
         assert_eq!(satchel_core::drafts::list(&pool).await.unwrap().len(), 1);
 
-        // The send was enqueued and then rejected for good.
-        sqlx::query(
-            "INSERT INTO sync_queue (id, account_id, action_type, payload, status, last_error,
-                                    created_at, updated_at)
-             VALUES ('q', 'a', 'send_message',
-                     '{\"input\":{\"reply_to_message_id\":\"m\"}}', 'failed', '550 rejected',
-                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), '')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let outcome = settle_unsent(&pool, &queue, &plan, "m", "t".into(), &started)
+        // This attempt was enqueued and then rejected for good.
+        let outcome = settle_unsent(&pool, &queue, &plan, Some("q-1".into()), "t".into())
             .await
             .unwrap();
         assert_eq!(
