@@ -2374,7 +2374,7 @@ fn provider_date_bounds_keep_the_time_of_day() {
     assert_eq!(remote(q, Graph, "a@b.test", "A", None, false), None);
     assert_eq!(
         remote("plan after:2026-03-01", Graph, "a@b.test", "A", None, false).as_deref(),
-        Some("plan received>=2026-03-01")
+        Some("received>=2026-03-01 plan")
     );
 }
 
