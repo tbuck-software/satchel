@@ -376,7 +376,7 @@ describe('OutboxView', () => {
     expect(harness.outbox!.cancel).not.toHaveBeenCalled();
 
     await rowDiscard.trigger('click');
-    expect(confirm.state.pending?.body).toContain('permanently deletes');
+    expect(confirm.state.pending?.body).toContain('never be filed');
     confirm.answer(true);
     await flushPromises();
     expect(harness.outbox!.cancel).toHaveBeenCalledExactlyOnceWith('held-copy');
