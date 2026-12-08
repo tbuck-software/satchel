@@ -2898,24 +2898,31 @@ impl MailProvider for GmailProvider {
             .filter(|id| !id.trim().is_empty())
             .map(str::to_string)
             .or(discovered_draft_id);
-        let response = send_with_rate_limit_retry(
+        let upload = |draft_id: Option<&str>| {
+            let request = match draft_id {
+                Some(id) => client.put(format!("{}/drafts/{id}", gmail_api_base())),
+                None => client.post(format!("{}/drafts", gmail_api_base())),
+            };
+            request.bearer_auth(&token).json(&payload)
+        };
+        let mut response = send_with_rate_limit_retry(
             &self.request_quota(&token),
-            || {
-                let request = if let Some(id) = effective_draft_id.as_deref() {
-                    client
-                        .put(format!("{}/drafts/{id}", gmail_api_base()))
-                        .bearer_auth(&token)
-                } else {
-                    client
-                        .post(format!("{}/drafts", gmail_api_base()))
-                        .bearer_auth(&token)
-                };
-                request.json(&payload)
-            },
+            || upload(effective_draft_id.as_deref()),
             "draft upsert",
             cost::DRAFTS_UPDATE,
         )
         .await?;
+        // The stored id no longer exists: create the draft again, or every
+        // later save would fail on it.
+        if effective_draft_id.is_some() && response.status().as_u16() == 404 {
+            response = send_with_rate_limit_retry(
+                &self.request_quota(&token),
+                || upload(None),
+                "draft upsert",
+                cost::DRAFTS_UPDATE,
+            )
+            .await?;
+        }
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -3041,7 +3048,7 @@ impl MailProvider for GmailProvider {
             cost::DRAFTS_DELETE,
         )
         .await?;
-        if !response.status().is_success() {
+        if !response.status().is_success() && response.status().as_u16() != 404 {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(crate::sync::errors::http_failure(
@@ -3270,6 +3277,7 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
         bcc_addresses,
         reply_to,
         remote_draft_id: None,
+        remote_draft_version: None,
         received_at_rfc3339: message
             .internal_date
             .as_deref()

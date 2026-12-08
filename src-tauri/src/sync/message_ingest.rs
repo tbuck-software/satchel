@@ -1178,6 +1178,18 @@ async fn persist_provider_message(
     .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
+    if let Some(version) = message
+        .remote_draft_version
+        .as_deref()
+        .filter(|_| message_is_draft)
+    {
+        sqlx::query("UPDATE messages SET remote_draft_version = ? WHERE id = ?")
+            .bind(version)
+            .bind(&message_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
 
     if recovered_thread.is_some() {
         sqlx::query(
@@ -1875,6 +1887,7 @@ mod tests {
             bcc_addresses: Vec::new(),
             reply_to: None,
             remote_draft_id: None,
+            remote_draft_version: None,
             received_at_rfc3339: None,
             date_rfc3339: String::new(),
             body_text: None,
@@ -5426,6 +5439,7 @@ mod tests {
             bcc_addresses: Vec::new(),
             reply_to: None,
             remote_draft_id: None,
+            remote_draft_version: None,
             received_at_rfc3339: None,
             date_rfc3339: now.clone(),
             body_text: Some("Body".to_string()),
@@ -5624,6 +5638,7 @@ mod tests {
             bcc_addresses: Vec::new(),
             reply_to: None,
             remote_draft_id: None,
+            remote_draft_version: None,
             received_at_rfc3339: None,
             date_rfc3339: now.clone(),
             body_text: Some("New body".to_string()),
@@ -5726,6 +5741,7 @@ mod tests {
             bcc_addresses: vec!["hidden@example.com".to_string()],
             reply_to: Some("replies@example.net".to_string()),
             remote_draft_id: Some("stable-draft".to_string()),
+            remote_draft_version: None,
             received_at_rfc3339: None,
             date_rfc3339: now.clone(),
             body_text: Some("Body".to_string()),

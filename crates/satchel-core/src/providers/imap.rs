@@ -6715,6 +6715,7 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
         bcc_addresses,
         reply_to,
         remote_draft_id,
+        remote_draft_version: None,
         received_at_rfc3339: entry.internal_date.map(|date| date.to_rfc3339()),
         date_rfc3339,
         body_text: parsed_body.text,

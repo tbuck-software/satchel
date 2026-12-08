@@ -1,5 +1,7 @@
 pub mod attachment_fetch;
 pub mod calendar_backfill;
+#[cfg(test)]
+mod draft_delete_cases;
 pub mod errors;
 pub mod flag_intents;
 pub mod flag_reads;

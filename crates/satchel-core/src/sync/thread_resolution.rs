@@ -1078,6 +1078,7 @@ mod tests {
             bcc_addresses: Vec::new(),
             reply_to: None,
             remote_draft_id: None,
+            remote_draft_version: None,
             received_at_rfc3339: None,
             date_rfc3339: String::new(),
             body_text: None,

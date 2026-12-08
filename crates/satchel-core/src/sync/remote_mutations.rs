@@ -102,6 +102,10 @@ pub enum RemoteMutationPayload {
         /// a webmail edit since then is kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<String>,
+        /// Set by every build that decides about `expected_version`. A row
+        /// without it was queued before the guard and is checked on execution.
+        #[serde(default)]
+        guard_decided: bool,
         /// Local draft whose former account owns this cleanup. When that draft
         /// returns to the account, the cleanup becomes obsolete.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,10 +170,57 @@ pub enum RemoteMutationPayload {
     },
 }
 
-/// Only the very version the send left behind may be deleted; a different or
+/// Only the very version the delete was queued for may go; a different or
 /// unknown one is a webmail edit (or cannot be told apart from it).
 fn sent_draft_unchanged(expected: &str, current: Option<&str>) -> bool {
     current == Some(expected)
+}
+
+/// What Satchel last saw of a draft whose queued delete predates the guard:
+/// Gmail's message id, or IMAP's folder generation and UID. `None` when
+/// nothing recorded it.
+async fn legacy_draft_version(
+    pool: &SqlitePool,
+    account_id: &str,
+    provider: &str,
+    local_draft_id: Option<&str>,
+    remote_message_id: Option<&str>,
+    source_folder: Option<&str>,
+) -> Result<Option<String>, String> {
+    let message_id = remote_message_id.map(str::trim).filter(|id| !id.is_empty());
+    if provider.eq_ignore_ascii_case("gmail") {
+        return Ok(message_id.map(str::to_string));
+    }
+    if !provider.eq_ignore_ascii_case("imap") {
+        return Ok(None);
+    }
+    // A pending discard still has its local row.
+    let kept: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT m.remote_uid, f.uidvalidity FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE m.id = ? AND m.account_id = ? AND m.is_draft = 1",
+    )
+    .bind(local_draft_id)
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    if let Some((Some(uid), Some(validity))) = kept {
+        return Ok(Some(format!("{validity}:{uid}")));
+    }
+    let Some(uid) = message_id.and_then(|id| id.parse::<u32>().ok()) else {
+        return Ok(None);
+    };
+    let validity: Option<i64> = sqlx::query_scalar(
+        "SELECT uidvalidity FROM folders
+         WHERE account_id = ? AND COALESCE(remote_id, full_path) = ? AND uidvalidity IS NOT NULL
+         ORDER BY id LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(source_folder)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(validity.map(|validity| format!("{validity}:{uid}")))
 }
 
 fn attempted_by_default() -> bool {
@@ -621,40 +672,6 @@ pub async fn enqueue_thread_move_to_kind_tracked(
     crate::mail_actions::move_threads(pool, queue, thread_ids, target).await
 }
 
-/// Queue the provider half of discarding a draft.
-///
-/// Deliberately not done inline: the provider can be rate limited for the best
-/// part of an hour, and a discard that fails for that reason would leave the
-/// draft sitting in the conversation with an error nobody can act on. The queue
-/// retries with backoff instead.
-pub async fn enqueue_draft_delete(
-    pool: &SqlitePool,
-    queue: &SyncQueue,
-    account_id: &str,
-    remote_draft_id: Option<String>,
-    remote_message_id: Option<String>,
-    source_folder: Option<String>,
-) -> Result<(), String> {
-    if remote_draft_id.is_none() && remote_message_id.is_none() {
-        return Ok(());
-    }
-    let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
-        expected_version: None,
-        local_draft_id: None,
-        remote_draft_id,
-        remote_message_id,
-        source_folder,
-        discard_revision: None,
-    })
-    .map_err(|err| err.to_string())?;
-    queue
-        .enqueue(
-            pool,
-            QueuedAction::new(account_id.to_string(), ACTION_REMOTE_MUTATION, payload),
-        )
-        .await
-}
-
 pub async fn enqueue_thread_delete(
     pool: &SqlitePool,
     queue: &SyncQueue,
@@ -834,6 +851,7 @@ async fn execute_remote_mutation_inner(
         }
         RemoteMutationPayload::DeleteDraft {
             expected_version,
+            guard_decided,
             local_draft_id,
             remote_draft_id,
             remote_message_id,
@@ -846,6 +864,22 @@ async fn execute_remote_mutation_inner(
                     return Ok(());
                 }
             }
+            let expected = match expected_version {
+                None if !guard_decided => Some(
+                    // Nothing recorded: only a draft that is already gone counts.
+                    legacy_draft_version(
+                        pool,
+                        account_id,
+                        &account.1,
+                        local_draft_id.as_deref(),
+                        remote_message_id.as_deref(),
+                        source_folder.as_deref(),
+                    )
+                    .await?
+                    .unwrap_or_default(),
+                ),
+                expected => expected,
+            };
             let resolved = match remote_draft_id {
                 Some(id) => Some(id),
                 None => match remote_message_id {
@@ -857,15 +891,22 @@ async fn execute_remote_mutation_inner(
                     None => None,
                 },
             };
-            if let (Some(expected), Some(draft_id)) = (expected_version.as_deref(), &resolved) {
-                // Changed or unverifiable: the server's draft is not the sent one.
-                let current = provider.remote_draft_version(draft_id).await?;
-                if !sent_draft_unchanged(expected, current.as_deref()) {
-                    return Ok(());
+            let mut gone = false;
+            if let (Some(expected), Some(draft_id)) = (expected.as_deref(), &resolved) {
+                match provider.remote_draft_version(draft_id).await?.as_deref() {
+                    Some("") => gone = true,
+                    current if sent_draft_unchanged(expected, current) => {}
+                    // Changed or unverifiable: keep the draft and settle the job.
+                    _ => return Ok(()),
                 }
             }
             match resolved {
-                Some(draft_id) => provider.delete_draft(&draft_id).await?,
+                Some(_) if gone => {}
+                Some(draft_id) => {
+                    provider
+                        .delete_draft_if_unchanged(&draft_id, expected.as_deref())
+                        .await?
+                }
                 None if discard.is_some() => {
                     return Err(crate::sync::errors::SyncError::Permanent(
                         "backend.errors.imapDraftDeleteUnverified".into(),
@@ -1551,6 +1592,41 @@ mod tests {
         assert!(attempted);
         let fresh = append_sent_action("acc-1", b"mail", None).unwrap();
         assert_eq!(fresh.payload["attempted"], false);
+    }
+
+    #[tokio::test]
+    async fn a_pre_guard_imap_delete_compares_against_the_last_seen_generation_and_uid() {
+        let pool = seed_pool().await;
+        sqlx::query("UPDATE folders SET uidvalidity = 7 WHERE id = 'fld-inbox'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let version = |draft, message, folder| {
+            legacy_draft_version(&pool, "acc-1", "imap", draft, message, folder)
+        };
+        // The local row is gone: the queued UID and the folder's generation.
+        assert_eq!(
+            version(None, Some("9"), Some("INBOX")).await.unwrap(),
+            Some("7:9".into())
+        );
+        // A Message-ID, or a folder Satchel does not know, proves nothing.
+        assert_eq!(
+            version(None, Some("<a@b>"), Some("INBOX")).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            version(None, Some("9"), Some("Drafts")).await.unwrap(),
+            None
+        );
+        // A pending discard still has its row.
+        sqlx::query("UPDATE messages SET is_draft = 1, remote_uid = 12 WHERE id = 'msg-1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            version(Some("msg-1"), None, None).await.unwrap(),
+            Some("7:12".into())
+        );
     }
 
     /// Regression: the SELECT joins two tables that both have a `remote_id`

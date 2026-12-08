@@ -372,8 +372,10 @@ async fn save_draft_in_transaction(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT m.account_id, m.remote_draft_id, m.remote_id, f.remote_id, m.thread_id
+        "SELECT m.account_id, m.remote_draft_id, m.remote_id, f.remote_id, m.thread_id,
+                m.remote_draft_version
          FROM messages m JOIN folders f ON f.id = m.folder_id
          WHERE m.id = ? AND m.is_draft = 1",
     )
@@ -382,13 +384,20 @@ async fn save_draft_in_transaction(
     .await
     .map_err(DraftError::unexpected)?;
     let mut old_thread_to_refresh = None;
-    if let Some((old_account, old_draft_id, old_message_id, old_folder, old_thread_id)) =
-        existing_remote
+    if let Some((
+        old_account,
+        old_draft_id,
+        old_message_id,
+        old_folder,
+        old_thread_id,
+        old_version,
+    )) = existing_remote
     {
         let account_changed = old_account != input.account_id;
         if account_changed && (old_draft_id.is_some() || old_message_id.is_some()) {
             let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
-                expected_version: None,
+                expected_version: old_version,
+                guard_decided: true,
                 local_draft_id: Some(id.clone()),
                 remote_draft_id: old_draft_id,
                 remote_message_id: old_message_id,
@@ -433,6 +442,7 @@ async fn save_draft_in_transaction(
             has_attachments = excluded.has_attachments,
             scheduled_for = excluded.scheduled_for,
             remote_draft_id = CASE WHEN messages.account_id = excluded.account_id THEN messages.remote_draft_id ELSE NULL END,
+            remote_draft_version = CASE WHEN messages.account_id = excluded.account_id THEN messages.remote_draft_version ELSE NULL END,
             remote_id = CASE WHEN messages.account_id = excluded.account_id THEN messages.remote_id ELSE NULL END,
             remote_uid = CASE WHEN messages.account_id = excluded.account_id THEN messages.remote_uid ELSE NULL END,
             draft_attachments_json = excluded.draft_attachments_json,
@@ -912,7 +922,7 @@ async fn sync_draft_remotely(
     )
     .await;
     match remote_result {
-        Ok(Ok(Some(remote_id))) => {
+        Ok(Ok(Some((remote_id, version)))) => {
             record_remote_draft_id(
                 pool,
                 queue,
@@ -920,6 +930,7 @@ async fn sync_draft_remotely(
                 &input.account_id,
                 remote_id,
                 existing_remote_message_id.as_deref(),
+                version,
             )
             .await?;
         }
@@ -937,6 +948,7 @@ async fn record_remote_draft_id(
     account_id: &str,
     remote_id: String,
     previous_message_id: Option<&str>,
+    version: Option<String>,
 ) -> Result<(), String> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -965,9 +977,11 @@ async fn record_remote_draft_id(
         return Ok(());
     }
     let updated = sqlx::query(
-        "UPDATE messages SET remote_draft_id = ? WHERE id = ? AND account_id = ? AND is_draft = 1",
+        "UPDATE messages SET remote_draft_id = ?, remote_draft_version = ?
+         WHERE id = ? AND account_id = ? AND is_draft = 1",
     )
     .bind(&remote_id)
+    .bind(&version)
     .bind(id)
     .bind(account_id)
     .execute(&mut *tx)
@@ -975,7 +989,8 @@ async fn record_remote_draft_id(
     .map_err(|err| err.to_string())?;
     if updated.rows_affected() == 0 {
         let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
-            expected_version: None,
+            expected_version: version,
+            guard_decided: true,
             local_draft_id: Some(id.to_string()),
             remote_draft_id: Some(remote_id),
             remote_message_id: None,
@@ -1461,12 +1476,13 @@ async fn delete_draft_in_transaction(
         revision: i64,
         remote_uid: Option<i64>,
         uidvalidity: Option<i64>,
+        remote_draft_version: Option<String>,
     }
 
     impl DraftIdentity {
         /// The version a cleanup after sending may delete: Gmail's message id
         /// (new on every edit), IMAP's generation and UID. Other providers
-        /// cannot be checked and delete as before.
+        /// cannot be derived; Outlook's is stored on the row, the rest have none.
         fn sent_version(&self) -> Option<String> {
             if self.provider.eq_ignore_ascii_case("gmail") {
                 return self.remote_message_id.clone().filter(|id| !id.is_empty());
@@ -1482,7 +1498,7 @@ async fn delete_draft_in_transaction(
         "SELECT m.account_id, a.provider, m.remote_draft_id, m.remote_id AS remote_message_id,
                 COALESCE(f.remote_id, f.full_path) AS source_folder, m.message_id_header,
                 m.draft_revision + m.provider_draft_revision AS revision,
-                m.remote_uid, f.uidvalidity
+                m.remote_uid, f.uidvalidity, m.remote_draft_version
          FROM messages m
          JOIN folders f ON f.id = m.folder_id
          JOIN accounts a ON a.id = m.account_id
@@ -1495,9 +1511,18 @@ async fn delete_draft_in_transaction(
 
     let mut queued_discard = false;
     if let Some(draft) = remote {
-        if draft.remote_draft_id.is_some() || draft.remote_message_id.is_some() {
+        // A sent Outlook draft whose version is unknown may carry an edit
+        // from elsewhere, so it stays on the server.
+        let unverifiable = after_send
+            && draft.provider.eq_ignore_ascii_case("outlook")
+            && draft.remote_draft_version.is_none();
+        if !unverifiable && (draft.remote_draft_id.is_some() || draft.remote_message_id.is_some()) {
             queued_discard = cancel_send && draft.provider.eq_ignore_ascii_case("imap");
-            let expected_version = after_send.then(|| draft.sent_version()).flatten();
+            // A stored version guards explicit discards too.
+            let expected_version = draft
+                .remote_draft_version
+                .clone()
+                .or_else(|| after_send.then(|| draft.sent_version()).flatten());
             let remote_draft_id = draft.remote_draft_id.or_else(|| {
                 queued_discard
                     .then_some(draft.message_id_header)
@@ -1508,6 +1533,7 @@ async fn delete_draft_in_transaction(
             });
             let payload = serde_json::to_value(RemoteMutationPayload::DeleteDraft {
                 expected_version,
+                guard_decided: true,
                 local_draft_id: Some(id.into()),
                 remote_draft_id,
                 remote_message_id: draft.remote_message_id,
@@ -1634,7 +1660,7 @@ async fn push_draft_to_remote(
     local_draft_id: &str,
     remote_draft_id: Option<&str>,
     remote_message_id: Option<&str>,
-) -> crate::sync::errors::SyncResult<Option<String>> {
+) -> crate::sync::errors::SyncResult<Option<(String, Option<String>)>> {
     let row: Option<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT id, display_name, provider, email, config FROM accounts WHERE id = ? LIMIT 1",
     )
@@ -1741,13 +1767,29 @@ async fn push_draft_to_remote(
         extra_headers: Vec::new(),
         recipient_public_keys: Vec::new(),
     };
-    provider
+    let Some(uploaded) = provider
         .upsert_draft(
             outgoing,
             resolved_remote_draft_id.as_deref(),
             Some(&drafts_folder),
         )
-        .await
+        .await?
+    else {
+        return Ok(None);
+    };
+    // Outlook's etag cannot be derived from the ids. Unknown is safer than the
+    // previous upload's, which a later delete would be refused with.
+    let version = if provider_kind.eq_ignore_ascii_case("outlook") {
+        provider
+            .remote_draft_version(&uploaded)
+            .await
+            .ok()
+            .flatten()
+            .filter(|version| !version.is_empty())
+    } else {
+        None
+    };
+    Ok(Some((uploaded, version)))
 }
 
 fn snippet(body: &str, fallback_subject: &str) -> String {
@@ -2461,9 +2503,17 @@ mod tests {
             .await
             .expect("move to B while A upload is in flight");
 
-        record_remote_draft_id(&pool, &queue, "draft", "A", "late-remote-A".into(), None)
-            .await
-            .expect("record late upload");
+        record_remote_draft_id(
+            &pool,
+            &queue,
+            "draft",
+            "A",
+            "late-remote-A".into(),
+            None,
+            None,
+        )
+        .await
+        .expect("record late upload");
 
         let current: (String, Option<String>) =
             sqlx::query_as("SELECT account_id, remote_draft_id FROM messages WHERE id = 'draft'")
@@ -3003,6 +3053,52 @@ mod tests {
         .expect("queued remote delete");
         assert!(queued.contains("delete_draft"), "{queued}");
         assert!(queued.contains("r-7"), "{queued}");
+    }
+
+    #[tokio::test]
+    async fn outlook_deletes_carry_the_stored_version_and_a_sent_draft_without_one_stays() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool");
+        sqlx::migrate!("./src/db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('account', 'Me', 'me@example.com', 'outlook', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('drafts', 'account', 'Drafts', 'Drafts', 'drafts', 'drafts', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, subject, date, is_draft, remote_id, remote_draft_id, remote_draft_version, created_at, updated_at)
+             VALUES ('discarded', 'account', 'drafts', 'me@example.com', '[]', 'S', '', 1, 'r1', 'r1', 'W/\"a\"', '', ''),
+                    ('sent', 'account', 'drafts', 'me@example.com', '[]', 'S', '', 1, 'r2', 'r2', NULL, '', '')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect("fixture");
+        }
+        let queue = crate::sync::queue::SyncQueue::new();
+        super::discard(&pool, &queue, "discarded")
+            .await
+            .expect("discard");
+        super::cleanup_sent_draft(&pool, &queue, "account", "sent", None, Some(0), None)
+            .await
+            .expect("cleanup");
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(left, 0, "both local drafts are gone");
+
+        let queued: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT json_extract(payload, '$.remote_draft_id'),
+                    json_extract(payload, '$.expected_version')
+             FROM sync_queue WHERE action_type = 'remote_mutation'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("queue");
+        assert_eq!(queued, [("r1".into(), Some("W/\"a\"".into()))]);
     }
 
     /// The delete queued after a send is for the version the send left on the
