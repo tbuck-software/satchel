@@ -70,6 +70,19 @@
           "labelsTitle": "Labels and categories",
           "server": "On the server"
         },
+        "security": {
+          "incoming": "Incoming server security",
+          "incomingHint": "How Satchel connects to the mail server.",
+          "outgoing": "Outgoing server security",
+          "outgoingHint": "How Satchel connects to the SMTP server.",
+          "auto": "Automatic",
+          "implicit": "SSL/TLS",
+          "starttls": "STARTTLS",
+          "checkNote": "Both servers are tested before the change is saved.",
+          "checking": "Testing...",
+          "saved": "Connection security saved.",
+          "failed": "The connection security could not be saved: {error}"
+        },
         "names": {
           "label": "Account name",
           "labelHint": "How the account appears in the sidebar and in lists.",
@@ -647,6 +660,19 @@
           "calendarsHint": "CalDAV-Kalender und CardDAV-Kontakte desselben Anbieters verbinden.",
           "labelsTitle": "Labels und Kategorien",
           "server": "Auf dem Server"
+        },
+        "security": {
+          "incoming": "Sicherheit des Eingangsservers",
+          "incomingHint": "Wie Satchel sich mit dem Mailserver verbindet.",
+          "outgoing": "Sicherheit des Ausgangsservers",
+          "outgoingHint": "Wie Satchel sich mit dem SMTP-Server verbindet.",
+          "auto": "Automatisch",
+          "implicit": "SSL/TLS",
+          "starttls": "STARTTLS",
+          "checkNote": "Beide Server werden getestet, bevor die Änderung gespeichert wird.",
+          "checking": "Teste...",
+          "saved": "Verbindungssicherheit gespeichert.",
+          "failed": "Die Verbindungssicherheit konnte nicht gespeichert werden: {error}"
         },
         "names": {
           "label": "Kontoname",

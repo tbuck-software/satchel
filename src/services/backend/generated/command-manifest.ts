@@ -953,6 +953,17 @@ export default {
                 }
             }
         },
+        "get_account_connection_security": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "get_account_visibility": {
             "kind": "object",
             "fields": {}
@@ -2976,6 +2987,35 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::unsubscribe::UnsubscribeInput"
+                    }
+                }
+            }
+        },
+        "update_account_connection_security": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "incoming": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "smtp": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }

@@ -5,8 +5,10 @@ use crate::providers::{imap::ImapProvider, pop3::Pop3Provider, traits::MailProvi
 use crate::sync::idle::IdleControl;
 use crate::sync::queue::SyncQueue;
 use satchel_core::db::accounts::{
-    AccountError, AccountRepository, AccountSummary, CreateEmailAccount, PasswordChange,
+    AccountError, AccountRepository, AccountSummary, ConnectionSecurity, CreateEmailAccount,
+    PasswordChange, SecurityChange,
 };
+use satchel_core::providers::security::MailSecurity;
 
 use super::error::{CommandError, CommandResult};
 
@@ -284,16 +286,120 @@ pub async fn update_account_password(
 }
 
 async fn verify_mail_login(change: &PasswordChange) -> Result<(), String> {
-    if change.provider == "pop3" {
-        return Pop3Provider::from_account_config(&change.config, &change.email)?
+    verify_incoming(&change.provider, &change.config, &change.email).await
+}
+
+async fn verify_incoming(provider: &str, config: &str, email: &str) -> Result<(), String> {
+    if provider == "pop3" {
+        return Pop3Provider::from_account_config(config, email)?
             .verify_credentials()
             .await;
     }
-    ImapProvider::from_account_config(&change.config, &change.email)?
+    ImapProvider::from_account_config(config, email)?
         .sync_folders()
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// What an IMAP or POP3 account states about connection security. `null`
+/// leaves the choice to the port.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/accounts/")
+)]
+pub struct AccountConnectionSecurityDto {
+    pub incoming: Option<MailSecurity>,
+    pub smtp: Option<MailSecurity>,
+}
+
+#[tauri::command]
+pub async fn get_account_connection_security(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<AccountConnectionSecurityDto> {
+    let (_, security) = AccountRepository::new(pool.inner())
+        .connection_security(&account_id)
+        .await
+        .map_err(CommandError::from)?;
+    Ok(AccountConnectionSecurityDto {
+        incoming: security.incoming,
+        smtp: security.smtp,
+    })
+}
+
+/// Change the connection security of an IMAP or POP3 account once the server
+/// accepts it: the combined config must be consistent, the incoming server
+/// must log in with it and the outgoing one must answer. Nothing is stored
+/// before both checks pass.
+#[tauri::command]
+pub async fn update_account_connection_security(
+    pool: tauri::State<'_, SqlitePool>,
+    idle: tauri::State<'_, IdleControl>,
+    account_id: String,
+    incoming: Option<MailSecurity>,
+    smtp: Option<MailSecurity>,
+) -> CommandResult<()> {
+    let repository = AccountRepository::new(pool.inner());
+    let change = repository
+        .prepare_security_change(&account_id, ConnectionSecurity { incoming, smtp })
+        .await
+        .map_err(CommandError::from)?;
+    check_connection(&change).await?;
+    repository
+        .store_security_change(&change)
+        .await
+        .map_err(CommandError::from)?;
+    // Restarts the IDLE or poll task, which still holds the old settings.
+    idle.add_account(&account_id);
+    Ok(())
+}
+
+async fn check_connection(change: &SecurityChange) -> CommandResult<()> {
+    let refused = |reason: String| {
+        tracing::warn!(account_id = %change.account_id, %reason, "connection security was not accepted");
+        CommandError::new("backend.errors.connectionSecurityCheckFailed")
+            .with_param("reason", reason)
+    };
+    // The same consistency rules as a stored config: a key from there names
+    // its own message.
+    let outgoing = if change.provider == "pop3" {
+        Pop3Provider::from_account_config(&change.config, &change.email)
+            .map(|provider| (None, Some(provider)))
+    } else {
+        ImapProvider::from_account_config(&change.config, &change.email)
+            .map(|provider| (Some(provider), None))
+    };
+    let (imap, pop3) = outgoing.map_err(|error| {
+        if error.starts_with("backend.errors.") {
+            CommandError::new(error)
+        } else {
+            CommandError::new("backend.errors.accountConfigurationInvalid")
+        }
+    })?;
+    verify_incoming(&change.provider, &change.config, &change.email)
+        .await
+        .map_err(|reason| {
+            if reason.starts_with("backend.errors.") {
+                CommandError::new(reason)
+            } else {
+                refused(reason)
+            }
+        })?;
+    let smtp_result = match (imap, pop3) {
+        (Some(imap), _) => imap.test_smtp_connection().await,
+        (_, Some(pop3)) => pop3.test_smtp_connection().await,
+        _ => Ok(()),
+    };
+    smtp_result.map_err(|reason| {
+        if reason.starts_with("backend.errors.") {
+            CommandError::new(reason)
+        } else {
+            refused(reason)
+        }
+    })
 }
 
 impl From<AccountError> for CommandError {

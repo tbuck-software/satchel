@@ -7,6 +7,8 @@ import type { OAuthFlowPollResponse as WireOAuthFlowPollResponse } from './gener
 import type { OpenOAuthFlow as WireOpenOAuthFlow } from './generated/app/commands/oauth/OpenOAuthFlow';
 import type { OptionalWireFields } from './wireTypes';
 import type { AccountDto as WireAccountDto } from './generated/app/commands/accounts/AccountDto';
+import type { AccountConnectionSecurityDto } from './generated/app/commands/accounts/AccountConnectionSecurityDto';
+import type { MailSecurity } from './generated/core/providers/security/MailSecurity';
 import type { DiscoveredService as WireDiscoveredService } from './generated/app/commands/onboarding/DiscoveredService';
 import type { AccountDiscoveryDto as WireAccountDiscoveryDto } from './generated/app/commands/onboarding/AccountDiscoveryDto';
 import type { GroupwareSyncSummary as WireGroupwareSyncSummary } from './generated/core/providers/dav/GroupwareSyncSummary';
@@ -109,6 +111,21 @@ export async function backendTestImapAccountConnection(accountId: string): Promi
 /** Check the new password against the server, then store it in place of the old one. */
 export async function backendUpdateAccountPassword(accountId: string, password: string): Promise<void> {
   return invoke<void>('update_account_password', { accountId, password });
+}
+
+
+/** What an IMAP or POP3 account states about connection security; `null` follows the port. */
+export async function backendGetAccountConnectionSecurity(accountId: string): Promise<AccountConnectionSecurityDto> {
+  return invoke<AccountConnectionSecurityDto>('get_account_connection_security', { accountId });
+}
+
+/** Check the settings against both servers, then store them. */
+export async function backendUpdateAccountConnectionSecurity(
+  accountId: string,
+  incoming: MailSecurity | null,
+  smtp: MailSecurity | null,
+): Promise<void> {
+  return invoke<void>('update_account_connection_security', { accountId, incoming, smtp });
 }
 
 

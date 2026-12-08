@@ -295,6 +295,7 @@
       "chatConfirmationNeeded": "The chat changed. Send again.",
       "chatEncryptionLost": "This reply was to go out encrypted and no longer can. It waits in the Outbox.",
       "composeWindowUnsupported": "A separate compose window is only available on the desktop.",
+      "connectionSecurityCheckFailed": "The server did not accept this connection security. Nothing was changed.",
       "contactAvatarFallbackSyncFailed": "Fallback contact photos could not be synchronized.",
       "contactAvatarLocalSyncFailed": "Local contact photos could not be synchronized.",
       "contactAvatarProviderSyncFailed": "Provider contact photos could not be synchronized.",
@@ -370,6 +371,8 @@
       "mailMoveFinalizing": "The server move is being finalized. Try again shortly.",
       "mailMoveInterrupted": "The move was interrupted before it finished. Try again.",
       "mailMovePending": "Server move pending or failed. Check the Outbox.",
+      "mailPlaintextRefused": "This account is set to send its password without encryption to a server on the network. Satchel will not do that: change the connection security to SSL/TLS or STARTTLS.",
+      "mailSecurityContradiction": "This account's connection settings contradict each other (encryption turned off, yet a connection security chosen). Open the account's connection settings and choose one.",
       "mailUndoUnavailable": "This action can no longer be undone.",
       "messageBodyProviderUnsupported": "Loading message bodies is not supported for {provider} accounts.",
       "messageDeliveryStatusUnknown": "Satchel was interrupted while sending. Check the provider's Sent folder before taking any further action.",
@@ -2555,6 +2558,19 @@
       "removeRequiresApp": "Deleting accounts requires the desktop app.",
       "removeTitle": "Remove account",
       "removed": "Account deleted: {email}",
+      "security": {
+        "auto": "Automatic",
+        "checkNote": "Both servers are tested before the change is saved.",
+        "checking": "Testing...",
+        "failed": "The connection security could not be saved: {error}",
+        "implicit": "SSL/TLS",
+        "incoming": "Incoming server security",
+        "incomingHint": "How Satchel connects to the mail server.",
+        "outgoing": "Outgoing server security",
+        "outgoingHint": "How Satchel connects to the SMTP server.",
+        "saved": "Connection security saved.",
+        "starttls": "STARTTLS"
+      },
       "status": {
         "signInNeeded": "Sign-in needed",
         "upToDate": "Up to date"

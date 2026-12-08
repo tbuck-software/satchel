@@ -41,6 +41,7 @@ vi.mock('@/stores/workflowSync', () => ({ useWorkflowSyncStore: () => ({ load: v
 vi.mock('./AccountQuotaSettings.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./AccountAppearanceSettings.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./AccountNameSettings.vue', () => ({ default: { template: '<div />' } }));
+vi.mock('./AccountSecuritySettings.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./ServerRulesSettings.vue', () => ({ __esModule: true, default: { template: '<div />' } }));
 
 import AccountSetup from './AccountSetup.vue';

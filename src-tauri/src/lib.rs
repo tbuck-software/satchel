@@ -707,6 +707,8 @@ pub fn run() {
             commands::accounts::delete_account,
             commands::accounts::test_imap_account_connection,
             commands::accounts::update_account_password,
+            commands::accounts::get_account_connection_security,
+            commands::accounts::update_account_connection_security,
             commands::accounts::clear_account_oauth_error,
             commands::accounts::set_account_color,
             commands::accounts::set_account_avatar,

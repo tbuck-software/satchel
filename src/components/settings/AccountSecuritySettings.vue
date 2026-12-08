@@ -1,0 +1,131 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import {
+  backendCommandsAvailable,
+  backendGetAccountConnectionSecurity,
+  backendUpdateAccountConnectionSecurity,
+  translateBackendError,
+} from '@/services/backend';
+import { useToast } from '@/composables/useToast';
+import { useConnectionStore } from '@/stores/connection';
+import { transportErrorText } from '@/utils/transportLabels';
+import AppButton from '@/components/ui/AppButton.vue';
+import SegmentedControl from '@/components/ui/SegmentedControl.vue';
+
+/**
+ * How an IMAP or POP3 account secures its connections. Only a choice the
+ * servers accept is kept: saving tests the incoming and outgoing server first.
+ */
+const props = defineProps<{ accountId: string }>();
+const { t } = useI18n();
+const toast = useToast();
+const connection = useConnectionStore();
+const commandsAvailable = backendCommandsAvailable();
+
+type Choice = '' | 'implicit' | 'starttls';
+const incoming = ref<Choice>('');
+const outgoing = ref<Choice>('');
+const saved = ref({ incoming: '' as Choice, smtp: '' as Choice });
+const loaded = ref(false);
+const busy = ref(false);
+
+const options = computed(() => [
+  { value: '', label: t('settings.accounts.security.auto') },
+  { value: 'implicit', label: t('settings.accounts.security.implicit') },
+  { value: 'starttls', label: t('settings.accounts.security.starttls') },
+]);
+
+const dirty = computed(() => incoming.value !== saved.value.incoming || outgoing.value !== saved.value.smtp);
+
+async function load() {
+  loaded.value = false;
+  if (!commandsAvailable) return;
+  try {
+    const current = await backendGetAccountConnectionSecurity(props.accountId);
+    saved.value = { incoming: current.incoming ?? '', smtp: current.smtp ?? '' };
+    incoming.value = saved.value.incoming;
+    outgoing.value = saved.value.smtp;
+    loaded.value = true;
+  } catch {
+    // Without the current values there is nothing to edit.
+  }
+}
+watch(() => props.accountId, load, { immediate: true });
+
+function reset() {
+  incoming.value = saved.value.incoming;
+  outgoing.value = saved.value.smtp;
+}
+
+async function save() {
+  if (!dirty.value || busy.value) return;
+  busy.value = true;
+  try {
+    await backendUpdateAccountConnectionSecurity(
+      props.accountId,
+      incoming.value || null,
+      outgoing.value || null,
+    );
+    saved.value = { incoming: incoming.value, smtp: outgoing.value };
+    toast.success(t('settings.accounts.security.saved'));
+    connection.requestRetry();
+  } catch (error) {
+    const raw = transportErrorText(error);
+    toast.error(t('settings.accounts.security.failed', { error: translateBackendError(raw) }));
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+
+<template>
+  <form v-if="loaded" class="account-security" @submit.prevent="save">
+    <div class="setting-row setting-row--stack-phone">
+      <div class="setting-info">
+        <span class="setting-label">{{ t('settings.accounts.security.incoming') }}</span>
+        <span>{{ t('settings.accounts.security.incomingHint') }}</span>
+      </div>
+      <SegmentedControl v-model="incoming" :options="options" :aria-label="t('settings.accounts.security.incoming')" />
+    </div>
+    <div class="setting-row setting-row--stack-phone">
+      <div class="setting-info">
+        <span class="setting-label">{{ t('settings.accounts.security.outgoing') }}</span>
+        <span>{{ t('settings.accounts.security.outgoingHint') }}</span>
+      </div>
+      <SegmentedControl v-model="outgoing" :options="options" :aria-label="t('settings.accounts.security.outgoing')" />
+    </div>
+    <div v-if="dirty" class="setting-row setting-row--single account-security__actions">
+      <p class="account-security__note">{{ t('settings.accounts.security.checkNote') }}</p>
+      <div class="account-security__buttons">
+        <AppButton size="sm" :disabled="busy" @click="reset">{{ t('common.cancel') }}</AppButton>
+        <AppButton type="submit" size="sm" variant="primary" :disabled="busy" data-testid="account-security-save">
+          {{ busy ? t('settings.accounts.security.checking') : t('common.save') }}
+        </AppButton>
+      </div>
+    </div>
+  </form>
+</template>
+
+<style scoped src="./settingsRows.css"></style>
+<style scoped>
+.account-security {
+  display: grid;
+}
+
+.account-security__note {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.account-security__buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+}
+
+.account-security__actions {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+</style>
