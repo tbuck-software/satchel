@@ -2192,6 +2192,79 @@ async fn the_list_id_repair_fills_rows_with_stored_headers() {
 }
 
 #[tokio::test]
+async fn the_list_id_repair_reads_stored_sources_for_ids_and_sizes() {
+    use satchel_core::db::data_repairs::LIST_ID;
+    let pool = pool().await;
+    seed_account(&pool).await;
+    for id in ["m-body", "m-source", "m-synced"] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let source = format!(
+        "List-Id: <dev.lists.example.org>\r\nSubject: x\r\n\r\n{}",
+        "x".repeat(200_000)
+    )
+    .into_bytes();
+    // Only the header section counts, not a header quoted in the body.
+    let quoted = b"Subject: x\r\n\r\nList-Id: <quoted.example.org>\r\n".to_vec();
+    for (id, bytes) in [("m-source", &source), ("m-body", &quoted)] {
+        sqlx::query("UPDATE messages SET original_source = ? WHERE id = ?")
+            .bind(bytes)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    run_repair(&pool, &LIST_ID, 1, None, |_| {}).await.unwrap();
+    let rows: Vec<(String, Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT id, list_id, provider_size FROM messages ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("m-body".into(), None, Some(quoted.len() as i64)),
+            (
+                "m-source".into(),
+                Some("dev.lists.example.org".into()),
+                Some(source.len() as i64)
+            ),
+            ("m-synced".into(), None, None),
+        ]
+    );
+    assert_eq!(search_ids(&pool, "larger:100k").await, ["m-source"]);
+}
+
+#[tokio::test]
+async fn migration_0285_restarts_a_half_run_list_id_repair() {
+    let pool = pool().await;
+    let cursor = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT value FROM app_settings WHERE key = 'data_repair.list_id'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+    let migration = include_str!("../src/db/migrations/0285_list_id_repair_reads_sources.sql");
+    for before in [
+        "UPDATE app_settings SET value = '4000' WHERE key = 'data_repair.list_id'",
+        "DELETE FROM app_settings WHERE key = 'data_repair.list_id'",
+    ] {
+        sqlx::query(before).execute(&pool).await.unwrap();
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        assert_eq!(cursor().await.as_deref(), Some(""), "{before}");
+    }
+}
+
+#[tokio::test]
 async fn a_sixteen_way_mixed_query_plans_without_scanning_attachments() {
     let pool = pool().await;
     seed_account(&pool).await;

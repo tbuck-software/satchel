@@ -445,14 +445,17 @@ fn legacy_mime_block<'c>(
     })
 }
 
-/// Fills `list_id` from the stored headers of messages that existed before
-/// migration 0265. Only rows whose full headers were stored can be filled;
-/// the others get their value when a provider delivers them again.
+/// Fills `list_id` and `provider_size` of messages stored before migration
+/// 0265, from stored headers or a stored source. Sync keeps neither for most
+/// mail; those rows get their values when a provider delivers them again.
 pub const LIST_ID: DataRepair = DataRepair {
     name: "list_id",
     block: list_id_block,
     prepare: None,
 };
+
+/// How much of a stored source is read for its header section.
+const SOURCE_HEADER_BYTES: i64 = 64 * 1024;
 
 fn list_id_block<'c>(
     connection: &'c mut SqliteConnection,
@@ -466,22 +469,39 @@ fn list_id_block<'c>(
             "SELECT MAX(rowid) FROM (SELECT rowid FROM messages WHERE rowid > ? ORDER BY rowid LIMIT ?)",
         )
         .bind(after)
-        .bind(limit)
+        // A block may read that many source heads.
+        .bind(limit.min(256))
         .fetch_one(&mut *connection)
         .await?;
         let Some(last) = last else {
             return Ok(None);
         };
-        let rows: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT rowid, raw_headers FROM messages
-             WHERE rowid > ? AND rowid <= ? AND list_id IS NULL AND raw_headers IS NOT NULL",
+        // `raw_size` already takes precedence in search; only a source adds to it.
+        sqlx::query(
+            "UPDATE messages SET provider_size = length(original_source)
+             WHERE rowid > ? AND rowid <= ? AND provider_size IS NULL AND original_source IS NOT NULL",
         )
+        .bind(after)
+        .bind(last)
+        .execute(&mut *connection)
+        .await?;
+        let rows: Vec<(i64, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT rowid, raw_headers, substr(original_source, 1, ?) FROM messages
+             WHERE rowid > ? AND rowid <= ? AND list_id IS NULL
+               AND (raw_headers IS NOT NULL OR original_source IS NOT NULL)",
+        )
+        .bind(SOURCE_HEADER_BYTES)
         .bind(after)
         .bind(last)
         .fetch_all(&mut *connection)
         .await?;
-        for (rowid, headers) in rows {
-            let list_id = crate::providers::traits::list_id_from_headers(&headers);
+        for (rowid, headers, source) in rows {
+            use crate::providers::traits::list_id_from_headers;
+            // Header parsing stops at the first empty line, before the body.
+            let list_id = headers
+                .as_deref()
+                .and_then(list_id_from_headers)
+                .or_else(|| list_id_from_headers(&String::from_utf8_lossy(&source?)));
             if let Some(list_id) = list_id {
                 sqlx::query("UPDATE messages SET list_id = ? WHERE rowid = ?")
                     .bind(list_id)
