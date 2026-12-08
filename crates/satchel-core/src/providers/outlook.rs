@@ -1860,6 +1860,8 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         list_id,
         // Graph has no cheap size property; search falls back on attachments.
         provider_size: None,
+        // Graph names a single `from`.
+        from_mailbox_count: Some(1),
         auth_spf,
         auth_dkim,
         auth_dmarc,

@@ -1015,6 +1015,7 @@ async fn persist_provider_message(
             chat_group_name = COALESCE(excluded.chat_group_name, messages.chat_group_name),
             list_id = COALESCE(excluded.list_id, messages.list_id),
             provider_size = COALESCE(excluded.provider_size, messages.provider_size),
+            from_mailbox_count = COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,
             draft_attachments_json = CASE
@@ -1095,6 +1096,7 @@ async fn persist_provider_message(
     .bind(message.chat.as_ref().and_then(|chat| chat.group_name.as_deref()))
     .bind(message.list_id.as_deref())
     .bind(message.provider_size)
+    .bind(message.from_mailbox_count)
     // The guards of the conflict clause; their placeholders come after every
     // one of the inserted values. A provider that does not report markers
     // keeps the stored one.
@@ -1811,6 +1813,7 @@ mod tests {
             list_unsubscribe_post: None,
             list_id: None,
             provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5162,6 +5165,7 @@ mod tests {
             list_unsubscribe_post: None,
             list_id: None,
             provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5359,6 +5363,7 @@ mod tests {
             list_unsubscribe_post: None,
             list_id: None,
             provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,
@@ -5460,6 +5465,7 @@ mod tests {
             list_unsubscribe_post: None,
             list_id: None,
             provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,

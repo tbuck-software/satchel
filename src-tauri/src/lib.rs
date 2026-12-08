@@ -480,17 +480,16 @@ pub fn run() {
                             subject,
                             preview,
                             thread_id,
+                            sound,
+                            declined,
                         } => {
-                            commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
-                                .await;
-                            let prefs =
-                                commands::notifications::load_preferences(&event_pool).await;
-                            let allowed = prefs.enabled
-                                && match prefs.scope.as_str() {
-                                    "off" => false,
-                                    "all" | "inbox" => true,
-                                    _ => true,
-                                };
+                            // The verdict was decided with the claim, from one policy load;
+                            // automations already saw this mail either way.
+                            let allowed = declined.is_none();
+                            if allowed {
+                                commands::tray::mark_new_mail(&event_app, &event_pool, &thread_id)
+                                    .await;
+                            }
                             // Outcome of the delivery attempt, as a note for the
                             // outbox row: Ok(None) plain delivery, Ok(Some(note))
                             // delivered on a degraded path, Err(note) not shown.
@@ -512,7 +511,7 @@ pub fn run() {
                                 match commands::notifications::show_mail_summary(
                                     &event_app,
                                     count,
-                                    prefs.sound,
+                                    sound,
                                 )
                                 .await
                                 {
@@ -545,7 +544,7 @@ pub fn run() {
                                     &subject,
                                     &preview,
                                     &thread_id,
-                                    prefs.sound,
+                                    sound,
                                 )
                                 .await
                                 {
@@ -569,12 +568,7 @@ pub fn run() {
                                     }
                                 }
                             } else {
-                                // A preference change after the row was claimed is an
-                                // intentional dismissal, not a delivery failure.
-                                Err(commands::notifications::reason_note(
-                                    commands::notifications::reason::SETTING_DISABLED,
-                                    "preference changed after the row was claimed",
-                                ))
+                                Err(declined.unwrap_or_default())
                             };
                             let acknowledged = match &outcome {
                                 Ok(note) => {
@@ -947,6 +941,10 @@ pub fn run() {
             commands::move_threads::move_threads_to_folder,
             commands::notifications::set_notification_preferences,
             commands::notifications::get_notification_preferences,
+            commands::notifications::get_notification_overrides,
+            commands::notifications::set_notification_override,
+            commands::notifications::list_vip_senders,
+            commands::notifications::set_vip_sender,
             commands::notifications::open_compose_window,
             commands::draft_editors::claim_draft_editor,
             commands::draft_editors::release_draft_editor,

@@ -1094,6 +1094,7 @@ mod tests {
             list_unsubscribe_post: None,
             list_id: None,
             provider_size: None,
+            from_mailbox_count: None,
             auth_spf: None,
             auth_dkim: None,
             auth_dmarc: None,

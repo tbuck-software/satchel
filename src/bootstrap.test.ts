@@ -187,6 +187,7 @@ const router = createRouter({
     { path: '/thread/:id', name: 'thread', component: { template: '<div />' } },
     { path: '/compose', name: 'compose', component: { template: '<div />' } },
     { path: '/outbox', name: 'outbox', component: { template: '<div />' } },
+    { path: '/chats', name: 'chats', component: { template: '<div />' } },
   ],
 });
 
@@ -361,7 +362,7 @@ describe('bootstrap entries', () => {
     for (const name of ['mail:focus-thread', 'tray:navigate', 'outbox:undo-window', 'account:auth-required']) {
       expect(vi.mocked(listen).mock.calls.some(([event]) => event === name)).toBe(true);
     }
-    callback('mail:focus-thread')({ payload: { thread_id: 'launch-thread' } } as never);
+    callback('mail:focus-thread')({ payload: { thread_id: 'launch-thread', message_id: null, action: 'open' } } as never);
     callback('tray:navigate')({ payload: { destination: 'compose' } } as never);
     callback('outbox:undo-window')({ payload: { queued_id: 'queued', undo_seconds: 10 } } as never);
     callback('account:auth-required')({ payload: { account_id: 'account' } } as never);
@@ -370,7 +371,7 @@ describe('bootstrap entries', () => {
     release([]);
     await flushPromises();
     await flushPromises();
-    expect(router.currentRoute.value.params.id).toBe('launch-thread');
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('launch-thread'));
     expect(useToast().state.toasts.some(item => item.action?.present === 'fab')).toBe(true);
     expect(backendListAccounts).toHaveBeenCalledTimes(2);
     expect(useComposerStore().isOpen).toBe(true);
@@ -378,8 +379,49 @@ describe('bootstrap entries', () => {
     useToast().clear();
   });
 
+  it('opens the reply composer for exactly the announced message, with no text', async () => {
+    const wrapper = boot(useAppBootstrap);
+    await flushPromises();
+    await vi.waitFor(() => expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:focus-thread')).toBe(true));
+    expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:reply-fallback')).toBe(false);
+    const callback = vi.mocked(listen).mock.calls.find(([event]) => event === 'mail:focus-thread')![1];
+    callback({ payload: { thread_id: 'reply-thread', message_id: 'm-7', action: 'reply' } } as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('reply-thread'));
+    await vi.waitFor(() => expect(useComposerStore().isOpen).toBe(true));
+    expect(useComposerStore().request).toMatchObject({ mode: 'reply', replyToMessageId: 'm-7' });
+    expect(useComposerStore().request?.body ?? '').toBe('');
+    wrapper.unmount();
+  });
+
+  it('keeps the reply action and message through a cold-start click', async () => {
+    vi.mocked(backendTakePendingNotificationThread).mockResolvedValueOnce({
+      thread_id: 'cold-reply', message_id: 'm-9', action: 'reply',
+    });
+    const wrapper = boot(useAppBootstrap);
+    await flushPromises();
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('cold-reply'));
+    await vi.waitFor(() => expect(useComposerStore().request).toMatchObject({ mode: 'reply', replyToMessageId: 'm-9' }));
+    wrapper.unmount();
+  });
+
+  it('sends a chat banner to the chat conversation, and a plain click to the thread', async () => {
+    const wrapper = boot(useAppBootstrap);
+    await flushPromises();
+    await vi.waitFor(() => expect(vi.mocked(listen).mock.calls.some(([event]) => event === 'mail:focus-thread')).toBe(true));
+    const callback = vi.mocked(listen).mock.calls.find(([event]) => event === 'mail:focus-thread')![1];
+    callback({ payload: { thread_id: 'chat-1', message_id: null, action: 'chat' } } as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('chats'));
+    expect(router.currentRoute.value.query.thread).toBe('chat-1');
+    callback({ payload: { thread_id: 'plain-1', message_id: null, action: 'open' } } as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('plain-1'));
+    expect(useComposerStore().request).toBeNull();
+    wrapper.unmount();
+  });
+
   it('opens the notification retained by the native cold-start catch-up', async () => {
-    vi.mocked(backendTakePendingNotificationThread).mockResolvedValueOnce('cold-start');
+    vi.mocked(backendTakePendingNotificationThread).mockResolvedValueOnce({
+      thread_id: 'cold-start', message_id: null, action: 'open',
+    });
     const wrapper = boot(useAppBootstrap);
     await flushPromises();
     await flushPromises();

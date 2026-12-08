@@ -77,8 +77,10 @@ use sqlx::SqlitePool;
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
+pub use satchel_core::db::notification_settings::NotifyVerdict;
+
 use crate::{
-    commands::error::CommandResult,
+    commands::error::{CommandError, CommandResult},
     events::bus::{AppEvent, EventBus},
     utils::mime::decode_html_entities,
 };
@@ -98,6 +100,14 @@ pub struct PendingMailNotification {
     pub from_address: String,
     pub subject: String,
     pub preview: String,
+    /// Resolved for this account and sender: the account's override first,
+    /// then the global setting.
+    pub sound: bool,
+    /// Why no banner is wanted (`reason: detail`), when the preferences say so.
+    /// The row is still claimed and published: automations see the mail.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    pub suppressed: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +119,7 @@ pub struct PendingMailNotification {
 pub struct NotificationPreferences {
     /// Master toggle.
     pub enabled: bool,
-    /// "all" | "inbox" | "off"
+    /// "all" | "inbox" | "vip" | "off". Accounts inherit it and may override it.
     pub scope: String,
     pub sound: bool,
     /// Number of seconds the user has to undo a send before the network call fires.
@@ -171,6 +181,8 @@ pub mod reason {
     pub const FILTER_ALREADY_READ: &str = "filter_already_read";
     pub const FILTER_MUTED_THREAD: &str = "filter_muted_thread";
     pub const FILTER_MUTED_SENDER: &str = "filter_muted_sender";
+    /// The account (or the global default) notifies for VIP senders only.
+    pub const FILTER_NOT_VIP: &str = "filter_not_vip";
     /// The local spam filter moved the message to Spam. A message it only
     /// marked still notifies: a false positive must stay visible.
     pub const FILTER_SPAM_MOVED: &str = "filter_spam_moved";
@@ -180,6 +192,9 @@ pub mod reason {
     pub const FILTER_TOO_OLD: &str = "filter_too_old";
     pub const FILTER_BEFORE_SESSION: &str = "filter_before_session";
     pub const DISPATCH_TIMEOUT: &str = "dispatch_timeout";
+    /// The notification policy could not be read; the row waits and is
+    /// dismissed with this reason after [`POLICY_RETENTION_HOURS`].
+    pub const POLICY_UNAVAILABLE: &str = "policy_unavailable";
     pub const DISPATCH_ERROR: &str = "dispatch_error";
     pub const PERMISSION_DENIED: &str = "permission_denied";
     pub const NOT_BUNDLED_FALLBACK: &str = "not_bundled_fallback";
@@ -281,6 +296,35 @@ fn mac_permission_denied() -> String {
 /// `<reason_code>: <detail>` — the one format the Diagnose pane parses.
 pub fn reason_note(code: &str, detail: impl std::fmt::Display) -> String {
     format!("{code}: {detail}")
+}
+
+/// Sound and the banner note for an event published outside the claim. An
+/// unreadable policy declines the banner; the event itself still goes out.
+pub async fn banner_verdict(
+    pool: &SqlitePool,
+    account_id: &str,
+    from_address: &str,
+) -> (bool, Option<String>) {
+    match resolve_mail_notification(pool, account_id, from_address).await {
+        Ok(NotifyVerdict::Notify { sound }) => (sound, None),
+        Ok(NotifyVerdict::Suppress { code, detail }) => (false, Some(reason_note(code, detail))),
+        Err(error) => (false, Some(reason_note(reason::POLICY_UNAVAILABLE, error))),
+    }
+}
+
+/// The verdict for one mail: global master, the account's override, VIP.
+///
+/// A failed read is an error: the caller keeps the row retryable instead of
+/// guessing "inherit" or "not a VIP".
+pub async fn resolve_mail_notification(
+    pool: &SqlitePool,
+    account_id: &str,
+    from_address: &str,
+) -> Result<NotifyVerdict, String> {
+    let snapshot = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
+        .await
+        .map_err(|error| format!("{POLICY_ERROR_PREFIX}: {error}"))?;
+    Ok(snapshot.verdict(account_id, from_address))
 }
 
 /// What actually happened when a mail notification was handed to the OS.
@@ -485,6 +529,10 @@ pub async fn show_mail_notification(
         #[cfg(target_os = "macos")]
         let fallback_reason: Option<String> = {
             use crate::utils::mac_notify::NativeDelivery;
+            // Chosen now, from what the message is: text input only where a
+            // direct reply is safe (see `notification_reply::banner_reply`).
+            let (reply, reply_target) =
+                crate::commands::notification_reply::banner_reply(pool.inner(), event_id).await;
             match crate::utils::mac_notify::deliver(
                 event_id,
                 &sender,
@@ -493,6 +541,8 @@ pub async fn show_mail_notification(
                 account_id,
                 account_label,
                 sound,
+                reply,
+                reply_target.as_deref(),
             )
             .await?
             {
@@ -672,6 +722,62 @@ async fn dismiss_with_reason(
     Ok(affected)
 }
 
+/// How long rows may wait for an unreadable notification policy.
+pub const POLICY_RETENTION_HOURS: i64 = 24;
+
+/// Prefix of the note a claim leaves on rows it handed back because the
+/// policy could not be read; the timestamp after it is when that started.
+const POLICY_ERROR_PREFIX: &str = "load notification policy";
+const POLICY_SINCE_PREFIX: &str = "policy_unavailable: since ";
+
+/// Rows that have waited longer than the retention for a readable policy are
+/// dismissed instead of piling up behind a database that stays broken.
+async fn expire_policy_backlog(pool: &SqlitePool, now: &str) -> Result<u64, String> {
+    sqlx::query(
+        "UPDATE notification_outbox
+         SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
+             delivered_at = ?, last_error = ?
+         WHERE state = 'pending'
+           AND last_error LIKE ? || '%'
+           AND julianday(substr(last_error, ?, 20)) < julianday('now', ?)",
+    )
+    .bind(now)
+    .bind(reason_note(
+        reason::POLICY_UNAVAILABLE,
+        format!("unreadable for more than {POLICY_RETENTION_HOURS} hours"),
+    ))
+    .bind(POLICY_SINCE_PREFIX)
+    .bind(POLICY_SINCE_PREFIX.len() as i64 + 1)
+    .bind(format!("-{POLICY_RETENTION_HOURS} hours"))
+    .execute(pool)
+    .await
+    .map(|done| done.rows_affected())
+    .map_err(|error| format!("expire unreadable-policy notifications: {error}"))
+}
+
+/// Hand claimed rows back after a failed policy read. The first failure stamps
+/// the row; later ones keep that stamp, which is what the retention counts from.
+async fn release_for_policy_failure(pool: &SqlitePool, dispatch_token: &str, error: &str) {
+    let note = reason_note(
+        reason::POLICY_UNAVAILABLE,
+        format!(
+            "since {}; {error}",
+            notification_cutoff_at(chrono::Utc::now())
+        ),
+    );
+    let _ = sqlx::query(
+        "UPDATE notification_outbox
+         SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL,
+             last_error = CASE WHEN last_error LIKE ? || '%' THEN last_error ELSE ? END
+         WHERE state = 'dispatching' AND dispatch_token = ?",
+    )
+    .bind(POLICY_SINCE_PREFIX)
+    .bind(note)
+    .bind(dispatch_token)
+    .execute(pool)
+    .await;
+}
+
 /// Bound the outbox. Runs only on a full pass — a per-message call happens once
 /// per ingested message, and a backfill would turn this into a quadratic scan.
 async fn trim_notification_outbox(pool: &SqlitePool) {
@@ -733,7 +839,16 @@ pub async fn pending_mail_notifications(
 pub async fn pending_headless_mail_notifications(
     pool: &SqlitePool,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    claim_mail_notifications(pool, None, SessionCutoff::None).await
+    let claimed = claim_mail_notifications(pool, None, SessionCutoff::None).await?;
+    // No event bridge runs here, so the preferences are applied on the spot.
+    let mut wanted = Vec::with_capacity(claimed.len());
+    for row in claimed {
+        match row.suppressed.clone() {
+            Some(note) => mark_mail_notification_suppressed(pool, &row.event_id, &note).await?,
+            None => wanted.push(row),
+        }
+    }
+    Ok(wanted)
 }
 
 enum SessionCutoff<'a> {
@@ -753,6 +868,7 @@ async fn claim_mail_notifications(
     if message_id.is_none() {
         trim_notification_outbox(pool).await;
     }
+    expire_policy_backlog(pool, &now).await?;
     let preferences = load_preferences(pool).await;
     if !preferences.enabled || preferences.scope.eq_ignore_ascii_case("off") {
         let detail = if preferences.enabled {
@@ -883,6 +999,36 @@ async fn claim_mail_notifications(
         return Ok(Vec::new());
     }
 
+    // A failure from here on must not strand the rows as claimed until the
+    // ten-minute timeout: hand them back at once, still pending.
+    match load_claimed(pool, &dispatch_token).await {
+        Ok(rows) => Ok(rows),
+        Err(error) => {
+            if error.starts_with(POLICY_ERROR_PREFIX) {
+                release_for_policy_failure(pool, &dispatch_token, &error).await;
+            } else {
+                let _ = sqlx::query(
+                    "UPDATE notification_outbox
+                     SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL
+                     WHERE state = 'dispatching' AND dispatch_token = ?",
+                )
+                .bind(&dispatch_token)
+                .execute(pool)
+                .await;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The rows a claim took, with their notification verdicts. Every row is
+/// returned, including those the preferences silence: the mail still happened
+/// (webhooks, plugins), only the banner is declined. One policy load serves
+/// the whole batch.
+async fn load_claimed(
+    pool: &SqlitePool,
+    dispatch_token: &str,
+) -> Result<Vec<PendingMailNotification>, String> {
     let rows = sqlx::query_as::<
         _,
         (
@@ -905,11 +1051,14 @@ async fn claim_mail_notifications(
          ORDER BY m.date, o.message_id
          LIMIT 500",
     )
-    .bind(&dispatch_token)
+    .bind(dispatch_token)
     .fetch_all(pool)
     .await
     .map_err(|error| format!("load pending mail notifications: {error}"))?;
 
+    let policy = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
+        .await
+        .map_err(|error| format!("{POLICY_ERROR_PREFIX}: {error}"))?;
     Ok(rows
         .into_iter()
         .map(
@@ -922,15 +1071,25 @@ async fn claim_mail_notifications(
                 from_address,
                 subject,
                 preview,
-            )| PendingMailNotification {
-                event_id,
-                thread_id,
-                account_id,
-                account_label,
-                from_name,
-                from_address,
-                subject: subject.unwrap_or_default(),
-                preview: preview.unwrap_or_default(),
+            )| {
+                let (sound, suppressed) = match policy.verdict(&account_id, &from_address) {
+                    NotifyVerdict::Notify { sound } => (sound, None),
+                    NotifyVerdict::Suppress { code, detail } => {
+                        (false, Some(reason_note(code, detail)))
+                    }
+                };
+                PendingMailNotification {
+                    event_id,
+                    thread_id,
+                    account_id,
+                    account_label,
+                    from_name,
+                    from_address,
+                    subject: subject.unwrap_or_default(),
+                    preview: preview.unwrap_or_default(),
+                    sound,
+                    suppressed,
+                }
             },
         )
         .collect())
@@ -986,6 +1145,8 @@ pub async fn publish_pending_mail_notifications(
             subject: notification.subject,
             preview: notification.preview,
             thread_id: notification.thread_id,
+            sound: notification.sound,
+            declined: notification.suppressed,
         });
     }
     Ok(count)
@@ -1231,6 +1392,42 @@ pub async fn set_notification_preferences(
     )
     .await?;
     Ok(preferences)
+}
+
+/// Overrides per account (or other notification subject); NULL fields inherit.
+#[tauri::command]
+pub async fn get_notification_overrides(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+) -> CommandResult<Vec<satchel_core::db::notification_settings::NotificationOverride>> {
+    satchel_core::db::notification_settings::list_overrides(pool.inner().as_ref())
+        .await
+        .map_err(CommandError::unexpected)
+}
+
+#[tauri::command]
+pub async fn set_notification_override(
+    pool: tauri::State<'_, SqlitePool>,
+    value: satchel_core::db::notification_settings::NotificationOverride,
+) -> CommandResult<()> {
+    Ok(satchel_core::db::notification_settings::save_override(pool.inner(), &value).await?)
+}
+
+#[tauri::command]
+pub async fn list_vip_senders(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+) -> CommandResult<Vec<String>> {
+    satchel_core::db::notification_settings::list_vips(pool.inner().as_ref())
+        .await
+        .map_err(CommandError::unexpected)
+}
+
+#[tauri::command]
+pub async fn set_vip_sender(
+    pool: tauri::State<'_, SqlitePool>,
+    email: String,
+    is_vip: bool,
+) -> CommandResult<()> {
+    Ok(satchel_core::db::notification_settings::set_vip(pool.inner(), &email, is_vip).await?)
 }
 
 pub async fn load_preferences(pool: &SqlitePool) -> NotificationPreferences {
@@ -2098,6 +2295,152 @@ mod tests {
             outbox(&pool, "m").await.unwrap().1.as_deref(),
             Some("setting_disabled: notifications.scope=off")
         );
+    }
+
+    /// The claim still publishes mail the preferences silence, so webhooks and
+    /// plugins see it; only the banner is declined, with the note on the row.
+    #[tokio::test]
+    async fn a_muted_account_is_still_claimed_but_marked_for_no_banner() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "m", &fresh()).await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, enabled, updated_at)
+             VALUES ('account', 0, '')",
+        )
+        .await;
+        let pending = pending_mail_notifications(&pool, None).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].suppressed.as_deref(),
+            Some("setting_disabled: account.enabled")
+        );
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "dispatching");
+    }
+
+    #[tokio::test]
+    async fn a_vip_only_account_marks_strangers_and_keeps_vips_with_their_sound() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "stranger", &fresh()).await;
+        insert_message_with(
+            &pool,
+            "vip",
+            &fresh(),
+            "inbox",
+            "boss@example.com",
+            (0, 0, 0),
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, scope, sound, updated_at)
+             VALUES ('account', 'vip', 0, '')",
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO vip_senders (sender_email, created_at) VALUES ('boss@example.com', '')",
+        )
+        .await;
+        let pending = pending_mail_notifications(&pool, None).await.unwrap();
+        assert_eq!(pending.len(), 2, "both are published");
+        let by_id = |id: &str| pending.iter().find(|row| row.event_id == id).unwrap();
+        assert!(by_id("vip").suppressed.is_none());
+        assert!(!by_id("vip").sound, "the account's sound override applies");
+        assert_eq!(
+            by_id("stranger").suppressed.as_deref(),
+            Some("filter_not_vip: scope=vip")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_headless_worker_applies_the_preferences_itself() {
+        let pool = notification_pool(None).await;
+        let date = (chrono::Utc::now() - chrono::TimeDelta::minutes(1)).to_rfc3339();
+        insert_message(&pool, "stranger", &date).await;
+        insert_message_with(&pool, "vip", &date, "inbox", "boss@example.com", (0, 0, 0)).await;
+        exec(
+            &pool,
+            "INSERT INTO notification_overrides (subject_id, scope, updated_at)
+             VALUES ('account', 'vip', '')",
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO vip_senders (sender_email, created_at) VALUES ('boss@example.com', '')",
+        )
+        .await;
+        let rows = pending_headless_mail_notifications(&pool).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_id, "vip");
+        assert_eq!(reason_of(&pool, "stranger").await, reason::FILTER_NOT_VIP);
+    }
+
+    /// An unreadable policy must neither let muted mail through nor drop a
+    /// VIP alert for good: the claim fails and its rows go back to pending.
+    #[tokio::test]
+    async fn an_unreadable_policy_leaves_the_rows_retryable() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "m", &fresh()).await;
+        exec(&pool, "DROP TABLE vip_senders").await;
+        assert!(pending_mail_notifications(&pool, None).await.is_err());
+        assert_eq!(outbox(&pool, "m").await.unwrap().0, "pending");
+        assert!(resolve_mail_notification(&pool, "account", "a@b.c")
+            .await
+            .is_err());
+    }
+
+    /// A policy that stays unreadable must not build an unbounded backlog: rows
+    /// wait, keep the time of the first failure, and are dismissed after the
+    /// retention. Pruning of old rows keeps working meanwhile.
+    #[tokio::test]
+    async fn a_persistently_unreadable_policy_expires_its_backlog() {
+        let pool = notification_pool(Some(&fresh())).await;
+        insert_message(&pool, "m", &fresh()).await;
+        exec(&pool, "DROP TABLE vip_senders").await;
+        exec(&pool, "PRAGMA foreign_keys = OFF").await;
+        exec(
+            &pool,
+            "INSERT INTO notification_outbox (message_id, state, created_at, delivered_at)
+             VALUES ('ancient', 'delivered', datetime('now', '-30 days'), datetime('now', '-30 days'))",
+        )
+        .await;
+        exec(&pool, "PRAGMA foreign_keys = ON").await;
+
+        assert!(pending_mail_notifications(&pool, None).await.is_err());
+        let (state, note) = outbox(&pool, "m").await.unwrap();
+        assert_eq!(state, "pending");
+        let first = note.unwrap();
+        assert!(first.starts_with("policy_unavailable: since "), "{first}");
+        assert!(
+            outbox(&pool, "ancient").await.is_none(),
+            "pruning still runs"
+        );
+
+        // The second failure keeps the first stamp.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert!(pending_mail_notifications(&pool, None).await.is_err());
+        assert_eq!(outbox(&pool, "m").await.unwrap().1.unwrap(), first);
+
+        // Past the retention the row is dismissed and the claim no longer fails.
+        let old = notification_cutoff_at(chrono::Utc::now() - chrono::TimeDelta::hours(25));
+        exec(
+            &pool,
+            &format!(
+                "UPDATE notification_outbox SET last_error = 'policy_unavailable: since {old}; x'
+                 WHERE message_id = 'm'"
+            ),
+        )
+        .await;
+        let claimed = pending_mail_notifications(&pool, None).await;
+        let (state, note) = outbox(&pool, "m").await.unwrap();
+        assert_eq!(state, "dismissed");
+        assert_eq!(
+            reason_of(&pool, "m").await,
+            reason::POLICY_UNAVAILABLE,
+            "{note:?}"
+        );
+        assert!(claimed.is_ok(), "nothing is left to claim");
     }
 
     #[tokio::test]

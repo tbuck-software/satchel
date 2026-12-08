@@ -983,6 +983,10 @@ export default {
                 }
             }
         },
+        "get_notification_overrides": {
+            "kind": "object",
+            "fields": {}
+        },
         "get_notification_preferences": {
             "kind": "object",
             "fields": {}
@@ -1534,6 +1538,10 @@ export default {
             }
         },
         "list_topics": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_vip_senders": {
             "kind": "object",
             "fields": {}
         },
@@ -2393,6 +2401,18 @@ export default {
                 }
             }
         },
+        "set_notification_override": {
+            "kind": "object",
+            "fields": {
+                "value": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "core::db::notification_settings::NotificationOverride"
+                    }
+                }
+            }
+        },
         "set_notification_preferences": {
             "kind": "object",
             "fields": {
@@ -2609,6 +2629,23 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::vacation::VacationInput"
+                    }
+                }
+            }
+        },
+        "set_vip_sender": {
+            "kind": "object",
+            "fields": {
+                "email": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "isVip": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -6108,6 +6145,48 @@ export default {
                         "kind": "value"
                     }
                 },
+                "notification_reply_draft_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_draft_title": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_outbox_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_outbox_title": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_placeholder": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_send": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_subject_fallback": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notification_send_failed": {
                     "required": false,
                     "shape": {
@@ -6542,6 +6621,44 @@ export default {
                     }
                 },
                 "query": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "core::db::notification_settings::NotificationOverride": {
+            "kind": "object",
+            "fields": {
+                "enabled": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "scope": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "sound": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "subject_id": {
                     "required": true,
                     "shape": {
                         "kind": "value"

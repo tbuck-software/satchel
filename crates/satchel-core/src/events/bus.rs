@@ -17,6 +17,11 @@ pub enum AppEvent {
         subject: String,
         preview: String,
         thread_id: String,
+        /// Sound for the banner, resolved with the claim.
+        sound: bool,
+        /// Why no banner is wanted. The mail itself is still published: the
+        /// preferences only decide whether the user is interrupted.
+        declined: Option<String>,
     },
     ConnectionState {
         online: bool,

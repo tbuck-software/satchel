@@ -115,6 +115,7 @@ fn plugin_event_payload(event: &AppEvent) -> Option<PluginEvent> {
             subject,
             preview,
             thread_id,
+            ..
         } => Some(PluginEvent {
             name: "message.received",
             key: format!("message.received:{account_id}:{event_id}"),

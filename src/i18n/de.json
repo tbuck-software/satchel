@@ -1351,7 +1351,9 @@
       "recentMail": "Letzte Unterhaltungen",
       "saveNote": "Notiz speichern",
       "savingNote": "Speichert …",
-      "unpin": "Loslösen"
+      "unpin": "Loslösen",
+      "unvip": "VIP entfernen",
+      "vip": "Als VIP markieren"
     },
     "search": "Kontakte durchsuchen",
     "sections": {
@@ -1803,7 +1805,8 @@
       "newsletter": "Newsletter",
       "notifications": "Benachrichtigungen",
       "personal": "Persönlich",
-      "showAllMail": "Alle Mails anzeigen"
+      "showAllMail": "Alle Mails anzeigen",
+      "vipSender": "VIP-Absender"
     },
     "smime": {
       "certLocked": "S/MIME Zertifikat gesperrt",
@@ -1945,6 +1948,12 @@
       "noSubject": "(ohne Betreff)",
       "read": "Gelesen",
       "reply": "Antworten",
+      "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
+      "replyDraftTitle": "Antwort als Entwurf gespeichert",
+      "replyOutboxMessage": "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.",
+      "replyOutboxTitle": "Antwort nicht gesendet",
+      "replyPlaceholder": "Deine Antwort",
+      "replySend": "Senden",
       "sendFailed": "Mail konnte nicht gesendet werden",
       "summary": "{count} neue E-Mails",
       "syncFailed": "Remote-Abgleich fehlgeschlagen",
@@ -2798,11 +2807,13 @@
           "filter_muted_thread": "Unterhaltung stummgeschaltet",
           "filter_no_date": "Ohne lesbares Datum",
           "filter_not_inbox": "Nicht in der Inbox",
+          "filter_not_vip": "Kein VIP-Absender",
           "filter_own_sent": "Eigene Nachricht",
           "filter_spam_moved": "Vom Spamfilter in Spam verschoben",
           "filter_too_old": "Älter als der letzte Sync",
           "not_bundled_fallback": "Ohne App-Bundle angezeigt (Klick wirkungslos)",
           "permission_denied": "Berechtigung verweigert",
+          "policy_unavailable": "Benachrichtigungseinstellungen nicht lesbar",
           "setting_disabled": "Benachrichtigungen ausgeschaltet"
         },
         "reasons24h": "Gründe der letzten 24 Stunden",
@@ -3012,6 +3023,14 @@
       "unknownTime": "Zeitpunkt unbekannt"
     },
     "notifications": {
+      "accountDefault": "Standard",
+      "accountOff": "Aus",
+      "accountOn": "An",
+      "accountScopeLabel": "Hinweise für {account}",
+      "accountSoundLabel": "Ton für {account}",
+      "accountSoundTitle": "Ton",
+      "accountsHint": "Die Vorgaben oben für ein einzelnes Konto ändern.",
+      "accountsTitle": "Pro Konto",
       "bodyWindowHint": "Ältere Mail behält Absender, Betreff und Datum; ihr Text lädt beim Öffnen nach und fällt aus der Volltextsuche.",
       "bodyWindowLabel": "Mail-Inhalte behalten",
       "dataDescription": "Aufbewahrung und lokale Datenpflege.",
@@ -3033,6 +3052,7 @@
       "scopeInbox": "Nur persönliche Inbox",
       "scopeInboxShort": "Nur Inbox",
       "scopeLabel": "Umfang",
+      "scopeVipShort": "Nur VIPs",
       "seconds": "Sek.",
       "secondsShort": "{n} s",
       "sendingDescription": "Wie neue Nachrichten geschrieben und versendet werden.",
@@ -3044,7 +3064,14 @@
       "trashLabel": "Papierkorb automatisch leeren",
       "undoHint": "Zeit zum Rückgängigmachen vor dem tatsächlichen Versand.",
       "undoLabel": "Versand verzögern",
-      "undoOff": "Aus"
+      "undoOff": "Aus",
+      "vipAdd": "Hinzufügen",
+      "vipEmpty": "Noch keine VIP-Absender. Markiere einen im Absendermenü einer Nachricht.",
+      "vipHint": "Mails dieser Absender lösen überall dort einen Hinweis aus, wo „Nur VIPs“ gilt.",
+      "vipInvalid": "Gib eine vollständige E-Mail-Adresse ein.",
+      "vipPlaceholder": "Adresse hinzufügen",
+      "vipRemove": "Entfernen",
+      "vipTitle": "VIP-Absender"
     },
     "overview": {
       "subtitle": "Was möchtest du anpassen?"

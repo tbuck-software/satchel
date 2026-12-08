@@ -462,6 +462,7 @@ onBeforeUnmount(() => {
           :initial-subject="request.subject ?? ''"
           :initial-body="request.body ?? ''"
           :initial-body-unsaved="request.unsavedBody ?? false"
+          :initial-reply-to-message-id="request.replyToMessageId ?? null"
           @update:title="composer.setTitle"
           @update:mode="composer.adoptDraftMode"
           @sent="finishComposer"

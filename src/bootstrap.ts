@@ -21,6 +21,7 @@ import {
   backendCommandsAvailable,
   backendTakePendingOpenWith,
   backendTakePendingNotificationThread,
+  type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
   type BackendUiStrings,
@@ -120,6 +121,13 @@ function useNativeUiStrings(): void {
       notification_new_message: t('nativeUi.notifications.newMessage'),
       notification_syncing: t('nativeUi.notifications.syncing'),
       notification_reply: t('nativeUi.notifications.reply'),
+      notification_reply_send: t('nativeUi.notifications.replySend'),
+      notification_reply_subject_fallback: t('compose.subject.replyFallback'),
+      notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
+      notification_reply_draft_title: t('nativeUi.notifications.replyDraftTitle'),
+      notification_reply_draft_message: t('nativeUi.notifications.replyDraftMessage'),
+      notification_reply_outbox_title: t('nativeUi.notifications.replyOutboxTitle'),
+      notification_reply_outbox_message: t('nativeUi.notifications.replyOutboxMessage'),
       notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
       notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
       notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),
@@ -481,6 +489,10 @@ export function useAppBootstrap(): void {
     return 'done';
   }
 
+  // Loaded on the first banner click, not with the app.
+  const openNotificationTarget = async (target: BackendNotificationTarget) =>
+    (await import('@/utils/notificationTarget')).openNotificationTarget(router, composer, target);
+
   /**
    * Act on a notification without making the user open the app first.
    *
@@ -690,10 +702,8 @@ export function useAppBootstrap(): void {
         // clicked — it carries the thread id the notification was created with,
         // so this is exact rather than a guess about which mail was meant.
         name: 'mail:focus-thread',
-        register: () => listen<{ thread_id: string }>('mail:focus-thread', bufferStartupEvent(async (event) => {
-          const id = event.payload?.thread_id;
-          if (!id) return;
-          await router.push({ name: 'thread', params: { id } });
+        register: () => listen<BackendNotificationTarget>('mail:focus-thread', bufferStartupEvent(async (event) => {
+          if (event.payload?.thread_id) await openNotificationTarget(event.payload);
         })),
       },
       {
@@ -743,8 +753,8 @@ export function useAppBootstrap(): void {
     });
     if (bootstrapDisposed) return;
     // The native delegate retains a cold-start click until this pull marks us ready.
-    const threadId = await backendTakePendingNotificationThread();
-    if (threadId) startupEvents.push(() => router.push({ name: 'thread', params: { id: threadId } }));
+    const pending = await backendTakePendingNotificationThread();
+    if (pending) startupEvents.push(() => openNotificationTarget(pending));
   }
 
   onMounted(async () => {

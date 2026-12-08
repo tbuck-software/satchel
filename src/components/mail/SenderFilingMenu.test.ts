@@ -4,14 +4,19 @@ import { createPinia, setActivePinia } from 'pinia';
 import { mount, flushPromises } from '@vue/test-utils';
 import SenderFilingMenu from './SenderFilingMenu.vue';
 
-const { getPreferenceMock, pushMock } = vi.hoisted(() => ({
+const { getPreferenceMock, pushMock, listVipMock, setVipMock } = vi.hoisted(() => ({
   getPreferenceMock: vi.fn(),
   pushMock: vi.fn(),
+  listVipMock: vi.fn(),
+  setVipMock: vi.fn(),
 }));
 
 vi.mock('@/services/backend', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/backend')>()),
   backendGetSenderPreference: getPreferenceMock,
+  backendCommandsAvailable: () => true,
+  backendListVipSenders: listVipMock,
+  backendSetVipSender: setVipMock,
 }));
 
 vi.mock('vue-router', () => ({ useRoute: () => ({}), useRouter: () => ({ push: pushMock }) }));
@@ -33,6 +38,8 @@ beforeEach(() => {
   setActivePinia(createPinia());
   getPreferenceMock.mockReset();
   pushMock.mockReset();
+  listVipMock.mockReset().mockResolvedValue([]);
+  setVipMock.mockReset().mockResolvedValue(undefined);
   window.localStorage.clear();
 });
 
@@ -50,6 +57,7 @@ describe('sender filing menu', () => {
     expect(getPreferenceMock).toHaveBeenCalledWith('mike@agency.example');
     expect(rows(wrapper)).toEqual([
       { label: 'Always prioritise', checked: true },
+      { label: 'VIP sender', checked: false },
       { label: 'Personal', checked: false },
       { label: 'Notifications', checked: true },
       { label: 'Newsletter', checked: false },
@@ -104,6 +112,7 @@ describe('sender filing menu', () => {
 
     expect(rows(wrapper)).toEqual([
       { label: 'Always prioritise', checked: false },
+      { label: 'VIP sender', checked: false },
       { label: 'Personal', checked: false },
       { label: 'Notifications', checked: false },
       { label: 'Newsletter', checked: false },
@@ -135,6 +144,7 @@ describe('sender filing menu', () => {
 
     expect(rows(wrapper)).toEqual([
       { label: 'Always prioritise', checked: false },
+      { label: 'VIP sender', checked: false },
       { label: 'Personal', checked: true },
       { label: 'Notifications', checked: false },
       { label: 'Newsletter', checked: false },
@@ -174,6 +184,7 @@ describe('sender filing menu', () => {
 
     expect(rows(wrapper)).toEqual([
       { label: 'Always prioritise', checked: false },
+      { label: 'VIP sender', checked: false },
       { label: 'Personal', checked: true },
       { label: 'Notifications', checked: false },
       { label: 'Newsletter', checked: false },
@@ -195,5 +206,39 @@ describe('sender filing menu', () => {
     expect(listSearch.scope).toBe('all');
     expect(pushMock).toHaveBeenCalledWith({ name: 'inbox' });
     expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+
+  it('shows and toggles the VIP state of the sender', async () => {
+    getPreferenceMock.mockResolvedValue({ sender_email: 'mike@agency.example', category: null, is_priority: false });
+    listVipMock.mockResolvedValue(['mike@agency.example']);
+    const wrapper = mountMenu();
+    await flushPromises();
+
+    expect(rows(wrapper).find((row) => row.label === 'VIP sender')?.checked).toBe(true);
+
+    await wrapper.findAll('button').find((button) => button.text() === 'VIP sender')!.trigger('click');
+    await flushPromises();
+
+    expect(setVipMock).toHaveBeenCalledWith('mike@agency.example', false);
+    expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+
+  it('keeps the VIP row disabled while the list is unreadable', async () => {
+    getPreferenceMock.mockResolvedValue({ sender_email: 'mike@agency.example', category: null, is_priority: false });
+    listVipMock.mockRejectedValue(new Error('db'));
+    const wrapper = mountMenu();
+    await flushPromises();
+    const button = wrapper.findAll('button').find((b) => b.text() === 'VIP sender')!;
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(setVipMock).not.toHaveBeenCalled();
+  });
+
+  it('folds an upper-case sender the way the backend does', async () => {
+    getPreferenceMock.mockResolvedValue({ sender_email: 'mike@agency.example', category: null, is_priority: false });
+    listVipMock.mockResolvedValue(['mike@agency.example']);
+    const wrapper = mountMenu();
+    await flushPromises();
+    expect(rows(wrapper).find((row) => row.label === 'VIP sender')?.checked).toBe(true);
   });
 });

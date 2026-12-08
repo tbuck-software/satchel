@@ -101,6 +101,7 @@ const props = withDefaults(defineProps<{
   initialBody?: string;
   initialBodyUnsaved?: boolean;
   initialBodyHtml?: string | null;
+  initialReplyToMessageId?: string | null;
 }>(), {
   embedded: false,
   mode: 'new',
@@ -113,6 +114,7 @@ const props = withDefaults(defineProps<{
   initialBody: '',
   initialBodyUnsaved: false,
   initialBodyHtml: null,
+  initialReplyToMessageId: null,
 });
 
 const emit = defineEmits<{
@@ -910,12 +912,14 @@ async function initializeThreadContext() {
     threadMessages,
     thread?.subject ?? '',
     ownedAddresses(),
+    props.initialReplyToMessageId,
   );
   subject.value = prefill.subject;
   to.value = prefill.to;
   cc.value = prefill.cc;
   showCcBcc.value = prefill.cc.length > 0;
   replyToMessageId.value = prefill.replyToMessageId;
+  if (prefill.targetMissing) toast.info(t('app.notifications.mailGone'));
   appendThreadBody(prefill);
 }
 

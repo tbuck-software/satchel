@@ -12,6 +12,8 @@ import {
 import { ensureNotificationPermission } from '@/composables/useNotifications';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
+import NotificationAccountSettings from './NotificationAccountSettings.vue';
+import VipSendersEditor from './VipSendersEditor.vue';
 import { useSettingsStore } from '@/stores/settings';
 
 const props = withDefaults(defineProps<{ section?: 'notifications' | 'sending' | 'data' }>(), {
@@ -109,6 +111,7 @@ function dayOptions(current: number, presets: number[], zeroKey: string) {
 const scopeOptions = computed(() => [
   { value: 'all', label: t('settings.notifications.scopeAllShort') },
   { value: 'inbox', label: t('settings.notifications.scopeInboxShort') },
+  { value: 'vip', label: t('settings.notifications.scopeVipShort') },
   { value: 'off', label: t('common.none') },
 ]);
 
@@ -154,47 +157,51 @@ async function save() {
       <p>{{ heading[1] }}</p>
     </header>
 
-    <div v-if="props.section === 'notifications'" class="setting-group">
-      <div class="setting-row">
-        <div class="setting-info">
-          <strong>{{ $t('settings.notifications.enabledLabel') }}</strong>
-          <span>{{ $t('settings.notifications.enabledHint') }}</span>
+    <template v-if="props.section === 'notifications'">
+      <div class="setting-group">
+        <div class="setting-row">
+          <div class="setting-info">
+            <strong>{{ $t('settings.notifications.enabledLabel') }}</strong>
+            <span>{{ $t('settings.notifications.enabledHint') }}</span>
+          </div>
+          <ToggleSwitch
+            :model-value="prefs.enabled"
+            :label="$t('settings.notifications.enabledLabel')"
+            :before-change="confirmEnabled"
+            @update:model-value="applyEnabled"
+          />
         </div>
-        <ToggleSwitch
-          :model-value="prefs.enabled"
-          :label="$t('settings.notifications.enabledLabel')"
-          :before-change="confirmEnabled"
-          @update:model-value="applyEnabled"
-        />
-      </div>
-      <!-- Without this the switch simply refused to move and the user had no
-           way to know the system had said no, or where to change it. -->
-      <p v-if="permissionDenied" class="permission-note">
-        {{ $t('settings.notifications.permissionDenied') }}
-      </p>
-      <div class="setting-row">
-        <div class="setting-info">
-          <strong>{{ $t('settings.notifications.scopeLabel') }}</strong>
-          <span>{{ $t('settings.notifications.scopeHint') }}</span>
+        <!-- Without this the switch simply refused to move and the user had no
+             way to know the system had said no, or where to change it. -->
+        <p v-if="permissionDenied" class="permission-note">
+          {{ $t('settings.notifications.permissionDenied') }}
+        </p>
+        <div class="setting-row">
+          <div class="setting-info">
+            <strong>{{ $t('settings.notifications.scopeLabel') }}</strong>
+            <span>{{ $t('settings.notifications.scopeHint') }}</span>
+          </div>
+          <SegmentedControl
+            v-model="prefs.scope"
+            :options="scopeOptions.map((option) => ({ ...option, disabled: !prefs.enabled }))"
+            :aria-label="$t('settings.notifications.scopeLabel')"
+          />
         </div>
-        <SegmentedControl
-          v-model="prefs.scope"
-          :options="scopeOptions.map((option) => ({ ...option, disabled: !prefs.enabled }))"
-          :aria-label="$t('settings.notifications.scopeLabel')"
-        />
-      </div>
-      <div class="setting-row">
-        <div class="setting-info">
-          <strong>{{ $t('settings.notifications.soundLabel') }}</strong>
-          <span>{{ $t('settings.notifications.soundHint') }}</span>
+        <div class="setting-row">
+          <div class="setting-info">
+            <strong>{{ $t('settings.notifications.soundLabel') }}</strong>
+            <span>{{ $t('settings.notifications.soundHint') }}</span>
+          </div>
+          <ToggleSwitch
+            v-model="prefs.sound"
+            :disabled="!prefs.enabled"
+            :label="$t('settings.notifications.soundLabel')"
+          />
         </div>
-        <ToggleSwitch
-          v-model="prefs.sound"
-          :disabled="!prefs.enabled"
-          :label="$t('settings.notifications.soundLabel')"
-        />
       </div>
-    </div>
+      <NotificationAccountSettings :disabled="!prefs.enabled || prefs.scope === 'off'" />
+      <VipSendersEditor />
+    </template>
 
     <div v-else-if="props.section === 'sending'" class="setting-group">
       <!-- Writing in plain text is a composing choice; it sat under General. -->
