@@ -18,6 +18,7 @@ const backend = vi.hoisted(() => ({
   backendSaveContactCard: vi.fn(),
 }));
 vi.mock('@/services/backend', () => backend);
+vi.mock('@/services/backend/contactCards', () => backend);
 const contactsLoad = vi.hoisted(() => vi.fn());
 vi.mock('@/stores/contacts', () => ({ useContactsStore: () => ({ load: contactsLoad }) }));
 const connection = vi.hoisted(() => ({ reportBackendError: vi.fn(), clearBackendError: vi.fn() }));

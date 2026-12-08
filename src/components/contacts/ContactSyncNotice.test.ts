@@ -8,11 +8,10 @@ import { createContactCardHandlers } from '@/services/backend/mockContactCards';
 // The store talks to the mock's queue, so the notice runs against the same
 // pending, conflict and failed transitions the app shows in mock mode.
 const mock = vi.hoisted(() => ({ handlers: {} as Record<string, (payload?: unknown) => unknown> }));
-vi.mock('@/services/backend', () => {
+vi.mock('@/services/backend', () => ({ backendCommandsAvailable: () => true, backendSupportsNativeCommands: () => false }));
+vi.mock('@/services/backend/contactCards', () => {
   const call = (name: string, payload?: unknown) => Promise.resolve(mock.handlers[name]!(payload));
   return {
-    backendCommandsAvailable: () => true,
-    backendSupportsNativeCommands: () => false,
     backendListContactCards: () => call('list_contact_cards'),
     backendListContactDestinations: () => call('list_contact_destinations'),
     backendResolveContactCardConflict: (id: string, keepLocal: boolean) => call('resolve_contact_card_conflict', { id, keepLocal }),

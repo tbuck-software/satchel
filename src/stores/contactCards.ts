@@ -4,6 +4,10 @@ import {
   backendChooseOpenFile,
   backendChooseSavePath,
   backendCommandsAvailable,
+  backendSupportsNativeCommands,
+} from '@/services/backend';
+// The submodule, not the barrel: the card calls load with the lazy contacts code, not at startup.
+import {
   backendDeleteContactCard,
   backendExportContacts,
   backendGetContactCard,
@@ -13,13 +17,12 @@ import {
   backendResolveContactCardConflict,
   backendRetryContactCard,
   backendSaveContactCard,
-  backendSupportsNativeCommands,
   type BackendContactCard,
   type BackendContactDestination,
   type BackendContactImportResult,
   type CardFields,
   type ContactExportFormat,
-} from '@/services/backend';
+} from '@/services/backend/contactCards';
 import { useAccountsStore } from '@/stores/accounts';
 import { useConnectionStore } from '@/stores/connection';
 import { useContactsStore } from '@/stores/contacts';

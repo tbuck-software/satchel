@@ -22,6 +22,10 @@ vi.mock('@/services/backend', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/backend')>()),
   ...backend,
 }));
+vi.mock('@/services/backend/contactCards', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/backend/contactCards')>()),
+  ...backend,
+}));
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 import PersonProfileSheet from './PersonProfileSheet.vue';

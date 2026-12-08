@@ -5,7 +5,6 @@ export * from './backup';
 export * from './calendar';
 export * from './chats';
 export * from './composer';
-export * from './contactCards';
 export * from './contacts';
 export * from './core';
 export * from './diagnostics';
