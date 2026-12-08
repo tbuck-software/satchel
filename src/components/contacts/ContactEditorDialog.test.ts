@@ -7,10 +7,11 @@ const harness = vi.hoisted(() => ({
   save: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
+  warning: vi.fn(),
   unregister: vi.fn(),
 }));
 vi.mock('@/stores/ui', () => ({ useUiStore: () => ({ registerOverlay: () => harness.unregister }) }));
-vi.mock('@/composables/useToast', () => ({ useToast: () => ({ success: harness.success, error: harness.error }) }));
+vi.mock('@/composables/useToast', () => ({ useToast: () => ({ success: harness.success, error: harness.error, warning: harness.warning }) }));
 import ContactEditorDialog from './ContactEditorDialog.vue';
 import { useContactCardsStore } from '@/stores/contactCards';
 
@@ -81,7 +82,7 @@ describe('ContactEditorDialog', () => {
     const store = useContactCardsStore();
     store.save = harness.save;
     store.cards = [{
-      id: 'card-9', provider: 'local', account_id: null, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
+      id: 'card-9', provider: 'local', account_id: null, revision: 3, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
       created_at: '', updated_at: '',
       fields: {
         display_name: 'Pat', given_name: null, family_name: null, organization: 'Initech', job_title: null,
@@ -93,9 +94,14 @@ describe('ContactEditorDialog', () => {
       ModalShell: { template: '<section><slot /></section>' }, PaneHeader: true,
     } } });
     expect((wrapper.get('input[type=email]').element as HTMLInputElement).value).toBe('pat@example.test');
+    await wrapper.get('input[autocomplete=name]').setValue('Pat Q');
     await wrapper.get('form').trigger('submit');
     await flushPromises();
-    expect(harness.save.mock.calls[0]![0]).toMatchObject({ id: 'card-9', fields: { organization: 'Initech', categories: ['Team'] } });
+    // Only what the user changed is sent, with the revision the form opened on.
+    expect(harness.save.mock.calls[0]![0]).toMatchObject({
+      id: 'card-9', changed: ['display_name'], baseRevision: 3,
+      fields: { display_name: 'Pat Q', organization: 'Initech', categories: ['Team'] },
+    });
   });
 
   function storeWith(provider: string, accountId: string | null) {
@@ -103,7 +109,7 @@ describe('ContactEditorDialog', () => {
     const store = useContactCardsStore();
     store.save = harness.save;
     store.cards = [{
-      id: 'card-p', provider, account_id: accountId, sync_state: 'synced', sync_error: null, conflict: null, deleting: false,
+      id: 'card-p', provider, account_id: accountId, revision: 3, sync_state: 'synced', sync_error: null, conflict: null, deleting: false,
       created_at: '', updated_at: '',
       fields: {
         display_name: 'Pat', given_name: null, family_name: null, organization: null, job_title: null,
@@ -124,9 +130,11 @@ describe('ContactEditorDialog', () => {
   it('hides groups for a Google card, which are not written back, and keeps them on save', async () => {
     const wrapper = storeWith('google', 'g1');
     expect(wrapper.text()).not.toContain('Groups');
+    await wrapper.get('textarea').setValue('changed note');
     await wrapper.get('form').trigger('submit');
     await flushPromises();
     expect(harness.save.mock.calls[0]![0].fields.categories).toEqual(['Team']);
+    expect(harness.save.mock.calls[0]![0].changed).toEqual(['notes']);
     expect(storeWith('graph', 'o1').text()).toContain('Groups');
   });
 
@@ -135,7 +143,7 @@ describe('ContactEditorDialog', () => {
     const store = useContactCardsStore();
     store.loadCard = vi.fn(async () => {
       store.cards = [{
-        id: 'card-late', provider: 'local', account_id: null, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
+        id: 'card-late', provider: 'local', account_id: null, revision: 3, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
         created_at: '', updated_at: '',
         fields: {
           display_name: 'Late Loader', given_name: null, family_name: null, organization: null, job_title: null,
@@ -151,8 +159,38 @@ describe('ContactEditorDialog', () => {
     } } });
     await flushPromises();
     expect((wrapper.get('input[autocomplete=name]').element as HTMLInputElement).value).toBe('Late Loader');
+    await wrapper.get('input[autocomplete=organization]').setValue('Initech');
     await wrapper.get('form').trigger('submit');
     await flushPromises();
-    expect(harness.save.mock.calls[0]![0].id).toBe('card-late');
+    expect(harness.save.mock.calls[0]![0]).toMatchObject({ id: 'card-late', baseRevision: 3, changed: ['organization'] });
+  });
+
+  it('closes without saving when nothing was changed', async () => {
+    const wrapper = storeWith('local', null);
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(harness.save).not.toHaveBeenCalled();
+    expect(wrapper.emitted('dismiss')).toHaveLength(1);
+  });
+
+  it('needs an email only when there is no name', async () => {
+    const { wrapper } = render();
+    const email = wrapper.get('input[type=email]');
+    expect(email.attributes('required')).toBeDefined();
+    await wrapper.get('input[autocomplete=name]').setValue('Just A Name');
+    expect(email.attributes('required')).toBeUndefined();
+    await wrapper.get('input[autocomplete=name]').setValue('');
+    await wrapper.get('input[autocomplete=given-name]').setValue('Ada');
+    expect(email.attributes('required')).toBeUndefined();
+  });
+
+  it('tells the user when the card moved on and their edit became a conflict', async () => {
+    harness.save.mockResolvedValue({ sync_state: 'conflict' });
+    const wrapper = storeWith('google', 'g1');
+    await wrapper.get('textarea').setValue('changed note');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(harness.warning).toHaveBeenCalledWith(expect.stringContaining('changed on the server'));
+    expect(harness.success).not.toHaveBeenCalled();
   });
 });

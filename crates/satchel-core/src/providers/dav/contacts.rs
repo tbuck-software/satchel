@@ -13,6 +13,7 @@ use crate::contact_cards::vcard::{
     parse_vcards_bytes, patch_vcard, write_vcard, ParsedCard, VcardVersion, MAX_CARD_BYTES,
 };
 use crate::contact_cards::CardFields;
+use crate::utils::http::LimitedReadError;
 
 /// One `address-data` answer.
 pub(super) struct CardEntry {
@@ -43,6 +44,7 @@ const UID_PREFIX: &str = "UID:";
 
 fn remote_card(href: String, etag: Option<String>, parsed: ParsedCard, raw: String) -> RemoteCard {
     let mut extra = parsed.extra;
+    let create_key = parsed.uid.clone();
     if let Some(uid) = parsed.uid {
         extra.insert(0, format!("{UID_PREFIX}{uid}"));
     }
@@ -52,6 +54,7 @@ fn remote_card(href: String, etag: Option<String>, parsed: ParsedCard, raw: Stri
         fields: parsed.fields,
         extra,
         raw: Some(raw),
+        create_key,
     }
 }
 
@@ -69,6 +72,15 @@ pub(super) fn entry_to_card(entry: &CardEntry) -> Option<RemoteCard> {
     ))
 }
 
+/// The href of an entry whose card could not be read (over a parser bound):
+/// it is still on the server, so a pull must not take it for deleted.
+pub(super) fn entry_href_if_unreadable(entry: &CardEntry) -> Option<String> {
+    match entry_to_card(entry) {
+        Some(_) => None,
+        None => entry.href.clone(),
+    }
+}
+
 fn split_uid(extra: &[String]) -> (Option<String>, Vec<String>) {
     let uid = extra
         .iter()
@@ -83,27 +95,17 @@ fn split_uid(extra: &[String]) -> (Option<String>, Vec<String>) {
 }
 
 /// A server answer read up to a bound; a larger one is refused, not truncated.
-async fn read_limited(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, RemoteError> {
-    let too_large = || RemoteError::Permanent("backend.errors.contactTooLarge".into());
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(too_large());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        RemoteError::Transient(format!("CardDAV read failed: {}", error.without_url()))
-    })? {
-        if body.len() + chunk.len() > limit {
-            return Err(too_large());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+async fn read_limited(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, RemoteError> {
+    crate::utils::http::read_limited(response, limit)
+        .await
+        .map_err(|error| match error {
+            LimitedReadError::TooLarge => {
+                RemoteError::Permanent("backend.errors.contactTooLarge".into())
+            }
+            LimitedReadError::Transport(error) => {
+                RemoteError::Transient(format!("CardDAV read failed: {error}"))
+            }
+        })
 }
 
 fn map_status(status: StatusCode, context: &str) -> RemoteError {

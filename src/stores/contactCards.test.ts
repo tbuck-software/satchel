@@ -21,8 +21,22 @@ vi.mock('@/services/backend', () => backend);
 vi.mock('@/services/backend/contactCards', () => backend);
 const contactsLoad = vi.hoisted(() => vi.fn());
 vi.mock('@/stores/contacts', () => ({ useContactsStore: () => ({ load: contactsLoad }) }));
-const connection = vi.hoisted(() => ({ reportBackendError: vi.fn(), clearBackendError: vi.fn() }));
-vi.mock('@/stores/connection', () => ({ useConnectionStore: () => connection }));
+const connection = vi.hoisted(() => ({
+  reportBackendError: vi.fn(),
+  clearBackendError: vi.fn(),
+  live: null as null | { retryToken: number },
+}));
+// Reactive, so the banner's Retry (a bumped token) reaches the store's watcher.
+vi.mock('@/stores/connection', async () => {
+  const { reactive } = await import('vue');
+  return {
+    useConnectionStore: () => (connection.live ??= reactive({
+      retryToken: 0,
+      reportBackendError: connection.reportBackendError,
+      clearBackendError: connection.clearBackendError,
+    })),
+  };
+});
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ startReauth: vi.fn() }) }));
 import { emptyCardFields, useContactCardsStore } from './contactCards';
 
@@ -46,19 +60,65 @@ describe('contact cards store', () => {
     expect(connection.clearBackendError).toHaveBeenCalledWith('contactCards');
   });
 
-  it('loads one card by id when the list has not been read', async () => {
-    backend.backendGetContactCard.mockResolvedValue({ id: 'card-5', provider: 'google' });
+  it('loads one card by id, with its destination, when the list has not been read', async () => {
+    const destination = { account_id: 'g1', email: 'me@example.test', provider: 'google', can_write: false };
+    backend.backendGetContactCard.mockResolvedValue({ card: { id: 'card-5', provider: 'google' }, destination });
     const store = useContactCardsStore();
     expect((await store.loadCard('card-5'))?.id).toBe('card-5');
     expect(store.byId.get('card-5')).toBeDefined();
+    expect(store.destinations).toEqual([destination]);
+    expect(store.lookups['card-5']).toBe('ok');
     await store.loadCard('card-5');
     expect(backend.backendGetContactCard).toHaveBeenCalledOnce();
   });
 
-  it('answers null for a card that cannot be read instead of throwing', async () => {
-    backend.backendGetContactCard.mockRejectedValue(new Error('backend.errors.contactNotFound'));
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(await useContactCardsStore().loadCard('gone')).toBeNull();
+  it('reports a failed lookup through the connection store and runs it again on retry', async () => {
+    backend.backendGetContactCard.mockRejectedValueOnce(new Error('backend.errors.contactPersistenceFailed'));
+    const store = useContactCardsStore();
+    expect(await store.loadCard('gone')).toBeNull();
+    expect(store.lookups.gone).toBe('failed');
+    expect(connection.reportBackendError).toHaveBeenCalledWith('contactCard', expect.any(Error));
+    backend.backendGetContactCard.mockResolvedValue({ card: { id: 'gone', provider: 'local' }, destination: null });
+    connection.live!.retryToken += 1;
+    await vi.waitFor(() => expect(store.lookups.gone).toBe('ok'));
+    expect(connection.clearBackendError).toHaveBeenCalledWith('contactCard');
+  });
+
+  it('keeps polling for a hidden delete until the server has answered, then reloads the addresses', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useContactCardsStore();
+      store.cards = [{ id: 'c1', account_id: 'g1', sync_state: 'synced' } as never];
+      backend.backendDeleteContactCard.mockResolvedValue(undefined);
+      backend.backendListContactCards.mockResolvedValue([]);
+      backend.backendGetContactCard
+        .mockResolvedValueOnce({ card: { id: 'c1', deleting: true, sync_state: 'pending' }, destination: null })
+        .mockRejectedValue(new Error('backend.errors.contactNotFound'));
+      await store.remove('c1');
+      expect(store.deleting).toEqual(['c1']);
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(store.deleting).toEqual([]);
+      expect(contactsLoad).toHaveBeenCalled();
+      const reads = backend.backendListContactCards.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(backend.backendListContactCards.mock.calls.length).toBe(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends the groups the user changed and the revision the editor opened on', async () => {
+    backend.backendSaveContactCard.mockResolvedValue({ id: 'c1' });
+    await useContactCardsStore().save({ id: 'c1', fields: emptyCardFields(), changed: ['notes'], baseRevision: 4 });
+    expect(backend.backendSaveContactCard).toHaveBeenCalledWith(
+      expect.objectContaining({ changed: ['notes'], baseRevision: 4 }),
+    );
+  });
+
+  it('settles a conflict against the revision that was shown', async () => {
+    backend.backendResolveContactCardConflict.mockResolvedValue({ id: 'c1' });
+    await useContactCardsStore().resolveConflict('c1', true, 7);
+    expect(backend.backendResolveContactCardConflict).toHaveBeenCalledWith('c1', true, 7);
   });
 
   it('reads again by itself while a card is pending, so a missed event does not strand it', async () => {

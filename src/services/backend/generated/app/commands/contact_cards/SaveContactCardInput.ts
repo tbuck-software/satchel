@@ -7,4 +7,13 @@ export type SaveContactCardInput = {
      */
     account_id?: string | null;
     fields: CardFields;
+    /**
+     * An edit: the groups of `fields` the user changed (`emails`, `notes`, ...).
+     * The rest keep what the card holds now.
+     */
+    changed?: Array<string> | null;
+    /**
+     * An edit: the revision the editor opened on.
+     */
+    base_revision?: number | null;
 };

@@ -486,9 +486,15 @@ async fn sync_carddav(
     let mut synced = 0;
     let mut address_book = Vec::new();
     let mut cards = Vec::new();
+    let mut skipped = Vec::new();
     for collection in &collections {
         let entries = fetch_addressbook_vcards(client, config, collection).await?;
         cards.extend(entries.iter().filter_map(contacts::entry_to_card));
+        skipped.extend(
+            entries
+                .iter()
+                .filter_map(contacts::entry_href_if_unreadable),
+        );
         for entry in &entries {
             let parsed = parse_vcard(&entry.data);
             address_book.extend(parsed.emails.iter().cloned());
@@ -508,11 +514,12 @@ async fn sync_carddav(
         }
     }
     // Every collection was read: the cards replace the previous ones too.
-    if let Err(error) = crate::contact_cards::sync::apply_pull(
+    if let Err(error) = crate::contact_cards::sync::apply_pull_listing(
         pool,
         account_id,
         crate::contact_cards::CardProvider::Carddav,
         cards,
+        skipped,
         &started_at,
     )
     .await
@@ -927,15 +934,9 @@ pub async fn free_busy(
     if !status.is_success() {
         return Err(dav_status_error("CalDAV free/busy", response).await);
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| format!("CalDAV free/busy read failed: {err}"))?;
-    if bytes.len() > MAX_DAV_RESPONSE_BYTES {
-        return Err("DAV response exceeds the 50 MB safety limit".to_string());
-    }
-    let xml = String::from_utf8(bytes.to_vec())
-        .map_err(|_| "DAV response is not valid UTF-8".to_string())?;
+    let bytes = read_dav_body(response, "CalDAV free/busy").await?;
+    let xml =
+        String::from_utf8(bytes).map_err(|_| "DAV response is not valid UTF-8".to_string())?;
     Ok(ProviderAnswers {
         known: parse_schedule_response(&xml, addresses),
         ..ProviderAnswers::default()
@@ -1163,21 +1164,33 @@ async fn dav_xml_request(
     if !response.status().is_success() {
         return Err(dav_status_error("DAV request", response).await);
     }
-    let bytes = response
-        .bytes()
+    let bytes = read_dav_body(response, "DAV").await?;
+    String::from_utf8(bytes).map_err(|_| "DAV response is not valid UTF-8".to_string())
+}
+
+/// A DAV answer, streamed up to the safety bound.
+async fn read_dav_body(response: reqwest::Response, context: &str) -> Result<Vec<u8>, String> {
+    crate::utils::http::read_limited(response, MAX_DAV_RESPONSE_BYTES)
         .await
-        .map_err(|err| format!("DAV response read failed: {err}"))?;
-    if bytes.len() > MAX_DAV_RESPONSE_BYTES {
-        return Err("DAV response exceeds the 50 MB safety limit".to_string());
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "DAV response is not valid UTF-8".to_string())
+        .map_err(|error| match error {
+            crate::utils::http::LimitedReadError::TooLarge => {
+                "DAV response exceeds the 50 MB safety limit".to_string()
+            }
+            crate::utils::http::LimitedReadError::Transport(error) => {
+                format!("{context} response read failed: {error}")
+            }
+        })
 }
 
 /// The status and the size of the answer, never its text: these errors are
 /// logged, and a server's error page can echo attendees, paths or tokens.
 async fn dav_status_error(context: &str, response: reqwest::Response) -> String {
     let status = response.status();
-    let length = response.bytes().await.map_or(0, |body| body.len());
+    // Only the size is reported: count up to a small bound instead of buffering the page.
+    let length = match crate::utils::http::read_limited(response, 64 * 1024).await {
+        Ok(body) => body.len(),
+        Err(_) => 64 * 1024,
+    };
     format!("{context} failed with status {status} ({length} bytes of response)")
 }
 

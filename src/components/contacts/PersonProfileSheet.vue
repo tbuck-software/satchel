@@ -72,6 +72,9 @@ const cardId = computed(() => props.cardId ?? contact.value?.card_id ?? null);
 const card = computed(() => (cardId.value ? cards.byId.get(cardId.value) ?? null : null));
 // Opened from a message the card list may not be read yet: fetch this one by id.
 watch(cardId, (id) => { if (id && !cards.byId.has(id)) void cards.loadCard(id); }, { immediate: true });
+// A card that is known but not here yet (loading, or failed) must not be answered with the
+// plain-contact delete: that would leave the card, and its server copy, behind.
+const cardUnavailable = computed(() => !!cardId.value && !card.value);
 const displayName = computed(() =>
   (card.value && cardTitle(card.value.fields)) || contact.value?.display_name?.trim() || props.person.name.trim() || props.person.email,
 );
@@ -163,6 +166,7 @@ function openThread(threadId: string) {
 }
 
 async function deletePerson() {
+  if (cardUnavailable.value) return;
   // A card goes whole, from its provider too; its confirmation says so.
   if (card.value) {
     if (await confirmAndDelete(card.value)) emit('dismiss');
@@ -242,7 +246,7 @@ async function blockPerson() {
             <AppButton variant="danger" @click="void blockPerson()">{{ $t('common.block') }}</AppButton>
           </template>
           <AppButton variant="soft" @click="editing = true">{{ $t('contacts.profile.edit') }}</AppButton>
-          <AppButton v-if="contact || card" variant="danger" @click="void deletePerson()">
+          <AppButton v-if="contact || card || cardId" variant="danger" :disabled="cardUnavailable" @click="void deletePerson()">
             {{ $t('contacts.profile.delete') }}
           </AppButton>
         </div>

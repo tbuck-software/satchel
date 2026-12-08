@@ -41,6 +41,9 @@ function formFor(source: BackendContactCard | null): CardFields {
 const form = ref<CardFields>(formFor(card.value));
 const groups = ref(form.value.categories.join(', '));
 const destination = ref<string>(card.value?.account_id ?? '');
+/** What the form was opened on: the revision to save against, and the values to tell what the user changed. */
+let openedRevision: number | null = card.value?.revision ?? null;
+let opened: CardFields = emptyCardFields();
 // A card opened by id before the list was read: fetch it, then fill the form.
 const loading = ref(!!props.cardId && !card.value);
 const missing = ref(false);
@@ -51,6 +54,8 @@ onMounted(async () => {
     form.value = formFor(found);
     groups.value = form.value.categories.join(', ');
     destination.value = found.account_id ?? '';
+    openedRevision = found.revision;
+    opened = toPayload();
   } else {
     missing.value = true;
   }
@@ -73,6 +78,8 @@ const showGroups = computed(() => providerKey.value !== 'google');
 const notesLabel = computed(() => (providerKey.value === 'local'
   ? t('contacts.editor.notes')
   : t('contacts.editor.providerNotes', { provider: t(`contacts.providers.${providerKey.value}`) })));
+
+opened = toPayload();
 
 function dismiss() {
   if (!saving.value) emit('dismiss');
@@ -104,7 +111,7 @@ async function allow() {
   }
 }
 
-function payload(): CardFields {
+function toPayload(): CardFields {
   const text = (value: string | null | undefined) => value?.trim() || null;
   const emails = form.value.emails.filter((item) => item.value.trim());
   return {
@@ -129,16 +136,39 @@ function payload(): CardFields {
   };
 }
 
+const GROUPS = [
+  'display_name', 'given_name', 'family_name', 'organization', 'job_title', 'birthday', 'notes',
+  'emails', 'phones', 'addresses', 'categories',
+] as const;
+
+/** The groups of the card the user changed; the backend keeps the rest as the card holds them now. */
+function changedGroups(next: CardFields): string[] {
+  return GROUPS.filter((key) => JSON.stringify(next[key]) !== JSON.stringify(opened[key]));
+}
+
+// A name is enough; an email is needed only when there is no name to show.
+const hasName = computed(() => [form.value.display_name, form.value.given_name, form.value.family_name].some((value) => value?.trim()));
+
 async function save() {
   if (!canSave.value) return;
+  const fields = toPayload();
+  const changed = isNew.value ? null : changedGroups(fields);
+  if (changed && !changed.length) {
+    emit('dismiss');
+    return;
+  }
   saving.value = true;
   try {
-    await cards.save({
+    const saved = await cards.save({
       id: card.value?.id ?? null,
       accountId: isNew.value ? destination.value || null : null,
-      fields: payload(),
+      fields,
+      changed,
+      baseRevision: isNew.value ? null : openedRevision,
     });
-    toast.success(t('contacts.add.saved'));
+    // The card moved on while this form was open: nothing was merged, the user picks a side.
+    if (saved.sync_state === 'conflict') toast.warning(t('contacts.editor.changedMeanwhile'));
+    else toast.success(t('contacts.add.saved'));
     emit('dismiss');
   } catch (cause) {
     toast.error(`${t('contacts.add.failed')} ${backendErrorLabel(cause)}`);
@@ -186,7 +216,7 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
 
         <SectionHeading :label="t('contacts.editor.sectionEmails')" />
         <div v-for="(item, index) in form.emails" :key="index" class="line">
-          <label class="grow">{{ t('contacts.add.email') }}<input v-model="item.value" type="email" autocomplete="email" :required="index === 0" /></label>
+          <label class="grow">{{ t('contacts.add.email') }}<input v-model="item.value" type="email" autocomplete="email" :required="index === 0 && !hasName" /></label>
           <label>{{ t('contacts.editor.kind') }}
             <select v-model="item.kind">
               <option :value="null">{{ t('contacts.kinds.none') }}</option>

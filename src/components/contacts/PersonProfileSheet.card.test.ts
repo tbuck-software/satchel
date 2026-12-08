@@ -31,7 +31,7 @@ vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 import PersonProfileSheet from './PersonProfileSheet.vue';
 
 const card = (over: Partial<BackendContactCard> = {}): BackendContactCard => ({
-  id: 'card-x', provider: 'google', account_id: 'g1', sync_state: 'synced', sync_error: null,
+  id: 'card-x', provider: 'google', account_id: 'g1', revision: 1, sync_state: 'synced', sync_error: null,
   conflict: null, conflict_kind: null, deleting: false, created_at: '', updated_at: '',
   fields: {
     display_name: 'Pat Doe', given_name: null, family_name: null, organization: 'Initech', job_title: null,
@@ -63,7 +63,7 @@ afterEach(() => confirms.stop());
 describe('the profile of a person with a card', () => {
   it('loads the card by id when it opens before the card list was read', async () => {
     useContactsStore().contacts = [row('card-x')];
-    backend.backendGetContactCard.mockResolvedValue(card());
+    backend.backendGetContactCard.mockResolvedValue({ card: card(), destination: null });
     const wrapper = mount(PersonProfileSheet, { props: { open: true, person: { name: 'Pat', email: 'pat@example.test' } } });
     await flushPromises();
     expect(backend.backendGetContactCard).toHaveBeenCalledWith('card-x');
@@ -82,6 +82,7 @@ describe('the profile of a person with a card', () => {
     expect(body).toContain('Pat Doe');
     expect(body).toContain('Google Contacts');
     expect(body).toContain('every address, phone number and detail');
+    expect(body).toContain('Google cannot check a contact before deleting it');
     await vi.waitFor(() => expect(backend.backendDeleteContactCard).toHaveBeenCalledWith('card-x'));
     await vi.waitFor(() => expect(wrapper.emitted('dismiss')).toBeTruthy());
     wrapper.unmount();
@@ -112,6 +113,36 @@ describe('the profile of a person with a card', () => {
     expect(asked.body).toContain('me@gmail.test');
     await vi.waitFor(() => expect(cards.allowWriting).toHaveBeenCalledWith('g1'));
     await vi.waitFor(() => expect(backend.backendDeleteContactCard).toHaveBeenCalled());
+    wrapper.unmount();
+  });
+
+  it('offers the consent step on a cold profile, because the card comes with its destination', async () => {
+    useContactsStore().contacts = [row('card-x')];
+    const destination = { account_id: 'g1', email: 'me@gmail.test', provider: 'google', can_write: false };
+    backend.backendGetContactCard.mockResolvedValue({ card: card(), destination });
+    const wrapper = mount(PersonProfileSheet, { props: { open: true, person: { name: 'Pat', email: 'pat@example.test' } } });
+    await flushPromises();
+    button('Delete contact')!.click();
+    await vi.waitFor(() => expect(confirms.asked).toHaveBeenCalledTimes(1));
+    expect(confirms.asked.mock.calls[0]![0].confirmLabel).toBe('Allow and delete');
+    wrapper.unmount();
+  });
+
+  it('does not offer delete while the card is loading or after its lookup failed', async () => {
+    useContactsStore().contacts = [row('card-x')];
+    let fail: (cause: Error) => void = () => {};
+    backend.backendGetContactCard.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    const wrapper = mount(PersonProfileSheet, { props: { open: true, person: { name: 'Pat', email: 'pat@example.test' } } });
+    await flushPromises();
+    expect(button('Delete contact')!.disabled).toBe(true);
+    fail(new Error('backend.errors.contactPersistenceFailed'));
+    await flushPromises();
+    const delete_ = button('Delete contact')!;
+    expect(delete_.disabled).toBe(true);
+    delete_.click();
+    await flushPromises();
+    expect(confirms.asked).not.toHaveBeenCalled();
+    expect(backend.backendDeleteContactCard).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 

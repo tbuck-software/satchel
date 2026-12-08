@@ -4,7 +4,6 @@
 //! `db::contacts` keeps one row per e-mail address for ranking and
 //! autocomplete. A card is the person behind one or more of those rows.
 
-pub mod merge;
 pub mod remote;
 pub mod sync;
 pub mod vcard;
@@ -172,6 +171,101 @@ pub fn validate_for_provider(provider: CardProvider, fields: &CardFields) -> Res
         return Err("backend.errors.contactGraphAddressLimit".into());
     }
     Ok(())
+}
+
+fn address_value(address: &CardAddress) -> [String; 5] {
+    let part = |value: &Option<String>| value.as_deref().unwrap_or("").trim().to_lowercase();
+    [
+        part(&address.street),
+        part(&address.city),
+        part(&address.region),
+        part(&address.postal_code),
+        part(&address.country),
+    ]
+}
+
+/// For each address the user now has, which address of the server's stored
+/// copy (`old`, in its own order) it stands for. An address is found by its
+/// value; one whose value was edited stands for a base address that is gone.
+/// Never by position, so a removed first address cannot hand its identity to
+/// the next one.
+pub fn pair_addresses(
+    old: &[CardAddress],
+    base: &[CardAddress],
+    now: &[CardAddress],
+) -> Vec<Option<usize>> {
+    let mut used = vec![false; old.len()];
+    let mut out: Vec<Option<usize>> = vec![None; now.len()];
+    let find = |used: &mut [bool], wanted: &[String; 5]| {
+        let index = old
+            .iter()
+            .enumerate()
+            .position(|(index, item)| !used[index] && &address_value(item) == wanted)?;
+        used[index] = true;
+        Some(index)
+    };
+    for (slot, address) in out.iter_mut().zip(now) {
+        *slot = find(&mut used, &address_value(address));
+    }
+    let kept: Vec<[String; 5]> = now.iter().map(address_value).collect();
+    let mut gone = base
+        .iter()
+        .filter(|address| !kept.contains(&address_value(address)))
+        .map(address_value)
+        .collect::<Vec<_>>()
+        .into_iter();
+    for slot in out.iter_mut().filter(|slot| slot.is_none()) {
+        let Some(wanted) = gone.next() else { break };
+        *slot = find(&mut used, &wanted);
+    }
+    out
+}
+
+/// Whether a card read back from the server is what a create sent. Names the
+/// server derives (a display name beside given and family name) and number
+/// formats it normalizes are not differences.
+pub fn payload_matches(sent: &CardFields, found: &CardFields) -> bool {
+    let digits = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|ch| ch.is_ascii_digit() || *ch == '+')
+            .collect()
+    };
+    let structured = sent.given_name.is_some() || sent.family_name.is_some();
+    let emails = |fields: &CardFields| {
+        let mut values: Vec<String> = fields
+            .emails
+            .iter()
+            .map(|e| e.value.to_lowercase())
+            .collect();
+        values.sort();
+        values
+    };
+    let phones = |fields: &CardFields| {
+        let mut values: Vec<String> = fields.phones.iter().map(|p| digits(&p.value)).collect();
+        values.sort();
+        values
+    };
+    let addresses = |fields: &CardFields| {
+        let mut values: Vec<[String; 5]> = fields.addresses.iter().map(address_value).collect();
+        values.sort();
+        values
+    };
+    // A server splits an unstructured name itself and may derive a display name.
+    let names = if structured {
+        sent.given_name == found.given_name && sent.family_name == found.family_name
+    } else {
+        sent.display_name.is_none() || sent.display_name == found.display_name
+    };
+    names
+        && sent.organization == found.organization
+        && sent.job_title == found.job_title
+        && sent.birthday == found.birthday
+        && sent.notes == found.notes
+        && emails(sent) == emails(found)
+        && phones(sent) == phones(found)
+        && addresses(sent) == addresses(found)
+        && sent.categories == found.categories
 }
 
 pub fn clean(value: Option<String>) -> Option<String> {

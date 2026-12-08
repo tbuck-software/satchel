@@ -10,10 +10,14 @@
  * deleted-on-server conflict or a rejection; deleting a card named
  * `[changed]` is contested. Each token fires once, so resolving or retrying
  * then succeeds, like the real queue.
+ *
+ * Like the real model it never merges: a save made on a revision the card has
+ * moved on from parks the card as a changed-on-server conflict.
  */
 import type {
   BackendContact,
   BackendContactCard,
+  BackendContactCardDetail,
   BackendContactDestination,
   CardFields,
 } from '@/types/contacts';
@@ -89,6 +93,11 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
   /** Cards whose one-off server answer (see the header) has been given. */
   const spent = new Set<string>();
 
+  /** Something happened to the card on the "server": the next edit opened earlier is stale. */
+  function touch(card: BackendContactCard) {
+    card.revision += 1;
+  }
+
   function target(accountId: string): { provider: string; canWrite: boolean } | null {
     const account = env.accounts().find((item) => item.id === accountId);
     if (!account) return null;
@@ -100,15 +109,19 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     return null;
   }
 
-  function link(card: BackendContactCard) {
+  /** `known` are the addresses the card held before; only a new one may not belong to another card. */
+  function link(card: BackendContactCard, known: string[] = []) {
     const now = new Date().toISOString();
     for (const email of card.fields.emails) {
       const row = env.contacts.find((contact) => contact.email === email.value);
-      if (row?.card_id && row.card_id !== card.id) throw new Error('backend.errors.contactEmailInUse');
+      if (row?.card_id && row.card_id !== card.id && !known.includes(email.value)) {
+        throw new Error('backend.errors.contactEmailInUse');
+      }
     }
     const linked = new Set<string>();
     for (const email of card.fields.emails) {
       const row = env.contacts.find((contact) => contact.email === email.value);
+      if (row?.card_id && row.card_id !== card.id) continue;
       if (row) {
         row.display_name = label(card.fields) ?? row.display_name;
         row.card_id = card.id;
@@ -212,12 +225,31 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     return card;
   }
 
-  function save(input: { id?: string | null; account_id?: string | null; fields: CardFields }): BackendContactCard {
-    const fields = normalizeCardFields(input.fields);
-    if (!label(fields) && !fields.emails.length) throw new Error('backend.errors.contactEmpty');
-    const now = new Date().toISOString();
+  const CHANGE_KEYS = [
+    'display_name', 'given_name', 'family_name', 'organization', 'job_title', 'birthday', 'notes',
+    'emails', 'phones', 'addresses', 'categories',
+  ] as const;
+
+  function save(input: {
+    id?: string | null;
+    account_id?: string | null;
+    fields: CardFields;
+    changed?: string[] | null;
+    base_revision?: number | null;
+  }): BackendContactCard {
     const existing = input.id ? find(input.id) : null;
     if (existing?.sync_state === 'conflict') throw new Error('backend.errors.contactConflictUnresolved');
+    if (existing?.deleting && existing.sync_state === 'pending') throw new Error('backend.errors.contactNotFound');
+    let fields = normalizeCardFields(input.fields);
+    if (existing && input.changed) {
+      const merged = structuredClone(existing.fields) as Record<string, unknown>;
+      for (const key of CHANGE_KEYS) {
+        if (input.changed.includes(key)) merged[key] = structuredClone(fields[key]);
+      }
+      fields = normalizeCardFields(merged as unknown as CardFields);
+    }
+    if (!label(fields) && !fields.emails.length) throw new Error('backend.errors.contactEmpty');
+    const now = new Date().toISOString();
     const accountId = existing ? existing.account_id ?? null : input.account_id ?? null;
     let provider = existing?.provider ?? 'local';
     if (accountId) {
@@ -227,30 +259,41 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       provider = destination.provider;
     }
     const card: BackendContactCard = existing ?? {
-      id: `card-${++sequence}`, account_id: accountId, provider, fields, sync_state: 'local',
+      id: `card-${++sequence}`, account_id: accountId, provider, fields, revision: 1, sync_state: 'local',
       sync_error: null, conflict: null, conflict_kind: null, deleting: false, created_at: now, updated_at: now,
     };
-    const before = { ...card, fields: card.fields };
+    const stale = !!existing && !!accountId && input.base_revision != null && input.base_revision !== existing.revision;
+    const before = structuredClone(card);
+    const server = structuredClone(card.fields);
     card.fields = fields;
     card.updated_at = now;
     card.sync_state = 'local';
     try {
-      link(card);
+      link(card, existing?.fields.emails.map((item) => item.value) ?? []);
     } catch (error) {
       Object.assign(card, before);
       throw error;
     }
+    if (existing) touch(card);
     if (!existing) cards.push(card);
-    if (accountId) queue(card, 'upsert');
+    if (stale) {
+      card.sync_state = 'conflict';
+      card.conflict_kind = 'changed';
+      card.conflict = server;
+      waiting.delete(card.id);
+    } else if (accountId) {
+      queue(card, 'upsert');
+    }
     return structuredClone(card);
   }
 
-  function resolve(card: BackendContactCard, keepLocal: boolean): BackendContactCard {
-    if (card.sync_state !== 'conflict') return structuredClone(card);
+  function resolve(card: BackendContactCard, keepLocal: boolean, seen?: number | null): BackendContactCard {
+    if (card.sync_state !== 'conflict' || (seen != null && seen !== card.revision)) return structuredClone(card);
     const kind = card.conflict_kind;
     const deleting = card.deleting === true;
     const theirs = card.conflict;
     if (keepLocal) {
+      touch(card);
       queue(card, deleting ? 'delete' : 'upsert');
     } else if (kind === 'deleted' || (deleting && !theirs)) {
       const copy = structuredClone(card);
@@ -262,6 +305,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       card.conflict_kind = null;
       card.deleting = false;
       card.sync_state = 'synced';
+      touch(card);
       link(card);
     }
     return structuredClone(card);
@@ -270,13 +314,22 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
   return {
     cards,
     save,
-    deleteCard: (id: string) => remove(find(id)),
     handlers: {
       list_contact_cards: () => {
         tick();
         return structuredClone(cards.filter((card) => !(card.deleting && card.sync_state === 'pending')));
       },
-      get_contact_card: ({ id }: { id?: unknown }) => structuredClone(find(String(id))),
+      get_contact_card: ({ id }: { id?: unknown }): BackendContactCardDetail => {
+        const card = find(String(id));
+        const destination = card.account_id ? target(card.account_id) : null;
+        const account = card.account_id ? env.accounts().find((item) => item.id === card.account_id) : null;
+        return {
+          card: structuredClone(card),
+          destination: destination && account
+            ? { account_id: account.id, email: account.email, provider: destination.provider, can_write: destination.canWrite }
+            : null,
+        };
+      },
       list_contact_destinations: (): BackendContactDestination[] => env.accounts().flatMap((account) => {
         const destination = target(account.id);
         return destination
@@ -284,7 +337,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
           : [];
       }),
       save_contact_card: ({ input }: { input?: unknown }) =>
-        save(input as { id?: string | null; account_id?: string | null; fields: CardFields }),
+        save(input as Parameters<typeof save>[0]),
       delete_contact_card: ({ id }: { id?: unknown }) => {
         const card = find(String(id));
         const destination = card.account_id ? target(card.account_id) : null;
@@ -292,11 +345,11 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
         if (card.account_id && card.sync_state === 'conflict') throw new Error('backend.errors.contactConflictUnresolved');
         remove(card);
       },
-      resolve_contact_card_conflict: ({ id, keepLocal }: { id?: unknown; keepLocal?: unknown }) =>
-        resolve(find(String(id)), keepLocal === true),
+      resolve_contact_card_conflict: ({ id, keepLocal, revision }: { id?: unknown; keepLocal?: unknown; revision?: unknown }) =>
+        resolve(find(String(id)), keepLocal === true, typeof revision === 'number' ? revision : null),
       retry_contact_card: ({ id }: { id?: unknown }) => {
         const card = find(String(id));
-        if (card.sync_state === 'failed') queue(card, card.deleting ? 'delete' : 'upsert');
+        if (card.sync_state === 'failed') { touch(card); queue(card, card.deleting ? 'delete' : 'upsert'); }
         return structuredClone(card);
       },
       choose_open_file: () => '/mock/contacts.vcf',
@@ -321,7 +374,11 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
         }
         return result;
       },
-      export_contacts: () => ({ count: cards.length }),
+      // Visible cards and the correspondents that belong to no card.
+      export_contacts: () => ({
+        count: cards.filter((card) => !(card.deleting && card.sync_state === 'pending')).length
+          + env.contacts.filter((contact) => !contact.card_id).length,
+      }),
     },
   };
 }

@@ -6,6 +6,11 @@ export type ContactCardDto = {
     provider: string;
     fields: CardFields;
     /**
+     * What an edit opened on: sent back with the save so a card that moved on
+     * meanwhile becomes a conflict instead of being overwritten.
+     */
+    revision: number;
+    /**
      * local | synced | pending | conflict | failed
      */
     sync_state: string;

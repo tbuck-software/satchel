@@ -115,4 +115,47 @@ describe('mock contact cards queue', () => {
     save('Pat', { fields: { ...fields('Pat'), notes: 'provider note' } });
     expect(contacts.find((row) => row.email === 'pat@example.test')!.notes).toBeNull();
   });
+
+  it('parks an edit made on a revision the card has moved on from, and merges nothing', () => {
+    const { save, list, call } = setup();
+    const card = save('Pat');
+    list(); list();
+    const opened = call<BackendContactCard>('get_contact_card', { id: card.id }) as unknown as { card: BackendContactCard };
+    // Another edit lands first.
+    save('Pat B', { id: card.id, account_id: null, base_revision: opened.card.revision });
+    list(); list();
+    const stale = save('Pat C', { id: card.id, account_id: null, base_revision: opened.card.revision });
+    expect(stale).toMatchObject({ sync_state: 'conflict', conflict_kind: 'changed' });
+    expect(stale.fields.display_name).toBe('Pat C');
+    expect(stale.conflict?.display_name).toBe('Pat B');
+  });
+
+  it('applies only the changed groups to what the card holds now', () => {
+    const { save, list, call, fields } = setup();
+    const card = save('Pat');
+    list(); list();
+    const current = call<{ card: BackendContactCard }>('get_contact_card', { id: card.id }).card;
+    const form = { ...fields('Old Name'), organization: 'Initech' };
+    const saved = save('ignored', { id: card.id, fields: form, changed: ['organization'], base_revision: current.revision });
+    expect(saved.fields).toMatchObject({ display_name: 'Pat', organization: 'Initech' });
+  });
+
+  it('returns a card with its destination so a cold profile can offer consent', () => {
+    const { save, call } = setup();
+    const card = save('Pat');
+    const detail = call<{ card: BackendContactCard; destination: { account_id: string; can_write: boolean } | null }>(
+      'get_contact_card', { id: card.id });
+    expect(detail.destination).toMatchObject({ account_id: 'g1', can_write: true });
+  });
+
+  it('counts only visible cards and plain correspondents in an export', () => {
+    const { save, list, call, contacts } = setup();
+    const card = save('Pat');
+    list(); list();
+    contacts.push({ id: 'p', email: 'plain@example.test', card_id: null } as BackendContact);
+    expect(call<{ count: number }>('export_contacts')).toEqual({ count: 2 });
+    call('delete_contact_card', { id: card.id });
+    // Hidden while its delete waits for the server.
+    expect(call<{ count: number }>('export_contacts')).toEqual({ count: 1 });
+  });
 });

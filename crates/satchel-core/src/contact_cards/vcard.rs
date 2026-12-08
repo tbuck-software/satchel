@@ -611,6 +611,21 @@ fn finish(lines: &[String]) -> String {
     out
 }
 
+/// `extra` without a UID line. `write_vcard` writes the card's UID itself, and a
+/// CardDAV card keeps its own in `extra`, so an export would carry it twice.
+pub fn without_uid(extra: &[String]) -> Vec<String> {
+    extra
+        .iter()
+        .filter(|line| {
+            !line
+                .split([':', ';'])
+                .next()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("UID"))
+        })
+        .cloned()
+        .collect()
+}
+
 /// One card as a vCard. `extra` lines are re-emitted untouched.
 pub fn write_vcard(
     fields: &CardFields,
@@ -766,8 +781,25 @@ pub fn patch_vcard(raw: &str, base: &CardFields, fields: &CardFields) -> Option<
     };
     let address_lines = |out: &mut Vec<String>| {
         let old = existing_of("ADR");
-        for (index, address) in fields.addresses.iter().enumerate() {
-            let Some(line) = old.get(index) else {
+        let stored: Vec<CardAddress> = old
+            .iter()
+            .map(|line| {
+                let mut parts = raw_components(&line.value, ';');
+                parts.resize(7, String::new());
+                let part = |index: usize| super::clean(Some(unescape(&parts[index])));
+                CardAddress {
+                    kind: line.kind(),
+                    street: part(2),
+                    city: part(3),
+                    region: part(4),
+                    postal_code: part(5),
+                    country: part(6),
+                }
+            })
+            .collect();
+        let pairs = super::pair_addresses(&stored, &base.addresses, &fields.addresses);
+        for (address, pair) in fields.addresses.iter().zip(pairs) {
+            let Some(line) = pair.and_then(|index| old.get(index)) else {
                 out.push(text(address_line(version, address)));
                 continue;
             };
@@ -1197,5 +1229,35 @@ mod tests {
             assert!(out.contains(kept), "{kept}: {out}");
         }
         assert!(!out.contains("NOTE:old"));
+    }
+
+    #[test]
+    fn an_export_carries_the_uid_once() {
+        let extra = vec![
+            "UID:u-1".to_owned(),
+            "X-KEEP:1".to_owned(),
+            "uid;x=y:u-1".to_owned(),
+        ];
+        let out = write_vcard(&sample(), "u-1", &without_uid(&extra), VcardVersion::V3);
+        assert_eq!(
+            out.lines()
+                .filter(|line| line.to_ascii_uppercase().starts_with("UID"))
+                .count(),
+            1
+        );
+        assert!(out.contains("X-KEEP:1"));
+    }
+
+    #[test]
+    fn a_removed_first_address_does_not_hand_its_details_to_the_next() {
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u\r\nFN:Ada\r\nADR;TYPE=home:;;1 First St;A;;;\r\nADR;TYPE=work;X-LABEL=keep:;;2 Second St;B;;;\r\nEND:VCARD\r\n";
+        let base = parse_vcards_bytes(raw.as_bytes()).cards.remove(0).fields;
+        let mut next = base.clone();
+        next.addresses.remove(0);
+        let out = patch_vcard(raw, &base, &next).unwrap();
+        assert!(out.contains("X-LABEL=keep"), "{out}");
+        assert!(out.contains("2 Second St"));
+        assert!(!out.contains("1 First St"));
+        assert_eq!(out.matches("ADR").count(), 1);
     }
 }

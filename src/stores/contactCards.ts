@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import {
   backendChooseOpenFile,
@@ -42,6 +42,10 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   const loaded = ref(false);
   const loading = ref(false);
   const error = ref<unknown>(null);
+  /** How a card fetched by id is doing; a profile acts on a card only once it is `ok`. */
+  const lookups = ref<Record<string, 'loading' | 'ok' | 'failed'>>({});
+  /** Deletes the server has not answered: the card is hidden, so only this remembers it. */
+  const deleting = ref<string[]>([]);
 
   const byId = computed(() => new Map(cards.value.map((card) => [card.id, card])));
 
@@ -65,22 +69,62 @@ export const useContactCardsStore = defineStore('contactCards', () => {
     } finally {
       loading.value = false;
     }
+    await settleDeletes();
     scheduleSettle();
   }
 
-  /** One card by id; the list may not be loaded when a profile opens from a message. */
+  /**
+   * One card by id, with its account's destination so the consent action is
+   * right on a profile opened cold from a message. A failed lookup is kept and
+   * reported with a retry through the connection banner, not hidden.
+   */
   async function loadCard(id: string): Promise<BackendContactCard | null> {
     const known = byId.value.get(id);
-    if (known || !backendCommandsAvailable()) return known ?? null;
+    if (known && lookups.value[id] !== 'failed') return known;
+    if (!backendCommandsAvailable()) return known ?? null;
+    lookups.value = { ...lookups.value, [id]: 'loading' };
     try {
-      const card = await backendGetContactCard(id);
-      if (!byId.value.has(id)) cards.value = [...cards.value, card];
+      const { card, destination } = await backendGetContactCard(id);
+      cards.value = byId.value.has(id)
+        ? cards.value.map((item) => (item.id === id ? card : item))
+        : [...cards.value, card];
+      if (destination) {
+        destinations.value = [...destinations.value.filter((item) => item.account_id !== destination.account_id), destination];
+      }
+      lookups.value = { ...lookups.value, [id]: 'ok' };
+      useConnectionStore().clearBackendError('contactCard');
       return card;
     } catch (cause) {
-      console.warn('contact card failed to load', cause);
+      lookups.value = { ...lookups.value, [id]: 'failed' };
+      useConnectionStore().reportBackendError('contactCard', cause);
       return null;
     }
   }
+
+  const connection = useConnectionStore();
+  // The banner's Retry runs every failed lookup again.
+  watch(() => connection.retryToken, () => {
+    for (const [id, state] of Object.entries(lookups.value)) if (state === 'failed') void loadCard(id);
+  });
+
+  /** A delete leaves the list at once; ask the card itself until the server has answered. */
+  async function settleDeletes() {
+    if (!deleting.value.length) return;
+    const open: string[] = [];
+    for (const id of deleting.value) {
+      try {
+        const { card } = await backendGetContactCard(id);
+        if (card.deleting && card.sync_state === 'pending') open.push(id);
+      } catch {
+        // Gone: the server deleted it.
+      }
+    }
+    if (open.length !== deleting.value.length) {
+      deleting.value = open;
+      await reloadAddresses();
+    }
+  }
+  const reloadAddresses = () => useContactsStore().load();
 
   // The queue settles a write after the fact. Events cover the desktop; a
   // pending card also polls, so a missed event never leaves it pending.
@@ -88,7 +132,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   function scheduleSettle() {
     if (settleTimer) clearTimeout(settleTimer);
     settleTimer = null;
-    if (!cards.value.some((card) => card.sync_state === 'pending')) return;
+    if (!deleting.value.length && !cards.value.some((card) => card.sync_state === 'pending')) return;
     settleTimer = setTimeout(() => { settleTimer = null; void load(); }, 2000);
   }
 
@@ -101,7 +145,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
     await Promise.all([load(), useContactsStore().load()]);
   }
 
-  async function save(input: { id?: string | null; accountId?: string | null; fields: CardFields }) {
+  async function save(input: Parameters<typeof backendSaveContactCard>[0]) {
     const saved = await backendSaveContactCard(input);
     await reload();
     return saved;
@@ -109,11 +153,13 @@ export const useContactCardsStore = defineStore('contactCards', () => {
 
   async function remove(id: string) {
     await backendDeleteContactCard(id);
+    if (cards.value.some((card) => card.id === id && card.account_id)) deleting.value = [...deleting.value, id];
     await reload();
   }
 
-  async function resolveConflict(id: string, keepLocal: boolean) {
-    const resolved = await backendResolveContactCardConflict(id, keepLocal);
+  /** `revision` is the card as the user saw it; a card that moved on is not settled blind. */
+  async function resolveConflict(id: string, keepLocal: boolean, revision?: number) {
+    const resolved = await backendResolveContactCardConflict(id, keepLocal, revision);
     await reload();
     return resolved;
   }
@@ -181,7 +227,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   }
 
   return {
-    cards, destinations, loaded, loading, error, byId,
+    cards, destinations, loaded, loading, error, byId, lookups, deleting,
     load, loadCard, reload, refreshDestinations, save, remove, resolveConflict, retry, allowWriting,
     importFile, exportFile, start, stop,
   };

@@ -21,11 +21,6 @@ pub struct PullSummary {
 }
 
 /// Apply a complete listing of one account's address book.
-///
-/// `started_at` is when the listing began. It is older than anything this
-/// device did since, so it may only change a card that was last settled before
-/// it, and only while the card is still the revision it was read at; a newer
-/// local edit, create or delete wins over it.
 pub async fn apply_pull(
     pool: &SqlitePool,
     account_id: &str,
@@ -33,23 +28,51 @@ pub async fn apply_pull(
     cards: Vec<RemoteCard>,
     started_at: &str,
 ) -> Result<PullSummary, CardError> {
+    apply_pull_listing(pool, account_id, provider, cards, Vec::new(), started_at).await
+}
+
+/// `started_at` is when the listing began. It is older than anything this
+/// device did since, so it may only change a card that was last settled before
+/// it, and only while the card is still the revision it was read at; a newer
+/// local edit, create or delete wins over it.
+///
+/// `skipped` are remote ids the listing showed but whose card was over a
+/// parser bound: present on the server, so not deleted, but not applied.
+pub async fn apply_pull_listing(
+    pool: &SqlitePool,
+    account_id: &str,
+    provider: CardProvider,
+    cards: Vec<RemoteCard>,
+    skipped: Vec<String>,
+    started_at: &str,
+) -> Result<PullSummary, CardError> {
     let mut summary = PullSummary::default();
-    let tombstones = {
-        let mut conn = pool.acquire().await?;
-        store::tombstones(&mut conn, account_id).await?
-    };
-    let seen: std::collections::HashSet<&str> =
-        cards.iter().map(|card| card.remote_id.as_str()).collect();
+    let seen: std::collections::HashSet<&str> = cards
+        .iter()
+        .map(|card| card.remote_id.as_str())
+        .chain(skipped.iter().map(String::as_str))
+        .collect();
 
     for batch in cards.chunks(PULL_BATCH) {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         // Read inside the transaction: a write may have settled since the listing began.
         let stored = store::remote_index(&mut tx, account_id).await?;
         for remote in batch {
-            if tombstones.contains_key(&remote.remote_id) {
-                continue;
-            }
             let Some(entry) = stored.get(&remote.remote_id) else {
+                // A delete decided here keeps the card away, checked in this
+                // transaction: one decided after the listing began counts too.
+                if store::has_tombstone(&mut tx, account_id, &remote.remote_id).await? {
+                    continue;
+                }
+                // Our own create that this listing met before its answer did.
+                if let Some(key) = &remote.create_key {
+                    if let Some(pending) =
+                        store::find_pending_create(&mut tx, account_id, key).await?
+                    {
+                        store::adopt_found(&mut tx, &pending, remote).await?;
+                        continue;
+                    }
+                }
                 store::insert(
                     &mut tx,
                     NewCard {
@@ -99,7 +122,7 @@ pub async fn apply_pull(
         .values()
         .filter(|entry| entry.sync_state == "synced")
         .count();
-    if !cards.is_empty() || synced <= 5 {
+    if !cards.is_empty() || !skipped.is_empty() || synced <= 5 {
         for (remote_id, entry) in known {
             let settled_before = entry.synced_at.as_deref().is_none_or(|at| at < started_at);
             if entry.sync_state == "synced"
@@ -115,9 +138,10 @@ pub async fn apply_pull(
     }
     // A tombstone retires only when a listing that began after the delete was
     // decided no longer shows the card: an earlier one may simply be stale.
-    for (remote_id, decided_at) in &tombstones {
+    // Read now, not before the listing was applied.
+    for (remote_id, decided_at) in store::tombstones(&mut conn, account_id).await? {
         if !seen.contains(remote_id.as_str()) && decided_at.as_str() < started_at {
-            store::remove_tombstone(&mut conn, account_id, remote_id).await?;
+            store::remove_tombstone(&mut conn, account_id, &remote_id).await?;
         }
     }
     Ok(summary)

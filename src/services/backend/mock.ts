@@ -2997,8 +2997,8 @@ const handlers: Record<string, Handler> = {
   },
   delete_contact: ({ id }) => {
     const index = contacts.findIndex((contact) => contact.id === id);
-    const cardId = index >= 0 ? contacts[index]!.card_id : null;
-    if (cardId) return contactCardMock.deleteCard(cardId);
+    // A card's address goes with its card, through the card's delete.
+    if (index >= 0 && contacts[index]!.card_id) throw new Error('backend.errors.contactBelongsToCard');
     if (index >= 0) contacts.splice(index, 1);
   },
   sync_local_contact_avatars: () => 0,

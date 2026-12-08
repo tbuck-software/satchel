@@ -9,10 +9,19 @@ use std::time::Duration;
 use reqwest::{header, Method, RequestBuilder, Response, StatusCode};
 use serde_json::{json, Value};
 
+use crate::utils::http::{read_limited, LimitedReadError};
+
 use super::{
     clean, normalize_birthday, normalize_kind, CardAddress, CardEmail, CardFields, CardPhone,
     Changes,
 };
+
+/// A success answer is read up to this; a listing page is the largest.
+const MAX_SUCCESS_BODY: usize = 64 << 20;
+/// An error answer is only classified, never shown.
+const MAX_ERROR_BODY: usize = 64 << 10;
+/// The most emails or phones a person listing carries; a person at the cap may have more.
+const GOOGLE_LISTING_CAP: usize = 100;
 
 pub const GOOGLE_PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
@@ -24,6 +33,8 @@ const GOOGLE_READ_FIELDS: &str =
 const GOOGLE_MARKER_KEY: &str = "Satchel ID";
 /// A named property of our own, so a create can be found again by its key.
 const GRAPH_MARKER_ID: &str = "String {00020329-0000-0000-C000-000000000046} Name SatchelCreateKey";
+/// Expanded on every read so the create marker comes back with the contact.
+const GRAPH_EXPAND: &str = "singleValueExtendedProperties($filter=id eq 'String {00020329-0000-0000-C000-000000000046} Name SatchelCreateKey')";
 const GRAPH_SELECT: &str = "id,displayName,givenName,surname,companyName,jobTitle,birthday,emailAddresses,businessPhones,homePhones,mobilePhone,homeAddress,businessAddress,otherAddress,personalNotes,categories";
 
 /// Outlook keeps three addresses per contact.
@@ -51,6 +62,9 @@ pub struct RemoteCard {
     /// The server's own representation (JSON, or the vCard text), kept so a
     /// later edit patches it instead of rebuilding it from the model.
     pub raw: Option<String>,
+    /// The identity a Satchel create left in the card (Google's and Graph's
+    /// marker, a CardDAV UID); a pull uses it to recognise our own create.
+    pub create_key: Option<String>,
 }
 
 /// What a write answered with.
@@ -75,7 +89,10 @@ async fn classify(response: Response) -> RemoteError {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok())
         .map(Duration::from_secs);
-    let body = response.text().await.unwrap_or_default();
+    let body = match read_limited(response, MAX_ERROR_BODY).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    };
     match status {
         StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT => RemoteError::Conflict,
         // Google answers a stale source etag with 400 and `failedPrecondition`.
@@ -99,7 +116,17 @@ async fn send(request: RequestBuilder) -> Result<Value, RemoteError> {
     if !response.status().is_success() {
         return Err(classify(response).await);
     }
-    let text = response.text().await.map_err(transport)?;
+    let bytes = read_limited(response, MAX_SUCCESS_BODY)
+        .await
+        .map_err(|error| match error {
+            LimitedReadError::TooLarge => {
+                RemoteError::Permanent("backend.errors.contactTooLarge".into())
+            }
+            LimitedReadError::Transport(error) => {
+                RemoteError::Transient(format!("contact request failed: {error}"))
+            }
+        })?;
+    let text = String::from_utf8_lossy(&bytes);
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
@@ -226,6 +253,7 @@ pub fn google_person_to_card(person: &Value) -> Option<RemoteCard> {
         fields,
         extra: Vec::new(),
         raw: Some(person.to_string()),
+        create_key: google_marker(person),
     })
 }
 
@@ -264,6 +292,28 @@ fn writable(item: &Value) -> Value {
         }
     }
     item
+}
+
+/// The item for a list entry whose kind the user may have changed: an item
+/// the server sent keeps its own type (a custom label, a work fax) unless the
+/// user picked another kind; a new one gets the kind's type.
+fn typed(found: Option<&Value>, fresh: Value, kind: Option<&str>) -> Value {
+    match found {
+        Some(item) if google_kind(item["type"].as_str()) == normalize_kind(kind) => writable(item),
+        Some(item) => with_type(writable(item), kind),
+        None => with_type(fresh, kind),
+    }
+}
+
+fn google_item_address(item: &Value) -> CardAddress {
+    CardAddress {
+        kind: google_kind(item["type"].as_str()),
+        street: text(item, "streetAddress"),
+        city: text(item, "city"),
+        region: text(item, "region"),
+        postal_code: text(item, "postalCode"),
+        country: text(item, "country"),
+    }
 }
 
 fn set_or_remove(item: &mut Value, key: &str, value: Option<&str>) {
@@ -419,14 +469,27 @@ pub fn google_update_body(
                     text(item, "value")
                         .is_some_and(|value| value.eq_ignore_ascii_case(&email.value))
                 });
-                with_type(
-                    found
-                        .map(writable)
-                        .unwrap_or_else(|| json!({ "value": email.value })),
+                typed(
+                    found,
+                    json!({ "value": email.value }),
                     email.kind.as_deref(),
                 )
             })
             .collect();
+        let mut items = items;
+        // Addresses the listing never showed (past its cap) are not the user's to remove.
+        items.extend(
+            old.iter()
+                .filter(|item| {
+                    text(item, "value").is_some_and(|value| {
+                        !base
+                            .emails
+                            .iter()
+                            .any(|email| email.value.eq_ignore_ascii_case(&value))
+                    })
+                })
+                .map(writable),
+        );
         body.insert("emailAddresses".into(), Value::Array(items));
         mask.push("emailAddresses");
     }
@@ -439,14 +502,22 @@ pub fn google_update_body(
                 let found = old
                     .iter()
                     .find(|item| text(item, "value").as_deref() == Some(&phone.value));
-                with_type(
-                    found
-                        .map(writable)
-                        .unwrap_or_else(|| json!({ "value": phone.value })),
+                typed(
+                    found,
+                    json!({ "value": phone.value }),
                     phone.kind.as_deref(),
                 )
             })
             .collect();
+        let mut items = items;
+        items.extend(
+            old.iter()
+                .filter(|item| {
+                    text(item, "value")
+                        .is_some_and(|value| !base.phones.iter().any(|phone| phone.value == value))
+                })
+                .map(writable),
+        );
         body.insert("phoneNumbers".into(), Value::Array(items));
         mask.push("phoneNumbers");
     }
@@ -501,12 +572,15 @@ pub fn google_update_body(
     }
     if changes.addresses {
         let old = existing("addresses");
+        let stored: Vec<CardAddress> = old.iter().map(google_item_address).collect();
+        let pairs = super::pair_addresses(&stored, &base.addresses, &fields.addresses);
         let items: Vec<Value> = fields
             .addresses
             .iter()
-            .enumerate()
-            .map(|(index, address)| {
-                let mut item = old.get(index).map(writable).unwrap_or_else(|| json!({}));
+            .zip(pairs)
+            .map(|(address, pair)| {
+                let found = pair.and_then(|index| old.get(index));
+                let mut item = typed(found, json!({}), address.kind.as_deref());
                 set_or_remove(&mut item, "streetAddress", address.street.as_deref());
                 set_or_remove(&mut item, "city", address.city.as_deref());
                 set_or_remove(&mut item, "region", address.region.as_deref());
@@ -515,7 +589,7 @@ pub fn google_update_body(
                 if let Some(map) = item.as_object_mut() {
                     map.remove("formattedValue");
                 }
-                with_type(item, address.kind.as_deref())
+                item
             })
             .collect();
         body.insert("addresses".into(), Value::Array(items));
@@ -649,8 +723,28 @@ impl GoogleClient<'_> {
         base: &CardFields,
         fields: &CardFields,
     ) -> Result<Written, RemoteError> {
-        let person: Value = serde_json::from_str(raw)
+        let mut person: Value = serde_json::from_str(raw)
             .map_err(|_| RemoteError::Permanent("stored contact was unreadable".into()))?;
+        // A listing stops at 100 emails or phones: a person at that count may
+        // have more, so read the whole person before rewriting such a list.
+        let at_cap = ["emailAddresses", "phoneNumbers"].iter().any(|key| {
+            person[*key]
+                .as_array()
+                .is_some_and(|l| l.len() >= GOOGLE_LISTING_CAP)
+        });
+        if at_cap {
+            let full = self.get(remote_id).await?;
+            let full: Value = full
+                .raw
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .ok_or_else(|| RemoteError::Permanent("contact response was unreadable".into()))?;
+            // The edit was made on the stored etag; a person that moved on is a conflict.
+            if google_etag(&full) != google_etag(&person) {
+                return Err(RemoteError::Conflict);
+            }
+            person = full;
+        }
         let Some((body, mask)) = google_update_body(&person, base, fields) else {
             return Ok(Written {
                 remote_id: remote_id.to_owned(),
@@ -699,6 +793,18 @@ fn graph_address(value: &Value, kind: &str) -> Option<CardAddress> {
         country: text(value, "countryOrRegion"),
     };
     (!address.is_empty()).then_some(address)
+}
+
+fn graph_marker(contact: &Value) -> Option<String> {
+    contact["singleValueExtendedProperties"]
+        .as_array()?
+        .iter()
+        .find(|item| {
+            item["id"]
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(GRAPH_MARKER_ID))
+        })
+        .and_then(|item| text(item, "value"))
 }
 
 pub fn graph_contact_to_card(contact: &Value) -> Option<RemoteCard> {
@@ -766,6 +872,7 @@ pub fn graph_contact_to_card(contact: &Value) -> Option<RemoteCard> {
         fields,
         extra: Vec::new(),
         raw: Some(contact.to_string()),
+        create_key: graph_marker(contact),
     })
 }
 
@@ -951,12 +1058,19 @@ impl GraphClient<'_> {
 
     pub async fn list(&self) -> Result<Vec<RemoteCard>, RemoteError> {
         let mut cards = Vec::new();
-        let mut next = Some(format!(
-            "{}/me/contacts?$select={GRAPH_SELECT}&$top=100",
-            self.base
-        ));
-        while let Some(url) = next.take() {
-            let page = send(self.request(Method::GET, url)).await?;
+        let mut next: Option<String> = None;
+        loop {
+            let request = match next.take() {
+                Some(url) => self.request(Method::GET, url),
+                None => self
+                    .request(Method::GET, format!("{}/me/contacts", self.base))
+                    .query(&[
+                        ("$select", GRAPH_SELECT),
+                        ("$top", "100"),
+                        ("$expand", GRAPH_EXPAND),
+                    ]),
+            };
+            let page = send(request).await?;
             cards.extend(
                 page["value"]
                     .as_array()
@@ -967,8 +1081,10 @@ impl GraphClient<'_> {
             // Only follow links to the same Graph host: the token goes along.
             next = text(&page, "@odata.nextLink")
                 .filter(|link| link.starts_with(self.base) || link.starts_with(GRAPH_BASE));
+            if next.is_none() {
+                return Ok(cards);
+            }
         }
-        Ok(cards)
     }
 
     pub async fn get(&self, remote_id: &str) -> Result<RemoteCard, RemoteError> {
@@ -977,7 +1093,7 @@ impl GraphClient<'_> {
                 Method::GET,
                 format!("{}/me/contacts/{remote_id}", self.base),
             )
-            .query(&[("$select", GRAPH_SELECT)]),
+            .query(&[("$select", GRAPH_SELECT), ("$expand", GRAPH_EXPAND)]),
         )
         .await?;
         graph_contact_to_card(&contact)
@@ -991,7 +1107,11 @@ impl GraphClient<'_> {
         );
         let page = send(
             self.request(Method::GET, format!("{}/me/contacts", self.base))
-                .query(&[("$filter", filter.as_str()), ("$select", GRAPH_SELECT)]),
+                .query(&[
+                    ("$filter", filter.as_str()),
+                    ("$select", GRAPH_SELECT),
+                    ("$expand", GRAPH_EXPAND),
+                ]),
         )
         .await?;
         Ok(page["value"]
@@ -1053,11 +1173,19 @@ impl GraphClient<'_> {
         })
     }
 
-    pub async fn delete(&self, remote_id: &str) -> Result<(), RemoteError> {
-        send(self.request(
-            Method::DELETE,
-            format!("{}/me/contacts/{remote_id}", self.base),
-        ))
+    /// Deleted against the etag the delete was decided on; a contact that has
+    /// changed since answers 412.
+    pub async fn delete(&self, remote_id: &str, etag: Option<&str>) -> Result<(), RemoteError> {
+        let Some(etag) = etag.filter(|etag| !etag.trim().is_empty()) else {
+            return Err(RemoteError::Conflict);
+        };
+        send(
+            self.request(
+                Method::DELETE,
+                format!("{}/me/contacts/{remote_id}", self.base),
+            )
+            .header(header::IF_MATCH, etag),
+        )
         .await
         .map(|_| ())
     }

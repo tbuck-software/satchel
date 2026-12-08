@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use satchel_core::contact_cards::vcard::{
-    csv_header, csv_rows, parse_vcards_bytes, write_vcard, VcardVersion,
+    csv_header, csv_rows, parse_vcards_bytes, without_uid, write_vcard, VcardVersion,
 };
-use satchel_core::contact_cards::writeback::{self, SaveCard};
+use satchel_core::contact_cards::writeback::{self, SaveBase, SaveCard};
 use satchel_core::contact_cards::{CardEmail, CardFields};
 use satchel_core::db::contact_cards::{self as store, CardError, ContactCard};
 
@@ -23,6 +23,9 @@ pub struct ContactCardDto {
     pub account_id: Option<String>,
     pub provider: String,
     pub fields: CardFields,
+    /// What an edit opened on: sent back with the save so a card that moved on
+    /// meanwhile becomes a conflict instead of being overwritten.
+    pub revision: i64,
     /// local | synced | pending | conflict | failed
     pub sync_state: String,
     pub sync_error: Option<String>,
@@ -43,6 +46,7 @@ impl From<ContactCard> for ContactCardDto {
             account_id: card.account_id,
             provider: card.provider,
             fields: card.fields,
+            revision: card.revision,
             sync_state: card.sync_state,
             sync_error: card.sync_error,
             conflict: card.conflict,
@@ -67,6 +71,26 @@ pub struct SaveContactCardInput {
     #[serde(default)]
     pub account_id: Option<String>,
     pub fields: CardFields,
+    /// An edit: the groups of `fields` the user changed (`emails`, `notes`, ...).
+    /// The rest keep what the card holds now.
+    #[serde(default)]
+    pub changed: Option<Vec<String>>,
+    /// An edit: the revision the editor opened on.
+    #[serde(default)]
+    pub base_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/contact_cards/")
+)]
+pub struct ContactCardDetailDto {
+    pub card: ContactCardDto,
+    /// The account behind the card and whether this device may write it, so a
+    /// profile opened cold can offer the consent action.
+    pub destination: Option<ContactDestinationDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +134,17 @@ pub struct ContactExportResult {
     pub count: i64,
 }
 
+impl From<writeback::ContactDestination> for ContactDestinationDto {
+    fn from(destination: writeback::ContactDestination) -> Self {
+        Self {
+            account_id: destination.account_id,
+            email: destination.email,
+            provider: destination.provider.as_str().to_owned(),
+            can_write: destination.can_write,
+        }
+    }
+}
+
 impl From<CardError> for CommandError {
     fn from(error: CardError) -> Self {
         match error {
@@ -149,17 +184,28 @@ pub async fn list_contact_cards(
 pub async fn get_contact_card(
     pool: tauri::State<'_, crate::db::ReadPool>,
     id: String,
-) -> CommandResult<ContactCardDto> {
-    let mut conn = pool
-        .inner()
-        .as_ref()
-        .acquire()
-        .await
-        .map_err(CardError::from)?;
-    Ok(store::get(&mut conn, &id)
-        .await?
-        .ok_or(CardError::NotFound)?
-        .into())
+) -> CommandResult<ContactCardDetailDto> {
+    let card = {
+        let mut conn = pool
+            .inner()
+            .as_ref()
+            .acquire()
+            .await
+            .map_err(CardError::from)?;
+        store::get(&mut conn, &id)
+            .await?
+            .ok_or(CardError::NotFound)?
+    };
+    let destination = match &card.account_id {
+        Some(account) => writeback::contact_destination(pool.inner().as_ref(), account)
+            .await?
+            .map(Into::into),
+        None => None,
+    };
+    Ok(ContactCardDetailDto {
+        card: card.into(),
+        destination,
+    })
 }
 
 #[tauri::command]
@@ -169,12 +215,7 @@ pub async fn list_contact_destinations(
     Ok(writeback::contact_destinations(pool.inner())
         .await?
         .into_iter()
-        .map(|destination| ContactDestinationDto {
-            account_id: destination.account_id,
-            email: destination.email,
-            provider: destination.provider.as_str().to_owned(),
-            can_write: destination.can_write,
-        })
+        .map(Into::into)
         .collect())
 }
 
@@ -191,6 +232,8 @@ pub async fn save_contact_card(
             id: input.id,
             account_id: input.account_id,
             fields: input.fields,
+            changed: input.changed,
+            base: input.base_revision.map(|revision| SaveBase { revision }),
             ..Default::default()
         },
     )
@@ -213,9 +256,10 @@ pub async fn resolve_contact_card_conflict(
     pool: tauri::State<'_, SqlitePool>,
     id: String,
     keep_local: bool,
+    revision: Option<i64>,
 ) -> CommandResult<ContactCardDto> {
     Ok(
-        writeback::resolve_conflict(pool.inner(), &state.queue, &id, keep_local)
+        writeback::resolve_conflict(pool.inner(), &state.queue, &id, keep_local, revision)
             .await?
             .into(),
     )
@@ -266,6 +310,7 @@ pub async fn import_contacts_vcard(
                 fields: card.fields,
                 uid: card.uid,
                 extra: card.extra,
+                ..Default::default()
             },
         )
         .await;
@@ -337,7 +382,9 @@ pub async fn export_contacts(
             Some(version) => cards
                 .iter()
                 .map(|card| {
-                    write_vcard(&card.fields, &export_uid(card), &card.vcard_extra, version)
+                    // The UID goes out once, as the card's own, not again from the extras.
+                    let extra = without_uid(&card.vcard_extra);
+                    write_vcard(&card.fields, &export_uid(card), &extra, version)
                 })
                 .collect(),
         };

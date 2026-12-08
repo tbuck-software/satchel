@@ -24,9 +24,11 @@ export function useContactCardDelete() {
       : null;
     const needsGrant = !!destination && !destination.can_write;
     const name = cardTitle(card.fields) ?? '';
-    const body = card.account_id
+    let body = card.account_id
       ? t('contacts.profile.deleteCardConfirm', { name, provider: t(`contacts.providers.${card.provider}`) })
       : t('contacts.profile.deleteCardLocal', { name });
+    // Google cannot delete against a version: a change made elsewhere moments ago may go with it.
+    if (card.account_id && card.provider === 'google') body = `${body} ${t('contacts.profile.deleteGoogleCaveat')}`;
     const confirmed = await ask({
       title: t('contacts.profile.deleteTitle'),
       body: needsGrant ? `${body} ${t('contacts.profile.deleteNeedsPermission', { email: destination.email })}` : body,

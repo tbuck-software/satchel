@@ -77,6 +77,13 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',
   'backend.errors.calendarEventReadOnly': 'src/views/CalendarView.vue',
   'backend.errors.calendarRichDescriptionReadOnly': 'src/views/CalendarView.vue',
+  // Raised only by a dialog's own command; the queue and OAuth recovery keys stay in startup.
+  'backend.errors.contactExportFormatInvalid': 'src/components/contacts/ContactTransferDialog.vue',
+  'backend.errors.contactEmpty': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactEmailInUse': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactGraphEmailLimit': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactGraphAddressLimit': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
 };
 
 /**

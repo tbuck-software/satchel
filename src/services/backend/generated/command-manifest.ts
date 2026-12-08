@@ -2109,6 +2109,15 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "revision": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
                 }
             }
         },
@@ -3965,6 +3974,27 @@ export default {
                         "kind": "optional",
                         "item": {
                             "kind": "value"
+                        }
+                    }
+                },
+                "base_revision": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "changed": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
                         }
                     }
                 },

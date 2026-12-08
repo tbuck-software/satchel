@@ -86,10 +86,10 @@ async function run(action: () => Promise<unknown>) {
     :detail="copy.body"
   >
     <template #actions>
-      <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.resolveConflict(card.id, true))">
+      <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.resolveConflict(card.id, true, card.revision))">
         {{ copy.keep }}
       </AppButton>
-      <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.resolveConflict(card.id, false))">
+      <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.resolveConflict(card.id, false, card.revision))">
         {{ copy.take }}
       </AppButton>
     </template>
