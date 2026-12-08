@@ -899,6 +899,7 @@ impl Pop3Provider {
             .retain(|uidl| listed.contains(uidl.as_str()));
 
         Ok(SyncBatch {
+            flag_updates: Vec::new(),
             messages,
             // Deletions on the server are not observable in a way we can map to
             // local messages: a UIDL simply stops being listed, which also

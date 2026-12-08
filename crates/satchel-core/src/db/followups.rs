@@ -154,6 +154,27 @@ impl<'a> FollowUpRepository<'a> {
         message_id: &str,
         due_at: Option<&str>,
     ) -> Result<(), FollowUpError> {
+        Self::insert_for_sent_message(self.pool, account_id, thread_id, message_id, due_at).await
+    }
+
+    /// `create_for_sent_message` inside a transaction the caller owns.
+    pub async fn create_for_sent_message_in_transaction(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        account_id: &str,
+        thread_id: &str,
+        message_id: &str,
+        due_at: Option<&str>,
+    ) -> Result<(), FollowUpError> {
+        Self::insert_for_sent_message(&mut **tx, account_id, thread_id, message_id, due_at).await
+    }
+
+    async fn insert_for_sent_message<'e>(
+        executor: impl sqlx::SqliteExecutor<'e>,
+        account_id: &str,
+        thread_id: &str,
+        message_id: &str,
+        due_at: Option<&str>,
+    ) -> Result<(), FollowUpError> {
         let Some(due_at) = due_at else {
             return Ok(());
         };
@@ -172,7 +193,7 @@ impl<'a> FollowUpRepository<'a> {
         .bind(due_at)
         .bind(&now)
         .bind(&now)
-        .execute(self.pool)
+        .execute(executor)
         .await?;
         Ok(())
     }

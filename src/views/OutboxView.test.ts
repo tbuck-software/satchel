@@ -368,7 +368,7 @@ describe('OutboxView', () => {
     expect(wrapper.get('.detail').text()).toContain('Sent folder missing');
 
     await detailDiscard.trigger('click');
-    expect(confirm.state.pending?.body).toContain('the only copy');
+    expect(confirm.state.pending?.body).toContain("provider's Sent folder");
     expect(confirm.state.pending?.tone).toBe('danger');
     expect(harness.outbox!.cancel).not.toHaveBeenCalled();
     confirm.answer(false);
@@ -376,7 +376,7 @@ describe('OutboxView', () => {
     expect(harness.outbox!.cancel).not.toHaveBeenCalled();
 
     await rowDiscard.trigger('click');
-    expect(confirm.state.pending?.body).toContain('permanently deletes');
+    expect(confirm.state.pending?.body).toContain('never be filed');
     confirm.answer(true);
     await flushPromises();
     expect(harness.outbox!.cancel).toHaveBeenCalledExactlyOnceWith('held-copy');

@@ -49,7 +49,7 @@ const accounts = vi.hoisted(() => {
   };
 });
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => accounts }));
-const connection = vi.hoisted(() => ({ applySyncSummary: vi.fn(), backendErrorFor: vi.fn(() => null as string | null) }));
+const connection = vi.hoisted(() => ({ applySyncSummary: vi.fn(), backendErrorFor: vi.fn(() => null as string | null), reportBackendError: vi.fn(), clearBackendError: vi.fn() }));
 vi.mock('@/stores/connection', () => ({ useConnectionStore: () => connection }));
 vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => ({ load: vi.fn() }) }));
 vi.mock('@/stores/threads', () => ({

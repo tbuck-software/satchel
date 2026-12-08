@@ -315,6 +315,17 @@ export function backendSetAccountVisibility(accountId: string, policy: BackendAc
   return invoke('set_account_visibility', { accountId, policy });
 }
 
+export type BackendSentCopyMode = import('./generated/core/providers/SentCopyMode').SentCopyMode;
+
+/** Who files the Sent copy of mail an IMAP account submits over SMTP. */
+export function backendGetAccountSentCopyMode(accountId: string): Promise<BackendSentCopyMode> {
+  return invoke('get_account_sent_copy_mode', { accountId });
+}
+
+export function backendSetAccountSentCopyMode(accountId: string, mode: BackendSentCopyMode): Promise<void> {
+  return invoke('set_account_sent_copy_mode', { accountId, mode });
+}
+
 export type BackendAccountQuota = import('./generated/app/commands/accounts/AccountQuotaDto').AccountQuotaDto;
 
 /** The last quota each account's server reported; only accounts with a limit. */

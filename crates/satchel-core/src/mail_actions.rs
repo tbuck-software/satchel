@@ -180,13 +180,14 @@ pub async fn discard_failed_sync_action(pool: &SqlitePool, id: &str) -> Result<b
            AND (action_type = 'sync_draft' OR (action_type = ? AND last_error = ?)
                 OR (action_type = 'remote_mutation'
                     AND (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END
-                         IS NOT 'append_sent' OR last_error = ?)))
+                         IS NOT 'append_sent' OR last_error IN (?, ?))))
          RETURNING account_id, action_type, payload",
     )
     .bind(id)
     .bind(crate::sync::queue::ACTION_RULE_FORWARD)
     .bind(crate::sync::queue::OUTGOING_SEND_HELD_ERROR_KEY)
     .bind(crate::sync::queue::SENT_COPY_HELD_ERROR_KEY)
+    .bind(crate::sync::errors::SENT_COPY_UNVERIFIED)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;

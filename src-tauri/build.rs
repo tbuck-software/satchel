@@ -32,6 +32,8 @@ const COMMANDS: &[&str] = &[
     "list_account_quotas",
     "list_local_only_workflow_accounts",
     "set_account_visibility",
+    "get_account_sent_copy_mode",
+    "set_account_sent_copy_mode",
     "add_account",
     "deactivate_account",
     "delete_account",

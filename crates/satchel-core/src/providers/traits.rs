@@ -451,9 +451,26 @@ pub struct MessageTrust {
     pub auth_verified: bool,
 }
 
+/// The read and star state a provider reports for a message it did not hand
+/// over in full, because only flags changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFlagUpdate {
+    pub remote_id: String,
+    pub is_read: bool,
+    pub is_starred: bool,
+    /// A cursor that resumes before this message's history record, for a
+    /// caller that cannot settle it in this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncBatch {
     pub messages: Vec<MessageEnvelope>,
+    /// Flag-only changes for messages that may already be stored. The caller
+    /// applies them to stored copies and fetches whatever it does not have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flag_updates: Vec<RemoteFlagUpdate>,
     pub removals: Vec<RemoteMessageRemoval>,
     /// The identity generation of the selected remote folder. IMAP supplies
     /// UIDVALIDITY so folder-scoped UIDs can be persisted safely even when a
@@ -645,17 +662,6 @@ impl WorkflowMarkerReport {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum MailEvent {
-    // Boxed: the envelope is ~580 bytes while every other variant is under 30,
-    // so an unboxed variant would size the whole broadcast channel to the
-    // largest case.
-    NewMessage(Box<MessageEnvelope>),
-    FlagsChanged { uid: u32, flags: Vec<String> },
-    MessageExpunged(u32),
-    FolderChanged(String),
-}
-
 /// Where a provider records that the server refused the account's
 /// credentials. Shared by every clone of the provider, so the sync run that
 /// built it can ask afterwards, and later logins of the same run can be
@@ -789,6 +795,12 @@ pub trait MailProvider: Send + Sync {
         Ok(None)
     }
 
+    /// Whether the server files an accepted submission in Sent itself, so an
+    /// APPEND of our own would leave a second copy.
+    fn submission_files_sent_copy(&self) -> bool {
+        false
+    }
+
     async fn set_flags(&self, messages: &[MessageRef], flags: FlagUpdate) -> SyncResult<()>;
     /// Replace Satchel's Done/Snooze marker on these threads' copies with
     /// `marker`, leaving every other keyword or label alone, in one session.
@@ -844,7 +856,14 @@ pub trait MailProvider: Send + Sync {
     /// this — the SMTP server doesn't file a copy, so without it sent mail is
     /// invisible in webmail and other clients. API providers (Gmail/Outlook)
     /// file sent mail themselves; the default no-op is correct for them.
-    async fn append_sent(&self, _raw_rfc822: &[u8], _folder_hint: Option<&str>) -> SyncResult<()> {
+    ///
+    /// `retry` is true when an earlier attempt may have reached the server.
+    async fn append_sent(
+        &self,
+        _raw_rfc822: &[u8],
+        _folder_hint: Option<&str>,
+        _retry: bool,
+    ) -> SyncResult<()> {
         Ok(())
     }
 
@@ -879,6 +898,13 @@ pub trait MailProvider: Send + Sync {
 
     async fn delete_draft(&self, _remote_draft_id: &str) -> SyncResult<()> {
         Ok(())
+    }
+
+    /// A token that changes whenever the server's copy of the draft is edited
+    /// (Gmail: its message id; IMAP: `uidvalidity:uid`). `None` when the
+    /// provider cannot tell; an empty string when the draft is gone.
+    async fn remote_draft_version(&self, _remote_draft_id: &str) -> SyncResult<Option<String>> {
+        Ok(None)
     }
 
     /// Whether the server still has the draft `remote_draft_id`. Gmail swaps

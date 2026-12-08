@@ -26,7 +26,12 @@ const accounts = vi.hoisted(() => {
   return { account, accounts: [account], emailAccounts: [account], activeAccountId: '', load: vi.fn(), isVisible: () => true };
 });
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => accounts }));
-const connection = vi.hoisted(() => ({ applySyncSummary: vi.fn(), requestRetry: vi.fn() }));
+const connection = vi.hoisted(() => ({
+  applySyncSummary: vi.fn(),
+  requestRetry: vi.fn(),
+  reportBackendError: vi.fn(),
+  clearBackendError: vi.fn(),
+}));
 vi.mock('@/stores/connection', () => ({ useConnectionStore: () => connection }));
 vi.mock('@/stores/mailboxes', () => ({ useMailboxesStore: () => ({ load: vi.fn() }) }));
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({ load: vi.fn(), threads: [] }) }));

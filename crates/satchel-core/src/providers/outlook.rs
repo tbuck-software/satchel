@@ -1085,6 +1085,7 @@ impl MailProvider for OutlookProvider {
         }
 
         Ok(SyncBatch {
+            flag_updates: Vec::new(),
             messages,
             removals,
             remote_uidvalidity: None,

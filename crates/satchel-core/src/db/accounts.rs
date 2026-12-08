@@ -307,6 +307,94 @@ impl<'a> AccountRepository<'a> {
         Ok(AccountConfig::from_plaintext(serialized))
     }
 
+    /// Who files the Sent copy of a mail this IMAP account submits over SMTP.
+    pub async fn sent_copy_mode(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::providers::imap::SentCopyMode, AccountError> {
+        let stored: (String, String) =
+            sqlx::query_as("SELECT provider, config FROM accounts WHERE id = ? AND is_active = 1")
+                .bind(account_id)
+                .fetch_optional(self.pool)
+                .await?
+                .ok_or(AccountError::NotFound)?;
+        if stored.0 != IMAP_PROVIDER {
+            return Err(AccountError::NotImap);
+        }
+        wait_for_credentials().await?;
+        let config = decrypt_account_config(account_id, &stored.1)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        let value: serde_json::Value =
+            serde_json::from_str(&config).map_err(|_| AccountError::ConfigurationInvalid)?;
+        Ok(["/smtp/sent_copy", "/imap/smtp/sent_copy"]
+            .iter()
+            .find_map(|pointer| value.pointer(pointer))
+            .and_then(|mode| serde_json::from_value(mode.clone()).ok())
+            .unwrap_or_default())
+    }
+
+    /// Store `smtp.sent_copy` in the latest config; `auto` removes it.
+    pub async fn set_sent_copy_mode(
+        &self,
+        account_id: &str,
+        mode: crate::providers::imap::SentCopyMode,
+    ) -> Result<(), AccountError> {
+        wait_for_credentials().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let stored: (String, String) =
+            sqlx::query_as("SELECT provider, config FROM accounts WHERE id = ? AND is_active = 1")
+                .bind(account_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AccountError::NotFound)?;
+        if stored.0 != IMAP_PROVIDER {
+            return Err(AccountError::NotImap);
+        }
+        let current = decrypt_account_config(account_id, &stored.1)
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(&current).map_err(|_| AccountError::ConfigurationInvalid)?;
+        let root = value
+            .as_object_mut()
+            .ok_or(AccountError::ConfigurationInvalid)?;
+        // The inline copy would only be shadowed; drop it so there is one.
+        if let Some(inline) = root
+            .get_mut("imap")
+            .and_then(|imap| imap.get_mut("smtp"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            inline.remove("sent_copy");
+        }
+        if mode == crate::providers::imap::SentCopyMode::Auto {
+            if let Some(smtp) = root
+                .get_mut("smtp")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                smtp.remove("sent_copy");
+            }
+        } else {
+            let smtp = root
+                .entry("smtp")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .ok_or(AccountError::ConfigurationInvalid)?;
+            smtp.insert(
+                "sent_copy".into(),
+                serde_json::to_value(mode).map_err(|_| AccountError::ConfigurationInvalid)?,
+            );
+        }
+        let encrypted = encrypt_account_config(account_id, &value.to_string())
+            .map_err(|detail| AccountError::CredentialAccess { detail })?;
+        sqlx::query("UPDATE accounts SET config = ?, updated_at = ? WHERE id = ?")
+            .bind(encrypted)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn exists(&self, account_id: &str) -> Result<bool, AccountError> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM accounts WHERE id = ?")
             .bind(account_id)
@@ -2026,6 +2114,52 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(second.id, first.id);
+    }
+
+    #[tokio::test]
+    async fn the_sent_copy_mode_round_trips_through_the_encrypted_config() {
+        use crate::providers::imap::SentCopyMode;
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        let repository = AccountRepository::new(&pool);
+        let created = repository
+            .create_email(CreateEmailAccount {
+                display_name: "Personal".into(),
+                label: None,
+                email: "person@example.test".into(),
+                provider: "imap".into(),
+                config: Some(serde_json::json!({
+                    "imap": { "host": "imap.example.test", "password": "pw",
+                              "smtp": { "host": "smtp.example.test", "sent_copy": "skip" } }
+                })),
+            })
+            .await
+            .expect("create account");
+        assert_eq!(
+            repository.sent_copy_mode(&created.id).await.unwrap(),
+            SentCopyMode::Skip
+        );
+        repository
+            .set_sent_copy_mode(&created.id, SentCopyMode::Append)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.sent_copy_mode(&created.id).await.unwrap(),
+            SentCopyMode::Append
+        );
+        repository
+            .set_sent_copy_mode(&created.id, SentCopyMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.sent_copy_mode(&created.id).await.unwrap(),
+            SentCopyMode::Auto
+        );
+        let connection = repository
+            .load_active_imap_connection(&created.id)
+            .await
+            .expect("password and hosts survive");
+        assert!(connection.config.contains("smtp.example.test"));
     }
 
     #[tokio::test]

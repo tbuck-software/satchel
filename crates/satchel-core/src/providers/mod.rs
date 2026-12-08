@@ -2,6 +2,7 @@ pub mod cursor;
 pub mod dav;
 pub mod folder_mapping;
 pub mod gmail;
+mod gmail_history;
 pub mod google_calendar;
 pub mod imap;
 pub mod imap_sessions;

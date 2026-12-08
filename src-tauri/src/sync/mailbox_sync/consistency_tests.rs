@@ -708,22 +708,24 @@ fn config() -> crate::commands::accounts::AccountConfig {
 #[tokio::test]
 async fn provider_history_progress_and_snapshot_obligations_survive_restart() {
     let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
-    let fail_page = Arc::new(AtomicBool::new(true));
-    let page_failure = fail_page.clone();
     let (base, requests, server_task) = server(move |line, _| {
-        if line.contains("pageToken=second") && page_failure.load(Ordering::SeqCst) {
+        // The continuation page fails for good: the run keeps what it listed.
+        if line.contains("pageToken=second") {
             return ("400 Bad Request", "{}".into());
         }
         let body = if line.contains("/messages/") {
-            let id = if line.contains("/messages/A") { "A" } else { "B" };
+            let id = ["A", "B", "C"]
+                .into_iter()
+                .find(|id| line.contains(&format!("/messages/{id}")))
+                .unwrap();
             json!({"id":id,"threadId":id,"historyId":"130","labelIds":["INBOX"],
                 "internalDate":"1700000000000","payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"sender@example.test"}],"body":{"data":"aGk="}}})
         } else if line.contains("startHistoryId=100") {
             json!({"historyId":"110","history":[{"id":"110","messagesAdded":[{"message":{"id":"A"}}]}]})
-        } else if line.contains("startHistoryId=110") && !line.contains("pageToken") {
+        } else if line.contains("startHistoryId=110") {
             json!({"historyId":"130","nextPageToken":"second","history":[{"id":"120","messagesAdded":[{"message":{"id":"B"}}]}]})
-        } else if line.contains("startHistoryId=110") && line.contains("pageToken=second") {
-            json!({"historyId":"130","history":[]})
+        } else if line.contains("startHistoryId=120") {
+            json!({"historyId":"130","history":[{"id":"130","messagesAdded":[{"message":{"id":"C"}}]}]})
         } else {
             panic!("unexpected history request {line}");
         };
@@ -745,15 +747,14 @@ async fn provider_history_progress_and_snapshot_obligations_survive_restart() {
     let next: serde_json::Value =
         serde_json::from_str(first.next.cursor.as_deref().unwrap()).unwrap();
     assert_eq!(next["history_id"], "110");
-    assert!(
-        gmail
-            .sync_messages("INBOX", first.next.clone())
-            .await
-            .is_err(),
-        "a failed continuation must not authorize partial progress"
-    );
-    fail_page.store(false, Ordering::SeqCst);
-    let second = gmail.sync_messages("INBOX", first.next).await.unwrap();
+
+    // The failing continuation page ends the run, but record 120 is complete:
+    // its message and the cursor behind it are returned, with the failure.
+    let second = gmail
+        .sync_messages("INBOX", first.next.clone())
+        .await
+        .unwrap();
+    assert!(second.interruption.is_some());
     assert_eq!(
         second
             .messages
@@ -762,11 +763,26 @@ async fn provider_history_progress_and_snapshot_obligations_survive_restart() {
             .collect::<Vec<_>>(),
         ["B"]
     );
+    let next: serde_json::Value =
+        serde_json::from_str(second.next.cursor.as_deref().unwrap()).unwrap();
+    assert_eq!(next["history_id"], "120");
+
+    // Restarting from the advanced cursor delivers the first unprocessed record.
+    let third = gmail.sync_messages("INBOX", second.next).await.unwrap();
+    assert!(third.interruption.is_none());
+    assert_eq!(
+        third
+            .messages
+            .iter()
+            .map(|m| m.remote_id.as_str())
+            .collect::<Vec<_>>(),
+        ["C"]
+    );
     assert!(requests
         .lock()
         .unwrap()
         .iter()
-        .any(|r| r.contains("startHistoryId=110") && r.contains("pageToken=second")));
+        .any(|r| r.contains("startHistoryId=120")));
     server_task.abort();
 
     for outlook in [false, true] {
@@ -3020,4 +3036,178 @@ async fn a_generation_that_shifts_within_a_run_stops_the_snapshot_loop() {
     // A run that keeps its generation snapshots as usual.
     assert!(state.snapshot_after_batch("Aside", false, true, true));
     assert!(state.volatile_generations.is_empty());
+}
+
+fn unknown_updates(count: usize) -> Vec<crate::providers::traits::RemoteFlagUpdate> {
+    (0..count)
+        .map(|n| crate::providers::traits::RemoteFlagUpdate {
+            remote_id: format!("u{n:02}"),
+            is_read: true,
+            is_starred: false,
+            resume_cursor: Some(format!("cursor-{n:02}")),
+        })
+        .collect()
+}
+
+async fn resolve_unknown(
+    pool: &SqlitePool,
+    updates: Vec<crate::providers::traits::RemoteFlagUpdate>,
+    budget: &mut usize,
+) -> UnknownResolution {
+    let account = MailAccountRow {
+        id: "account".into(),
+        display_name: "Fixture".into(),
+        email: "me@example.test".into(),
+        provider: "gmail".into(),
+        config: "{}".into(),
+        sync_state: None,
+        outlook_immutable_ids_migrated: 1,
+        ingest_cutoff: None,
+    };
+    let gmail = crate::providers::gmail::GmailProvider::from_account_config(&config());
+    resolve_unknown_flag_messages(
+        pool,
+        &gmail,
+        &FolderIngestContext {
+            app: None,
+            events: None,
+            account: &account,
+            config: &crate::commands::accounts::AccountConfig::from_plaintext("{}"),
+            folder_id: "inbox",
+            folder_remote_id: "INBOX",
+            folder_type: "inbox",
+        },
+        updates,
+        budget,
+        &mut HashSet::new(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn stored_count(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE account_id = 'account'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn unknown_lookups_spend_one_budget_for_the_whole_account_run() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, requests, task) = server(|line, _| {
+        let id = line.split("/messages/").nth(1).unwrap()[..3].to_string();
+        ("200 OK", labelled_response(&id, &["INBOX"]))
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    let mut budget = 12;
+    // Two folders share the run's budget.
+    let first = resolve_unknown(&pool, unknown_updates(8), &mut budget).await;
+    assert!(first.unsettled.is_none());
+    let second = resolve_unknown(&pool, unknown_updates(8), &mut budget).await;
+    assert_eq!(budget, 0);
+    // The ninth lookup of the run is out of budget: resume before it.
+    assert_eq!(second.unsettled, Some((Some("cursor-04".into()), None)));
+    assert_eq!(requests.lock().unwrap().len(), 12);
+    assert_eq!(stored_count(&pool).await, 8);
+    task.abort();
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
+
+#[tokio::test]
+async fn a_failed_unknown_lookup_keeps_the_groups_already_stored() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, _requests, task) = server(|line, _| {
+        let id = line.split("/messages/").nth(1).unwrap()[..3].to_string();
+        if id == "u11" {
+            return ("400 Bad Request", "{}".into());
+        }
+        ("200 OK", labelled_response(&id, &["INBOX"]))
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    let mut budget = 50;
+    let outcome = resolve_unknown(&pool, unknown_updates(15), &mut budget).await;
+    // u00..u09 were stored as a group and u10 as the partial one before u11 failed.
+    assert_eq!(stored_count(&pool).await, 11);
+    let (resume, failure) = outcome.unsettled.expect("unsettled");
+    assert_eq!(resume.as_deref(), Some("cursor-11"));
+    assert!(failure.is_some());
+    task.abort();
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
+
+#[tokio::test]
+async fn starring_a_waiting_thread_leaves_it_waiting() {
+    use crate::providers::traits::RemoteFlagUpdate;
+    let pool = pool().await;
+    for sql in [
+        "INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, created_at, updated_at)
+         VALUES ('th', 'account', 'S', '2026-01-01', 'waiting', '2026-01-01', '2026-01-01')",
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, remote_id, from_address, to_addresses, date, is_read, is_starred, created_at, updated_at)
+         VALUES ('m1', 'account', 'inbox', 'th', 'm1', 'x@example.test', '[]', '2026-01-01', 1, 0, '2026-01-01', '2026-01-01')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let mut tx = begin_sync_write(&pool, "account").await.unwrap();
+    let applied = satchel_core::sync::folder_reconcile::apply_remote_flag_updates_in_transaction(
+        &mut tx,
+        "account",
+        &[RemoteFlagUpdate {
+            remote_id: "m1".into(),
+            is_read: true,
+            is_starred: true,
+            resume_cursor: None,
+        }],
+        "2026-06-01T00:00:00+00:00",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // The caller keeps these apart from `externally_changed_threads`.
+    assert!(applied.changed_threads.contains("th"));
+    let state: String = sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = 'th'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "waiting");
+    let starred: i64 = sqlx::query_scalar("SELECT is_starred FROM messages WHERE id = 'm1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(starred, 1);
+}
+
+#[tokio::test]
+async fn a_failed_store_moves_the_cursor_back_before_the_earliest_unstored_message() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, _requests, task) = server(|line, _| {
+        let id = line.split("/messages/").nth(1).unwrap()[..3].to_string();
+        if id == "u01" {
+            return ("400 Bad Request", "{}".into());
+        }
+        ("200 OK", labelled_response(&id, &["INBOX"]))
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    // u00 is fetched, u01 fails to fetch, and then u00 cannot be stored.
+    sqlx::raw_sql(
+        "CREATE TRIGGER fail_u00 BEFORE INSERT ON messages WHEN NEW.remote_id = 'u00'
+         BEGIN SELECT RAISE(ABORT, 'fixture store failure'); END;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut budget = 50;
+    let outcome = resolve_unknown(&pool, unknown_updates(2), &mut budget).await;
+    let (resume, failure) = outcome.unsettled.expect("unsettled");
+    assert_eq!(resume.as_deref(), Some("cursor-00"));
+    assert!(failure.is_some(), "the lookup failure stays on record");
+    assert_eq!(stored_count(&pool).await, 0);
+    task.abort();
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }

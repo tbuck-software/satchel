@@ -370,6 +370,7 @@
       "senderSweepSenderInvalid": "That is not a sender address.",
       "senderSweepTrashNeedsAge": "A rule that moves mail to Trash needs an age of at least one day.",
       "sentCopyHeldAfterRestore": "Saving a copy to Sent was paused after restore or import. Check Sent before retrying.",
+      "sentCopyUnverified": "The message was sent, but Satchel could not tell whether its copy is already in the Sent folder. It checks a few times, then keeps the entry in the Outbox for you to decide. Do not send it again.",
       "sentMessagePersistenceFailed": "The message was sent, but its local Sent record could not be saved. Do not send it again.",
       "sentMessagePostProcessingFailed": "The message was sent, but its local follow-up could not be completed. Do not send it again.",
       "serverHostAndPortRequired": "Enter both a server host and port.",

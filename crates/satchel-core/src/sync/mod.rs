@@ -10,7 +10,6 @@ pub mod rate_limit_state;
 pub mod remote_mutations;
 pub mod thread_resolution;
 pub mod threading;
-pub mod watcher;
 pub mod worker;
 pub mod workflow_markers;
 

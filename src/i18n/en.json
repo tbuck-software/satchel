@@ -35,6 +35,15 @@
     "title": "Mailbox storage",
     "warning": "Almost full. Once it is full, new mail bounces."
   },
+  "accountSentCopy": {
+    "append": "Satchel files it",
+    "auto": "Automatic",
+    "help": "After sending, Satchel saves a copy in the Sent folder unless the mail server does it itself, as Gmail and Microsoft 365 do. Choose a fixed setting if your sent mail shows up twice or not at all.",
+    "loadFailed": "The setting could not be loaded.",
+    "retry": "Try again",
+    "skip": "Server files it",
+    "title": "Sent copy"
+  },
   "accountVisibility": {
     "accounts": "Accounts",
     "always": "Always",
@@ -518,6 +527,7 @@
       "senderSweepSenderInvalid": "That is not a sender address.",
       "senderSweepTrashNeedsAge": "A rule that moves mail to Trash needs an age of at least one day.",
       "sentCopyHeldAfterRestore": "Saving a copy to Sent was paused after restore or import. Check Sent before retrying.",
+      "sentCopyUnverified": "The message was sent, but Satchel could not tell whether its copy is already in the Sent folder. It checks a few times, then keeps the entry in the Outbox for you to decide. Do not send it again.",
       "sentMessagePersistenceFailed": "The message was sent, but its local Sent record could not be saved. Do not send it again.",
       "sentMessagePostProcessingFailed": "The message was sent, but its local follow-up could not be completed. Do not send it again.",
       "serverHostAndPortRequired": "Enter both a server host and port.",
@@ -2501,7 +2511,8 @@
       "recipientRejected": "The server rejected a recipient. Please check the addresses.",
       "technical": "Technical details"
     },
-    "heldSentCopyDiscardBody": "This outbox entry may contain the only copy of the sent email. Discarding it permanently deletes that copy from the Outbox.",
+    "fileSentCopyAgain": "File again (may duplicate)",
+    "heldSentCopyDiscardBody": "This entry is the pending copy for your provider's Sent folder. Discarding it means that copy will never be filed there.",
     "heldSentCopyDiscardTitle": "Discard the held Sent copy?",
     "loadFailed": "The outbox could not be loaded.",
     "moveDiscardHint": "Discard stops retrying this move and returns the conversation to its last confirmed folder. It does not delete any email.",
@@ -2541,7 +2552,11 @@
       "scheduledFor": "Scheduled for",
       "started": "Started"
     },
-    "title": "Outbox"
+    "title": "Outbox",
+    "unverifiedSentCopyDiscard": "Already in Sent, discard",
+    "unverifiedSentCopyDiscardBody": "Satchel keeps its own copy of this email either way. Discarding only stops the attempt to file a copy in your provider's Sent folder. Discard only if you have seen the email in the Sent folder in webmail.",
+    "unverifiedSentCopyDiscardTitle": "Already in Sent? Discard this entry",
+    "unverifiedSentCopyHint": "Satchel could not confirm that this sent email is in your provider's Sent folder. Check the Sent folder in webmail: if it is there, discard this entry. If not, file it again. Filing again may create a duplicate if the first copy did arrive."
   },
   "search": {
     "accountScope": "Account: {account}",

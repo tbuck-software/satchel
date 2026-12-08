@@ -34,6 +34,7 @@ import {
 } from './accountStatus';
 import AccountNameSettings from './AccountNameSettings.vue';
 import AccountVisibilitySettings from './AccountVisibilitySettings.vue';
+import AccountSentCopySettings from './AccountSentCopySettings.vue';
 import AccountAppearanceSettings from './AccountAppearanceSettings.vue';
 import AccountQuotaSettings from './AccountQuotaSettings.vue';
 import AccountSecuritySettings from './AccountSecuritySettings.vue';
@@ -569,6 +570,12 @@ async function removeAccount() {
     <section class="account-detail__section">
       <div class="setting-group account-detail__block">
         <AccountVisibilitySettings :account-id="account.id" />
+      </div>
+    </section>
+
+    <section v-if="account.provider === 'imap'" class="account-detail__section">
+      <div class="setting-group account-detail__block">
+        <AccountSentCopySettings :account-id="account.id" />
       </div>
     </section>
 

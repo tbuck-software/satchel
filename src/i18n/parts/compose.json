@@ -394,8 +394,13 @@
       "deleteDiscardHint": "Discard stops retrying this deletion. Messages already removed from this device are not restored. Any remaining server copies are kept.",
       "draftDiscardHint": "Discard stops uploading this draft. The draft stays on this device.",
       "heldSentCopyDiscardTitle": "Discard the held Sent copy?",
-      "heldSentCopyDiscardBody": "This outbox entry may contain the only copy of the sent email. Discarding it permanently deletes that copy from the Outbox.",
-      "sentCopyHint": "This sent email may exist only in this entry, so it can be retried but not discarded."
+      "heldSentCopyDiscardBody": "This entry is the pending copy for your provider's Sent folder. Discarding it means that copy will never be filed there.",
+      "sentCopyHint": "This sent email may exist only in this entry, so it can be retried but not discarded.",
+      "unverifiedSentCopyHint": "Satchel could not confirm that this sent email is in your provider's Sent folder. Check the Sent folder in webmail: if it is there, discard this entry. If not, file it again. Filing again may create a duplicate if the first copy did arrive.",
+      "unverifiedSentCopyDiscardTitle": "Already in Sent? Discard this entry",
+      "unverifiedSentCopyDiscardBody": "Satchel keeps its own copy of this email either way. Discarding only stops the attempt to file a copy in your provider's Sent folder. Discard only if you have seen the email in the Sent folder in webmail.",
+      "unverifiedSentCopyDiscard": "Already in Sent, discard",
+      "fileSentCopyAgain": "File again (may duplicate)"
     }
   },
   "de": {
@@ -793,8 +798,13 @@
       "deleteDiscardHint": "Verwerfen beendet die Löschversuche. Bereits von diesem Gerät entfernte Mails werden dabei nicht wiederhergestellt. Noch vorhandene Serverkopien bleiben erhalten.",
       "draftDiscardHint": "Verwerfen beendet das Hochladen dieses Entwurfs. Der Entwurf bleibt auf diesem Gerät.",
       "heldSentCopyDiscardTitle": "Angehaltene Kopie der gesendeten E-Mail verwerfen?",
-      "heldSentCopyDiscardBody": "Dieser Eintrag enthält möglicherweise die einzige Kopie der gesendeten E-Mail. Beim Verwerfen wird sie unwiderruflich aus dem Postausgang gelöscht.",
-      "sentCopyHint": "Diese gesendete E-Mail liegt womöglich nur in diesem Eintrag vor. Deshalb lässt sich der Eintrag erneut versuchen, aber nicht verwerfen."
+      "heldSentCopyDiscardBody": "Dieser Eintrag ist die ausstehende Kopie für den Ordner „Gesendet“ deines Anbieters. Beim Verwerfen wird diese Kopie dort nie abgelegt.",
+      "sentCopyHint": "Diese gesendete E-Mail liegt womöglich nur in diesem Eintrag vor. Deshalb lässt sich der Eintrag erneut versuchen, aber nicht verwerfen.",
+      "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, dass diese gesendete E-Mail im Ordner „Gesendet“ deines Anbieters liegt. Prüfe den Ordner „Gesendet“ im Webmail: Liegt sie dort, verwirf diesen Eintrag. Sonst lege sie erneut ab. Erneutes Ablegen kann ein Duplikat erzeugen, falls die erste Kopie doch angekommen ist.",
+      "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
+      "unverifiedSentCopyDiscardBody": "Satchel behält in jedem Fall eine eigene Kopie dieser E-Mail. Beim Verwerfen endet nur der Versuch, eine Kopie im Ordner „Gesendet“ deines Anbieters abzulegen. Verwirf nur, wenn du die E-Mail im Webmail im Ordner „Gesendet“ gesehen hast.",
+      "unverifiedSentCopyDiscard": "Schon in „Gesendet“, verwerfen",
+      "fileSentCopyAgain": "Erneut ablegen (Duplikat möglich)"
     }
   }
 }

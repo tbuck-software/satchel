@@ -35,6 +35,15 @@
     "title": "Postfach-Speicher",
     "warning": "Fast voll. Ist es voll, kommen neue Mails zurück."
   },
+  "accountSentCopy": {
+    "append": "Satchel legt sie ab",
+    "auto": "Automatisch",
+    "help": "Nach dem Senden legt Satchel eine Kopie im Ordner Gesendet ab, außer der Mailserver tut das selbst, wie Gmail und Microsoft 365. Wähle eine feste Einstellung, wenn gesendete Mails doppelt oder gar nicht erscheinen.",
+    "loadFailed": "Die Einstellung konnte nicht geladen werden.",
+    "retry": "Erneut versuchen",
+    "skip": "Server legt sie ab",
+    "title": "Kopie im Ordner Gesendet"
+  },
   "accountVisibility": {
     "accounts": "Konten",
     "always": "Immer",
@@ -518,6 +527,7 @@
       "senderSweepSenderInvalid": "Das ist keine Absenderadresse.",
       "senderSweepTrashNeedsAge": "Eine Regel, die Mails in den Papierkorb verschiebt, braucht ein Alter von mindestens einem Tag.",
       "sentCopyHeldAfterRestore": "Kopie nach Wiederherstellung oder Import angehalten. Prüfe vor dem nächsten Versuch den Ordner „Gesendet“.",
+      "sentCopyUnverified": "Die Nachricht wurde gesendet, aber Satchel konnte nicht feststellen, ob ihre Kopie schon im Ordner Gesendet liegt. Satchel prüft mehrmals und hält den Eintrag dann im Postausgang zur Entscheidung an. Sende sie nicht erneut.",
       "sentMessagePersistenceFailed": "Die Nachricht wurde gesendet, aber der lokale Gesendet-Eintrag konnte nicht gespeichert werden. Sende sie nicht erneut.",
       "sentMessagePostProcessingFailed": "Die Nachricht wurde gesendet, aber die lokale Nachbereitung konnte nicht abgeschlossen werden. Sende sie nicht erneut.",
       "serverHostAndPortRequired": "Gib Serveradresse und Port ein.",
@@ -2501,7 +2511,8 @@
       "recipientRejected": "Der Server hat einen Empfänger abgelehnt. Bitte die Adressen prüfen.",
       "technical": "Technische Details"
     },
-    "heldSentCopyDiscardBody": "Dieser Eintrag enthält möglicherweise die einzige Kopie der gesendeten E-Mail. Beim Verwerfen wird sie unwiderruflich aus dem Postausgang gelöscht.",
+    "fileSentCopyAgain": "Erneut ablegen (Duplikat möglich)",
+    "heldSentCopyDiscardBody": "Dieser Eintrag ist die ausstehende Kopie für den Ordner „Gesendet“ deines Anbieters. Beim Verwerfen wird diese Kopie dort nie abgelegt.",
     "heldSentCopyDiscardTitle": "Angehaltene Kopie der gesendeten E-Mail verwerfen?",
     "loadFailed": "Der Postausgang konnte nicht geladen werden.",
     "moveDiscardHint": "Verwerfen beendet die Wiederholungen dieses Verschiebens und zeigt die Unterhaltung im zuletzt bestätigten Ordner. Es löscht keine E-Mails.",
@@ -2541,7 +2552,11 @@
       "scheduledFor": "Geplant für",
       "started": "Gestartet"
     },
-    "title": "Postausgang"
+    "title": "Postausgang",
+    "unverifiedSentCopyDiscard": "Schon in „Gesendet“, verwerfen",
+    "unverifiedSentCopyDiscardBody": "Satchel behält in jedem Fall eine eigene Kopie dieser E-Mail. Beim Verwerfen endet nur der Versuch, eine Kopie im Ordner „Gesendet“ deines Anbieters abzulegen. Verwirf nur, wenn du die E-Mail im Webmail im Ordner „Gesendet“ gesehen hast.",
+    "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
+    "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, dass diese gesendete E-Mail im Ordner „Gesendet“ deines Anbieters liegt. Prüfe den Ordner „Gesendet“ im Webmail: Liegt sie dort, verwirf diesen Eintrag. Sonst lege sie erneut ab. Erneutes Ablegen kann ein Duplikat erzeugen, falls die erste Kopie doch angekommen ist."
   },
   "search": {
     "accountScope": "Konto: {account}",

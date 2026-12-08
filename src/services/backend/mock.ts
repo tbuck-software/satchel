@@ -101,6 +101,12 @@ const visibilitySlot = createPersistedSlot<Record<string, BackendAccountVisibili
   encode: value => JSON.stringify(value),
 });
 const visibilityPolicies = persistence.read(visibilitySlot);
+const sentCopySlot = createPersistedSlot<Record<string, 'auto' | 'append' | 'skip'>>('satchel.mock.accountSentCopy', {
+  fallback: () => ({}),
+  decode: raw => JSON.parse(raw),
+  encode: value => JSON.stringify(value),
+});
+const sentCopyModes = persistence.read(sentCopySlot);
 function defaultVisibilityPolicy(): BackendAccountVisibilityPolicy {
   return { mode: 'always', weekdays: [1, 2, 3, 4, 5], from: null, to: null, override_date: null, override_visible: null };
 }
@@ -1974,6 +1980,11 @@ const handlers: Record<string, Handler> = {
     account.senderName = nextSender;
     account.displayName = nextLabel || nextSender || account.email;
   },
+  get_account_sent_copy_mode: ({ accountId }) => sentCopyModes[accountId as string] ?? 'auto',
+  set_account_sent_copy_mode: ({ accountId, mode }) => {
+    sentCopyModes[accountId as string] = mode as 'auto' | 'append' | 'skip';
+    persistence.write(sentCopySlot, sentCopyModes);
+  },
   set_account_visibility: (payload) => {
     visibilityPolicies[payload.accountId as string] = JSON.parse(JSON.stringify(payload.policy)) as BackendAccountVisibilityPolicy;
     persistence.write(visibilitySlot, visibilityPolicies);
@@ -2575,7 +2586,8 @@ const handlers: Record<string, Handler> = {
   discard_failed_sync_action: (payload) => {
     const index = outbox.findIndex((item) => item.id === payload.id && item.action_type !== 'send_message'
       && item.status === 'failed' && (item.mutation_kind !== 'append_sent'
-        || item.last_error === 'backend.errors.sentCopyHeldAfterRestore'));
+        || item.last_error === 'backend.errors.sentCopyHeldAfterRestore'
+        || item.last_error === 'backend.errors.sentCopyUnverified'));
     if (index < 0) throw new Error('backend.errors.outboxActionCannotBeDiscarded');
     outbox.splice(index, 1);
   },
@@ -2595,7 +2607,8 @@ const handlers: Record<string, Handler> = {
     const failed = outbox.filter((item) =>
       item.action_type !== 'send_message'
       && item.status === 'failed'
-      && item.last_error !== 'backend.errors.sentCopyHeldAfterRestore');
+      && item.last_error !== 'backend.errors.sentCopyHeldAfterRestore'
+      && item.last_error !== 'backend.errors.sentCopyUnverified');
     for (const item of failed) {
       item.status = 'pending';
       item.retry_count = 0;
