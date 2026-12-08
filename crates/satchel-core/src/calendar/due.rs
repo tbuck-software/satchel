@@ -225,7 +225,7 @@ pub async fn claim_due(
              WHERE reminders_json IS NOT NULL AND reminders_json NOT IN ('[]', '')
                AND starts_at >= ? AND starts_at < ? AND (starts_at, id) > (?, ?)
                AND COALESCE(response_status, '') <> 'declined'
-               AND NOT (source IN ('local', 'caldav') AND raw_ics LIKE '%RRULE%')
+               AND NOT (source IN ('local', 'caldav') AND COALESCE(raw_ics, '') LIKE '%RRULE%')
              ORDER BY starts_at, id LIMIT ?",
         )
         .bind(&earliest)
@@ -600,15 +600,18 @@ mod tests {
             ))
             .await
             .unwrap();
-        // The master's 15 minutes does not fire for the overridden day ...
+        // The override's own 30 minutes fires ...
+        let due = claim_due(&pool, at("2026-12-08T09:31:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].minutes, 30);
+        mark_delivered(&pool, &due[0], at("2026-12-08T09:31:01Z"))
+            .await
+            .unwrap();
+        // ... and the master's 15 minutes does not apply to that day.
         assert!(claim_due(&pool, at("2026-12-08T09:46:00Z"))
             .await
             .unwrap()
             .is_empty());
-        // ... its own 30 minutes does.
-        let due = claim_due(&pool, at("2026-12-08T09:31:00Z")).await.unwrap();
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].minutes, 30);
         // The next day still uses the master's alarm.
         let next = claim_due(&pool, at("2026-12-09T09:46:00Z")).await.unwrap();
         assert_eq!(next[0].minutes, 15);

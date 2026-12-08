@@ -6,8 +6,8 @@ use sqlx::SqlitePool;
 
 use super::ics_series::{self, OccurrenceFields};
 use super::{
-    ics, mirror_puts, put_resource, remote_put, shifted, time_text, Plan, Put, RecurrenceScope,
-    Row, SaveError,
+    ics, mirror_puts, put_resource, remote_put, shifted, shifted_wall, time_text, Plan, Put,
+    RecurrenceScope, Row, SaveError,
 };
 use crate::db::accounts::CalendarAccountConnection;
 use crate::db::calendar::CalendarRepository;
@@ -96,7 +96,13 @@ pub(super) async fn save_edit(
         }
         RecurrenceScope::All => {
             let span = plan.ends_at.signed_duration_since(plan.starts_at);
-            let start = shifted(first, occurrence, plan.starts_at)?;
+            // A zoned series keeps its wall clock across a daylight-saving change.
+            let start = match ics_series::spelling_of(raw, &event.uid)? {
+                ics_series::Spelling::Zone(zone, _) => {
+                    shifted_wall(first, occurrence, plan.starts_at, zone)?
+                }
+                _ => shifted(first, occurrence, plan.starts_at)?,
+            };
             let end = start
                 .checked_add_signed(span)
                 .ok_or(SaveError::Validation("backend.errors.calendarTimeInvalid"))?;

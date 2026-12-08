@@ -370,25 +370,19 @@ async fn an_answer_changes_only_the_accounts_own_response() {
 }
 
 async fn invited_to_a_calendar(owner_is_us: bool) -> Fake {
-    let route = move |request: &Request| match request.method.as_str() {
-        "GET" => (
-            200,
-            json!({
-                "id": "evt", "etag": "\"e2\"", "iCalUID": "evt@google.com", "summary": "Lunch",
-                "start": { "dateTime": "2026-12-08T12:00:00Z" },
-                "end": { "dateTime": "2026-12-08T13:00:00Z" },
-                "organizer": { "email": "boss@example.com" },
-                "guestsCanModify": false,
-                "attendees": [
-                    { "email": "boss@example.com", "responseStatus": "accepted" },
-                    { "email": if owner_is_us { "alias@example.com" } else { "owner@example.com" },
-                      "self": true, "responseStatus": "needsAction" }
-                ],
-            }),
-        ),
-        _ => (200, request.body.clone()),
-    };
-    Fake::start(route).await
+    let event = json!({
+        "id": "evt", "etag": "\"e2\"", "iCalUID": "evt@google.com", "summary": "Lunch",
+        "start": { "dateTime": "2026-12-08T12:00:00Z" },
+        "end": { "dateTime": "2026-12-08T13:00:00Z" },
+        "organizer": { "email": "boss@example.com" },
+        "guestsCanModify": false,
+        "attendees": [
+            { "email": "boss@example.com", "responseStatus": "accepted" },
+            { "email": if owner_is_us { "alias@example.com" } else { "owner@example.com" },
+              "self": true, "responseStatus": "needsAction" }
+        ],
+    });
+    Fake::start(move |_| (200, event.clone())).await
 }
 
 #[tokio::test]

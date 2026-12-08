@@ -1241,3 +1241,311 @@ async fn a_gmail_account_without_a_calendar_keeps_saving_locally() {
     event.id = None;
     save_event(&pool, &SyncQueue::new(), event).await.unwrap();
 }
+
+async fn series_raw(pool: &SqlitePool) -> String {
+    sqlx::query_scalar("SELECT raw_ics FROM calendar_events ORDER BY created_at LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A CalDAV server that answers each request with the next status and keeps the requests.
+async fn dav_recorder(
+    statuses: Vec<u16>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let log: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let seen = log.clone();
+    tokio::spawn(async move {
+        for status in statuses {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut bytes = Vec::new();
+            loop {
+                let mut buffer = [0; 4096];
+                let count = socket.read(&mut buffer).await.unwrap_or(0);
+                if count == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length:")
+                                .map(|value| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&bytes).to_string());
+            let response = format!(
+                "HTTP/1.1 {status} Result\r\nETag: \"v2\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    (address, log)
+}
+
+/// The series of `series_input` as a CalDAV resource in `<server>work/`.
+async fn remote_series(pool: &SqlitePool, server: &str, input: EventInput) {
+    save_event(pool, &SyncQueue::new(), input).await.unwrap();
+    let config = crate::accounts::encrypt_account_config(
+        "a",
+        &serde_json::json!({"caldav": {"server": server, "username": "test", "password": "test"}})
+            .to_string(),
+    )
+    .unwrap();
+    sqlx::query("UPDATE accounts SET config = ? WHERE id = 'a'")
+        .bind(config)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE calendar_events SET source = 'caldav', remote_href = ?, remote_etag = '\"v1\"', collection_href = ?")
+        .bind(format!("{server}work/series.ics"))
+        .bind(format!("{server}work/"))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_continuation_is_created_in_the_collection_of_the_series_it_came_from() {
+    let pool = pool().await;
+    let (server, log) = dav_recorder(vec![201, 204]).await;
+    remote_series(&pool, &server, series_input(4)).await;
+    let events = listed(&pool).await;
+    let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
+    edit.title = "Renamed".into();
+    save_event(&pool, &SyncQueue::new(), edit).await.unwrap();
+    let requests = log.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("PUT /work/"), "{}", requests[0]);
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("if-none-match: *"));
+    assert!(requests[1].starts_with("PUT /work/series.ics "));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("if-match: \"v1\""));
+}
+
+#[tokio::test]
+async fn a_split_that_cannot_end_the_old_series_takes_the_new_one_back() {
+    let pool = pool().await;
+    let (server, log) = dav_recorder(vec![201, 412, 204, 201, 412, 204]).await;
+    remote_series(&pool, &server, series_input(4)).await;
+    let before = series_raw(&pool).await;
+    for _ in 0..2 {
+        let events = listed(&pool).await;
+        let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
+        edit.title = "Renamed".into();
+        assert!(save_event(&pool, &SyncQueue::new(), edit).await.is_err());
+    }
+    let requests = log.lock().unwrap().clone();
+    assert_eq!(requests.len(), 6);
+    // The continuation made by the first attempt is deleted again ...
+    assert!(requests[2].starts_with("DELETE /work/"), "{}", requests[2]);
+    // ... and the retry creates the very same resource, not a second one.
+    let first = requests[0].lines().next().unwrap();
+    assert_eq!(first, requests[3].lines().next().unwrap());
+    // Nothing local changed: still the one series, as it was.
+    assert_eq!(series_raw(&pool).await, before);
+    assert_eq!(listed(&pool).await.len(), 4);
+}
+
+#[tokio::test]
+async fn a_split_keeps_guests_alarms_and_the_exceptions_after_it() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    let mut series = series_input(4);
+    series.attendees = vec!["guest@example.com".into()];
+    save_event(&pool, &queue, series).await.unwrap();
+    let events = listed(&pool).await;
+    let mut special = occurrence(&events, 2, RecurrenceScope::This);
+    special.title = "Special".into();
+    special.attendees = vec!["guest@example.com".into()];
+    save_event(&pool, &queue, special).await.unwrap();
+    let events = listed(&pool).await;
+    let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
+    edit.title = "Renamed".into();
+    edit.attendees = vec!["guest@example.com".into()];
+    save_event(&pool, &queue, edit).await.unwrap();
+    let after = listed(&pool).await;
+    assert_eq!(
+        after
+            .iter()
+            .map(|event| event.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Standup", "Renamed", "Special", "Renamed"]
+    );
+    let resources: Vec<String> =
+        sqlx::query_scalar("SELECT raw_ics FROM calendar_events ORDER BY created_at")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(resources.len(), 2);
+    let continued = resources
+        .iter()
+        .find(|raw| raw.contains("SUMMARY:Renamed"))
+        .unwrap();
+    assert!(continued.contains("mailto:guest@example.com"));
+    assert!(continued.contains("TRIGGER:-PT15M"));
+    assert!(continued.contains("RECURRENCE-ID"));
+    // The exception moved with its half: the ended series no longer holds it.
+    let ended = resources.iter().find(|raw| raw.contains("UNTIL=")).unwrap();
+    assert!(!ended.contains("RECURRENCE-ID"));
+}
+
+#[tokio::test]
+async fn an_exception_is_edited_in_place_and_keeps_what_the_edit_does_not_touch() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(3)).await.unwrap();
+    let events = listed(&pool).await;
+    let mut first = occurrence(&events, 1, RecurrenceScope::This);
+    first.title = "One".into();
+    save_event(&pool, &queue, first).await.unwrap();
+    // Another client adds an attachment, a reply status and its own alarm to the exception.
+    let raw_now = series_raw(&pool).await;
+    let patched = raw_now.replace(
+        "SUMMARY:One\r\n",
+        "SUMMARY:One\r\nATTACH:https://example.com/a.pdf\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n",
+    );
+    assert_ne!(patched, raw_now);
+    sqlx::query("UPDATE calendar_events SET raw_ics = ?")
+        .bind(&patched)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let events = listed(&pool).await;
+    let mut again = occurrence(&events, 1, RecurrenceScope::This);
+    again.title = "Two".into();
+    save_event(&pool, &queue, again).await.unwrap();
+    let raw_after = series_raw(&pool).await;
+    assert_eq!(raw_after.matches("RECURRENCE-ID").count(), 1);
+    assert!(raw_after.contains("SUMMARY:Two"));
+    assert!(raw_after.contains("ATTACH:https://example.com/a.pdf"));
+    assert!(raw_after.contains("PARTSTAT=ACCEPTED"));
+}
+
+#[tokio::test]
+async fn a_series_somebody_else_organizes_is_not_rescheduled_from_here() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    save_event(&pool, &queue, series_input(3)).await.unwrap();
+    let raw_now = series_raw(&pool).await;
+    let foreign = raw_now.replace(
+        "SUMMARY:Standup",
+        "SUMMARY:Standup\r\nORGANIZER:mailto:boss@other.test",
+    );
+    assert_ne!(foreign, raw_now);
+    sqlx::query("UPDATE calendar_events SET raw_ics = ?")
+        .bind(&foreign)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let events = listed(&pool).await;
+    for scope in [RecurrenceScope::This, RecurrenceScope::Following] {
+        let mut edit = occurrence(&events, 1, scope);
+        edit.title = "Mine now".into();
+        assert!(matches!(
+            save_event(&pool, &queue, edit).await,
+            Err(SaveError::Validation(
+                "backend.errors.calendarEditUnsupported"
+            ))
+        ));
+    }
+    assert_eq!(series_raw(&pool).await, foreign);
+}
+
+#[tokio::test]
+async fn a_weekly_series_across_daylight_saving_keeps_its_local_time_through_edits() {
+    let pool = pool().await;
+    let queue = SyncQueue::new();
+    // Mondays 09:00 in Berlin, starting before the March clock change.
+    let mut input = series_input(6);
+    input.starts_at = "2031-03-17T08:00:00Z".into();
+    input.ends_at = "2031-03-17T08:30:00Z".into();
+    input.recurrence = Some(RecurrenceInput {
+        frequency: "weekly".into(),
+        interval: 1,
+        weekdays: vec!["MO".into()],
+        until: None,
+        count: Some(6),
+    });
+    save_event(&pool, &queue, input).await.unwrap();
+    let raw_new = series_raw(&pool).await;
+    assert!(raw_new.contains("BEGIN:VTIMEZONE"));
+    assert!(raw_new.contains("TZID:Europe/Berlin"));
+    // 09:00 local is 08:00Z in winter and 07:00Z once summer time began on the 30th.
+    assert!(raw_new.contains("DTSTART;TZID=Europe/Berlin:20310317T090000"));
+    let row: String = sqlx::query_scalar("SELECT id FROM calendar_events LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let edit_at = |key: &str, starts: &str, ends: &str, scope| EventInput {
+        id: Some(format!("{row}#occ:{key}")),
+        expected_updated_at: None,
+        title: "Standup".into(),
+        starts_at: starts.into(),
+        ends_at: ends.into(),
+        scope,
+        reminders: None,
+        recurrence: None,
+        ..series_input(1)
+    };
+
+    // An exception after the change is addressed by the instant it replaces
+    // and written in the series' zone.
+    let mut special = edit_at(
+        "2031-03-31T07:00:00Z",
+        "2031-03-31T07:00:00Z",
+        "2031-03-31T07:30:00Z",
+        RecurrenceScope::This,
+    );
+    special.title = "After the change".into();
+    save_event(&pool, &queue, special).await.unwrap();
+    let with_override = series_raw(&pool).await;
+    assert!(with_override.contains("RECURRENCE-ID;TZID=Europe/Berlin:20310331T090000"));
+    assert!(with_override.contains("DTSTART;TZID=Europe/Berlin:20310331T090000"));
+
+    // The exception pins the series: moving all of it is refused.
+    let moved = edit_at(
+        "2031-03-24T08:00:00Z",
+        "2031-03-24T09:00:00Z",
+        "2031-03-24T09:30:00Z",
+        RecurrenceScope::All,
+    );
+    assert!(save_event(&pool, &queue, moved).await.is_err());
+
+    // Without it, a move across the clock change keeps the wall clock: the
+    // 31st (summer time) goes back to the 28th at the same 09:00 local.
+    sqlx::query("UPDATE calendar_events SET raw_ics = ?")
+        .bind(&raw_new)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let back = edit_at(
+        "2031-03-31T07:00:00Z",
+        "2031-03-28T08:00:00Z",
+        "2031-03-28T08:30:00Z",
+        RecurrenceScope::All,
+    );
+    save_event(&pool, &queue, back).await.unwrap();
+    let shifted = series_raw(&pool).await;
+    assert!(
+        shifted.contains("DTSTART;TZID=Europe/Berlin:20310314T090000"),
+        "{shifted}"
+    );
+}
