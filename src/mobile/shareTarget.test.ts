@@ -195,8 +195,9 @@ describe('installShareTarget', () => {
 
     guard.mockResolvedValue('replaced');
     composer.close();
-    await vi.waitFor(() => expect(opened).toHaveLength(1));
-    expect(opened[0]).toMatchObject({ body: 'a' });
+    await vi.waitFor(() => expect(opened).toHaveLength(3));
+    expect(opened.map((request) => request.body)).toEqual(['a', '', 'c']);
+    expect(queue).toHaveLength(0);
   });
 
   it('retries a blocked share when the composer closes', async () => {
