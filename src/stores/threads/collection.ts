@@ -21,7 +21,7 @@ const WINDOW_KEEP_AHEAD_ROWS = 120;
 /** What the threads store exposes of the Collection. */
 export type ThreadCollectionSurface = Pick<
   ThreadCollection,
-  'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates'
+  'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates' | 'removalGuard'
 >;
 
 /** What a read asks of the local writes that ran while it was in flight. */
@@ -60,6 +60,10 @@ export interface ThreadCollection {
   replaceRow(threadId: string, nextThread: Thread): boolean;
   remove(threadId: string): Thread | undefined;
   applyWorkflowStates(mutations: WorkflowRowMutation[]): void;
+  /** Records rows as taken out; the returned function takes that back, for a refused move. */
+  noteRemoval(threadIds: Iterable<string>): () => void;
+  /** Answers whether a row was taken out after this call, however much later it is asked. */
+  removalGuard(): (threadId: string) => boolean;
   /** A local write touches these rows; `gone` marks them removed, `false` brings them back; no flag keeps the mark. */
   touch(threadIds: Iterable<string>, gone?: boolean): void;
   watch(threadIds: Iterable<string>): ThreadWatch;
@@ -204,6 +208,7 @@ export function createThreadCollection(
 
   function remove(threadId: string): Thread | undefined {
     const removed = find(threadId);
+    noteRemoval([threadId]);
     touch([threadId], true);
     replaceAll(threads.value.filter((thread) => thread.id !== threadId));
     return removed;
@@ -272,6 +277,27 @@ export function createThreadCollection(
     for (const id of ids) gens.set(id, ((gone ?? gen(id) < 0) ? -1 : 1) * (Math.abs(gen(id)) + 1));
   }
 
+  // Unlike `gens`, kept when no read is watching.
+  const removedAt = new Map<string, number>();
+  let removals = 0;
+
+  function noteRemoval(ids: Iterable<string>): () => void {
+    removals += 1;
+    const before = [...ids].map((id) => [id, removedAt.get(id)] as const);
+    for (const [id] of before) removedAt.set(id, removals);
+    return () => {
+      for (const [id, at] of before) {
+        if (at === undefined) removedAt.delete(id);
+        else removedAt.set(id, at);
+      }
+    };
+  }
+
+  function removalGuard(): (threadId: string) => boolean {
+    const since = removals;
+    return (threadId) => (removedAt.get(threadId) ?? 0) > since;
+  }
+
   function watch(ids: Iterable<string>): ThreadWatch {
     watching += 1;
     const watched = [...ids];
@@ -303,7 +329,9 @@ export function createThreadCollection(
   return {
     touch,
     watch,
-    surface: { threads, find, setViewportStart, applyWorkflowStates },
+    noteRemoval,
+    removalGuard,
+    surface: { threads, find, setViewportStart, applyWorkflowStates, removalGuard },
     threads,
     find,
     indexBuilds,

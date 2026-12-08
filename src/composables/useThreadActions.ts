@@ -95,9 +95,10 @@ export function useThreadActions() {
 
   async function restorePlace(threadIds: string[], refreshLoaded = false) {
     let ids = [...new Set(threadIds)];
+    const removed = threads.removalGuard();
     if ((refreshLoaded || ids.some((id) => !threads.find(id)))
       && await threads.ensureThreadsLoaded(ids, { refreshLoaded }) === false) {
-      offerRestoreRetry(ids);
+      offerRestoreRetry(ids.map((id) => ({ id, removed })));
     }
     // A read a write overtook may not have brought every row back: only select what exists.
     ids = ids.filter((id) => threads.find(id));
@@ -118,30 +119,37 @@ export function useThreadActions() {
     }
   }
 
+  /** A row still to be shown, and whether it has been taken out again since its restore. */
+  type UnshownRow = { id: string; removed: (id: string) => boolean };
+
   /**
    * The restore itself stands; only the list could not be read. Offers a retry
    * and makes one of its own once writes go quiet, without moving the cursor:
    * by then the reader may be somewhere else.
    */
-  function offerRestoreRetry(ids: string[]) {
-    const reload = (wanted: string[]) => threads.ensureThreadsLoaded(wanted, { refreshLoaded: true });
+  function offerRestoreRetry(rows: UnshownRow[]) {
+    const stillWanted = (all: UnshownRow[]) => all.filter((row) => !row.removed(row.id)).map((row) => row.id);
+    const reload = async (all: UnshownRow[]) => {
+      const wanted = stillWanted(all);
+      return wanted.length === 0 || await threads.ensureThreadsLoaded(wanted, { refreshLoaded: true }) !== false;
+    };
     const retry = async (items: unknown[]) => {
-      const wanted = items as string[];
-      if (await reload(wanted) === false) return false;
-      await restorePlace(wanted);
+      const all = items as UnshownRow[];
+      if (!await reload(all)) return false;
+      await restorePlace(stillWanted(all));
       return true;
     };
     const toastId = toast.warning(t('thread.result.restoreNotShown'), {
       timeout: 30_000,
       action: {
         label: t('common.retry'),
-        handler: () => retry(ids),
-        batch: { key: 'restore:reload', items: ids, handler: retry },
+        handler: () => retry(rows),
+        batch: { key: 'restore:reload', items: rows, handler: retry },
       },
     });
     void threads.whenListWritesQuiet()
-      .then(() => reload(ids))
-      .then((loaded) => { if (loaded !== false) toast.dismiss(toastId); });
+      .then(() => reload(rows))
+      .then((loaded) => { if (loaded) toast.dismiss(toastId); });
   }
 
   async function restoreStatesNow(snapshot: StateSnapshot[], reveal = true) {

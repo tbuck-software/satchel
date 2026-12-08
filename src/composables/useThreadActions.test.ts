@@ -47,6 +47,7 @@ const threadState = {
   ensureThreadLoaded: vi.fn(),
   ensureThreadsLoaded: vi.fn(),
   whenListWritesQuiet: vi.fn(async () => {}),
+  removalGuard: () => () => false,
   trackListWrite: <T>(write: () => Promise<T>) => write(),
   clearSelection: vi.fn(),
   deselectThreads: vi.fn(),

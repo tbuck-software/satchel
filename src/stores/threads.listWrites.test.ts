@@ -630,6 +630,31 @@ describe('list reads and writes in flight', () => {
     expect(threads.find('p')).toBeDefined();
   });
 
+  it('gives up after two deadlines while overlapping writes never let the count reach zero', async () => {
+    vi.useFakeTimers();
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+    await threads.load();
+    vi.mocked(backendGetThreads).mockReset().mockResolvedValue([row('p', B)] as never);
+    const hold = () => {
+      let done!: () => void;
+      void threads.trackListWrite(() => new Promise<void>((resolve) => { done = resolve; }), ['a']);
+      return done;
+    };
+    let finish = hold();
+    let result: boolean | undefined;
+    void threads.ensureThreadsLoaded(['p']).then((loaded) => { result = loaded; });
+    for (let second = 0; second < 11; second += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      const next = hold();
+      finish();
+      finish = next;
+    }
+
+    expect(result).toBe(false);
+    finish();
+  });
+
   it('reports that it gave up while writes keep arriving, and when they go quiet', async () => {
     vi.useFakeTimers();
     const threads = useThreadsStore();
