@@ -29,6 +29,12 @@ const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedCont
   ...overrides,
 });
 
+/** Dependencies that run the startup task at once. */
+const after = (open: (request: ComposerRequest) => Promise<unknown>) => ({
+  open,
+  afterStartup: (task: () => Promise<void>) => void task(),
+});
+
 const file = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
 
 describe('share to composer draft', () => {
@@ -61,7 +67,7 @@ describe('installShareTarget', () => {
   it('opens the share that was waiting at cold start', async () => {
     backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'hi' })).mockResolvedValue(null);
     const openComposer = vi.fn(async (_request: ComposerRequest) => undefined);
-    await installShareTarget({ openComposer, warn: vi.fn(), adoptDisposer: vi.fn() });
+    await installShareTarget({ ...after(openComposer), warn: vi.fn(), adoptDisposer: vi.fn() });
     expect(openComposer).toHaveBeenCalledOnce();
     expect(openComposer).toHaveBeenCalledWith(expect.objectContaining({ body: 'hi' }));
   });
@@ -70,7 +76,7 @@ describe('installShareTarget', () => {
     backend.backendTakePendingShare.mockResolvedValue(null);
     const openComposer = vi.fn(async (_request: ComposerRequest) => undefined);
     const adoptDisposer = vi.fn();
-    await installShareTarget({ openComposer, warn: vi.fn(), adoptDisposer });
+    await installShareTarget({ ...after(openComposer), warn: vi.fn(), adoptDisposer });
     expect(adoptDisposer).toHaveBeenCalledWith(events.unlisten);
     expect(openComposer).not.toHaveBeenCalled();
 
@@ -83,13 +89,25 @@ describe('installShareTarget', () => {
     expect(openComposer.mock.calls.map(([request]) => request.body)).toEqual(['one', 'two']);
   });
 
+  it('holds the composer back until startup has loaded the stores', async () => {
+    backend.backendTakePendingShare.mockResolvedValueOnce(share({ text: 'hi' })).mockResolvedValue(null);
+    const open = vi.fn(async (_request: ComposerRequest) => undefined);
+    const queued: Array<() => Promise<void>> = [];
+    const installed = installShareTarget({ open, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
+    await vi.waitFor(() => expect(queued).toHaveLength(1));
+    expect(open).not.toHaveBeenCalled();
+    await queued[0]!();
+    await installed;
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it('warns about rejected files and skips a share that carried nothing else', async () => {
     backend.backendTakePendingShare
       .mockResolvedValueOnce(share({ rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }] }))
       .mockResolvedValue(null);
     const openComposer = vi.fn(async (_request: ComposerRequest) => undefined);
     const warn = vi.fn();
-    await installShareTarget({ openComposer, warn, adoptDisposer: vi.fn() });
+    await installShareTarget({ ...after(openComposer), warn, adoptDisposer: vi.fn() });
     expect(warn).toHaveBeenCalledOnce();
     expect(openComposer).not.toHaveBeenCalled();
   });

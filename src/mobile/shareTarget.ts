@@ -43,7 +43,9 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 }
 
 export interface ShareTargetDependencies {
-  openComposer(request: ComposerRequest): Promise<unknown>;
+  open(request: ComposerRequest): Promise<unknown>;
+  /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
+  afterStartup(task: () => Promise<void>): void;
   warn(message: string): void;
   /** Takes the listener down again; called once the bootstrap is disposed. */
   adoptDisposer(dispose: () => void): void;
@@ -55,6 +57,15 @@ export interface ShareTargetDependencies {
  * happens first, the drain after the listener is registered finds it.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
+  const openComposer = (request: ComposerRequest) => new Promise<void>((resolve) => {
+    deps.afterStartup(async () => {
+      try {
+        await deps.open(request);
+      } finally {
+        resolve();
+      }
+    });
+  });
   let draining: Promise<void> | null = null;
   let again = false;
 
@@ -66,7 +77,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
       const request = shareToComposerRequest(shared);
       const hasContent = Boolean(request.body) || (request.attachments?.length ?? 0) > 0 || Boolean(request.subject)
         || (request.to?.length ?? 0) > 0;
-      if (hasContent || shared.rejected.length === 0) await deps.openComposer(request);
+      if (hasContent || shared.rejected.length === 0) await openComposer(request);
     }
   }
 

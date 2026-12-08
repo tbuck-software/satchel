@@ -625,33 +625,24 @@ export function useAppBootstrap(): void {
     await iosNotifications.connect();
   }
 
-  let shareTargetConnected = false;
   /**
    * Android's Share sheet opens the composer with what another app shared.
    * Asked of the shell like the iOS route above, and loaded as a chunk, so the
    * startup bundle carries only this call.
    */
   async function connectShareTarget(): Promise<void> {
-    if (shareTargetConnected) return;
     try {
       const { platform } = await backendRuntimeCapabilities();
       if (platform !== 'android' || bootstrapDisposed) return;
       const { installShareTarget } = await import('@/mobile/shareTarget');
       if (bootstrapDisposed) return;
-      shareTargetConnected = true;
       await installShareTarget({
-        // Stores first: a cold start must not open the composer on an empty app.
-        openComposer: (request) => new Promise<void>((resolve) => {
-          startupEvents.push(async () => {
-            await composer.open(request);
-            resolve();
-          });
-        }),
+        open: (request) => composer.open(request),
+        afterStartup: (task) => startupEvents.push(task),
         warn: (message) => useToast().warning(message),
         adoptDisposer,
       });
     } catch (error) {
-      shareTargetConnected = false;
       console.warn('share target failed to start', error);
     }
   }
