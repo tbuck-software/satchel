@@ -345,7 +345,7 @@ fn reencode_quoted_printable(
     };
     let mut out = Vec::with_capacity(bytes.len());
     for byte in bytes {
-        if byte == b'=' || byte >= 0x80 || byte < 0x20 {
+        if byte == b'=' || !(0x20..0x80).contains(&byte) {
             out.extend_from_slice(format!("={byte:02X}").as_bytes());
         } else {
             out.push(byte);
