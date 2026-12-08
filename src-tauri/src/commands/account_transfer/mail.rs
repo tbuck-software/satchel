@@ -44,6 +44,19 @@ fn fields(value: &Value, keys: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
+/// A supplied connection security must be one the providers understand;
+/// anything else, including a non-string, refuses the whole transfer.
+fn check_security(block: &Value, key: &str) -> CommandResult<()> {
+    match block.get(key) {
+        None => Ok(()),
+        Some(value) => {
+            serde_json::from_value::<satchel_core::providers::security::MailSecurity>(value.clone())
+                .map(|_| ())
+                .map_err(|_| failed())
+        }
+    }
+}
+
 // Apply the same allowlist before sending and before importing. Provider
 // configs can also contain OAuth, DAV, or local certificate decisions.
 fn portable(provider: &str, source: &Value) -> CommandResult<Value> {
@@ -59,11 +72,14 @@ fn portable(provider: &str, source: &Value) -> CommandResult<Value> {
             return Err(failed());
         }
     }
+    check_security(incoming, "security")?;
+    check_security(incoming, "smtp_security")?;
     let mut config = fields(incoming, CONNECTION);
     config.extend(fields(incoming, FLAT_SMTP));
     let mut result = Map::new();
     result.insert(provider.to_owned(), Value::Object(config));
     if let Some(smtp) = source.get("smtp").or_else(|| incoming.get("smtp")) {
+        check_security(smtp, "security")?;
         result.insert("smtp".into(), Value::Object(fields(smtp, CONNECTION)));
     }
     Ok(Value::Object(result))
@@ -141,5 +157,25 @@ mod tests {
         );
         assert_eq!(portable("gmail", &input).unwrap(), json!({}));
         assert!(portable("script", &input).is_err());
+    }
+
+    #[test]
+    fn a_connection_security_is_validated_everywhere_it_can_appear() {
+        let ok = json!({"imap":{"host":"h","password":"p","security":"starttls","smtp_security":"implicit"},"smtp":{"security":"starttls"}});
+        assert_eq!(
+            portable("imap", &ok).unwrap(),
+            json!({"imap":{"host":"h","password":"p","security":"starttls","smtp_security":"implicit"},"smtp":{"security":"starttls"}})
+        );
+        for bad in [
+            json!({"imap":{"host":"h","password":"p","security":"ssl"}}),
+            json!({"imap":{"host":"h","password":"p","security":true}}),
+            json!({"imap":{"host":"h","password":"p","security":null}}),
+            json!({"imap":{"host":"h","password":"p","security":["starttls"]}}),
+            json!({"imap":{"host":"h","password":"p","smtp_security":"none"}}),
+            json!({"imap":{"host":"h","password":"p"},"smtp":{"security":"tls"}}),
+            json!({"imap":{"host":"h","password":"p","smtp":{"security":7}}}),
+        ] {
+            assert!(portable("imap", &bad).is_err(), "{bad}");
+        }
     }
 }
