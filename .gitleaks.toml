@@ -36,3 +36,13 @@ regexes = [
   '''refresh_token=1//0gAbCdEfGhIjKlMnOpQrStUv''',
   '''token rejected: ya29A0AfH6SMBxQ9vZt7kLmNoPqRsTuVwXyZ012345''',
 ]
+
+[[allowlists]]
+description = "Mock PGP blocks in frontend tests: armor with Comment lines only, no key material."
+condition = "AND"
+paths = [
+  '''^src/services/backend/mock\.pgp\.test\.ts$''',
+  '''^src/components/settings/PgpKeysSettings\.mock\.test\.ts$''',
+]
+regexTarget = "match"
+regexes = ['''^-----BEGIN PGP PRIVATE KEY BLOCK-----(\\nComment: [^\\'"]*)+\\n-----END PGP PRIVATE KEY BLOCK-----$''']
