@@ -58,4 +58,23 @@ describe('PgpKeysSettings against the mock backend', () => {
     await copy.trigger('click');
     await vi.waitFor(() => expect(clipboard.writeClipboardText).toHaveBeenCalledWith(expect.stringContaining('BEGIN PGP PUBLIC KEY BLOCK')));
   });
+
+  it('unlocks an imported protected key whose passphrase was not saved', async () => {
+    const block = '-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment: uid=Erin <erin@example.com>\nComment: passphrase=s3cret\n-----END PGP PRIVATE KEY BLOCK-----';
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Stored keys'));
+    await button(wrapper, 'Paste manually').trigger('click');
+    await wrapper.find('textarea').setValue(block);
+    const importButtons = wrapper.findAll('button').filter((candidate) => candidate.text() === 'Import keys');
+    await importButtons[importButtons.length - 1]!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('erin@example.com'));
+
+    const card = () => wrapper.findAll('.key-card').find((candidate) => candidate.text().includes('erin@example.com'))!;
+    await card().findAll('button').find((candidate) => candidate.text() === 'Unlock')!.trigger('click');
+    await vi.waitFor(() => expect(card().find('.unlock-editor input').exists()).toBe(true));
+
+    await card().find('.unlock-editor input').setValue('s3cret');
+    await card().find('.unlock-editor').findAll('button').find((candidate) => candidate.text() === 'Unlock')!.trigger('click');
+    await vi.waitFor(() => expect(card().text()).toContain('Unlocked'));
+  });
 });

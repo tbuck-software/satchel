@@ -20,9 +20,13 @@ Erkennung, Entschlüsselung und Signaturprüfung laufen im Prozess (0007, `comma
 - Ohne das Feature ist `plugins::runtime` der leere Stub, den Mobile schon
   nutzt. Die Kommandos bleiben in `generate_handler!`, `build.rs` und
   `backend.ts` registriert, damit ACL und IPC-Abdeckung in beiden
-  Konfigurationen gleich sind. `list_plugins` liefert eine leere Liste,
-  `execute_plugin_command` und `open_plugins_folder` den Fehlerschlüssel
-  `backend.errors.pluginsUnavailable`.
+  Konfigurationen gleich sind. Jedes Plugin-Kommando (`list_plugins`,
+  `execute_plugin_command`, die Schreib- und Leseeinstellungen,
+  `open_plugins_folder`) antwortet mit dem Fehlerschlüssel
+  `backend.errors.pluginsUnavailable`, bevor es die Datenbank berührt. Start,
+  Event-Dispatch und Seitenleisten-Slots überspringen die Plugin-Arbeit
+  (Webhooks laufen weiter); das Frontend fragt `runtime_capabilities.plugins`,
+  statt `list_plugins` auf Verdacht zu rufen.
 - `runtime_capabilities.plugins` meldet das Feature (nicht mehr die
   Plattform). Das Frontend zeigt die Plugin-Verwaltung nur dann.
 - Die OpenPGP-Schlüsselverwaltung hängt an keinem Plugin: Settings →

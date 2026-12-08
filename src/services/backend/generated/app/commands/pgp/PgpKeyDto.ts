@@ -9,6 +9,7 @@ export type PgpKeyDto = {
     is_unlocked: boolean;
     is_expired: boolean;
     can_encrypt: boolean;
+    can_sign: boolean;
     created_at: string;
     updated_at: string;
 };

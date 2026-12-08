@@ -49,6 +49,7 @@ function pgpKey(overrides: Partial<BackendPgpKey> = {}): BackendPgpKey {
     is_unlocked: false,
     is_expired: false,
     can_encrypt: true,
+    can_sign: true,
     created_at: '2026-08-01T10:00:00Z',
     updated_at: '2026-08-01T10:00:00Z',
     ...overrides,
@@ -169,7 +170,7 @@ describe('PgpKeysSettings export and signing defaults', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
-    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <alex@example.com>'] })]);
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ id: 'key-1', user_ids: ['Alex <Alex@example.com>'] })]);
     backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'Alex@Example.com' }] as never);
   });
 
@@ -195,6 +196,66 @@ describe('PgpKeysSettings export and signing defaults', () => {
     const wrapper = mount(PgpKeysSettings);
     await vi.waitFor(() => expect(wrapper.find('.default-key-row select').exists()).toBe(true));
     await wrapper.find('.default-key-row select').setValue('key-1');
-    await vi.waitFor(() => expect(backend.backendSetDefaultPgpKey).toHaveBeenCalledWith('alex@example.com', 'key-1'));
+    await vi.waitFor(() => expect(backend.backendSetDefaultPgpKey).toHaveBeenCalledWith('Alex@example.com', 'key-1'));
+  });
+});
+
+describe('PgpKeysSettings identity and recovery', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    backend.backendListDefaultPgpKeys.mockResolvedValue([]);
+    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'old@example.org' }] as never);
+  });
+
+  it('offers a signing-only key as a default', async () => {
+    backend.backendListAccounts.mockResolvedValue([{ kind: 'email', email: 'alex@example.com' }] as never);
+    backend.backendListPgpKeys.mockResolvedValue([
+      pgpKey({ user_ids: ['Alex <alex@example.com>'], can_encrypt: false, can_sign: true }),
+    ]);
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.findAll('.default-key-row option')).toHaveLength(2));
+  });
+
+  it('does not offer a key whose quoted display name merely contains the address', async () => {
+    backend.backendListPgpKeys.mockResolvedValue([
+      pgpKey({ user_ids: ['"Old <old@example.org>" <new@example.org>'] }),
+    ]);
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.find('.key-card').exists()).toBe(true));
+    expect(wrapper.find('.default-key-row').exists()).toBe(false);
+  });
+
+  it('does not offer an expired key or one that cannot sign', async () => {
+    backend.backendListPgpKeys.mockResolvedValue([
+      pgpKey({ id: 'a', user_ids: ['Old <old@example.org>'], is_expired: true }),
+      pgpKey({ id: 'b', fingerprint: 'B'.repeat(40), user_ids: ['Old <old@example.org>'], can_sign: false }),
+    ]);
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.findAll('.key-card')).toHaveLength(2));
+    expect(wrapper.find('.default-key-row').exists()).toBe(false);
+  });
+
+  it('keeps the choices locked while the defaults are unreadable and retries on Refresh', async () => {
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ user_ids: ['Old <old@example.org>'] })]);
+    backend.backendListDefaultPgpKeys.mockRejectedValueOnce(new Error('db busy'));
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('could not be read'));
+    expect(wrapper.find('.default-key-row select').exists()).toBe(false);
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Refresh')!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.find('.default-key-row select').exists()).toBe(true));
+    expect(wrapper.text()).not.toContain('could not be read');
+  });
+
+  it('opens the passphrase field when a key without a stored passphrase is rejected', async () => {
+    backend.backendListPgpKeys.mockResolvedValue([pgpKey({ has_passphrase: false })]);
+    backend.backendErrorKey.mockReturnValue('backend.errors.pgpStoredPassphraseRejected' as never);
+    backend.backendUnlockPgpKeys.mockRejectedValue(new Error('rejected'));
+    const wrapper = mount(PgpKeysSettings);
+    await vi.waitFor(() => expect(wrapper.find('.key-card').exists()).toBe(true));
+    await wrapper.findAll('.key-card-actions button').find((button) => button.text() === 'Unlock')!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.find('.unlock-editor input').exists()).toBe(true));
+    backend.backendErrorKey.mockReturnValue(null as never);
   });
 });

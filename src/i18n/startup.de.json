@@ -311,6 +311,7 @@
       "pgpRemainingEncryption": "Der entschlüsselte OpenPGP-Inhalt enthält eine weitere verschlüsselte Ebene, die nicht geöffnet werden konnte.",
       "pgpSeveralEncryptedBlocks": "Die Nachricht enthält mehrere OpenPGP-Blöcke. Satchel entschlüsselt nur Nachrichten mit einem einzigen verschlüsselten Block.",
       "pgpSignFailed": "Die Nachricht konnte nicht mit OpenPGP signiert werden.",
+      "pgpSigningKeyNotForSender": "Der OpenPGP-Signaturschlüssel passt nicht mehr zur Absenderadresse. Wähle einen anderen Schlüssel und sende erneut.",
       "pgpSigningKeyUnavailable": "Der gewählte OpenPGP-Signaturschlüssel ist nicht verfügbar oder gesperrt.",
       "pgpSmimeConflict": "PGP und S/MIME können nicht in derselben Nachricht verwendet werden.",
       "pgpStoredPassphraseRejected": "Die gespeicherte OpenPGP-Passphrase wurde abgelehnt.",

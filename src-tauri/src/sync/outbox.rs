@@ -405,6 +405,14 @@ async fn apply_pgp_send_transform(
             let (armored_key, passphrase) = pgp::load_private_signing_key(app, state, pool, key_id)
                 .await
                 .map_err(|_| "backend.errors.pgpSigningKeyUnavailable".to_string())?;
+            // A queued message keeps the key it was composed with; the sender
+            // may have changed since, or the key expired.
+            if !pgp::armored_key_can_sign_for(
+                &armored_key,
+                &sender_identity(outgoing, fallback_from_address),
+            ) {
+                return Err("backend.errors.pgpSigningKeyNotForSender".to_string());
+            }
             Some(
                 crate::utils::pgp_engine::sign_detached(
                     &armored_key,

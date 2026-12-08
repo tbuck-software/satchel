@@ -235,20 +235,23 @@ pub fn run() {
             #[cfg(desktop)]
             app.manage(commands::relay_push::Desktop::new(pool.clone()));
 
-            if let Ok(grants) =
-                tauri::async_runtime::block_on(commands::plugins::load_plugin_grants(&pool))
-            {
-                let _ = state.plugin_runtime.set_permission_grants(grants);
+            // A build without the runtime has no plugins to configure or warm.
+            if cfg!(all(desktop, feature = "plugins")) {
+                if let Ok(grants) =
+                    tauri::async_runtime::block_on(commands::plugins::load_plugin_grants(&pool))
+                {
+                    let _ = state.plugin_runtime.set_permission_grants(grants);
+                }
+                if let Ok(disabled) =
+                    tauri::async_runtime::block_on(commands::plugins::load_disabled_plugins(&pool))
+                {
+                    let _ = state.plugin_runtime.set_disabled_plugins(disabled);
+                }
+                let plugin_runtime = state.plugin_runtime.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = plugin_runtime.prewarm_message_transform_plugins();
+                });
             }
-            if let Ok(disabled) =
-                tauri::async_runtime::block_on(commands::plugins::load_disabled_plugins(&pool))
-            {
-                let _ = state.plugin_runtime.set_disabled_plugins(disabled);
-            }
-            let plugin_runtime = state.plugin_runtime.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = plugin_runtime.prewarm_message_transform_plugins();
-            });
             app.manage::<SqlitePool>(pool.clone());
             // Record which key sealed this database, so a missing keychain entry
             // is never answered with a new key.

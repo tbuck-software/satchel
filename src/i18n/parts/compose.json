@@ -105,7 +105,9 @@
         "noSmimeCertificate": "No private S/MIME certificate for this sender address.",
         "addRecipientsFirst": "Add recipients before encrypting.",
         "missingSmimeCertificates": "No certificate for: {recipients}",
-        "noPgpKey": "No unlocked private key (Settings → OpenPGP).",
+        "noPgpKey": "No usable private key for this sender address (Settings → OpenPGP).",
+        "pgpKeyLocked": "The signing key for this sender address is locked. Unlock it in Settings → Encryption.",
+        "pgpPreferenceUnknown": "The signing key preference could not be read. Refresh in Settings → Encryption.",
         "missingPgpKeys": "No public key for: {recipients}"
       },
       "templates": {
@@ -502,7 +504,9 @@
         "noSmimeCertificate": "Kein privates S/MIME-Zertifikat für diese Absenderadresse.",
         "addRecipientsFirst": "Zum Verschlüsseln zuerst Empfänger hinzufügen.",
         "missingSmimeCertificates": "Kein Zertifikat für: {recipients}",
-        "noPgpKey": "Kein entsperrter privater Schlüssel (Einstellungen → OpenPGP).",
+        "noPgpKey": "Kein nutzbarer privater Schlüssel für diese Absenderadresse (Einstellungen → OpenPGP).",
+        "pgpKeyLocked": "Der Signaturschlüssel für diese Absenderadresse ist gesperrt. Entsperre ihn unter Einstellungen → Verschlüsselung.",
+        "pgpPreferenceUnknown": "Die Wahl des Signaturschlüssels konnte nicht gelesen werden. Aktualisiere unter Einstellungen → Verschlüsselung.",
         "missingPgpKeys": "Kein öffentlicher Schlüssel für: {recipients}"
       },
       "templates": {

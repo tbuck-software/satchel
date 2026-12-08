@@ -28,6 +28,7 @@ import { useToast } from '@/composables/useToast';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useMessagesStore } from '@/stores/messages';
 import { usePgpStore } from '@/stores/pgp';
+import { canSignFor, normalizeMailbox } from '@/utils/pgpIdentity';
 
 const { t } = useI18n();
 const { ask } = useConfirm();
@@ -37,6 +38,8 @@ const pgpStore = usePgpStore();
 
 const loadingKeys = ref(false);
 const defaults = ref<Record<string, string>>({});
+/** The saved preferences could not be read; the selectors stay locked until they can. */
+const defaultsFailed = ref(false);
 const addresses = ref<string[]>([]);
 const importingBundle = ref(false);
 const generatingKey = ref(false);
@@ -98,25 +101,26 @@ async function loadDefaults() {
       backendListAccounts(),
       backendListAliases(),
     ]);
-    defaults.value = Object.fromEntries(rows.map((row) => [row.address, row.key_id]));
+    defaults.value = Object.fromEntries(rows.map((row) => [normalizeMailbox(row.address), row.key_id]));
     const own = [
       ...accounts.filter((account) => account.kind === 'email').map((account) => account.email),
       ...aliases.map((alias) => alias.email),
-    ].map((address) => address.trim().toLowerCase()).filter(Boolean);
+    ].map((address) => normalizeMailbox(address)).filter(Boolean);
     addresses.value = [...new Set(own)];
+    defaultsFailed.value = false;
   } catch {
-    defaults.value = {};
-    addresses.value = [];
+    defaultsFailed.value = true;
   }
 }
 
-/** Private keys that can sign for the address: they carry a user ID for it. */
+/** Reads everything the pane shows again, including what failed before. */
+async function refresh() {
+  await Promise.all([loadKeys(), loadDefaults(), pgpStore.load()]);
+}
+
+/** Private keys that may sign for the address, judged like the signature verifier does. */
 function keysFor(address: string): BackendPgpKey[] {
-  return keys.value.filter((key) => key.key_type === 'private' && !key.is_expired
-    && key.user_ids.some((userId) => {
-      const id = userId.trim().toLowerCase();
-      return id === address || id.includes(`<${address}>`);
-    }));
+  return keys.value.filter((key) => canSignFor(key, address));
 }
 
 const identitiesWithKeys = computed(() => addresses.value.filter((address) => keysFor(address).length > 0));
@@ -461,6 +465,7 @@ async function unlockSingleKey(key: BackendPgpKey, passphrase?: string): Promise
       );
     }
     void loadKeys();
+    void pgpStore.load();
     await messages.reloadPgpMessages();
     statusText.value = t('settings.pgp.unlockSuccess', result.unlocked);
     unlockEditorKeyId.value = null;
@@ -469,13 +474,12 @@ async function unlockSingleKey(key: BackendPgpKey, passphrase?: string): Promise
   } catch (error) {
     const message = backendErrorLabel(error);
     statusText.value = t('settings.pgp.unlockFailed', { error: message });
-    if (
-      !passphrase
-      && key.has_passphrase
-      && backendErrorKey(error) === 'backend.errors.pgpStoredPassphraseRejected'
-    ) {
+    // The automatic attempt (empty or stored passphrase) was rejected: ask for one.
+    if (!passphrase && backendErrorKey(error) === 'backend.errors.pgpStoredPassphraseRejected') {
       unlockEditorKeyId.value = key.id;
-      statusText.value = t('settings.pgp.storedPassphraseFailed');
+      statusText.value = key.has_passphrase
+        ? t('settings.pgp.storedPassphraseFailed')
+        : t('settings.pgp.passphraseRequired');
     }
     return false;
   } finally {
@@ -494,15 +498,7 @@ async function onUnlockClick(key: BackendPgpKey) {
     return;
   }
 
-  if (!key.has_passphrase) {
-    await unlockSingleKey(key);
-    return;
-  }
-
-  const unlocked = await unlockSingleKey(key);
-  if (!unlocked && key.has_passphrase && !unlockEditorKeyId.value) {
-    unlockEditorKeyId.value = key.id;
-  }
+  await unlockSingleKey(key);
 }
 
 async function submitUnlockPassphrase(key: BackendPgpKey) {
@@ -571,7 +567,7 @@ onMounted(() => {
     <section class="keys">
       <header class="keys-header">
         <h4>{{ $t('settings.pgp.storedKeysTitle') }}</h4>
-        <AppButton :disabled="loadingKeys || importingBundle" @click="loadKeys">
+        <AppButton :disabled="loadingKeys || importingBundle" @click="refresh">
           {{ loadingKeys ? $t('common.loading') : $t('common.refresh') }}
         </AppButton>
       </header>
@@ -651,12 +647,13 @@ onMounted(() => {
     </section>
 
 
-    <section v-if="identitiesWithKeys.length > 0" class="keys">
+    <section v-if="identitiesWithKeys.length > 0 || defaultsFailed" class="keys">
       <header class="keys-header">
         <h4>{{ $t('settings.pgp.defaultKeysTitle') }}</h4>
       </header>
       <p class="keys-desc">{{ $t('settings.pgp.defaultKeysDescription') }}</p>
-      <div class="setting-group">
+      <p v-if="defaultsFailed" class="pgp-engine-warning" role="alert">{{ $t('settings.pgp.defaultKeysLoadFailed') }}</p>
+      <div v-else class="setting-group">
         <div v-for="address in identitiesWithKeys" :key="address" class="setting-row default-key-row">
           <span class="setting-label">{{ address }}</span>
           <select

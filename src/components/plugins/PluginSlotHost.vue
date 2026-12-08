@@ -5,8 +5,22 @@ import { useI18n } from 'vue-i18n';
 import {
   backendExecutePluginCommand,
   backendListPlugins,
+  backendRuntimeCapabilities,
   type BackendPlugin,
 } from '@/services/backend';
+
+/** One answer per session; a failed read is not cached. */
+let runtimeAvailable: Promise<boolean> | null = null;
+function pluginRuntimeAvailable(): Promise<boolean> {
+  runtimeAvailable ??= backendRuntimeCapabilities().then(
+    (capabilities) => capabilities.plugins,
+    (error) => {
+      runtimeAvailable = null;
+      throw error;
+    },
+  );
+  return runtimeAvailable;
+}
 
 const props = defineProps<{
   slotName: 'top_toolbar' | 'thread_view_panel' | 'sidebar_section' | 'assistant_context_panel';
@@ -43,6 +57,12 @@ async function renderOutputs() {
 
 async function load() {
   try {
+    // A build without the plugin runtime rejects every plugin command.
+    if (!(await pluginRuntimeAvailable())) {
+      plugins.value = [];
+      outputs.value = [];
+      return;
+    }
     plugins.value = (await backendListPlugins()).filter((plugin) =>
       plugin.enabled &&
       plugin.ui_slots.includes(props.slotName) &&

@@ -48,7 +48,8 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
     () => allRecipients.value.length > 0 && missingSmimeRecipients.value.length === 0,
   );
 
-  const pgpSigningKey = computed(() => pgpStore.signingKeyFor(options.fromAddress.value));
+  const pgpSigning = computed(() => pgpStore.signingChoice(options.fromAddress.value));
+  const pgpSigningKey = computed(() => pgpSigning.value.key);
   const missingPgpRecipients = computed(() =>
     allRecipients.value.filter((email) => !pgpStore.hasKeyFor(email)),
   );
@@ -159,7 +160,16 @@ export function useComposerCrypto(options: ComposerCryptoOptions) {
       }
     } else if (cryptoMethod.value === 'pgp') {
       if (!pgpSigningKey.value) {
-        parts.push(options.t('compose.crypto.noPgpKey'));
+        const reason = pgpSigning.value.reason;
+        parts.push(
+          options.t(
+            reason === 'locked'
+              ? 'compose.crypto.pgpKeyLocked'
+              : reason === 'preference-unknown'
+                ? 'compose.crypto.pgpPreferenceUnknown'
+                : 'compose.crypto.noPgpKey',
+          ),
+        );
       }
       if (!canPgpEncrypt.value) {
         parts.push(

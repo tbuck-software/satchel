@@ -84,6 +84,7 @@ pub struct PgpKeyDto {
     pub is_unlocked: bool,
     pub is_expired: bool,
     pub can_encrypt: bool,
+    pub can_sign: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -568,11 +569,30 @@ pub struct PgpDefaultKeyDto {
 
 const DEFAULT_KEY_PREFIX: &str = "pgp.default_key.";
 
+/// The preference key keeps the local part as written (case matters there) and
+/// folds only the domain, as `mailbox_matches` does.
+pub fn normalized_mailbox(address: &str) -> String {
+    let mailbox = extract_email_address(address).unwrap_or_else(|| address.trim().to_string());
+    match mailbox.rsplit_once('@') {
+        Some((local, domain)) => format!("{}@{}", local.trim(), domain.trim().to_ascii_lowercase()),
+        None => mailbox,
+    }
+}
+
 fn default_key_setting(address: &str) -> String {
-    format!(
-        "{DEFAULT_KEY_PREFIX}{}",
-        address.trim().to_ascii_lowercase()
-    )
+    format!("{DEFAULT_KEY_PREFIX}{}", normalized_mailbox(address))
+}
+
+/// Whether a key may sign mail from `address`: a self-certified user ID names
+/// the mailbox, and the key can sign and has not expired.
+fn key_can_sign_for(metadata: &pgp_engine::PgpKeyMetadata, address: &str) -> bool {
+    metadata.can_sign && !metadata.is_expired && key_speaks_for(&metadata.user_ids, address)
+}
+
+/// Sender check for a queued message: the stored key must still speak for
+/// `address`, whatever the composer picked.
+pub fn armored_key_can_sign_for(armored: &str, address: &str) -> bool {
+    pgp_engine::key_metadata(armored).is_ok_and(|metadata| key_can_sign_for(&metadata, address))
 }
 
 #[tauri::command]
@@ -595,8 +615,7 @@ pub async fn list_default_pgp_keys(
 }
 
 /// Sets, or with `key_id: None` clears, the key that signs for `address`.
-/// Only a private key that speaks for the address and can still sign and
-/// encrypt qualifies.
+/// Only a private key that speaks for the address and can sign qualifies.
 #[tauri::command]
 pub async fn set_default_pgp_key(
     app: tauri::AppHandle,
@@ -623,28 +642,29 @@ pub async fn set_default_pgp_key(
         &app,
         crypto::SecretContext::pgp_armored_key(),
     )?;
-    let metadata = pgp_engine::key_metadata(&armored)?;
-    let needle = address.trim().to_ascii_lowercase();
-    let usable = metadata
-        .user_ids
-        .iter()
-        .any(|user_id| user_id_matches_email(user_id, &needle))
-        && metadata.can_sign
-        && metadata.can_encrypt
-        && !metadata.is_expired;
-    if !usable {
+    if !armored_key_can_sign_for(&armored, &address) {
         return Err(CommandError::new("backend.errors.pgpKeyNotForAddress"));
     }
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+    store_default_key(pool.inner(), &setting, &key_id).await
+}
+
+/// Conditional on the key still existing, so a delete racing the check cannot
+/// leave a dangling default.
+async fn store_default_key(pool: &SqlitePool, setting: &str, key_id: &str) -> CommandResult<()> {
+    let written = sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at)
+         SELECT ?, id, ? FROM pgp_keys WHERE id = ? AND key_type = 'private'
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
     )
-    .bind(&setting)
-    .bind(&key_id)
+    .bind(setting)
     .bind(chrono::Utc::now().to_rfc3339())
-    .execute(pool.inner())
+    .bind(key_id)
+    .execute(pool)
     .await
     .map_err(|err| err.to_string())?;
+    if written.rows_affected() == 0 {
+        return Err(CommandError::new("backend.errors.pgpKeyNotFound"));
+    }
     Ok(())
 }
 
@@ -682,23 +702,29 @@ pub async fn delete_pgp_key(
     pool: tauri::State<'_, SqlitePool>,
     key_id: String,
 ) -> CommandResult<()> {
+    delete_key_and_defaults(pool.inner(), &key_id).await?;
+    let mut sessions = state.pgp_unlock_sessions.lock().await;
+    sessions.remove(&key_id);
+    Ok(())
+}
+
+/// The key and every default pointing at it go together, or neither does.
+async fn delete_key_and_defaults(pool: &SqlitePool, key_id: &str) -> CommandResult<()> {
+    let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
     let result = sqlx::query("DELETE FROM pgp_keys WHERE id = ?")
-        .bind(&key_id)
-        .execute(pool.inner())
+        .bind(key_id)
+        .execute(&mut *tx)
         .await
         .map_err(|err| err.to_string())?;
-
     if result.rows_affected() == 0 {
         return Err(CommandError::new("backend.errors.pgpKeyNotFound"));
     }
-
     sqlx::query("DELETE FROM app_settings WHERE key LIKE 'pgp.default_key.%' AND value = ?")
-        .bind(&key_id)
-        .execute(pool.inner())
+        .bind(key_id)
+        .execute(&mut *tx)
         .await
         .map_err(|err| err.to_string())?;
-    let mut sessions = state.pgp_unlock_sessions.lock().await;
-    sessions.remove(&key_id);
+    tx.commit().await.map_err(|err| err.to_string())?;
     Ok(())
 }
 
@@ -1168,6 +1194,7 @@ fn map_row_to_dto(row: PgpKeyRow, app: &AppHandle, is_unlocked: bool) -> PgpKeyD
         .unwrap_or_default();
     let is_expired = metadata.as_ref().is_none_or(|value| value.is_expired);
     let can_encrypt = metadata.as_ref().is_some_and(|value| value.can_encrypt);
+    let can_sign = metadata.as_ref().is_some_and(|value| value.can_sign);
 
     PgpKeyDto {
         id: row.id,
@@ -1179,6 +1206,7 @@ fn map_row_to_dto(row: PgpKeyRow, app: &AppHandle, is_unlocked: bool) -> PgpKeyD
         is_unlocked,
         is_expired,
         can_encrypt,
+        can_sign,
         created_at: row.created_at,
         updated_at: row.updated_at,
     }
@@ -1384,6 +1412,7 @@ async fn insert_pgp_key(
         is_unlocked: false,
         is_expired: metadata.is_expired,
         can_encrypt: metadata.can_encrypt,
+        can_sign: metadata.can_sign,
         created_at: now.clone(),
         updated_at: now,
     }))
@@ -1797,10 +1826,9 @@ pub async fn own_private_key_for(
     .fetch_all(pool)
     .await
     .map_err(|err| err.to_string())?;
-    let needle = address.trim().to_ascii_lowercase();
     // The user's default for this address is tried first.
     let preferred = sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
-        .bind(default_key_setting(&needle))
+        .bind(default_key_setting(address))
         .fetch_optional(pool)
         .await
         .map_err(|err| err.to_string())?;
@@ -1817,11 +1845,7 @@ pub async fn own_private_key_for(
         let Ok(metadata) = pgp_engine::key_metadata(&armored) else {
             continue;
         };
-        let speaks_for = metadata
-            .user_ids
-            .iter()
-            .any(|user_id| user_id_matches_email(user_id, &needle));
-        if speaks_for && metadata.can_encrypt && metadata.can_sign && !metadata.is_expired {
+        if metadata.can_encrypt && key_can_sign_for(&metadata, address) {
             return Ok(Some((row.id, armored)));
         }
     }
@@ -1930,9 +1954,11 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     use super::{
-        apply_fingerprint_repairs, cleartext_signature_of, detached_signature_of,
-        import_failure_key, key_speaks_for, pgp_engine, unlock_passphrase, user_id_matches_email,
-        GenerateKeyRequest, IncomingPgpDetachedSignature, IncomingPgpSignature,
+        apply_fingerprint_repairs, armored_key_can_sign_for, cleartext_signature_of,
+        default_key_setting, delete_key_and_defaults, detached_signature_of, import_failure_key,
+        key_can_sign_for, key_speaks_for, normalized_mailbox, pgp_engine, store_default_key,
+        unlock_passphrase, user_id_matches_email, GenerateKeyRequest, IncomingPgpDetachedSignature,
+        IncomingPgpSignature,
     };
 
     const TEST_PASSPHRASE: &str = "satchel-test";
@@ -2341,5 +2367,148 @@ mod tests {
         assert_eq!(rows.len(), 2, "migration must not delete user-managed rows");
         assert_eq!(rows[0], ("first".to_string(), actual));
         assert_eq!(rows[1], ("second".to_string(), "LEGACY-B".to_string()));
+    }
+
+    fn metadata(user_ids: &[&str], can_sign: bool, is_expired: bool) -> pgp_engine::PgpKeyMetadata {
+        pgp_engine::PgpKeyMetadata {
+            fingerprint: "AB".repeat(20),
+            user_ids: user_ids.iter().map(|id| id.to_string()).collect(),
+            algorithm: "ed25519".to_string(),
+            created_at: None,
+            expires_at: None,
+            is_expired,
+            has_secret_key: true,
+            can_sign,
+            can_encrypt: false,
+        }
+    }
+
+    #[test]
+    fn a_signing_key_must_name_the_sender_and_be_usable() {
+        let alice = metadata(&["Alice <alice@example.org>"], true, false);
+        assert!(key_can_sign_for(&alice, "alice@example.org"));
+        assert!(key_can_sign_for(&alice, "Alice <alice@EXAMPLE.org>"));
+        // A second identity, an expired key and a key that cannot sign all fail.
+        assert!(!key_can_sign_for(&alice, "bob@example.org"));
+        assert!(!key_can_sign_for(
+            &metadata(&["Alice <alice@example.org>"], true, true),
+            "alice@example.org"
+        ));
+        assert!(!key_can_sign_for(
+            &metadata(&["Alice <alice@example.org>"], false, false),
+            "alice@example.org"
+        ));
+    }
+
+    #[test]
+    fn a_signing_only_key_may_sign() {
+        // can_encrypt is false in `metadata`; only the chat path needs it.
+        assert!(key_can_sign_for(
+            &metadata(&["Alice <alice@example.org>"], true, false),
+            "alice@example.org"
+        ));
+    }
+
+    #[test]
+    fn a_quoted_display_name_does_not_make_a_second_identity() {
+        let key = metadata(
+            &[r#""Old <old@example.org>" <new@example.org>"#],
+            true,
+            false,
+        );
+        assert!(key_can_sign_for(&key, "new@example.org"));
+        assert!(!key_can_sign_for(&key, "old@example.org"));
+    }
+
+    #[test]
+    fn local_parts_that_differ_in_case_stay_apart() {
+        let key = metadata(&["Anna <Anna@example.org>"], true, false);
+        assert!(key_can_sign_for(&key, "Anna@EXAMPLE.org"));
+        assert!(!key_can_sign_for(&key, "anna@example.org"));
+        assert_eq!(
+            normalized_mailbox("Anna <Anna@Example.ORG>"),
+            "Anna@example.org"
+        );
+        assert_ne!(
+            default_key_setting("Anna@example.org"),
+            default_key_setting("anna@example.org")
+        );
+    }
+
+    #[test]
+    fn a_queued_message_is_checked_against_its_current_sender() {
+        let (alice_private, _) = generate_key("Alice <alice@example.org>");
+        assert!(armored_key_can_sign_for(
+            &alice_private,
+            "alice@example.org"
+        ));
+        // The sender changed after composing: the old key must not sign.
+        assert!(!armored_key_can_sign_for(&alice_private, "bob@example.org"));
+        assert!(!armored_key_can_sign_for("not a key", "alice@example.org"));
+    }
+
+    async fn profile_with_keys(ids: &[&str]) -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory sqlite");
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        for id in ids {
+            sqlx::query(
+                "INSERT INTO pgp_keys (id, label, key_type, fingerprint, armored_key, created_at, updated_at)
+                 VALUES (?, ?, 'private', ?, 'x', '', '')",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(format!("FP-{id}"))
+            .execute(&pool)
+            .await
+            .expect("key row");
+        }
+        pool
+    }
+
+    async fn defaults(pool: &sqlx::SqlitePool) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT key, value FROM app_settings WHERE key LIKE 'pgp.default_key.%' ORDER BY key",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("defaults")
+    }
+
+    #[tokio::test]
+    async fn deleting_a_key_removes_its_defaults_with_it() {
+        let pool = profile_with_keys(&["a", "b"]).await;
+        store_default_key(&pool, &default_key_setting("a@example.org"), "a")
+            .await
+            .unwrap();
+        store_default_key(&pool, &default_key_setting("b@example.org"), "b")
+            .await
+            .unwrap();
+
+        delete_key_and_defaults(&pool, "a").await.unwrap();
+
+        let left = defaults(&pool).await;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].1, "b");
+        assert!(delete_key_and_defaults(&pool, "a").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_default_is_refused_once_its_key_is_gone() {
+        let pool = profile_with_keys(&["a"]).await;
+        let setting = default_key_setting("a@example.org");
+        sqlx::query("DELETE FROM pgp_keys WHERE id = 'a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        assert!(store_default_key(&pool, &setting, "a").await.is_err());
+        assert!(defaults(&pool).await.is_empty());
     }
 }

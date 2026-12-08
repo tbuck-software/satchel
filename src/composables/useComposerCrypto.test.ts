@@ -43,6 +43,7 @@ function pgpKey(overrides: Partial<BackendPgpKey> = {}): BackendPgpKey {
     is_unlocked: false,
     is_expired: false,
     can_encrypt: true,
+    can_sign: true,
     created_at: '',
     updated_at: '',
     ...overrides,
@@ -209,5 +210,40 @@ describe('useComposerCrypto', () => {
     expect(policy.cryptoSign.value).toBe(false);
     expect(policy.smimeSignCertId.value).toBeNull();
     expect(policy.cryptoOptions.value.find((option) => option.value === 'pgp')?.disabled).toBe(true);
+  });
+
+  it('drops the PGP signature when the sender changes to an identity without a key, and says why', async () => {
+    const pgp = usePgpStore();
+    pgp.engine = { available: true, engine: 'native', can_decrypt: true, can_sign: true, can_encrypt: true };
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`] })];
+    const { policy, fromAddress } = createHarness();
+    fromAddress.value = sender;
+    policy.cryptoMethod.value = 'pgp';
+    await nextTick();
+    policy.cryptoSign.value = true;
+    expect(policy.pgpSignKeyId.value).toBe('key-1');
+
+    fromAddress.value = 'other@example.com';
+    await nextTick();
+    expect(policy.pgpSignKeyId.value).toBeNull();
+    expect(policy.canSignSelected.value).toBe(false);
+    expect(policy.cryptoHint.value).toContain('compose.crypto.noPgpKey');
+  });
+
+  it('explains a locked key and an unreadable preference instead of picking another key', async () => {
+    const pgp = usePgpStore();
+    pgp.engine = { available: true, engine: 'native', can_decrypt: true, can_sign: true, can_encrypt: true };
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: false, user_ids: [`Sender <${sender}>`] })];
+    const { policy, fromAddress } = createHarness();
+    fromAddress.value = sender;
+    policy.cryptoMethod.value = 'pgp';
+    await nextTick();
+    expect(policy.cryptoHint.value).toContain('compose.crypto.pgpKeyLocked');
+
+    pgp.keys = [pgpKey({ key_type: 'private', is_unlocked: true, user_ids: [`Sender <${sender}>`] })];
+    pgp.defaultsFailed = true;
+    await nextTick();
+    expect(policy.canSignSelected.value).toBe(false);
+    expect(policy.cryptoHint.value).toContain('compose.crypto.pgpPreferenceUnknown');
   });
 });
