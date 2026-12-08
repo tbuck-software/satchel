@@ -126,6 +126,7 @@ table contacts (id TEXT PK1, email TEXT NOT NULL, display_name TEXT, avatar_url 
 table desktop_push_links (id TEXT NOT NULL PK1, name TEXT NOT NULL, credential TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0)
 table folders (id TEXT PK1, account_id TEXT NOT NULL, name TEXT NOT NULL, full_path TEXT NOT NULL, folder_type TEXT NOT NULL, remote_id TEXT, uidvalidity INTEGER, message_count INTEGER DEFAULT 0, unread_count INTEGER DEFAULT 0, sync_enabled INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, absent_runs INTEGER NOT NULL DEFAULT 0, thread_count INTEGER NOT NULL DEFAULT 0, thread_unread_count INTEGER NOT NULL DEFAULT 0, special_use INTEGER NOT NULL DEFAULT 0)
 table follow_up_reminders (id TEXT PK1, account_id TEXT NOT NULL, thread_id TEXT NOT NULL, message_id TEXT, due_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, resolved_at TEXT)
+table imap_flag_reads_owed (account_id TEXT NOT NULL PK1, folder_remote_id TEXT NOT NULL PK2, uid TEXT NOT NULL PK3, created_at TEXT NOT NULL)
 table imap_generation_recovery (folder_id TEXT NOT NULL PK1, message_id_header TEXT NOT NULL PK2, thread_id TEXT NOT NULL PK3)
 table ingest_effects (message_id TEXT NOT NULL PK1, thread_id TEXT NOT NULL, account_id TEXT NOT NULL, run_rules INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)
 table known_senders (email TEXT NOT NULL PK1, source TEXT NOT NULL PK2, account_id TEXT, updated_at TEXT NOT NULL)
