@@ -64,7 +64,8 @@ test('Contacts: j and k move through the rows and Delete asks before removing a 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
 
   const rows = page.locator('[data-page-row]');
-  const stored = page.locator('[data-page-row="keyboard@example.test"]');
+  // Rows are keyed by card id; find the stored one by its address.
+  const stored = rows.filter({ hasText: 'keyboard@example.test' });
   await expect(stored).toBeVisible();
 
   // Closing the dialog hands focus back to its trigger; start from a bare page.
