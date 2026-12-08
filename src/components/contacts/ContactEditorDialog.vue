@@ -32,7 +32,7 @@ const toast = useToast();
 const KINDS = ['home', 'work', 'mobile', 'fax', 'other'] as const;
 
 const card = computed(() => (props.cardId ? cards.byId.get(props.cardId) ?? null : null));
-const form = ref<CardFields>(structuredClone({ ...emptyCardFields(), ...(card.value?.fields ?? props.seed ?? {}) }));
+const form = ref<CardFields>(structuredClone({ ...emptyCardFields(), ...(card.value?.fields ?? props.seed) }));
 if (!form.value.emails.length) form.value.emails.push({ value: '', kind: null, primary: true });
 const groups = ref(form.value.categories.join(', '));
 const destination = ref<string>(card.value?.account_id ?? '');
