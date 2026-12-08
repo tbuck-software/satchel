@@ -37,6 +37,10 @@ pub struct AccountDto {
     pub sync_progress_json: Option<String>,
     /// A `data:` URL the user chose for the account, at most 128px.
     pub avatar: Option<String>,
+    /// OAuth scopes the provider granted; `null` until a sign-in or token refresh.
+    pub oauth_scopes: Option<Vec<String>>,
+    /// Optional permissions whose hint was dismissed.
+    pub dismissed_permissions: Vec<String>,
 }
 
 impl From<AccountSummary> for AccountDto {
@@ -57,6 +61,14 @@ impl From<AccountSummary> for AccountDto {
             last_sync_error_at: account.last_sync_error_at,
             sync_progress_json: account.sync_progress_json,
             avatar: account.avatar,
+            oauth_scopes: crate::utils::oauth::granted_scopes(
+                account.oauth_granted_scopes.as_deref(),
+            ),
+            dismissed_permissions: account
+                .permission_hint_dismissed
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
         }
     }
 }
@@ -107,6 +119,24 @@ pub async fn clear_account_oauth_error(
 ) -> CommandResult<()> {
     AccountRepository::new(pool.inner())
         .clear_oauth_error(&account_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// "Not now" on the hint that offers optional permissions.
+#[tauri::command]
+pub async fn dismiss_permission_hint(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    purposes: Vec<String>,
+) -> CommandResult<()> {
+    let purposes = purposes
+        .iter()
+        .map(|value| crate::utils::oauth::OAuthPurpose::parse(Some(value)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| CommandError::new("backend.errors.oauthConfigurationInvalid"))?;
+    AccountRepository::new(pool.inner())
+        .dismiss_permission_hint(&account_id, &purposes)
         .await
         .map_err(Into::into)
 }

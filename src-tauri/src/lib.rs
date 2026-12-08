@@ -722,6 +722,7 @@ pub fn run() {
             commands::accounts::get_account_connection_security,
             commands::accounts::update_account_connection_security,
             commands::accounts::clear_account_oauth_error,
+            commands::accounts::dismiss_permission_hint,
             commands::accounts::set_account_color,
             commands::accounts::set_account_avatar,
             commands::accounts::set_account_names,

@@ -426,6 +426,7 @@ mod tests {
             created_account: false,
             authorization_context: Some(OAuthGrantRequest {
                 purpose: crate::utils::oauth::OAuthPurpose::Calendar,
+                optional: Vec::new(),
                 scopes: vec![
                     crate::utils::oauth::GOOGLE_MAIL_SCOPE.into(),
                     crate::utils::oauth::GOOGLE_CALENDAR_SCOPE.into(),

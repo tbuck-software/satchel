@@ -915,6 +915,26 @@ export default {
                 }
             }
         },
+        "dismiss_permission_hint": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "purposes": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "download_app_update": {
             "kind": "object",
             "fields": {}
@@ -4932,6 +4952,18 @@ export default {
                         "kind": "optional",
                         "item": {
                             "kind": "value"
+                        }
+                    }
+                },
+                "purposes": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
                         }
                     }
                 }

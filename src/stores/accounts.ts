@@ -24,6 +24,7 @@ import { useConnectionStore } from '@/stores/connection';
 import { t } from '@/i18n/runtime';
 import { useToast } from '@/composables/useToast';
 import { ACCOUNT_COLORS, DEFAULT_ACCOUNT_COLOR } from '@/config/accountColors';
+import type { OAuthPurpose } from '@/utils/oauthGrants';
 
 function normalizeProvider(input: string): Account['provider'] {
   return input || 'imap';
@@ -249,6 +250,8 @@ export const useAccountsStore = defineStore('accounts', () => {
         lastSyncError: row.last_sync_error ?? null,
         lastSyncErrorAt: row.last_sync_error_at ?? null,
         syncProgressJson: row.sync_progress_json ?? null,
+        oauthScopes: row.oauth_scopes,
+        dismissedPermissions: row.dismissed_permissions,
       }));
       connectionStore.clearBackendError('accounts');
 
@@ -275,13 +278,18 @@ export const useAccountsStore = defineStore('accounts', () => {
     accounts.value.filter((a) => a.lastOauthError && a.lastOauthError.trim().length > 0),
   );
 
-  async function startReauth(accountId: string, purpose?: 'contacts' | 'calendar' | 'calendar_write' | 'contacts_write' | 'rules') {
+  /** A single purpose must be granted; the members of a list may each be declined. */
+  async function startReauth(accountId: string, purpose?: OAuthPurpose | OAuthPurpose[]) {
     const account = accounts.value.find((a) => a.id === accountId);
     if (!account) return;
     if (account.provider !== 'gmail' && account.provider !== 'outlook') {
       return;
     }
-    const flow = await backendStartOauthFlow({ accountId, provider: account.provider, ...(purpose ? { purpose } : {}) });
+    const flow = await backendStartOauthFlow({
+      accountId,
+      provider: account.provider,
+      ...(typeof purpose === 'string' ? { purpose } : { purposes: purpose }),
+    });
     // A phone has no desktop session for the Rust opener; open it from the shell.
     if (!flow.browser_opened) {
       const { openOAuthAuthorizationUrl } = await import('@/utils/mobileOAuth');

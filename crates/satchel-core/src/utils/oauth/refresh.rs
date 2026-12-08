@@ -245,6 +245,11 @@ where
                 .execute(&mut *tx)
                 .await
                 .map_err(|err| SyncError::Transient(err.to_string()))?;
+                if let Some(updated) = &updated {
+                    crate::db::accounts::record_granted_scopes(&mut tx, account_id, updated)
+                        .await
+                        .map_err(|err| SyncError::Transient(err.to_string()))?;
+                }
             }
             // A rejection already on record keeps its first occurrence and is
             // not announced again.
@@ -518,6 +523,13 @@ mod tests {
         let oauth = load_stored_oauth(&result).unwrap();
         assert_eq!(oauth.refresh_token.as_deref(), Some("rotated-refresh"));
         assert_eq!(oauth.scope.as_deref(), Some("old-scope"));
+        // An account connected before the plain copy existed gets it here.
+        let scopes: Option<String> =
+            sqlx::query_scalar("SELECT oauth_granted_scopes FROM accounts")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scopes.as_deref(), Some("old-scope"));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&result).unwrap()["setting"],
             "old"

@@ -6,17 +6,24 @@
  * Outlook scopes compare by their bare, case-folded name — as the backend's
  * `outlook_scope_granted` does.
  */
+/** Optional permissions a flow can ask for on top of mail; the backend's `OAuthPurpose`. */
+export type OAuthPurpose = 'contacts' | 'contacts_write' | 'calendar' | 'calendar_write' | 'rules';
+
 const GOOGLE_SCOPES = {
   calendar: 'https://www.googleapis.com/auth/calendar.readonly',
   contacts: 'https://www.googleapis.com/auth/contacts.readonly',
+  contacts_write: 'https://www.googleapis.com/auth/contacts',
   calendar_write: 'https://www.googleapis.com/auth/calendar.events',
   rules: 'https://www.googleapis.com/auth/gmail.settings.basic',
 } as const;
 
-const OUTLOOK_SCOPES = {
+// No `contacts`: Outlook's mail sign-in reads them already.
+const OUTLOOK_SCOPES: Partial<Record<OAuthPurpose, string>> = {
   calendar: 'calendars.readwrite',
+  calendar_write: 'calendars.readwrite',
+  contacts_write: 'contacts.readwrite',
   rules: 'mailboxsettings.readwrite',
-} as const;
+};
 
 function bareScope(scope: string): string {
   return scope.slice(scope.lastIndexOf('/') + 1).toLowerCase();
@@ -24,16 +31,16 @@ function bareScope(scope: string): string {
 
 export function hasOptionalGrant(
   provider: 'gmail' | 'outlook',
-  purpose: 'contacts' | 'calendar' | 'calendar_write' | 'rules',
+  purpose: OAuthPurpose,
   grantedScopes: readonly string[] | null | undefined,
 ): boolean {
   const scopes = grantedScopes ?? [];
   if (provider === 'outlook') {
-    if (purpose === 'rules') return scopes.some((scope) => bareScope(scope) === OUTLOOK_SCOPES.rules);
-    return (purpose === 'calendar' || purpose === 'calendar_write')
-      && scopes.some((scope) => bareScope(scope) === OUTLOOK_SCOPES.calendar);
+    return scopes.some((scope) => bareScope(scope) === OUTLOOK_SCOPES[purpose]);
   }
   // Writing events needs the read grant too: the mirror shows the result with it.
   if (purpose === 'calendar_write') return scopes.includes(GOOGLE_SCOPES.calendar_write) && scopes.includes(GOOGLE_SCOPES.calendar);
+  // Write access to contacts reads them too, as the backend's mirror knows.
+  if (purpose === 'contacts' && scopes.includes(GOOGLE_SCOPES.contacts_write)) return true;
   return scopes.includes(GOOGLE_SCOPES[purpose]);
 }

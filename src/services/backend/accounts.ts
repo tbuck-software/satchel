@@ -12,10 +12,11 @@ import type { MailSecurity } from './generated/core/providers/security/MailSecur
 import type { DiscoveredService as WireDiscoveredService } from './generated/app/commands/onboarding/DiscoveredService';
 import type { AccountDiscoveryDto as WireAccountDiscoveryDto } from './generated/app/commands/onboarding/AccountDiscoveryDto';
 import type { GroupwareSyncSummary as WireGroupwareSyncSummary } from './generated/core/providers/dav/GroupwareSyncSummary';
+import type { OAuthPurpose } from '@/utils/oauthGrants';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 
-export type BackendAccount = RefinedWireFields<OptionalWireFields<WireAccountDto, 'label' | 'color' | 'last_oauth_error' | 'last_oauth_error_at' | 'last_sync_at' | 'sync_status' | 'last_sync_error' | 'last_sync_error_at' | 'sync_progress_json' | 'avatar'>, { kind: 'email' | 'webhook' | 'script' | 'rss' }>;
+export type BackendAccount = RefinedWireFields<OptionalWireFields<WireAccountDto, 'label' | 'color' | 'last_oauth_error' | 'last_oauth_error_at' | 'last_sync_at' | 'sync_status' | 'last_sync_error' | 'last_sync_error_at' | 'sync_progress_json' | 'avatar' | 'oauth_scopes' | 'dismissed_permissions'>, { kind: 'email' | 'webhook' | 'script' | 'rss' }>;
 
 
 export type BackendDiscoveredService = OptionalWireFields<WireDiscoveredService, 'host' | 'port' | 'collections'>;
@@ -73,6 +74,11 @@ export async function backendDeleteAccount(accountId: string): Promise<void> {
   return invoke<void>('delete_account', { accountId });
 }
 
+
+/** "Not now" for the hint that offers these purposes. */
+export function backendDismissPermissionHint(accountId: string, purposes: OAuthPurpose[]): Promise<void> {
+  return invoke<void>('dismiss_permission_hint', { accountId, purposes });
+}
 
 export async function backendClearAccountOauthError(accountId: string): Promise<void> {
   return invoke<void>('clear_account_oauth_error', { accountId });
@@ -242,7 +248,9 @@ export function backendTestPop3Connection(payload: {
 export async function backendStartOauthFlow(payload: {
   accountId: string;
   provider: 'gmail' | 'outlook';
-  purpose?: 'mail' | 'contacts' | 'calendar' | 'calendar_write' | 'contacts_write' | 'rules';
+  purpose?: 'mail' | OAuthPurpose;
+  /** Several optional permissions in one consent. */
+  purposes?: OAuthPurpose[];
   /** The setup wizard created this account just for the sign-in. */
   createdAccount?: boolean;
 }): Promise<BackendOauthStartResult> {
@@ -251,6 +259,7 @@ export async function backendStartOauthFlow(payload: {
       account_id: payload.accountId,
       provider: payload.provider,
       purpose: payload.purpose ?? null,
+      purposes: payload.purposes ?? null,
       created_account: payload.createdAccount ?? null,
     },
   });

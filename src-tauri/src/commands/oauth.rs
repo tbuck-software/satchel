@@ -34,6 +34,8 @@ pub struct StartOAuthInput {
     pub account_id: String,
     pub provider: String,
     pub purpose: Option<String>,
+    /// Several optional permissions in one consent; each may be declined.
+    pub purposes: Option<Vec<String>>,
     /// The setup wizard created this account for the sign-in.
     pub created_account: Option<bool>,
 }
@@ -150,8 +152,11 @@ pub async fn start_oauth_flow(
     let mut provider_config = provider
         .load_config()
         .map_err(|error| oauth_configuration_error("could not load OAuth provider", error))?;
-    let purpose = oauth::OAuthPurpose::parse(input.purpose.as_deref())
-        .map_err(|error| oauth_configuration_error("invalid OAuth purpose", error))?;
+    let (purpose, optional) = requested_purposes(
+        provider,
+        input.purpose.as_deref(),
+        input.purposes.as_deref().unwrap_or_default(),
+    )?;
     if !AccountRepository::new(pool.inner())
         .exists(&input.account_id)
         .await
@@ -160,14 +165,6 @@ pub async fn start_oauth_flow(
         return Err(CommandError::new("backend.errors.accountNotFound"));
     }
 
-    // Outlook's base sign-in already covers contacts; only the calendar is
-    // an optional feature there.
-    if matches!(provider, oauth::OAuthProvider::Outlook) && purpose == oauth::OAuthPurpose::Contacts
-    {
-        return Err(CommandError::new(
-            "backend.errors.oauthConfigurationInvalid",
-        ));
-    }
     let account_config = AccountRepository::new(pool.inner())
         .load_provider_config(&input.account_id)
         .await
@@ -175,16 +172,19 @@ pub async fn start_oauth_flow(
     let previous = account_config
         .as_ref()
         .and_then(|account| oauth::load_stored_oauth(&account.config).ok());
+    let mut wanted = optional.clone();
+    wanted.push(purpose);
     match provider {
         oauth::OAuthProvider::Gmail => {
-            oauth::configure_google_grants(&mut provider_config, purpose, previous.as_ref());
+            oauth::configure_google_grants(&mut provider_config, &wanted, previous.as_ref());
         }
         oauth::OAuthProvider::Outlook => {
-            oauth::configure_outlook_grants(&mut provider_config, purpose, previous.as_ref());
+            oauth::configure_outlook_grants(&mut provider_config, &wanted, previous.as_ref());
         }
     }
     let authorization_context = oauth::OAuthGrantRequest {
         purpose,
+        optional,
         scopes: provider_config
             .scopes
             .iter()
@@ -265,6 +265,38 @@ pub async fn start_oauth_flow(
         browser_opened,
         browser_error,
     })
+}
+
+/// One required purpose, or a set whose members may each be declined.
+fn requested_purposes(
+    provider: oauth::OAuthProvider,
+    purpose: Option<&str>,
+    purposes: &[String],
+) -> CommandResult<(oauth::OAuthPurpose, Vec<oauth::OAuthPurpose>)> {
+    let parse = |value: Option<&str>| {
+        let purpose = oauth::OAuthPurpose::parse(value)
+            .map_err(|error| oauth_configuration_error("invalid OAuth purpose", error))?;
+        if !purpose.needs_consent(provider) {
+            return Err(CommandError::new(
+                "backend.errors.oauthConfigurationInvalid",
+            ));
+        }
+        Ok(purpose)
+    };
+    let purpose = parse(purpose)?;
+    let mut optional = Vec::new();
+    for value in purposes {
+        let next = parse(Some(value))?;
+        if next != oauth::OAuthPurpose::Mail && !optional.contains(&next) {
+            optional.push(next);
+        }
+    }
+    if !optional.is_empty() && purpose != oauth::OAuthPurpose::Mail {
+        return Err(CommandError::new(
+            "backend.errors.oauthConfigurationInvalid",
+        ));
+    }
+    Ok((purpose, optional))
 }
 
 #[tauri::command]
@@ -459,7 +491,7 @@ async fn exchange_oauth_code(
     if session
         .authorization_context
         .as_ref()
-        .is_some_and(|request| request.purpose != oauth::OAuthPurpose::Mail)
+        .is_some_and(oauth::OAuthGrantRequest::adds_access)
         && !AccountRepository::new(pool)
             .owns_primary_identity(&session.account_id, &identity.email.trim().to_lowercase())
             .await
@@ -930,6 +962,35 @@ mod tests {
     use chrono::{DateTime, Duration, Utc};
     use satchel_core::db::oauth::OAuthFlowError;
     use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+
+    #[test]
+    fn a_purpose_set_is_deduplicated_and_cannot_mix_with_a_required_purpose() {
+        use super::{oauth::OAuthProvider, oauth::OAuthPurpose, requested_purposes};
+        let set = |provider, purpose, values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|value| value.to_string()).collect();
+            requested_purposes(provider, purpose, &values)
+        };
+        assert_eq!(
+            set(
+                OAuthProvider::Gmail,
+                None,
+                &["calendar", "rules", "calendar"]
+            )
+            .unwrap(),
+            (
+                OAuthPurpose::Mail,
+                vec![OAuthPurpose::Calendar, OAuthPurpose::Rules]
+            )
+        );
+        assert_eq!(
+            set(OAuthProvider::Gmail, Some("rules"), &[]).unwrap(),
+            (OAuthPurpose::Rules, Vec::new())
+        );
+        assert!(set(OAuthProvider::Gmail, Some("rules"), &["calendar"]).is_err());
+        assert!(set(OAuthProvider::Gmail, None, &["drive"]).is_err());
+        assert!(set(OAuthProvider::Outlook, None, &["contacts"]).is_err());
+        assert!(set(OAuthProvider::Outlook, Some("contacts"), &[]).is_err());
+    }
 
     #[tokio::test]
     async fn mobile_configured_loopback_callback_accepts_the_browser_request() {
