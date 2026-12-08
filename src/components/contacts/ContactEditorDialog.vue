@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Plus, X } from 'lucide';
 import { useContactCardsStore, emptyCardFields } from '@/stores/contactCards';
 import { useUiStore } from '@/stores/ui';
 import { useToast } from '@/composables/useToast';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
-import type { CardFields } from '@/types/contacts';
+import type { BackendContactCard, CardFields } from '@/types/contacts';
 import ModalShell from '@/components/ui/ModalShell.vue';
 import PaneHeader from '@/components/ui/PaneHeader.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -32,10 +32,30 @@ const toast = useToast();
 const KINDS = ['home', 'work', 'mobile', 'fax', 'other'] as const;
 
 const card = computed(() => (props.cardId ? cards.byId.get(props.cardId) ?? null : null));
-const form = ref<CardFields>(structuredClone({ ...emptyCardFields(), ...(card.value?.fields ?? props.seed) }));
-if (!form.value.emails.length) form.value.emails.push({ value: '', kind: null, primary: true });
+// Store state is reactive; a JSON copy detaches it where structuredClone throws on proxies.
+function formFor(source: BackendContactCard | null): CardFields {
+  const next: CardFields = JSON.parse(JSON.stringify({ ...emptyCardFields(), ...(source?.fields ?? props.seed) }));
+  if (!next.emails.length) next.emails.push({ value: '', kind: null, primary: true });
+  return next;
+}
+const form = ref<CardFields>(formFor(card.value));
 const groups = ref(form.value.categories.join(', '));
 const destination = ref<string>(card.value?.account_id ?? '');
+// A card opened by id before the list was read: fetch it, then fill the form.
+const loading = ref(!!props.cardId && !card.value);
+const missing = ref(false);
+onMounted(async () => {
+  if (!loading.value || !props.cardId) return;
+  const found = await cards.loadCard(props.cardId);
+  if (found) {
+    form.value = formFor(found);
+    groups.value = form.value.categories.join(', ');
+    destination.value = found.account_id ?? '';
+  } else {
+    missing.value = true;
+  }
+  loading.value = false;
+});
 const saving = ref(false);
 const allowing = ref(false);
 
@@ -46,7 +66,13 @@ const target = computed(() => {
   return id ? cards.destinations.find((item) => item.account_id === id) ?? null : null;
 });
 const needsPermission = computed(() => !!target.value && !target.value.can_write);
-const canSave = computed(() => !saving.value && !blocked.value && !needsPermission.value);
+const canSave = computed(() => !saving.value && !loading.value && !missing.value && !blocked.value && !needsPermission.value);
+const providerKey = computed(() => (isNew.value ? target.value?.provider : card.value?.provider) ?? 'local');
+// Google groups are not written back, so the field would promise what is not kept.
+const showGroups = computed(() => providerKey.value !== 'google');
+const notesLabel = computed(() => (providerKey.value === 'local'
+  ? t('contacts.editor.notes')
+  : t('contacts.editor.providerNotes', { provider: t(`contacts.providers.${providerKey.value}`) })));
 
 function dismiss() {
   if (!saving.value) emit('dismiss');
@@ -99,7 +125,7 @@ function payload(): CardFields {
         street: text(item.street), city: text(item.city), region: text(item.region),
         postal_code: text(item.postal_code), country: text(item.country),
       })),
-    categories: groups.value.split(',').map((item) => item.trim()).filter(Boolean),
+    categories: showGroups.value ? groups.value.split(',').map((item) => item.trim()).filter(Boolean) : form.value.categories,
   };
 }
 
@@ -129,6 +155,8 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
     <PaneHeader :title="title" />
     <form class="editor" @submit.prevent="save">
       <ContactSyncNotice v-if="card" :card="card" @changed="emit('dismiss')" />
+      <p v-if="loading" role="status">{{ t('common.loading') }}</p>
+      <AppBanner v-if="missing" tone="danger" variant="card" :title="t('contacts.editor.notFound')" />
 
       <label v-if="isNew && cards.destinations.length">
         {{ t('contacts.editor.saveTo') }}
@@ -148,7 +176,7 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
         </template>
       </AppBanner>
 
-      <fieldset :disabled="saving || blocked">
+      <fieldset :disabled="saving || blocked || loading || missing">
         <SectionHeading :label="t('contacts.fields.display_name')" />
         <label>{{ t('contacts.add.name') }}<input v-model="form.display_name" autocomplete="name" /></label>
         <div class="row2">
@@ -222,8 +250,8 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
         </div>
         <AppButton variant="ghost" size="sm" @click="addAddress"><template #icon><AppIcon :icon="Plus" /></template>{{ t('contacts.editor.addAddress') }}</AppButton>
 
-        <label>{{ t('contacts.editor.groups') }}<input v-model="groups" :placeholder="t('contacts.editor.groupsHint')" /></label>
-        <label>{{ t('contacts.editor.notes') }}<textarea v-model="form.notes" rows="3" /></label>
+        <label v-if="showGroups">{{ t('contacts.editor.groups') }}<input v-model="groups" :placeholder="t('contacts.editor.groupsHint')" /></label>
+        <label>{{ notesLabel }}<textarea v-model="form.notes" rows="3" /></label>
       </fieldset>
 
       <div class="actions">

@@ -75,4 +75,84 @@ describe('ContactEditorDialog', () => {
     expect(wrapper.text()).toContain('me@gmail.test needs your permission');
     expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined();
   });
+
+  it('opens a saved card from the store by id and saves edits against that id', async () => {
+    setActivePinia(createPinia());
+    const store = useContactCardsStore();
+    store.save = harness.save;
+    store.cards = [{
+      id: 'card-9', provider: 'local', account_id: null, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
+      created_at: '', updated_at: '',
+      fields: {
+        display_name: 'Pat', given_name: null, family_name: null, organization: 'Initech', job_title: null,
+        birthday: null, notes: null, emails: [{ value: 'pat@example.test', kind: 'work', primary: true }],
+        phones: [{ value: '+49 1', kind: null }], addresses: [], categories: ['Team'],
+      },
+    }];
+    const wrapper = mount(ContactEditorDialog, { props: { cardId: 'card-9' }, global: { stubs: {
+      ModalShell: { template: '<section><slot /></section>' }, PaneHeader: true,
+    } } });
+    expect((wrapper.get('input[type=email]').element as HTMLInputElement).value).toBe('pat@example.test');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(harness.save.mock.calls[0]![0]).toMatchObject({ id: 'card-9', fields: { organization: 'Initech', categories: ['Team'] } });
+  });
+
+  function storeWith(provider: string, accountId: string | null) {
+    setActivePinia(createPinia());
+    const store = useContactCardsStore();
+    store.save = harness.save;
+    store.cards = [{
+      id: 'card-p', provider, account_id: accountId, sync_state: 'synced', sync_error: null, conflict: null, deleting: false,
+      created_at: '', updated_at: '',
+      fields: {
+        display_name: 'Pat', given_name: null, family_name: null, organization: null, job_title: null,
+        birthday: null, notes: 'server note', emails: [{ value: 'pat@example.test', kind: null, primary: true }],
+        phones: [], addresses: [], categories: ['Team'],
+      },
+    }];
+    return mount(ContactEditorDialog, { props: { cardId: 'card-p' }, global: { stubs: {
+      ModalShell: { template: '<section><slot /></section>' }, PaneHeader: true,
+    } } });
+  }
+
+  it('labels the notes of a provider card by where they are saved, not as personal notes', () => {
+    expect(storeWith('google', 'g1').text()).toContain('Notes (saved to Google Contacts)');
+    expect(storeWith('local', null).text()).not.toContain('saved to');
+  });
+
+  it('hides groups for a Google card, which are not written back, and keeps them on save', async () => {
+    const wrapper = storeWith('google', 'g1');
+    expect(wrapper.text()).not.toContain('Groups');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(harness.save.mock.calls[0]![0].fields.categories).toEqual(['Team']);
+    expect(storeWith('graph', 'o1').text()).toContain('Groups');
+  });
+
+  it('fetches a card that is not in the store yet and fills the form from it', async () => {
+    setActivePinia(createPinia());
+    const store = useContactCardsStore();
+    store.loadCard = vi.fn(async () => {
+      store.cards = [{
+        id: 'card-late', provider: 'local', account_id: null, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
+        created_at: '', updated_at: '',
+        fields: {
+          display_name: 'Late Loader', given_name: null, family_name: null, organization: null, job_title: null,
+          birthday: null, notes: null, emails: [{ value: 'late@example.test', kind: null, primary: true }],
+          phones: [], addresses: [], categories: [],
+        },
+      }];
+      return store.cards[0]!;
+    });
+    store.save = harness.save;
+    const wrapper = mount(ContactEditorDialog, { props: { cardId: 'card-late' }, global: { stubs: {
+      ModalShell: { template: '<section><slot /></section>' }, PaneHeader: true,
+    } } });
+    await flushPromises();
+    expect((wrapper.get('input[autocomplete=name]').element as HTMLInputElement).value).toBe('Late Loader');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(harness.save.mock.calls[0]![0].id).toBe('card-late');
+  });
 });

@@ -20,6 +20,11 @@ export async function backendListContactCards(): Promise<BackendContactCard[]> {
   return invoke<BackendContactCard[]>('list_contact_cards');
 }
 
+/** One card by id, for a profile opened before the list is loaded. */
+export async function backendGetContactCard(id: string): Promise<BackendContactCard> {
+  return invoke<BackendContactCard>('get_contact_card', { id });
+}
+
 /** Accounts that hold contacts, and whether this device may write them. */
 export async function backendListContactDestinations(): Promise<BackendContactDestination[]> {
   return invoke<BackendContactDestination[]>('list_contact_destinations');

@@ -245,7 +245,7 @@
         "vip": "Mark as VIP",
         "unvip": "Remove VIP",
         "notesHeading": "Personal notes",
-        "notesHint": "Stored in Satchel",
+        "notesHint": "Stays on this device",
         "notesPlaceholder": "For example: we are on first-name terms, prefers short check-ins…",
         "saveNote": "Save note",
         "savingNote": "Saving…",
@@ -258,7 +258,10 @@
         "deleteTitle": "Delete this contact?",
         "deleteFailed": "The contact could not be deleted: {error}",
         "edit": "Edit details",
-        "details": "Details"
+        "deleteCardConfirm": "Delete {name} with every address, phone number and detail? The whole contact is also deleted from {provider}. The mail stays.",
+        "deleteCardLocal": "Delete {name} with every address, phone number and detail from this device? The mail stays.",
+        "deleteNeedsPermission": "Satchel needs your permission to change the contacts of {email} first.",
+        "allowAndDelete": "Allow and delete"
       },
       "addressBookSettings": "Address book settings",
       "connectAddressBook": "Connect an address book",
@@ -276,7 +279,6 @@
       "noMatches": "No matching contacts",
       "noMatchesDescription": "Try a different name or email address.",
       "editor": {
-        "newTitle": "New contact",
         "editTitle": "Edit contact",
         "firstName": "First name",
         "lastName": "Last name",
@@ -308,7 +310,9 @@
         "localOnly": "This device only",
         "needsPermission": "Changing the contacts of {email} needs your permission first.",
         "allowEditing": "Allow editing",
-        "allowFailed": "Permission was not granted: {error}"
+        "allowFailed": "Permission was not granted: {error}",
+        "providerNotes": "Notes (saved to {provider})",
+        "notFound": "This contact could not be found."
       },
       "kinds": {
         "none": "No type",
@@ -325,8 +329,6 @@
         "carddav": "CardDAV"
       },
       "sync": {
-        "local": "Stored on this device only.",
-        "synced": "Synced with {provider}.",
         "pending": "Waiting to be sent to {provider}.",
         "failed": "Could not be sent to {provider}: {reason}",
         "retry": "Try again",
@@ -337,7 +339,16 @@
         "resolveFailed": "The conflict could not be settled: {error}",
         "tagPending": "Waiting to sync",
         "tagFailed": "Not synced",
-        "tagConflict": "Conflict"
+        "tagConflict": "Conflict",
+        "conflictDeleteTitle": "Changed on the server before it could be deleted",
+        "conflictDeleteBody": "{provider} has a newer version of this contact. Delete it anyway, or keep it with those changes?",
+        "deleteAnyway": "Delete anyway",
+        "keepContact": "Keep the contact",
+        "conflictDeletedTitle": "Deleted on the server",
+        "conflictDeletedBody": "This contact was deleted on {provider} after you started editing it. Restore it with your changes, or accept the deletion?",
+        "restoreMine": "Restore with my changes",
+        "acceptDeletion": "Accept the deletion",
+        "failedDelete": "Could not be deleted on {provider}: {reason}"
       },
       "fields": {
         "display_name": "Name",
@@ -366,8 +377,10 @@
         "importFailed": "The file could not be imported: {error}",
         "exported": "{count} contact exported. | {count} contacts exported.",
         "exportFailed": "The contacts could not be exported: {error}",
-        "desktopOnly": "Import and export need the desktop app."
-      }
+        "oversized": "{count} card was too large and was left out. | {count} cards were too large and were left out.",
+        "truncated": "The file holds more cards than one import takes. The rest were not read."
+      },
+      "untitled": "Unnamed contact"
     },
     "topics": {
       "title": "Topics",
@@ -852,7 +865,7 @@
         "vip": "Als VIP markieren",
         "unvip": "VIP entfernen",
         "notesHeading": "Persönliche Notizen",
-        "notesHint": "In Satchel gespeichert",
+        "notesHint": "Bleibt auf diesem Gerät",
         "notesPlaceholder": "Zum Beispiel: Wir duzen uns, bevorzugt kurze Abstimmungen …",
         "saveNote": "Notiz speichern",
         "savingNote": "Speichert …",
@@ -865,7 +878,10 @@
         "deleteTitle": "Diesen Kontakt löschen?",
         "deleteFailed": "Der Kontakt konnte nicht gelöscht werden: {error}",
         "edit": "Details bearbeiten",
-        "details": "Details"
+        "deleteCardConfirm": "{name} mit allen Adressen, Telefonnummern und Angaben löschen? Der ganze Kontakt wird auch bei {provider} gelöscht. Die E-Mails bleiben.",
+        "deleteCardLocal": "{name} mit allen Adressen, Telefonnummern und Angaben von diesem Gerät löschen? Die E-Mails bleiben.",
+        "deleteNeedsPermission": "Satchel braucht zuerst deine Erlaubnis, die Kontakte von {email} zu ändern.",
+        "allowAndDelete": "Erlauben und löschen"
       },
       "addressBookSettings": "Adressbuch-Einstellungen",
       "connectAddressBook": "Adressbuch verbinden",
@@ -883,7 +899,6 @@
       "noMatches": "Keine passenden Kontakte",
       "noMatchesDescription": "Versuche einen anderen Namen oder eine andere E-Mail-Adresse.",
       "editor": {
-        "newTitle": "Neuer Kontakt",
         "editTitle": "Kontakt bearbeiten",
         "firstName": "Vorname",
         "lastName": "Nachname",
@@ -915,7 +930,9 @@
         "localOnly": "Nur dieses Gerät",
         "needsPermission": "Um die Kontakte von {email} zu ändern, brauchen wir zuerst deine Erlaubnis.",
         "allowEditing": "Bearbeiten erlauben",
-        "allowFailed": "Die Erlaubnis wurde nicht erteilt: {error}"
+        "allowFailed": "Die Erlaubnis wurde nicht erteilt: {error}",
+        "providerNotes": "Notizen (gespeichert bei {provider})",
+        "notFound": "Dieser Kontakt wurde nicht gefunden."
       },
       "kinds": {
         "none": "Keine Art",
@@ -932,8 +949,6 @@
         "carddav": "CardDAV"
       },
       "sync": {
-        "local": "Nur auf diesem Gerät gespeichert.",
-        "synced": "Mit {provider} abgeglichen.",
         "pending": "Wartet darauf, an {provider} gesendet zu werden.",
         "failed": "Konnte nicht an {provider} gesendet werden: {reason}",
         "retry": "Erneut versuchen",
@@ -944,7 +959,16 @@
         "resolveFailed": "Der Konflikt konnte nicht gelöst werden: {error}",
         "tagPending": "Wartet auf Abgleich",
         "tagFailed": "Nicht abgeglichen",
-        "tagConflict": "Konflikt"
+        "tagConflict": "Konflikt",
+        "conflictDeleteTitle": "Auf dem Server geändert, bevor er gelöscht werden konnte",
+        "conflictDeleteBody": "{provider} hat eine neuere Fassung dieses Kontakts. Trotzdem löschen oder mit diesen Änderungen behalten?",
+        "deleteAnyway": "Trotzdem löschen",
+        "keepContact": "Kontakt behalten",
+        "conflictDeletedTitle": "Auf dem Server gelöscht",
+        "conflictDeletedBody": "Dieser Kontakt wurde auf {provider} gelöscht, nachdem du ihn zu bearbeiten begonnen hast. Mit deinen Änderungen wiederherstellen oder die Löschung übernehmen?",
+        "restoreMine": "Mit meinen Änderungen wiederherstellen",
+        "acceptDeletion": "Löschung übernehmen",
+        "failedDelete": "Konnte auf {provider} nicht gelöscht werden: {reason}"
       },
       "fields": {
         "display_name": "Name",
@@ -973,8 +997,10 @@
         "importFailed": "Die Datei konnte nicht importiert werden: {error}",
         "exported": "{count} Kontakt exportiert. | {count} Kontakte exportiert.",
         "exportFailed": "Die Kontakte konnten nicht exportiert werden: {error}",
-        "desktopOnly": "Import und Export brauchen die Desktop-App."
-      }
+        "oversized": "{count} Karte war zu groß und wurde ausgelassen. | {count} Karten waren zu groß und wurden ausgelassen.",
+        "truncated": "Die Datei enthält mehr Karten, als ein Import aufnimmt. Der Rest wurde nicht gelesen."
+      },
+      "untitled": "Kontakt ohne Namen"
     },
     "topics": {
       "title": "Themen",

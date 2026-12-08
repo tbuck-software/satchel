@@ -30,6 +30,8 @@ pub struct ContactCardDto {
     pub conflict: Option<CardFields>,
     /// changed | deleted while `sync_state` is `conflict`.
     pub conflict_kind: Option<String>,
+    /// A delete is waiting for, or contested by, the server.
+    pub deleting: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -45,6 +47,7 @@ impl From<ContactCard> for ContactCardDto {
             sync_error: card.sync_error,
             conflict: card.conflict,
             conflict_kind: card.conflict_kind,
+            deleting: card.pending_op == "delete",
             created_at: card.created_at,
             updated_at: card.updated_at,
         }

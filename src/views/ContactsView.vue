@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import ContactEditorDialog from '@/components/contacts/ContactEditorDialog.vue';
-import ContactTransferDialog from '@/components/contacts/ContactTransferDialog.vue';
 import ListRowButton from '@/components/ui/ListRowButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowDownUp, Pin, Settings, UserPlus, Users } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import Avatar from '@/components/common/Avatar.vue';
@@ -28,14 +26,22 @@ import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
 import PersonProfileSheet from '@/components/contacts/PersonProfileSheet.vue';
+import { useContactCardDelete } from '@/composables/useContactCardDelete';
 import type { Participant } from '@/types/mail';
 import { usePageListKeys } from '@/composables/usePageListKeys';
 import { transportErrorLabel } from '@/utils/transportLabels';
 import { startContactDrag } from '@/utils/contactDrag';
-import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
+import { cardPrimaryEmail, cardTitle, contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
 
+const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
+const ContactTransferDialog = defineAsyncComponent(() => import('@/components/contacts/ContactTransferDialog.vue'));
+
+/** One person: a card, or a correspondent without one. Rows are keyed by `id`, never by address. */
 interface ContactRow {
-  email: string;
+  id: string;
+  cardId: string | null;
+  /** The primary address; none for a card with only a phone number. */
+  email: string | null;
   name: string;
   context: string;
   meta: string;
@@ -43,6 +49,8 @@ interface ContactRow {
   /** Other addresses, phones and the company, so search finds the person by them. */
   searchText: string;
   syncState: string | null;
+  /** Where the card lives, shown when cards come from more than one place. */
+  account: string | null;
 }
 
 const route = useRoute();
@@ -55,28 +63,18 @@ const settings = useSettingsStore();
 const ui = useUiStore();
 const toast = useToast();
 const { ask } = useConfirm();
+const { confirmAndDelete } = useContactCardDelete();
 const addingContact = ref(false);
 const transferring = ref(false);
 const search = ref('');
 
 onMounted(() => {
   if (!addressBook.loaded) void addressBook.load();
-  void cards.load().catch((error) => console.warn('contact cards failed to load', error));
+  void cards.load();
   void cards.start();
 });
 onBeforeUnmount(() => cards.stop());
 
-/** Every address of a card points at its primary one, so a person is one row. */
-const canonicalEmail = computed(() => {
-  const map = new Map<string, string>();
-  for (const card of cards.cards) {
-    const primary = (card.fields.emails.find((item) => item.primary) ?? card.fields.emails[0])?.value.trim().toLowerCase();
-    if (!primary) continue;
-    for (const item of card.fields.emails) map.set(item.value.trim().toLowerCase(), primary);
-  }
-  return map;
-});
-const canonical = (email: string) => canonicalEmail.value.get(email) ?? email;
 const cardByEmail = computed(() => {
   const map = new Map<string, (typeof cards.cards)[number]>();
   for (const card of cards.cards) {
@@ -84,9 +82,13 @@ const cardByEmail = computed(() => {
   }
   return map;
 });
-function cardSearchText(email: string): string {
-  const fields = cardByEmail.value.get(email)?.fields;
-  if (!fields) return '';
+const rowIdFor = (email: string) => cardByEmail.value.get(email)?.id ?? `email:${email}`;
+const accountLabel = (accountId: string | null | undefined) =>
+  accountId ? cards.destinations.find((item) => item.account_id === accountId)?.email ?? null : null;
+const showAccount = computed(() => new Set(cards.cards.map((card) => card.account_id ?? '')).size > 1);
+
+function cardSearchText(card: (typeof cards.cards)[number]): string {
+  const fields = card.fields;
   return [
     ...fields.emails.map((item) => item.value),
     ...fields.phones.map((item) => item.value),
@@ -97,45 +99,70 @@ function cardSearchText(email: string): string {
 const activeSection = computed(() => resolveContactsSection(route.query.section));
 const frequentContacts = computed(() => threads.allContactSummaries);
 
-const rowsByEmail = computed(() => {
+const rowsById = computed(() => {
   const rows = new Map<string, ContactRow>();
+  const pinnedEmails = new Set(settings.pinnedContacts.map((email) => email.trim().toLowerCase()));
+
+  for (const card of cards.cards) {
+    const email = cardPrimaryEmail(card.fields);
+    const personal = email ? addressBook.byEmail.get(email)?.notes?.trim() : '';
+    rows.set(card.id, {
+      id: card.id,
+      cardId: card.id,
+      email,
+      name: cardTitle(card.fields) ?? t('contacts.untitled'),
+      context: personal || '',
+      meta: t('contacts.meta.addressBook'),
+      pinned: card.fields.emails.some((item) => pinnedEmails.has(item.value.trim().toLowerCase())),
+      searchText: cardSearchText(card),
+      syncState: card.sync_state !== 'synced' && card.sync_state !== 'local' ? card.sync_state : null,
+      account: accountLabel(card.account_id) ?? (card.account_id ? card.provider : t('contacts.editor.localOnly')),
+    });
+  }
 
   for (const contact of addressBook.contacts) {
     const email = contact.email.trim().toLowerCase();
-    if (!isContactEmail(email) || canonical(email) !== email) continue;
-    const card = cardByEmail.value.get(email);
-    rows.set(email, {
+    if (!isContactEmail(email) || (contact.card_id && cards.byId.has(contact.card_id))) continue;
+    rows.set(`email:${email}`, {
+      id: `email:${email}`,
+      cardId: null,
       email,
-      name: contactLabel(card?.fields.display_name ?? contact.display_name, email),
+      name: contactLabel(contact.display_name, email),
       context: contact.notes?.trim() || '',
       meta: t('contacts.meta.addressBook'),
-      pinned: settings.pinnedContacts.includes(email),
-      searchText: cardSearchText(email),
-      syncState: card && card.sync_state !== 'synced' && card.sync_state !== 'local' ? card.sync_state : null,
+      pinned: pinnedEmails.has(email),
+      searchText: '',
+      syncState: null,
+      account: null,
     });
   }
 
   for (const contact of frequentContacts.value) {
-    const email = canonical(contact.email.trim().toLowerCase());
+    const email = contact.email.trim().toLowerCase();
     if (!isContactEmail(email)) continue;
-    const previous = rows.get(email);
-    rows.set(email, {
+    const id = rowIdFor(email);
+    const previous = rows.get(id);
+    rows.set(id, {
+      id,
+      cardId: previous?.cardId ?? null,
+      email: previous?.email ?? email,
       searchText: previous?.searchText ?? '',
       syncState: previous?.syncState ?? null,
-      email,
+      account: previous?.account ?? null,
       name: previous?.name && previous.name !== contactFallbackName(email)
         ? previous.name
         : contactLabel(contact.name, email),
       context: previous?.context || contact.previewText,
       meta: t('contacts.meta.conversations', contact.threadCount),
-      pinned: settings.pinnedContacts.includes(email),
+      pinned: pinnedEmails.has(email) || !!previous?.pinned,
     });
   }
 
-  for (const pinnedEmail of settings.pinnedContacts) {
-    const email = pinnedEmail.trim().toLowerCase();
-    if (!isContactEmail(email) || rows.has(email)) continue;
-    rows.set(email, {
+  for (const email of pinnedEmails) {
+    if (!isContactEmail(email) || rows.has(rowIdFor(email))) continue;
+    rows.set(`email:${email}`, {
+      id: `email:${email}`,
+      cardId: null,
       email,
       name: contactFallbackName(email),
       context: '',
@@ -143,6 +170,7 @@ const rowsByEmail = computed(() => {
       pinned: true,
       searchText: '',
       syncState: null,
+      account: null,
     });
   }
 
@@ -151,28 +179,27 @@ const rowsByEmail = computed(() => {
 
 function rowsInOrder(emails: string[]): ContactRow[] {
   const seen = new Set<string>();
-  return emails.flatMap((email) => {
-    const normalized = canonical(email.trim().toLowerCase());
-    if (!normalized || seen.has(normalized)) return [];
-    seen.add(normalized);
-    const row = rowsByEmail.value.get(normalized);
+  return emails.flatMap((address) => {
+    const email = address.trim().toLowerCase();
+    const id = email ? rowIdFor(email) : '';
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const row = rowsById.value.get(id);
     return row ? [row] : [];
   });
 }
 
 const visibleContacts = computed(() => {
   if (activeSection.value === 'address-book') {
-    return rowsInOrder(addressBook.contacts.map((contact) => contact.email));
+    return [...rowsById.value.values()].filter((row) => row.cardId || addressBook.byEmail.has(row.email ?? ''));
   }
   if (activeSection.value === 'frequent') {
     return rowsInOrder(frequentContacts.value.map((contact) => contact.email));
   }
   if (activeSection.value === 'pinned') {
-    return rowsInOrder(settings.pinnedContacts);
+    return [...rowsById.value.values()].filter((row) => row.pinned);
   }
-  return [...rowsByEmail.value.values()].sort((left, right) =>
-    left.name.localeCompare(right.name, locale.value, { sensitivity: 'base' }),
-  );
+  return [...rowsById.value.values()];
 });
 
 // "All" mixes the address book and correspondents; the source only says
@@ -184,7 +211,7 @@ const showSource = computed(() =>
 const contactGroups = computed(() => {
   const query = search.value.trim().toLocaleLowerCase(locale.value);
   const contacts = visibleContacts.value
-    .filter((contact) => [contact.name, contact.email, contact.context, contact.searchText]
+    .filter((contact) => [contact.name, contact.email ?? '', contact.context, contact.searchText]
       .some((value) => value.toLocaleLowerCase(locale.value).includes(query)))
     .sort((left, right) => left.name.localeCompare(right.name, locale.value, { sensitivity: 'base' }));
   const groups = new Map<string, ContactRow[]>();
@@ -224,14 +251,27 @@ const sectionCopy = computed<Record<ContactsSection, { title: string; subtitle: 
 
 const currentCopy = computed(() => sectionCopy.value[activeSection.value]);
 
-function openContact(email: string) {
-  threads.openContact(email);
+function openContact(row: ContactRow) {
+  // A card with only a phone number has no mail to show.
+  if (!row.email) {
+    openProfile(row.id);
+    return;
+  }
+  threads.openContact(row.email);
   void router.push({ name: 'inbox' });
 }
 
-/** Same confirmation and wording as the profile sheet; only a stored contact can go. */
-async function deleteContact(email: string) {
-  if (!addressBook.byEmail.has(email.trim().toLowerCase())) return;
+/** A card goes whole, from its provider too; a correspondent row only loses its stored contact. */
+async function deleteRow(id: string) {
+  const row = rowsById.value.get(id);
+  if (!row) return;
+  const card = row.cardId ? cards.byId.get(row.cardId) : null;
+  if (card) {
+    await confirmAndDelete(card);
+    return;
+  }
+  const email = row.email;
+  if (!email || !addressBook.byEmail.has(email)) return;
   const confirmed = await ask({
     title: t('contacts.profile.deleteTitle'),
     body: t('contacts.profile.deleteConfirm', { email }),
@@ -252,24 +292,32 @@ function syncTag(state: string): string {
   return t('contacts.sync.tagPending');
 }
 
+function retryLoad() {
+  void Promise.all([addressBook.load(), cards.load()]);
+}
+
 const scrollRef = ref<HTMLElement | null>(null);
 const profilePerson = ref<Participant | null>(null);
+const profileCardId = ref<string | null>(null);
 /** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
 let profileOpener: HTMLElement | null = null;
-function openProfile(email: string) {
-  const contact = contactGroups.value.flatMap((group) => group.contacts).find((item) => item.email === email);
+function openProfile(id: string) {
+  const row = rowsById.value.get(id);
+  if (!row) return;
   profileOpener = document.activeElement as HTMLElement | null;
-  profilePerson.value = { name: contact?.name ?? '', email };
+  profilePerson.value = { name: row.name, email: row.email ?? '' };
+  profileCardId.value = row.cardId;
   // The sheet does not trap focus; without this the next key still lands on the row behind it.
   void nextTick(() => document.querySelector<HTMLElement>('.person-profile button')?.focus());
 }
 function closeProfile() {
   profilePerson.value = null;
+  profileCardId.value = null;
   const opener = profileOpener;
   profileOpener = null;
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
-usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => void deleteContact(email) });
+usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void deleteRow(id) });
 </script>
 
 <template>
@@ -327,19 +375,20 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
           <ListRowButton
             v-for="contact in group.contacts"
             class="contact-row"
-            :key="contact.email"
-            :data-page-row="contact.email"
-            :title="[contact.name, contact.email, contact.context].filter(Boolean).join('\n')"
-            :draggable="!ui.isMobile"
-            @dragstart="startContactDrag($event, [{ email: contact.email, name: contact.name }])"
-            @click="openContact(contact.email)"
+            :key="contact.id"
+            :data-page-row="contact.id"
+            :title="[contact.name, contact.email, contact.account, contact.context].filter(Boolean).join('\n')"
+            :draggable="!ui.isMobile && !!contact.email"
+            @dragstart="contact.email && startContactDrag($event, [{ email: contact.email, name: contact.name }])"
+            @click="openContact(contact)"
           >
             <Avatar :name="contact.name" :email="contact.email" :size="36" />
             <span class="copy">
               <strong>{{ contact.name }}</strong>
-              <span class="contact-email">{{ contact.email }}</span>
+              <span class="contact-email">{{ contact.email ?? contact.searchText }}</span>
             </span>
-            <span v-if="contact.pinned || showSource || contact.syncState" class="row-meta">
+            <span v-if="contact.pinned || showSource || contact.syncState || (showAccount && contact.account)" class="row-meta">
+              <span v-if="showAccount && contact.account" class="source-tag">{{ contact.account }}</span>
               <span v-if="contact.syncState" class="source-tag source-tag--state">{{ syncTag(contact.syncState) }}</span>
               <span v-if="contact.pinned" :aria-label="t('nav.contactPinned')">
                 <AppIcon size="sm" :icon="Pin" />
@@ -352,11 +401,11 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
       <!-- A failed query leaves the list empty. Without this branch the empty
            state claims the address book was never imported. -->
       <ErrorState
-        v-else-if="addressBook.error"
+        v-else-if="addressBook.error || cards.error"
         :title="$t('contacts.loadFailed')"
-        :detail="backendErrorLabel(addressBook.error)"
-        :busy="addressBook.loading"
-        @retry="addressBook.load()"
+        :detail="backendErrorLabel(addressBook.error ?? cards.error)"
+        :busy="addressBook.loading || cards.loading"
+        @retry="retryLoad()"
       />
       <EmptyState
         v-else-if="search.trim() && !addressBook.loading"
@@ -381,6 +430,7 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (email) => vo
       v-if="profilePerson"
       open
       :person="profilePerson"
+      :card-id="profileCardId"
       @dismiss="closeProfile"
       @navigate="profilePerson = null"
     />

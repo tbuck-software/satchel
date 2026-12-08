@@ -6,6 +6,7 @@ import {
   backendCommandsAvailable,
   backendDeleteContactCard,
   backendExportContacts,
+  backendGetContactCard,
   backendImportContactsVcard,
   backendListContactCards,
   backendListContactDestinations,
@@ -20,6 +21,7 @@ import {
   type ContactExportFormat,
 } from '@/services/backend';
 import { useAccountsStore } from '@/stores/accounts';
+import { useConnectionStore } from '@/stores/connection';
 import { useContactsStore } from '@/stores/contacts';
 
 export type { ContactExportFormat };
@@ -35,18 +37,56 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   const cards = ref<BackendContactCard[]>([]);
   const destinations = ref<BackendContactDestination[]>([]);
   const loaded = ref(false);
+  const loading = ref(false);
+  const error = ref<unknown>(null);
 
   const byId = computed(() => new Map(cards.value.map((card) => [card.id, card])));
 
+  /** A failed read is kept and reported, so the view can offer a retry instead of looking empty. */
   async function load() {
     if (!backendCommandsAvailable()) {
       loaded.value = true;
       return;
     }
-    const [list, accounts] = await Promise.all([backendListContactCards(), backendListContactDestinations()]);
-    cards.value = list;
-    destinations.value = accounts;
-    loaded.value = true;
+    loading.value = true;
+    try {
+      const [list, accounts] = await Promise.all([backendListContactCards(), backendListContactDestinations()]);
+      cards.value = list;
+      destinations.value = accounts;
+      loaded.value = true;
+      error.value = null;
+      useConnectionStore().clearBackendError('contactCards');
+    } catch (cause) {
+      error.value = cause;
+      useConnectionStore().reportBackendError('contactCards', cause);
+    } finally {
+      loading.value = false;
+    }
+    scheduleSettle();
+  }
+
+  /** One card by id; the list may not be loaded when a profile opens from a message. */
+  async function loadCard(id: string): Promise<BackendContactCard | null> {
+    const known = byId.value.get(id);
+    if (known || !backendCommandsAvailable()) return known ?? null;
+    try {
+      const card = await backendGetContactCard(id);
+      if (!byId.value.has(id)) cards.value = [...cards.value, card];
+      return card;
+    } catch (cause) {
+      console.warn('contact card failed to load', cause);
+      return null;
+    }
+  }
+
+  // The queue settles a write after the fact. Events cover the desktop; a
+  // pending card also polls, so a missed event never leaves it pending.
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  function scheduleSettle() {
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = null;
+    if (!cards.value.some((card) => card.sync_state === 'pending')) return;
+    settleTimer = setTimeout(() => { settleTimer = null; void load(); }, 2000);
   }
 
   async function refreshDestinations() {
@@ -131,13 +171,15 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   }
   function stop() {
     generation += 1;
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = null;
     unlisten?.();
     unlisten = null;
   }
 
   return {
-    cards, destinations, loaded, byId,
-    load, reload, refreshDestinations, save, remove, resolveConflict, retry, allowWriting,
+    cards, destinations, loaded, loading, error, byId,
+    load, loadCard, reload, refreshDestinations, save, remove, resolveConflict, retry, allowWriting,
     importFile, exportFile, start, stop,
   };
 });

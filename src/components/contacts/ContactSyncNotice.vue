@@ -38,6 +38,32 @@ const differing = computed(() => {
   return names;
 });
 
+/** What the user is asked, by what changed on the server and what they did here. */
+const copy = computed(() => {
+  if (props.card.deleting) {
+    return {
+      title: t('contacts.sync.conflictDeleteTitle'),
+      body: t('contacts.sync.conflictDeleteBody', { provider: provider.value }),
+      keep: t('contacts.sync.deleteAnyway'),
+      take: t('contacts.sync.keepContact'),
+    };
+  }
+  if (props.card.conflict_kind === 'deleted') {
+    return {
+      title: t('contacts.sync.conflictDeletedTitle'),
+      body: t('contacts.sync.conflictDeletedBody', { provider: provider.value }),
+      keep: t('contacts.sync.restoreMine'),
+      take: t('contacts.sync.acceptDeletion'),
+    };
+  }
+  return {
+    title: t('contacts.sync.conflictTitle'),
+    body: t('contacts.sync.conflictBody', { fields: differing.value.join(', ') }),
+    keep: t('contacts.sync.keepMine'),
+    take: t('contacts.sync.useTheirs'),
+  };
+});
+
 async function run(action: () => Promise<unknown>) {
   busy.value = true;
   try {
@@ -56,15 +82,15 @@ async function run(action: () => Promise<unknown>) {
     v-if="card.sync_state === 'conflict'"
     tone="warning"
     variant="card"
-    :title="t('contacts.sync.conflictTitle')"
-    :detail="t('contacts.sync.conflictBody', { fields: differing.join(', ') })"
+    :title="copy.title"
+    :detail="copy.body"
   >
     <template #actions>
       <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.resolveConflict(card.id, true))">
-        {{ t('contacts.sync.keepMine') }}
+        {{ copy.keep }}
       </AppButton>
       <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.resolveConflict(card.id, false))">
-        {{ t('contacts.sync.useTheirs') }}
+        {{ copy.take }}
       </AppButton>
     </template>
   </AppBanner>
@@ -72,7 +98,7 @@ async function run(action: () => Promise<unknown>) {
     v-else-if="card.sync_state === 'failed'"
     tone="danger"
     variant="card"
-    :title="t('contacts.sync.failed', { provider, reason: card.sync_error ? backendErrorLabel(card.sync_error) : '' })"
+    :title="t(card.deleting ? 'contacts.sync.failedDelete' : 'contacts.sync.failed', { provider, reason: card.sync_error ? backendErrorLabel(card.sync_error) : '' })"
   >
     <template #actions>
       <AppButton size="sm" variant="secondary" :disabled="busy" @click="run(() => cards.retry(card.id))">

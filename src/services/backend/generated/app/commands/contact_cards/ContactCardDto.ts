@@ -18,6 +18,10 @@ export type ContactCardDto = {
      * changed | deleted while `sync_state` is `conflict`.
      */
     conflict_kind?: string | null;
+    /**
+     * A delete is waiting for, or contested by, the server.
+     */
+    deleting: boolean;
     created_at: string;
     updated_at: string;
 };

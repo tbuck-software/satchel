@@ -1,8 +1,15 @@
 /*
  * Mock of the contact-card commands. It follows the Rust rules: one primary
  * address, an address belongs to one card, every card address is a row of the
- * address table, and a provider-backed card needs the write grant. The queue
- * is not simulated, so a write reaches the provider at once (`synced`).
+ * address table, a provider-backed card needs the write grant, and a card's
+ * personal note stays on its address rows.
+ *
+ * The queue is simulated: a provider write stays `pending` for two list reads,
+ * then the fake server answers. A name containing `[conflict]`, `[gone]` or
+ * `[failed]` makes the first answer a changed-on-server conflict, a
+ * deleted-on-server conflict or a rejection; deleting a card named
+ * `[changed]` is contested. Each token fires once, so resolving or retrying
+ * then succeeds, like the real queue.
  */
 import type {
   BackendContact,
@@ -71,9 +78,16 @@ function label(fields: CardFields): string | null {
   return fields.display_name || [fields.given_name, fields.family_name].filter(Boolean).join(' ') || null;
 }
 
+const FAILURE_KEY = 'backend.errors.contactWriteFailed';
+const SETTLE_AFTER = 2;
+
 export function createContactCardHandlers(env: ContactCardMockEnv) {
   const cards: BackendContactCard[] = [];
   let sequence = 0;
+  /** Writes the fake queue has not answered yet, with the list reads they wait for. */
+  const waiting = new Map<string, { op: 'upsert' | 'delete'; ticks: number }>();
+  /** Cards whose one-off server answer (see the header) has been given. */
+  const spent = new Set<string>();
 
   function target(accountId: string): { provider: string; canWrite: boolean } | null {
     const account = env.accounts().find((item) => item.id === accountId);
@@ -97,14 +111,13 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       const row = env.contacts.find((contact) => contact.email === email.value);
       if (row) {
         row.display_name = label(card.fields) ?? row.display_name;
-        row.notes = card.fields.notes ?? null;
         row.card_id = card.id;
         row.updated_at = now;
       } else {
         env.contacts.push({
           id: `contact-${email.value}`, email: email.value, display_name: label(card.fields), avatar_url: null,
           avatar_source: null, avatar_locked: 0, avatar_updated_at: null, frequency: 0, last_contacted: null,
-          notes: card.fields.notes ?? null, card_id: card.id, created_at: now, updated_at: now,
+          notes: null, card_id: card.id, created_at: now, updated_at: now,
         });
       }
       linked.add(email.value);
@@ -114,14 +127,83 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     }
   }
 
-  function remove(card: BackendContactCard) {
+  function drop(card: BackendContactCard) {
+    waiting.delete(card.id);
     for (let index = env.contacts.length - 1; index >= 0; index -= 1) {
       const row = env.contacts[index]!;
       if (row.card_id !== card.id) continue;
-      if (row.frequency === 0 && !row.last_contacted) env.contacts.splice(index, 1);
+      if (row.frequency === 0 && !row.last_contacted && !row.notes) env.contacts.splice(index, 1);
       else row.card_id = null;
     }
     cards.splice(cards.indexOf(card), 1);
+  }
+
+  const hasToken = (card: BackendContactCard, token: string) =>
+    !spent.has(card.id) && (card.fields.display_name ?? '').includes(token);
+
+  function serverCopy(card: BackendContactCard) {
+    const name = (card.fields.display_name ?? '').replace(/\s*\[\w+\]/g, '');
+    return { ...structuredClone(card.fields), display_name: `${name} (server)`, organization: 'Server Corp' };
+  }
+
+  /** What the fake server answers to the oldest waiting write of a card. */
+  function answer(card: BackendContactCard, op: 'upsert' | 'delete') {
+    waiting.delete(card.id);
+    if (op === 'delete') {
+      if (hasToken(card, '[changed]')) {
+        spent.add(card.id);
+        card.sync_state = 'conflict';
+        card.conflict_kind = 'changed';
+        card.conflict = serverCopy(card);
+        return;
+      }
+      drop(card);
+      return;
+    }
+    if (hasToken(card, '[failed]')) {
+      spent.add(card.id);
+      card.sync_state = 'failed';
+      card.sync_error = FAILURE_KEY;
+    } else if (hasToken(card, '[gone]')) {
+      spent.add(card.id);
+      card.sync_state = 'conflict';
+      card.conflict_kind = 'deleted';
+      card.conflict = null;
+    } else if (hasToken(card, '[conflict]')) {
+      spent.add(card.id);
+      card.sync_state = 'conflict';
+      card.conflict_kind = 'changed';
+      card.conflict = serverCopy(card);
+    } else {
+      card.sync_state = 'synced';
+    }
+  }
+
+  /** One list read passes: writes that have waited long enough are answered. */
+  function tick() {
+    for (const [id, entry] of [...waiting]) {
+      const card = cards.find((item) => item.id === id);
+      if (!card) { waiting.delete(id); continue; }
+      entry.ticks -= 1;
+      if (entry.ticks <= 0) answer(card, entry.op);
+    }
+  }
+
+  function queue(card: BackendContactCard, op: 'upsert' | 'delete') {
+    card.sync_state = 'pending';
+    card.sync_error = null;
+    card.conflict = null;
+    card.conflict_kind = null;
+    card.deleting = op === 'delete';
+    waiting.set(card.id, { op, ticks: SETTLE_AFTER });
+  }
+
+  function remove(card: BackendContactCard) {
+    if (!card.account_id) {
+      drop(card);
+      return;
+    }
+    queue(card, 'delete');
   }
 
   function find(id: string): BackendContactCard {
@@ -146,12 +228,12 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     }
     const card: BackendContactCard = existing ?? {
       id: `card-${++sequence}`, account_id: accountId, provider, fields, sync_state: 'local',
-      sync_error: null, conflict: null, created_at: now, updated_at: now,
+      sync_error: null, conflict: null, conflict_kind: null, deleting: false, created_at: now, updated_at: now,
     };
     const before = { ...card, fields: card.fields };
     card.fields = fields;
     card.updated_at = now;
-    card.sync_state = accountId ? 'synced' : 'local';
+    card.sync_state = 'local';
     try {
       link(card);
     } catch (error) {
@@ -159,6 +241,29 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       throw error;
     }
     if (!existing) cards.push(card);
+    if (accountId) queue(card, 'upsert');
+    return structuredClone(card);
+  }
+
+  function resolve(card: BackendContactCard, keepLocal: boolean): BackendContactCard {
+    if (card.sync_state !== 'conflict') return structuredClone(card);
+    const kind = card.conflict_kind;
+    const deleting = card.deleting === true;
+    const theirs = card.conflict;
+    if (keepLocal) {
+      queue(card, deleting ? 'delete' : 'upsert');
+    } else if (kind === 'deleted' || (deleting && !theirs)) {
+      const copy = structuredClone(card);
+      drop(card);
+      return copy;
+    } else {
+      card.fields = theirs ?? card.fields;
+      card.conflict = null;
+      card.conflict_kind = null;
+      card.deleting = false;
+      card.sync_state = 'synced';
+      link(card);
+    }
     return structuredClone(card);
   }
 
@@ -167,7 +272,11 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     save,
     deleteCard: (id: string) => remove(find(id)),
     handlers: {
-      list_contact_cards: () => structuredClone(cards),
+      list_contact_cards: () => {
+        tick();
+        return structuredClone(cards.filter((card) => !(card.deleting && card.sync_state === 'pending')));
+      },
+      get_contact_card: ({ id }: { id?: unknown }) => structuredClone(find(String(id))),
       list_contact_destinations: (): BackendContactDestination[] => env.accounts().flatMap((account) => {
         const destination = target(account.id);
         return destination
@@ -176,14 +285,25 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       }),
       save_contact_card: ({ input }: { input?: unknown }) =>
         save(input as { id?: string | null; account_id?: string | null; fields: CardFields }),
-      delete_contact_card: ({ id }: { id?: unknown }) => remove(find(String(id))),
-      resolve_contact_card_conflict: ({ id }: { id?: unknown }) => structuredClone(find(String(id))),
-      retry_contact_card: ({ id }: { id?: unknown }) => structuredClone(find(String(id))),
+      delete_contact_card: ({ id }: { id?: unknown }) => {
+        const card = find(String(id));
+        const destination = card.account_id ? target(card.account_id) : null;
+        if (destination && !destination.canWrite) throw new Error(WRITE_KEY);
+        if (card.account_id && card.sync_state === 'conflict') throw new Error('backend.errors.contactConflictUnresolved');
+        remove(card);
+      },
+      resolve_contact_card_conflict: ({ id, keepLocal }: { id?: unknown; keepLocal?: unknown }) =>
+        resolve(find(String(id)), keepLocal === true),
+      retry_contact_card: ({ id }: { id?: unknown }) => {
+        const card = find(String(id));
+        if (card.sync_state === 'failed') queue(card, card.deleting ? 'delete' : 'upsert');
+        return structuredClone(card);
+      },
       choose_open_file: () => '/mock/contacts.vcf',
       choose_save_path: ({ suggestedName }: { suggestedName?: unknown }) => `/mock/${String(suggestedName ?? 'export')}`,
       // The mock has no file system: an import brings two fixed cards.
       import_contacts_vcard: ({ accountId }: { accountId?: unknown }) => {
-        const result = { imported: 0, skipped: 0, failed: 0 };
+        const result = { imported: 0, skipped: 0, failed: 0, oversized: 0, truncated: false };
         for (const [name, email] of [['Imported Alex', 'alex.import@example.test'], ['Imported Sam', 'sam.import@example.test']]) {
           try {
             save({

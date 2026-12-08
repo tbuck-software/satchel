@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useContactCardsStore, type ContactExportFormat } from '@/stores/contactCards';
 import { useUiStore } from '@/stores/ui';
@@ -9,6 +9,7 @@ import ModalShell from '@/components/ui/ModalShell.vue';
 import PaneHeader from '@/components/ui/PaneHeader.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
+import AppBanner from '@/components/ui/AppBanner.vue';
 
 const emit = defineEmits<{ dismiss: [] }>();
 const { t } = useI18n();
@@ -19,7 +20,24 @@ const toast = useToast();
 const importTo = ref('');
 const format = ref<ContactExportFormat>('vcard3');
 const busy = ref(false);
-const result = ref('');
+const result = ref<string[]>([]);
+const allowing = ref(false);
+
+const target = computed(() => cards.destinations.find((item) => item.account_id === importTo.value) ?? null);
+const needsPermission = computed(() => !!target.value && !target.value.can_write);
+
+/** The first write into an account asks for its grant, as the editor does. */
+async function allow() {
+  if (!target.value || allowing.value) return;
+  allowing.value = true;
+  try {
+    await cards.allowWriting(target.value.account_id);
+  } catch (cause) {
+    toast.error(t('contacts.editor.allowFailed', { error: backendErrorLabel(cause) }));
+  } finally {
+    allowing.value = false;
+  }
+}
 
 function dismiss() {
   if (!busy.value) emit('dismiss');
@@ -28,10 +46,14 @@ onBeforeUnmount(ui.registerOverlay({ isOpen: () => true, dismiss }));
 
 async function importFile() {
   busy.value = true;
-  result.value = '';
+  result.value = [];
   try {
     const outcome = await cards.importFile(importTo.value || null, { filterName: t('contacts.transfer.vcardType') });
-    if (outcome) result.value = t('contacts.transfer.imported', outcome);
+    if (outcome) {
+      result.value = [t('contacts.transfer.imported', outcome)];
+      if (outcome.oversized) result.value.push(t('contacts.transfer.oversized', { count: outcome.oversized }, outcome.oversized));
+      if (outcome.truncated) result.value.push(t('contacts.transfer.truncated'));
+    }
   } catch (cause) {
     toast.error(t('contacts.transfer.importFailed', { error: backendErrorLabel(cause) }));
   } finally {
@@ -41,11 +63,11 @@ async function importFile() {
 
 async function exportFile() {
   busy.value = true;
-  result.value = '';
+  result.value = [];
   try {
     const name = format.value === 'csv' ? t('contacts.transfer.csvType') : t('contacts.transfer.vcardType');
     const outcome = await cards.exportFile(format.value, name);
-    if (outcome) result.value = t('contacts.transfer.exported', { count: outcome.count }, outcome.count);
+    if (outcome) result.value = [t('contacts.transfer.exported', { count: outcome.count }, outcome.count)];
   } catch (cause) {
     toast.error(t('contacts.transfer.exportFailed', { error: backendErrorLabel(cause) }));
   } finally {
@@ -67,7 +89,17 @@ async function exportFile() {
           <option v-for="item in cards.destinations" :key="item.account_id" :value="item.account_id">{{ item.email }}</option>
         </select>
       </label>
-      <AppButton variant="secondary" :disabled="busy" @click="importFile">{{ t('contacts.transfer.import') }}</AppButton>
+      <AppBanner
+        v-if="needsPermission && target"
+        tone="warning"
+        variant="card"
+        :title="t('contacts.editor.needsPermission', { email: target.email })"
+      >
+        <template #actions>
+          <AppButton size="sm" variant="secondary" :disabled="allowing" @click="allow">{{ t('contacts.editor.allowEditing') }}</AppButton>
+        </template>
+      </AppBanner>
+      <AppButton variant="secondary" :disabled="busy || needsPermission" @click="importFile">{{ t('contacts.transfer.import') }}</AppButton>
 
       <SectionHeading :label="t('contacts.transfer.export')" />
       <p>{{ t('contacts.transfer.exportHint') }}</p>
@@ -81,7 +113,9 @@ async function exportFile() {
       </label>
       <AppButton variant="secondary" :disabled="busy" @click="exportFile">{{ t('contacts.transfer.export') }}</AppButton>
 
-      <p v-if="result" role="status" class="result">{{ result }}</p>
+      <div v-if="result.length" role="status" class="result">
+        <p v-for="line in result" :key="line">{{ line }}</p>
+      </div>
       <div class="actions">
         <AppButton variant="ghost" :disabled="busy" @click="dismiss">{{ t('common.close') }}</AppButton>
       </div>
@@ -116,7 +150,8 @@ select {
   color: var(--text-primary);
   font: inherit;
 }
-.result { color: var(--text-primary); }
+.result { display: grid; gap: var(--space-xs); }
+.result p { color: var(--text-primary); }
 .actions {
   display: flex;
   justify-content: flex-end;
