@@ -36,6 +36,17 @@ describe('mock feeds and webhooks', () => {
     expect(await ids('inbox')).toEqual([]);
   });
 
+  it('previews and subscribes to a valid feed that has no articles yet', async () => {
+    const { sendCommand } = await import('./mock');
+    const preview = await sendCommand<{ items: unknown[]; feed_url: string }>('preview_feed', { url: 'https://quiet.example.test/feed.xml' });
+    expect(preview.items).toEqual([]);
+    const feed = await sendCommand<BackendSource>('create_source', {
+      input: { name: 'Quiet', kind: 'rss', identity: preview.feed_url, config: {} },
+    });
+    expect(feed.item_count).toBe(0);
+    expect(await sendCommand<number>('poll_source', { sourceId: feed.id })).toBe(0);
+  });
+
   it('refuses a webhook filter with a blank entry and stores the folder list', async () => {
     const { sendCommand } = await import('./mock');
     const base = { url: 'https://hooks.example.test/in', events: ['message.received'], enabled: true };

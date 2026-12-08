@@ -714,7 +714,8 @@ function feedAccount(id: string): Account | undefined {
 function mockIngestFeedItem(accountId: string, index: number): boolean {
   const account = feedAccount(accountId);
   const state = feedStates.get(accountId);
-  if (!account || !state || index >= FEED_ARTICLES.length) return false;
+  // A host with "quiet" in its name serves a valid feed with no entries yet.
+  if (!account || !state || index >= FEED_ARTICLES.length || feedHost(account.email).includes('quiet')) return false;
   const title = FEED_ARTICLES[index]!;
   const when = new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString();
   const threadId = `th-${accountId}-${index}`;
@@ -782,7 +783,7 @@ function mockFeedPreview(url: string): BackendFeedPreview {
   return {
     feed_url: isFeed ? url : `${new URL(url).origin}/feed.xml`,
     title: `${host} blog`,
-    items: FEED_ARTICLES.slice(0, 5).map((title, index) => ({
+    items: (host.includes('quiet') ? [] : FEED_ARTICLES.slice(0, 5)).map((title, index) => ({
       title, url: `${new URL(url).origin}/posts/${index + 1}`,
       published: new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString(),
     })),
