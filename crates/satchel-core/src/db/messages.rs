@@ -10,6 +10,7 @@ use crate::utils::mime::{decode_mime_encoded_words, repair_likely_utf8_mojibake}
 
 mod reads;
 mod search_expr;
+mod search_pred;
 mod sent;
 mod signatures;
 
@@ -17,7 +18,8 @@ pub use reads::{
     MessagePreviewRecord, MessageReadError, MessageReadRecord, MessageReadRepository,
     MessageSourceRecord, UnsubscribeHeaders,
 };
-pub use search_expr::{remote_search_query, RemoteDialect};
+use search_pred::{parse_search_query, push_branch_filters, uses_cc, ParsedSearchQuery, Pred};
+pub use search_pred::{remote_search_query, RemoteAccount, RemoteDialect};
 pub use sent::{
     ReplyThreadContext, SentAttachmentMetadata, SentMessageError, SentMessageRecord,
     SentMessageRepository, SentMessageWriteRequest,
@@ -76,88 +78,6 @@ pub struct SearchCursor {
     pub date: String,
     /// Thread id breaks ties after the best matching message is selected.
     pub id: String,
-}
-
-#[derive(Debug, Default)]
-struct ParsedSearchQuery {
-    text_terms: Vec<String>,
-    /// `-term` tokens: hits matching any of these are excluded. Unbounded on
-    /// their own, so they neither constrain (`has_filters`) nor fill an
-    /// otherwise empty query (`is_empty`).
-    excluded_terms: Vec<String>,
-    from: Option<String>,
-    to: Option<String>,
-    cc: Option<String>,
-    subject: Option<String>,
-    in_state: Option<String>,
-    has_attachment: bool,
-    is_unread: bool,
-    is_starred: bool,
-    before: Option<String>,
-    after: Option<String>,
-    /// `account:` — matched against the account's address and name.
-    account: Option<String>,
-    /// `filename:` — attachment name, `*`/`?` wildcards.
-    filename: Option<String>,
-    /// `larger:`/`smaller:` — bytes, compared with the stored message size.
-    larger: Option<i64>,
-    smaller: Option<i64>,
-    is_read: bool,
-    /// `is:done` / `is:snoozed`: thread workflow states.
-    workflow_is: Vec<String>,
-    /// Operators that were recognized but ignored (unknown or invalid value).
-    /// Not a constraint — deliberately absent from `has_filters`/`is_empty`.
-    warnings: Vec<SearchWarningDto>,
-}
-
-impl ParsedSearchQuery {
-    /// True when at least one operator constrains the result set, independent
-    /// of free-text terms.
-    fn has_filters(&self) -> bool {
-        self.from.is_some()
-            || self.to.is_some()
-            || self.cc.is_some()
-            || self.subject.is_some()
-            || self.in_state.is_some()
-            || self.before.is_some()
-            || self.after.is_some()
-            || self.has_attachment
-            || self.is_unread
-            || self.is_starred
-            || self.has_extra_filters()
-    }
-
-    /// Operators beyond the original set; none of them is a thread flag.
-    fn has_extra_filters(&self) -> bool {
-        self.account.is_some()
-            || self.filename.is_some()
-            || self.larger.is_some()
-            || self.smaller.is_some()
-            || self.is_read
-            || !self.workflow_is.is_empty()
-    }
-
-    /// True when the user typed nothing that constrains the result set — e.g.
-    /// only whitespace, or a bare `from:` with no value.
-    fn is_empty(&self) -> bool {
-        self.text_terms.is_empty() && !self.has_filters()
-    }
-
-    /// Flag-only searches can start from the much smaller thread projection.
-    /// Keeping this deliberately narrow avoids changing the semantics of
-    /// message-level operators such as `from:` or `before:`.
-    fn has_only_thread_flags(&self) -> bool {
-        (self.has_attachment || self.is_unread || self.is_starred)
-            && self.from.is_none()
-            && self.to.is_none()
-            && self.cc.is_none()
-            && self.subject.is_none()
-            && self.in_state.is_none()
-            && self.before.is_none()
-            && self.after.is_none()
-            && !self.has_extra_filters()
-            && self.excluded_terms.is_empty()
-    }
 }
 
 /// Marker bytes wrapped around matched terms in `MessageSearchHitDto::snippet`.
@@ -277,7 +197,7 @@ impl<'a> MessageSearchRepository<'a> {
             ids.push_bind(id);
         }
         query.push(")");
-        let cc_index_ready = !branches.iter().any(|b| b.cc.is_some())
+        let cc_index_ready = !branches.iter().any(uses_cc)
             || !data_repairs::is_pending(self.pool, &data_repairs::CC_INDEX).await?;
         if any_of {
             push_account_scope(&mut query, Some(account_id));
@@ -297,6 +217,22 @@ impl<'a> MessageSearchRepository<'a> {
         &self,
         input: &SearchQuery,
     ) -> Result<MessageSearchResponseDto, MessageSearchError> {
+        Ok(self.search_impl(input, false).await?.0)
+    }
+
+    /// SQLite's plan for the general (non-fast-path) query of `input`, for
+    /// tests and diagnostics. Fast paths are skipped; text-only queries are
+    /// planned as their ranked FTS form.
+    pub async fn explain(&self, input: &SearchQuery) -> Result<Vec<String>, MessageSearchError> {
+        Ok(self.search_impl(input, true).await?.1)
+    }
+
+    async fn search_impl(
+        &self,
+        input: &SearchQuery,
+        explain: bool,
+    ) -> Result<(MessageSearchResponseDto, Vec<String>), MessageSearchError> {
+        let prefix = if explain { "EXPLAIN QUERY PLAN " } else { "" };
         let pool = self.pool;
         let started_at = Instant::now();
         let expansion = search_expr::expand_search_query(&input.query);
@@ -338,14 +274,26 @@ impl<'a> MessageSearchRepository<'a> {
         // mailbox, which reads like a broken search rather than "type something".
         // Warnings still go out: `in:xyz` alone must explain why nothing happens.
         if !any_of && parsed.is_empty() {
-            return Ok(empty(&parsed));
+            return Ok((empty(&parsed), Vec::new()));
         }
 
-        let fts_match = build_fts_query(&parsed.text_terms, true);
+        let mut fts_match = build_fts_query(&parsed.text_terms, true);
+        // Alternatives of free text only (`invoice OR receipt`) stay on the
+        // ranked FTS path as one MATCH expression.
+        let any_of = if any_of && branches.iter().all(is_text_only) {
+            fts_match = branches
+                .iter()
+                .map(|branch| format!("({})", build_fts_query(&branch.text_terms, true)))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            false
+        } else {
+            any_of
+        };
         if !any_of && fts_match.is_empty() && !parsed.has_filters() {
             // Punctuation-only terms tokenize to nothing; without operators there
             // is no constraint left to search with.
-            return Ok(empty(&parsed));
+            return Ok((empty(&parsed), Vec::new()));
         }
 
         // A list scope that says nothing a thread could fail is no scope.
@@ -370,17 +318,21 @@ impl<'a> MessageSearchRepository<'a> {
         // and message loads behind them.
         let _slot = SEARCH_SLOT.lock().await;
 
-        if fts_match.is_empty() && parsed.has_only_thread_flags() {
+        if !explain && fts_match.is_empty() && parsed.has_only_thread_flags() {
             let hits = search_thread_flag_hits(pool, input, &parsed, list.as_ref()).await?;
             log_perf(
                 "search_message_hits",
                 started_at,
                 format!("terms=0 rows={} fast=thread_flags", hits.len()),
             );
-            return Ok(search_page(hits, parsed.warnings, input));
+            return Ok((search_page(hits, parsed.warnings, input), Vec::new()));
         }
 
-        if !fts_match.is_empty() && !parsed.has_filters() && parsed.excluded_terms.is_empty() {
+        if !explain
+            && !fts_match.is_empty()
+            && !parsed.has_filters()
+            && parsed.excluded_terms.is_empty()
+        {
             let (hits, cutoff) =
                 search_unfiltered_text_hits(pool, input, &fts_match, list.as_ref()).await?;
             let mut warnings = parsed.warnings;
@@ -399,7 +351,7 @@ impl<'a> MessageSearchRepository<'a> {
                     hits.len()
                 ),
             );
-            return Ok(search_page(hits, warnings, input));
+            return Ok((search_page(hits, warnings, input), Vec::new()));
         }
 
         // Both branches deduplicate to the best hit per thread: opening a hit lands
@@ -412,8 +364,8 @@ impl<'a> MessageSearchRepository<'a> {
             // and the flags are stored after the body columns, so reading them
             // for every candidate walks body overflow pages; display columns are
             // hydrated for the final page instead.
-            QueryBuilder::<Sqlite>::new(
-                "SELECT hit_rowid as rowid, rank_cost, date as cursor_date FROM (
+            QueryBuilder::<Sqlite>::new(format!(
+                "{prefix}SELECT hit_rowid as rowid, rank_cost, date as cursor_date FROM (
                 SELECT m.rowid as hit_rowid, m.id as id, m.thread_id as thread_id,
                        COALESCE(m.date, '') as date,
                        0.0 as rank_cost,
@@ -424,8 +376,8 @@ impl<'a> MessageSearchRepository<'a> {
                 LEFT JOIN threads t ON t.id = m.thread_id
                 LEFT JOIN folders fol ON fol.id = m.folder_id
                 JOIN accounts acc ON acc.id = m.account_id AND acc.is_active = 1
-                WHERE 1 = 1",
-            )
+                WHERE 1 = 1"
+            ))
         } else {
             // Free-text query: FTS drives. The rank cost is weighted bm25 (subject
             // over sender/recipients over body; lower is better) plus an age
@@ -444,8 +396,8 @@ impl<'a> MessageSearchRepository<'a> {
             // highlight snippets are intentionally hydrated only for the final
             // page below; computing `snippet()` here would parse every match even
             // though only 50 rows are returned.
-            let mut query = QueryBuilder::<Sqlite>::new(
-                "SELECT hit_rowid as rowid, rank_cost, date as cursor_date FROM (
+            let mut query = QueryBuilder::<Sqlite>::new(format!(
+                "{prefix}SELECT hit_rowid as rowid, rank_cost, date as cursor_date FROM (
                 SELECT fts_hits.*, ROW_NUMBER() OVER (
                     PARTITION BY thread_id ORDER BY rank_cost ASC, date DESC, id DESC
                 ) as thread_rank
@@ -459,14 +411,14 @@ impl<'a> MessageSearchRepository<'a> {
                     LEFT JOIN threads t ON t.id = m.thread_id
                     LEFT JOIN folders fol ON fol.id = m.folder_id
                     JOIN accounts acc ON acc.id = m.account_id AND acc.is_active = 1
-                    WHERE messages_fts MATCH ",
-            );
+                    WHERE messages_fts MATCH "
+            ));
             query.push_bind(fts_match.clone());
             query
         };
 
         // Until the backfill is through, the index misses older messages.
-        let cc_index_ready = !(parsed.cc.is_some() || branches.iter().any(|b| b.cc.is_some()))
+        let cc_index_ready = !(uses_cc(&parsed) || branches.iter().any(uses_cc))
             || !data_repairs::is_pending(pool, &data_repairs::CC_INDEX).await?;
         if any_of {
             push_account_scope(&mut query, input.account_id.as_deref());
@@ -494,6 +446,17 @@ impl<'a> MessageSearchRepository<'a> {
         }
         push_search_page(&mut query, input);
 
+        if explain {
+            use sqlx::Row;
+            let plan = query
+                .build()
+                .fetch_all(pool)
+                .await?
+                .iter()
+                .map(|row| row.get::<String, _>(3))
+                .collect();
+            return Ok((empty(&parsed), plan));
+        }
         let ranked = query
             .build_query_as::<RankedSearchRow>()
             .fetch_all(pool)
@@ -510,7 +473,7 @@ impl<'a> MessageSearchRepository<'a> {
             started_at,
             format!("terms={} rows={}", parsed.text_terms.len(), hits.len()),
         );
-        Ok(search_page(hits, parsed.warnings, input))
+        Ok((search_page(hits, parsed.warnings, input), Vec::new()))
     }
 }
 
@@ -839,7 +802,8 @@ async fn search_thread_flag_hits(
     parsed: &ParsedSearchQuery,
     list: Option<&ListScopeFilter<'_>>,
 ) -> Result<Vec<MessageSearchHitDto>, MessageSearchError> {
-    let date_column = if parsed.is_unread {
+    let unread = parsed.has(&Pred::Unread);
+    let date_column = if unread {
         "m.date"
     } else {
         "t.last_message_date"
@@ -868,7 +832,7 @@ async fn search_thread_flag_hits(
     // Preserve the generic query's result row: an unread search points at the
     // newest unread message, while the thread-level flags point at the newest
     // message in that matching conversation.
-    if parsed.is_unread {
+    if unread {
         query.push(" AND candidate.is_read = 0");
     }
     query.push(
@@ -889,13 +853,13 @@ async fn search_thread_flag_hits(
                 "t.account_id",
             ));
     }
-    if parsed.has_attachment {
+    if parsed.has(&Pred::HasAttachment) {
         query.push(" AND t.has_attachments = 1");
     }
-    if parsed.is_unread {
+    if unread {
         query.push(" AND t.unread_count > 0");
     }
-    if parsed.is_starred {
+    if parsed.has(&Pred::Starred) {
         query.push(" AND t.is_starred = 1");
     }
     if let Some(list) = list {
@@ -970,166 +934,18 @@ fn push_any_of_branches(
     query.push(")");
 }
 
+/// Free text that FTS can match, and nothing else.
+fn is_text_only(branch: &ParsedSearchQuery) -> bool {
+    !branch.has_filters()
+        && branch.excluded_terms.is_empty()
+        && !build_fts_query(&branch.text_terms, true).is_empty()
+}
+
 /// An alternative that can select something: text, an operator, or an exclusion.
 fn branch_is_usable(branch: &ParsedSearchQuery) -> bool {
     !build_fts_query(&branch.text_terms, true).is_empty()
         || branch.has_filters()
         || !build_fts_exclusion(&branch.excluded_terms).is_empty()
-}
-
-/// The constraints of one AND query, each as ` AND …`. `with_text` adds the
-/// free text as a subquery for callers whose FTS is not the driving table.
-fn push_branch_filters(
-    query: &mut QueryBuilder<'_, Sqlite>,
-    parsed: &ParsedSearchQuery,
-    cc_index_ready: bool,
-    with_text: bool,
-) {
-    if with_text {
-        let fts_match = build_fts_query(&parsed.text_terms, true);
-        if !fts_match.is_empty() {
-            query.push(" AND m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ");
-            query.push_bind(fts_match);
-            query.push(")");
-        }
-    }
-
-    if let Some(from) = &parsed.from {
-        let looks_like_full_address = from.contains('@')
-            && from
-                .rsplit('@')
-                .next()
-                .is_some_and(|domain| domain.contains('.'));
-        if looks_like_full_address {
-            // A complete address (the contact-search hot path) matches exactly
-            // via idx_messages_from_address_nocase instead of LIKE-scanning
-            // the whole messages table.
-            query.push(" AND m.from_address = ");
-            query.push_bind(from.to_string());
-            query.push(" COLLATE NOCASE");
-        } else {
-            // Address fragment OR display name: `from:"Mara Vogel"` must work
-            // even though the display name never appears in the address.
-            query.push(" AND (m.from_address LIKE ");
-            query.push_bind(format!("%{from}%"));
-            query.push(" OR m.from_name LIKE ");
-            query.push_bind(format!("%{from}%"));
-            query.push(")");
-        }
-    }
-
-    if let Some(to) = &parsed.to {
-        push_recipient_filter(query, "messages_fts", "to_addresses", to);
-    }
-
-    if let Some(cc) = &parsed.cc {
-        if cc_index_ready {
-            push_recipient_filter(query, "message_cc_fts", "cc_addresses", cc);
-        } else {
-            query.push(" AND m.cc_addresses LIKE ");
-            query.push_bind(format!("%{cc}%"));
-        }
-    }
-
-    if let Some(subject) = &parsed.subject {
-        query.push(" AND m.subject LIKE ");
-        query.push_bind(format!("%{subject}%"));
-    }
-
-    if let Some(in_state) = &parsed.in_state {
-        match in_state.as_str() {
-            "inbox" | "todo" | "waiting" | "aside" | "done" | "snoozed" => {
-                query.push(" AND t.workflow_state = ");
-                query.push_bind(in_state.clone());
-            }
-            crate::db::threads::LATER_VIEW => {
-                query.push(" AND t.workflow_state IN ('snoozed', 'waiting')");
-            }
-            "sent" | "drafts" | "trash" | "archive" | "spam" => {
-                query.push(
-                    " AND EXISTS (
-                        SELECT 1
-                        FROM folders f
-                        WHERE f.id = m.folder_id
-                          AND f.folder_type = ",
-                );
-                query.push_bind(in_state.clone());
-                query.push(")");
-            }
-            _ => {}
-        }
-    }
-
-    if parsed.has_attachment {
-        query.push(" AND (m.has_attachments = 1 OR COALESCE(t.has_attachments, 0) = 1)");
-    }
-
-    if parsed.is_unread {
-        query.push(" AND m.is_read = 0");
-    }
-
-    if parsed.is_starred {
-        query.push(" AND (m.is_starred = 1 OR COALESCE(t.is_starred, 0) = 1)");
-    }
-
-    if let Some(account) = &parsed.account {
-        let pattern = like_pattern(account, false);
-        query.push(
-            " AND m.account_id IN (SELECT id FROM accounts
-               WHERE lower(email) LIKE ",
-        );
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR lower(display_name) LIKE ");
-        query.push_bind(pattern);
-        query.push(" ESCAPE '\\')");
-    }
-
-    if let Some(filename) = &parsed.filename {
-        query.push(
-            " AND EXISTS (SELECT 1 FROM attachments att
-               WHERE att.message_id = m.id AND att.filename LIKE ",
-        );
-        query.push_bind(like_pattern(filename, true));
-        query.push(" ESCAPE '\\')");
-    }
-
-    // A message without a stored size matches neither bound.
-    if let Some(larger) = parsed.larger {
-        query.push(" AND m.raw_size > ");
-        query.push_bind(larger);
-    }
-    if let Some(smaller) = parsed.smaller {
-        query.push(" AND m.raw_size < ");
-        query.push_bind(smaller);
-    }
-
-    if parsed.is_read {
-        query.push(" AND m.is_read = 1");
-    }
-
-    for state in &parsed.workflow_is {
-        query.push(" AND t.workflow_state = ");
-        query.push_bind(state.clone());
-    }
-
-    if let Some(before) = &parsed.before {
-        query.push(" AND m.date < ");
-        query.push_bind(before.clone());
-    }
-
-    if let Some(after) = &parsed.after {
-        query.push(" AND m.date >= ");
-        query.push_bind(after.clone());
-    }
-
-    let exclusion = build_fts_exclusion(&parsed.excluded_terms);
-    if !exclusion.is_empty() {
-        // Subquery instead of FTS NOT syntax: it works identically for the
-        // ranked and the operator-only branch.
-        query.push(" AND m.rowid NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ");
-        query.push_bind(exclusion);
-        query.push(")");
-    }
 }
 
 /// Splits a raw query into tokens, keeping double-quoted spans together:
@@ -1165,280 +981,6 @@ fn unquote(value: &str) -> String {
     value.replace('"', "")
 }
 
-fn parse_search_query(raw: &str) -> ParsedSearchQuery {
-    let mut parsed = ParsedSearchQuery::default();
-    'tokens: for token in tokenize_query(raw) {
-        let token = token.as_str();
-        // Negation first so `-from:x` and friends never fall through to the
-        // operator arms below.
-        if let Some(value) = token.strip_prefix('-') {
-            if !value.is_empty() {
-                parsed.excluded_terms.push(value.to_string());
-            }
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("from:") {
-            let value = unquote(value);
-            parsed.from = (!value.is_empty()).then_some(value.to_lowercase());
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("to:") {
-            let value = unquote(value);
-            parsed.to = (!value.is_empty()).then_some(value.to_lowercase());
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("cc:") {
-            let value = unquote(value);
-            parsed.cc = (!value.is_empty()).then_some(value.to_lowercase());
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("subject:") {
-            let value = unquote(value);
-            parsed.subject = (!value.is_empty()).then_some(value.to_lowercase());
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("in:") {
-            if value.is_empty() {
-                continue;
-            }
-            let value = value.to_lowercase();
-            match value.as_str() {
-                // Workflow states and folder types; must match push_search_filters.
-                "inbox" | "todo" | "waiting" | "aside" | "done" | "snoozed" | "later" | "sent"
-                | "drafts" | "trash" | "archive" | "spam" => parsed.in_state = Some(value),
-                _ => parsed.warnings.push(SearchWarningDto {
-                    operator: "in".into(),
-                    value,
-                }),
-            }
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("has:") {
-            if value.eq_ignore_ascii_case("attachment") {
-                parsed.has_attachment = true;
-            } else if !value.is_empty() {
-                parsed.warnings.push(SearchWarningDto {
-                    operator: "has".into(),
-                    value: value.to_lowercase(),
-                });
-            }
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("is:") {
-            match value.to_ascii_lowercase().as_str() {
-                "unread" => parsed.is_unread = true,
-                "starred" | "flagged" => parsed.is_starred = true,
-                "read" => parsed.is_read = true,
-                state @ ("done" | "snoozed") => {
-                    if !parsed.workflow_is.iter().any(|s| s == state) {
-                        parsed.workflow_is.push(state.to_string());
-                    }
-                }
-                "" => {}
-                other => parsed.warnings.push(SearchWarningDto {
-                    operator: "is".into(),
-                    value: other.into(),
-                }),
-            }
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("account:") {
-            let value = unquote(value);
-            parsed.account = (!value.is_empty()).then_some(value.to_lowercase());
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("filename:") {
-            let value = unquote(value);
-            parsed.filename = (!value.is_empty()).then_some(value);
-            continue;
-        }
-
-        for (prefix, is_larger) in [("larger:", true), ("smaller:", false)] {
-            if let Some(value) = token.strip_prefix(prefix) {
-                let size = parse_search_size(value);
-                if is_larger {
-                    parsed.larger = size;
-                } else {
-                    parsed.smaller = size;
-                }
-                if size.is_none() && !value.trim().is_empty() {
-                    parsed.warnings.push(SearchWarningDto {
-                        operator: prefix.trim_end_matches(':').into(),
-                        value: value.into(),
-                    });
-                }
-                continue 'tokens;
-            }
-        }
-
-        for (prefix, is_newer) in [("newer_than:", true), ("older_than:", false)] {
-            if let Some(value) = token.strip_prefix(prefix) {
-                let date = parse_search_age(value);
-                if is_newer {
-                    parsed.after = date.clone();
-                } else {
-                    parsed.before = date.clone();
-                }
-                if date.is_none() && !value.trim().is_empty() {
-                    parsed.warnings.push(SearchWarningDto {
-                        operator: prefix.trim_end_matches(':').into(),
-                        value: value.into(),
-                    });
-                }
-                continue 'tokens;
-            }
-        }
-
-        if let Some(value) = token.strip_prefix("before:") {
-            parsed.before = parse_search_date(value);
-            if parsed.before.is_none() && !value.trim().is_empty() {
-                parsed.warnings.push(SearchWarningDto {
-                    operator: "before".into(),
-                    value: value.into(),
-                });
-            }
-            continue;
-        }
-
-        if let Some(value) = token.strip_prefix("after:") {
-            parsed.after = parse_search_date(value);
-            if parsed.after.is_none() && !value.trim().is_empty() {
-                parsed.warnings.push(SearchWarningDto {
-                    operator: "after".into(),
-                    value: value.into(),
-                });
-            }
-            continue;
-        }
-
-        let clean = token.trim();
-        if !clean.is_empty() {
-            parsed.text_terms.push(clean.to_string());
-        }
-    }
-    parsed
-}
-
-/// `5M`, `200k`, `1.5g`, `2048` → bytes (binary multiples, optional `b`).
-fn parse_search_size(raw: &str) -> Option<i64> {
-    let lower = raw.trim().to_ascii_lowercase();
-    let lower = lower.strip_suffix('b').unwrap_or(&lower);
-    let (number, factor) = match lower.chars().last()? {
-        'k' => (&lower[..lower.len() - 1], 1u64 << 10),
-        'm' => (&lower[..lower.len() - 1], 1 << 20),
-        'g' => (&lower[..lower.len() - 1], 1 << 30),
-        _ => (lower, 1),
-    };
-    let value: f64 = number.trim().parse().ok()?;
-    let bytes = value * factor as f64;
-    (bytes.is_finite() && (0.0..9.0e15).contains(&bytes)).then_some(bytes as i64)
-}
-
-/// `7d`, `2w`, `1m`, `1y` only: unlike `before:`, an age is never a date.
-fn parse_search_age(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    let digits = value.get(..value.len().checked_sub(1)?)?;
-    if digits.is_empty()
-        || !digits.chars().all(|c| c.is_ascii_digit())
-        || !matches!(
-            value.chars().last()?.to_ascii_lowercase(),
-            'd' | 'w' | 'm' | 'y'
-        )
-    {
-        return None;
-    }
-    parse_relative_date(value)
-}
-
-/// The calendar day (`YYYY-MM-DD`) of a `before:`-style value.
-fn search_day(raw: &str) -> Option<String> {
-    parse_search_date(raw).and_then(|date| date.get(..10).map(str::to_string))
-}
-
-/// `LIKE` pattern for a user value. `%`/`_`/`\` are literal; with
-/// `wildcards`, `*` and `?` match any run and one character. Without a
-/// wildcard the value matches anywhere.
-fn like_pattern(value: &str, wildcards: bool) -> String {
-    let mut out = String::new();
-    let mut has_wildcard = false;
-    for ch in value.chars() {
-        match ch {
-            '%' | '_' | '\\' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '*' if wildcards => {
-                has_wildcard = true;
-                out.push('%');
-            }
-            '?' if wildcards => {
-                has_wildcard = true;
-                out.push('_');
-            }
-            _ => out.push(ch),
-        }
-    }
-    if has_wildcard {
-        out
-    } else {
-        format!("%{out}%")
-    }
-}
-
-fn parse_search_date(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return None;
-    }
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        return midnight_utc(date);
-    }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(value) {
-        return Some(dt.with_timezone(&chrono::Utc).to_rfc3339());
-    }
-    parse_relative_date(value)
-}
-
-/// `heute`, `gestern` and `<n><d|w|m|y>` (e.g. `7d`, `2w`), counted back from
-/// today. Months and years are approximated as 30/365 days — for a search
-/// window that is precise enough.
-fn parse_relative_date(value: &str) -> Option<String> {
-    let lower = value.to_ascii_lowercase();
-    let today = chrono::Utc::now().date_naive();
-
-    let date = match lower.as_str() {
-        "heute" | "today" => today,
-        "gestern" | "yesterday" => today - chrono::Duration::days(1),
-        _ => {
-            let unit = lower.chars().last()?;
-            let amount: i64 = lower.get(..lower.len() - 1)?.parse().ok()?;
-            let days = match unit {
-                'd' => amount,
-                'w' => amount * 7,
-                'm' => amount * 30,
-                'y' => amount * 365,
-                _ => return None,
-            };
-            today - chrono::Duration::days(days)
-        }
-    };
-    midnight_utc(date)
-}
-
-fn midnight_utc(date: chrono::NaiveDate) -> Option<String> {
-    let dt = date.and_hms_opt(0, 0, 0)?;
-    Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(dt, chrono::Utc).to_rfc3339())
-}
-
 /// Turns free-text terms into a safe FTS5 MATCH expression.
 ///
 /// Every term is stripped of `"` and wrapped in a phrase quote, so FTS syntax
@@ -1466,25 +1008,6 @@ fn build_fts_exclusion(terms: &[String]) -> String {
         .map(|term| format!("\"{term}\""))
         .collect::<Vec<_>>()
         .join(" OR ")
-}
-
-/// Whole address tokens: `to:ann` finds `ann@…` and `ann.meier@…`, not `joann@…`.
-fn push_recipient_filter(
-    query: &mut QueryBuilder<'_, Sqlite>,
-    table: &'static str,
-    column: &'static str,
-    term: &str,
-) {
-    let cleaned = term.replace('"', "");
-    if !cleaned.chars().any(char::is_alphanumeric) {
-        query.push(" AND 0");
-        return;
-    }
-    query.push(format!(
-        " AND m.rowid IN (SELECT rowid FROM {table} WHERE {table} MATCH "
-    ));
-    query.push_bind(format!("{column} : \"{cleaned}\""));
-    query.push(")");
 }
 
 fn build_fts_query(terms: &[String], prefix_last: bool) -> String {
@@ -1536,7 +1059,8 @@ fn log_perf(operation: &str, started_at: Instant, detail: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_fts_query, parse_search_date, parse_search_query};
+    use super::search_pred::{like_pattern, parse_search_date, parse_search_size};
+    use super::{build_fts_query, parse_search_query, Pred};
 
     use super::{
         unfiltered_text_ranking_query, RankedSearchRow, SearchCursor, SearchQuery,
@@ -1735,13 +1259,24 @@ mod tests {
     fn keeps_quoted_phrases_together() {
         let parsed =
             parse_search_query(r#"from:"Mara Vogel" "genauer wortlaut" -"zoom meeting" rest"#);
-        assert_eq!(parsed.from.as_deref(), Some("mara vogel"));
+        assert_eq!(
+            preds(r#"from:"Mara Vogel""#),
+            vec![(false, Pred::From("mara vogel".into()))]
+        );
         assert_eq!(parsed.text_terms, vec![r#""genauer wortlaut""#, "rest"]);
         assert_eq!(parsed.excluded_terms, vec![r#""zoom meeting""#]);
 
         // The kept quotes become one FTS phrase, not two AND-terms.
         let fts = build_fts_query(&parsed.text_terms, true);
         assert_eq!(fts, r#""genauer wortlaut" AND "rest"*"#);
+    }
+
+    fn preds(raw: &str) -> Vec<(bool, Pred)> {
+        parse_search_query(raw)
+            .constraints
+            .into_iter()
+            .map(|c| (c.negated, c.pred))
+            .collect()
     }
 
     #[test]
@@ -1773,6 +1308,24 @@ mod tests {
     }
 
     #[test]
+    fn an_age_outside_the_calendar_is_no_date_instead_of_a_panic() {
+        for raw in [
+            "999999999999d",
+            "9223372036854775807d",
+            "9223372036854775807y",
+            "9223372036854775807w",
+            "99999999999999999999d",
+            "400000y",
+        ] {
+            assert!(parse_search_date(raw).is_none(), "{raw}");
+            let parsed = parse_search_query(&format!("older_than:{raw} newer_than:{raw}"));
+            assert!(parsed.is_empty(), "{raw}");
+            assert_eq!(parsed.warnings.len(), 2, "{raw}");
+        }
+        assert!(parse_search_date("100y").is_some());
+    }
+
+    #[test]
     fn extracts_negated_terms() {
         let parsed = parse_search_query("mike -code.example -zoom");
         assert_eq!(parsed.text_terms, vec!["mike"]);
@@ -1786,7 +1339,7 @@ mod tests {
         // These must short-circuit: otherwise search returns the newest mail of
         // the entire mailbox and looks broken. `-zoom` alone is unbounded and
         // counts as empty too.
-        for raw in ["", "   ", "\t\n", "from:", "subject:", "-zoom"] {
+        for raw in ["", "   ", "\t\n", "from:", "subject:", "-zoom", "-from:"] {
             assert!(
                 parse_search_query(raw).is_empty(),
                 "expected {raw:?} to parse as an empty query"
@@ -1805,6 +1358,8 @@ mod tests {
             "in:sent",
             "in:later",
             "after:2026-01-01",
+            "-is:read",
+            "list:news.example",
         ] {
             assert!(
                 !parse_search_query(raw).is_empty(),
@@ -1816,18 +1371,57 @@ mod tests {
     #[test]
     fn parses_the_extended_operators() {
         let parsed = parse_search_query(
-            "account:Work filename:*.pdf larger:5M smaller:1.5k is:read is:done is:snoozed newer_than:7d older_than:1y",
+            "account:Work filename:*.pdf larger:5M smaller:1.5k is:read is:done is:snoozed list:News newer_than:7d older_than:1y",
         );
-        assert_eq!(parsed.account.as_deref(), Some("work"));
-        assert_eq!(parsed.filename.as_deref(), Some("*.pdf"));
-        assert_eq!(parsed.larger, Some(5 << 20));
-        assert_eq!(parsed.smaller, Some(1536));
-        assert!(parsed.is_read);
-        assert_eq!(parsed.workflow_is, vec!["done", "snoozed"]);
-        assert!(parsed.after.is_some() && parsed.before.is_some());
-        assert!(parsed.after > parsed.before);
+        let kinds: Vec<Pred> = parsed.constraints.iter().map(|c| c.pred.clone()).collect();
+        assert!(parsed.constraints.iter().all(|c| !c.negated));
+        assert_eq!(kinds[0], Pred::Account("work".into()));
+        assert_eq!(kinds[1], Pred::Filename("*.pdf".into()));
+        assert_eq!(kinds[2], Pred::Larger(5 << 20));
+        assert_eq!(kinds[3], Pred::Smaller(1536));
+        assert_eq!(kinds[4], Pred::Read);
+        assert_eq!(kinds[5], Pred::State("done".into()));
+        assert_eq!(kinds[6], Pred::State("snoozed".into()));
+        assert_eq!(kinds[7], Pred::List("news".into()));
+        let (Pred::After(after), Pred::Before(before)) = (&kinds[8], &kinds[9]) else {
+            panic!("{kinds:?}");
+        };
+        assert!(after > before);
         assert!(parsed.warnings.is_empty());
         assert!(parsed.text_terms.is_empty());
+    }
+
+    #[test]
+    fn repeated_operators_all_stay() {
+        let got = preds(
+            "larger:5M larger:1M filename:a filename:b account:x account:y after:7d after:30d",
+        );
+        assert_eq!(got.len(), 8);
+        assert!(got.contains(&(false, Pred::Larger(5 << 20))));
+        assert!(got.contains(&(false, Pred::Larger(1 << 20))));
+        assert!(got.contains(&(false, Pred::Filename("b".into()))));
+        assert!(got.contains(&(false, Pred::Account("y".into()))));
+    }
+
+    #[test]
+    fn a_dash_negates_the_operator_not_its_spelling() {
+        let parsed = parse_search_query("-is:read -from:ann -larger:1M -in:sent plain -word");
+        assert_eq!(
+            preds("-is:read -from:ann -larger:1M -in:sent"),
+            vec![
+                (true, Pred::Read),
+                (true, Pred::From("ann".into())),
+                (true, Pred::Larger(1 << 20)),
+                (true, Pred::In("sent".into())),
+            ]
+        );
+        assert_eq!(parsed.text_terms, vec!["plain"]);
+        // Only a plain word is an FTS exclusion.
+        assert_eq!(parsed.excluded_terms, vec!["word"]);
+        // Unknown operators are words, negated or not.
+        let parsed = parse_search_query("-foo:bar");
+        assert_eq!(parsed.excluded_terms, vec!["foo:bar"]);
+        assert!(parsed.constraints.is_empty());
     }
 
     #[test]
@@ -1844,7 +1438,6 @@ mod tests {
 
     #[test]
     fn parses_sizes() {
-        use super::parse_search_size;
         assert_eq!(parse_search_size("2048"), Some(2048));
         assert_eq!(parse_search_size("10K"), Some(10 << 10));
         assert_eq!(parse_search_size("2MB"), Some(2 << 20));
@@ -1856,7 +1449,6 @@ mod tests {
 
     #[test]
     fn like_patterns_escape_user_text() {
-        use super::like_pattern;
         assert_eq!(like_pattern("a_b%", false), "%a\\_b\\%%");
         assert_eq!(like_pattern("*.pdf", true), "%.pdf");
         assert_eq!(like_pattern("rep?rt.*", true), "rep_rt.%");
@@ -1874,8 +1466,13 @@ mod tests {
     #[test]
     fn keeps_free_text_separate_from_operators() {
         let parsed = parse_search_query("from:a@b.test rechnung märz has:attachment");
-        assert_eq!(parsed.from.as_deref(), Some("a@b.test"));
-        assert!(parsed.has_attachment);
+        assert_eq!(
+            preds("from:a@b.test has:attachment"),
+            vec![
+                (false, Pred::From("a@b.test".into())),
+                (false, Pred::HasAttachment)
+            ]
+        );
         assert_eq!(parsed.text_terms, vec!["rechnung", "märz"]);
         assert!(parsed.warnings.is_empty());
     }
@@ -1899,10 +1496,8 @@ mod tests {
             ],
         );
         // The ignored operators set no constraints; the valid after: does.
-        assert!(parsed.in_state.is_none());
-        assert!(!parsed.is_unread && !parsed.is_starred && !parsed.has_attachment);
-        assert!(parsed.before.is_none());
-        assert!(parsed.after.is_some());
+        assert_eq!(parsed.constraints.len(), 1);
+        assert!(matches!(parsed.constraints[0].pred, Pred::After(_)));
     }
 
     #[test]

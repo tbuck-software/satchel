@@ -15,7 +15,7 @@ use crate::sync::{
     gmail_reconcile::ensure_gmail_archive_folder, message_ingest::upsert_provider_message,
 };
 use crate::utils::oauth::{access_token_from_account_config, OAuthProvider};
-use satchel_core::db::messages::{remote_search_query, RemoteDialect};
+use satchel_core::db::messages::{remote_search_query, RemoteAccount, RemoteDialect};
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -44,26 +44,53 @@ pub async fn server_search(
     pool: tauri::State<'_, SqlitePool>,
     input: ServerSearchInput,
 ) -> CommandResult<Vec<ServerSearchHit>> {
-    let row: (String, String) =
-        sqlx::query_as("SELECT provider, config FROM accounts WHERE id = ? LIMIT 1")
-            .bind(&input.account_id)
-            .fetch_one(pool.inner())
-            .await
-            .map_err(|err| err.to_string())?;
+    let row: (String, String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT provider, config, email, display_name, label FROM accounts WHERE id = ? LIMIT 1",
+    )
+    .bind(&input.account_id)
+    .fetch_one(pool.inner())
+    .await
+    .map_err(|err| err.to_string())?;
+    let (provider, stored_config, email, display_name, label) = row;
+    // Decided before any request: only accounts the query names are asked,
+    // and only with what their provider can check.
+    let local_only: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM account_workflow_sync WHERE account_id = ? AND mode = 'local_only')",
+    )
+    .bind(&input.account_id)
+    .fetch_one(pool.inner())
+    .await
+    .map_err(|err| err.to_string())?;
+    let account = RemoteAccount {
+        email: &email,
+        display_name: &display_name,
+        label: label.as_deref(),
+        workflow_labels: provider == "gmail" && !local_only,
+    };
+    let dialect = match provider.as_str() {
+        "gmail" => Some(RemoteDialect::Gmail),
+        "outlook" => Some(RemoteDialect::Graph),
+        _ => None,
+    };
+    // For IMAP the local FTS index already covers everything the server
+    // knows. Returning empty keeps the frontend on local results.
+    let Some(dialect) = dialect else {
+        return Ok(Vec::new());
+    };
+    let Some(provider_query) = remote_search_query(&input.query, dialect, &account) else {
+        return Ok(Vec::new());
+    };
     let config = crate::utils::oauth::refresh_account_config(
         pool.inner(),
         &input.account_id,
-        &row.0,
-        &row.1,
+        &provider,
+        &stored_config,
     )
     .await
     .map_err(|err| err.encoded())?;
-    let hits = match row.0.as_str() {
-        "gmail" => gmail_search(&config, &input.query).await?,
-        "outlook" => outlook_search(&config, &input.query).await?,
-        // For IMAP the local FTS index already covers everything the server
-        // knows. Returning empty keeps the frontend on local results.
-        _ => Vec::new(),
+    let hits = match dialect {
+        RemoteDialect::Gmail => gmail_search(&config, &provider_query).await?,
+        RemoteDialect::Graph => outlook_search(&config, &provider_query).await?,
     };
     // Retained headers need not match locally when their bodies were evicted.
     drop_local_query_matches(pool.inner(), &input.account_id, &input.query, hits)
@@ -292,15 +319,10 @@ async fn gmail_search(
         .await
         .map_err(|err| err.encoded())?;
     let client = satchel_core::utils::http::client();
-    let provider_query = remote_search_query(query, RemoteDialect::Gmail);
-    // Only local-only operators typed: nothing the server could answer.
-    if provider_query.is_empty() {
-        return Ok(Vec::new());
-    }
     let list = client
         .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
         .bearer_auth(&token)
-        .query(&[("q", provider_query.as_str()), ("maxResults", "30")])
+        .query(&[("q", query), ("maxResults", "30")])
         .send()
         .await
         .map_err(|err| format!("gmail search list failed: {err}"))?;
@@ -384,11 +406,7 @@ async fn outlook_search(
         .map_err(|err| err.encoded())?;
     let client = satchel_core::utils::http::client();
     // Microsoft Graph requires `ConsistencyLevel: eventual` for $search.
-    let kql = remote_search_query(query, RemoteDialect::Graph);
-    if kql.is_empty() {
-        return Ok(Vec::new());
-    }
-    let escaped = kql.replace('"', "\\\"");
+    let escaped = query.replace('"', "\\\"");
     let response = client
         .get("https://graph.microsoft.com/v1.0/me/messages")
         .query(&[

@@ -1721,6 +1721,9 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         .unwrap_or_default();
     let list_unsubscribe = header_value("List-Unsubscribe");
     let list_unsubscribe_post = header_value("List-Unsubscribe-Post");
+    let list_id = header_value("List-Id")
+        .as_deref()
+        .and_then(crate::providers::traits::normalize_list_id);
     let chat = crate::chat::chat_headers_from(header_value);
     let autocrypt_headers = message
         .internet_message_headers
@@ -1854,6 +1857,9 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         trust,
         list_unsubscribe,
         list_unsubscribe_post,
+        list_id,
+        // Graph has no cheap size property; search falls back on attachments.
+        provider_size: None,
         auth_spf,
         auth_dkim,
         auth_dmarc,

@@ -279,13 +279,21 @@ describe('SearchView', () => {
   it('shows chips before a query, then collapses them behind an accessible disclosure', async () => {
     const wrapper = mountView({ q: '' });
     await nextTick();
-    expect(wrapper.findAll('.operator-chip')).toHaveLength(20);
+    expect(wrapper.findAll('.operator-chip')).toHaveLength(21);
     await wrapper.get('.search-input').setValue('plan');
     expect(wrapper.findAll('.operator-chip')).toHaveLength(0);
     expect(wrapper.get('.search-tips').attributes('aria-expanded')).toBe('false');
     await wrapper.get('.search-tips').trigger('click');
-    expect(wrapper.findAll('.operator-chip')).toHaveLength(20);
+    expect(wrapper.findAll('.operator-chip')).toHaveLength(21);
     expect(wrapper.get('.search-tips').attributes('aria-expanded')).toBe('true');
+    wrapper.unmount();
+  });
+
+  it('keeps the help in the scrolling region so it cannot crowd out the results', async () => {
+    const wrapper = mountView({ q: '' });
+    await nextTick();
+    expect(wrapper.get('.search-scroll').find('#search-operators').exists()).toBe(true);
+    expect(wrapper.get('.search-header').find('#search-operators').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -313,7 +321,7 @@ describe('SearchView', () => {
     await wrapper.get('.search-clear').trigger('click');
     expect(harness.searchState!.query.value).toBe('');
     expect(wrapper.find('.search-clear').exists()).toBe(false);
-    expect(wrapper.findAll('.operator-chip')).toHaveLength(20);
+    expect(wrapper.findAll('.operator-chip')).toHaveLength(21);
     wrapper.unmount();
   });
 

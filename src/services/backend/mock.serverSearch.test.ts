@@ -29,6 +29,25 @@ it('keeps evicted-body hits openable, deduplicates cached matches and scopes pro
   expect(await search('acc-work')).toEqual([]);
 });
 
+it('runs provider search through the same query language, per account', async () => {
+  const search = (account_id: string, query: string) =>
+    sendCommand<BackendServerSearchHit[]>('server_search', { input: { account_id, query } }).then(hits => hits.length);
+  // Words are matched one by one, not as one literal string.
+  expect(await search('acc-work', 'needle server')).toBe(2);
+  expect(await search('acc-work', 'server needle')).toBe(2);
+  expect(await search('acc-work', 'needle OR nothing')).toBe(2);
+  expect(await search('acc-work', 'nothing OR (needle subject:fixture)')).toBe(2);
+  expect(await search('acc-work', 'needle -fixture')).toBe(0);
+  expect(await search('acc-work', 'needle -is:read')).toBe(0);
+  // `account:` decides which account is asked at all.
+  expect(await search('acc-work', 'needle account:other@example')).toBe(0);
+  expect(await search('acc-server-other', 'needle account:other@example')).toBe(2);
+  expect(await search('acc-work', 'needle -account:other@example')).toBe(2);
+  expect(await search('acc-server-other', 'needle (account:other OR from:nobody)')).toBe(2);
+  // Unusable or empty queries ask nobody.
+  expect(await search('acc-work', '')).toBe(0);
+  expect(await search('acc-work', 'larger:big')).toBe(0);
+});
 
 it('can fail one provider account while the other still returns results', async () => {
   window.history.replaceState({}, '', '/?mockServerSearch=1&mockServerSearchFailure=acc-server-other');

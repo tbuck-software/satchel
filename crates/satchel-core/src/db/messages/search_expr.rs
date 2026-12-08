@@ -8,6 +8,8 @@ use super::{tokenize_query, SearchWarningDto};
 
 /// More alternatives than this are cut off with a warning.
 const MAX_BRANCHES: usize = 16;
+/// Groups nested deeper than this make the query plain text.
+const MAX_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Tok {
@@ -18,8 +20,8 @@ pub(super) enum Tok {
 }
 
 /// Splits into atoms, `OR` and group delimiters. A `(` only opens a group at
-/// the start of a word and a `)` only closes one that is open, so `f(x)` and
-/// a stray `:)` stay ordinary text.
+/// the start of a word and a `)` only closes one that is open and sits outside
+/// a quoted phrase, so `f(x)`, `"a (b)"` and a stray `:)` stay ordinary text.
 pub(super) fn lex(raw: &str) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -43,11 +45,14 @@ pub(super) fn lex(raw: &str) -> Vec<Tok> {
             }
         }
         let mut closes = 0;
-        while depth > closes && rest.ends_with(')') && !rest.ends_with("\")") {
-            rest = &rest[..rest.len() - 1];
-            closes += 1;
+        // An odd number of quotes means the word ends inside a phrase, so none
+        // of its `)` can close a group. Counted once: the loop stays linear.
+        if rest.matches('"').count() % 2 == 0 {
+            while depth > closes && rest.ends_with(')') {
+                rest = &rest[..rest.len() - 1];
+                closes += 1;
+            }
         }
-        // A quote that ends in `)` inside a phrase is not a close either.
         if !rest.is_empty() {
             out.push(Tok::Atom(rest.to_string()));
         }
@@ -61,9 +66,15 @@ pub(super) fn lex(raw: &str) -> Vec<Tok> {
 
 type Dnf = Vec<Vec<String>>;
 
+#[derive(Default)]
 struct Expander {
     tokens: Vec<Tok>,
     pos: usize,
+    depth: usize,
+    /// A group never closed, or nested too deep: the query is not trusted as
+    /// boolean and falls back to plain words.
+    unbalanced: bool,
+    too_deep: bool,
     warnings: Vec<SearchWarningDto>,
 }
 
@@ -77,22 +88,25 @@ impl Expander {
         }
     }
 
+    fn cap(&mut self, branches: &mut Dnf) {
+        if branches.len() > MAX_BRANCHES {
+            branches.truncate(MAX_BRANCHES);
+            self.warn("too_complex");
+        }
+    }
+
     fn or(&mut self) -> Dnf {
         let mut branches = Vec::new();
         loop {
             let conj = self.and();
-            branches.extend(conj);
+            branches.extend(conj.into_iter().filter(|conj| !conj.is_empty()));
+            // Stop growing as soon as the cap is crossed.
+            self.cap(&mut branches);
             if self.tokens.get(self.pos) == Some(&Tok::Or) {
                 self.pos += 1;
             } else {
                 break;
             }
-        }
-        // An empty side (`a OR`, `OR b`, `()`) adds no alternative.
-        branches.retain(|conj| !conj.is_empty());
-        if branches.len() > MAX_BRANCHES {
-            branches.truncate(MAX_BRANCHES);
-            self.warn("too_complex");
         }
         branches
     }
@@ -110,9 +124,19 @@ impl Expander {
                 }
                 Tok::Open { negated } => {
                     self.pos += 1;
+                    if self.depth >= MAX_DEPTH {
+                        self.too_deep = true;
+                        // Nothing below this point is parsed.
+                        self.pos = self.tokens.len();
+                        break;
+                    }
+                    self.depth += 1;
                     let inner = self.or();
+                    self.depth -= 1;
                     if self.tokens.get(self.pos) == Some(&Tok::Close) {
                         self.pos += 1;
+                    } else {
+                        self.unbalanced = true;
                     }
                     let inner = if negated { self.negate(inner) } else { inner };
                     if inner.is_empty() {
@@ -137,8 +161,10 @@ impl Expander {
         acc
     }
 
-    /// `-(a OR b)` is `-a -b`. Only groups of single terms negate cleanly;
-    /// anything else is dropped with a warning rather than inverted wrongly.
+    /// `-(a OR b)` is `-a -b`; the dash stays on each term, so the parser
+    /// negates operators (`-is:read`) as predicates and words as exclusions.
+    /// Only groups of single terms negate cleanly; anything else is dropped
+    /// with a warning rather than inverted wrongly.
     fn negate(&mut self, inner: Dnf) -> Dnf {
         if inner.iter().all(|conj| conj.len() == 1) {
             let negated: Vec<String> = inner
@@ -180,144 +206,35 @@ pub(super) fn expand_search_query(raw: &str) -> Expansion {
         };
     }
     let mut expander = Expander {
-        tokens,
-        pos: 0,
-        warnings: Vec::new(),
+        tokens: tokens.clone(),
+        ..Expander::default()
     };
     let mut branches = expander.or();
-    // A stray `)` cannot occur (the lexer only closes open groups); leftovers
-    // after a top-level close are appended as one more AND.
+    if expander.unbalanced || expander.too_deep {
+        // Plain words: every term, no OR and no grouping.
+        expander.warn(if expander.too_deep {
+            "too_complex"
+        } else {
+            "unbalanced"
+        });
+        let words: Vec<String> = tokens
+            .into_iter()
+            .filter_map(|tok| match tok {
+                Tok::Atom(atom) => Some(atom),
+                _ => None,
+            })
+            .collect();
+        return Expansion {
+            branches: vec![words.join(" ")],
+            warnings: expander.warnings,
+        };
+    }
     if branches.is_empty() {
         branches.push(Vec::new());
     }
     Expansion {
         branches: branches.into_iter().map(|conj| conj.join(" ")).collect(),
         warnings: expander.warnings,
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum RemoteDialect {
-    Gmail,
-    Graph,
-}
-
-/// Rewrites a query for the provider's own search: local-only operators are
-/// dropped and the rest is mapped to the provider's spelling. Dropped terms
-/// only widen the server result; local matches are filtered out afterwards.
-pub fn remote_search_query(raw: &str, dialect: RemoteDialect) -> String {
-    #[derive(PartialEq)]
-    enum Item {
-        Or,
-        Open(&'static str),
-        Close,
-        Atom(String),
-    }
-    let mut items = Vec::new();
-    for tok in lex(raw) {
-        match tok {
-            Tok::Or => items.push(Item::Or),
-            Tok::Open { negated } => items.push(Item::Open(match (dialect, negated) {
-                (RemoteDialect::Gmail, true) => "-(",
-                (RemoteDialect::Graph, true) => "NOT (",
-                (_, false) => "(",
-            })),
-            Tok::Close => items.push(Item::Close),
-            Tok::Atom(atom) => {
-                let (negated, body) = match atom.strip_prefix('-') {
-                    Some(body) if !body.is_empty() => (true, body),
-                    _ => (false, atom.as_str()),
-                };
-                let Some(mapped) = map_remote_atom(body, dialect) else {
-                    continue;
-                };
-                items.push(Item::Atom(match (dialect, negated) {
-                    (RemoteDialect::Gmail, true) => format!("-{mapped}"),
-                    (RemoteDialect::Graph, true) => format!("NOT {mapped}"),
-                    (_, false) => mapped,
-                }));
-            }
-        }
-    }
-    // Dropping atoms can leave dangling `OR`s and empty groups behind.
-    loop {
-        let before = items.len();
-        let mut i = 0;
-        while i < items.len() {
-            let after_gap = i == 0 || matches!(items[i - 1], Item::Or | Item::Open(_));
-            let before_gap = i + 1 == items.len() || matches!(items[i + 1], Item::Or | Item::Close);
-            if items[i] == Item::Or && (after_gap || before_gap) {
-                items.remove(i);
-            } else if matches!(items[i], Item::Open(_)) && items.get(i + 1) == Some(&Item::Close) {
-                items.drain(i..i + 2);
-            } else {
-                i += 1;
-            }
-        }
-        if items.len() == before {
-            break;
-        }
-    }
-    let mut out = String::new();
-    for item in &items {
-        let (text, glue) = match item {
-            Item::Or => ("OR", false),
-            Item::Open(open) => (*open, false),
-            Item::Close => (")", true),
-            Item::Atom(atom) => (atom.as_str(), false),
-        };
-        if !(glue || out.is_empty() || out.ends_with('(')) {
-            out.push(' ');
-        }
-        out.push_str(text);
-    }
-    out
-}
-
-fn map_remote_atom(atom: &str, dialect: RemoteDialect) -> Option<String> {
-    let Some((name, value)) = atom.split_once(':') else {
-        return Some(atom.to_string());
-    };
-    let lower = name.to_ascii_lowercase();
-    let value_lower = value.to_ascii_lowercase();
-    match (dialect, lower.as_str()) {
-        // Not understood by any provider; applied locally.
-        (_, "account") => None,
-        (RemoteDialect::Gmail, "is") if value_lower == "done" => None,
-        (RemoteDialect::Gmail, "in")
-            if matches!(
-                value_lower.as_str(),
-                "todo" | "waiting" | "aside" | "later" | "done" | "snoozed"
-            ) =>
-        {
-            None
-        }
-        (RemoteDialect::Gmail, _) => Some(atom.to_string()),
-        (RemoteDialect::Graph, "from" | "to" | "cc" | "subject") => {
-            (!value.is_empty()).then(|| atom.to_string())
-        }
-        (RemoteDialect::Graph, "has") if value_lower == "attachment" => {
-            Some("hasattachments:true".into())
-        }
-        (RemoteDialect::Graph, "filename") => {
-            (!value.is_empty()).then(|| format!("attachment:{value}"))
-        }
-        (RemoteDialect::Graph, "larger") => {
-            super::parse_search_size(value).map(|bytes| format!("size>{bytes}"))
-        }
-        (RemoteDialect::Graph, "smaller") => {
-            super::parse_search_size(value).map(|bytes| format!("size<{bytes}"))
-        }
-        (RemoteDialect::Graph, "after" | "newer_than") => {
-            super::search_day(value).map(|day| format!("received>={day}"))
-        }
-        (RemoteDialect::Graph, "before" | "older_than") => {
-            super::search_day(value).map(|day| format!("received<{day}"))
-        }
-        // Other operators have no KQL spelling: drop them instead of sending
-        // them as words that no mail contains.
-        (RemoteDialect::Graph, "in" | "is" | "has") => None,
-        (RemoteDialect::Graph, _) => Some(atom.to_string()),
     }
 }
 
@@ -364,23 +281,53 @@ mod tests {
     }
 
     #[test]
-    fn negation_works_inside_alternatives() {
+    fn a_quoted_value_does_not_swallow_the_closing_parenthesis() {
+        assert_eq!(
+            branches(r#"(from:ann OR subject:"Board meeting") is:unread"#),
+            vec![
+                r#"from:ann is:unread"#.to_string(),
+                r#"subject:"Board meeting" is:unread"#.to_string()
+            ]
+        );
+        // A `)` inside the phrase stays part of it.
+        assert_eq!(
+            branches(r#"(subject:"a)" OR b)"#),
+            vec![r#"subject:"a)""#.to_string(), "b".to_string()]
+        );
+        assert_eq!(branches(r#"("x y")"#), vec![r#""x y""#.to_string()]);
+    }
+
+    #[test]
+    fn negation_keeps_the_dash_on_operators_and_words() {
         assert_eq!(branches("a OR -b"), vec!["a", "-b"]);
         assert_eq!(branches("x -(a OR b)"), vec!["x -a -b"]);
+        assert_eq!(
+            branches("-(is:read OR is:done) from:x"),
+            vec!["-is:read -is:done from:x"]
+        );
         let exp = expand_search_query("-(a b OR c)");
-        assert!(exp.branches.iter().all(|b| b.is_empty()) || exp.branches == vec![String::new()]);
+        assert_eq!(exp.branches, vec![String::new()]);
         assert_eq!(exp.warnings[0].value, "negated_group");
     }
 
     #[test]
-    fn malformed_input_degrades() {
+    fn dangling_operators_and_empty_groups_degrade() {
         assert_eq!(branches("a OR"), vec!["a"]);
         assert_eq!(branches("OR a"), vec!["a"]);
         assert_eq!(branches("a OR OR b"), vec!["a", "b"]);
-        assert_eq!(branches("(a OR b"), vec!["a", "b"]);
         assert_eq!(branches("a OR b)"), vec!["a", "b)"]);
         assert_eq!(branches("()"), vec![String::new()]);
         assert_eq!(branches("or lowercase"), vec!["or lowercase"]);
+    }
+
+    #[test]
+    fn an_unclosed_group_is_plain_text() {
+        let exp = expand_search_query("(a OR b");
+        assert_eq!(exp.branches, vec!["a b"]);
+        assert_eq!(exp.warnings[0].value, "unbalanced");
+        let exp = expand_search_query("x (from:a (b OR c) d");
+        assert_eq!(exp.branches, vec!["x from:a b c d"]);
+        assert_eq!(exp.warnings[0].value, "unbalanced");
     }
 
     #[test]
@@ -389,26 +336,27 @@ mod tests {
         let exp = expand_search_query(raw);
         assert_eq!(exp.branches.len(), MAX_BRANCHES);
         assert_eq!(exp.warnings[0].value, "too_complex");
+        let many = (0..2000)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let exp = expand_search_query(&many);
+        assert_eq!(exp.branches.len(), MAX_BRANCHES);
     }
 
     #[test]
-    fn gmail_dialect_keeps_syntax_and_drops_local_only_operators() {
-        let q = remote_search_query(
-            "(from:a OR account:work) larger:5M is:done -spam",
-            RemoteDialect::Gmail,
-        );
-        assert_eq!(q, "(from:a) larger:5M -spam");
-    }
-
-    #[test]
-    fn graph_dialect_maps_to_kql() {
-        let q = remote_search_query(
-            "from:a has:attachment filename:*.pdf larger:1k OR -x is:unread",
-            RemoteDialect::Graph,
-        );
-        assert_eq!(
-            q,
-            "from:a hasattachments:true attachment:*.pdf size>1024 OR NOT x"
-        );
+    fn deep_nesting_is_bounded_before_it_recurses() {
+        let depth = 200_000;
+        let raw = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+        // Tokenizing keeps one word; build spaced nesting too.
+        let spaced = format!("{} a {}", "( ".repeat(depth), ") ".repeat(depth));
+        for query in [raw, spaced] {
+            let exp = expand_search_query(&query);
+            assert_eq!(
+                exp.warnings.last().map(|w| w.value.as_str()),
+                Some("too_complex")
+            );
+            assert_eq!(exp.branches.len(), 1);
+        }
     }
 }

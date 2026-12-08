@@ -21,6 +21,7 @@ export function searchOperatorHelp(t: Translate): SearchOperatorHelp[] {
     { example: t('search.hints.subject'), description: t('search.operators.subject') },
     { example: 'in:sent', description: t('search.operators.in') },
     { example: 'account:work', description: t('search.operators.account') },
+    { example: 'list:news.example.com', description: t('search.operators.list') },
     { example: 'has:attachment', description: t('search.operators.attachment') },
     { example: 'filename:*.pdf', description: t('search.operators.filename') },
     { example: 'larger:5M', description: t('search.operators.larger') },

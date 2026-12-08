@@ -289,19 +289,6 @@ function goBack() {
             {{ suggestion }}
           </AppButton>
         </div>
-        <ul v-if="!hasQuery || tipsOpen" id="search-operators" class="operator-hints" :aria-label="t('search.tipsHeading')">
-          <li v-for="entry in operatorHelp" :key="entry.example" class="operator-hint">
-            <AppButton
-              class="operator-chip"
-              variant="secondary"
-              size="sm"
-              @click="appendOperator(entry.example)"
-            >
-              {{ entry.example }}
-            </AppButton>
-            <span class="operator-hint__text">{{ entry.description }}</span>
-          </li>
-        </ul>
         <div v-if="accountFilterId" class="scope-row">
           <span class="scope-chip">
             {{ $t('search.accountScope', { account: accountFilterEmail || accountFilterId }) }}
@@ -316,6 +303,19 @@ function goBack() {
       </header>
 
       <div class="search-scroll">
+        <ul v-if="!hasQuery || tipsOpen" id="search-operators" class="operator-hints" :aria-label="t('search.tipsHeading')">
+          <li v-for="entry in operatorHelp" :key="entry.example" class="operator-hint">
+            <AppButton
+              class="operator-chip"
+              variant="secondary"
+              size="sm"
+              @click="appendOperator(entry.example)"
+            >
+              {{ entry.example }}
+            </AppButton>
+            <span class="operator-hint__text">{{ entry.description }}</span>
+          </li>
+        </ul>
         <p v-for="warning in warnings" :key="warning" class="warning" role="status">{{ warning }}</p>
 
         <!-- Mail that arrived after this search ran. Held back so the list does
@@ -575,8 +575,8 @@ function goBack() {
 
 .operator-hints {
   list-style: none;
-  margin: 0;
-  padding: 0;
+  margin: 0 0 var(--space-md);
+  padding: var(--space-xs) var(--space-xs) 0;
   display: grid;
   gap: var(--space-1-5);
 }

@@ -52,8 +52,17 @@ export function stripHighlight(raw: string): string {
 
 /** Presentation only: operators still go unchanged to the backend parser. */
 export function searchHighlightTerms(query: string): string[] {
-  return (query.match(/(?:[^\s"]*"[^"]*"|\S+)/g) ?? []).flatMap((token) => {
-    if (token.startsWith('-')) return [];
+  // Words inside a negated group `-( … )` are exclusions, not matches.
+  let negatedDepth = 0;
+  return (query.match(/(?:[^\s"]*"[^"]*"|\S+)/g) ?? []).flatMap((raw) => {
+    const opens = raw.match(/^-?\(+/)?.[0] ?? '';
+    const token = raw.slice(opens.length).replace(/\)+$/, '');
+    const inNegated = negatedDepth > 0 || opens.startsWith('-');
+    if (opens.startsWith('-') || negatedDepth > 0) {
+      negatedDepth += opens.replace('-', '').length;
+    }
+    if (negatedDepth > 0) negatedDepth = Math.max(0, negatedDepth - (raw.length - raw.replace(/\)+$/, '').length));
+    if (inNegated || !token || token === 'OR' || raw.startsWith('-')) return [];
     if (token.includes(':') && !token.startsWith('subject:')) return [];
     const text = token.replace(/^subject:/, '').replace(/"/g, '').replace(/\*$/, '');
     return text ? [text] : [];

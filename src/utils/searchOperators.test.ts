@@ -8,7 +8,7 @@ describe('search operator help', () => {
     const examples = help.map((entry) => entry.example);
     expect(new Set(examples).size).toBe(examples.length);
     expect(help.every((entry) => entry.description.startsWith('search.operators.'))).toBe(true);
-    for (const name of ['account:', 'filename:', 'larger:', 'smaller:', 'newer_than:', 'older_than:', ' OR ']) {
+    for (const name of ['account:', 'list:', 'filename:', 'larger:', 'smaller:', 'newer_than:', 'older_than:', ' OR ']) {
       expect(examples.some((example) => example.includes(name)), name).toBe(true);
     }
   });

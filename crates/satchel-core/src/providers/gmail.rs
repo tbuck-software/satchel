@@ -661,6 +661,8 @@ struct GmailMessageResponse {
     internal_date: Option<String>,
     payload: Option<GmailPayload>,
     raw: Option<String>,
+    #[serde(rename = "sizeEstimate")]
+    size_estimate: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2706,6 +2708,12 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
 
     let list_unsubscribe = header_value(&headers, "List-Unsubscribe");
     let list_unsubscribe_post = header_value(&headers, "List-Unsubscribe-Post");
+    let list_id = header_value(&headers, "List-Id")
+        .as_deref()
+        .and_then(crate::providers::traits::normalize_list_id);
+    let provider_size = message
+        .size_estimate
+        .map(|size| i64::try_from(size).unwrap_or(i64::MAX));
     let chat = crate::chat::chat_headers_from(|name| header_value(&headers, name));
     let autocrypt_headers = headers
         .iter()
@@ -2800,6 +2808,8 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
         trust,
         list_unsubscribe,
         list_unsubscribe_post,
+        list_id,
+        provider_size,
         auth_spf,
         auth_dkim,
         auth_dmarc,
@@ -3519,6 +3529,7 @@ mod tests {
                     )],
                 )),
                 raw: None,
+                size_estimate: None,
             };
             assert!(gmail_message_needs_raw_crypto(&message));
         }
@@ -3548,6 +3559,7 @@ mod tests {
                 ],
             )),
             raw: Some(base64url(raw)),
+            size_estimate: None,
         };
 
         let mapped = map_gmail_message(message);
@@ -3599,6 +3611,7 @@ mod tests {
             internal_date: None,
             payload: Some(payload),
             raw: Some(base64url(raw)),
+            size_estimate: None,
         };
 
         let mapped = map_gmail_message(message);
@@ -3658,6 +3671,7 @@ mod tests {
             internal_date: None,
             payload: Some(payload),
             raw: Some(base64url(SIGNATURE_FILE_IN_ENTITY)),
+            size_estimate: None,
         }
     }
 
@@ -3939,6 +3953,7 @@ mod tests {
             internal_date: None,
             payload: None,
             raw: None,
+            size_estimate: None,
         });
         super::apply_gmail_workflow_labels(&mut envelope, &satchel);
         assert_eq!(envelope.mailbox_ids, vec!["INBOX", "Label_1"]);
@@ -3957,6 +3972,7 @@ mod tests {
             internal_date: None,
             payload: None,
             raw: None,
+            size_estimate: None,
         });
         super::apply_gmail_workflow_labels(&mut plain, &std::collections::HashMap::new());
         assert_eq!(plain.workflow_marker, Some(WorkflowMarker::None));
@@ -4267,6 +4283,7 @@ mod tests {
             snippet: None,
             internal_date: None,
             raw: None,
+            size_estimate: None,
             payload: Some(payload_with_headers(
                 "text/plain",
                 &[(
@@ -4292,6 +4309,7 @@ mod tests {
             snippet: Some("Body".to_string()),
             internal_date: Some("1784196000000".to_string()),
             raw: None,
+            size_estimate: None,
             payload: Some(GmailPayload {
                 filename: None,
                 mime_type: Some("text/plain".to_string()),
@@ -4343,6 +4361,7 @@ mod tests {
             snippet: None,
             internal_date: None,
             raw: None,
+            size_estimate: None,
             payload: Some(GmailPayload {
                 filename: None,
                 mime_type: None,

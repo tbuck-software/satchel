@@ -2346,6 +2346,7 @@
       "in": "Folder or state: inbox, sent, drafts, trash, archive, spam, todo, waiting, done, snoozed",
       "is": "Unread; also is:read",
       "larger": "Larger than a size (K, M or G)",
+      "list": "Mailing list, by its List-Id",
       "newerThan": "Newer than an age: 7d, 2w, 1m, 1y",
       "olderThan": "Older than an age: 7d, 2w, 1m, 1y",
       "or": "Either side; words next to each other bind tighter than OR",
@@ -2387,7 +2388,8 @@
       "date": "“{operator}:{value}” is ignored – give the date as YYYY-MM-DD or relative (7d, 2w, yesterday).",
       "negatedGroup": "A negated group “-( … )” is ignored – it may only hold single words or operators joined by OR.",
       "size": "“{operator}:{value}” is ignored – give a size such as 500K, 5M or 1G.",
-      "tooComplex": "This search has too many OR alternatives – only the first 16 are searched.",
+      "tooComplex": "This search has too many OR alternatives or groups – only the first 16 are searched.",
+      "unbalanced": "A bracket is not closed – the search treats the words as plain text.",
       "unknown": "“{operator}:{value}” is ignored – unknown value."
     }
   },

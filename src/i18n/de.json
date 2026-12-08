@@ -2346,6 +2346,7 @@
       "in": "Ordner oder Zustand: inbox, sent, drafts, trash, archive, spam, todo, waiting, done, snoozed",
       "is": "Ungelesen; auch is:read",
       "larger": "Größer als eine Größe (K, M oder G)",
+      "list": "Mailingliste, nach ihrer List-Id",
       "newerThan": "Neuer als ein Alter: 7d, 2w, 1m, 1y",
       "olderThan": "Älter als ein Alter: 7d, 2w, 1m, 1y",
       "or": "Eine der beiden Seiten; nebeneinanderstehende Wörter binden stärker als OR",
@@ -2387,7 +2388,8 @@
       "date": "„{operator}:{value}\" wird ignoriert – Datum bitte als JJJJ-MM-TT oder relativ (7d, 2w, gestern).",
       "negatedGroup": "Eine verneinte Gruppe „-( … )“ wird ignoriert – sie darf nur einzelne Wörter oder Operatoren mit OR enthalten.",
       "size": "„{operator}:{value}“ wird ignoriert – gib eine Größe wie 500K, 5M oder 1G an.",
-      "tooComplex": "Diese Suche hat zu viele OR-Alternativen – nur die ersten 16 werden durchsucht.",
+      "tooComplex": "Diese Suche hat zu viele OR-Alternativen oder Gruppen – nur die ersten 16 werden durchsucht.",
+      "unbalanced": "Eine Klammer ist nicht geschlossen – die Wörter werden als einfacher Text gesucht.",
       "unknown": "„{operator}:{value}\" wird ignoriert – unbekannter Wert."
     }
   },

@@ -2,7 +2,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
 use satchel_core::db::data_repairs::{is_pending, run_repair, CC_INDEX};
-use satchel_core::db::messages::{MessageSearchRepository, SearchQuery};
+use satchel_core::db::messages::{
+    remote_search_query, MessageSearchRepository, RemoteAccount, RemoteDialect, SearchQuery,
+};
 use satchel_core::db::threads::{ThreadListRequest, ThreadListScope, ThreadRepository};
 
 async fn pool() -> SqlitePool {
@@ -1547,6 +1549,10 @@ async fn seed_operator_fixture() -> SqlitePool {
     }
     seed_attachment(&pool, "m-a", "Report_2026.PDF", 3_000_000).await;
     seed_attachment(&pool, "m-b", "photo.jpg", 100).await;
+    sqlx::query("UPDATE messages SET has_attachments = 1 WHERE id IN ('m-a', 'm-b')")
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE messages SET raw_size = CASE id WHEN 'm-a' THEN 3500000 WHEN 'm-b' THEN 20000 WHEN 'm-c' THEN 1000 ELSE NULL END")
         .execute(&pool)
         .await
@@ -1718,4 +1724,619 @@ async fn new_predicates_use_the_attachment_index() {
         detail.iter().any(|d| d.contains("idx_attachments_message")),
         "{detail:?}"
     );
+}
+
+async fn search_ordered(pool: &SqlitePool, raw: &str) -> Vec<String> {
+    MessageSearchRepository::new(pool)
+        .search(&query(raw))
+        .await
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect()
+}
+
+async fn search_warnings(pool: &SqlitePool, raw: &str) -> Vec<(String, String)> {
+    MessageSearchRepository::new(pool)
+        .search(&query(raw))
+        .await
+        .unwrap()
+        .warnings
+        .into_iter()
+        .map(|w| (w.operator, w.value))
+        .collect()
+}
+
+#[tokio::test]
+async fn account_operator_matches_the_label_the_user_sees() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    // Label, sender name and address all differ.
+    sqlx::query(
+        "UPDATE accounts SET label = 'Studio Mail', display_name = 'Sender Person', email = 'quiet@host.test'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    seed_message(
+        &pool,
+        SeedMessage {
+            id: "m-1",
+            ..Default::default()
+        },
+    )
+    .await;
+    for hit in [
+        "account:studio",
+        "account:\"studio mail\"",
+        "account:person",
+        "account:quiet@host",
+    ] {
+        assert_eq!(search_ids(&pool, hit).await, ["m-1"], "{hit}");
+    }
+    assert!(search_ids(&pool, "account:other").await.is_empty());
+    assert_eq!(search_ids(&pool, "-account:other").await, ["m-1"]);
+    assert!(search_ids(&pool, "-account:studio").await.is_empty());
+}
+
+/// Messages as normal ingestion leaves them: no source size.
+async fn seed_size_fixture() -> SqlitePool {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    for id in ["m-att", "m-prov", "m-raw", "m-none", "m-small", "m-done"] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    seed_attachment(&pool, "m-att", "big.bin", 10 << 20).await;
+    seed_attachment(&pool, "m-small", "small.bin", 2 << 20).await;
+    seed_attachment(&pool, "m-done", "other.bin", 10 << 20).await;
+    sqlx::query("UPDATE messages SET provider_size = 8388608 WHERE id = 'm-prov'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The stored source size wins over a provider estimate.
+    sqlx::query("UPDATE messages SET raw_size = 100, provider_size = 9437184 WHERE id = 'm-raw'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE threads SET workflow_state = 'done' WHERE id = 'th-m-done'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+#[tokio::test]
+async fn size_filters_fall_back_to_the_provider_size_then_the_attachment_total() {
+    let pool = seed_size_fixture().await;
+    assert_eq!(
+        search_ids(&pool, "larger:5M").await,
+        ["m-att", "m-done", "m-prov"]
+    );
+    assert_eq!(search_ids(&pool, "smaller:1k").await, ["m-raw"]);
+    // An unknown size matches neither bound, and its negation keeps it.
+    for hit in search_ids(&pool, "larger:1b").await {
+        assert_ne!(hit, "m-none");
+    }
+    for hit in search_ids(&pool, "smaller:1g").await {
+        assert_ne!(hit, "m-none");
+    }
+    let not_large = search_ids(&pool, "-larger:5M").await;
+    assert!(not_large.contains(&"m-none".to_string()));
+    assert!(not_large.contains(&"m-raw".to_string()));
+    assert!(!not_large.contains(&"m-att".to_string()));
+}
+
+#[tokio::test]
+async fn repeated_operators_keep_every_condition() {
+    let pool = seed_size_fixture().await;
+    // The 1M alternative must not replace the 5M bound.
+    assert_eq!(
+        search_ids(&pool, "larger:5M (larger:1M OR is:done)").await,
+        ["m-att", "m-done", "m-prov"]
+    );
+    assert_eq!(
+        search_ids(&pool, "larger:5M larger:1M").await,
+        ["m-att", "m-done", "m-prov"]
+    );
+    assert_eq!(search_ids(&pool, "larger:1M smaller:5M").await, ["m-small"]);
+    // The strictest of two lower bounds decides, whichever comes first.
+    assert_eq!(
+        search_ids(&pool, "larger:1M larger:9M").await,
+        ["m-att", "m-done"]
+    );
+    assert_eq!(
+        search_ids(&pool, "larger:9M larger:1M").await,
+        ["m-att", "m-done"]
+    );
+
+    seed_message(
+        &pool,
+        SeedMessage {
+            id: "m-two",
+            ..Default::default()
+        },
+    )
+    .await;
+    seed_message(
+        &pool,
+        SeedMessage {
+            id: "m-one",
+            ..Default::default()
+        },
+    )
+    .await;
+    seed_attachment(&pool, "m-two", "a.txt", 1).await;
+    seed_attachment(&pool, "m-two", "b.pdf", 1).await;
+    seed_attachment(&pool, "m-one", "a.txt", 1).await;
+    assert_eq!(
+        search_ids(&pool, "filename:a.txt filename:b.pdf").await,
+        ["m-two"]
+    );
+    assert_eq!(
+        search_ids(&pool, "filename:b.pdf filename:a.txt").await,
+        ["m-two"]
+    );
+}
+
+#[tokio::test]
+async fn repeated_account_and_date_bounds_keep_every_condition() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(
+        search_ids(&pool, "account:corp account:work").await,
+        ["m-d"]
+    );
+    assert!(search_ids(&pool, "account:corp account:me@")
+        .await
+        .is_empty());
+    assert_eq!(
+        search_ids(&pool, "after:2026-03-03 after:2026-03-04").await,
+        ["m-d"]
+    );
+    assert_eq!(
+        search_ids(&pool, "after:2026-03-04 after:2026-03-03").await,
+        ["m-d"]
+    );
+    assert_eq!(
+        search_ids(&pool, "before:2026-03-03 before:2026-03-02").await,
+        ["m-a"]
+    );
+}
+
+#[tokio::test]
+async fn a_dash_negates_the_operator_in_sql() {
+    let pool = seed_operator_fixture().await;
+    // m-a read, m-b unread, m-c unread and done, m-d read.
+    assert_eq!(search_ids(&pool, "-(is:read OR is:done)").await, ["m-b"]);
+    assert_eq!(search_ids(&pool, "-is:read -is:done").await, ["m-b"]);
+    assert_eq!(search_ids(&pool, "-from:bob").await, ["m-a", "m-d"]);
+    assert_eq!(search_ids(&pool, "-has:attachment").await, ["m-c", "m-d"]);
+    assert_eq!(
+        search_ids(&pool, "-account:corp").await,
+        ["m-a", "m-b", "m-c"]
+    );
+    assert_eq!(search_ids(&pool, "-larger:1M").await, ["m-b", "m-c", "m-d"]);
+    assert_eq!(
+        search_ids(&pool, "-filename:*.pdf").await,
+        ["m-b", "m-c", "m-d"]
+    );
+    assert_eq!(search_ids(&pool, "-subject:invoice").await, ["m-b", "m-d"]);
+    // Flags, fields and plain words together; the words stay FTS exclusions.
+    assert_eq!(
+        search_ids(&pool, "invoice -is:done -pay").await,
+        Vec::<String>::new()
+    );
+    assert_eq!(search_ids(&pool, "invoice -is:done").await, ["m-a"]);
+    assert_eq!(
+        search_ids(&pool, "from:cy OR -(is:read OR is:done)").await,
+        ["m-b", "m-d"]
+    );
+    // The spelling of an operator is never searched.
+    assert!(search_ids(&pool, "-(is:unread OR is:starred)")
+        .await
+        .contains(&"m-a".to_string()));
+}
+
+#[tokio::test]
+async fn a_quoted_value_leaves_the_group_delimiter_alone() {
+    let pool = seed_operator_fixture().await;
+    assert_eq!(
+        search_ids(&pool, r#"(from:ann OR subject:"Holiday plans") is:read"#).await,
+        ["m-a"]
+    );
+    assert_eq!(
+        search_ids(&pool, r#"(subject:"Holiday plans" OR from:cy) is:unread"#).await,
+        ["m-b"]
+    );
+}
+
+#[tokio::test]
+async fn an_unclosed_group_searches_its_words_as_plain_text() {
+    let pool = seed_operator_fixture().await;
+    // Not "pizza OR lunch": both words, no disjunction.
+    assert_eq!(search_ids(&pool, "(pizza lunch").await, ["m-d"]);
+    assert!(search_ids(&pool, "(pizza OR holiday").await.is_empty());
+    assert_eq!(
+        search_warnings(&pool, "(pizza OR holiday").await,
+        [("or".to_string(), "unbalanced".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn hostile_nesting_and_width_are_bounded() {
+    let pool = seed_operator_fixture().await;
+    let depth = 100_000;
+    let nested = format!("{}pizza{}", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(search_ids(&pool, &nested).await, ["m-d"]);
+    let spaced = format!("{} pizza {}", "( ".repeat(depth), ") ".repeat(depth));
+    assert_eq!(search_ids(&pool, &spaced).await, ["m-d"]);
+    assert_eq!(
+        search_warnings(&pool, &nested).await,
+        [("or".to_string(), "too_complex".to_string())]
+    );
+    let wide = (0..5_000)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let response = MessageSearchRepository::new(&pool)
+        .search(&query(&wide))
+        .await
+        .unwrap();
+    assert!(response.hits.is_empty());
+    assert!(response.warnings.iter().any(|w| w.value == "too_complex"));
+}
+
+#[tokio::test]
+async fn an_age_beyond_the_calendar_warns_instead_of_panicking() {
+    let pool = seed_operator_fixture().await;
+    for raw in [
+        "999999999999d",
+        "9223372036854775807y",
+        "99999999999999999999w",
+    ] {
+        let q = format!("pizza older_than:{raw} newer_than:{raw}");
+        assert_eq!(search_ids(&pool, &q).await, ["m-d"], "{raw}");
+        let warned = search_warnings(&pool, &q).await;
+        assert_eq!(warned.len(), 2, "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn text_only_alternatives_keep_relevance_ranking() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    // The ranked path orders by weighted bm25; an OR of text-only alternatives must
+    // not fall back to plain date order, so it has to equal the single-term result.
+    seed_message(
+        &pool,
+        SeedMessage {
+            id: "m-subject",
+            subject: "Budget",
+            body_text: "figures",
+            date: "2026-03-02T00:00:00Z",
+            ..Default::default()
+        },
+    )
+    .await;
+    seed_message(
+        &pool,
+        SeedMessage {
+            id: "m-body",
+            subject: "Notes",
+            body_text: "budget budget",
+            date: "2026-03-01T00:00:00Z",
+            ..Default::default()
+        },
+    )
+    .await;
+    let single = search_ordered(&pool, "budget").await;
+    assert_eq!(single.len(), 2);
+    assert_eq!(search_ordered(&pool, "budget OR budget").await, single);
+    assert_eq!(search_ordered(&pool, "budget OR zzzz").await, single);
+    assert_eq!(search_ordered(&pool, "(budget OR zzzz)").await, single);
+    // Highlights survive: the ranked path marks the matches.
+    let hit = &MessageSearchRepository::new(&pool)
+        .search(&query("budget OR zzzz"))
+        .await
+        .unwrap()
+        .hits[0];
+    assert!(hit.snippet.contains('\u{1}'), "{:?}", hit.snippet);
+}
+
+#[tokio::test]
+async fn alternatives_with_operators_page_without_overlap_across_tied_dates() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    // Seven threads on the same instant: only the thread id orders them.
+    for id in ["m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-7"] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                date: "2026-03-01T00:00:00Z",
+                subject: "tie",
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let repo = MessageSearchRepository::new(&pool);
+    let raw = "is:read subject:tie OR from:nobody@example.com";
+    let mut full_input = query(raw);
+    full_input.limit = Some(500);
+    let full: Vec<String> = repo
+        .search(&full_input)
+        .await
+        .unwrap()
+        .hits
+        .into_iter()
+        .map(|h| h.thread_id)
+        .collect();
+    assert_eq!(full.len(), 7);
+    let mut sorted = full.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(full, sorted, "ties break by thread id, newest id first");
+
+    let mut paged = Vec::new();
+    let mut input = query(raw);
+    input.limit = Some(3);
+    loop {
+        let page = repo.search(&input).await.unwrap();
+        paged.extend(page.hits.iter().map(|h| h.thread_id.clone()));
+        if !page.has_more {
+            break;
+        }
+        input.cursor = page.next_cursor;
+    }
+    assert_eq!(paged, full);
+}
+
+#[tokio::test]
+async fn wildcards_in_subject_from_and_cc_values_are_literal() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    for (id, subject, from, cc) in [
+        ("m-pct", "100% sure", "a_b@x.test", r#"["a_b@x.test"]"#),
+        ("m-num", "1000 things", "axb@x.test", r#"["axb@x.test"]"#),
+    ] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                subject,
+                from_address: from,
+                from_name: "N",
+                cc_addresses: Some(cc),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    assert_eq!(search_ids(&pool, "subject:100%").await, ["m-pct"]);
+    assert_eq!(search_ids(&pool, "from:a_b").await, ["m-pct"]);
+    // The cc index is not built yet here, so this is the LIKE fallback.
+    assert!(is_pending(&pool, &CC_INDEX).await.unwrap());
+    assert_eq!(search_ids(&pool, "cc:a_b").await, ["m-pct"]);
+    assert!(search_ids(&pool, "subject:%")
+        .await
+        .iter()
+        .all(|id| id == "m-pct"));
+}
+
+#[tokio::test]
+async fn list_operator_reads_the_stored_list_id() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    for id in ["m-dev", "m-news", "m-none"] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    sqlx::query("UPDATE messages SET list_id = CASE id WHEN 'm-dev' THEN 'dev.lists.example.org' WHEN 'm-news' THEN 'news.example.com' END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(search_ids(&pool, "list:dev").await, ["m-dev"]);
+    assert_eq!(search_ids(&pool, "list:example").await, ["m-dev", "m-news"]);
+    assert_eq!(
+        search_ids(&pool, "list:dev OR list:news").await,
+        ["m-dev", "m-news"]
+    );
+    assert_eq!(search_ids(&pool, "-list:dev").await, ["m-news", "m-none"]);
+    assert!(search_ids(&pool, "list:%").await.is_empty());
+}
+
+#[tokio::test]
+async fn the_list_id_repair_fills_rows_with_stored_headers() {
+    use satchel_core::db::data_repairs::LIST_ID;
+    let pool = pool().await;
+    seed_account(&pool).await;
+    for id in ["m-hdr", "m-plain"] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    sqlx::query(
+        "UPDATE messages SET raw_headers = 'Subject: x\r\nList-Id: Dev list\r\n <Dev.Lists.Example.org>\r\n\r\n' WHERE id = 'm-hdr'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(is_pending(&pool, &LIST_ID).await.unwrap());
+    run_repair(&pool, &LIST_ID, 1, None, |_| {}).await.unwrap();
+    assert!(!is_pending(&pool, &LIST_ID).await.unwrap());
+    assert_eq!(search_ids(&pool, "list:dev.lists").await, ["m-hdr"]);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT list_id FROM messages WHERE id = 'm-plain'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, None);
+}
+
+#[tokio::test]
+async fn a_sixteen_way_mixed_query_plans_without_scanning_attachments() {
+    let pool = pool().await;
+    seed_account(&pool).await;
+    sqlx::raw_sql(
+        "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 4999)
+         INSERT INTO threads (id, account_id, subject, last_message_date, message_count, unread_count, has_attachments, participants, snippet, workflow_state, workflow_changed_at, created_at, updated_at)
+         SELECT printf('t%05d', x), 'acc-1', 'subject ' || x, printf('2026-%02d-%02dT10:00:00Z', 1 + x % 12, 1 + x % 28), 1, x % 2, x % 5 = 0, '[]', '', 'inbox', '2026-01-01', '2026-01-01', '2026-01-01' FROM n;
+         WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x + 1 FROM n WHERE x < 4999)
+         INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, from_name, to_addresses, cc_addresses, subject, date, body_text, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, provider_size, list_id, created_at, updated_at)
+         SELECT printf('m%05d', x), 'acc-1', 'fld-inbox', printf('t%05d', x), 'sender' || (x % 300) || '@x.test', 'Sender ' || (x % 300), '[\"me@example.com\"]', '[]',
+                CASE WHEN x % 7 = 0 THEN 'Invoice ' || x ELSE 'Weekly notes ' || x END, printf('2026-%02d-%02dT10:00:00Z', 1 + x % 12, 1 + x % 28),
+                CASE WHEN x % 4 = 0 THEN 'budget plan figures' ELSE 'plan figures' END, 'snippet', x % 2, x % 11 = 0, 0, 0, x % 5 = 0, x * 1000, CASE WHEN x % 13 = 0 THEN 'news.example.com' END, '2026-01-01', '2026-01-01' FROM n;
+         INSERT INTO attachments (id, message_id, filename, content_type, size, created_at)
+         SELECT 'a' || id, id, CASE WHEN rowid % 2 = 0 THEN 'report.pdf' ELSE 'photo.jpg' END, 'application/octet-stream', 5000, '2026-01-01' FROM messages WHERE has_attachments = 1;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let raw = "from:sender7@x.test OR subject:invoice OR filename:*.pdf OR larger:1M OR list:news \
+               OR is:unread OR account:me OR cc:ann OR to:bob OR in:sent OR has:attachment \
+               OR after:30d OR is:starred OR budget OR \"weekly notes\" OR -is:read plan";
+    let repo = MessageSearchRepository::new(&pool);
+    let started = std::time::Instant::now();
+    let response = repo.search(&query(raw)).await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(!response.hits.is_empty());
+    let plan = repo.explain(&query(raw)).await.unwrap();
+    eprintln!(
+        "16 alternatives over 5000 messages: {elapsed:?}\n{}",
+        plan.join("\n")
+    );
+    assert!(
+        plan.iter().any(|d| d.contains("idx_attachments_message")),
+        "attachment lookups must use the message index:\n{plan:#?}"
+    );
+    assert!(
+        !plan.iter().any(|d| d.contains("SCAN att")),
+        "attachments must not be scanned:\n{plan:#?}"
+    );
+}
+
+fn remote(
+    raw: &str,
+    dialect: RemoteDialect,
+    email: &str,
+    name: &str,
+    label: Option<&str>,
+    workflow_labels: bool,
+) -> Option<String> {
+    remote_search_query(
+        raw,
+        dialect,
+        &RemoteAccount {
+            email,
+            display_name: name,
+            label,
+            workflow_labels,
+        },
+    )
+}
+
+#[test]
+fn account_is_decided_per_account_before_any_request() {
+    use RemoteDialect::{Gmail, Graph};
+    let work = |q| remote(q, Gmail, "me@corp.test", "Mara", Some("Studio"), false);
+    let other = |q| remote(q, Gmail, "x@home.test", "Home", None, false);
+    assert_eq!(work("invoice account:studio").as_deref(), Some("invoice"));
+    assert_eq!(other("invoice account:studio"), None);
+    assert_eq!(work("invoice account:home"), None);
+    assert_eq!(other("invoice -account:studio").as_deref(), Some("invoice"));
+    assert_eq!(work("invoice -account:studio"), None);
+    // The other alternative still reaches the account that does not match the first.
+    assert_eq!(
+        other("(account:studio invoice) OR (account:home receipt)").as_deref(),
+        Some("receipt")
+    );
+    assert_eq!(
+        remote(
+            "invoice account:studio",
+            Graph,
+            "me@corp.test",
+            "Mara",
+            Some("Studio"),
+            false
+        )
+        .as_deref(),
+        Some("invoice")
+    );
+}
+
+#[test]
+fn unverifiable_alternatives_are_dropped_not_widened() {
+    use RemoteDialect::{Gmail, Graph};
+    // Graph cannot check read state, so that branch must not be sent loosely.
+    assert_eq!(
+        remote("is:read OR invoice", Graph, "a@b.test", "A", None, false).as_deref(),
+        Some("invoice")
+    );
+    assert_eq!(remote("is:read", Graph, "a@b.test", "A", None, false), None);
+    // Exclusions alone would ask for everything.
+    assert_eq!(
+        remote("-invoice", Gmail, "a@b.test", "A", None, false),
+        None
+    );
+    assert_eq!(
+        remote("a OR b -c", Gmail, "a@b.test", "A", None, false).as_deref(),
+        Some("(a) OR (b -c)")
+    );
+}
+
+#[test]
+fn gmail_workflow_state_uses_satchel_labels_only_when_authoritative() {
+    use RemoteDialect::Gmail;
+    let with = remote("is:done invoice", Gmail, "a@b.test", "A", None, true);
+    assert_eq!(with.as_deref(), Some("label:satchel-done invoice"));
+    // Gmail's own snoozed state is never passed on.
+    let snoozed = remote("is:snoozed invoice", Gmail, "a@b.test", "A", None, true).unwrap();
+    assert!(!snoozed.contains("is:snoozed"), "{snoozed}");
+    assert_eq!(
+        remote("is:done invoice", Gmail, "a@b.test", "A", None, false),
+        None
+    );
+    assert_eq!(
+        remote("is:snoozed", Gmail, "a@b.test", "A", None, false),
+        None
+    );
+}
+
+#[test]
+fn provider_queries_keep_repeated_conditions_and_negation() {
+    use RemoteDialect::{Gmail, Graph};
+    let gmail = remote(
+        "larger:1M larger:5M -from:bob invoice",
+        Gmail,
+        "a@b.test",
+        "A",
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(
+        gmail.contains("larger:1048576") && gmail.contains("larger:5242880"),
+        "{gmail}"
+    );
+    assert!(gmail.contains("-from:"), "{gmail}");
+    let graph = remote("-from:bob invoice", Graph, "a@b.test", "A", None, false).unwrap();
+    assert!(graph.contains("NOT from:"), "{graph}");
 }

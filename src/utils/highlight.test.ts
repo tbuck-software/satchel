@@ -45,6 +45,12 @@ describe('search term highlighting', () => {
       .toEqual(['Project plan', 'invoice']);
   });
 
+  it('drops OR and brackets, and the words of a negated group', () => {
+    expect(searchHighlightTerms('(invoice OR receipt) from:ann')).toEqual(['invoice', 'receipt']);
+    expect(searchHighlightTerms('budget -(april OR (may june)) plan')).toEqual(['budget', 'plan']);
+    expect(searchHighlightTerms('OR ( )')).toEqual([]);
+  });
+
   it('matches literal metacharacters, case and overlapping terms without losing text', () => {
     const text = 'Plan C++ [budget] & planning';
     const segments = highlightMatches(text, ['plan', 'planning', 'C++', '[budget]']);

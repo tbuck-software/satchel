@@ -84,7 +84,8 @@ function warningText(warning: BackendSearchWarning): string {
     return t('search.warning.age', { operator: warning.operator, value: warning.value });
   }
   if (warning.operator === 'or') {
-    return warning.value === 'negated_group' ? t('search.warning.negatedGroup') : t('search.warning.tooComplex');
+    if (warning.value === 'negated_group') return t('search.warning.negatedGroup');
+    return warning.value === 'unbalanced' ? t('search.warning.unbalanced') : t('search.warning.tooComplex');
   }
   if (warning.operator === 'before' || warning.operator === 'after') {
     return t('search.warning.date', { operator: warning.operator, value: warning.value });
