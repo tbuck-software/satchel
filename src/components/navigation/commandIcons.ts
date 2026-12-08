@@ -23,7 +23,6 @@ import {
   Link,
   ListTodo,
   Mail,
-  Mails,
   Rss,
   Paperclip,
   Pin,
