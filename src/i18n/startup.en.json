@@ -451,6 +451,7 @@
         "nameMismatch": "{account}: The certificate belongs to a different server",
         "notYetValid": "{account}: The mail server's certificate is not valid yet",
         "other": "{account}: The mail server's certificate was rejected",
+        "pinChanged": "{account}: Certificate changed",
         "unknownIssuer": "{account}: The mail server's certificate is not trusted"
       }
     },
@@ -464,6 +465,7 @@
       "nameMismatch": "Certificate for another server",
       "notYetValid": "Certificate not valid yet",
       "other": "Certificate rejected",
+      "pinChanged": "Certificate changed",
       "unknownIssuer": "Certificate not trusted"
     },
     "sidebar": {

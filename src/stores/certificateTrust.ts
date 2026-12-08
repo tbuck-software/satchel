@@ -94,6 +94,13 @@ export const useCertificateTrustStore = defineStore('certificateTrust', () => {
     certificateNoticePersistence.dismissed.write(kept);
   }
 
+  /** Syncs again after trust changed; `accepted` is not shown meanwhile. */
+  function rerun(accountId: string, accepted?: CertificateRejection) {
+    forget(accountId);
+    if (accepted) awaitingRun.value = [...awaitingRun.value, noticeKey(accountId, accepted)];
+    connection.requestRetry();
+  }
+
   async function load() {
     if (!backendCommandsAvailable()) return;
     try {
@@ -117,21 +124,18 @@ export const useCertificateTrustStore = defineStore('certificateTrust', () => {
       host: problem.rejection.host,
       fingerprint: problem.rejection.fingerprint,
     });
-    forget(accountId);
-    awaitingRun.value = [...awaitingRun.value, noticeKey(accountId, problem.rejection)];
     exceptions.value = [
       ...exceptions.value.filter((entry) => !(entry.account_id === accountId && entry.host === exception.host)),
       exception,
     ];
-    connection.requestRetry();
+    rerun(accountId, problem.rejection);
     return exception;
   }
 
   async function revoke(accountId: string, host: string) {
     await backendRevokeCertificateException(accountId, host);
-    forget(accountId);
     exceptions.value = exceptions.value.filter((entry) => !(entry.account_id === accountId && entry.host === host));
-    connection.requestRetry();
+    rerun(accountId);
   }
 
   function openDetails(accountId: string) {
@@ -162,6 +166,7 @@ export const useCertificateTrustStore = defineStore('certificateTrust', () => {
     load,
     trust,
     revoke,
+    rerun,
     openDetails,
     closeDetails,
   };

@@ -898,6 +898,7 @@
         "nameMismatch": "{account}: The certificate belongs to a different server",
         "notYetValid": "{account}: The mail server's certificate is not valid yet",
         "other": "{account}: The mail server's certificate was rejected",
+        "pinChanged": "{account}: Certificate changed",
         "unknownIssuer": "{account}: The mail server's certificate is not trusted"
       }
     },
@@ -930,11 +931,28 @@
       "validUntil": "Valid until"
     },
     "exceptionShort": "Exception until {until}, certificate expired",
+    "local": {
+      "changedDetail": "{host} presents another certificate than the one you trusted. Compare the new fingerprint before you trust it.",
+      "changedTitle": "This server's certificate has changed",
+      "confirmBody": "{account} then accepts exactly this certificate (SHA-256 {fingerprint}) from the server on this computer, and refuses any other until you trust it.",
+      "confirmTitle": "Trust this certificate?",
+      "detail": "{host} runs on this computer with its own certificate. Compare the fingerprint, then trust it.",
+      "pinned": "{account} trusts the certificate",
+      "pinnedLabel": "Trusted certificate for {host}, port {port}",
+      "port": "{host}, port {port}",
+      "remove": "Remove",
+      "removeFailed": "The certificate could not be removed: {error}",
+      "title": "This server's certificate cannot be verified",
+      "trust": "Trust this certificate…",
+      "trustFailed": "The certificate was not saved: {error}",
+      "trustNow": "Trust this certificate"
+    },
     "short": {
       "expired": "Certificate expired since {since}",
       "nameMismatch": "Certificate for another server",
       "notYetValid": "Certificate not valid yet",
       "other": "Certificate rejected",
+      "pinChanged": "Certificate changed",
       "unknownIssuer": "Certificate not trusted"
     },
     "sidebar": {

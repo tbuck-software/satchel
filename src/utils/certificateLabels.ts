@@ -11,6 +11,7 @@ const TITLES: Record<CertificateRejectionReason, string> = {
   notYetValid: 'certificates.banner.title.notYetValid',
   nameMismatch: 'certificates.banner.title.nameMismatch',
   unknownIssuer: 'certificates.banner.title.unknownIssuer',
+  pinChanged: 'certificates.banner.title.pinChanged',
   other: 'certificates.banner.title.other',
 };
 
@@ -19,6 +20,7 @@ const DETAILS: Record<CertificateRejectionReason, string> = {
   notYetValid: 'certificates.banner.detail.notYetValid',
   nameMismatch: 'certificates.banner.detail.nameMismatch',
   unknownIssuer: 'certificates.banner.detail.unknownIssuer',
+  pinChanged: 'certificates.banner.detail.other',
   other: 'certificates.banner.detail.other',
 };
 
@@ -27,6 +29,7 @@ const SHORT: Record<CertificateRejectionReason, string> = {
   notYetValid: 'certificates.short.notYetValid',
   nameMismatch: 'certificates.short.nameMismatch',
   unknownIssuer: 'certificates.short.unknownIssuer',
+  pinChanged: 'certificates.short.pinChanged',
   other: 'certificates.short.other',
 };
 
@@ -48,7 +51,8 @@ export function certificateTitle(rejection: CertificateRejection, account: strin
 }
 
 export function certificateDetail(rejection: CertificateRejection): string {
-  return t(DETAILS[rejection.reason], moments(rejection));
+  // A server on this computer has no administrators to ask; the dialog explains pinning.
+  return t(DETAILS[rejection.pinAllowed ? 'other' : rejection.reason], moments(rejection));
 }
 
 /** The one-line form for a tooltip, the phone banner and the IT message. */

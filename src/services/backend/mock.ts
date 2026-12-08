@@ -1863,6 +1863,8 @@ const vipSenders = new Set<string>();
 
 /** Expired-certificate exceptions granted in this session. */
 const certificateExceptions: Array<{ account_id: string; host: string; fingerprint: string; expires_at: string; created_at: string }> = [];
+/** Certificates pinned for local mail servers in this session. */
+const certificatePins: Array<{ account_id: string | null; host: string; port: number; fingerprint: string; created_at: string }> = [];
 
 const mockPushDevices: { id: string; name: string; state: string }[] = [];
 let pushScanStarted = 0;
@@ -3924,6 +3926,29 @@ const handlers: Record<string, Handler> = {
     if (index >= 0) certificateExceptions.splice(index, 1, exception);
     else certificateExceptions.push(exception);
     return exception;
+  },
+  list_certificate_pins: () => certificatePins.filter((pin) => pin.account_id !== null),
+  trust_local_certificate: ({ input: raw }) => {
+    const input = raw as { account_id?: string | null; host: string; port: number; fingerprint: string };
+    const host = input.host.toLowerCase();
+    if (!/^(localhost|::1|127(\.\d{1,3}){3})$/.test(host)) throw new Error('backend.errors.tlsExceptionNotAllowed');
+    const pin = {
+      account_id: input.account_id ?? null,
+      host,
+      port: input.port,
+      fingerprint: input.fingerprint,
+      created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    };
+    const index = certificatePins.findIndex((entry) => entry.account_id === pin.account_id && entry.host === host && entry.port === pin.port);
+    if (index >= 0) certificatePins.splice(index, 1, pin);
+    else certificatePins.push(pin);
+    return [pin];
+  },
+  remove_certificate_pin: ({ accountId, host, port }) => {
+    const index = certificatePins.findIndex((entry) => entry.account_id === accountId && entry.host === String(host).toLowerCase() && entry.port === port);
+    if (index < 0) return false;
+    certificatePins.splice(index, 1);
+    return true;
   },
   revoke_certificate_exception: ({ accountId, host }) => {
     const index = certificateExceptions.findIndex((entry) => entry.account_id === accountId && entry.host === String(host).toLowerCase());

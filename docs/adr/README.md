@@ -37,3 +37,4 @@ keine Statusquelle.
 | 0029 | Server-Regeln für IMAP über ManageSieve, fremde Skripte sichtbar | vorgeschlagen |
 | 0030 | Kein PGP-Plugin, Releases ohne Plugins | angenommen |
 | 0031 | Provider-Regeln: Weiterleiten, Beweis nach verlorener Antwort, kein Import | vorgeschlagen |
+| 0032 | Zertifikate lokaler Mailserver pinnen | angenommen |

@@ -1,4 +1,5 @@
-//! Persistence for expired-certificate exceptions (`tls_certificate_exceptions`).
+//! Persistence for expired-certificate exceptions (`tls_certificate_exceptions`)
+//! and pinned local certificates (`tls_certificate_pins`).
 //!
 //! The policy lives in [`crate::providers::tls_trust`]; this module only reads
 //! and writes rows.
@@ -21,6 +22,18 @@ pub struct TlsExceptionRecord {
     pub last_used_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct TlsPinRecord {
+    pub account_id: String,
+    pub host: String,
+    pub port: u16,
+    pub login: String,
+    /// SHA-256 of the DER certificate, upper-case hex pairs joined by `:`.
+    pub fingerprint: String,
+    /// RFC 3339.
+    pub created_at: String,
+}
+
 const COLUMNS: &str = "account_id, host, login, fingerprint, expires_at, created_at, last_used_at";
 
 pub struct TlsExceptionRepository<'a> {
@@ -30,6 +43,55 @@ pub struct TlsExceptionRepository<'a> {
 impl<'a> TlsExceptionRepository<'a> {
     pub fn new(pool: &'a SqlitePool) -> Self {
         Self { pool }
+    }
+
+    pub async fn list_pins(&self) -> Result<Vec<TlsPinRecord>, sqlx::Error> {
+        sqlx::query_as::<_, TlsPinRecord>(
+            "SELECT account_id, host, port, login, fingerprint, created_at
+             FROM tls_certificate_pins ORDER BY created_at, port",
+        )
+        .fetch_all(self.pool)
+        .await
+    }
+
+    /// One certificate per account, host and port: a new pin replaces it.
+    pub async fn upsert_pin(&self, record: &TlsPinRecord) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO tls_certificate_pins
+                 (account_id, host, port, login, fingerprint, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(account_id, host, port) DO UPDATE SET
+                 login = excluded.login,
+                 fingerprint = excluded.fingerprint,
+                 created_at = excluded.created_at",
+        )
+        .bind(&record.account_id)
+        .bind(&record.host)
+        .bind(record.port)
+        .bind(&record.login)
+        .bind(&record.fingerprint)
+        .bind(&record.created_at)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_pin(
+        &self,
+        account_id: &str,
+        host: &str,
+        port: u16,
+    ) -> Result<u64, sqlx::Error> {
+        Ok(sqlx::query(
+            "DELETE FROM tls_certificate_pins
+             WHERE account_id = ? AND host = ? COLLATE NOCASE AND port = ?",
+        )
+        .bind(account_id)
+        .bind(host)
+        .bind(port)
+        .execute(self.pool)
+        .await?
+        .rows_affected())
     }
 
     pub async fn list(&self) -> Result<Vec<TlsExceptionRecord>, sqlx::Error> {

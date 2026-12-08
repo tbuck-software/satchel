@@ -709,7 +709,8 @@ pub async fn connect(
     .await
     .map_err(|_| SieveError::Timeout)?
     .map_err(|err| SieveError::Connect(err.to_string()))?;
-    let config = crate::providers::imap::mail_tls_client_config(login).map_err(SieveError::Tls)?;
+    let config = crate::providers::imap::mail_tls_client_config(login, endpoint.port)
+        .map_err(SieveError::Tls)?;
     let connector = TlsConnector::from(Arc::new(config));
     let server_name = rustls_pki_types::ServerName::try_from(endpoint.host.clone())
         .map_err(|err| SieveError::Tls(format!("invalid server name: {err}")))?;

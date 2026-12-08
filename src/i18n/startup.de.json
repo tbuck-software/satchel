@@ -451,6 +451,7 @@
         "nameMismatch": "{account}: Das Zertifikat gehört zu einem anderen Server",
         "notYetValid": "{account}: Das Zertifikat des Mailservers ist noch nicht gültig",
         "other": "{account}: Das Zertifikat des Mailservers wurde abgelehnt",
+        "pinChanged": "{account}: Zertifikat geändert",
         "unknownIssuer": "{account}: Dem Zertifikat des Mailservers wird nicht vertraut"
       }
     },
@@ -464,6 +465,7 @@
       "nameMismatch": "Zertifikat für einen anderen Server",
       "notYetValid": "Zertifikat noch nicht gültig",
       "other": "Zertifikat abgelehnt",
+      "pinChanged": "Zertifikat geändert",
       "unknownIssuer": "Zertifikat nicht vertrauenswürdig"
     },
     "sidebar": {

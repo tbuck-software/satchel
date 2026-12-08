@@ -640,6 +640,16 @@ impl TlsParameters {
         TlsParametersBuilder::new(domain).build_boring()
     }
 
+    /// Satchel: use a ready rustls config, so SMTP can verify certificates
+    /// with the same verifier as IMAP and POP3.
+    #[cfg(feature = "rustls")]
+    pub fn from_rustls_config(domain: String, config: Arc<ClientConfig>) -> Self {
+        Self {
+            connector: InnerTlsParameters::Rustls { config },
+            domain,
+        }
+    }
+
     pub fn domain(&self) -> &str {
         &self.domain
     }

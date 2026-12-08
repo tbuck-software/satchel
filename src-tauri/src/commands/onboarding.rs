@@ -9,7 +9,8 @@ use crate::providers::{
     dav::{self, DavConfig, GroupwareSyncSummary},
     imap::ImapProvider,
     managesieve::{SieveEndpoint, SieveTls},
-    security::MailSecurity,
+    security::{is_loopback_host, MailSecurity},
+    tls_trust,
     traits::MailProvider,
 };
 
@@ -77,6 +78,9 @@ pub struct AccountDiscoveryDto {
     pub config: serde_json::Value,
     pub services: Vec<DiscoveredService>,
     pub warnings: Vec<String>,
+    /// The outgoing server on this machine presented a certificate that may be
+    /// pinned (an encoded `tlsCertificateRejected`).
+    pub smtp_certificate: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -286,7 +290,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
     }
 
     let imap_candidates = if let Some(server) = input.imap.as_ref() {
-        vec![validated_override(server)?]
+        either_local_security(validated_override(server)?)
     } else {
         mail_candidates(
             domain,
@@ -298,6 +302,9 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
     };
 
     let probe = discover_imap(&imap_candidates, &usernames, &input.password, &email).await;
+    if let Some(certificate) = probe.local_certificate {
+        return Err(certificate);
+    }
     let (imap, username, folders) = probe.found.ok_or_else(|| match preset {
         Some(preset) => CommandError::new("backend.errors.imapPresetLoginRejected")
             .with_param("provider", preset.name),
@@ -325,6 +332,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         &imap,
     )
     .await;
+    let (smtp, smtp_certificate) = split_smtp_probe(smtp);
 
     let (caldav, carddav) = discover_dav(domain, &username, &input.password, None, None).await;
     let mut config = serde_json::json!({
@@ -415,6 +423,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         config,
         services,
         warnings,
+        smtp_certificate,
     })
 }
 
@@ -582,6 +591,20 @@ async fn reverse_hostname(domain: &str) -> Option<String> {
     (resolved != queried && resolved.contains('.')).then_some(resolved)
 }
 
+/// A local bridge speaks STARTTLS on a port of its own (1143), which "by port"
+/// reads as implicit TLS. Nothing leaves this machine, so try both.
+fn either_local_security(candidate: MailCandidate) -> Vec<MailCandidate> {
+    if candidate.security.is_some() || !is_loopback_host(&candidate.host) || candidate.port == 993 {
+        return vec![candidate];
+    }
+    [MailSecurity::Starttls, MailSecurity::Implicit]
+        .map(|security| MailCandidate {
+            security: Some(security),
+            ..candidate.clone()
+        })
+        .into()
+}
+
 fn mail_candidates(
     domain: &str,
     configured: &[MailCandidate],
@@ -646,6 +669,19 @@ fn smtp_candidates(
 struct ImapProbe {
     found: Option<(MailCandidate, String, usize)>,
     last_error: Option<String>,
+    /// A certificate to pin before any login can be tried.
+    local_certificate: Option<CommandError>,
+}
+
+/// The rejected certificate of a server on this machine behind `error`. No
+/// username changes it, so discovery stops and asks the person.
+fn local_certificate(error: &str) -> Option<CommandError> {
+    serde_json::from_str::<CommandError>(error)
+        .ok()
+        .filter(|decoded| {
+            decoded.key == tls_trust::REJECTION_KEY
+                && decoded.params.get("pinAllowed") == Some(&serde_json::Value::Bool(true))
+        })
 }
 
 async fn discover_imap(
@@ -681,9 +717,17 @@ async fn discover_imap(
                     return ImapProbe {
                         found: Some(found),
                         last_error: None,
+                        local_certificate: None,
                     }
                 }
                 Err((candidate, err)) => {
+                    if let Some(certificate) = local_certificate(&err) {
+                        return ImapProbe {
+                            found: None,
+                            last_error: None,
+                            local_certificate: Some(certificate),
+                        };
+                    }
                     last_error = Some(format!("{}:{} — {err}", candidate.host, candidate.port));
                 }
             }
@@ -692,6 +736,7 @@ async fn discover_imap(
     ImapProbe {
         found: None,
         last_error,
+        local_certificate: None,
     }
 }
 
@@ -702,7 +747,7 @@ async fn discover_smtp(
     password: &str,
     email: &str,
     imap: &MailCandidate,
-) -> Option<(MailCandidate, String)> {
+) -> Result<(MailCandidate, String), Option<CommandError>> {
     let ordered_usernames = unique_strings(
         std::iter::once(preferred_username).chain(usernames.iter().map(String::as_str)),
     );
@@ -715,22 +760,35 @@ async fn discover_smtp(
             let imap = imap.clone();
             attempts.push(async move {
                 let config = account_config(&imap, &candidate, &username, &password, &email);
-                let provider =
-                    ImapProvider::from_account_config(&config.to_string(), &email).ok()?;
+                let provider = ImapProvider::from_account_config(&config.to_string(), &email)
+                    .map_err(|_| None)?;
                 timeout(DISCOVERY_TIMEOUT, provider.test_smtp_connection())
                     .await
-                    .ok()?
-                    .ok()?;
-                Some((candidate, username))
+                    .map_err(|_| None)?
+                    .map_err(|error| local_certificate(&error))?;
+                Ok::<_, Option<CommandError>>((candidate, username))
             });
         }
         while let Some(result) = attempts.next().await {
-            if result.is_some() {
-                return result;
+            match result {
+                Ok(found) => return Ok(found),
+                Err(Some(certificate)) => return Err(Some(certificate)),
+                Err(None) => {}
             }
         }
     }
-    None
+    Err(None)
+}
+
+type FoundSmtp = Option<(MailCandidate, String)>;
+
+fn split_smtp_probe(
+    probe: Result<(MailCandidate, String), Option<CommandError>>,
+) -> (FoundSmtp, Option<String>) {
+    match probe {
+        Ok(found) => (Some(found), None),
+        Err(certificate) => (None, certificate.map(|error| error.encoded())),
+    }
 }
 
 async fn discover_dav(
@@ -1204,9 +1262,16 @@ async fn discover_pop3_account(
             else {
                 continue;
             };
-            if provider.verify_credentials().await.is_ok() {
-                accepted = Some((candidate.clone(), username.clone()));
-                break 'outer;
+            match provider.verify_credentials().await {
+                Ok(()) => {
+                    accepted = Some((candidate.clone(), username.clone()));
+                    break 'outer;
+                }
+                Err(error) => {
+                    if let Some(certificate) = local_certificate(&error) {
+                        return Err(certificate);
+                    }
+                }
             }
         }
     }
@@ -1233,6 +1298,7 @@ async fn discover_pop3_account(
         &pop3,
     )
     .await;
+    let (smtp, smtp_certificate) = split_smtp_probe(smtp);
 
     let mut pop3_config = discovered_pop3_config(&pop3, &username, &input.password);
     // Never delete the user's only copy without being asked.
@@ -1291,6 +1357,7 @@ async fn discover_pop3_account(
             },
         ],
         warnings,
+        smtp_certificate,
     })
 }
 
@@ -1453,6 +1520,31 @@ mod tests {
             </emailProvider></clientConfig>"#,
         );
         assert!(imap_only.answers(Wanted::Imap) && !imap_only.answers(Wanted::Pop3));
+    }
+
+    #[test]
+    fn an_unstated_local_server_is_tried_with_both_securities() {
+        let candidate = |host: &str, port, security| MailCandidate {
+            host: host.into(),
+            port,
+            security,
+        };
+        let tried = |value| {
+            either_local_security(value)
+                .into_iter()
+                .map(|candidate| candidate.security)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tried(candidate("127.0.0.1", 1143, None)),
+            [Some(MailSecurity::Starttls), Some(MailSecurity::Implicit)]
+        );
+        assert_eq!(tried(candidate("127.0.0.1", 993, None)), [None]);
+        assert_eq!(tried(candidate("mail.example.org", 1143, None)), [None]);
+        assert_eq!(
+            tried(candidate("localhost", 1143, Some(MailSecurity::Implicit))),
+            [Some(MailSecurity::Implicit)]
+        );
     }
 
     #[test]

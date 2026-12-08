@@ -898,6 +898,7 @@
         "nameMismatch": "{account}: Das Zertifikat gehört zu einem anderen Server",
         "notYetValid": "{account}: Das Zertifikat des Mailservers ist noch nicht gültig",
         "other": "{account}: Das Zertifikat des Mailservers wurde abgelehnt",
+        "pinChanged": "{account}: Zertifikat geändert",
         "unknownIssuer": "{account}: Dem Zertifikat des Mailservers wird nicht vertraut"
       }
     },
@@ -930,11 +931,28 @@
       "validUntil": "Gültig bis"
     },
     "exceptionShort": "Ausnahme bis {until}, Zertifikat abgelaufen",
+    "local": {
+      "changedDetail": "{host} zeigt ein anderes Zertifikat als das vertraute. Vergleiche den neuen Fingerabdruck, bevor du ihm vertraust.",
+      "changedTitle": "Das Zertifikat dieses Servers hat sich geändert",
+      "confirmBody": "{account} akzeptiert dann vom Server auf diesem Computer genau dieses Zertifikat (SHA-256 {fingerprint}) und lehnt jedes andere ab, bis du ihm vertraust.",
+      "confirmTitle": "Diesem Zertifikat vertrauen?",
+      "detail": "{host} läuft auf diesem Computer mit eigenem Zertifikat. Vergleiche den Fingerabdruck, dann vertraue ihm.",
+      "pinned": "{account} vertraut dem Zertifikat",
+      "pinnedLabel": "Vertrautes Zertifikat für {host}, Port {port}",
+      "port": "{host}, Port {port}",
+      "remove": "Entfernen",
+      "removeFailed": "Das Zertifikat ließ sich nicht entfernen: {error}",
+      "title": "Das Zertifikat dieses Servers lässt sich nicht prüfen",
+      "trust": "Diesem Zertifikat vertrauen…",
+      "trustFailed": "Das Zertifikat wurde nicht gespeichert: {error}",
+      "trustNow": "Diesem Zertifikat vertrauen"
+    },
     "short": {
       "expired": "Zertifikat abgelaufen seit {since}",
       "nameMismatch": "Zertifikat für einen anderen Server",
       "notYetValid": "Zertifikat noch nicht gültig",
       "other": "Zertifikat abgelehnt",
+      "pinChanged": "Zertifikat geändert",
       "unknownIssuer": "Zertifikat nicht vertrauenswürdig"
     },
     "sidebar": {

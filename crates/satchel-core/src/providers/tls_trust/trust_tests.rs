@@ -15,7 +15,8 @@ use sqlx::sqlite::SqlitePoolOptions;
 use super::*;
 
 /// The trust state is process-wide; tests that touch it take turns.
-static SERIAL: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+pub(super) static SERIAL: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 struct Ca {
     key: PKey<Private>,
@@ -104,7 +105,7 @@ fn verifier(ca: &Ca) -> MailCertVerifier {
 }
 
 fn verifier_for(ca: &Ca, login: &str) -> MailCertVerifier {
-    MailCertVerifier::new(webpki(ca), login)
+    MailCertVerifier::new(webpki(ca), login, 993)
 }
 
 #[allow(deprecated)] // ring provider, see `mail_tls_client_config`
@@ -518,7 +519,7 @@ impl ServerCertVerifier for UntypedExpiry {
 async fn an_untyped_platform_error_is_read_from_the_certificate_dates() {
     let _turn = SERIAL.lock().await;
     let ca = ca();
-    let apple = MailCertVerifier::new(Arc::new(UntypedExpiry(webpki(&ca))), LOGIN);
+    let apple = MailCertVerifier::new(Arc::new(UntypedExpiry(webpki(&ca))), LOGIN, 993);
     let expired_host = "apple-expired.example.test";
     let early_host = "apple-early.example.test";
     let expired = leaf(&ca, expired_host, now() - 365 * DAY, now() - DAY);

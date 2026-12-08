@@ -1559,6 +1559,10 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "list_certificate_pins": {
+            "kind": "object",
+            "fields": {}
+        },
         "list_cleanup_senders": {
             "kind": "object",
             "fields": {
@@ -2334,6 +2338,29 @@ export default {
             "kind": "object",
             "fields": {
                 "draftId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "remove_certificate_pin": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "port": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -3480,6 +3507,18 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::tls_exceptions::TrustExpiredCertificateInput"
+                    }
+                }
+            }
+        },
+        "trust_local_certificate": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::tls_exceptions::TrustLocalCertificateInput"
                     }
                 }
             }
@@ -6618,6 +6657,44 @@ export default {
                     }
                 },
                 "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::tls_exceptions::TrustLocalCertificateInput": {
+            "kind": "object",
+            "fields": {
+                "account_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "fingerprint": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "login": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "port": {
                     "required": true,
                     "shape": {
                         "kind": "value"

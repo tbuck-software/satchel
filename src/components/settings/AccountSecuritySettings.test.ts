@@ -5,11 +5,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const get = vi.fn();
 const update = vi.fn();
+const listPins = vi.fn();
+const trustLocal = vi.fn();
+const removePin = vi.fn();
 vi.mock('@/services/backend', () => ({
   backendCommandsAvailable: () => true,
   backendGetAccountConnectionSecurity: (...args: unknown[]) => get(...args),
   backendUpdateAccountConnectionSecurity: (...args: unknown[]) => update(...args),
-  translateBackendError: (raw: string) => raw,
+}));
+vi.mock('@/services/backend/certificatePins', () => ({
+  backendListCertificatePins: (...args: unknown[]) => listPins(...args),
+  backendTrustLocalCertificate: (...args: unknown[]) => trustLocal(...args),
+  backendRemoveCertificatePin: (...args: unknown[]) => removePin(...args),
 }));
 
 import AccountSecuritySettings from './AccountSecuritySettings.vue';
@@ -19,6 +26,9 @@ describe('the connection security of an existing account', () => {
     setActivePinia(createPinia());
     get.mockReset().mockResolvedValue({ incoming: null, smtp: 'starttls' });
     update.mockReset().mockResolvedValue(undefined);
+    listPins.mockReset().mockResolvedValue([]);
+    trustLocal.mockReset().mockResolvedValue([]);
+    removePin.mockReset().mockResolvedValue(true);
   });
 
   it('shows the stored choice and offers saving only after a change', async () => {
@@ -75,5 +85,43 @@ describe('the connection security of an existing account', () => {
     expect(update).toHaveBeenCalledWith('acc-1', 'starttls', null);
     expect(wrapper.find('[data-testid="account-security-incoming-plaintext"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="account-security-outgoing-plaintext"]').exists()).toBe(true);
+  });
+
+  it('offers to trust the certificate of a local server and then saves again', async () => {
+    const rejection = JSON.stringify({
+      key: 'backend.errors.tlsCertificateRejected',
+      params: {
+        protocol: 'imap', host: '127.0.0.1', port: '1143', login: 'me@proton.test',
+        reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true,
+      },
+    });
+    // As `invoke` rejects: a translated message, the command error as cause.
+    update.mockRejectedValueOnce(Object.assign(new Error('The servers did not accept this.'), {
+      cause: { key: 'backend.errors.connectionSecurityCheckFailed', params: { reason: rejection } },
+    }));
+    const wrapper = mount(AccountSecuritySettings, { props: { accountId: 'acc-1' } });
+    await flushPromises();
+    await wrapper.findAll('button').filter((b) => b.text() === 'STARTTLS')[0]!.trigger('click');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="local-certificate-offer"]').text()).toContain('AA:BB');
+    expect(trustLocal).not.toHaveBeenCalled();
+
+    listPins.mockResolvedValue([
+      { account_id: 'acc-1', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB', created_at: '2026-12-08T00:00:00Z' },
+      { account_id: 'other', host: '127.0.0.1', port: 1143, fingerprint: 'CC:DD', created_at: '2026-12-08T00:00:00Z' },
+    ]);
+    await wrapper.get('[data-testid="local-certificate-trust"]').trigger('click');
+    await flushPromises();
+    expect(trustLocal).toHaveBeenCalledWith({
+      account_id: 'acc-1', host: '127.0.0.1', port: 1143, login: 'me@proton.test', fingerprint: 'AA:BB',
+    });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="local-certificate-offer"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="account-security-pin"]')).toHaveLength(1);
+
+    await wrapper.get('[data-testid="account-security-pin"] button').trigger('click');
+    await flushPromises();
+    expect(removePin).toHaveBeenCalledWith('acc-1', '127.0.0.1', 1143);
   });
 });

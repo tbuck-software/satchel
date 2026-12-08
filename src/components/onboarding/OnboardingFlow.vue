@@ -30,12 +30,15 @@ import {
   type BackendOpenOauthFlow,
   type BackendPendingPermissionStep,
 } from '@/services/backend';
+import { trustRejectedCertificate } from '@/composables/useCertificatePin';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { openOAuthAuthorizationUrl } from '@/utils/mobileOAuth';
 import { missingOffers } from '@/utils/permissionOffers';
 import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels';
+import type { CertificateRejection } from '@/utils/certificateRejection';
+import { commandCertificateRejection } from '@/utils/commandCertificate';
 import { useI18n } from 'vue-i18n';
 import { useDismissable } from '@/composables/useDismissable';
 
@@ -81,6 +84,11 @@ const busy = ref(false);
 const errorMessage = ref('');
 /** The untranslated chain behind `errorMessage`, empty when it says the same. */
 const errorDetail = ref('');
+/** A local server's certificate waiting for a yes, and what to repeat then. */
+const localCertificate = ref<CertificateRejection | null>(null);
+let retryAfterTrust: () => void = () => {};
+const trusting = ref(false);
+const LocalCertificateOffer = defineAsyncComponent(() => import('@/components/common/LocalCertificateOffer.vue'));
 const services = ref<LocalService[]>([]);
 const showAdvanced = ref(false);
 const incomingHost = ref('');
@@ -227,6 +235,32 @@ function chooseProvider(value: Provider) {
 function clearError() {
   errorMessage.value = '';
   errorDetail.value = '';
+  localCertificate.value = null;
+}
+
+/** Offers to pin the certificate behind `raw`, if it is a local server's. */
+function offerLocalCertificate(failure: unknown, retry: () => void): boolean {
+  const rejection = commandCertificateRejection(failure);
+  if (!rejection?.pinAllowed) return false;
+  clearError();
+  localCertificate.value = rejection;
+  retryAfterTrust = retry;
+  return true;
+}
+
+async function trustLocalCertificate() {
+  const rejection = localCertificate.value;
+  if (!rejection || trusting.value || busy.value || testBusy.value) return;
+  trusting.value = true;
+  try {
+    await trustRejectedCertificate(rejection);
+    clearError();
+    retryAfterTrust();
+  } catch (error) {
+    showError(error);
+  } finally {
+    trusting.value = false;
+  }
 }
 
 /**
@@ -298,7 +332,9 @@ async function testConnection() {
       testStatus.value = t('onboarding.connection.testSucceeded', { count: result.folders });
     }
   } catch (error) {
-    if (revision === testInputRevision) showError(error);
+    if (revision === testInputRevision && !offerLocalCertificate(error, () => void testConnection())) {
+      showError(error);
+    }
   } finally {
     testBusy.value = false;
   }
@@ -785,10 +821,14 @@ async function runDiscovery(useManualValues = false) {
       label: discoveredServiceLabel(service),
     }));
     applyDiscoveredServers(result);
+    const smtpOffered = !!result.smtp_certificate
+      && offerLocalCertificate(result.smtp_certificate, () => void runDiscovery(useManualValues));
     if (!result.ready) {
       showAdvanced.value = true;
-      errorMessage.value = t('onboarding.errors.smtpNeedsHelp');
-      errorDetail.value = '';
+      if (!smtpOffered) {
+        errorMessage.value = t('onboarding.errors.smtpNeedsHelp');
+        errorDetail.value = '';
+      }
       return;
     }
     if (provider.value === 'pop3' && !result.services.some((service) =>
@@ -808,7 +848,9 @@ async function runDiscovery(useManualValues = false) {
     incomingHost.value ||= defaultIncomingHost.value;
     incomingPort.value ||= String(defaultIncomingPort.value);
     smtpHost.value ||= `smtp.${emailDomain.value}`;
-    showError(error);
+    if (!offerLocalCertificate(error, () => void runDiscovery(useManualValues))) {
+      showError(error);
+    }
   } finally {
     busy.value = false;
   }
@@ -1073,6 +1115,13 @@ function finish() {
                   <summary>{{ $t('errors.technicalDetails') }}</summary>
                   <pre>{{ errorDetail }}</pre>
                 </details>
+                <LocalCertificateOffer
+                  v-if="localCertificate"
+                  class="manual-certificate"
+                  :rejection="localCertificate"
+                  :busy="trusting || busy || testBusy"
+                  @trust="trustLocalCertificate()"
+                />
                 <p v-if="testStatus" class="inline-success">{{ testStatus }}</p>
                 <p v-if="pendingReceiveOnly" class="panel-copy" role="status">{{ $t('onboarding.connection.pop3SmtpUnverified') }}</p>
                 <div class="manual-actions">
@@ -1320,6 +1369,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .manual-buttons { display: flex; align-items: center; gap: 8px; }
 .inline-success { margin-top: 11px; color: var(--accent-green); font-size: var(--font-size-2xs); }
 .manual-card .inline-error { margin-top: 11px; }
+.manual-certificate { margin-top: 11px; }
 
 .preference-section { margin-top: 32px; }
 .section-label { display: block; margin-bottom: 9px; }

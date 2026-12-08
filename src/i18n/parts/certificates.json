@@ -7,6 +7,7 @@
           "notYetValid": "{account}: The mail server's certificate is not valid yet",
           "nameMismatch": "{account}: The certificate belongs to a different server",
           "unknownIssuer": "{account}: The mail server's certificate is not trusted",
+          "pinChanged": "{account}: Certificate changed",
           "other": "{account}: The mail server's certificate was rejected"
         },
         "detail": {
@@ -24,9 +25,26 @@
         "notYetValid": "Certificate not valid yet",
         "nameMismatch": "Certificate for another server",
         "unknownIssuer": "Certificate not trusted",
+        "pinChanged": "Certificate changed",
         "other": "Certificate rejected"
       },
       "exceptionShort": "Exception until {until}, certificate expired",
+      "local": {
+        "title": "This server's certificate cannot be verified",
+        "changedTitle": "This server's certificate has changed",
+        "detail": "{host} runs on this computer with its own certificate. Compare the fingerprint, then trust it.",
+        "changedDetail": "{host} presents another certificate than the one you trusted. Compare the new fingerprint before you trust it.",
+        "port": "{host}, port {port}",
+        "trust": "Trust this certificate…",
+        "trustNow": "Trust this certificate",
+        "confirmTitle": "Trust this certificate?",
+        "confirmBody": "{account} then accepts exactly this certificate (SHA-256 {fingerprint}) from the server on this computer, and refuses any other until you trust it.",
+        "pinned": "{account} trusts the certificate",
+        "trustFailed": "The certificate was not saved: {error}",
+        "pinnedLabel": "Trusted certificate for {host}, port {port}",
+        "remove": "Remove",
+        "removeFailed": "The certificate could not be removed: {error}"
+      },
       "dialog": {
         "title": "{account}: Server certificate",
         "explainExpired": "The connection would be encrypted, but Satchel can no longer confirm that it really is your mail server answering. Usually someone just forgot to install the renewed certificate.",
@@ -69,6 +87,7 @@
           "notYetValid": "{account}: Das Zertifikat des Mailservers ist noch nicht gültig",
           "nameMismatch": "{account}: Das Zertifikat gehört zu einem anderen Server",
           "unknownIssuer": "{account}: Dem Zertifikat des Mailservers wird nicht vertraut",
+          "pinChanged": "{account}: Zertifikat geändert",
           "other": "{account}: Das Zertifikat des Mailservers wurde abgelehnt"
         },
         "detail": {
@@ -86,9 +105,26 @@
         "notYetValid": "Zertifikat noch nicht gültig",
         "nameMismatch": "Zertifikat für einen anderen Server",
         "unknownIssuer": "Zertifikat nicht vertrauenswürdig",
+        "pinChanged": "Zertifikat geändert",
         "other": "Zertifikat abgelehnt"
       },
       "exceptionShort": "Ausnahme bis {until}, Zertifikat abgelaufen",
+      "local": {
+        "title": "Das Zertifikat dieses Servers lässt sich nicht prüfen",
+        "changedTitle": "Das Zertifikat dieses Servers hat sich geändert",
+        "detail": "{host} läuft auf diesem Computer mit eigenem Zertifikat. Vergleiche den Fingerabdruck, dann vertraue ihm.",
+        "changedDetail": "{host} zeigt ein anderes Zertifikat als das vertraute. Vergleiche den neuen Fingerabdruck, bevor du ihm vertraust.",
+        "port": "{host}, Port {port}",
+        "trust": "Diesem Zertifikat vertrauen…",
+        "trustNow": "Diesem Zertifikat vertrauen",
+        "confirmTitle": "Diesem Zertifikat vertrauen?",
+        "confirmBody": "{account} akzeptiert dann vom Server auf diesem Computer genau dieses Zertifikat (SHA-256 {fingerprint}) und lehnt jedes andere ab, bis du ihm vertraust.",
+        "pinned": "{account} vertraut dem Zertifikat",
+        "trustFailed": "Das Zertifikat wurde nicht gespeichert: {error}",
+        "pinnedLabel": "Vertrautes Zertifikat für {host}, Port {port}",
+        "remove": "Entfernen",
+        "removeFailed": "Das Zertifikat ließ sich nicht entfernen: {error}"
+      },
       "dialog": {
         "title": "{account}: Server-Zertifikat",
         "explainExpired": "Die Verbindung wäre verschlüsselt, aber Satchel kann nicht mehr bestätigen, dass am anderen Ende wirklich dein Mailserver sitzt. Meistens hat nur jemand vergessen, das erneuerte Zertifikat einzuspielen.",

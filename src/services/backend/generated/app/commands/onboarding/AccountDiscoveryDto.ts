@@ -7,4 +7,9 @@ export type AccountDiscoveryDto = {
     config: JsonValue;
     services: Array<DiscoveredService>;
     warnings: Array<string>;
+    /**
+     * The outgoing server on this machine presented a certificate that may be
+     * pinned (an encoded `tlsCertificateRejected`).
+     */
+    smtp_certificate: string | null;
 };

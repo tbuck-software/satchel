@@ -9,6 +9,7 @@ use base64::Engine as _;
 use lettre::message::header::ContentType;
 use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::transport::smtp::extension::ClientId;
 use lettre::{address::Envelope, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
@@ -253,6 +254,20 @@ pub(crate) fn smtp_transport(
             AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp.host)
         }
         .map_err(|err| format!("smtp relay setup failed: {err}"))?;
+        // A server on this machine may present a pinned certificate, which
+        // only the mail verifier knows about.
+        let builder = if super::security::is_loopback_host(&smtp.host) {
+            let config = super::imap::mail_tls_client_config(&smtp.username, smtp.port)?;
+            let parameters =
+                TlsParameters::from_rustls_config(smtp.host.clone(), std::sync::Arc::new(config));
+            builder.tls(if smtp.security == MailSecurity::Implicit {
+                Tls::Wrapper(parameters)
+            } else {
+                Tls::Required(parameters)
+            })
+        } else {
+            builder
+        };
         builder
             .port(smtp.port)
             .hello_name(hello)
@@ -292,8 +307,34 @@ pub async fn send_via_smtp_returning_wire_copy(
     transport
         .send_raw(&submission.envelope, &submission.bytes)
         .await
-        .map_err(|err| crate::sync::errors::smtp_submission_failure("smtp send failed", &err))?;
+        .map_err(|err| {
+            // A refused certificate: nothing was sent, and the person decides.
+            match super::tls_trust::rejection_error("smtp", &smtp.host, smtp.port, &err) {
+                Some(rejection) => crate::sync::errors::SyncError::Transient(rejection),
+                None => crate::sync::errors::smtp_submission_failure("smtp send failed", &err),
+            }
+        })?;
     Ok(submission.bytes)
+}
+
+/// Connects and signs in, without sending anything.
+pub(crate) async fn test_connection(
+    smtp: &SmtpRuntimeConfig,
+    deadline: std::time::Duration,
+) -> Result<(), String> {
+    let transport = smtp_transport(smtp, &smtp.from_address)?;
+    let connected = tokio::time::timeout(deadline, transport.test_connection())
+        .await
+        .map_err(|_| "smtp connection test timed out".to_string())?
+        .map_err(|err| {
+            super::tls_trust::rejection_error("smtp", &smtp.host, smtp.port, &err)
+                .unwrap_or_else(|| format!("smtp connection test failed: {err}"))
+        })?;
+    if connected {
+        Ok(())
+    } else {
+        Err("SMTP server rejected the connection test".to_string())
+    }
 }
 
 /// Parses only the address and attaches the display name verbatim. Feeding

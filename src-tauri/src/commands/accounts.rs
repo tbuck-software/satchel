@@ -186,6 +186,15 @@ pub async fn add_account(
     idle: tauri::State<'_, IdleControl>,
     input: NewAccount,
 ) -> CommandResult<AccountDto> {
+    let (provider, config, email) = (
+        input.provider.clone(),
+        input
+            .config
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        input.email.clone(),
+    );
     let account = AccountRepository::new(pool.inner())
         .create_email(CreateEmailAccount {
             display_name: input.display_name,
@@ -197,6 +206,18 @@ pub async fn add_account(
         .await
         .map_err(CommandError::from)?;
 
+    // Before the first connection: a local certificate confirmed during setup.
+    if let Err(error) = crate::commands::tls_exceptions::adopt_local_pins(
+        pool.inner(),
+        &account.id,
+        &provider,
+        &config,
+        &email,
+    )
+    .await
+    {
+        tracing::error!(account_id = %account.id, %error, "could not store the pinned certificate");
+    }
     idle.add_account(&account.id);
     Ok(account.into())
 }
