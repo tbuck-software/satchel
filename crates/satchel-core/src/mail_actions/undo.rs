@@ -826,6 +826,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_move_stopped_by_a_source_generation_change_settles_its_undo_without_a_retry() {
+        let pool = pool("gmail").await;
+        let queue = SyncQueue::new();
+        let token = trash(&pool, &queue).await;
+        let forward = queue.claim_next(&pool).await.unwrap().unwrap();
+        undo_trash(&pool, &queue, &token)
+            .await
+            .expect("durable undo request");
+        let outcome = crate::sync::worker::settle_action(
+            &pool,
+            &queue,
+            &forward,
+            Err(crate::sync::errors::SyncError::Permanent(
+                crate::sync::errors::IMAP_SOURCE_GENERATION_CHANGED.into(),
+            )),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::sync::worker::Outcome::Failed { .. }
+        ));
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM mail_action_receipts WHERE id = ?")
+                .bind(&token)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "conflicted");
+        assert!(
+            queue.claim_next(&pool).await.unwrap().is_none(),
+            "neither the move nor its undo is retried"
+        );
+    }
+
+    #[tokio::test]
     async fn incoming_workflow_change_releases_a_conflicted_requested_undo() {
         let pool = pool("gmail").await;
         let queue = SyncQueue::new();

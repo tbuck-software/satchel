@@ -176,6 +176,7 @@ mod tests {
                 &refs,
                 &target,
                 Some(&HashSet::from(["909".into()])),
+                None,
                 &forward.id,
                 &forward.payload,
             )
@@ -714,6 +715,8 @@ mod tests {
             provider_move_completed: true,
             target_remote_ids_before: Some(Vec::new()),
             target_uidvalidity_before: Some(1),
+            target_uidnext_before: None,
+            target_copyuid: Vec::new(),
             projection_completed: false,
         })
         .expect("payload");
@@ -1008,6 +1011,7 @@ mod tests {
                 &refs,
                 "archive",
                 Some(&HashSet::from(["909".to_string()])),
+                None,
                 &action_id,
                 &completed_payload,
             )
@@ -1143,6 +1147,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_second_copy_of_the_message_in_the_new_uids_blocks_the_undo_remap() {
+        let pool = seeded_pool().await;
+        sqlx::query(
+            "UPDATE messages
+             SET message_id_header = '<moved@example.com>', subject = 'Subject', raw_size = 42
+             WHERE id = 'message-inbox'",
+        )
+        .execute(&pool)
+        .await
+        .expect("source identity");
+        let now = chrono::Utc::now().to_rfc3339();
+        for (id, uid) in [("ours", "909"), ("another-clients", "910")] {
+            sqlx::query(
+                "INSERT INTO messages
+                 (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread',
+                         'sender@example.com', '[]', ?, ?, '<moved@example.com>',
+                         'Subject', 42, ?, ?)",
+            )
+            .bind(id)
+            .bind(&now)
+            .bind(uid)
+            .bind(&now)
+            .bind(&now)
+            .execute(&pool)
+            .await
+            .expect("target copy");
+        }
+        let refs = vec![crate::providers::traits::MessageRef {
+            remote_id: "101".into(),
+            source_folder: Some("INBOX".into()),
+            source_uidvalidity: None,
+        }];
+
+        let error = finalize_imap_workflow_target_projection(
+            &pool,
+            "account",
+            "thread",
+            &refs,
+            "archive",
+            &HashSet::from(["909".to_string(), "910".to_string()]),
+        )
+        .await
+        .expect_err("two eligible copies are ambiguous");
+        assert!(error.contains("did not find moved message"), "{error}");
+        assert!(error.contains("unambiguously"), "{error}");
+
+        // With the server's COPYUID naming the one copy, it is exact.
+        finalize_imap_workflow_target_projection(
+            &pool,
+            "account",
+            "thread",
+            &refs,
+            "archive",
+            &HashSet::from(["909".to_string()]),
+        )
+        .await
+        .expect("a single named copy remaps");
+    }
+
+    #[tokio::test]
     async fn imap_uidvalidity_change_requires_an_unambiguous_identity_match() {
         let pool = seeded_pool().await;
         sqlx::query(
@@ -1262,7 +1328,9 @@ mod tests {
             },
         ];
 
-        finalize_imap_workflow_target_projection(
+        // Two look-alike sources and two look-alike copies: without COPYUID
+        // there is no unique assignment, so Undo must not be remapped.
+        let error = finalize_imap_workflow_target_projection(
             &pool,
             "account",
             "thread",
@@ -1271,14 +1339,165 @@ mod tests {
             &HashSet::from(["909".to_string(), "910".to_string()]),
         )
         .await
-        .expect("synthetic-id fallback");
-        let source_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM messages WHERE id IN ('message-inbox', 'message-inbox-2')",
+        .expect_err("look-alikes cannot be paired by guessing");
+        assert!(error.contains("unambiguously"), "{error}");
+
+        // COPYUID names the pairs, and the pairs are what Undo gets.
+        let exact = crate::sync::imap_workflow_target::ExactTargets::from([
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "101"),
+                "909".to_string(),
+            ),
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "102"),
+                "910".to_string(),
+            ),
+        ]);
+        let replacements =
+            crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+                &pool,
+                "account",
+                "thread",
+                &refs,
+                "archive",
+                Some(&HashSet::from(["909".to_string(), "910".to_string()])),
+                Some(&exact),
+            )
+            .await
+            .expect("exact pairs");
+        assert_eq!(
+            replacements,
+            vec![
+                ("message-inbox".to_string(), "target-1".to_string()),
+                ("message-inbox-2".to_string(), "target-2".to_string()),
+            ]
+        );
+    }
+
+    /// 7 and 9 carry one Message-ID; 305 is the newer row, yet 7 landed on 304.
+    #[tokio::test]
+    async fn copyuid_pairs_reach_the_undo_update_instead_of_the_newest_candidate() {
+        let pool = seeded_pool().await;
+        let source_date: String =
+            sqlx::query_scalar("SELECT date FROM messages WHERE id = 'message-inbox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE messages SET message_id_header = '<same@example.com>', remote_id = '7' WHERE id = 'message-inbox'")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+              remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+             VALUES ('message-inbox-9', 'account', 'inbox', 'thread', 'sender@example.com', '[]', ?, '9',
+                     '<same@example.com>', 'S', 1, ?, ?)",
         )
-        .fetch_one(&pool)
-        .await
-        .expect("source count");
-        assert_eq!(source_count, 0);
+        .bind(&source_date).bind(&source_date).bind(&source_date)
+        .execute(&pool).await.unwrap();
+        for (id, uid, updated) in [
+            ("t-304", "304", "2026-01-01T00:00:00Z"),
+            ("t-305", "305", "2026-06-01T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread', 'sender@example.com', '[]', ?, ?,
+                         '<same@example.com>', 'S', 1, ?, ?)",
+            )
+            .bind(id).bind(&source_date).bind(uid).bind(&source_date).bind(updated)
+            .execute(&pool).await.unwrap();
+        }
+        let refs = vec![
+            crate::providers::traits::MessageRef {
+                remote_id: "7".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+            crate::providers::traits::MessageRef {
+                remote_id: "9".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+        ];
+        let exact = crate::sync::imap_workflow_target::ExactTargets::from([
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "7"),
+                "304".to_string(),
+            ),
+            (
+                crate::sync::imap_workflow_target::exact_key("INBOX", "9"),
+                "305".to_string(),
+            ),
+        ]);
+        let replacements =
+            crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+                &pool,
+                "account",
+                "thread",
+                &refs,
+                "archive",
+                Some(&HashSet::from(["304".to_string(), "305".to_string()])),
+                Some(&exact),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            replacements,
+            vec![
+                ("message-inbox".to_string(), "t-304".to_string()),
+                ("message-inbox-9".to_string(), "t-305".to_string()),
+            ]
+        );
+    }
+
+    /// Without a usable receipt, look-alike copies are not told apart by age.
+    #[tokio::test]
+    async fn two_sources_with_one_message_id_and_no_receipt_stay_unmapped() {
+        let pool = seeded_pool().await;
+        let source_date: String =
+            sqlx::query_scalar("SELECT date FROM messages WHERE id = 'message-inbox'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE messages SET message_id_header = '<same@example.com>', remote_id = '7' WHERE id = 'message-inbox'")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+              remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+             VALUES ('message-inbox-9', 'account', 'inbox', 'thread', 'sender@example.com', '[]', ?, '9',
+                     '<same@example.com>', 'S', 1, ?, ?)",
+        )
+        .bind(&source_date).bind(&source_date).bind(&source_date)
+        .execute(&pool).await.unwrap();
+        for (id, uid, updated) in [
+            ("t-304", "304", "2026-01-01T00:00:00Z"),
+            ("t-305", "305", "2026-06-01T00:00:00Z"),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date,
+                  remote_id, message_id_header, subject, raw_size, created_at, updated_at)
+                 VALUES (?, 'account', 'archive', 'thread', 'sender@example.com', '[]', ?, ?,
+                         '<same@example.com>', 'S', 1, ?, ?)",
+            )
+            .bind(id).bind(&source_date).bind(uid).bind(&source_date).bind(updated)
+            .execute(&pool).await.unwrap();
+        }
+        let refs = vec![
+            crate::providers::traits::MessageRef {
+                remote_id: "7".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+            crate::providers::traits::MessageRef {
+                remote_id: "9".into(),
+                source_folder: Some("INBOX".into()),
+                source_uidvalidity: None,
+            },
+        ];
+        let result = crate::sync::imap_workflow_target::verify_imap_workflow_target_projection(
+            &pool, "account", "thread", &refs, "archive", None, None,
+        )
+        .await;
+        assert!(result.is_err(), "ambiguous copies must not be guessed");
     }
 
     #[tokio::test]

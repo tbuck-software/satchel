@@ -11,6 +11,7 @@ pub(crate) mod managesieve_fake;
 pub mod outlook;
 pub mod pop3;
 pub mod quota;
+pub mod security;
 pub mod smtp;
 pub mod tls_trust;
 pub mod traits;

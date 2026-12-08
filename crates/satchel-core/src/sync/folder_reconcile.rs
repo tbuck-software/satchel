@@ -6,6 +6,7 @@
 //! including the queued-mutation exceptions that protect optimistic changes.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use sqlx::{Executor, Sqlite, SqlitePool, Transaction};
 
@@ -26,6 +27,10 @@ pub struct ImapSnapshotChanges {
     /// nothing was removed. Visible to the caller because a folder that keeps
     /// skipping its reconciliation is a fault worth seeing.
     pub skipped_stale_generation: bool,
+    /// A row the server reported flags for was skipped (its own queued
+    /// mutation still owned it). An incremental baseline must not advance
+    /// past it: the next snapshot would never see that UID again.
+    pub flags_deferred: bool,
 }
 
 /// Which queued mutations count as still owning a message.
@@ -482,6 +487,66 @@ fn generations_agree(snapshot: Option<u32>, local: Option<u32>) -> bool {
     snapshot == local
 }
 
+type LocalRow = (String, String, String, i64, i64, Option<String>, bool);
+
+const LOCAL_ROW_COLUMNS: &str = "SELECT id, thread_id, remote_id, is_read, is_starred,
+        remote_workflow_marker, COALESCE(is_draft, 0)
+     FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id IS NOT NULL";
+
+/// Every local row of the folder, or in delta mode only the rows a changed UID
+/// or a vanished range can touch (`BETWEEN` per range, not one value per UID).
+async fn load_local_rows(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    folder_id: &str,
+    changed: &[RemoteMessageState],
+    vanished: Option<&[RangeInclusive<u32>]>,
+) -> Result<Vec<LocalRow>, String> {
+    let Some(vanished) = vanished else {
+        return sqlx::query_as(LOCAL_ROW_COLUMNS)
+            .bind(account_id)
+            .bind(folder_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|err| err.to_string());
+    };
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    let mut keep = |found: Vec<LocalRow>| {
+        rows.extend(found.into_iter().filter(|row| seen.insert(row.0.clone())));
+    };
+    for range in vanished {
+        let found: Vec<LocalRow> = sqlx::query_as(&format!(
+            "{LOCAL_ROW_COLUMNS} AND CAST(remote_id AS INTEGER) BETWEEN ? AND ?"
+        ))
+        .bind(account_id)
+        .bind(folder_id)
+        .bind(i64::from(*range.start()))
+        .bind(i64::from(*range.end()))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| err.to_string())?;
+        keep(found);
+    }
+    for chunk in changed.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("{LOCAL_ROW_COLUMNS} AND remote_id IN ({placeholders})");
+        let mut statement = sqlx::query_as::<_, LocalRow>(&sql)
+            .bind(account_id)
+            .bind(folder_id);
+        for state in chunk {
+            statement = statement.bind(&state.remote_id);
+        }
+        keep(
+            statement
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(|err| err.to_string())?,
+        );
+    }
+    Ok(rows)
+}
+
 /// Reconcile one folder against a provider snapshot.
 ///
 /// `snapshot_uidvalidity` is the generation the snapshot's remote ids belong
@@ -493,6 +558,85 @@ pub async fn reconcile_imap_folder_snapshot(
     folder_id: &str,
     remote_folder_id: &str,
     remote_states: &[RemoteMessageState],
+    snapshot_uidvalidity: Option<u32>,
+) -> Result<ImapSnapshotChanges, String> {
+    reconcile_imap_folder(
+        pool,
+        account_id,
+        folder_id,
+        remote_folder_id,
+        remote_states,
+        None,
+        snapshot_uidvalidity,
+    )
+    .await
+}
+
+/// The QRESYNC form of [`reconcile_imap_folder_snapshot`]: `changed` holds only
+/// messages whose flags moved, and absence proves nothing; a row goes away
+/// only when its UID is among `vanished`.
+pub async fn reconcile_imap_folder_delta(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_id: &str,
+    remote_folder_id: &str,
+    changed: &[RemoteMessageState],
+    vanished: &[RangeInclusive<u32>],
+    snapshot_uidvalidity: Option<u32>,
+) -> Result<ImapSnapshotChanges, String> {
+    // Nothing moved: no transaction, and no read of the folder's rows.
+    if changed.is_empty() && vanished.is_empty() {
+        return Ok(ImapSnapshotChanges::default());
+    }
+    let vanished = normalize_uid_ranges(vanished.to_vec());
+    reconcile_imap_folder(
+        pool,
+        account_id,
+        folder_id,
+        remote_folder_id,
+        changed,
+        Some(&vanished),
+        snapshot_uidvalidity,
+    )
+    .await
+}
+
+/// Inclusive UID ranges in ascending endpoint order, sorted and merged. IMAP
+/// sets may name either end first (`43:41` is `41:43`).
+pub fn normalize_uid_ranges(ranges: Vec<RangeInclusive<u32>>) -> Vec<RangeInclusive<u32>> {
+    let mut ranges: Vec<(u32, u32)> = ranges
+        .into_iter()
+        .map(|range| {
+            let (a, b) = (*range.start(), *range.end());
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for (low, high) in ranges {
+        match merged.last_mut() {
+            Some(last) if low <= last.1.saturating_add(1) => last.1 = last.1.max(high),
+            _ => merged.push((low, high)),
+        }
+    }
+    merged.into_iter().map(|(low, high)| low..=high).collect()
+}
+
+fn in_uid_ranges(ranges: &[RangeInclusive<u32>], uid: &str) -> bool {
+    let Ok(uid) = uid.parse::<u32>() else {
+        return false;
+    };
+    let after = ranges.partition_point(|range| *range.end() < uid);
+    ranges.get(after).is_some_and(|range| *range.start() <= uid)
+}
+
+async fn reconcile_imap_folder(
+    pool: &SqlitePool,
+    account_id: &str,
+    folder_id: &str,
+    remote_folder_id: &str,
+    remote_states: &[RemoteMessageState],
+    vanished: Option<&[RangeInclusive<u32>]>,
     snapshot_uidvalidity: Option<u32>,
 ) -> Result<ImapSnapshotChanges, String> {
     let remote_by_id = remote_states
@@ -520,17 +664,8 @@ pub async fn reconcile_imap_folder_snapshot(
 
     let pending_refs =
         pending_remote_message_refs(&mut *tx, account_id, PendingMutations::All).await?;
-    let local_rows = sqlx::query_as::<_, (String, String, String, i64, i64, Option<String>, bool)>(
-        "SELECT id, thread_id, remote_id, is_read, is_starred, remote_workflow_marker,
-                    COALESCE(is_draft, 0)
-         FROM messages
-         WHERE account_id = ? AND folder_id = ? AND remote_id IS NOT NULL",
-    )
-    .bind(account_id)
-    .bind(folder_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|err| err.to_string())?;
+    let local_rows =
+        load_local_rows(&mut tx, account_id, folder_id, remote_states, vanished).await?;
 
     let now = chrono::Utc::now().to_rfc3339();
     let normalized_folder = remote_folder_id.to_ascii_lowercase();
@@ -539,14 +674,34 @@ pub async fn reconcile_imap_folder_snapshot(
     for (message_id, thread_id, remote_id, is_read, is_starred, stored_marker, is_draft) in
         local_rows
     {
-        if pending_refs.contains(&(normalized_folder.clone(), remote_id.clone())) {
-            continue;
-        }
-        if is_draft && crate::drafts::has_pending_upload(&mut tx, account_id, &message_id).await? {
+        let owned = pending_refs.contains(&(normalized_folder.clone(), remote_id.clone()))
+            || (is_draft
+                && crate::drafts::has_pending_upload(&mut tx, account_id, &message_id).await?);
+        if owned {
+            let remote = remote_by_id.get(remote_id.as_str());
+            let flagged = remote
+                .is_some_and(|remote| remote.is_read.is_some() || remote.is_starred.is_some());
+            // A UID gone from the server while its own mutation owns the row
+            // is a deferred expunge. QRESYNC reports it once; a presence list
+            // would repeat it, but the baseline must not move past it either.
+            let expunged = match vanished {
+                Some(gone) => in_uid_ranges(gone, &remote_id),
+                None => remote.is_none(),
+            };
+            if flagged || expunged {
+                changes.flags_deferred = true;
+            }
             continue;
         }
 
-        if let Some(remote) = remote_by_id.get(remote_id.as_str()) {
+        let gone = vanished.map(|gone| in_uid_ranges(gone, &remote_id));
+        if gone == Some(false) && !remote_by_id.contains_key(remote_id.as_str()) {
+            continue;
+        }
+        if let Some(remote) = remote_by_id
+            .get(remote_id.as_str())
+            .filter(|_| gone != Some(true))
+        {
             // An observation, not a decision: the thread-level rule (and its
             // guard for unsent local changes) runs on the caller's side.
             // `NULL` is no marker: a mailbox without markers writes nothing.
@@ -1080,13 +1235,15 @@ pub fn folder_snapshot_due(
 #[cfg(test)]
 mod tests {
     use super::{
-        folder_snapshot_due, is_snooze_folder, reconcile_external_workflow_states,
+        folder_snapshot_due, in_uid_ranges, is_snooze_folder, normalize_uid_ranges,
+        reconcile_external_workflow_states, reconcile_imap_folder_delta,
         reconcile_imap_folder_snapshot, reconcile_missing_remote_folders, should_snapshot_folder,
     };
     use crate::providers::{folder_mapping::provider_folder_type, traits::RemoteMessageState};
     use crate::sync::remote_mutations::RemoteMutationPayload;
     use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::HashSet;
+    use std::ops::RangeInclusive;
 
     #[tokio::test]
     async fn failed_imap_generation_reset_keeps_the_old_generation_with_its_uids() {
@@ -1663,6 +1820,87 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn uid_ranges_normalize_to_ascending_merged_inclusive_ranges() {
+        assert_eq!(
+            normalize_uid_ranges(vec![RangeInclusive::new(3, 1), 7..=8, 2..=5]),
+            vec![1..=5, 7..=8]
+        );
+        assert_eq!(
+            normalize_uid_ranges(vec![RangeInclusive::new(43, 41)]),
+            vec![41..=43]
+        );
+        assert!(in_uid_ranges(&[41..=43], "42"));
+        assert!(!in_uid_ranges(&[41..=43], "44"));
+    }
+
+    #[tokio::test]
+    async fn a_reversed_range_deletes_what_it_names_and_an_empty_delta_reads_nothing() {
+        let pool = snapshot_pool(Some(111)).await;
+        // `3:1` is the range 1 to 3.
+        let changes = reconcile_imap_folder_delta(
+            &pool,
+            "account",
+            "folder",
+            "INBOX",
+            &[],
+            &[RangeInclusive::new(3, 1)],
+            Some(111),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changes.relocated_threads.len(), 3);
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+
+        // With the only connection held, any transaction would hang.
+        let _held = pool.acquire().await.unwrap();
+        let empty = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            reconcile_imap_folder_delta(&pool, "account", "folder", "INBOX", &[], &[], Some(111)),
+        )
+        .await
+        .expect("an empty delta must not open a transaction")
+        .unwrap();
+        assert!(empty.flag_threads.is_empty() && empty.relocated_threads.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_qresync_delta_removes_only_vanished_uids_and_updates_changed_flags() {
+        let pool = snapshot_pool(Some(111)).await;
+        let mut changed = snapshot_states(&["1"]);
+        changed[0].is_read = Some(true);
+        let vanished = [3..=3];
+
+        let changes = reconcile_imap_folder_delta(
+            &pool,
+            "account",
+            "folder",
+            "INBOX",
+            &changed,
+            &vanished,
+            Some(111),
+        )
+        .await
+        .unwrap();
+
+        // UID 2 is absent from the delta and survives: absence proves nothing.
+        assert_eq!(changes.flag_threads, HashSet::from(["thread-1".into()]));
+        assert_eq!(
+            changes.relocated_threads,
+            HashSet::from(["thread-3".into()])
+        );
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT remote_id FROM messages ORDER BY remote_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, ["1", "2"]);
+    }
+
     #[tokio::test]
     async fn imap_flag_changes_report_the_thread_and_commit_with_its_projection() {
         let pool = snapshot_pool(Some(111)).await;
@@ -1710,6 +1948,60 @@ mod tests {
         assert_eq!(snapshot_counts(&pool).await, (2, 2));
     }
 
+    /// A UID owned by a pending write that is already gone from the server
+    /// must not let the baseline move past its expunge.
+    #[tokio::test]
+    async fn an_expunge_deferred_by_a_pending_write_holds_the_baseline_back() {
+        use crate::providers::traits::MessageRef;
+        use crate::sync::queue::{QueuedAction, SyncQueue};
+
+        let pool = snapshot_pool(Some(111)).await;
+        let action = QueuedAction::new(
+            "account".into(),
+            crate::sync::remote_mutations::ACTION_REMOTE_MUTATION,
+            serde_json::to_value(RemoteMutationPayload::Flags {
+                refs: vec![MessageRef {
+                    remote_id: "3".into(),
+                    source_folder: Some("INBOX".into()),
+                    source_uidvalidity: Some(111),
+                }],
+                read: Some(true),
+                starred: None,
+                superseded: Vec::new(),
+            })
+            .unwrap(),
+        );
+        SyncQueue::new().enqueue(&pool, action).await.unwrap();
+
+        // Full presence: UID 3 is absent and owned.
+        let full = reconcile_imap_folder_snapshot(
+            &pool,
+            "account",
+            "folder",
+            "INBOX",
+            &snapshot_states(&["1", "2"]),
+            Some(111),
+        )
+        .await
+        .unwrap();
+        assert!(full.flags_deferred);
+        assert!(full.relocated_threads.is_empty(), "the owned row stays");
+
+        // QRESYNC delta: UID 3 vanished, reported once.
+        let delta = reconcile_imap_folder_delta(
+            &pool,
+            "account",
+            "folder",
+            "INBOX",
+            &[],
+            &[RangeInclusive::new(4, 2), 3..=3],
+            Some(111),
+        )
+        .await
+        .unwrap();
+        assert!(delta.flags_deferred);
+    }
+
     /// A flag write the server refused for good no longer owns its messages:
     /// a changed flag and an expunged UID in the next snapshot both land, while
     /// a row still in flight keeps protecting its refs.
@@ -1748,6 +2040,10 @@ mod tests {
                 .await
                 .unwrap();
         assert!(held.flag_threads.is_empty() && held.relocated_threads.is_empty());
+        assert!(
+            held.flags_deferred,
+            "a skipped row with server flags must hold the baseline back"
+        );
 
         sqlx::query("UPDATE sync_queue SET status = 'failed', last_error = ? WHERE id = ?")
             .bind("backend.errors.imapFlagStoreRefused")

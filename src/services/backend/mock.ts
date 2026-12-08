@@ -60,6 +60,8 @@ type Handler = (payload: Payload) => unknown;
 /* -------------------------------------------------------------------------- */
 
 const accounts: Account[] = mockAccounts.map((account) => ({ ...account }));
+/** What the connection-security editor last saved, per account. */
+const connectionSecurity: Record<string, { incoming: string | null; smtp: string | null }> = {};
 const threads: Thread[] = mockThreads.map((thread) => ({ ...thread }));
 /** The `.eml` a dragged thread or message becomes in the composer. */
 function mockEmlAttachment(message: Message) {
@@ -1615,6 +1617,15 @@ const handlers: Record<string, Handler> = {
   } as Record<string, string>)[String(domain).toLowerCase()] ?? null,
   update_account_password: ({ accountId }) => {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    return undefined;
+  },
+  get_account_connection_security: ({ accountId }) => {
+    if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    return { incoming: connectionSecurity[String(accountId)]?.incoming ?? null, smtp: connectionSecurity[String(accountId)]?.smtp ?? null };
+  },
+  update_account_connection_security: ({ accountId, incoming, smtp }) => {
+    if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    connectionSecurity[String(accountId)] = { incoming: (incoming as string | null) ?? null, smtp: (smtp as string | null) ?? null };
     return undefined;
   },
   get_source_capabilities: () =>

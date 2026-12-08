@@ -37,6 +37,8 @@ const COMMANDS: &[&str] = &[
     "delete_account",
     "test_imap_account_connection",
     "update_account_password",
+    "get_account_connection_security",
+    "update_account_connection_security",
     "clear_account_oauth_error",
     "set_account_color",
     "set_account_avatar",

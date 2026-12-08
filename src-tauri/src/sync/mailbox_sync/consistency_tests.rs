@@ -474,6 +474,46 @@ fn old_sync_state_decodes_without_a_snapshot_obligation() {
 }
 
 #[test]
+fn incremental_flag_baselines_expire_after_a_day_and_never_outlive_a_reset() {
+    let now = chrono::Utc::now();
+    let mut state = ImapSyncState::default();
+    assert!(state.flag_baseline("INBOX", now).is_none());
+
+    state.record_flag_baseline("INBOX", Some(7), Some(100), false, false, now);
+    let baseline = state.flag_baseline("INBOX", now).expect("baseline");
+    assert_eq!((baseline.uidvalidity, baseline.modseq), (7, 100));
+
+    // An incremental snapshot moves the modseq but keeps the last full read.
+    let later = now + chrono::Duration::hours(23);
+    state.record_flag_baseline("INBOX", Some(7), Some(140), true, false, later);
+    assert_eq!(state.flag_baseline("INBOX", later).unwrap().modseq, 140);
+    let after_a_day = now + chrono::Duration::hours(25);
+    assert!(
+        state.flag_baseline("INBOX", after_a_day).is_none(),
+        "a full flag read is due again"
+    );
+
+    // A server that stops reporting modseqs leaves nothing to resume from.
+    state.record_flag_baseline("INBOX", Some(7), None, false, false, later);
+    assert!(state.flag_baselines.is_empty());
+    let old: ImapSyncState = serde_json::from_str(r#"{"cursors":{}}"#).unwrap();
+    assert!(old.flag_baselines.is_empty());
+}
+
+#[test]
+fn a_skipped_row_voids_the_incremental_baseline() {
+    let now = chrono::Utc::now();
+    let mut state = ImapSyncState::default();
+    state.record_flag_baseline("INBOX", Some(7), Some(100), false, false, now);
+    assert!(state.flag_baseline("INBOX", now).is_some());
+
+    // A UID skipped for its own queued mutation is never revisited by an
+    // incremental read, so no baseline may be kept past it.
+    state.record_flag_baseline("INBOX", Some(7), Some(140), true, true, now);
+    assert!(state.flag_baselines.is_empty());
+}
+
+#[test]
 fn a_vanished_folder_leaves_no_snapshot_state_behind() {
     let mut state = ImapSyncState::default();
     for folder in ["Label_kept", "Label_gone"] {

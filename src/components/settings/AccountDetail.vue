@@ -36,6 +36,7 @@ import AccountNameSettings from './AccountNameSettings.vue';
 import AccountVisibilitySettings from './AccountVisibilitySettings.vue';
 import AccountAppearanceSettings from './AccountAppearanceSettings.vue';
 import AccountQuotaSettings from './AccountQuotaSettings.vue';
+import AccountSecuritySettings from './AccountSecuritySettings.vue';
 import AccountWorkflowSyncNote from './AccountWorkflowSyncNote.vue';
 import AccountAvatar from '@/components/common/AccountAvatar.vue';
 import AppBanner from '@/components/ui/AppBanner.vue';
@@ -446,6 +447,8 @@ async function removeAccount() {
             </AppButton>
           </div>
         </div>
+
+        <AccountSecuritySettings v-if="account.provider === 'imap' || account.provider === 'pop3'" :account-id="account.id" />
 
         <template v-if="usesPassword(account.provider)">
           <div class="setting-row setting-row--stack-phone">

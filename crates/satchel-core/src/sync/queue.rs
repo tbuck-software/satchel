@@ -686,52 +686,43 @@ impl SyncQueue {
     ) -> Result<(), String> {
         let now = Utc::now().to_rfc3339();
         let now_ms = Utc::now().timestamp_millis();
-        if matches!(
-            error,
-            super::errors::IMAP_UID_EXPUNGE_UNSUPPORTED
-                | super::errors::IMAP_MOVE_COPY_NEEDS_REVIEW
-        ) {
-            let mut tx = pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(|err| err.to_string())?;
-            let row: Option<(String, String)> = sqlx::query_as(
-                "UPDATE sync_queue
-                 SET status = 'failed', last_error = ?, next_retry_at = NULL,
-                     updated_at = ?, updated_at_ms = ?
-                 WHERE id = ?
-                 RETURNING account_id, payload",
-            )
-            .bind(error)
-            .bind(&now)
-            .bind(now_ms)
-            .bind(id)
-            .fetch_optional(&mut *tx)
+        // One transaction for every terminal failure: what the failed row
+        // leaves behind (a rolled-back move, UIDs owed a flag read) commits
+        // with it, whichever worker settled it.
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|err| err.to_string())?;
-            if let Some((account_id, payload)) = row {
-                crate::mail_actions::rollback_failed_imap_move(&mut tx, id, &account_id, &payload)
-                    .await?;
-            }
-            return tx.commit().await.map_err(|err| err.to_string());
-        }
-        sqlx::query(
+        let row: Option<(String, String)> = sqlx::query_as(
             "UPDATE sync_queue
-             SET status = 'failed',
-                 last_error = ?,
-                 next_retry_at = NULL,
-                 updated_at = ?,
-                 updated_at_ms = ?
-             WHERE id = ?",
+             SET status = 'failed', last_error = ?, next_retry_at = NULL,
+                 updated_at = ?, updated_at_ms = ?
+             WHERE id = ?
+             RETURNING account_id, payload",
         )
         .bind(error)
         .bind(&now)
         .bind(now_ms)
         .bind(id)
-        .execute(pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|err| err.to_string())?;
-        Ok(())
+        if let Some((account_id, payload)) = row {
+            if matches!(
+                error,
+                super::errors::IMAP_UID_EXPUNGE_UNSUPPORTED
+                    | super::errors::IMAP_MOVE_COPY_NEEDS_REVIEW
+                    | super::errors::IMAP_SOURCE_GENERATION_CHANGED
+            ) {
+                crate::mail_actions::rollback_failed_imap_move(&mut tx, id, &account_id, &payload)
+                    .await?;
+            }
+            super::flag_reads::record_failed_flag_write(&mut tx, &account_id, &payload).await?;
+            if error == super::errors::IMAP_SOURCE_GENERATION_CHANGED {
+                settle_undo_after_conflict(&mut tx, id).await?;
+            }
+        }
+        tx.commit().await.map_err(|err| err.to_string())
     }
 
     /// Keep a provider-accepted mail visible without ever making it claimable
@@ -1261,6 +1252,37 @@ pub fn backoff_seconds(retry_count: u32) -> i64 {
         4 => 30 * 60,
         _ => 2 * 60 * 60,
     }
+}
+
+/// A move that can never run leaves nothing to undo: its receipts stop being
+/// available and a queued reversal fails without touching the server.
+async fn settle_undo_after_conflict(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    action_id: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE sync_queue
+         SET status = 'failed', last_error = 'backend.errors.mailUndoUnavailable',
+             next_retry_at = NULL
+         WHERE action_type = 'remote_mutation' AND status IN ('pending', 'scheduled')
+           AND json_extract(payload, '$.kind') = 'undo_trash'
+           AND json_extract(payload, '$.receipt_id') IN
+               (SELECT receipt_id FROM mail_action_queue WHERE action_id = ?)",
+    )
+    .bind(action_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    sqlx::query(
+        "UPDATE mail_action_receipts SET state = 'conflicted'
+         WHERE state IN ('available', 'requested')
+           AND id IN (SELECT receipt_id FROM mail_action_queue WHERE action_id = ?)",
+    )
+    .bind(action_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]

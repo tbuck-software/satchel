@@ -707,6 +707,8 @@ pub fn run() {
             commands::accounts::delete_account,
             commands::accounts::test_imap_account_connection,
             commands::accounts::update_account_password,
+            commands::accounts::get_account_connection_security,
+            commands::accounts::update_account_connection_security,
             commands::accounts::clear_account_oauth_error,
             commands::accounts::set_account_color,
             commands::accounts::set_account_avatar,
@@ -1008,6 +1010,11 @@ pub fn run() {
                 }
             }
             if matches!(&event, tauri::RunEvent::Exit) {
+                // Best effort and never waited for: a LOGOUT that does not
+                // finish before the process ends is timed out by the server.
+                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+                    idle.signal_all();
+                }
                 app.state::<AppState>().delivery_reconciler.shutdown();
             }
         });

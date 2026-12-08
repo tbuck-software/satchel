@@ -7,6 +7,8 @@ import type { OAuthFlowPollResponse as WireOAuthFlowPollResponse } from './gener
 import type { OpenOAuthFlow as WireOpenOAuthFlow } from './generated/app/commands/oauth/OpenOAuthFlow';
 import type { OptionalWireFields } from './wireTypes';
 import type { AccountDto as WireAccountDto } from './generated/app/commands/accounts/AccountDto';
+import type { AccountConnectionSecurityDto } from './generated/app/commands/accounts/AccountConnectionSecurityDto';
+import type { MailSecurity } from './generated/core/providers/security/MailSecurity';
 import type { DiscoveredService as WireDiscoveredService } from './generated/app/commands/onboarding/DiscoveredService';
 import type { AccountDiscoveryDto as WireAccountDiscoveryDto } from './generated/app/commands/onboarding/AccountDiscoveryDto';
 import type { GroupwareSyncSummary as WireGroupwareSyncSummary } from './generated/core/providers/dav/GroupwareSyncSummary';
@@ -112,6 +114,21 @@ export async function backendUpdateAccountPassword(accountId: string, password: 
 }
 
 
+/** What an IMAP or POP3 account states about connection security; `null` follows the port. */
+export async function backendGetAccountConnectionSecurity(accountId: string): Promise<AccountConnectionSecurityDto> {
+  return invoke<AccountConnectionSecurityDto>('get_account_connection_security', { accountId });
+}
+
+/** Check the settings against both servers, then store them. */
+export async function backendUpdateAccountConnectionSecurity(
+  accountId: string,
+  incoming: MailSecurity | null,
+  smtp: MailSecurity | null,
+): Promise<void> {
+  return invoke<void>('update_account_connection_security', { accountId, incoming, smtp });
+}
+
+
 /** The OAuth provider behind a domain's MX records, `null` when none or the lookup failed. */
 export async function backendDetectMailProvider(domain: string): Promise<'gmail' | 'outlook' | null> {
   return invoke<'gmail' | 'outlook' | null>('detect_mail_provider', { domain });
@@ -123,9 +140,9 @@ export async function backendDiscoverAccount(input: {
   password: string;
   username?: string | null;
   protocol?: 'imap' | 'pop3' | null;
-  imap?: { host: string; port: number } | null;
-  pop3?: { host: string; port: number } | null;
-  smtp?: { host: string; port: number } | null;
+  imap?: { host: string; port: number; security?: 'implicit' | 'starttls' | null } | null;
+  pop3?: { host: string; port: number; security?: 'implicit' | 'starttls' | null } | null;
+  smtp?: { host: string; port: number; security?: 'implicit' | 'starttls' | null } | null;
 }): Promise<BackendAccountDiscovery> {
   return invoke<BackendAccountDiscovery>('discover_account', {
     input: {
@@ -216,7 +233,7 @@ export async function backendTestImapConnection(payload: {
 /** Probe exactly the manually entered incoming server, without SMTP or saving an account. */
 export function backendTestPop3Connection(payload: {
   email: string;
-  config: { host: string; port: number; username: string; password: string };
+  config: { host: string; port: number; username: string; password: string; security?: 'implicit' | 'starttls' };
 }): Promise<{ ok: boolean }> {
   // The wire command name predates protocol selection via nested config.
   return backendTestImapConnection({ email: payload.email, config: { pop3: payload.config } });

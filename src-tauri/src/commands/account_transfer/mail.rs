@@ -18,6 +18,7 @@ const CONNECTION: &[&str] = &[
     "host",
     "port",
     "tls",
+    "security",
     "username",
     "password",
     "from",
@@ -27,6 +28,7 @@ const FLAT_SMTP: &[&str] = &[
     "smtp_host",
     "smtp_port",
     "smtp_tls",
+    "smtp_security",
     "smtp_username",
     "smtp_password",
     "smtp_from",
@@ -40,6 +42,21 @@ fn fields(value: &Value, keys: &[&str]) -> Map<String, Value> {
             (v.is_string() || v.is_boolean() || v.is_number()).then(|| (key.to_owned(), v.clone()))
         })
         .collect()
+}
+
+/// A supplied connection security must be one the providers understand;
+/// anything else, including a non-string, refuses the whole transfer. So does
+/// `tls: false` next to a security, the provider's own consistency rule.
+fn check_security(block: &Value, tls_key: &str, key: &str) -> CommandResult<()> {
+    use satchel_core::providers::security::{reject_contradiction, MailSecurity};
+    let security = match block.get(key) {
+        None => None,
+        Some(value) => {
+            Some(serde_json::from_value::<MailSecurity>(value.clone()).map_err(|_| failed())?)
+        }
+    };
+    reject_contradiction(key, block.get(tls_key).and_then(Value::as_bool), security)
+        .map_err(|_| failed())
 }
 
 // Apply the same allowlist before sending and before importing. Provider
@@ -57,12 +74,36 @@ fn portable(provider: &str, source: &Value) -> CommandResult<Value> {
             return Err(failed());
         }
     }
+    check_security(incoming, "tls", "security")?;
+    check_security(incoming, "smtp_tls", "smtp_security")?;
     let mut config = fields(incoming, CONNECTION);
     config.extend(fields(incoming, FLAT_SMTP));
     let mut result = Map::new();
     result.insert(provider.to_owned(), Value::Object(config));
-    if let Some(smtp) = source.get("smtp").or_else(|| incoming.get("smtp")) {
-        result.insert("smtp".into(), Value::Object(fields(smtp, CONNECTION)));
+    // The provider reads each SMTP field from the root `smtp` first, then from
+    // the incoming block's own `smtp`: merge field by field in that order.
+    let mut smtp = Map::new();
+    for block in [incoming.get("smtp"), source.get("smtp")]
+        .into_iter()
+        .flatten()
+        .filter(|block| block.is_object())
+    {
+        check_security(block, "tls", "security")?;
+        smtp.extend(fields(block, CONNECTION));
+    }
+    if !smtp.is_empty() {
+        result.insert("smtp".into(), Value::Object(smtp));
+    }
+    // The provider merges the blocks (nested over inline over flat); only the
+    // merged config says whether the settings contradict each other.
+    let merged = Value::Object(result.clone()).to_string();
+    let resolves = if provider == "imap" {
+        satchel_core::providers::imap::ImapProvider::from_account_config(&merged, "user").is_ok()
+    } else {
+        satchel_core::providers::pop3::Pop3Provider::from_account_config(&merged, "user").is_ok()
+    };
+    if !resolves {
+        return Err(failed());
     }
     Ok(Value::Object(result))
 }
@@ -139,5 +180,40 @@ mod tests {
         );
         assert_eq!(portable("gmail", &input).unwrap(), json!({}));
         assert!(portable("script", &input).is_err());
+    }
+
+    #[test]
+    fn root_and_inline_smtp_blocks_merge_field_by_field() {
+        let input = json!({"imap":{"host":"h","password":"p","smtp":{"security":"implicit","port":465}},"smtp":{"port":2525}});
+        assert_eq!(
+            portable("imap", &input).unwrap()["smtp"],
+            json!({"security":"implicit","port":2525})
+        );
+    }
+
+    #[test]
+    fn a_connection_security_is_validated_everywhere_it_can_appear() {
+        let ok = json!({"imap":{"host":"h","password":"p","security":"starttls","smtp_security":"implicit"},"smtp":{"security":"starttls"}});
+        assert_eq!(
+            portable("imap", &ok).unwrap(),
+            json!({"imap":{"host":"h","password":"p","security":"starttls","smtp_security":"implicit"},"smtp":{"security":"starttls"}})
+        );
+        for bad in [
+            json!({"imap":{"host":"h","password":"p","security":"ssl"}}),
+            json!({"imap":{"host":"h","password":"p","security":true}}),
+            json!({"imap":{"host":"h","password":"p","security":null}}),
+            json!({"imap":{"host":"h","password":"p","security":["starttls"]}}),
+            json!({"imap":{"host":"h","password":"p","smtp_security":"none"}}),
+            json!({"imap":{"host":"h","password":"p"},"smtp":{"security":"tls"}}),
+            json!({"imap":{"host":"h","password":"p","smtp":{"security":7}}}),
+            // `tls:false` next to a security says two things at once.
+            json!({"imap":{"host":"h","password":"p","tls":false,"security":"starttls"}}),
+            json!({"imap":{"host":"h","password":"p","smtp_tls":false,"smtp_security":"implicit"}}),
+            json!({"imap":{"host":"h","password":"p"},"smtp":{"tls":false,"security":"starttls"}}),
+            // Each block is consistent; the provider's merge of them is not.
+            json!({"imap":{"host":"h","password":"p","smtp_tls":false},"smtp":{"security":"starttls"}}),
+        ] {
+            assert!(portable("imap", &bad).is_err(), "{bad}");
+        }
     }
 }
