@@ -1,15 +1,20 @@
 package de.tbuck.satchel.share
 
 import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.MatrixCursor
 import android.net.Uri
+import android.provider.OpenableColumns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -121,20 +126,45 @@ class ShareTargetTest {
     register(a, bytes(10_000_000))
     register(b, bytes(9_000_000))
     register(c, bytes(2_000_000)) // 21 MB in total: over the composer's budget
-    register(d, bytes((ShareLimits.MAX_FILE_BYTES + 1).toInt())) // too large on its own
+    register(d, bytes(25_000_001)) // longer than what is left of the budget
     val staged = ShareInbox.stage(
       context,
       ParsedShare(null, null, emptyList(), emptyList(), emptyList(), listOf(a, b, c, d), emptyList(), "*/*"),
     )
     assertEquals(2, staged.files.size)
     assertEquals(19_000_000L, staged.files.sumOf { it.size })
-    assertEquals(listOf("totalExceeded", "tooLarge"), staged.rejected.map { it.reason })
+    assertEquals(listOf("totalExceeded", "totalExceeded"), staged.rejected.map { it.reason })
+    assertEquals(19_000_000L, staged.rejected.first().usedBytes)
     staged.files.forEach {
       assertTrue(File(it.path).canonicalPath.startsWith(File(context.cacheDir, ShareInbox.DIRECTORY).canonicalPath))
       assertEquals(it.size, File(it.path).length())
     }
     // Rejected copies leave nothing behind.
     assertEquals(2, File(staged.files.first().path).parentFile!!.listFiles()!!.size)
+  }
+
+  /** Declares a size without a stream, like a provider that knows a file is huge. */
+  class SizedProvider : ContentProvider() {
+    override fun onCreate() = true
+    override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) =
+      MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)).apply {
+        addRow(arrayOf("movie.mp4", 30_000_000L))
+      }
+    override fun getType(uri: Uri) = "video/mp4"
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
+    override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
+  }
+
+  @Test fun aDeclaredSizeOverTheFileLimitIsRejectedWithoutReading() {
+    Robolectric.buildContentProvider(SizedProvider::class.java).create("sized.test")
+    val staged = ShareInbox.stage(
+      context,
+      ParsedShare(null, null, emptyList(), emptyList(), emptyList(), listOf(Uri.parse("content://sized.test/1")), emptyList(), null),
+    )
+    assertTrue(staged.files.isEmpty())
+    assertEquals(listOf("tooLarge"), staged.rejected.map { it.reason })
+    assertEquals("movie.mp4", staged.rejected.single().name)
   }
 
   @Test fun anUnreadableStreamIsReportedNotThrown() {

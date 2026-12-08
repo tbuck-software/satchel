@@ -123,10 +123,8 @@ object ShareInbox {
           used += size
           files.add(StagedFile(target.absolutePath, name, mime, size))
         }
-      } catch (_: IOException) {
-        target.delete()
-        rejected.add(RejectedFile(name, "readFailed"))
-      } catch (_: SecurityException) {
+      } catch (_: Exception) {
+        // Providers throw anything (IO, security, illegal state): one bad stream must not drop the rest.
         target.delete()
         rejected.add(RejectedFile(name, "readFailed"))
       }
