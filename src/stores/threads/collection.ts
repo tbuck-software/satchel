@@ -24,6 +24,17 @@ export type ThreadCollectionSurface = Pick<
   'threads' | 'find' | 'setViewportStart' | 'applyWorkflowStates'
 >;
 
+/** What a read asks of the local writes that ran while it was in flight. */
+export interface ThreadWatch {
+  /** Measure from now on, e.g. before a repeated read. */
+  restart(): void;
+  /** Ids no write touched since the watch began and no removal took out. */
+  usable(): Set<string>;
+  /** Ids a write other than a removal touched since: their read is out of date. */
+  stale(): string[];
+  release(): void;
+}
+
 export interface ThreadCollection {
   /** The store-facing subset; the rest is for Persistence and tests. */
   surface: ThreadCollectionSurface;
@@ -45,6 +56,9 @@ export interface ThreadCollection {
   replaceRow(threadId: string, nextThread: Thread): boolean;
   remove(threadId: string): Thread | undefined;
   applyWorkflowStates(mutations: WorkflowRowMutation[]): void;
+  /** A local write touches these rows; `gone` marks them removed, `false` brings them back; no flag keeps the mark. */
+  touch(threadIds: Iterable<string>, gone?: boolean): void;
+  watch(threadIds: Iterable<string>): ThreadWatch;
 }
 
 /** Thread rows contain only scalars, arrays and participant records. */
@@ -186,6 +200,7 @@ export function createThreadCollection(
 
   function remove(threadId: string): Thread | undefined {
     const removed = find(threadId);
+    touch([threadId], true);
     replaceAll(threads.value.filter((thread) => thread.id !== threadId));
     return removed;
   }
@@ -220,6 +235,7 @@ export function createThreadCollection(
    * instead of being rebuilt, and unpatched rows are not compared at all.
    */
   function patchRows(patches: { id: string; values: Partial<Thread> }[]) {
+    touch(patches.map(({ id }) => id));
     const known = index();
     let nextThreads: Thread[] | null = null;
     for (const { id, values } of patches) {
@@ -237,7 +253,35 @@ export function createThreadCollection(
     indexedArray = nextThreads;
   }
 
+  // One generation per row, kept only while a read watches: a read publishes
+  // the rows no local write touched since it began. Negative means removed.
+  const gens = new Map<string, number>();
+  let watching = 0;
+  const gen = (id: string) => gens.get(id) ?? 0;
+
+  function touch(ids: Iterable<string>, gone?: boolean) {
+    if (!watching) return;
+    for (const id of ids) gens.set(id, ((gone ?? gen(id) < 0) ? -1 : 1) * (Math.abs(gen(id)) + 1));
+  }
+
+  function watch(ids: Iterable<string>): ThreadWatch {
+    watching += 1;
+    const watched = [...ids];
+    let at: Array<readonly [string, number]> = [];
+    const keep = (include: (now: number, then: number) => boolean) => at.filter(([id, then]) => include(gen(id), then)).map(([id]) => id);
+    const restart = () => { at = watched.map((id) => [id, gen(id)] as const); };
+    restart();
+    return {
+      restart,
+      usable: () => new Set(keep((now, then) => now === then && now >= 0)),
+      stale: () => keep((now, then) => now !== then && now >= 0),
+      release() { if (--watching === 0) gens.clear(); },
+    };
+  }
+
   return {
+    touch,
+    watch,
     surface: { threads, find, setViewportStart, applyWorkflowStates },
     threads,
     find,

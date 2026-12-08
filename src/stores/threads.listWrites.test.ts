@@ -276,7 +276,7 @@ describe('list reads and writes in flight', () => {
       let stop = () => {};
       resolveSecond(page([row('b', B), row('c', '2026-08-08T00:00:00Z')], null, false));
       for (let hop = 0; hop < hops; hop += 1) await Promise.resolve();
-      const writing = threads.trackListWrite(() => second);
+      const writing = threads.trackListWrite(() => second, []);
       stop = watch(() => ids(threads), (value) => duringWrite.push(value), { flush: 'sync' });
       await new Promise((resolve) => setTimeout(resolve, 0));
       stop();
@@ -478,8 +478,8 @@ describe('list reads and writes in flight', () => {
     vi.mocked(backendSetThreadsMuted).mockResolvedValueOnce(undefined);
     await threads.setThreadsMuted(['m'], true);
     releaseFirst([]);
+    // The call resolves with the row in place: whoever reveals it can pick the focus.
     await restoring;
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(threads.find('p')).toBeDefined();
     expect(vi.mocked(backendGetThreads).mock.calls.map(([requested]) => requested)).toEqual([['p'], ['p']]);
@@ -507,5 +507,84 @@ describe('list reads and writes in flight', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(threads.find('p')).toBeUndefined();
+  });
+
+  describe('a restore read racing a second removal of the same row', () => {
+    async function restoreOfPageTwoRow(secondTrash: 'fails' | 'succeeds') {
+      const threads = useThreadsStore();
+      listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+      await threads.load();
+      let releaseRestore!: (rows: unknown) => void;
+      vi.mocked(backendGetThreads).mockReset()
+        .mockReturnValueOnce(new Promise((resolve) => { releaseRestore = resolve; }) as never)
+        .mockResolvedValue([row('p', B)] as never);
+      const restoring = threads.ensureThreadsLoaded(['p'], { refreshLoaded: true });
+      await Promise.resolve();
+      // A sweep trashes p again while the restore read is out.
+      let settle!: () => void;
+      trash.mockReturnValueOnce(new Promise((resolve, reject) => {
+        settle = secondTrash === 'fails'
+          ? () => reject(new Error('offline'))
+          : () => resolve({ undo_token: 't', undo_thread_ids: ['p'], permanently_deleted: [] } as never);
+      }) as never);
+      const trashing = threads.trashThreads(['p']).catch(() => undefined);
+      await Promise.resolve();
+      return { threads, restoring, releaseRestore: () => releaseRestore([row('p', B)]), settle, trashing };
+    }
+
+    it('shows the row when the second trash fails after the restore read returned', async () => {
+      const { threads, restoring, releaseRestore, settle, trashing } = await restoreOfPageTwoRow('fails');
+      releaseRestore();
+      settle();
+      await trashing;
+      await restoring;
+      expect(threads.find('p')).toBeDefined();
+    });
+
+    it('shows the row when the second trash fails before the restore read returned', async () => {
+      const { threads, restoring, releaseRestore, settle, trashing } = await restoreOfPageTwoRow('fails');
+      settle();
+      await trashing;
+      releaseRestore();
+      await restoring;
+      expect(threads.find('p')).toBeDefined();
+    });
+
+    it('keeps the row out when the second trash succeeds, whatever restore started meanwhile', async () => {
+      const { threads, restoring, releaseRestore, settle, trashing } = await restoreOfPageTwoRow('succeeds');
+      settle();
+      await trashing;
+      // An unrelated restore starting and finishing must not make the removal forgettable.
+      vi.mocked(backendGetThreads).mockResolvedValueOnce([row('q', B)] as never);
+      await threads.ensureThreadsLoaded(['q']);
+      releaseRestore();
+      await restoring;
+      expect(threads.find('p')).toBeUndefined();
+      expect(threads.find('q')).toBeDefined();
+    });
+  });
+
+  it('publishes the read made after a second folder move although another read replaced the row meanwhile', async () => {
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A), row('r', B)], { id: 'r' }, true) as never);
+    await threads.load();
+    listThreads.mockResolvedValue(page([row('a', A)], { id: 'a' }, true) as never);
+    let releaseTail!: (rows: unknown) => void;
+    vi.mocked(backendGetThreads).mockReset()
+      .mockReturnValueOnce(new Promise((resolve) => { releaseTail = resolve; }) as never)
+      .mockResolvedValueOnce([{ ...row('r', B), subject: 'in B' }] as never)
+      .mockResolvedValue([{ ...row('r', B), subject: 'back in A' }] as never);
+
+    // A head refresh holds its snapshot while two moves, A to B and back, run.
+    const refreshing = threads.refreshHead({ revalidateCachedRows: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await threads.trackListWrite(async () => {}, ['r']);
+    await threads.ensureThreadsLoaded(['r'], { refreshLoaded: true });
+    expect(threads.find('r')?.subject).toBe('in B');
+    await threads.trackListWrite(async () => {}, ['r']);
+    releaseTail([{ ...row('r', B), subject: 'stale' }]);
+    await refreshing;
+
+    expect(threads.find('r')?.subject).toBe('back in A');
   });
 });

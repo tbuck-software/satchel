@@ -127,7 +127,6 @@ export function useWorkflow() {
       leftStates?: Record<string, WorkflowState>;
     } = {},
   ): Promise<string[]> {
-    const { leftStates = {} } = options;
     const rowsById = new Map(threadsStore.threads.map((thread) => [thread.id, thread]));
     const leaving = new Set(threadsStore.leavingThreadIds);
     const targets: TransitionTarget[] = [];
@@ -171,7 +170,7 @@ export function useWorkflow() {
         threads: targets.map((target) => ({ thread_id: target.threadId, from: target.from })),
         to,
         snooze_until: snoozeUntil ?? null,
-      })));
+      })), targets.map((target) => target.threadId));
     } catch (err) {
       const message = backendErrorLabel(err);
       recordFrontendDiagnostic(
@@ -190,7 +189,7 @@ export function useWorkflow() {
     const targetsById = new Map(targets.map((target) => [target.threadId, target]));
     const applied = outcome.applied.flatMap((threadId) => {
       const target = targetsById.get(threadId);
-      if (target) leftStates[threadId] = target.from;
+      if (target && options.leftStates) options.leftStates[threadId] = target.from;
       return target ? [target] : [];
     });
     const reverted: TransitionTarget[] = [];

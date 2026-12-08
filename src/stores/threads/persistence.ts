@@ -142,7 +142,7 @@ export interface ThreadPersistenceSurface {
   markThreadsNotSpam(threadIds: string[]): Promise<BackendNotSpamReceipt>;
   setThreadsRead(threadIds: string[], isRead: boolean): Promise<void>;
   /** Run a write that moves or removes rows; list reads wait for it and re-read if one overlapped. */
-  trackListWrite<T>(write: () => Promise<T>): Promise<T>;
+  trackListWrite<T>(write: () => Promise<T>, threadIds: readonly string[]): Promise<T>;
   trashThreads(threadIds: string[]): Promise<BackendTrashReceipt>;
   setAssignee(threadId: string, assignee?: string): Promise<void>;
   setSharedWith(threadId: string, sharedWith: string[]): Promise<void>;
@@ -289,19 +289,16 @@ export function createThreadPersistence({
       const loadedAtStart = new Set(wanted.filter((id) => collection.find(id)));
       const missing = refreshLoaded ? wanted : wanted.filter((id) => !loadedAtStart.has(id));
       if (missing.length === 0) return;
-      const version = listRevision;
-      removedSinceRestore.clear();
-      const rows = await backendGetThreads(missing);
-      if (version !== listRevision || listWrites > 0) {
-        // A write overtook the response: ask again, in one batch, once writes
-        // settle — except for rows it removed.
-        for (const id of missing) if (!removedSinceRestore.has(id)) restoreOwed.add(id);
-        flushRestore();
-        return;
-      }
-      let models = rows.map((row) => toThreadModel(row, accounts()));
+      // Asking for a row again undoes an earlier removal of it. A write that touches the
+      // rows meanwhile makes the read repeat; a removal keeps them out.
+      collection.touch(missing, false);
+      const read = await listReader().read(() => backendGetThreads(missing), missing, true);
+      if (!read) return;
       // A row that left the list while the request ran stays gone.
-      models = models.filter((row) => !loadedAtStart.has(row.id) || collection.find(row.id));
+      const models = read.value
+        .filter((row) => read.usable.has(row.id))
+        .map((row) => toThreadModel(row, accounts()))
+        .filter((row) => !loadedAtStart.has(row.id) || collection.find(row.id));
       if (refreshLoaded) {
         // A loaded row may carry the state from before the action (its folder, for one).
         const fresh = new Map(models.map((row) => [row.id, row]));
@@ -315,8 +312,7 @@ export function createThreadPersistence({
         windowStartCursor = cursorOf(boundary);
         hasPreviousThreads.value = true;
       }
-      // At the top of a full window nothing can leave at the front: shed the tail,
-      // anchor or not.
+      // At the top of a full window nothing can leave at the front: shed the tail, anchor or not.
       if (threads.value.length > MAX_LOADED_THREADS) {
         const tail = collection.enforceWindow(pinned, 'backward', { anchorless: true });
         if (tail) {
@@ -356,20 +352,21 @@ export function createThreadPersistence({
   let revalidation: 'load' | 'head' | null = null;
   const MAX_LIST_WRITE_WAIT_MS = 5_000;
 
-  async function trackListWrite<T>(write: () => Promise<T>): Promise<T> {
+  async function trackListWrite<T>(write: () => Promise<T>, threadIds: readonly string[]): Promise<T> {
     listWrites += 1;
     listRevision += 1;
+    collection.touch(threadIds);
     try {
       return await write();
     } finally {
       listRevision += 1;
       listWrites -= 1;
+      collection.touch(threadIds);
       if (listWrites === 0) {
         listWriteWaiters.splice(0).forEach((wake) => wake());
         const pending = revalidation;
         revalidation = null;
         if (pending) runRevalidation(pending);
-        flushRestore();
       }
     }
   }
@@ -392,14 +389,31 @@ export function createThreadPersistence({
     const isCurrent = (version: number) => version === listRevision && listWrites === 0;
     return {
       isCurrent,
-      /** Null when no stable result arrived in time: the caller keeps what it shows. */
-      async read<T>(read: () => Promise<T>): Promise<{ value: T; version: number } | null> {
-        for (;;) {
-          if (listWrites > 0 && !(await waitForListWrites(deadline - Date.now()))) return null;
-          const version = listRevision;
-          const value = await read();
-          if (isCurrent(version)) return { value, version };
-          if (Date.now() >= deadline) return null;
+      /**
+       * Null when no stable result arrived in time: the caller keeps what it shows.
+       * `usable` are the watched rows no local write touched meanwhile; a strict
+       * read repeats when a write touched one.
+       */
+      async read<T>(
+        read: () => Promise<T>,
+        watched: Iterable<string> = [],
+        strict = false,
+      ): Promise<{ value: T; version: number; usable: Set<string> } | null> {
+        // One watch for all attempts: a removal stays marked while the read repeats.
+        const seen = collection.watch(watched);
+        try {
+          for (;;) {
+            if (listWrites > 0 && !(await waitForListWrites(deadline - Date.now()))) return null;
+            const version = listRevision;
+            seen.restart();
+            const value = await read();
+            if (isCurrent(version) && !(strict && seen.stale().length)) {
+              return { value, version, usable: seen.usable() };
+            }
+            if (Date.now() >= deadline) return null;
+          }
+        } finally {
+          seen.release();
         }
       },
     };
@@ -415,17 +429,6 @@ export function createThreadPersistence({
   function revalidateAfterWrites(kind: 'load' | 'head') {
     if (listWrites === 0) runRevalidation(kind);
     else if (kind === 'load' || !revalidation) revalidation = kind;
-  }
-
-  // Restores a write overtook, and the rows removed since the last restore began.
-  const restoreOwed = new Set<string>();
-  const removedSinceRestore = new Set<string>();
-
-  function flushRestore() {
-    if (listWrites || !restoreOwed.size) return;
-    const ids = [...restoreOwed];
-    restoreOwed.clear();
-    void ensureThreadsLoaded(ids, { refreshLoaded: true });
   }
 
   /**
@@ -447,7 +450,7 @@ export function createThreadPersistence({
       });
       collection.patchRows(patches);
       try {
-        await trackListWrite(write);
+        await trackListWrite(write, patches.map(({ id }) => id));
       } catch (error) {
         if (!alwaysRollBack && !backendCommandsAvailable()) return;
         collection.patchRows(previous.map(({ id, before }) => ({ id, values: before })));
@@ -466,8 +469,9 @@ export function createThreadPersistence({
     const scopeKey = threadListInputKey(buildBackendThreadListInput());
     const { removed, retained } = partitionThreads(threads.value, targets);
     collection.replaceAll(retained);
-    targets.forEach((id) => { restoreOwed.delete(id); removedSinceRestore.add(id); });
+    collection.touch(targets, true);
     return () => {
+      collection.touch(targets, false);
       if (scopeKey !== threadListInputKey(buildBackendThreadListInput())) {
         void refreshHead();
         return;
@@ -579,7 +583,7 @@ export function createThreadPersistence({
     const receipt = await serializeMutation(async () => {
       const rollback = removeOptimistically(targets);
       try {
-        const filed = await trackListWrite(() => backendMarkThreadsSpam(normalized));
+        const filed = await trackListWrite(() => backendMarkThreadsSpam(normalized), normalized);
         keepRemoved(rollback, filed, normalized);
         return filed;
       } catch (error) {
@@ -724,7 +728,7 @@ export function createThreadPersistence({
       const rollback = removeOptimistically(targets);
       let filed: BackendTrashReceipt;
       try {
-        filed = await trackListWrite(() => backendTrashThreads(normalized));
+        filed = await trackListWrite(() => backendTrashThreads(normalized), normalized);
       } catch (error) {
         dismissed.forEach((sender) => settings.setDismissedNewSender(sender.email, sender.previous ?? null));
         rollback();
@@ -1034,7 +1038,7 @@ export function createThreadPersistence({
             .map(thread => thread.id)
           : [];
         return { page: head, tailIds: ids, tailRows: ids.length ? await backendGetThreads(ids) : [] };
-      });
+      }, snapshot.keys());
       // A filter change (or a full load) started while we were fetching — that
       // one owns the array now.
       if (!isCurrent()
@@ -1047,11 +1051,13 @@ export function createThreadPersistence({
         return;
       }
       const { page, tailIds, tailRows } = stable.value;
+      // A row a local write touched, or that left the list, since the read began stays as it is.
+      const unchanged = (id: string) => stable.usable.has(id) && !!collection.find(id);
 
       const compare = filter.compareThreads;
       const fresh = page.threads.flatMap(row => {
         const current = collection.find(row.id);
-        if (snapshot.has(row.id) && snapshot.get(row.id) !== current) return current ? [current] : [];
+        if (snapshot.has(row.id) && !unchanged(row.id)) return current ? [current] : [];
         return [toThreadModel(row, accounts())];
       }).sort(compare);
       const refreshed = new Set(fresh.map((thread) => thread.id));
@@ -1070,7 +1076,7 @@ export function createThreadPersistence({
         && (!headEdge || sortsAheadOf(thread, headEdge));
       const retained = threads.value.flatMap(thread => {
         if (refreshed.has(thread.id)) return [];
-        if (snapshot.get(thread.id) !== thread) return [thread];
+        if (!unchanged(thread.id)) return [thread];
         if (!queried.has(thread.id)) return leftHead(thread) ? [] : [thread];
         const updated = revalidated.get(thread.id);
         return updated ? [updated] : [];
@@ -1100,19 +1106,16 @@ export function createThreadPersistence({
 
   /** Revalidate a burst of cached rows with one IPC and one publication. */
   async function refreshThreads(threadIds: string[]) {
-    const snapshot = new Map([...new Set(threadIds)].flatMap(id => {
-      const thread = collection.find(id);
-      return thread ? [[id, thread] as const] : [];
-    }));
-    if (!snapshot.size) return;
+    const ids = [...new Set(threadIds)].filter((id) => collection.find(id));
+    if (!ids.length) return;
     const generation = loadRequestId;
     try {
-      const rows = await backendGetThreads([...snapshot.keys()]);
-      if (generation !== loadRequestId) return;
-      const updated = new Map(rows.map(row => [row.id, toThreadModel(row, accounts())]));
+      const read = await listReader().read(() => backendGetThreads(ids), ids);
+      if (!read || generation !== loadRequestId) return;
+      const updated = new Map(read.value.map(row => [row.id, toThreadModel(row, accounts())]));
       const removed: string[] = [];
       const next = threads.value.flatMap(thread => {
-        if (snapshot.get(thread.id) !== thread) return [thread];
+        if (!read.usable.has(thread.id)) return [thread];
         const row = updated.get(thread.id);
         if (!row) removed.push(thread.id);
         return row ? [row] : [];

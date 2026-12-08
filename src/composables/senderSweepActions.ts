@@ -85,23 +85,28 @@ function archiveSweep(ctx: SenderSweepContext, targets: BackendSweepTarget[]): P
   const ids = targets.map((target) => target.thread_id);
   const knownFrom = Object.fromEntries(targets.map((target) => [target.thread_id, target.workflow_state]));
   return ctx.queue.run(ids, async () => {
+    // A loaded row that moved on since the listing is not ours to file: Undo could not put it back.
+    const loaded = new Map(targets.flatMap((target) => {
+      const row = ctx.threads.find(target.thread_id);
+      return row ? [[target.thread_id, row] as const] : [];
+    }));
+    const mine = targets.filter((target) => (loaded.get(target.thread_id)?.workflowState ?? target.workflow_state) === target.workflow_state);
     const applied: string[] = [];
-    // The state each changed thread really left (a loaded row may have moved on since the sweep
-    // listed it); threads another device already filed are not ours to undo.
+    // Threads another device already filed are reached but not ours to undo.
     const leftStates: Record<string, WorkflowState> = {};
-    for (const batch of batches(ids)) {
+    for (const batch of batches(mine.map((target) => target.thread_id))) {
       applied.push(...await ctx.workflow.transitionMany(batch, 'done', 'manual', undefined, {
         refresh: false,
         knownFrom,
         leftStates,
       }));
     }
-    const snapshot: StateSnapshot[] = targets
+    const snapshot: StateSnapshot[] = mine
       .filter((target) => leftStates[target.thread_id])
       .map((target) => ({
         threadId: target.thread_id,
-        previousState: leftStates[target.thread_id]!,
-        ...(target.unread_count > 0 ? { wasUnread: true } : {}),
+        previousState: target.workflow_state,
+        ...((loaded.get(target.thread_id)?.unreadCount ?? target.unread_count) > 0 ? { wasUnread: true } : {}),
       }));
     if (applied.length === 0) return 0;
     const total = targets.length;

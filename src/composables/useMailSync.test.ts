@@ -51,13 +51,17 @@ describe('useMailSync', () => {
     expect(loadMailboxes).not.toHaveBeenCalled();
   });
 
-  it('shares one backend run between the automatic path and a manual click', async () => {
+  it('shares one run between automatic callers but starts its own for a manual click', async () => {
     let finish!: (value: typeof summary) => void;
     vi.mocked(backendRunImapSync).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
 
     const automatic = runImapSyncOnce();
-    const manual = useMailSync().syncMail();
+    expect(runImapSyncOnce()).toBe(automatic);
     expect(backendRunImapSync).toHaveBeenCalledTimes(1);
+    // An automatic run skips rejected accounts: a click must not ride on it.
+    const manual = useMailSync().syncMail();
+    expect(backendRunImapSync).toHaveBeenLastCalledWith({ manual: true });
+    expect(backendRunImapSync).toHaveBeenCalledTimes(2);
 
     finish(summary);
     await automatic;
@@ -65,6 +69,6 @@ describe('useMailSync', () => {
     await flushPromises();
     // A later run starts fresh.
     await runImapSyncOnce();
-    expect(backendRunImapSync).toHaveBeenCalledTimes(2);
+    expect(backendRunImapSync).toHaveBeenCalledTimes(3);
   });
 });

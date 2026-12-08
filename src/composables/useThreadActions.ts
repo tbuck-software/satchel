@@ -424,7 +424,7 @@ export function useThreadActions() {
         const receipt = await threads.trackListWrite(() => backendMoveThreadsToFolder({
           threadIds: normalizedThreadIds,
           targetFolderId,
-        }));
+        }), normalizedThreadIds);
         const stopped = receipt.stopped_early;
         const folder = targetLabel || t('thread.move.fallbackFolder');
         const message = stopped
