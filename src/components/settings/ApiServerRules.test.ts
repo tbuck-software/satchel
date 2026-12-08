@@ -9,7 +9,6 @@ const backend = vi.hoisted(() => ({
   backendDisableApiServerRules: vi.fn(),
   backendSyncApiServerRules: vi.fn(),
   backendResolveApiServerRule: vi.fn(),
-  backendSupportsNativeCommands: vi.fn(() => false),
   backendOauthStatus: vi.fn(),
 }));
 const store = vi.hoisted(() => ({ startReauth: vi.fn() }));
@@ -44,7 +43,6 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 beforeEach(() => {
   vi.resetAllMocks();
   events.handlers.clear();
-  backend.backendSupportsNativeCommands.mockReturnValue(false);
 });
 
 it('asks for the extra permission before the first server rule, then turns them on', async () => {
@@ -168,7 +166,6 @@ it('offers only release for a copy it cannot tell from a stranger\'s', async () 
 });
 
 it('reads the outcome when the worker announces it, without polling', async () => {
-  backend.backendSupportsNativeCommands.mockReturnValue(true);
   backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
   backend.backendGetServerRulesOverview
     .mockResolvedValueOnce(overview(api({ enabled: true, syncing: true })))

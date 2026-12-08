@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowRight, Minus, Workflow } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
+import { listenToBackend } from '@/services/appEvents';
 import {
   backendDeleteRule,
   backendGetServerRulesOverview,
@@ -202,7 +203,21 @@ function refreshPlacementsSoon() {
   placementTimer = window.setTimeout(() => void loadPlacements(), 6000);
 }
 
-onBeforeUnmount(() => window.clearTimeout(placementTimer));
+let unlistenServerRules: (() => void) | undefined;
+let unmounted = false;
+
+onMounted(async () => {
+  // The provider worker announces its result; the badges read it then.
+  const stop = await listenToBackend('server-rules:changed', () => void loadPlacements());
+  if (unmounted) stop();
+  else unlistenServerRules = stop;
+});
+
+onBeforeUnmount(() => {
+  unmounted = true;
+  unlistenServerRules?.();
+  window.clearTimeout(placementTimer);
+});
 
 const serverRulesOn = computed(() => (serverRules.value?.accounts.some((account) => account.enabled) ?? false)
   || (serverRules.value?.api_accounts.some((account) => account.enabled) ?? false));
@@ -245,6 +260,20 @@ function serverUnsupported(rule: BackendRule): string | null {
   return reason ? reasonText(reason) : null;
 }
 
+/**
+ * Gmail matches a sender by its own words, so choosing the rule there is
+ * confirmed first: other mail can match than in Satchel.
+ */
+async function confirmRunOnServer(rule: BackendRule, next: boolean): Promise<boolean> {
+  if (!next || !placementOf(rule)?.api_inexact) return true;
+  return ask({
+    title: t('settings.rules.gmailMatching.title'),
+    body: t('settings.rules.gmailMatching.body'),
+    detail: t('settings.rules.gmailMatching.detail'),
+    confirmLabel: t('settings.rules.gmailMatching.confirm'),
+  });
+}
+
 async function toggleRunOnServer(rule: BackendRule, next: boolean) {
   try {
     await backendUpsertRule({ ...ruleInput(rule), run_on_server: next });
@@ -254,6 +283,16 @@ async function toggleRunOnServer(rule: BackendRule, next: boolean) {
     error.value = t('settings.rules.saveFailed', { error: backendErrorLabel(err) });
   }
 }
+
+/** The rule runs at Gmail, on Gmail's own matching. */
+function runsWithGmailMatching(rule: BackendRule): boolean {
+  return rule.run_on_server && placementOf(rule)?.api_inexact === true;
+}
+
+const editingGmailMatching = computed(() => {
+  const saved = rules.value.find((rule) => rule.id === editingId.value);
+  return saved !== undefined && runsWithGmailMatching(saved);
+});
 
 interface RuleBadge { server: boolean; label: string; title: string }
 
@@ -300,6 +339,7 @@ function reasonText(reason: LocalReason): string {
   if (reason.kind === 'condition' && reason.detail === 'substring') return t('settings.rules.placement.reasonSubstring');
   if (reason.kind === 'condition' && reason.detail === 'recipient') return t('settings.rules.placement.reasonRecipient');
   if (reason.kind === 'condition' && reason.detail === 'body') return t('settings.rules.placement.reasonBody');
+  if (reason.kind === 'condition' && reason.detail === 'released') return t('settings.rules.placement.reasonReleased');
   if (reason.kind === 'condition' && reason.detail === 'overlap') return t('settings.rules.placement.reasonOverlap');
   if (reason.kind === 'condition') return t('settings.rules.placement.reasonCondition');
   return t('settings.rules.placement.reasonOther');
@@ -643,10 +683,12 @@ onMounted(() => {
             <ToggleSwitch
               :model-value="rule.run_on_server"
               :disabled="!rule.run_on_server && serverUnsupported(rule) !== null"
+              :before-change="(next: boolean) => confirmRunOnServer(rule, next)"
               @update:model-value="(next: boolean) => void toggleRunOnServer(rule, next)"
             >{{ $t('settings.rules.runOnServer') }}</ToggleSwitch>
             <span v-if="serverUnsupported(rule)" class="field-hint" data-testid="rule-server-unsupported">{{ serverUnsupported(rule) }}</span>
             <span v-else class="field-hint">{{ $t('settings.rules.runOnServerHint') }}</span>
+            <span v-if="runsWithGmailMatching(rule)" class="badge-gmail" data-testid="rule-gmail-matching">{{ $t('settings.rules.gmailMatching.label') }}</span>
           </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
@@ -677,6 +719,7 @@ onMounted(() => {
         <h4>{{ editingId ? $t('settings.rules.editTitle') : $t('settings.rules.createTitle') }}</h4>
         <ToggleSwitch v-model="active">{{ $t('common.enabled') }}</ToggleSwitch>
       </div>
+      <p v-if="editingGmailMatching" class="field-hint" data-testid="editor-gmail-matching">{{ $t('settings.rules.gmailMatching.label') }}: {{ $t('settings.rules.gmailMatching.detail') }}</p>
       <label>{{ $t('common.name') }} <input v-model="name" maxlength="160" required /></label>
       <label>{{ $t('common.description') }} <input v-model="description" maxlength="500" /></label>
       <label>{{ $t('settings.rules.priority') }} <input v-model.number="priority" type="number" min="-1000" max="1000" /></label>
@@ -794,6 +837,13 @@ onMounted(() => {
 <style scoped>
 .rules-section { display: grid; gap: 16px; }
 .rule-server { display: grid; gap: var(--space-xs); justify-items: start; }
+.badge-gmail {
+  padding: var(--space-2xs) var(--space-1-5);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent-amber) 14%, transparent);
+  color: var(--accent-amber);
+  font-size: var(--font-size-2xs);
+}
 .rules-empty :deep(.empty) {
   padding: var(--space-sm) var(--space-md) 0;
 }

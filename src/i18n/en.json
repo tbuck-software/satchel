@@ -3655,6 +3655,13 @@
       "empty": "No rules yet.",
       "emptyHint": "Rules handle new mail as it arrives: sort it into a category, set its priority or mark it read.",
       "emptyTitle": "No rules yet",
+      "gmailMatching": {
+        "body": "Gmail decides by itself which mail a sender condition matches. It looks at the sender's name or address with its own word matching, so different mail can match than in Satchel.",
+        "confirm": "Run at Gmail",
+        "detail": "For example, an address that only contains the one you entered, a plus address or another letter case can match at Gmail but not in Satchel, or the other way round. The rule keeps running in Satchel as well.",
+        "label": "Runs with Gmail's matching",
+        "title": "Run this rule at Gmail?"
+      },
       "loadFailed": "Could not load rules: {error}",
       "loading": "Loading rules…",
       "matchAll": "Match all",
@@ -3682,6 +3689,7 @@
         "reasonOther": "This rule runs only in Satchel.",
         "reasonOverlap": "Another rule that moves the same mail comes first, and the provider cannot keep that order here, so the rule runs only in Satchel.",
         "reasonRecipient": "Gmail's “To” also covers Bcc, so the rule runs only in Satchel.",
+        "reasonReleased": "You stopped managing this rule at the provider. Choose “Also run at the provider” again to upload it.",
         "reasonSubstring": "The provider matches this differently (whole words, display names), so the rule runs only in Satchel.",
         "refused": "{account} did not accept this rule: {reason}",
         "refusedByProvider": "the provider rejected it.",

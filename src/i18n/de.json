@@ -3655,6 +3655,13 @@
       "empty": "Noch keine Regeln angelegt.",
       "emptyHint": "Regeln bearbeiten neue Mails beim Eintreffen: Kategorie zuordnen, Priorität festlegen oder als gelesen markieren.",
       "emptyTitle": "Noch keine Regeln",
+      "gmailMatching": {
+        "body": "Gmail entscheidet selbst, welche Mails eine Absender-Bedingung trifft. Es gleicht Namen oder Adresse des Absenders mit eigener Wortsuche ab; es können also andere Mails passen als in Satchel.",
+        "confirm": "Bei Gmail ausführen",
+        "detail": "Zum Beispiel kann eine Adresse, die deine nur enthält, eine Plus-Adresse oder eine andere Groß-/Kleinschreibung bei Gmail passen, in Satchel aber nicht, oder umgekehrt. Die Regel läuft weiterhin auch in Satchel.",
+        "label": "Läuft mit Gmails Abgleich",
+        "title": "Diese Regel bei Gmail ausführen?"
+      },
       "loadFailed": "Regeln konnten nicht geladen werden: {error}",
       "loading": "Regeln werden geladen …",
       "matchAll": "Alle erfüllen",
@@ -3682,6 +3689,7 @@
         "reasonOther": "Diese Regel läuft nur in Satchel.",
         "reasonOverlap": "Eine andere Regel, die dieselbe Mail verschiebt, kommt zuerst, und der Anbieter kann diese Reihenfolge hier nicht halten; die Regel läuft deshalb nur in Satchel.",
         "reasonRecipient": "Gmails „An“ umfasst auch Bcc; die Regel läuft deshalb nur in Satchel.",
+        "reasonReleased": "Du verwaltest diese Regel beim Anbieter nicht mehr. Wähle „Auch beim Anbieter ausführen“ erneut, um sie hochzuladen.",
         "reasonSubstring": "Der Anbieter vergleicht das anders (ganze Wörter, Anzeigenamen); die Regel läuft deshalb nur in Satchel.",
         "refused": "{account} hat diese Regel nicht angenommen: {reason}",
         "refusedByProvider": "Der Anbieter hat sie abgelehnt.",

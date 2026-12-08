@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 interface Reason { kind: string; detail: string | null }
 interface Placement {
   rule_id: string; server_account_ids: string[]; local_reason: Reason | null; pending: boolean;
-  api_eligible: boolean; api_unsupported: Reason | null;
+  api_eligible: boolean; api_unsupported: Reason | null; api_inexact: boolean;
 }
 interface ApiAccount {
   account_id: string; provider: string; enabled: boolean; syncing: boolean; synced_rule_count: number;
@@ -18,7 +18,7 @@ type Send = <T>(command: string, payload?: Record<string, unknown>) => Promise<T
 // The cases the backend's mapping tests run too (crates/satchel-core/tests/fixtures).
 const cases = JSON.parse(readFileSync('crates/satchel-core/tests/fixtures/server_rule_cases.json', 'utf8')) as {
   mapping: Array<{ name: string; provider: string; config: Record<string, unknown>; actions: string[];
-    trigger_type?: string; expect: { kind: string; reason?: Reason } }>;
+    trigger_type?: string; expect: { kind: string; reason?: Reason; inexact?: boolean } }>;
   plans: Array<{ name: string; provider: string; rules: Array<{ id: string; config: Record<string, unknown>;
     actions: string[]; opted: boolean }>; expect: Record<string, unknown> }>;
 };
@@ -54,8 +54,8 @@ const settle = () => vi.advanceTimersByTimeAsync(100);
 const overview = () => send<Overview>('get_server_rules_overview');
 
 function token(value: string, account: string): string {
-  const names: Record<string, string> = { '@bills': 'Bills', '@receipts': 'Receipts', '@inbox': 'INBOX', '@missing': 'Nowhere' };
-  return value.replace(/@(bills|receipts|inbox|missing)$/, (match) => `${account}:${names[match]}`);
+  const names: Record<string, string> = { '@bills': 'Bills', '@receipts': 'Receipts', '@inbox': 'INBOX', '@archive': 'Archive', '@missing': 'Nowhere' };
+  return value.replace(/@(bills|receipts|inbox|archive|missing)$/, (match) => `${account}:${names[match]}`);
 }
 
 async function reset(provider: string) {
@@ -88,6 +88,7 @@ it('maps like the backend does', async () => {
     if (entry.expect.kind === 'server') {
       expect(placement.api_unsupported, entry.name).toBeNull();
       expect(placement.local_reason, entry.name).toBeNull();
+      expect(placement.api_inexact, entry.name).toBe(entry.expect.inexact ?? false);
       expect(placement.server_account_ids, entry.name).toEqual([accountOf[entry.provider]]);
     } else {
       expect(placement.api_unsupported, entry.name).toEqual(entry.expect.reason);
@@ -171,7 +172,14 @@ it('keeps a copy changed at the provider until the person decides', async () => 
   // Released: the copy is no longer Satchel's, and the next sync makes a new one.
   const after = await overview();
   expect(after.api_accounts.find((account) => account.account_id === id)?.conflicts).toEqual([]);
-  expect(after.rules.find((rule) => rule.rule_id === 'r1')?.server_account_ids).toEqual([id]);
+  // And it is not uploaded again until the rule is chosen anew.
+  expect(after.rules.find((rule) => rule.rule_id === 'r1')).toMatchObject({
+    server_account_ids: [], local_reason: { kind: 'condition', detail: 'released' },
+  });
+  await save('outlook', { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['mark_read'], opted: false, priority: 1 });
+  await save('outlook', { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['mark_read'], opted: true, priority: 1 });
+  await settle();
+  expect((await overview()).rules.find((rule) => rule.rule_id === 'r1')?.server_account_ids).toEqual([id]);
   await expect(send('resolve_api_server_rule', { accountId: id, ruleId: 'nope', resolution: 'restore' }))
     .rejects.toThrow('backend.errors.serverRules.noConflict');
 });

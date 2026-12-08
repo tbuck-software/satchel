@@ -91,10 +91,18 @@
           "conflictDrifted": "{account}: this rule was changed at the provider. Decide in the account's server rules.",
           "conflictUnresolved": "{account}: Satchel cannot tell which new rule at the provider is its copy. Decide in the account's server rules.",
           "refusedByProvider": "the provider rejected it.",
-          "refusedRetry": "Satchel will try again."
+          "refusedRetry": "Satchel will try again.",
+          "reasonReleased": "You stopped managing this rule at the provider. Choose “Also run at the provider” again to upload it."
         },
         "runOnServer": "Also run at the provider",
-        "runOnServerHint": "The rule keeps running in Satchel as well, and keeps working while Satchel is closed."
+        "runOnServerHint": "The rule keeps running in Satchel as well, and keeps working while Satchel is closed.",
+        "gmailMatching": {
+          "label": "Runs with Gmail's matching",
+          "title": "Run this rule at Gmail?",
+          "body": "Gmail decides by itself which mail a sender condition matches. It looks at the sender's name or address with its own word matching, so different mail can match than in Satchel.",
+          "detail": "For example, an address that only contains the one you entered, a plus address or another letter case can match at Gmail but not in Satchel, or the other way round. The rule keeps running in Satchel as well.",
+          "confirm": "Run at Gmail"
+        }
       }
     }
   },
@@ -190,10 +198,18 @@
           "conflictDrifted": "{account}: Diese Regel wurde beim Anbieter geändert. Entscheide in den Serverregeln des Kontos.",
           "conflictUnresolved": "{account}: Satchel kann nicht erkennen, welche neue Regel beim Anbieter seine Kopie ist. Entscheide in den Serverregeln des Kontos.",
           "refusedByProvider": "Der Anbieter hat sie abgelehnt.",
-          "refusedRetry": "Satchel versucht es erneut."
+          "refusedRetry": "Satchel versucht es erneut.",
+          "reasonReleased": "Du verwaltest diese Regel beim Anbieter nicht mehr. Wähle „Auch beim Anbieter ausführen“ erneut, um sie hochzuladen."
         },
         "runOnServer": "Auch beim Anbieter ausführen",
-        "runOnServerHint": "Die Regel läuft weiterhin auch in Satchel und greift bei geschlossenem Satchel."
+        "runOnServerHint": "Die Regel läuft weiterhin auch in Satchel und greift bei geschlossenem Satchel.",
+        "gmailMatching": {
+          "label": "Läuft mit Gmails Abgleich",
+          "title": "Diese Regel bei Gmail ausführen?",
+          "body": "Gmail entscheidet selbst, welche Mails eine Absender-Bedingung trifft. Es gleicht Namen oder Adresse des Absenders mit eigener Wortsuche ab; es können also andere Mails passen als in Satchel.",
+          "detail": "Zum Beispiel kann eine Adresse, die deine nur enthält, eine Plus-Adresse oder eine andere Groß-/Kleinschreibung bei Gmail passen, in Satchel aber nicht, oder umgekehrt. Die Regel läuft weiterhin auch in Satchel.",
+          "confirm": "Bei Gmail ausführen"
+        }
       }
     }
   }

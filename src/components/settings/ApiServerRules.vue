@@ -7,7 +7,6 @@ import {
   backendGetServerRulesOverview,
   backendOauthStatus,
   backendResolveApiServerRule,
-  backendSupportsNativeCommands,
   backendSyncApiServerRules,
   type BackendApiRulesAccount,
   type BackendRuleFact,
@@ -123,7 +122,6 @@ let unlisten: (() => void) | undefined;
 onMounted(async () => {
   await load();
   // The worker finishing is announced; the open screen reads the outcome then.
-  if (!backendSupportsNativeCommands()) return;
   unlisten = await listenToBackend('server-rules:changed', () => void load());
 });
 
