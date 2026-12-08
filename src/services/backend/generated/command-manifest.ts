@@ -416,6 +416,23 @@ export default {
                 }
             }
         },
+        "create_contact_group": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "name": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "create_folder": {
             "kind": "object",
             "fields": {
@@ -551,6 +568,23 @@ export default {
             "kind": "object",
             "fields": {
                 "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "delete_contact_group": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "resourceName": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -937,6 +971,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "includeCorrespondents": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "path": {
@@ -1465,6 +1508,10 @@ export default {
             "fields": {}
         },
         "list_contact_destinations": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_contact_groups": {
             "kind": "object",
             "fields": {}
         },
@@ -2189,6 +2236,29 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::topics::RemoveTopicItemInput"
+                    }
+                }
+            }
+        },
+        "rename_contact_group": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "name": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "resourceName": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -7363,6 +7433,15 @@ export default {
                     "required": false,
                     "shape": {
                         "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "groups": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
                         "item": {
                             "kind": "value"
                         }

@@ -42,6 +42,7 @@ const harness = vi.hoisted(() => ({
       return new Map(this.cards.map((card) => [card.id as string, card]));
     },
     destinations: [] as Array<Record<string, unknown>>,
+    groups: [] as Array<Record<string, unknown>>,
     error: null as unknown,
     loading: false,
     load: vi.fn().mockResolvedValue(undefined),
@@ -100,7 +101,7 @@ const PersonSheetStub = defineComponent({
 
 const card = (id: string, over: Record<string, unknown> = {}) => ({
   id, sync_state: 'synced', provider: 'local', account_id: null,
-  fields: { display_name: null, emails: [], phones: [], addresses: [], categories: [], organization: null, job_title: null },
+  fields: { display_name: null, emails: [], phones: [], addresses: [], categories: [], groups: [], organization: null, job_title: null },
   ...over,
 });
 
@@ -133,6 +134,7 @@ describe('ContactsView', () => {
     harness.settings.pinnedContacts = [];
     harness.cards.cards = [];
     harness.cards.destinations = [];
+    harness.cards.groups = [];
     harness.cards.error = null;
     harness.cards.load.mockClear();
     harness.confirmAndDelete.mockClear();
@@ -148,7 +150,7 @@ describe('ContactsView', () => {
       fields: {
         organization: 'Initech',
         emails: [{ value: 'work@example.com', primary: true }, { value: 'home@example.com', primary: false }],
-        phones: [{ value: '+49 30 1234', kind: 'work' }], addresses: [], categories: [],
+        phones: [{ value: '+49 30 1234', kind: 'work' }], addresses: [], categories: [], groups: [],
       },
     }];
     const wrapper = render();
@@ -163,7 +165,7 @@ describe('ContactsView', () => {
 
   it('lists a card with only a phone number and opens it by card id', async () => {
     harness.cards.cards = [card('card-7', {
-      fields: { display_name: 'Phone Only', emails: [], phones: [{ value: '+49 30 99', kind: null }], addresses: [], categories: [] },
+      fields: { display_name: 'Phone Only', emails: [], phones: [{ value: '+49 30 99', kind: null }], addresses: [], categories: [], groups: [] },
     })];
     const wrapper = render();
     const rows = wrapper.findAll('.contact-row');
@@ -183,7 +185,7 @@ describe('ContactsView', () => {
       { account_id: 'a2', email: 'me@home.test', provider: 'graph', can_write: true },
     ];
     const fields = (email: string) => ({
-      display_name: 'Pat', emails: [{ value: email, primary: true }], phones: [], addresses: [], categories: [],
+      display_name: 'Pat', emails: [{ value: email, primary: true }], phones: [], addresses: [], categories: [], groups: [],
     });
     harness.cards.cards = [
       card('card-a', { account_id: 'a1', provider: 'google', fields: fields('pat@corp.test') }),
@@ -198,7 +200,7 @@ describe('ContactsView', () => {
   it('keys a card row by its card id and not by an address', () => {
     harness.addressBook.contacts = [{ email: 'pat@example.com', display_name: 'Pat', card_id: 'card-3' }];
     harness.cards.cards = [card('card-3', {
-      fields: { display_name: 'Pat', emails: [{ value: 'pat@example.com', primary: true }], phones: [], addresses: [], categories: [] },
+      fields: { display_name: 'Pat', emails: [{ value: 'pat@example.com', primary: true }], phones: [], addresses: [], categories: [], groups: [] },
     })];
     const rows = render().findAll('.contact-row');
     expect(rows).toHaveLength(1);
@@ -431,5 +433,19 @@ describe('ContactsView', () => {
     expect(harness.threads.openContact.mock.invocationCallOrder[0]!).toBeLessThan(
       harness.push.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it('narrows the list to the members of the group in the address', () => {
+    harness.cards.groups = [{ account_id: 'a1', resource_name: 'contactGroups/team', name: 'Team', system: false }];
+    const member = (name: string, groups: string[]) => ({
+      account_id: 'a1', provider: 'google',
+      fields: { display_name: name, emails: [], phones: [], addresses: [], categories: [], groups },
+    });
+    harness.cards.cards = [card('in', member('Ina', ['contactGroups/team'])), card('out', member('Otto', []))];
+    harness.addressBook.contacts = [{ email: 'plain@example.com', display_name: 'Plain' }];
+    harness.route.query = { group: 'a1|contactGroups/team' };
+    const wrapper = render();
+    expect(wrapper.findAll('.contact-row').map((row) => row.attributes('data-page-row'))).toEqual(['in']);
+    expect(wrapper.get('[data-test="pane-header"]').attributes('data-title')).toBe('Team');
   });
 });

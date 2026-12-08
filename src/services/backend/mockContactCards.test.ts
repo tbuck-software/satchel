@@ -17,7 +17,7 @@ function setup() {
   const fields = (name: string): CardFields => ({
     display_name: name, given_name: null, family_name: null, organization: null, job_title: null,
     birthday: null, notes: null, emails: [{ value: 'pat@example.test', kind: null, primary: true }],
-    phones: [], addresses: [], categories: [],
+    phones: [], addresses: [], categories: [], groups: [],
   });
   const save = (name: string, over: object = {}) =>
     call<BackendContactCard>('save_contact_card', { input: { id: null, account_id: 'g1', fields: fields(name), ...over } });

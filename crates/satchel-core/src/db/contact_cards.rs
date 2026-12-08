@@ -38,6 +38,9 @@ pub enum CardError {
     /// A limit the account's provider has that this edit would break; a message key.
     #[error("contact exceeds a provider limit")]
     ProviderLimit(String),
+    /// A contact group request that was refused; a message key.
+    #[error("contact group request was refused")]
+    Group(&'static str),
     #[error("contact write could not be queued")]
     Queue(String),
     #[error("contact card persistence failed")]
@@ -97,6 +100,7 @@ struct CardRow {
     birthday: Option<String>,
     notes: Option<String>,
     categories: String,
+    contact_groups: String,
     sync_state: String,
     revision: i64,
     base_json: Option<String>,
@@ -115,7 +119,7 @@ struct CardRow {
     updated_at: String,
 }
 
-const CARD_COLUMNS: &str = "id, account_id, provider, remote_id, etag, display_name, given_name, family_name, organization, job_title, birthday, notes, categories, sync_state, revision, base_json, conflict_json, sync_error, vcard_extra, remote_raw, pending_op, conflict_kind, create_key, create_sent_at, create_payload, create_href, synced_at, created_at, updated_at";
+const CARD_COLUMNS: &str = "id, account_id, provider, remote_id, etag, display_name, given_name, family_name, organization, job_title, birthday, notes, categories, contact_groups, sync_state, revision, base_json, conflict_json, sync_error, vcard_extra, remote_raw, pending_op, conflict_kind, create_key, create_sent_at, create_payload, create_href, synced_at, created_at, updated_at";
 
 #[derive(Default)]
 struct Children {
@@ -145,6 +149,7 @@ impl CardRow {
                 phones: children.phones,
                 addresses: children.addresses,
                 categories,
+                groups: serde_json::from_str(&self.contact_groups).unwrap_or_default(),
             },
             sync_state: self.sync_state,
             revision: self.revision,
@@ -421,6 +426,7 @@ pub struct Indexed {
     pub pending_op: String,
     pub revision: i64,
     pub synced_at: Option<String>,
+    pub groups: Vec<String>,
 }
 
 pub async fn remote_index(
@@ -435,8 +441,9 @@ pub async fn remote_index(
         String,
         i64,
         Option<String>,
+        String,
     )> = sqlx::query_as(
-        "SELECT remote_id, id, etag, sync_state, pending_op, revision, synced_at FROM contact_cards
+        "SELECT remote_id, id, etag, sync_state, pending_op, revision, synced_at, contact_groups FROM contact_cards
          WHERE account_id = ? AND remote_id IS NOT NULL",
     )
     .bind(account_id)
@@ -445,7 +452,7 @@ pub async fn remote_index(
     Ok(rows
         .into_iter()
         .map(
-            |(remote_id, id, etag, sync_state, pending_op, revision, synced_at)| {
+            |(remote_id, id, etag, sync_state, pending_op, revision, synced_at, groups)| {
                 (
                     remote_id,
                     Indexed {
@@ -455,6 +462,7 @@ pub async fn remote_index(
                         pending_op,
                         revision,
                         synced_at,
+                        groups: serde_json::from_str(&groups).unwrap_or_default(),
                     },
                 )
             },
@@ -645,8 +653,8 @@ pub async fn insert(conn: &mut SqliteConnection, card: NewCard<'_>) -> Result<()
         "INSERT INTO contact_cards
             (id, account_id, provider, remote_id, etag, display_name, given_name, family_name, organization,
              job_title, birthday, notes, categories, sync_state, revision, base_json, vcard_extra, remote_raw,
-             create_key, synced_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+             create_key, synced_at, created_at, updated_at, contact_groups)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(card.id)
     .bind(card.account_id)
@@ -669,6 +677,7 @@ pub async fn insert(conn: &mut SqliteConnection, card: NewCard<'_>) -> Result<()
     .bind(synced.then(|| now.clone()))
     .bind(&now)
     .bind(&now)
+    .bind(json_or_null(&fields.groups))
     .execute(&mut *conn)
     .await?;
     replace_children(conn, card.id, fields).await?;
@@ -733,7 +742,8 @@ pub async fn update_fields(
     let revision: Option<i64> = sqlx::query_scalar(
         "UPDATE contact_cards SET display_name = ?, given_name = ?, family_name = ?, organization = ?,
              job_title = ?, birthday = ?, notes = ?, categories = ?, sync_state = ?, sync_error = NULL,
-             pending_op = 'upsert', conflict_kind = NULL, revision = revision + 1, updated_at = ?
+             pending_op = 'upsert', conflict_kind = NULL, revision = revision + 1, updated_at = ?,
+             contact_groups = ?
          WHERE id = ? RETURNING revision",
     )
     .bind(fields.display_name.as_deref())
@@ -746,6 +756,7 @@ pub async fn update_fields(
     .bind(json_or_null(&fields.categories))
     .bind(sync_state)
     .bind(&now)
+    .bind(json_or_null(&fields.groups))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
@@ -796,7 +807,7 @@ pub async fn apply_remote_where(
              job_title = ?, birthday = ?, notes = ?, categories = ?, etag = ?, sync_state = 'synced',
              sync_error = NULL, conflict_json = NULL, conflict_kind = NULL, pending_op = 'upsert',
              base_json = ?, vcard_extra = ?, remote_raw = ?, synced_at = ?, updated_at = ?,
-             revision = revision + 1
+             revision = revision + 1, contact_groups = ?
          WHERE id = ?
            AND (? IS NULL OR (sync_state = 'synced' AND pending_op = 'upsert' AND revision = ?
                 AND (synced_at IS NULL OR synced_at < ?)))",
@@ -815,6 +826,7 @@ pub async fn apply_remote_where(
     .bind(raw)
     .bind(&now)
     .bind(&now)
+    .bind(json_or_null(&fields.groups))
     .bind(id)
     .bind(revision)
     .bind(revision)

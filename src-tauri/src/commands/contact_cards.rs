@@ -3,12 +3,14 @@
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use satchel_core::contact_cards::groups;
 use satchel_core::contact_cards::vcard::{
     csv_header, csv_rows, parse_vcards_bytes, without_uid, write_vcard, VcardVersion,
 };
 use satchel_core::contact_cards::writeback::{self, SaveBase, SaveCard};
 use satchel_core::contact_cards::{CardEmail, CardFields};
 use satchel_core::db::contact_cards::{self as store, CardError, ContactCard};
+use satchel_core::db::contact_groups::{self as group_store, ContactGroup};
 
 use super::error::{CommandError, CommandResult};
 
@@ -158,6 +160,7 @@ impl From<CardError> for CommandError {
             CardError::ConflictUnresolved => Self::new("backend.errors.contactConflictUnresolved"),
             CardError::Stale => Self::new("backend.errors.contactChangedMeanwhile"),
             CardError::ProviderLimit(key) => Self::new(&key),
+            CardError::Group(key) => Self::new(key),
             CardError::Queue(error) => {
                 tracing::error!(%error, "contact write could not be queued");
                 Self::new("backend.errors.contactPersistenceFailed")
@@ -275,6 +278,101 @@ pub async fn retry_contact_card(
     Ok(writeback::retry_card(pool.inner(), &state.queue, &id)
         .await?
         .into())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/contact_cards/")
+)]
+pub struct ContactGroupDto {
+    pub account_id: String,
+    pub resource_name: String,
+    pub name: String,
+    /// Google's own group: shown, never changed.
+    pub system: bool,
+}
+
+impl From<ContactGroup> for ContactGroupDto {
+    fn from(group: ContactGroup) -> Self {
+        Self {
+            account_id: group.account_id,
+            resource_name: group.resource_name,
+            name: group.name,
+            system: group.system,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_contact_groups(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+) -> CommandResult<Vec<ContactGroupDto>> {
+    Ok(group_store::list(pool.inner().as_ref())
+        .await
+        .map_err(CardError::from)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// The signed-in route for a group change, after the write grant is confirmed.
+async fn group_session(pool: &SqlitePool, account_id: &str) -> CommandResult<writeback::Session> {
+    writeback::require_write(pool, account_id).await?;
+    writeback::Session::open(pool, account_id, &writeback::Endpoints::default())
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error.encoded(), "contact group sign-in failed");
+            CommandError::new("backend.errors.contactGroupFailed")
+        })
+}
+
+#[tauri::command]
+pub async fn create_contact_group(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    name: String,
+) -> CommandResult<ContactGroupDto> {
+    let session = group_session(pool.inner(), &account_id).await?;
+    let client = satchel_core::utils::http::client();
+    Ok(
+        groups::create_group(pool.inner(), &session, &client, &account_id, &name)
+            .await?
+            .into(),
+    )
+}
+
+#[tauri::command]
+pub async fn rename_contact_group(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    resource_name: String,
+    name: String,
+) -> CommandResult<ContactGroupDto> {
+    let session = group_session(pool.inner(), &account_id).await?;
+    let client = satchel_core::utils::http::client();
+    Ok(groups::rename_group(
+        pool.inner(),
+        &session,
+        &client,
+        &account_id,
+        &resource_name,
+        &name,
+    )
+    .await?
+    .into())
+}
+
+#[tauri::command]
+pub async fn delete_contact_group(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    resource_name: String,
+) -> CommandResult<()> {
+    let session = group_session(pool.inner(), &account_id).await?;
+    let client = satchel_core::utils::http::client();
+    Ok(groups::delete_group(pool.inner(), &session, &client, &account_id, &resource_name).await?)
 }
 
 /// Import every card of a `.vcf` file the user picked. Cards whose address is

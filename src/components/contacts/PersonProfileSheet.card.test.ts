@@ -36,7 +36,7 @@ const card = (over: Partial<BackendContactCard> = {}): BackendContactCard => ({
   fields: {
     display_name: 'Pat Doe', given_name: null, family_name: null, organization: 'Initech', job_title: null,
     birthday: null, notes: null, emails: [{ value: 'pat@example.test', kind: null, primary: true }],
-    phones: [{ value: '+49 30 555', kind: null }], addresses: [], categories: [],
+    phones: [{ value: '+49 30 555', kind: null }], addresses: [], categories: [], groups: [],
   },
   ...over,
 });

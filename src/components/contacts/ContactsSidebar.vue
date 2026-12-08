@@ -2,9 +2,11 @@
 import AppIcon from '@/components/ui/AppIcon.vue';
 import NavItem from '@/components/ui/NavItem.vue';
 import { computed } from 'vue';
-import { BookUser, Pin, RotateCcwClock, Users, type IconNode } from 'lucide';
+import { BookUser, Pin, RotateCcwClock, Tag, Users, type IconNode } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import { useContactsStore } from '@/stores/contacts';
+import { useContactCardsStore } from '@/stores/contactCards';
+import { cardInGroup, contactGroupKey, listedGroups } from '@/utils/contactGroups';
 import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import { resolveContactsSection, type ContactsSection } from './contactNavigation';
@@ -17,7 +19,20 @@ const addressBook = useContactsStore();
 const settings = useSettingsStore();
 const threads = useThreadsStore();
 
+const cards = useContactCardsStore();
+
+const activeGroup = computed(() => (typeof route.query.group === 'string' ? route.query.group : null));
 const activeSection = computed(() => resolveContactsSection(route.query.section));
+const groups = computed(() => listedGroups(cards.groups, cards.cards).map((group) => ({
+  key: contactGroupKey(group),
+  name: group.name,
+  // Two accounts may each have a "Friends".
+  account: cards.destinations.find((item) => item.account_id === group.account_id)?.email,
+  count: cards.cards.filter((card) => cardInGroup(card, group)).length,
+})));
+function selectGroup(key: string) {
+  void router.replace({ name: 'contacts', query: { group: key } });
+}
 const allCount = computed(() => new Set([
   ...addressBook.contacts.map((contact) => contact.email.trim().toLowerCase()),
   ...threads.allContactSummaries.map((contact) => contact.email.trim().toLowerCase()),
@@ -74,9 +89,9 @@ function selectSection(section: ContactsSection) {
     <h3>{{ $t('contacts.views') }}</h3>
     <ul>
       <li v-for="section in visibleSections" :key="section.id">
-        <NavItem :label="section.label" :active="activeSection === section.id" :count="section.count"
+        <NavItem :label="section.label" :active="!activeGroup && activeSection === section.id" :count="section.count"
 
-          :aria-current="activeSection === section.id ? 'page' : undefined"
+          :aria-current="!activeGroup && activeSection === section.id ? 'page' : undefined"
           @click="selectSection(section.id)"
         >
           <template #icon><AppIcon :icon="section.icon" /></template>
@@ -84,6 +99,23 @@ function selectSection(section: ContactsSection) {
         </NavItem>
       </li>
     </ul>
+    <template v-if="groups.length">
+      <h3>{{ $t('contacts.groups.open') }}</h3>
+      <ul>
+        <li v-for="group in groups" :key="group.key">
+          <NavItem
+            :label="group.name"
+            :title="group.account"
+            :active="activeGroup === group.key"
+            :count="group.count"
+            :aria-current="activeGroup === group.key ? 'page' : undefined"
+            @click="selectGroup(group.key)"
+          >
+            <template #icon><AppIcon :icon="Tag" /></template>
+          </NavItem>
+        </li>
+      </ul>
+    </template>
   </nav>
 </template>
 

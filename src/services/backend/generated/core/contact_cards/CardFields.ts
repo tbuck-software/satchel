@@ -20,4 +20,8 @@ export type CardFields = {
     phones: Array<CardPhone>;
     addresses: Array<CardAddress>;
     categories: Array<string>;
+    /**
+     * Google contact groups the card is in, by resource name; sorted.
+     */
+    groups: Array<string>;
 };

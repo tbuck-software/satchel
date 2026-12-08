@@ -14,6 +14,7 @@ vi.mock('@/services/backend/contactCards', () => {
   return {
     backendListContactCards: () => call('list_contact_cards'),
     backendListContactDestinations: () => call('list_contact_destinations'),
+    backendListContactGroups: () => call('list_contact_groups'),
     backendResolveContactCardConflict: (id: string, keepLocal: boolean) => call('resolve_contact_card_conflict', { id, keepLocal }),
     backendRetryContactCard: (id: string) => call('retry_contact_card', { id }),
     backendSaveContactCard: (input: { id?: string; accountId?: string; fields: CardFields }) =>
@@ -33,7 +34,7 @@ import { useContactCardsStore } from '@/stores/contactCards';
 const fields = (name: string): CardFields => ({
   display_name: name, given_name: null, family_name: null, organization: null, job_title: null,
   birthday: null, notes: null, emails: [{ value: 'pat@example.test', kind: null, primary: true }],
-  phones: [], addresses: [], categories: [],
+  phones: [], addresses: [], categories: [], groups: [],
 });
 
 beforeEach(() => {

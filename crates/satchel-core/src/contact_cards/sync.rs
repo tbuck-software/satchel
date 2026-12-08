@@ -93,7 +93,10 @@ pub async fn apply_pull_listing(
                 summary.created += 1;
                 continue;
             };
-            let unchanged = remote.etag.is_some() && remote.etag == entry.etag;
+            // Groups are compared too: cards pulled before they were read have none.
+            let unchanged = remote.etag.is_some()
+                && remote.etag == entry.etag
+                && remote.fields.groups == entry.groups;
             if entry.sync_state == "synced" && entry.pending_op == "upsert" && !unchanged {
                 let applied = store::apply_remote_where(
                     &mut tx,
@@ -176,6 +179,19 @@ pub async fn pull_oauth_account(
                 token: &token,
                 base: &endpoints.google,
             };
+            // The names behind the cards' groups; the cards do not wait for them.
+            match google.list_groups().await {
+                Ok(groups) => {
+                    if let Err(error) =
+                        crate::db::contact_groups::replace(pool, account_id, &groups).await
+                    {
+                        tracing::warn!(error = ?error, account_id, "contact group persistence failed");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(error = ?error, account_id, "contact group refresh failed")
+                }
+            }
             (CardProvider::Google, google.list().await)
         }
         OAuthProvider::Outlook => {

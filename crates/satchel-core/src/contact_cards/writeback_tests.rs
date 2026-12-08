@@ -2061,7 +2061,7 @@ async fn a_response_body_is_read_up_to_its_bound_and_not_past_it() {
 }
 
 #[test]
-fn a_google_card_exports_no_groups() {
+fn a_google_group_membership_is_not_exported_as_a_category() {
     let person = serde_json::json!({
         "resourceName": "people/c1",
         "metadata": {"sources": [{"type": "CONTACT", "id": "c1", "etag": "e1"}]},
@@ -2781,5 +2781,243 @@ async fn a_google_rename_of_the_whole_name_is_sent_and_read_back() {
         (card.sync_state.as_str(), card.revision),
         ("synced", sent.revision),
         "reading our own write back is not a change under an open editor"
+    );
+}
+
+// ---------------------------------------------------------------- groups --
+
+fn memberships(groups: &[&str]) -> serde_json::Value {
+    serde_json::json!({"memberships": groups
+        .iter()
+        .map(|group| serde_json::json!({"contactGroupMembership": {
+            "contactGroupResourceName": format!("contactGroups/{group}"),
+        }}))
+        .collect::<Vec<_>>()})
+}
+
+fn group_json(id: &str, name: &str, etag: &str, kind: &str) -> serde_json::Value {
+    serde_json::json!({
+        "resourceName": format!("contactGroups/{id}"), "name": name, "formattedName": name,
+        "etag": etag, "groupType": kind,
+    })
+}
+
+async fn seed_groups(pool: &SqlitePool, ids: &[(&str, bool)]) {
+    let groups: Vec<_> = ids
+        .iter()
+        .map(|(id, system)| super::remote::RemoteGroup {
+            resource_name: format!("contactGroups/{id}"),
+            name: (*id).to_owned(),
+            system: *system,
+            etag: Some("g1".into()),
+        })
+        .collect();
+    crate::db::contact_groups::replace(pool, "g1", &groups)
+        .await
+        .unwrap();
+}
+
+fn groups_of(card: &store::ContactCard) -> Vec<&str> {
+    card.fields.groups.iter().map(String::as_str).collect()
+}
+
+#[tokio::test]
+async fn a_membership_edit_replaces_the_groups_and_keeps_my_contacts() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    seed_groups(
+        &pool,
+        &[("friends", false), ("work", false), ("starred", true)],
+    )
+    .await;
+    let raw = person_json(
+        "Ada",
+        "e1",
+        memberships(&["myContacts", "friends", "starred"]),
+    );
+    let id = synced_google_card(&pool, &raw).await;
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(
+        groups_of(&card),
+        ["contactGroups/friends", "contactGroups/starred"],
+        "myContacts is not a group anyone picked"
+    );
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.groups = vec![
+            "contactGroups/starred".into(),
+            "contactGroups/work".into(),
+            "contactGroups/unknown".into(),
+        ]
+    })
+    .await;
+    let after = person_json("Ada", "e2", memberships(&["myContacts", "starred", "work"]));
+    let (url, seen) = fake(vec![reply(200, &after)]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    let request = seen.lock().unwrap()[0].clone();
+    assert!(request.target.contains("updatePersonFields=memberships"));
+    let patch: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+    let mut expected = memberships(&["myContacts", "starred", "work"]);
+    assert_eq!(patch["memberships"], expected["memberships"].take());
+    assert_eq!(patch["metadata"]["sources"][0]["etag"], "e1");
+    assert_eq!(get_card(&pool, &id).await.unwrap().sync_state, "synced");
+}
+
+#[tokio::test]
+async fn groups_changed_on_the_server_meanwhile_are_a_conflict() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    seed_groups(&pool, &[("friends", false), ("work", false)]).await;
+    // Stored before memberships were read, so the copy says nothing about them.
+    let id = synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    edit(&pool, &SyncQueue::new(), &id, |f| {
+        f.groups = vec!["contactGroups/work".into()]
+    })
+    .await;
+    let theirs = person_json("Ada", "e1", memberships(&["myContacts", "friends"]));
+    let (url, seen) = fake(vec![reply(200, &theirs), reply(200, &theirs)]).await;
+    run(&pool, &google(&url), "g1", &id).await.unwrap();
+    assert!(
+        methods(&seen).iter().all(|m| m.starts_with("GET")),
+        "{:?}",
+        methods(&seen)
+    );
+    let card = get_card(&pool, &id).await.unwrap();
+    assert_eq!(card.sync_state, "conflict");
+    assert_eq!(card.conflict.unwrap().groups, ["contactGroups/friends"]);
+}
+
+#[tokio::test]
+async fn a_pull_fills_in_the_groups_of_a_card_whose_etag_did_not_move() {
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    synced_google_card(&pool, &person("Ada", None, "e1")).await;
+    let listed = person_json("Ada", "e1", memberships(&["myContacts", "friends"]));
+    apply_pull(
+        &pool,
+        "g1",
+        CardProvider::Google,
+        vec![remote_of(&listed)],
+        "9999-01-01",
+    )
+    .await
+    .unwrap();
+    let card = get_card(&pool, "card-1").await.unwrap();
+    assert_eq!(groups_of(&card), ["contactGroups/friends"]);
+}
+
+#[tokio::test]
+async fn groups_belong_to_google_cards_only() {
+    let pool = pool().await;
+    let mut start = fields("Ada", &["ada@example.test"]);
+    start.groups = vec!["contactGroups/friends".into()];
+    let card = save_card(&pool, &SyncQueue::new(), new_card(None, start))
+        .await
+        .unwrap();
+    assert!(card.fields.groups.is_empty());
+}
+
+#[tokio::test]
+async fn a_user_group_is_created_renamed_and_deleted_on_the_server() {
+    use super::groups::{create_group, delete_group, rename_group};
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    let client = reqwest::Client::new();
+    let (url, seen) = fake(vec![
+        reply(
+            200,
+            &group_json("abc", "Chess", "1", "USER_CONTACT_GROUP").to_string(),
+        ),
+        reply(
+            200,
+            &group_json("abc", "Chess club", "2", "USER_CONTACT_GROUP").to_string(),
+        ),
+        reply(200, "{}"),
+    ])
+    .await;
+    let session = google(&url);
+    let group = create_group(&pool, &session, &client, "g1", "  Chess ")
+        .await
+        .unwrap();
+    assert_eq!(group.name, "Chess");
+
+    let id = synced_google_card(
+        &pool,
+        &person_json("Ada", "e1", memberships(&["myContacts", "abc"])),
+    )
+    .await;
+    let group = rename_group(
+        &pool,
+        &session,
+        &client,
+        "g1",
+        &group.resource_name,
+        "Chess club",
+    )
+    .await
+    .unwrap();
+    assert_eq!(group.name, "Chess club");
+    let renamed: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[1].body).unwrap();
+    assert_eq!(renamed["contactGroup"]["etag"], "1");
+
+    delete_group(&pool, &session, &client, "g1", &group.resource_name)
+        .await
+        .unwrap();
+    assert_eq!(
+        methods(&seen),
+        [
+            "POST /contactGroups",
+            "PUT /contactGroups/abc",
+            "DELETE /contactGroups/abc",
+        ]
+    );
+    assert_eq!(
+        seen.lock().unwrap()[2].target,
+        "/contactGroups/abc?deleteContacts=false"
+    );
+    assert!(crate::db::contact_groups::list(&pool)
+        .await
+        .unwrap()
+        .is_empty());
+    let card = get_card(&pool, &id).await.unwrap();
+    assert!(
+        card.fields.groups.is_empty(),
+        "the contact stays, without it"
+    );
+    assert!(card.base.unwrap().groups.is_empty());
+    assert_eq!(card.sync_state, "synced");
+}
+
+#[tokio::test]
+async fn a_system_group_is_never_changed_and_a_stale_rename_reads_the_groups_again() {
+    use super::groups::{delete_group, rename_group};
+    let pool = pool().await;
+    account(&pool, "g1", "gmail", google_config(&WRITE)).await;
+    seed_groups(&pool, &[("starred", true), ("abc", false)]).await;
+    let client = reqwest::Client::new();
+    let listing = serde_json::json!({"contactGroups": [
+        group_json("myContacts", "My Contacts", "1", "SYSTEM_CONTACT_GROUP"),
+        group_json("abc", "Renamed elsewhere", "9", "USER_CONTACT_GROUP"),
+    ]})
+    .to_string();
+    let (url, seen) = fake(vec![
+        reply(400, r#"{"error": {"status": "FAILED_PRECONDITION"}}"#),
+        reply(200, &listing),
+    ])
+    .await;
+    let session = google(&url);
+    assert!(matches!(
+        delete_group(&pool, &session, &client, "g1", "contactGroups/starred").await,
+        Err(CardError::Group("backend.errors.contactGroupReadOnly"))
+    ));
+    assert!(methods(&seen).is_empty());
+    assert!(matches!(
+        rename_group(&pool, &session, &client, "g1", "contactGroups/abc", "Mine").await,
+        Err(CardError::Group("backend.errors.contactGroupConflict"))
+    ));
+    let stored = crate::db::contact_groups::list(&pool).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        (stored[0].name.as_str(), stored[0].etag.as_deref()),
+        ("Renamed elsewhere", Some("9"))
     );
 }

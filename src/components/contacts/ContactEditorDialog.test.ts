@@ -87,7 +87,7 @@ describe('ContactEditorDialog', () => {
       fields: {
         display_name: 'Pat', given_name: null, family_name: null, organization: 'Initech', job_title: null,
         birthday: null, notes: null, emails: [{ value: 'pat@example.test', kind: 'work', primary: true }],
-        phones: [{ value: '+49 1', kind: null }], addresses: [], categories: ['Team'],
+        phones: [{ value: '+49 1', kind: null }], addresses: [], categories: ['Team'], groups: [],
       },
     }];
     const wrapper = mount(ContactEditorDialog, { props: { cardId: 'card-9' }, global: { stubs: {
@@ -100,7 +100,7 @@ describe('ContactEditorDialog', () => {
     // Only what the user changed is sent, with the revision the form opened on.
     expect(harness.save.mock.calls[0]![0]).toMatchObject({
       id: 'card-9', changed: ['display_name'], baseRevision: 3,
-      fields: { display_name: 'Pat Q', organization: 'Initech', categories: ['Team'] },
+      fields: { display_name: 'Pat Q', organization: 'Initech', categories: ['Team'], groups: [] },
     });
   });
 
@@ -114,7 +114,7 @@ describe('ContactEditorDialog', () => {
       fields: {
         display_name: 'Pat', given_name: null, family_name: null, organization: null, job_title: null,
         birthday: null, notes: 'server note', emails: [{ value: 'pat@example.test', kind: null, primary: true }],
-        phones: [], addresses: [], categories: ['Team'],
+        phones: [], addresses: [], categories: ['Team'], groups: [],
       },
     }];
     return mount(ContactEditorDialog, { props: { cardId: 'card-p' }, global: { stubs: {
@@ -127,7 +127,7 @@ describe('ContactEditorDialog', () => {
     expect(storeWith('local', null).text()).not.toContain('saved to');
   });
 
-  it('hides groups for a Google card, which are not written back, and keeps them on save', async () => {
+  it('hides categories for a Google card, which are not written back, and keeps them on save', async () => {
     const wrapper = storeWith('google', 'g1');
     expect(wrapper.text()).not.toContain('Groups');
     await wrapper.get('textarea').setValue('changed note');
@@ -148,7 +148,7 @@ describe('ContactEditorDialog', () => {
         fields: {
           display_name: 'Late Loader', given_name: null, family_name: null, organization: null, job_title: null,
           birthday: null, notes: null, emails: [{ value: 'late@example.test', kind: null, primary: true }],
-          phones: [], addresses: [], categories: [],
+          phones: [], addresses: [], categories: [], groups: [],
         },
       }];
       return store.cards[0]!;
@@ -204,5 +204,26 @@ describe('ContactEditorDialog', () => {
     await flushPromises();
     expect(harness.save).not.toHaveBeenCalled();
     expect(harness.error).toHaveBeenCalledWith(expect.stringContaining('could not be found'));
+  });
+
+  it('ticks the own groups of a Google card and keeps the one Google manages', async () => {
+    const wrapper = storeWith('google', 'g1');
+    const store = useContactCardsStore();
+    store.groups = [
+      { account_id: 'g1', resource_name: 'contactGroups/team', name: 'Team', system: false },
+      { account_id: 'g1', resource_name: 'contactGroups/starred', name: 'Starred', system: true },
+      { account_id: 'g2', resource_name: 'contactGroups/other', name: 'Elsewhere', system: false },
+    ];
+    store.cards[0]!.fields.groups = ['contactGroups/starred'];
+    await wrapper.setProps({ cardId: 'card-p' });
+    expect(wrapper.text()).toContain('Team');
+    expect(wrapper.text()).not.toContain('Starred');
+    expect(wrapper.text()).not.toContain('Elsewhere');
+    await wrapper.get('input[type=checkbox]').setValue(true);
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    const call = harness.save.mock.calls[0]![0];
+    expect(call.changed).toContain('groups');
+    expect(call.fields.groups).toContain('contactGroups/team');
   });
 });

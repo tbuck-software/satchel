@@ -3,6 +3,7 @@ import type {
   BackendContactCard,
   BackendContactCardDetail,
   BackendContactDestination,
+  BackendContactGroup,
   BackendContactImportResult,
   CardFields,
 } from '@/types/contacts';
@@ -10,6 +11,7 @@ import type {
 export type {
   BackendContactCard,
   BackendContactDestination,
+  BackendContactGroup,
   BackendContactImportResult,
   CardAddress,
   CardEmail,
@@ -67,6 +69,23 @@ export async function backendResolveContactCardConflict(
 
 export async function backendRetryContactCard(id: string): Promise<BackendContactCard> {
   return invoke<BackendContactCard>('retry_contact_card', { id });
+}
+
+export async function backendListContactGroups(): Promise<BackendContactGroup[]> {
+  return invoke<BackendContactGroup[]>('list_contact_groups');
+}
+
+export async function backendCreateContactGroup(accountId: string, name: string): Promise<BackendContactGroup> {
+  return invoke<BackendContactGroup>('create_contact_group', { accountId, name });
+}
+
+export async function backendRenameContactGroup(accountId: string, resourceName: string, name: string): Promise<BackendContactGroup> {
+  return invoke<BackendContactGroup>('rename_contact_group', { accountId, resourceName, name });
+}
+
+/** The group's contacts stay. */
+export async function backendDeleteContactGroup(accountId: string, resourceName: string): Promise<void> {
+  return invoke<void>('delete_contact_group', { accountId, resourceName });
 }
 
 export async function backendImportContactsVcard(path: string, accountId?: string | null): Promise<BackendContactImportResult> {

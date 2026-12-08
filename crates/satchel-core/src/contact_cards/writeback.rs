@@ -102,6 +102,7 @@ fn apply_changes(current: &CardFields, edited: &CardFields, changed: &[String]) 
             "phones" => out.phones = edited.phones.clone(),
             "addresses" => out.addresses = edited.addresses.clone(),
             "categories" => out.categories = edited.categories.clone(),
+            "groups" => out.groups = edited.groups.clone(),
             _ => {}
         }
     }
@@ -125,6 +126,29 @@ fn follow_name_parts(before: &CardFields, after: &mut CardFields) {
     if before.display_name.is_some() && before.display_name == joined(before) {
         after.display_name = joined(after);
     }
+}
+
+/// Only Google cards have groups, and only ones the account has (or that the
+/// card was already in): a group deleted while the form was open is dropped.
+async fn keep_known_groups(
+    conn: &mut sqlx::SqliteConnection,
+    google_account: Option<&str>,
+    current: Option<&ContactCard>,
+    fields: &mut CardFields,
+) -> Result<(), CardError> {
+    let Some(account) = google_account else {
+        fields.groups.clear();
+        return Ok(());
+    };
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT resource_name FROM contact_groups WHERE account_id = ?")
+            .bind(account)
+            .fetch_all(conn)
+            .await?;
+    fields.groups.retain(|group| {
+        known.contains(group) || current.is_some_and(|card| card.fields.groups.contains(group))
+    });
+    Ok(())
 }
 
 /// Fails with the consent error when the account's sign-in may not write contacts.
@@ -260,6 +284,15 @@ pub async fn save_card(
     if let Some(card) = &current {
         follow_name_parts(&card.fields, &mut fields);
     }
+    keep_known_groups(
+        &mut tx,
+        (provider == CardProvider::Google)
+            .then_some(account_id.as_deref())
+            .flatten(),
+        current.as_ref(),
+        &mut fields,
+    )
+    .await?;
     if fields.label().is_none() && fields.emails.is_empty() {
         return Err(CardError::Empty);
     }
@@ -1173,8 +1206,16 @@ async fn refetch(
         Err(RemoteError::NotFound) => return settle(pool, card, Settled::ServerGone).await,
         Err(error) => return Err(sync_error(error)),
     };
-    let base = card.base.as_ref().unwrap_or(&card.fields);
-    if *base == remote.fields {
+    let mut base = card.base.clone().unwrap_or_else(|| card.fields.clone());
+    // A copy stored before memberships were read says nothing about them.
+    let unread_groups = card
+        .remote_raw
+        .as_deref()
+        .is_some_and(|raw| !raw.contains("\"memberships\""));
+    if card.provider == "google" && unread_groups && base.groups == card.fields.groups {
+        base.groups = remote.fields.groups.clone();
+    }
+    if base == remote.fields {
         return match settle(pool, card, Settled::Rebased(&remote)).await? {
             Step::Done => Ok(Step::Again),
             step => Ok(step),
