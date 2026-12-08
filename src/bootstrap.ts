@@ -997,14 +997,6 @@ export function useAppBootstrap(): void {
             }),
           },
           {
-            name: 'plugin:auto-disabled',
-            register: () => mod.listen<{ plugin_id?: string }>('plugin:auto-disabled', (event) => {
-              const plugin = event.payload?.plugin_id;
-              if (!plugin) return;
-              toast.warning(t('app.plugins.autoDisabled', { plugin }), { timeout: 0 });
-            }),
-          },
-          {
             name: 'snooze:released',
             register: () => mod.listen('snooze:released', () => {
               requestMailRefresh();

@@ -14,7 +14,7 @@ use satchel_core::db::messages::{
 use satchel_core::db::smime::SmimeCertificateRepository;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 use tauri::Manager as _;
 
 use crate::{
@@ -31,10 +31,8 @@ use crate::{
         decrypt_message_with_unlocked_smime_certs, verify_smime_message, SmimeVerifyMessageResult,
     },
     db::remote_content::{saved_uidvalidity, ContentReference},
-    email::sanitizer::sanitize_email_html,
     email::signed_mime::{self, EntityDisplay, SignedMimeError, StoredSignedBody},
     events::bus::AppEvent,
-    plugins::runtime::{MessageTransformInput, PluginRuntime},
     providers::imap::{
         build_snippet, is_legacy_truncated_body, parse_header_value, parse_raw_message_body,
     },
@@ -529,13 +527,6 @@ async fn message_bodies(
         }
     });
 
-    let runtime = state.plugin_runtime.clone();
-    let plugin_ids = runtime
-        .enabled_message_transform_plugins()
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not load message transforms");
-            Vec::new()
-        });
     let has_pgp_private_key = has_any_private_pgp_key(pool).await;
     let has_smime_private_cert = has_any_private_smime_cert(pool).await;
     let references = ContentReference::load_many(pool, message_ids).await?;
@@ -559,8 +550,6 @@ async fn message_bodies(
                 app,
                 state,
                 write_pool,
-                &runtime,
-                &plugin_ids,
                 has_pgp_private_key,
                 has_smime_private_cert,
                 reference,
@@ -776,8 +765,6 @@ async fn map_message_row(
     app: &tauri::AppHandle,
     state: &AppState,
     pool: &SqlitePool,
-    runtime: &Arc<PluginRuntime>,
-    plugin_ids: &[String],
     has_pgp_private_key: bool,
     has_smime_private_cert: bool,
     reference: &ContentReference,
@@ -835,35 +822,7 @@ async fn map_message_row(
     };
     let original_body_text = dto.body_text.clone();
 
-    if allows_message_transform(&trust, &dto.body_text) {
-        // WASM execution is blocking (wasmtime instantiate + run, up to the
-        // plugin timeout). Keep it off the tokio worker threads so a batch of
-        // PGP messages cannot stall unrelated async work. On a join failure
-        // (panic in the blocking task) fall back to the untransformed message.
-        let mut fallback_dto = dto.clone();
-        let blocking_runtime = runtime.clone();
-        let blocking_plugin_ids = plugin_ids.to_vec();
-        let switched_off;
-        (dto, switched_off) = tokio::task::spawn_blocking(move || {
-            let mut dto = dto;
-            let switched_off = apply_message_plugins(
-                &blocking_runtime,
-                &blocking_plugin_ids,
-                has_pgp_private_key,
-                &mut dto,
-            );
-            (dto, switched_off)
-        })
-        .await
-        .unwrap_or_else(|join_error| {
-            tracing::warn!(error = %join_error, "plugin transform task failed");
-            apply_message_plugins(runtime, &[], has_pgp_private_key, &mut fallback_dto);
-            (fallback_dto, Vec::new())
-        });
-        for plugin_id in switched_off {
-            persist_automatic_plugin_stop(app, pool, &plugin_id).await;
-        }
-    }
+    mark_encrypted_body(&trust, has_pgp_private_key, &mut dto);
     if dto.body_text.contains("-----BEGIN PGP MESSAGE-----") {
         dto.body_html = None;
     }
@@ -1335,11 +1294,6 @@ async fn show_encapsulated_body(
             }
         }
     }
-}
-
-fn allows_message_transform(trust: &crate::providers::traits::MessageTrust, body: &str) -> bool {
-    (trust.root_encryption || trust.root_inline_signature)
-        && message_requires_plugin_transform(body)
 }
 
 /// Whether `map_message_row` tries the unlocked keys on this stored body.
@@ -2119,48 +2073,17 @@ fn map_message_preview_row(row: MessagePreviewRecord) -> MessageDto {
     }
 }
 
-fn message_requires_plugin_transform(body_text: &str) -> bool {
-    let text = body_text.trim();
-    text.contains("-----BEGIN PGP SIGNED MESSAGE-----")
-        || text.contains("-----BEGIN PGP MESSAGE-----")
-}
-
-/// Remembers a plugin the runtime switched off and tells the user.
-async fn persist_automatic_plugin_stop(app: &tauri::AppHandle, pool: &SqlitePool, plugin_id: &str) {
-    tracing::warn!(plugin_id, "plugin switched off after repeated timeouts");
-    if let Err(error) = crate::commands::plugins::store_plugin_disabled(
-        pool,
-        plugin_id,
-        Some(crate::plugins::registry::PluginDisabledReason::Timeouts),
-    )
-    .await
-    {
-        tracing::warn!(?error, plugin_id, "automatic plugin stop not persisted");
-    }
-    let _ = tauri::Emitter::emit(
-        app,
-        "plugin:auto-disabled",
-        serde_json::json!({ "plugin_id": plugin_id }),
-    );
-}
-
-/// Runs the transforms in order; returns the plugins this run switched off.
-///
-/// A failing plugin leaves the message as it was and says why in
-/// `pgp_error_detail`, instead of showing the raw armor without a word.
-fn apply_message_plugins(
-    runtime: &PluginRuntime,
-    plugin_ids: &[String],
+/// A root-encrypted armored body offers the key import or unlock action.
+fn mark_encrypted_body(
+    trust: &crate::providers::traits::MessageTrust,
     has_pgp_private_key: bool,
     dto: &mut MessageDto,
-) -> Vec<String> {
-    // Detection and decryption belong to the native engine. A denied or absent
-    // optional plugin must not hide the key import/unlock action. The caller
-    // has already checked that the ciphertext is the trusted root entity.
-    if dto
-        .body_text
-        .trim_start()
-        .starts_with("-----BEGIN PGP MESSAGE-----")
+) {
+    if trust.root_encryption
+        && dto
+            .body_text
+            .trim_start()
+            .starts_with("-----BEGIN PGP MESSAGE-----")
     {
         dto.pgp_state = Some(
             if has_pgp_private_key {
@@ -2171,68 +2094,6 @@ fn apply_message_plugins(
             .into(),
         );
     }
-    let mut switched_off = Vec::new();
-    for plugin_id in plugin_ids {
-        let input = MessageTransformInput {
-            subject: dto.subject.clone(),
-            snippet: dto.snippet.clone(),
-            body_text: dto.body_text.clone(),
-            body_html: dto.body_html.clone(),
-            has_pgp_private_key,
-        };
-
-        let output = match runtime.transform_message(plugin_id, &input) {
-            Ok(value) => {
-                runtime.record_transform_outcome(plugin_id, None);
-                value
-            }
-            Err(error) => {
-                if runtime.record_transform_outcome(plugin_id, Some(&error)) {
-                    switched_off.push(plugin_id.clone());
-                }
-                if dto.pgp_error_detail.is_none() {
-                    dto.pgp_error_detail = Some(format!("{plugin_id}: {error}"));
-                }
-                continue;
-            }
-        };
-
-        if let Some(subject) = output.subject.filter(|value| !value.trim().is_empty()) {
-            dto.subject = subject;
-        }
-        if let Some(snippet) = output.snippet.filter(|value| !value.trim().is_empty()) {
-            dto.snippet = snippet;
-        }
-        if let Some(body_text) = output.body_text.filter(|value| !value.trim().is_empty()) {
-            dto.body_text = body_text;
-        }
-        if let Some(body_html) = output.body_html.filter(|value| !value.trim().is_empty()) {
-            // Stored mail HTML was sanitized on ingest; this HTML never was.
-            dto.body_html = Some(sanitize_email_html(&body_html));
-        }
-        if let Some(state) = output.pgp_state.filter(|value| !value.trim().is_empty()) {
-            dto.pgp_state = Some(state);
-        }
-        if let Some(detail) = output
-            .pgp_error_detail
-            .filter(|value| !value.trim().is_empty())
-        {
-            dto.pgp_error_detail = Some(detail);
-        }
-        if let Some(name) = output
-            .pgp_signer_name
-            .filter(|value| !value.trim().is_empty())
-        {
-            dto.pgp_signer_name = Some(name);
-        }
-        if let Some(fingerprint) = output
-            .pgp_signer_fingerprint
-            .filter(|value| !value.trim().is_empty())
-        {
-            dto.pgp_signer_fingerprint = Some(fingerprint);
-        }
-    }
-    switched_off
 }
 
 async fn has_any_private_pgp_key(pool: &SqlitePool) -> bool {
@@ -3484,122 +3345,26 @@ mod tests {
 
     use super::{is_owned_sender, normalize_recipients, parse_raw_message_body, raw_header_block};
 
-    #[cfg(all(desktop, feature = "plugins"))]
     #[test]
-    fn a_failing_transform_explains_itself_and_the_next_plugin_still_runs() {
-        use crate::plugins::runtime::PluginRuntime;
-        use satchel_core::db::messages::MessagePreviewRecord;
-
-        let empty = tempfile::tempdir().unwrap();
-        let runtime = PluginRuntime::default();
-        runtime
-            .set_plugin_dirs(vec![empty.path().to_path_buf()])
-            .unwrap();
-        let mut dto = super::map_message_preview_row(MessagePreviewRecord {
-            id: "m".into(),
-            remote_uidvalidity: None,
-            thread_id: Some("t".into()),
-            subject: Some("Encrypted".into()),
-            snippet: Some("-----BEGIN PGP MESSAGE-----".into()),
-            from_address: Some("a@example.com".into()),
-            from_name: None,
-            to_addresses: None,
-            cc_addresses: None,
-            reply_to: None,
-            date: None,
-            is_read: None,
-            is_draft: None,
-            source_kind: None,
-        });
-
-        let switched_off = super::apply_message_plugins(
-            &runtime,
-            &["first-plugin".to_string(), "second-plugin".to_string()],
-            false,
-            &mut dto,
-        );
-
-        assert!(switched_off.is_empty(), "not a timeout");
-        let detail = dto.pgp_error_detail.expect("error detail on the message");
-        assert!(detail.starts_with("first-plugin: "), "{detail}");
-        let attempted: Vec<String> = runtime
-            .metrics()
-            .unwrap()
-            .into_iter()
-            .map(|metrics| metrics.plugin_id)
-            .collect();
-        assert_eq!(attempted, ["first-plugin", "second-plugin"]);
-    }
-
-    #[test]
-    fn encrypted_mail_keeps_a_native_unlock_action_without_any_plugin() {
-        let runtime = crate::plugins::runtime::PluginRuntime::default();
-        for (has_key, expected) in [(true, "key_available_locked"), (false, "encrypted_no_key")] {
-            let mut dto = super::map_stored_message_row(stored_body_record(
-                Some("-----BEGIN PGP MESSAGE-----\nciphertext\n-----END PGP MESSAGE-----".into()),
-                None,
-            ));
-            super::apply_message_plugins(&runtime, &[], has_key, &mut dto);
-            assert_eq!(dto.pgp_state.as_deref(), Some(expected));
-            assert!(dto.pgp_error_detail.is_none());
-        }
-    }
-
-    #[cfg(all(desktop, feature = "plugins"))]
-    #[test]
-    fn encrypted_mail_keeps_a_native_unlock_action_when_the_pgp_plugin_is_denied() {
-        let runtime = crate::plugins::runtime::PluginRuntime::default();
-        runtime.set_permission_grants(Default::default()).unwrap();
-        for (has_key, expected) in [(true, "key_available_locked"), (false, "encrypted_no_key")] {
-            let mut dto = super::map_stored_message_row(stored_body_record(
-                Some("-----BEGIN PGP MESSAGE-----\nciphertext\n-----END PGP MESSAGE-----".into()),
-                None,
-            ));
-            super::apply_message_plugins(
-                &runtime,
-                &["satchel-plugin-pgp".into()],
-                has_key,
-                &mut dto,
-            );
-            assert_eq!(dto.pgp_state.as_deref(), Some(expected));
-            assert!(dto
-                .pgp_error_detail
-                .as_deref()
-                .unwrap()
-                .contains("read_threads"));
-        }
-    }
-
-    #[test]
-    fn encrypted_mail_keeps_its_native_state_when_the_manifest_is_broken() {
-        let runtime = super::PluginRuntime::default();
-        let root = tempfile::tempdir().unwrap();
-        let plugin_dir = root.path().join("pgp");
-        std::fs::create_dir(&plugin_dir).unwrap();
-        std::fs::write(plugin_dir.join("Cargo.toml"), "[package").unwrap();
-        runtime
-            .set_plugin_dirs(vec![root.path().to_path_buf()])
-            .unwrap();
-
-        let plugin_ids = runtime.enabled_message_transform_plugins().unwrap();
-        assert!(plugin_ids.is_empty());
+    fn only_root_encrypted_armor_offers_the_native_unlock_action() {
         let armor = "-----BEGIN PGP MESSAGE-----\nciphertext\n-----END PGP MESSAGE-----";
-        let trust = crate::providers::traits::MessageTrust {
+        let encrypted = crate::providers::traits::MessageTrust {
             root_encryption: true,
             ..Default::default()
         };
-        assert!(super::decrypts_inline_pgp(&trust, armor));
-        assert!(super::allows_message_transform(&trust, armor));
-        assert!(!super::allows_message_transform(&Default::default(), armor));
+        assert!(super::decrypts_inline_pgp(&encrypted, armor));
         for (has_key, expected) in [(true, "key_available_locked"), (false, "encrypted_no_key")] {
             let mut dto =
                 super::map_stored_message_row(stored_body_record(Some(armor.into()), None));
-            super::apply_message_plugins(&runtime, &plugin_ids, has_key, &mut dto);
+            super::mark_encrypted_body(&encrypted, has_key, &mut dto);
             assert_eq!(dto.pgp_state.as_deref(), Some(expected));
             assert_eq!(dto.body_text, armor);
-            assert!(dto.pgp_error_detail.is_none());
+
+            let mut quoted =
+                super::map_stored_message_row(stored_body_record(Some(armor.into()), None));
+            super::mark_encrypted_body(&Default::default(), has_key, &mut quoted);
+            assert_eq!(quoted.pgp_state, None);
         }
-        assert!(runtime.metrics().unwrap().is_empty());
     }
 
     #[test]

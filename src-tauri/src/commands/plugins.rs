@@ -202,7 +202,7 @@ async fn set_plugin_enabled_in(
 
 const DISABLED_PLUGINS_KEY: &str = "plugins.disabled";
 
-/// `{"<plugin id>": "user" | "timeouts"}` in `app_settings`.
+/// `{"<plugin id>": "user"}` in `app_settings`.
 pub async fn load_disabled_plugins(
     pool: &SqlitePool,
 ) -> Result<HashMap<String, PluginDisabledReason>, CommandError> {
@@ -218,7 +218,7 @@ pub async fn load_disabled_plugins(
 }
 
 /// Sets or clears one plugin's switch.
-pub async fn store_plugin_disabled(
+async fn store_plugin_disabled(
     pool: &SqlitePool,
     plugin_id: &str,
     reason: Option<PluginDisabledReason>,
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn a_build_without_the_runtime_refuses_plugin_commands_with_a_stable_key() {
         let error = crate::plugins::runtime::PluginRuntime::default()
-            .execute("satchel-plugin-pgp", "transform-message", "{}")
+            .execute("satchel-plugin-example", "handle-event", "{}")
             .expect_err("no runtime");
         assert_eq!(
             serde_json::to_value(CommandError::from(error)).expect("command error JSON"),
@@ -329,7 +329,7 @@ mod tests {
             &runtime,
             &pool,
             PluginPermissionInput {
-                plugin_id: "satchel-plugin-pgp".into(),
+                plugin_id: "satchel-plugin-example".into(),
                 capability: PluginCapability::ReadThreads,
                 granted: true,
             },
@@ -339,7 +339,7 @@ mod tests {
             &runtime,
             &pool,
             PluginEnabledInput {
-                plugin_id: "satchel-plugin-pgp".into(),
+                plugin_id: "satchel-plugin-example".into(),
                 enabled: false,
             },
         )

@@ -114,9 +114,6 @@
     "outbox": {
       "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
     },
-    "plugins": {
-      "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
-    },
     "signatures": {
       "discovered": "{count} Signatur in gesendeten Nachrichten gefunden. | {count} Signaturen in gesendeten Nachrichten gefunden."
     },
@@ -3481,7 +3478,6 @@
       "capabilitiesNotEnforced": "Noch nicht wirksam: {list}. Für diese Funktionen hat die Plugin-Laufzeit keine Host-Schnittstelle; der Schalter wird gespeichert, ändert aber nichts.",
       "description": "Satchel mit Plugins und Diensten von Drittanbietern erweitern.",
       "disabledByManifest": "Lässt sich nicht einschalten, solange das Manifest Fehler hat.",
-      "disabledByTimeouts": "Nach wiederholten Zeitüberschreitungen abgeschaltet. Zum erneuten Versuch wieder einschalten.",
       "enableFailed": "Plugin konnte nicht umgeschaltet werden: {error}",
       "enabledSwitch": "Plugin aktiv",
       "events": "Ereignisse: {list}",
@@ -3494,7 +3490,6 @@
       "noneFoundHint": "Integrationen erweitern Satchel, etwa um Kalenderabgleich oder einen Issue-Tracker.",
       "openFolder": "Plugin-Ordner öffnen",
       "permissionUpdateFailed": "Plugin-Berechtigung konnte nicht aktualisiert werden: {error}",
-      "pgpPluginDescription": "Erkennt und normalisiert OpenPGP-signierte und -verschlüsselte Nachrichteninhalte.",
       "signature": "Signatur: {status}",
       "signatureUnverified": "nicht verifiziert",
       "signatureVerified": "verifiziert",

@@ -6511,16 +6511,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "satchel-plugin-pgp"
-version = "0.1.0"
-dependencies = [
- "satchel-plugin-sdk",
- "serde",
- "serde_json",
- "wit-bindgen 0.53.1",
-]
-
-[[package]]
 name = "satchel-plugin-sdk"
 version = "0.1.0"
 dependencies = [

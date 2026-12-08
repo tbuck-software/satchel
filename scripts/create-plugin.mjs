@@ -61,7 +61,6 @@ struct Plugin;
 impl Guest for Plugin {
     fn run_command(command_id: String, payload: String) -> Result<String, String> {
         match command_id.as_str() {
-            "transform-message" => Ok(payload),
             "handle-event" => Ok(String::new()),
             other => Err(format!("command not implemented: {other}")),
         }

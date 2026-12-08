@@ -47,9 +47,6 @@
       "dataRepair": {
         "running": "Satchel is tidying up stored mail in the background. Everything keeps working meanwhile."
       },
-      "plugins": {
-        "autoDisabled": "The plugin {plugin} kept timing out and was switched off. You can switch it back on under Settings → Integrations."
-      },
       "sync": {
         "failures": {
           "title": "Needs attention",
@@ -556,9 +553,6 @@
       },
       "dataRepair": {
         "running": "Satchel räumt gespeicherte Mails im Hintergrund auf. Alles bleibt dabei benutzbar."
-      },
-      "plugins": {
-        "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
       },
       "sync": {
         "failures": {

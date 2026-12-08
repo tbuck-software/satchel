@@ -13,12 +13,8 @@ use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiVie
 use crate::commands::error::CommandError;
 use crate::plugins::registry::{
     default_plugin_dirs, PluginCapability, PluginDisabledReason, PluginRegistry, RegisteredPlugin,
-    TimeoutStrikes,
 };
-pub use crate::plugins::wire::{
-    MessageTransformInput, MessageTransformOutput, PluginAuditRecord, PluginMetrics,
-    PluginRuntimeLimits,
-};
+pub use crate::plugins::wire::{PluginAuditRecord, PluginMetrics, PluginRuntimeLimits};
 
 wasmtime::component::bindgen!({
     path: "../plugin-sdk/wit",
@@ -47,58 +43,6 @@ fn validate_plugin_output(plugin_id: &str, output: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A transform annotates a message; it does not tag it by the hundred.
-const MAX_PLUGIN_TRANSFORM_LABELS: usize = 16;
-const MAX_PLUGIN_TRANSFORM_LABEL_BYTES: usize = 64;
-
-/// PGP states a plugin is allowed to assert.
-///
-/// Everything a signature *verdict* rests on is decided by the host in
-/// `commands::messages` against real key material. A plugin only reports what
-/// it can honestly observe — that a body is encrypted and whether a private
-/// key exists — so a substituted plugin cannot put "signature valid, signed by
-/// X" under an arbitrary mail.
-const PLUGIN_ASSERTABLE_PGP_STATES: &[&str] = &["encrypted_no_key", "key_available_locked"];
-
-/// The structural half of the output check: what a transform is allowed to say.
-fn validate_message_transform_output(
-    plugin_id: &str,
-    output: &MessageTransformOutput,
-) -> Result<(), String> {
-    if let Some(state) = output.pgp_state.as_deref() {
-        if !PLUGIN_ASSERTABLE_PGP_STATES.contains(&state) {
-            return Err(format!(
-                "plugin `{plugin_id}` returned pgp state `{state}`, which only the host may decide"
-            ));
-        }
-    }
-    // Signer identity comes from a verified signature, and a plugin never
-    // produces one; naming a signer would be an unbacked claim about the
-    // sender.
-    if output.pgp_signer_name.is_some() || output.pgp_signer_fingerprint.is_some() {
-        return Err(format!(
-            "plugin `{plugin_id}` returned a PGP signer identity, which only the host may decide"
-        ));
-    }
-    if output.labels.len() > MAX_PLUGIN_TRANSFORM_LABELS {
-        return Err(format!(
-            "plugin `{plugin_id}` returned {} labels; the limit is {MAX_PLUGIN_TRANSFORM_LABELS}",
-            output.labels.len()
-        ));
-    }
-    if let Some(label) = output
-        .labels
-        .iter()
-        .find(|label| label.len() > MAX_PLUGIN_TRANSFORM_LABEL_BYTES)
-    {
-        return Err(format!(
-            "plugin `{plugin_id}` returned a {} byte label; the limit is {MAX_PLUGIN_TRANSFORM_LABEL_BYTES} bytes",
-            label.len()
-        ));
-    }
-    Ok(())
-}
-
 /// Capability a plugin command needs, keyed by the command itself.
 ///
 /// Deriving the capability here instead of letting the call site name one is
@@ -110,7 +54,6 @@ fn validate_message_transform_output(
 /// that slot no message data, so it needs no grant. Every other command
 /// carries thread content into the plugin.
 const PLUGIN_COMMAND_CAPABILITIES: &[(&str, Option<PluginCapability>)] = &[
-    ("transform-message", Some(PluginCapability::ReadThreads)),
     ("handle-event", Some(PluginCapability::ReadThreads)),
     (
         "render-slot:top_toolbar",
@@ -180,13 +123,11 @@ pub struct PluginRuntime {
     /// them, which is the only reason `default_plugin_dirs` still exists.
     plugin_dirs: Mutex<Option<Vec<PathBuf>>>,
     components: Mutex<HashMap<ComponentArtifact, Arc<Component>>>,
-    unsupported_message_transforms: Mutex<HashSet<String>>,
     unsupported_event_handlers: Mutex<HashSet<String>>,
     audit_log: Mutex<Vec<PluginAuditRecord>>,
     metrics: Mutex<HashMap<String, PluginMetrics>>,
     grants: Mutex<HashMap<String, HashSet<PluginCapability>>>,
     disabled: Mutex<HashMap<String, PluginDisabledReason>>,
-    timeout_strikes: Mutex<TimeoutStrikes>,
 }
 
 /// Fuel counts instructions, not bytes: `memory.grow` is a single instruction,
@@ -244,13 +185,11 @@ impl PluginRuntime {
             registry: Mutex::new(None),
             plugin_dirs: Mutex::new(None),
             components: Mutex::new(HashMap::new()),
-            unsupported_message_transforms: Mutex::new(HashSet::new()),
             unsupported_event_handlers: Mutex::new(HashSet::new()),
             audit_log: Mutex::new(Vec::new()),
             metrics: Mutex::new(HashMap::new()),
             grants: Mutex::new(HashMap::new()),
             disabled: Mutex::new(HashMap::new()),
-            timeout_strikes: Mutex::new(TimeoutStrikes::default()),
         }
     }
 }
@@ -273,42 +212,16 @@ impl PluginRuntime {
             .collect())
     }
 
-    /// The user's switches, as stored. Switching back on clears the strikes.
+    /// The user's switches, as stored.
     pub fn set_disabled_plugins(
         &self,
         disabled: HashMap<String, PluginDisabledReason>,
     ) -> Result<(), String> {
-        let mut strikes = self
-            .timeout_strikes
-            .lock()
-            .map_err(|_| "plugin timeout cache poisoned".to_string())?;
-        let mut current = self
+        *self
             .disabled
             .lock()
-            .map_err(|_| "plugin switch cache poisoned".to_string())?;
-        for plugin_id in current.keys() {
-            if !disabled.contains_key(plugin_id) {
-                strikes.reset(plugin_id);
-            }
-        }
-        *current = disabled;
+            .map_err(|_| "plugin switch cache poisoned".to_string())? = disabled;
         Ok(())
-    }
-
-    /// Counts a transform outcome; `true` when the plugin was just switched off.
-    pub fn record_transform_outcome(&self, plugin_id: &str, error: Option<&str>) -> bool {
-        let timed_out = error.is_some_and(is_timeout_error);
-        let Ok(mut strikes) = self.timeout_strikes.lock() else {
-            return false;
-        };
-        if !strikes.record(plugin_id, timed_out) {
-            return false;
-        }
-        drop(strikes);
-        if let Ok(mut disabled) = self.disabled.lock() {
-            disabled.insert(plugin_id.to_string(), PluginDisabledReason::Timeouts);
-        }
-        true
     }
 
     pub fn audit_log(&self) -> Result<Vec<PluginAuditRecord>, String> {
@@ -332,8 +245,8 @@ impl PluginRuntime {
     }
 
     /// Names the directories plugins may be loaded from. The app resolves
-    /// them from its own data directory and bundle resources; nothing derives
-    /// them from the working directory.
+    /// them from its own data directory; nothing derives them from the working
+    /// directory.
     pub fn set_plugin_dirs(&self, dirs: Vec<PathBuf>) -> Result<(), String> {
         *self
             .plugin_dirs
@@ -359,25 +272,6 @@ impl PluginRuntime {
             .grants
             .lock()
             .map_err(|_| "plugin grant cache poisoned".to_string())? = grants;
-        Ok(())
-    }
-
-    pub fn enabled_message_transform_plugins(&self) -> Result<Vec<String>, String> {
-        Ok(self
-            .list_plugins()?
-            .into_iter()
-            .filter(|plugin| plugin.enabled && is_message_transform_plugin(&plugin.id))
-            .map(|plugin| plugin.id)
-            .collect())
-    }
-
-    pub fn prewarm_message_transform_plugins(&self) -> Result<(), String> {
-        for plugin_id in self.enabled_message_transform_plugins()? {
-            if let Some(artifact) = self.resolve_component_artifact(&plugin_id)? {
-                let _ = self.load_component(&artifact)?;
-            }
-        }
-
         Ok(())
     }
 
@@ -445,55 +339,6 @@ impl PluginRuntime {
         let output = self.execute_component(&artifact, command, payload)?;
         validate_plugin_output(plugin_id, &output)?;
         Ok(output)
-    }
-
-    pub fn transform_message(
-        &self,
-        plugin_id: &str,
-        input: &MessageTransformInput,
-    ) -> Result<MessageTransformOutput, String> {
-        if self
-            .unsupported_message_transforms
-            .lock()
-            .map_err(|_| "plugin transform cache poisoned".to_string())?
-            .contains(plugin_id)
-        {
-            return Ok(MessageTransformOutput::default());
-        }
-
-        self.ensure_capability(plugin_id, "transform-message")?;
-
-        if let Some(artifact) = self.resolve_component_artifact(plugin_id)? {
-            let payload = serde_json::to_string(input)
-                .map_err(|err| format!("plugin payload encode failed: {err}"))?;
-            let output = match self.execute_component(&artifact, "transform-message", &payload) {
-                Ok(output) => output,
-                Err(err) if is_command_not_implemented_error(&err) => {
-                    self.unsupported_message_transforms
-                        .lock()
-                        .map_err(|_| "plugin transform cache poisoned".to_string())?
-                        .insert(plugin_id.to_string());
-                    return Ok(MessageTransformOutput::default());
-                }
-                Err(err) => return Err(err),
-            };
-            // Same gate the `execute` path runs, plus the structural rules:
-            // this output lands in the message DTO, where a forged signature
-            // verdict is indistinguishable from a real one.
-            validate_plugin_output(plugin_id, &output)?;
-            if output.trim().is_empty() {
-                return Ok(MessageTransformOutput::default());
-            }
-            let decoded: MessageTransformOutput = serde_json::from_str(&output)
-                .map_err(|err| format!("plugin output decode failed: {err}"))?;
-            validate_message_transform_output(plugin_id, &decoded)?;
-            return Ok(decoded);
-        }
-
-        match plugin_id {
-            "satchel-plugin-pgp" => Ok(transform_pgp_message(input)),
-            _ => Ok(MessageTransformOutput::default()),
-        }
     }
 
     fn ensure_capability(&self, plugin_id: &str, command: &str) -> Result<(), String> {
@@ -845,7 +690,7 @@ impl PluginRuntime {
 }
 
 /// The epoch deadline trap is how a plugin timeout surfaces.
-pub fn is_timeout_error(error: &str) -> bool {
+fn is_timeout_error(error: &str) -> bool {
     error.to_ascii_lowercase().contains("epoch")
 }
 
@@ -853,87 +698,6 @@ fn is_command_not_implemented_error(error: &str) -> bool {
     error
         .to_ascii_lowercase()
         .contains("command not implemented")
-}
-
-fn is_message_transform_plugin(plugin_id: &str) -> bool {
-    matches!(plugin_id, "satchel-plugin-pgp")
-}
-
-fn transform_pgp_message(input: &MessageTransformInput) -> MessageTransformOutput {
-    let text = input.body_text.trim();
-    if text.is_empty() {
-        return MessageTransformOutput::default();
-    }
-
-    if text.contains("-----BEGIN PGP SIGNED MESSAGE-----") {
-        if let Some(plain) = extract_clearsigned_content(text) {
-            let snippet = first_non_empty_line(&plain).unwrap_or_else(|| input.snippet.clone());
-            return MessageTransformOutput {
-                snippet: Some(snippet),
-                body_text: Some(plain),
-                labels: vec!["pgp-signed".to_string()],
-                ..MessageTransformOutput::default()
-            };
-        }
-    }
-
-    if text.contains("-----BEGIN PGP MESSAGE-----") {
-        let state = if input.has_pgp_private_key {
-            "key_available_locked"
-        } else {
-            "encrypted_no_key"
-        };
-
-        return MessageTransformOutput {
-            labels: vec!["pgp-encrypted".to_string()],
-            pgp_state: Some(state.to_string()),
-            ..MessageTransformOutput::default()
-        };
-    }
-
-    MessageTransformOutput::default()
-}
-
-fn extract_clearsigned_content(text: &str) -> Option<String> {
-    let start_marker = "-----BEGIN PGP SIGNED MESSAGE-----";
-    let sig_marker = "-----BEGIN PGP SIGNATURE-----";
-    let start = text.find(start_marker)?;
-    let after_start = &text[start + start_marker.len()..];
-
-    let body_start = if let Some(pos) = after_start.find("\n\n") {
-        pos + 2
-    } else {
-        // CRLF text never matches the bare "\n\n" above, so this branch is what
-        // handles it; a message carrying neither separator has no body at all.
-        after_start.find("\r\n\r\n")? + 4
-    };
-
-    let content_and_sig = &after_start[body_start..];
-    let sig_pos = content_and_sig.find(sig_marker)?;
-    let signed_text = &content_and_sig[..sig_pos];
-
-    let normalized = signed_text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .lines()
-        .map(|line| line.strip_prefix("- ").unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string();
-
-    if normalized.is_empty() {
-        None
-    } else {
-        Some(normalized)
-    }
-}
-
-fn first_non_empty_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(|line| line.to_string())
 }
 
 #[cfg(test)]
@@ -976,158 +740,63 @@ mod tests {
         }
     }
 
-    fn sample_input(body_text: &str, has_key: bool) -> MessageTransformInput {
-        MessageTransformInput {
-            subject: "Vertrag".into(),
-            snippet: "…".into(),
-            body_text: body_text.into(),
-            body_html: None,
-            has_pgp_private_key: has_key,
-        }
-    }
-
-    const CLEARSIGNED: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n\
-Hallo Alex,\n- - nicht einrücken\nbis bald\n\
------BEGIN PGP SIGNATURE-----\nabc\n-----END PGP SIGNATURE-----";
-
-    const ENCRYPTED: &str = "-----BEGIN PGP MESSAGE-----\nhQIMA…\n-----END PGP MESSAGE-----";
-
     // ---- The WASM path: does the plugin system actually work end to end? ----
 
-    #[test]
-    fn a_third_timeout_in_a_row_switches_the_plugin_off_until_switched_back_on() {
-        let runtime = PluginRuntime::default();
-        let timeout = "plugin returned error: epoch deadline reached";
-
-        assert!(!runtime.record_transform_outcome("slow", Some(timeout)));
-        assert!(!runtime.record_transform_outcome("slow", Some(timeout)));
-        assert!(!runtime.record_transform_outcome("slow", Some("decode failed")));
-        assert!(!runtime.record_transform_outcome("slow", Some(timeout)));
-        assert!(!runtime.record_transform_outcome("slow", Some(timeout)));
-        assert!(runtime.record_transform_outcome("slow", Some(timeout)));
-        assert_eq!(
-            runtime.disabled.lock().unwrap().get("slow"),
-            Some(&PluginDisabledReason::Timeouts)
-        );
-
-        runtime.set_disabled_plugins(HashMap::new()).unwrap();
-        assert!(runtime.disabled.lock().unwrap().is_empty());
+    fn example_artifact() -> Option<ComponentArtifact> {
+        require_or_skip("auto-unsubscribe").map(|path| ComponentArtifact {
+            path,
+            checked_digest: None,
+        })
     }
 
     #[test]
     fn loads_and_runs_a_real_component_through_wasmtime() {
-        let Some(path) = require_or_skip("pgp-support") else {
+        let Some(artifact) = example_artifact() else {
             return;
         };
-        let runtime = PluginRuntime::default();
-        let payload = serde_json::to_string(&sample_input(CLEARSIGNED, false)).unwrap();
-
-        let raw = runtime
-            .execute_component(
-                &ComponentArtifact {
-                    path: path.clone(),
-                    checked_digest: None,
-                },
-                "transform-message",
-                &payload,
-            )
+        let output = PluginRuntime::default()
+            .execute_component(&artifact, "handle-event", r#"{"event":"thread.updated"}"#)
             .expect("component should execute");
-        let output: MessageTransformOutput =
-            serde_json::from_str(&raw).expect("component output should decode");
 
-        let body = output
-            .body_text
-            .expect("clearsigned body should be unwrapped");
-        assert!(body.contains("Hallo Alex"));
-        // Dash-escaping per RFC 4880 must be undone.
-        assert!(body.contains("- nicht einrücken"));
-        assert!(!body.contains("BEGIN PGP SIGNATURE"));
+        assert_eq!(output, r#"unsubscribe event={"event":"thread.updated"}"#);
     }
 
     #[test]
     fn concurrent_component_executions_keep_their_own_timeouts() {
-        let Some(path) = require_or_skip("pgp-support") else {
+        let Some(artifact) = example_artifact() else {
             return;
         };
         let runtime = Arc::new(PluginRuntime::default());
-        let payload = serde_json::to_string(&sample_input(CLEARSIGNED, false)).unwrap();
 
         // The epoch deadline is engine-global; before executions were
         // serialized, overlapping runs could fire each other's timeout trap.
         let handles: Vec<_> = (0..4)
-            .map(|_| {
+            .map(|index| {
                 let runtime = Arc::clone(&runtime);
-                let path = path.clone();
-                let payload = payload.clone();
+                let artifact = artifact.clone();
                 std::thread::spawn(move || {
-                    runtime.execute_component(
-                        &ComponentArtifact {
-                            path: path.clone(),
-                            checked_digest: None,
-                        },
-                        "transform-message",
-                        &payload,
-                    )
+                    let output =
+                        runtime.execute_component(&artifact, "handle-event", &index.to_string());
+                    (index, output)
                 })
             })
             .collect();
         for handle in handles {
-            let raw = handle
-                .join()
-                .expect("execution thread should not panic")
-                .expect("concurrent execution must succeed with its own full timeout window");
-            let output: MessageTransformOutput = serde_json::from_str(&raw).unwrap();
-            assert!(
-                output
-                    .body_text
-                    .as_deref()
-                    .is_some_and(|body| body.contains("Hallo Alex")),
-                "concurrent execution must produce the unwrapped clearsigned body"
+            let (index, output) = handle.join().expect("execution thread should not panic");
+            assert_eq!(
+                output.expect("concurrent execution must succeed with its own full timeout window"),
+                format!("unsubscribe event={index}")
             );
         }
     }
 
     #[test]
-    fn component_reports_encrypted_state_from_host_supplied_key_availability() {
-        let Some(path) = require_or_skip("pgp-support") else {
-            return;
-        };
-        let runtime = PluginRuntime::default();
-
-        for (has_key, expected) in [(false, "encrypted_no_key"), (true, "key_available_locked")] {
-            let payload = serde_json::to_string(&sample_input(ENCRYPTED, has_key)).unwrap();
-            let raw = runtime
-                .execute_component(
-                    &ComponentArtifact {
-                        path: path.clone(),
-                        checked_digest: None,
-                    },
-                    "transform-message",
-                    &payload,
-                )
-                .expect("component should execute");
-            let output: MessageTransformOutput = serde_json::from_str(&raw).unwrap();
-            assert_eq!(output.pgp_state.as_deref(), Some(expected));
-            assert!(output.labels.iter().any(|label| label == "pgp-encrypted"));
-        }
-    }
-
-    #[test]
     fn component_rejects_unknown_commands_recognisably() {
-        let Some(path) = require_or_skip("pgp-support") else {
+        let Some(artifact) = example_artifact() else {
             return;
         };
-        let runtime = PluginRuntime::default();
-
-        let err = runtime
-            .execute_component(
-                &ComponentArtifact {
-                    path: path.clone(),
-                    checked_digest: None,
-                },
-                "does-not-exist",
-                "{}",
-            )
+        let err = PluginRuntime::default()
+            .execute_component(&artifact, "does-not-exist", "{}")
             .expect_err("unknown command must fail");
         // The caller relies on this shape to cache "plugin can't do this".
         assert!(
@@ -1138,18 +807,11 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
 
     #[test]
     fn component_errors_are_recorded_in_metrics() {
-        let Some(path) = require_or_skip("pgp-support") else {
+        let Some(artifact) = example_artifact() else {
             return;
         };
         let runtime = PluginRuntime::default();
-        let _ = runtime.execute_component(
-            &ComponentArtifact {
-                path: path.clone(),
-                checked_digest: None,
-            },
-            "does-not-exist",
-            "{}",
-        );
+        let _ = runtime.execute_component(&artifact, "does-not-exist", "{}");
 
         let metrics = runtime.metrics().expect("metrics readable");
         assert!(
@@ -1159,14 +821,9 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
     }
 
     #[test]
-    fn every_shipped_plugin_component_loads() {
+    fn every_example_plugin_component_loads() {
         // Guards against a plugin that builds but produces an invalid component.
-        for plugin_dir in [
-            "pgp-support",
-            "auto-unsubscribe",
-            "calendar-sync",
-            "github-integration",
-        ] {
+        for plugin_dir in ["auto-unsubscribe", "calendar-sync", "github-integration"] {
             let Some(path) = require_or_skip(plugin_dir) else {
                 continue;
             };
@@ -1200,42 +857,6 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
         assert!(runtime.load_component(&artifact).is_ok());
     }
 
-    // ---- The native fallback used when no component is built ----
-
-    #[test]
-    fn native_fallback_matches_the_component_for_clearsigned_mail() {
-        let output = transform_pgp_message(&sample_input(CLEARSIGNED, false));
-        let body = output
-            .body_text
-            .expect("clearsigned body should be unwrapped");
-        assert!(body.contains("Hallo Alex"));
-        assert!(body.contains("- nicht einrücken"));
-    }
-
-    #[test]
-    fn native_fallback_matches_the_component_for_encrypted_mail() {
-        assert_eq!(
-            transform_pgp_message(&sample_input(ENCRYPTED, false))
-                .pgp_state
-                .as_deref(),
-            Some("encrypted_no_key")
-        );
-        assert_eq!(
-            transform_pgp_message(&sample_input(ENCRYPTED, true))
-                .pgp_state
-                .as_deref(),
-            Some("key_available_locked")
-        );
-    }
-
-    #[test]
-    fn native_fallback_leaves_ordinary_mail_untouched() {
-        let output = transform_pgp_message(&sample_input("Ganz normale Mail.", false));
-        assert!(output.body_text.is_none());
-        assert!(output.pgp_state.is_none());
-        assert!(output.labels.is_empty());
-    }
-
     #[test]
     fn registry_discovers_the_workspace_plugins() {
         let runtime = PluginRuntime::default();
@@ -1243,8 +864,8 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
         assert!(
             plugins
                 .iter()
-                .any(|plugin| plugin.id == "satchel-plugin-pgp"),
-            "expected satchel-plugin-pgp in registry, got: {:?}",
+                .any(|plugin| plugin.id == "satchel-plugin-auto-unsubscribe"),
+            "expected satchel-plugin-auto-unsubscribe in registry, got: {:?}",
             plugins.iter().map(|p| &p.id).collect::<Vec<_>>()
         );
     }
@@ -1254,7 +875,7 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
         // Unconfigured, a debug build falls back to the workspace checkout
         // resolved from the process' working directory — the path a release
         // build must never have. The test above shows that fallback finding
-        // the shipped plugins; naming a directory has to take it out of play.
+        // the example plugins; naming a directory has to take it out of play.
         let elsewhere = tempfile::tempdir().expect("temp dir");
         let runtime = PluginRuntime::default();
         runtime
@@ -1270,7 +891,6 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
     #[test]
     fn every_command_the_host_dispatches_has_a_capability_entry() {
         for command in [
-            "transform-message",
             "handle-event",
             "render-slot:top_toolbar",
             "render-slot:thread_view_panel",
@@ -1315,7 +935,7 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
             .ensure_capability(calendar, "render-slot:sidebar_section")
             .expect("a data-free slot needs no grant");
         let denied = runtime
-            .ensure_capability(calendar, "transform-message")
+            .ensure_capability(calendar, "handle-event")
             .expect_err("message content needs read_threads");
         assert!(
             denied.contains("backend.errors.pluginCapabilityNotGranted"),
@@ -1375,26 +995,6 @@ Hallo Alex,\n- - nicht einrücken\nbis bald\n\
             "{error}"
         );
     }
-
-    #[test]
-    fn a_transform_output_passes_the_same_gate_as_execute() {
-        let Some(_path) = require_or_skip("pgp-support") else {
-            return;
-        };
-        let runtime = PluginRuntime::default();
-        runtime
-            .set_permission_grants(HashMap::from([(
-                "satchel-plugin-pgp".to_string(),
-                HashSet::from([PluginCapability::ReadThreads]),
-            )]))
-            .expect("grants should be settable");
-
-        let output = runtime
-            .transform_message("satchel-plugin-pgp", &sample_input(ENCRYPTED, false))
-            .expect("the shipped plugin stays within what a plugin may assert");
-
-        assert_eq!(output.pgp_state.as_deref(), Some("encrypted_no_key"));
-    }
 }
 
 #[cfg(test)]
@@ -1414,72 +1014,6 @@ mod output_validation_tests {
     fn accepts_output_at_the_size_limit() {
         let at_limit = "x".repeat(MAX_PLUGIN_OUTPUT_BYTES);
         validate_plugin_output("some-plugin", &at_limit).expect("limit-sized output is fine");
-    }
-
-    fn transform_output(state: Option<&str>) -> MessageTransformOutput {
-        MessageTransformOutput {
-            pgp_state: state.map(ToString::to_string),
-            ..MessageTransformOutput::default()
-        }
-    }
-
-    #[test]
-    fn rejects_a_signature_verdict_a_plugin_cannot_have_established() {
-        // A substituted plugin that could write these would put "signed by X"
-        // under an arbitrary mail; the host decides them against real keys.
-        for forged in [
-            "signature_valid",
-            "signature_unchained",
-            "signature_identity_mismatch",
-            "signature_invalid",
-            "signature_unknown_key",
-            "decrypted",
-        ] {
-            let error =
-                validate_message_transform_output("some-plugin", &transform_output(Some(forged)))
-                    .expect_err("a host-owned verdict must not come from a plugin");
-            assert!(error.contains(forged), "error: {error}");
-        }
-    }
-
-    #[test]
-    fn accepts_the_states_the_shipped_plugin_reports() {
-        for state in ["encrypted_no_key", "key_available_locked"] {
-            validate_message_transform_output("some-plugin", &transform_output(Some(state)))
-                .unwrap_or_else(|error| panic!("{state} must stay allowed: {error}"));
-        }
-        validate_message_transform_output("some-plugin", &transform_output(None))
-            .expect("a transform that says nothing about PGP is fine");
-    }
-
-    #[test]
-    fn rejects_a_plugin_supplied_signer_identity() {
-        let named = MessageTransformOutput {
-            pgp_signer_name: Some("Alex Morgan".into()),
-            ..MessageTransformOutput::default()
-        };
-        assert!(validate_message_transform_output("some-plugin", &named).is_err());
-
-        let fingerprinted = MessageTransformOutput {
-            pgp_signer_fingerprint: Some("DEADBEEF".into()),
-            ..MessageTransformOutput::default()
-        };
-        assert!(validate_message_transform_output("some-plugin", &fingerprinted).is_err());
-    }
-
-    #[test]
-    fn rejects_structurally_oversized_labels() {
-        let many = MessageTransformOutput {
-            labels: vec!["tag".to_string(); MAX_PLUGIN_TRANSFORM_LABELS + 1],
-            ..MessageTransformOutput::default()
-        };
-        assert!(validate_message_transform_output("some-plugin", &many).is_err());
-
-        let long = MessageTransformOutput {
-            labels: vec!["x".repeat(MAX_PLUGIN_TRANSFORM_LABEL_BYTES + 1)],
-            ..MessageTransformOutput::default()
-        };
-        assert!(validate_message_transform_output("some-plugin", &long).is_err());
     }
 }
 

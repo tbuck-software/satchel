@@ -48,29 +48,3 @@ pub struct PluginMetrics {
     pub last_error: Option<String>,
     pub last_called_at: Option<String>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct MessageTransformInput {
-    pub subject: String,
-    pub snippet: String,
-    pub body_text: String,
-    pub body_html: Option<String>,
-    pub has_pgp_private_key: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/runtime/"))]
-pub struct MessageTransformOutput {
-    pub subject: Option<String>,
-    pub snippet: Option<String>,
-    pub body_text: Option<String>,
-    pub body_html: Option<String>,
-    pub labels: Vec<String>,
-    pub pgp_state: Option<String>,
-    pub pgp_error_detail: Option<String>,
-    pub pgp_signer_name: Option<String>,
-    pub pgp_signer_fingerprint: Option<String>,
-}
