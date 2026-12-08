@@ -1,12 +1,13 @@
-//! Android share target: text, links and files from another app's Share sheet.
+//! Share target: text, links and files from another app's Share sheet.
 //!
-//! `MainActivity` copies the shared streams into `<cache>/share-inbox` before
-//! the other app's `content://` grant lapses. This module is the only reader:
-//! the webview never names a path, it just asks for the pending share and gets
-//! the content back as ordinary composer attachments. Reading is a peek: the
-//! native queue and the staged files stay until `ack_pending_share`.
+//! The native side copies what was shared before its grant lapses: Android's
+//! `MainActivity` into `<cache>/share-inbox`, the iOS Share Extension into
+//! `share-inbox` of the App Group. This module is the only reader: the webview
+//! never names a path, it just asks for the pending share and gets the content
+//! back as ordinary composer attachments. Reading is a peek: the queue and the
+//! staged files stay until `ack_pending_share`.
 
-#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
@@ -27,8 +28,119 @@ use tauri::{
 /// Same numbers as `src/utils/attachmentLimits.ts`.
 const MAX_FILE_BYTES: u64 = 25_000_000;
 const MAX_TOTAL_BYTES: u64 = 20_000_000;
-/// Must match `ShareInbox.DIRECTORY` in the Android project.
+/// Must match `ShareInbox.DIRECTORY` (Android) and `ShareStaging.directory` (iOS).
 const INBOX_DIRECTORY: &str = "share-inbox";
+
+/// The iOS queue: one directory per share under the App Group's inbox, published
+/// by its `share.json` (written by `ShareStaging.swift`).
+#[cfg(any(target_os = "ios", test))]
+mod app_group {
+    use std::io::{self, Read as _};
+    use std::path::Path;
+
+    use serde::Deserialize;
+
+    use super::NativeShare;
+
+    /// Must match `ShareStaging.appGroup` and the entitlements.
+    pub(super) const APP_GROUP: &str = "group.de.tbuck.satchel";
+    const METADATA: &str = "share.json";
+    const DROPPED_PREFIX: &str = "dropped-";
+    const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Published {
+        created_at: u64,
+        #[serde(flatten)]
+        share: NativeShare,
+    }
+
+    fn is_token(name: &str) -> bool {
+        uuid::Uuid::parse_str(name).is_ok_and(|id| id.hyphenated().to_string() == name)
+    }
+
+    fn published(directory: &Path) -> Option<Published> {
+        let file = std::fs::File::open(directory.join(METADATA)).ok()?;
+        let mut json = Vec::new();
+        file.take(MAX_METADATA_BYTES).read_to_end(&mut json).ok()?;
+        serde_json::from_slice(&json).ok()
+    }
+
+    fn names(directory: &Path) -> io::Result<Vec<String>> {
+        match std::fs::read_dir(directory) {
+            Ok(entries) => Ok(entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The oldest published share, left in place.
+    pub(super) fn peek(root: &Path) -> io::Result<Option<NativeShare>> {
+        let entries = names(root)?;
+        let head = entries
+            .iter()
+            .filter(|name| is_token(name))
+            .filter_map(|name| Some((name, published(&root.join(name))?)))
+            .min_by_key(|(name, entry)| (entry.created_at, *name));
+        let Some((token, Published { mut share, .. })) = head else {
+            return Ok(None);
+        };
+        let directory = root.join(token);
+        // Eviction reports move into the head, so acknowledging it drops exactly
+        // those that were handed over.
+        for marker in entries
+            .iter()
+            .filter(|name| name.starts_with(DROPPED_PREFIX))
+        {
+            let _ = std::fs::rename(root.join(marker), directory.join(marker));
+        }
+        share.dropped_shares = names(&directory)?
+            .iter()
+            .filter(|name| name.starts_with(DROPPED_PREFIX))
+            .count() as u32;
+        for file in &mut share.files {
+            // Only the name counts: a stored path cannot point elsewhere.
+            let name = Path::new(&file.path).file_name().unwrap_or_default();
+            file.path = directory.join(name).to_string_lossy().into_owned();
+        }
+        share.pending = true;
+        share.token = Some(token.clone());
+        Ok(Some(share))
+    }
+
+    /// Unknown or repeated tokens are a success.
+    pub(super) fn acknowledge(root: &Path, token: &str) -> io::Result<()> {
+        if !is_token(token) {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(root.join(token)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// `None` when the build carries no App Group entitlement.
+    #[cfg(target_os = "ios")]
+    pub(super) fn inbox() -> Option<std::path::PathBuf> {
+        use objc2_foundation::{NSFileManager, NSString};
+        let container = NSFileManager::defaultManager()
+            .containerURLForSecurityApplicationGroupIdentifier(&NSString::from_str(APP_GROUP));
+        let path = container.and_then(|url| url.path());
+        if path.is_none() {
+            tracing::warn!("the share inbox's App Group is not available");
+        }
+        path.map(|path| std::path::PathBuf::from(path.to_string()).join(super::INBOX_DIRECTORY))
+    }
+}
+
+/// The URL the iOS Share Extension opens once it has staged a share.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn is_share_url(url: &str) -> bool {
+    url.trim_end_matches('/') == "satchel://share"
+}
 
 #[cfg(target_os = "android")]
 struct NativeShareTarget<R: tauri::Runtime>(PluginHandle<R>);
@@ -261,7 +373,17 @@ pub async fn take_pending_share(
             .join(INBOX_DIRECTORY);
         return Ok(Some(load(&root, native, &state.read_grants)));
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        let Some(root) = app_group::inbox() else {
+            return Ok(None);
+        };
+        let native = app_group::peek(&root)
+            .map_err(|error| format!("iOS share handover failed: {error}"))?;
+        return Ok(native.map(|native| load(&root, native, &state.read_grants)));
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (app, state);
         Ok(None)
@@ -284,7 +406,16 @@ pub async fn ack_pending_share(app: tauri::AppHandle, token: String) -> CommandR
             .map_err(|error| format!("Android share acknowledgement failed: {error}"))?;
         Ok(())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = app;
+        if let Some(root) = app_group::inbox() {
+            app_group::acknowledge(&root, &token)
+                .map_err(|error| format!("iOS share acknowledgement failed: {error}"))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (app, token);
         Ok(())
@@ -388,6 +519,97 @@ mod tests {
         assert_eq!(safe_mime("text/plain; x=y"), "application/octet-stream");
         assert_eq!(safe_mime("*/*"), "application/octet-stream");
         assert_eq!(safe_mime("Application/PDF"), "application/pdf");
+    }
+
+    const FIXTURE: &str = include_str!("../../../tests/ios-share-staging/share.json");
+    const FIRST: &str = "00000000-0000-4000-8000-000000000001";
+    const SECOND: &str = "00000000-0000-4000-8000-000000000002";
+
+    /// A share as `ShareStaging.swift` leaves it (the fixture its host test compares to).
+    fn publish(root: &Path, token: &str, created_at: u64) -> PathBuf {
+        let directory = root.join(token);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("0"), b"abc").unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        json["token"] = token.into();
+        json["createdAt"] = created_at.into();
+        std::fs::write(directory.join("share.json"), json.to_string()).unwrap();
+        directory
+    }
+
+    fn peek(root: &Path) -> Option<SharedContent> {
+        app_group::peek(root)
+            .unwrap()
+            .map(|native| load(root, native, &ReadGrants::default()))
+    }
+
+    #[test]
+    fn app_group_shares_are_peeked_in_order_until_acknowledged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        assert!(peek(&root).is_none());
+        publish(&root, SECOND, 1);
+        publish(&root, FIRST, 2);
+        // Still being written: no share.json.
+        std::fs::create_dir_all(root.join("00000000-0000-4000-8000-000000000000")).unwrap();
+
+        let shared = peek(&root).unwrap();
+        assert_eq!(shared.token, SECOND);
+        assert_eq!(shared.subject.as_deref(), Some("Page"));
+        assert_eq!(shared.text.as_deref(), Some("https://example.org/a"));
+        assert_eq!(shared.attachments[0].filename, "a.png");
+        assert_eq!(shared.attachments[0].content_base64, "YWJj");
+        assert_eq!(shared.rejected[0].reason, "readFailed");
+        assert_eq!(peek(&root).unwrap().token, SECOND);
+
+        app_group::acknowledge(&root, SECOND).unwrap();
+        app_group::acknowledge(&root, SECOND).unwrap();
+        assert!(!root.join(SECOND).exists());
+        assert_eq!(peek(&root).unwrap().token, FIRST);
+    }
+
+    #[test]
+    fn evictions_are_reported_until_their_share_is_acknowledged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        publish(&root, FIRST, 1);
+        publish(&root, SECOND, 2);
+        std::fs::write(root.join("dropped-a"), b"").unwrap();
+        assert_eq!(peek(&root).unwrap().dropped_shares, 1);
+        assert_eq!(peek(&root).unwrap().dropped_shares, 1);
+        std::fs::write(root.join("dropped-b"), b"").unwrap();
+        assert_eq!(peek(&root).unwrap().dropped_shares, 2);
+        app_group::acknowledge(&root, FIRST).unwrap();
+        assert_eq!(peek(&root).unwrap().dropped_shares, 0);
+    }
+
+    #[test]
+    fn app_group_paths_and_tokens_cannot_leave_the_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        let secret = dir.path().join("satchel.db");
+        std::fs::write(&secret, b"secret").unwrap();
+        let directory = publish(&root, FIRST, 1);
+        let mut json: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        json["files"][0]["path"] = secret.to_string_lossy().into_owned().into();
+        std::fs::write(directory.join("share.json"), json.to_string()).unwrap();
+        let shared = peek(&root).unwrap();
+        assert!(shared.attachments.is_empty());
+        for token in ["..", "", "../satchel.db"] {
+            app_group::acknowledge(&root, token).unwrap();
+        }
+        assert!(secret.exists() && directory.exists());
+    }
+
+    #[test]
+    fn the_share_url_and_app_group_match_the_extension() {
+        assert!(is_share_url("satchel://share") && is_share_url("satchel://share/"));
+        assert!(!is_share_url("satchel://message/share"));
+        let staging = include_str!("../../ios/ShareExtension/ShareStaging.swift");
+        assert!(staging.contains(&format!("\"{}\"", app_group::APP_GROUP)));
+        assert!(staging.contains(&format!("\"{INBOX_DIRECTORY}\"")));
+        let controller = include_str!("../../ios/ShareExtension/ShareViewController.swift");
+        assert!(controller.contains("\"satchel://share\""));
     }
 
     #[test]

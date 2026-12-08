@@ -7,9 +7,9 @@ import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from '@/utils/attach
 import type { ComposerOpenOutcome, ComposerRequest, useComposerStore } from '@/stores/composer';
 
 /*
- * Android's Share sheet. The native side stages the shared files; the backend
+ * The mobile Share sheet. The native side stages the shared files; the backend
  * hands them over as ordinary composer attachments. Loaded only once the shell
- * reports Android, so it stays out of the startup bundle.
+ * reports Android or iOS, so it stays out of the startup bundle.
  */
 
 function escapeHtml(value: string): string {
@@ -71,14 +71,14 @@ export interface ShareTargetDependencies {
 }
 
 /**
- * Open a composer for every share waiting in the backend, now and whenever the
- * Activity receives another. Cold start and warm start meet here: whichever
- * happens first, the drain after the listener is registered finds it.
+ * Open a composer for every share waiting in the backend: now, when the shell
+ * reports another, and when the app comes back to the front (the iOS extension
+ * runs outside the app and may not be able to say so). Cold start and warm start
+ * meet here: whichever happens first, the drain after the listener finds it.
  *
  * The native queue is the only copy. A share is peeked, opened, and only then
  * acknowledged, so a draft that cannot be saved or a question nobody answered
- * leaves it at the head for the next trigger: another share, or the composer
- * closing. Nothing waits in the WebView.
+ * leaves it at the head for the next trigger. Nothing waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
   /** Tokens already opened in this process; a failed ack must not open them twice. */
@@ -152,6 +152,11 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
   const run = () => void schedule().catch((error) => console.warn('shared content could not be opened', error));
   const unlisten = await listen('mobile:share-ready', run);
   deps.adoptDisposer(unlisten);
+  const resumed = () => {
+    if (document.visibilityState === 'visible') run();
+  };
+  document.addEventListener('visibilitychange', resumed);
+  deps.adoptDisposer(() => document.removeEventListener('visibilitychange', resumed));
   deps.adoptDisposer(watch(() => deps.composer.isOpen, (open) => {
     if (!open) run();
   }));

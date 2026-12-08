@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { BackendSharedContent } from '@/services/backend';
@@ -112,6 +113,29 @@ describe('installShareTarget', () => {
     expect(opened[0]).toMatchObject({ body: 'hi' });
     expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
     expect(queue).toHaveLength(0);
+  });
+
+  it('looks again when the app comes back to the front, until disposed', async () => {
+    const queue = nativeQueue();
+    const { composer, opened } = setup();
+    const disposers: Array<() => void> = [];
+    await installShareTarget({ composer, afterStartup: (task) => void task(), warn: vi.fn(), adoptDisposer: (dispose) => void disposers.push(dispose) });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    queue.push(share({ text: 'from the extension' }));
+
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
+
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+
+    for (const dispose of disposers) dispose();
+    const calls = backend.backendTakePendingShare.mock.calls.length;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(calls);
+    visibility.mockRestore();
   });
 
   it('opens a share that arrives while running, and each queued one in turn', async () => {

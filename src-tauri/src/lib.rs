@@ -136,7 +136,7 @@ pub fn run() {
     // the commands remain registered on every platform.
     let builder = builder.plugin(commands::mobile_notifications::init());
 
-    // Android's Share sheet; the command answers "nothing pending" elsewhere.
+    // The mobile Share sheet; the command answers "nothing pending" on desktop.
     let builder = builder.plugin(commands::share_target::init());
 
     // Same arrangement for the foreground service that keeps IMAP IDLE alive on
@@ -1036,6 +1036,17 @@ pub fn run() {
                     if let Ok(path) = url.to_file_path() {
                         open_path_with_satchel(app, &path);
                     }
+                }
+            }
+            // The Share Extension opens Satchel after staging; on iPad it can do
+            // that while Satchel stays visible, so no resume would follow.
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                if urls
+                    .iter()
+                    .any(|url| commands::share_target::is_share_url(url.as_str()))
+                {
+                    let _ = app.emit("mobile:share-ready", ());
                 }
             }
             // Coming back from the background is the moment a phone has to
