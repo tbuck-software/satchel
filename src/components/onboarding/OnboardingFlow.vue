@@ -211,6 +211,8 @@ watch(emailDomain, (domain) => {
 function chooseProvider(value: Provider) {
   incomingHost.value = '';
   incomingPort.value = '';
+  // A choice made for one protocol means something else for the next.
+  incomingSecurity.value = '';
   providerOverride.value = value;
   clearError();
 }

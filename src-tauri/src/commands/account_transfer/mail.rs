@@ -45,16 +45,18 @@ fn fields(value: &Value, keys: &[&str]) -> Map<String, Value> {
 }
 
 /// A supplied connection security must be one the providers understand;
-/// anything else, including a non-string, refuses the whole transfer.
-fn check_security(block: &Value, key: &str) -> CommandResult<()> {
-    match block.get(key) {
-        None => Ok(()),
+/// anything else, including a non-string, refuses the whole transfer. So does
+/// `tls: false` next to a security, the provider's own consistency rule.
+fn check_security(block: &Value, tls_key: &str, key: &str) -> CommandResult<()> {
+    use satchel_core::providers::security::{reject_contradiction, MailSecurity};
+    let security = match block.get(key) {
+        None => None,
         Some(value) => {
-            serde_json::from_value::<satchel_core::providers::security::MailSecurity>(value.clone())
-                .map(|_| ())
-                .map_err(|_| failed())
+            Some(serde_json::from_value::<MailSecurity>(value.clone()).map_err(|_| failed())?)
         }
-    }
+    };
+    reject_contradiction(key, block.get(tls_key).and_then(Value::as_bool), security)
+        .map_err(|_| failed())
 }
 
 // Apply the same allowlist before sending and before importing. Provider
@@ -72,14 +74,14 @@ fn portable(provider: &str, source: &Value) -> CommandResult<Value> {
             return Err(failed());
         }
     }
-    check_security(incoming, "security")?;
-    check_security(incoming, "smtp_security")?;
+    check_security(incoming, "tls", "security")?;
+    check_security(incoming, "smtp_tls", "smtp_security")?;
     let mut config = fields(incoming, CONNECTION);
     config.extend(fields(incoming, FLAT_SMTP));
     let mut result = Map::new();
     result.insert(provider.to_owned(), Value::Object(config));
     if let Some(smtp) = source.get("smtp").or_else(|| incoming.get("smtp")) {
-        check_security(smtp, "security")?;
+        check_security(smtp, "tls", "security")?;
         result.insert("smtp".into(), Value::Object(fields(smtp, CONNECTION)));
     }
     Ok(Value::Object(result))
@@ -174,6 +176,10 @@ mod tests {
             json!({"imap":{"host":"h","password":"p","smtp_security":"none"}}),
             json!({"imap":{"host":"h","password":"p"},"smtp":{"security":"tls"}}),
             json!({"imap":{"host":"h","password":"p","smtp":{"security":7}}}),
+            // `tls:false` next to a security says two things at once.
+            json!({"imap":{"host":"h","password":"p","tls":false,"security":"starttls"}}),
+            json!({"imap":{"host":"h","password":"p","smtp_tls":false,"smtp_security":"implicit"}}),
+            json!({"imap":{"host":"h","password":"p"},"smtp":{"tls":false,"security":"starttls"}}),
         ] {
             assert!(portable("imap", &bad).is_err(), "{bad}");
         }

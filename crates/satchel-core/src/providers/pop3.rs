@@ -290,6 +290,21 @@ impl Pop3Provider {
         Ok((session, listing))
     }
 
+    /// Ask the outgoing server whether it accepts these settings.
+    pub async fn test_smtp_connection(&self) -> Result<(), String> {
+        let smtp = &self.cfg()?.smtp;
+        let transport = super::smtp::smtp_transport(smtp, &smtp.from_address)?;
+        let connected = timeout(Self::op_timeout(), transport.test_connection())
+            .await
+            .map_err(|_| "smtp connection test timed out".to_string())?
+            .map_err(|err| format!("smtp connection test failed: {err}"))?;
+        if connected {
+            Ok(())
+        } else {
+            Err("SMTP server rejected the connection test".to_string())
+        }
+    }
+
     /// Connect and authenticate, then hang up. Used by account discovery to
     /// test a host/username combination without ingesting anything.
     pub async fn verify_credentials(&self) -> Result<(), String> {

@@ -40,6 +40,11 @@ impl MailSecurity {
     }
 }
 
+/// Message keys for a config that can never connect safely. Permanent: a
+/// queued send must fail at once, not retry until the settings are edited.
+pub const PLAINTEXT_REFUSED_KEY: &str = "backend.errors.mailPlaintextRefused";
+pub const CONTRADICTION_KEY: &str = "backend.errors.mailSecurityContradiction";
+
 /// Plaintext is acceptable only to this machine: nothing leaves the host.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim().trim_matches(['[', ']']);
@@ -57,9 +62,8 @@ pub fn reject_contradiction(
     security: Option<MailSecurity>,
 ) -> Result<(), String> {
     if tls == Some(false) && security.is_some() {
-        return Err(format!(
-            "{what} config sets tls=false and a connection security; remove one"
-        ));
+        tracing::warn!(what, "tls=false next to a connection security");
+        return Err(CONTRADICTION_KEY.to_string());
     }
     Ok(())
 }

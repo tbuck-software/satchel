@@ -240,7 +240,16 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         return Err(CommandError::new("backend.errors.accountPasswordRequired"));
     }
 
-    let autoconfig = fetch_autoconfig(domain, &email).await;
+    let pop3 = input
+        .protocol
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case("pop3"));
+    let autoconfig = fetch_autoconfig(
+        domain,
+        &email,
+        if pop3 { Wanted::Pop3 } else { Wanted::Imap },
+    )
+    .await;
     let usernames = username_candidates(
         input.username.as_deref(),
         &email,
@@ -264,11 +273,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
     }
     // POP3 takes a separate path: it has no folder list to discover, and the
     // resulting config uses a `pop3` block the provider factory keys on.
-    if input
-        .protocol
-        .as_deref()
-        .is_some_and(|value| value.eq_ignore_ascii_case("pop3"))
-    {
+    if pop3 {
         return discover_pop3_account(
             &input,
             &email,
@@ -863,7 +868,26 @@ fn dav_service(kind: &str, label: &str, value: Option<&(String, usize)>) -> Disc
     }
 }
 
-async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
+/// Which incoming protocol an autoconfig answer must describe to be taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Imap,
+    Pop3,
+    Any,
+}
+
+impl Autoconfig {
+    /// A POP3-only answer must not win an IMAP setup, nor the reverse.
+    fn answers(&self, wanted: Wanted) -> bool {
+        match wanted {
+            Wanted::Imap => !self.imap.is_empty(),
+            Wanted::Pop3 => !self.pop3.is_empty(),
+            Wanted::Any => !self.imap.is_empty() || !self.pop3.is_empty(),
+        }
+    }
+}
+
+async fn fetch_autoconfig(domain: &str, email: &str, wanted: Wanted) -> Autoconfig {
     let Ok(client) = satchel_core::utils::http::client_builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -902,7 +926,7 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
             }
             let body = response.text().await.ok()?;
             let parsed = parse_autoconfig_xml(&body);
-            (!parsed.imap.is_empty() || !parsed.pop3.is_empty()).then_some(parsed)
+            parsed.answers(wanted).then_some(parsed)
         });
     }
     while let Some(result) = attempts.next().await {
@@ -928,7 +952,7 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
         if response.status().is_success() {
             if let Ok(body) = response.text().await {
                 let parsed = parse_autoconfig_xml(&body);
-                if trusted_http_autoconfig(&parsed) {
+                if trusted_http_autoconfig(&parsed, wanted) {
                     return parsed;
                 }
             }
@@ -937,13 +961,13 @@ async fn fetch_autoconfig(domain: &str, email: &str) -> Autoconfig {
     Autoconfig::default()
 }
 
-fn trusted_http_autoconfig(config: &Autoconfig) -> bool {
+fn trusted_http_autoconfig(config: &Autoconfig, wanted: Wanted) -> bool {
     let trusted = |host: &str| {
         TRUSTED_HTTP_AUTOCONFIG_SUFFIXES
             .iter()
             .any(|suffix| host_matches_suffix(host, suffix))
     };
-    (!config.imap.is_empty() || !config.pop3.is_empty())
+    config.answers(wanted)
         && !config.smtp.is_empty()
         && config
             .imap
@@ -963,7 +987,9 @@ pub(crate) async fn managesieve_autoconfig(email: &str) -> Vec<SieveEndpoint> {
     let Ok((_, domain)) = split_email(email) else {
         return Vec::new();
     };
-    fetch_autoconfig(domain, email).await.managesieve
+    fetch_autoconfig(domain, email, Wanted::Any)
+        .await
+        .managesieve
 }
 
 fn host_matches_suffix(host: &str, suffix: &str) -> bool {
@@ -1410,6 +1436,26 @@ mod tests {
     }
 
     #[test]
+    fn an_autoconfig_answer_must_describe_the_requested_protocol() {
+        let pop3_only = parse_autoconfig_xml(
+            r#"<clientConfig><emailProvider>
+            <incomingServer type="pop3"><hostname>pop.example.org</hostname><port>995</port><socketType>SSL</socketType></incomingServer>
+            </emailProvider></clientConfig>"#,
+        );
+        assert!(pop3_only.answers(Wanted::Pop3));
+        assert!(
+            !pop3_only.answers(Wanted::Imap),
+            "a POP3-only answer cannot win an IMAP setup"
+        );
+        let imap_only = parse_autoconfig_xml(
+            r#"<clientConfig><emailProvider>
+            <incomingServer type="imap"><hostname>imap.example.org</hostname><port>993</port><socketType>SSL</socketType></incomingServer>
+            </emailProvider></clientConfig>"#,
+        );
+        assert!(imap_only.answers(Wanted::Imap) && !imap_only.answers(Wanted::Pop3));
+    }
+
+    #[test]
     fn a_stated_security_reaches_the_account_config_and_an_unstated_one_does_not() {
         let stated = MailCandidate {
             host: "127.0.0.1".into(),
@@ -1466,7 +1512,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!trusted_http_autoconfig(&config));
+        assert!(!trusted_http_autoconfig(&config, Wanted::Any));
     }
 
     #[test]
@@ -1605,7 +1651,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(trusted_http_autoconfig(&dogado));
+        assert!(trusted_http_autoconfig(&dogado, Wanted::Any));
 
         let attacker = Autoconfig {
             imap: vec![MailCandidate {
@@ -1620,7 +1666,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!trusted_http_autoconfig(&attacker));
+        assert!(!trusted_http_autoconfig(&attacker, Wanted::Any));
     }
 
     #[test]

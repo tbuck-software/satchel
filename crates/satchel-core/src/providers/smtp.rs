@@ -261,7 +261,7 @@ pub(crate) fn smtp_transport(
     } else {
         // The one door to plaintext, shared by sending and the connection test.
         if !super::security::is_loopback_host(&smtp.host) {
-            return Err("smtp plaintext is only allowed to a loopback host".to_string());
+            return Err(super::security::PLAINTEXT_REFUSED_KEY.to_string());
         }
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host)
             .port(smtp.port)
@@ -529,7 +529,9 @@ mod tests {
         let Err(error) = smtp_transport(&cfg, "anna@example.com") else {
             panic!("plaintext off loopback must be refused");
         };
-        assert!(error.contains("loopback"), "{error}");
+        assert_eq!(error, super::super::security::PLAINTEXT_REFUSED_KEY);
+        // The send path converts this with `?`: it must not read as a retryable blip.
+        assert!(crate::sync::errors::SyncError::from(error).is_permanent());
         cfg.host = "127.0.0.1".into();
         assert!(smtp_transport(&cfg, "anna@example.com").is_ok());
     }

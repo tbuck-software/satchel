@@ -376,6 +376,24 @@ describe('testing a hand-entered mail server', () => {
     }
   });
 
+  it('forgets the incoming security choice when the protocol is switched', async () => {
+    const wrapper = await openTheManualCard('imap');
+    try {
+      const incoming = () => wrapper.findAll('select')[0]!;
+      await incoming().setValue('starttls');
+      expect((incoming().element as HTMLSelectElement).value).toBe('starttls');
+      await wrapper.findAll('button').find((button) => button.text() === 'Change credentials')!.trigger('click');
+      await wrapper.vm.$nextTick();
+      await wrapper.findAll('button').find((button) => button.text() === 'POP3')!.trigger('click');
+      await wrapper.find('form').trigger('submit');
+      await settle();
+      await wrapper.vm.$nextTick();
+      expect((incoming().element as HTMLSelectElement).value).toBe('');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('names the class of failure rather than the Rust chain', async () => {
     backend.backendTestImapConnection.mockRejectedValue(
       new Error('imap: connect: tls handshake: invalid peer certificate: UnknownIssuer'),
