@@ -4,11 +4,16 @@ import { clearHits, countMatches, findInReader, MAX_HITS, paintHits, revealEleme
 export interface FindAttachment {
   id: string;
   name: string;
-  /** Reads the file's text; absent when only the name is searched. */
-  read?: () => Promise<string>;
-  /** A large download: read only when the user asks. */
-  onRequest?: boolean;
+  /** The message's server generation: text read under another one is not this file's. */
+  generation?: number | null;
+  /**
+   * Reads the file's text; absent when only the name is searched. `null` when
+   * that takes a download the user has not asked for.
+   */
+  read?: (download: boolean) => Promise<string | null>;
 }
+
+const textKey = (file: FindAttachment) => `${file.id}@${file.generation ?? ''}`;
 
 /** What a message's source says, independent of whether it is mounted. */
 export interface FindMessageText {
@@ -70,8 +75,10 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
   let epoch = 0;
   let inflight: Promise<void> | null = null;
   let dirty = false;
-  /** Attachment texts by id until `forgetFiles`, so each file is read once; '' while loading or after a failure. */
+  /** Attachment texts by `textKey` until `forgetFiles`, so each file is read once; '' while loading or after a failure. */
   let fileTexts = new Map<string, string>();
+  /** Files that need a download, and those the user then asked for. */
+  let withheld = new Set<string>();
   let requested = new Set<string>();
   let settling: ReturnType<typeof setTimeout> | null = null;
   /** Large files not yet asked for, and asked-for ones not yet searched. */
@@ -108,7 +115,7 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
 
   function attachmentMatches(file: FindAttachment): boolean {
     return countMatches({ text: file.name }, query.value) > 0
-      || countMatches({ text: fileTexts.get(file.id) ?? '' }, query.value) > 0;
+      || countMatches({ text: fileTexts.get(textKey(file)) ?? '' }, query.value) > 0;
   }
 
   let reading: string | null = null;
@@ -118,9 +125,9 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
   }
 
   function countLarger() {
-    const large = files().filter((file) => file.read && file.onRequest);
-    largerWaiting.value = large.filter((file) => !requested.has(file.id) && !fileTexts.has(file.id)).length;
-    largerPending.value = large.filter((file) => requested.has(file.id) && (!fileTexts.has(file.id) || reading === file.id)).length;
+    const keys = files().filter((file) => file.read).map(textKey).filter((key) => withheld.has(key));
+    largerWaiting.value = keys.filter((key) => !requested.has(key)).length;
+    largerPending.value = keys.filter((key) => requested.has(key) && (!fileTexts.has(key) || reading === key)).length;
   }
 
   /** Reads attachment texts one at a time, marking matches as they arrive. */
@@ -128,25 +135,33 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
     if (reading !== null) return;
     try {
       while (query.value.trim()) {
-        const file = files().find((candidate) => candidate.read && !fileTexts.has(candidate.id)
-          && (!candidate.onRequest || requested.has(candidate.id)));
+        const file = files().find((candidate) => candidate.read && !fileTexts.has(textKey(candidate))
+          && (!withheld.has(textKey(candidate)) || requested.has(textKey(candidate))));
         if (!file) return;
         const session = fileTexts;
-        reading = file.id;
-        session.set(file.id, '');
+        const key = textKey(file);
+        const asked = requested.has(key);
+        reading = key;
+        session.set(key, '');
         countLarger();
         try {
-          session.set(file.id, await file.read!());
+          const text = await file.read!(asked);
+          if (text === null) {
+            session.delete(key);
+            withheld.add(key);
+          } else {
+            session.set(key, text);
+          }
         } catch {
           // Offline or gone: the name is still searched. A file asked for is offered again.
-          if (file.onRequest) {
-            session.delete(file.id);
-            requested.delete(file.id);
+          if (asked) {
+            session.delete(key);
+            requested.delete(key);
           }
         }
         reading = null;
         countLarger();
-        if (session === fileTexts && countMatches({ text: session.get(file.id) ?? '' }, query.value) > 0) scheduleRefresh();
+        if (session === fileTexts && countMatches({ text: session.get(key) ?? '' }, query.value) > 0) scheduleRefresh();
       }
     } finally {
       reading = null;
@@ -162,7 +177,7 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
   }
 
   function searchLarger() {
-    for (const file of files()) if (file.onRequest) requested.add(file.id);
+    for (const key of files().map(textKey)) if (withheld.has(key)) requested.add(key);
     countLarger();
     void readAttachments();
   }
@@ -170,6 +185,7 @@ export function useReaderFind(root: Ref<HTMLElement | null>, source?: FindSource
   /** Another conversation: its files are read afresh. */
   function forgetFiles() {
     fileTexts = new Map();
+    withheld = new Set();
     requested = new Set();
   }
 

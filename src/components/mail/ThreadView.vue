@@ -58,8 +58,7 @@ import { useToast } from '@/composables/useToast';
 import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
 import { useReaderFind } from '@/composables/useReaderFind';
 import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
-import { attachmentBytes } from '@/utils/attachmentBytes';
-import { findReading } from '@/utils/attachmentText';
+import { FIND_AUTO_DOWNLOAD_MAX_BYTES, findTextOf, isTextMime } from '@/utils/attachmentText';
 import { shownAttachments } from '@/utils/messageAttachments';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
@@ -326,9 +325,13 @@ async function revealForFind(messageId: string) {
   for (const details of element.querySelectorAll<HTMLDetailsElement>('details.quote-part')) details.open = true;
 }
 
-async function attachmentText(id: string): Promise<string> {
-  const data = await attachmentActions.downloadAttachment(id);
-  return new TextDecoder().decode(await attachmentBytes(data));
+async function attachmentText(id: string, generation: number | null, download: boolean): Promise<string | null> {
+  const data = download
+    ? await attachmentActions.downloadAttachment(id)
+    : await attachmentActions.downloadAttachmentWithin(id, FIND_AUTO_DOWNLOAD_MAX_BYTES);
+  return findTextOf(data, generation, () => {
+    if (props.threadId) void messagesStore.refreshThread(props.threadId);
+  });
 }
 
 // Counted in the messages' own text, so folded and not yet mounted ones count too.
@@ -349,12 +352,14 @@ const find = useReaderFind(readingColumn, {
       html: message.bodyHtml,
       text: message.bodyText ?? '',
       attachments: shownAttachments(message).map((attachment) => {
-        const reading = findReading(attachment);
+        const generation = message.remoteUidValidity ?? null;
         return {
           id: attachment.id,
           name: attachment.filename,
-          read: reading ? () => attachmentText(attachment.id) : undefined,
-          onRequest: reading === 'onRequest',
+          generation,
+          read: isTextMime(attachment.contentType)
+            ? (download: boolean) => attachmentText(attachment.id, generation, download)
+            : undefined,
         };
       }),
     }));
@@ -362,7 +367,8 @@ const find = useReaderFind(readingColumn, {
   reveal: revealForFind,
 });
 watch(
-  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}:${message.attachments.length}`).join('|'),
+  () => messages.value.map((message) =>
+    `${message.id}:${message.remoteUidValidity}:${message.bodyLoaded}:${message.attachments.length}`).join('|'),
   () => find.refreshSource(),
 );
 const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);

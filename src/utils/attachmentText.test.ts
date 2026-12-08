@@ -1,19 +1,20 @@
-import { describe, expect, it } from 'vitest';
-import { findReading } from './attachmentText';
+import { describe, expect, it, vi } from 'vitest';
+import { findTextOf } from './attachmentText';
 
-describe('findReading', () => {
-  const log = { contentType: 'text/plain', size: 3_000_000, cachedPath: null };
+const file = (remote_uidvalidity: number) => ({
+  remote_uidvalidity, filename: 'log.txt', mime_type: 'text/plain', data_base64: btoa('needle'), cached_path: null,
+});
 
-  it('reads small or already local text files by itself', () => {
-    expect(findReading({ ...log, size: 12_000 })).toBe('auto');
-    expect(findReading({ ...log, cachedPath: '/cache/log.txt' })).toBe('auto');
+describe('findTextOf', () => {
+  it('takes the text only from the generation the message is in', async () => {
+    const stale = vi.fn();
+    await expect(findTextOf(file(7), 7, stale)).resolves.toBe('needle');
+    expect(stale).not.toHaveBeenCalled();
+    await expect(findTextOf(file(8), 7, stale)).resolves.toBe('');
+    expect(stale).toHaveBeenCalledOnce();
   });
 
-  it('asks before downloading a large one', () => {
-    expect(findReading(log)).toBe('onRequest');
-  });
-
-  it('leaves files the preview cannot show as text to their name', () => {
-    expect(findReading({ ...log, contentType: 'application/pdf' })).toBeNull();
+  it('passes on that the file still needs a download', async () => {
+    await expect(findTextOf(null, 7, vi.fn())).resolves.toBeNull();
   });
 });

@@ -1,6 +1,7 @@
-import type { Attachment } from '@/types/mail';
+import type { BackendDownloadAttachmentResult } from '@/types/messages';
+import { attachmentBytes } from './attachmentBytes';
 
-/** Larger text files that are not on disk are downloaded for Find only on request. */
+/** Above this, Find downloads a file only when asked. The backend enforces it. */
 export const FIND_AUTO_DOWNLOAD_MAX_BYTES = 1_000_000;
 
 /** The types Satchel's own attachment preview shows as text. */
@@ -10,12 +11,18 @@ export function isTextMime(mime: string): boolean {
 }
 
 /**
- * When Find reads a file's text: after typing, only on request, or never. The
- * preview has no size limit, so neither does a file asked for or already local.
+ * A fetched file's text for Find: `null` when it still needs a download the user
+ * has to ask for, '' when the bytes belong to another server generation.
  */
-export function findReading(
-  attachment: Pick<Attachment, 'contentType' | 'size' | 'cachedPath'>,
-): 'auto' | 'onRequest' | null {
-  if (!isTextMime(attachment.contentType)) return null;
-  return attachment.cachedPath || attachment.size <= FIND_AUTO_DOWNLOAD_MAX_BYTES ? 'auto' : 'onRequest';
+export async function findTextOf(
+  data: BackendDownloadAttachmentResult | null,
+  generation: number | null,
+  onStale: () => void,
+): Promise<string | null> {
+  if (!data) return null;
+  if ((data.remote_uidvalidity ?? null) !== generation) {
+    onStale();
+    return '';
+  }
+  return new TextDecoder().decode(await attachmentBytes(data));
 }

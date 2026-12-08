@@ -2610,6 +2610,15 @@ const handlers: Record<string, Handler> = {
       cached_path: null,
     };
   },
+  // The mock keeps nothing local, so every file counts as a download.
+  download_attachment_within: (payload) => {
+    const id = (input(payload).attachment_id as string | undefined) ?? '';
+    const size = Object.values(messages).flat().flatMap((message) => message.attachments)
+      .find((entry) => entry.id === id)?.size;
+    return size === undefined || size > (payload.maxRemoteBytes as number)
+      ? null
+      : handlers.download_attachment!(payload);
+  },
   export_message: () => null,
   get_message_source: (payload) => {
     const id = payload.messageId as string;

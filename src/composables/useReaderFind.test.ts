@@ -206,16 +206,17 @@ describe('useReaderFind', () => {
   });
 
   it('downloads large files only on request and finds a match far into one', async () => {
-    const far = vi.fn(async () => `${'x'.repeat(1_500_000)} needle`);
-    const gone = vi.fn(async (): Promise<string> => { throw new Error('offline'); });
+    // Without the user's say-so the backend withholds both.
+    const far = vi.fn(async (download: boolean) => (download ? `${'x'.repeat(1_500_000)} needle` : null));
+    const gone = vi.fn(async (download: boolean) => {
+      if (download) throw new Error('offline');
+      return null;
+    });
     const source: FindSource = {
       messages: async () => [{
         id: 'm',
         text: '',
-        attachments: [
-          { id: 'far', name: 'big.log', read: far, onRequest: true },
-          { id: 'gone', name: 'other.log', read: gone, onRequest: true },
-        ],
+        attachments: [{ id: 'far', name: 'big.log', read: far }, { id: 'gone', name: 'other.log', read: gone }],
       }],
       reveal: async () => {},
     };
@@ -223,9 +224,9 @@ describe('useReaderFind', () => {
     api.open();
     api.query.value = 'needle';
     await vi.waitFor(() => expect(api.largerWaiting.value).toBe(2));
-    // Past the settle delay: typing alone fetches nothing this large.
+    api.query.value = 'needl';
     await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(far).not.toHaveBeenCalled();
+    expect(far.mock.calls).toEqual([[false]]);
     expect(api.count.value).toBe(0);
 
     api.searchLarger();
@@ -234,6 +235,34 @@ describe('useReaderFind', () => {
     // The one that failed is offered again.
     await vi.waitFor(() => expect(api.largerPending.value).toBe(0));
     expect(api.largerWaiting.value).toBe(1);
+    api.close();
+  });
+
+  it('reads a file again when its message moves to another server generation', async () => {
+    let generation = 7;
+    const source: FindSource = {
+      messages: async () => {
+        const mine = generation;
+        return [{
+          id: 'm',
+          text: '',
+          attachments: [{
+            id: 'f', name: 'log.txt', generation: mine,
+            read: async () => (mine === 7 ? 'old needle' : 'replaced'),
+          }],
+        }];
+      },
+      reveal: async () => {},
+    };
+    const { api } = mountFind(source, { m: '' });
+    api.open();
+    api.query.value = 'needle';
+    await vi.waitFor(() => expect(api.count.value).toBe(1));
+
+    // Same message and part id, new UIDVALIDITY.
+    generation = 8;
+    api.refreshSource();
+    await vi.waitFor(() => expect(api.count.value).toBe(0));
     api.close();
   });
 });
