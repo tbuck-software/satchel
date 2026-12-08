@@ -4,7 +4,8 @@
 -- brings the server to it. `generation` counts the changes asked for, so a
 -- change made while a sync runs is not lost; `synced_generation` is the
 -- newest one a finished sync started from. `foreign_rules` is what the last
--- sync found that Satchel does not own.
+-- sync found that Satchel does not own. `confirmed_order` is the order of
+-- Satchel's copies (and of stopping rules ahead of them) the last sync left.
 CREATE TABLE IF NOT EXISTS provider_rule_accounts (
     account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     enabled INTEGER NOT NULL DEFAULT 0,
@@ -13,6 +14,7 @@ CREATE TABLE IF NOT EXISTS provider_rule_accounts (
     last_sync_at TEXT,
     last_error TEXT,
     foreign_rules TEXT NOT NULL DEFAULT '[]',
+    confirmed_order TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
 
@@ -24,7 +26,8 @@ CREATE TABLE IF NOT EXISTS provider_rule_accounts (
 -- sent, so only a new, matching rule is ever taken for it. `conflict` is
 -- `drifted` (the copy changed on the provider), `restore` (the person asked
 -- for Satchel's version back) or `unresolved` (more than one new rule matches
--- the attempt).
+-- the attempt) or `released` (the person stopped managing it here: no copy,
+-- and none until the rule is chosen anew).
 CREATE TABLE IF NOT EXISTS provider_rule_links (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     rule_id TEXT NOT NULL,

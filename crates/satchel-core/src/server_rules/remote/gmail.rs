@@ -1,11 +1,12 @@
 //! Satchel rules as Gmail filters (`users.settings.filters`).
 //!
 //! Gmail applies every filter that matches, in no order, and takes no "stop",
-//! and its criteria match words, `to` includes Bcc and a query searches the
-//! whole message. Satchel matches parts of the stored address, subject and
-//! body, so only a sender given as a full address says the same on both sides:
-//! every other condition keeps the rule local (ADR 0026). A rule that
-//! forwards stays local too.
+//! and its criteria match words (a sender's name or address on its own terms),
+//! `to` includes Bcc and a query searches the whole message. Only a sender
+//! given as a full address can be said at all; it never matches exactly as
+//! Satchel's substring does, so the person confirms that before choosing it
+//! ([`super::matches_on_provider_terms`]). Every other condition keeps the
+//! rule local (ADR 0026). A rule that forwards stays local too.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -104,7 +105,10 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
                 {
                     return Mapped::Local(LocalReason::Folder);
                 }
-                add.insert(folder.remote_id.clone());
+                // Archive is "not in the Inbox", never a label Gmail accepts.
+                if !folder.remote_id.eq_ignore_ascii_case("ARCHIVE") {
+                    add.insert(folder.remote_id.clone());
+                }
                 remove.insert("INBOX".into());
             }
             other => return Mapped::Local(LocalReason::Action(other.kind().to_string())),
@@ -154,20 +158,29 @@ pub(super) fn canonical(body: &Value) -> Value {
 pub fn parse_filters(body: &str) -> SyncResult<Vec<RemoteRule>> {
     let value: Value =
         serde_json::from_str(body).map_err(|err| format!("gmail filters parse failed: {err}"))?;
-    Ok(value["filter"]
-        .as_array()
-        .map(|filters| {
-            filters
-                .iter()
-                .filter_map(|filter| {
-                    Some(RemoteRule {
-                        id: filter["id"].as_str()?.to_string(),
-                        body: filter.clone(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default())
+    // Gmail leaves `filter` out when there are none; any other shape is not a list.
+    let filters = match &value["filter"] {
+        Value::Null if value.is_object() => return Ok(Vec::new()),
+        Value::Array(filters) => filters,
+        _ => {
+            return Err("gmail filters parse failed: no filter list"
+                .to_string()
+                .into())
+        }
+    };
+    let mut rules = Vec::new();
+    for filter in filters {
+        let Some(id) = filter["id"].as_str().filter(|id| !id.is_empty()) else {
+            return Err("gmail filters parse failed: a filter has no id"
+                .to_string()
+                .into());
+        };
+        rules.push(RemoteRule {
+            id: id.to_string(),
+            body: filter.clone(),
+        });
+    }
+    Ok(rules)
 }
 
 fn label_fact(id: &str, folders: &BTreeMap<String, FolderRef>) -> String {

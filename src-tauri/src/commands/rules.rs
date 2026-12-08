@@ -223,6 +223,11 @@ async fn upsert_rule_in(
     let trigger_config =
         serde_json::to_string(&input.trigger_config).map_err(|err| err.to_string())?;
     let actions = serde_json::to_string(&input.actions).map_err(|err| err.to_string())?;
+    let was_on: Option<i64> = sqlx::query_scalar("SELECT run_on_server FROM rules WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|err| err.to_string())?;
 
     sqlx::query(
         "INSERT INTO rules (id, name, description, is_active, priority, trigger_type, trigger_config, actions, account_id, run_on_server, last_triggered, trigger_count, created_at, updated_at)
@@ -254,6 +259,14 @@ async fn upsert_rule_in(
     .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
+    // Choosing the rule anew lifts a "stop managing" the person gave earlier.
+    if input.run_on_server && was_on != Some(1) {
+        sqlx::query("DELETE FROM provider_rule_links WHERE rule_id = ? AND conflict = 'released'")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
 
     Ok(RuleDto {
         id,
@@ -1308,6 +1321,49 @@ mod tests {
             0,
             "nothing writes tags any more"
         );
+    }
+
+    #[tokio::test]
+    async fn choosing_a_rule_for_the_provider_anew_lifts_a_stop_managing() {
+        let pool = seeded(&[]).await;
+        let queue = satchel_core::sync::queue::SyncQueue::new();
+        let input = |on: bool| super::UpsertRuleInput {
+            id: Some("r".into()),
+            name: "R".into(),
+            description: None,
+            trigger_type: "on_receive".into(),
+            trigger_config: serde_json::json!({"from_contains": "a@x.test"}),
+            actions: vec!["star".into()],
+            is_active: true,
+            priority: 0,
+            account_id: Some("acc".into()),
+            run_on_server: on,
+        };
+        super::upsert_rule_queued(&pool, &queue, input(true))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, conflict, updated_at) VALUES ('acc', 'r', 'released', '')")
+            .execute(&pool).await.unwrap();
+        let released = || {
+            count(
+                &pool,
+                "SELECT COUNT(*) FROM provider_rule_links WHERE conflict = 'released'",
+            )
+        };
+        // Saving the rule while it stays chosen does not lift it.
+        super::upsert_rule_queued(&pool, &queue, input(true))
+            .await
+            .unwrap();
+        assert_eq!(released().await, 1);
+        // Off, then on again: chosen anew.
+        super::upsert_rule_queued(&pool, &queue, input(false))
+            .await
+            .unwrap();
+        assert_eq!(released().await, 1);
+        super::upsert_rule_queued(&pool, &queue, input(true))
+            .await
+            .unwrap();
+        assert_eq!(released().await, 0);
     }
 
     #[test]

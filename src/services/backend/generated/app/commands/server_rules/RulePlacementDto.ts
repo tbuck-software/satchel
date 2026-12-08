@@ -34,4 +34,10 @@ export type RulePlacementDto = {
      * Why the rule cannot run on the server of such an account.
      */
     api_unsupported: LocalReasonDto | null;
+    /**
+     * The provider matches the rule on its own terms (Gmail's sender), so
+     * other mail can match than in Satchel: the person confirms that when
+     * choosing it, and the rule says so afterwards.
+     */
+    api_inexact: boolean;
 };

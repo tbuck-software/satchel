@@ -19,10 +19,10 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use super::store::{self, AccountState, Link};
-use super::store::{CONFLICT_DRIFTED, CONFLICT_RESTORE, CONFLICT_UNRESOLVED};
+use super::store::{CONFLICT_DRIFTED, CONFLICT_RELEASED, CONFLICT_RESTORE, CONFLICT_UNRESOLVED};
 use super::{
-    canonical, describe, error_key, map_rule, plan, ApiKind, ApiTarget, FolderRef, Mapped,
-    REMOTE_REJECTED, SCOPE_MISSING,
+    canonical, describe, error_key, map_rule, matches_on_provider_terms, plan, ApiKind, ApiTarget,
+    FolderRef, Mapped, REMOTE_REJECTED, SCOPE_MISSING,
 };
 use crate::providers::traits::{MailProvider, RemoteRule};
 use crate::server_rules::compiler::{LocalReason, RuleSpec};
@@ -226,6 +226,85 @@ fn sequence_of(rule: &RemoteRule) -> i64 {
     rule.body["sequence"].as_i64().unwrap_or(0)
 }
 
+fn enabled_or_owned(owned: &BTreeSet<&str>) -> bool {
+    !owned.is_empty()
+}
+
+/// What an attempt sent, in canonical form.
+fn attempt_sent(link: &Link) -> Value {
+    link.attempt_canonical
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn stops_processing(rule: &RemoteRule) -> bool {
+    rule.body["actions"]["stopProcessingRules"].as_bool() == Some(true)
+}
+
+/// The rules whose order decides which of them sees mail first: Satchel's
+/// copies, and any other rule that stops processing and runs before one of
+/// them, from first to last.
+fn order_that_matters(
+    sequences: &BTreeMap<String, i64>,
+    managed: &BTreeSet<String>,
+    stoppers: &BTreeSet<String>,
+) -> Vec<String> {
+    let last = managed
+        .iter()
+        .filter_map(|id| sequences.get(id))
+        .max()
+        .copied();
+    let mut order: Vec<(i64, String)> = sequences
+        .iter()
+        .filter(|(id, seq)| {
+            managed.contains(*id)
+                || (stoppers.contains(*id) && last.is_some_and(|last| **seq < last))
+        })
+        .map(|(id, seq)| (*seq, id.clone()))
+        .collect();
+    order.sort();
+    order.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Copies whose place among the confirmed order changed on the provider: a
+/// reorder that changes which rule sees mail first.
+fn reordered(
+    confirmed: &[String],
+    remote: &[RemoteRule],
+    links: &BTreeMap<String, Link>,
+) -> BTreeSet<String> {
+    let sequences: BTreeMap<&str, i64> = remote
+        .iter()
+        .map(|rule| (rule.id.as_str(), sequence_of(rule)))
+        .collect();
+    let kept: Vec<&str> = confirmed
+        .iter()
+        .map(String::as_str)
+        .filter(|id| sequences.contains_key(id))
+        .collect();
+    let mut now = kept.clone();
+    now.sort_by_key(|id| sequences[id]);
+    if now == kept {
+        return BTreeSet::new();
+    }
+    let managed: BTreeSet<&str> = links
+        .values()
+        .filter_map(|link| link.remote_id.as_deref())
+        .collect();
+    kept.iter()
+        .enumerate()
+        .filter(|(_, id)| managed.contains(**id))
+        .filter(|(place, id)| {
+            let before: BTreeSet<&str> = kept[..*place].iter().copied().collect();
+            let at = now.iter().position(|other| other == *id).unwrap_or(0);
+            let now_before: BTreeSet<&str> = now[..at].iter().copied().collect();
+            before != now_before
+        })
+        .map(|(_, id)| (*id).to_string())
+        .collect()
+}
+
 pub async fn reconcile(
     pool: &SqlitePool,
     account_id: &str,
@@ -247,6 +326,34 @@ pub async fn reconcile(
         .filter(|rule| rule.applies_to(account_id))
         .collect();
     let opted = store::opted_in_rule_ids(pool).await.map_err(db)?;
+    let mut links: BTreeMap<String, Link> = store::links(pool, account_id)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .map(|link| (link.rule_id.clone(), link))
+        .collect();
+    // A rule the person stopped managing here is not uploaded again until it
+    // is chosen anew; the marker goes once the rule is off or gone.
+    let active: BTreeSet<&str> = account_rules.iter().map(|rule| rule.id.as_str()).collect();
+    for rule_id in links
+        .iter()
+        .filter(|(id, link)| {
+            link.conflict.as_deref() == Some(CONFLICT_RELEASED)
+                && !(opted.contains(id.as_str()) && active.contains(id.as_str()))
+        })
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>()
+    {
+        store::delete_link(pool, account_id, &rule_id)
+            .await
+            .map_err(db)?;
+        links.remove(&rule_id);
+    }
+    let released: BTreeSet<String> = links
+        .iter()
+        .filter(|(_, link)| link.conflict.as_deref() == Some(CONFLICT_RELEASED))
+        .map(|(id, _)| id.clone())
+        .collect();
 
     // Listed in full before anything changes: a partial list would make
     // copies look gone and strangers look new.
@@ -263,7 +370,12 @@ pub async fn reconcile(
     let desired: Vec<Desired> = if enabled {
         let pairs: Vec<(&RuleSpec, bool)> = account_rules
             .iter()
-            .map(|rule| (rule, opted.contains(&rule.id)))
+            .map(|rule| {
+                (
+                    rule,
+                    opted.contains(&rule.id) && !released.contains(&rule.id),
+                )
+            })
             .collect();
         plan(&pairs, &target)
             .into_iter()
@@ -283,12 +395,11 @@ pub async fn reconcile(
 
     let remote_by_id: BTreeMap<&str, &RemoteRule> =
         remote.iter().map(|rule| (rule.id.as_str(), rule)).collect();
-    let mut links: BTreeMap<String, Link> = store::links(pool, account_id)
-        .await
-        .map_err(db)?
-        .into_iter()
-        .map(|link| (link.rule_id.clone(), link))
-        .collect();
+    let order_drifted = if kind == ApiKind::Graph {
+        reordered(&state.confirmed_order, &remote, &links)
+    } else {
+        BTreeSet::new()
+    };
     let mut deleted: BTreeSet<String> = BTreeSet::new();
     // The first refusal that does not stop the sync: the account shows it.
     let mut partial_error: Option<String> = None;
@@ -326,38 +437,53 @@ pub async fn reconcile(
 
     // A create whose answer was lost: only a rule that is new since the
     // attempt and says exactly what was sent can be it, and only if it is the
-    // single one.
+    // single one. Any other new rule leaves the question to the person, and
+    // an attempt that was left to them is never taken up again by itself.
+    let sent_by_attempt: Vec<(String, Value)> = links
+        .values()
+        .filter(|link| link.remote_id.is_none() && link.has_attempt())
+        .map(|link| (link.rule_id.clone(), attempt_sent(link)))
+        .collect();
     for rule_id in links.keys().cloned().collect::<Vec<_>>() {
         let Some(link) = links.get(&rule_id) else {
             continue;
         };
-        if link.remote_id.is_some() || !link.has_attempt() {
+        if link.remote_id.is_some()
+            || !link.has_attempt()
+            || link.conflict.as_deref() == Some(CONFLICT_UNRESOLVED)
+        {
             continue;
         }
         let before: BTreeSet<String> = link.attempt_ids().into_iter().collect();
-        let sent: Value = link
-            .attempt_canonical
-            .as_deref()
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or(Value::Null);
+        let sent = attempt_sent(link);
         let claimed: BTreeSet<&str> = links
             .values()
             .filter_map(|other| other.remote_id.as_deref())
             .collect();
-        let candidates: Vec<&RemoteRule> = remote
+        // New since the attempt, not somebody else's copy, and not what
+        // another pending attempt of ours sent.
+        let new: Vec<&RemoteRule> = remote
             .iter()
             .filter(|rule| {
+                let body = canonical(kind, &rule.body);
                 !before.contains(&rule.id)
                     && !claimed.contains(rule.id.as_str())
                     && !deleted.contains(&rule.id)
-                    && canonical(kind, &rule.body) == sent
+                    && (body == sent
+                        || !sent_by_attempt
+                            .iter()
+                            .any(|(other, other_sent)| other != &rule_id && other_sent == &body))
             })
             .collect();
-        let found = match candidates.as_slice() {
+        let matching: Vec<&&RemoteRule> = new
+            .iter()
+            .filter(|rule| canonical(kind, &rule.body) == sent)
+            .collect();
+        let found = match matching.as_slice() {
             [one] => Some((one.id.clone(), fingerprint(kind, &one.body))),
             _ => None,
         };
-        let ambiguous = candidates.len() > 1;
+        let undecided = found.is_none() && !new.is_empty();
         let Some(link) = links.get_mut(&rule_id) else {
             continue;
         };
@@ -368,7 +494,7 @@ pub async fn reconcile(
                 link.end_attempt();
                 link.conflict = None;
             }
-            None if ambiguous => link.conflict = Some(CONFLICT_UNRESOLVED.into()),
+            None if undecided => link.conflict = Some(CONFLICT_UNRESOLVED.into()),
             None => {
                 link.end_attempt();
                 link.conflict = None;
@@ -390,17 +516,25 @@ pub async fn reconcile(
         let Some(link) = links.get_mut(&rule_id) else {
             continue;
         };
-        if link.conflict.as_deref() == Some(CONFLICT_UNRESOLVED) {
-            continue;
-        }
-        if link.conflict.as_deref() == Some(CONFLICT_DRIFTED) {
-            store::delete_link(pool, account_id, &rule_id)
-                .await
-                .map_err(db)?;
-            links.remove(&rule_id);
+        if matches!(
+            link.conflict.as_deref(),
+            Some(CONFLICT_UNRESOLVED | CONFLICT_DRIFTED | CONFLICT_RELEASED)
+        ) {
+            // The person decides about these; nothing is removed meanwhile.
             continue;
         }
         if let Some(remote_id) = link.remote_id.clone() {
+            // The body fetched for this sync, not what was written long ago:
+            // a copy edited since is no longer Satchel's to delete.
+            let actual = remote_by_id
+                .get(remote_id.as_str())
+                .map(|rule| fingerprint(kind, &rule.body));
+            if actual.as_deref().is_some_and(|fp| fp != link.fingerprint) {
+                link.conflict = Some(CONFLICT_DRIFTED.into());
+                link.last_error = None;
+                store::save_link(pool, link).await.map_err(db)?;
+                continue;
+            }
             match remove_copy(pool, api, link, &remote_id).await? {
                 Removal::Gone => {
                     deleted.insert(remote_id);
@@ -420,9 +554,15 @@ pub async fn reconcile(
 
     // Outlook runs rules in `sequence` order: ours follow local priority, so
     // a copy out of order is made again after the ones before it.
-    let mut highest = super::graph::max_sequence(&remote);
     let mut last_sequence = 0_i64;
-    let mut known: Vec<String> = remote.iter().map(|rule| rule.id.clone()).collect();
+    // Where each rule stands once this sync is done, for the confirmed order.
+    let mut final_sequence: BTreeMap<String, i64> = remote
+        .iter()
+        .map(|rule| (rule.id.clone(), sequence_of(rule)))
+        .collect();
+    for id in &deleted {
+        final_sequence.remove(id);
+    }
     for item in &desired {
         let mut link = links
             .remove(&item.rule_id)
@@ -447,6 +587,19 @@ pub async fn reconcile(
                     links.insert(item.rule_id.clone(), link);
                     continue;
                 }
+            } else if link.conflict.as_deref() == Some(CONFLICT_DRIFTED) {
+                // Stays until the person decides, even if it reads the same
+                // again: it may be the order that changed.
+                links.insert(item.rule_id.clone(), link);
+                continue;
+            } else if order_drifted.contains(&remote_id) {
+                // Another rule now sees mail before this one, or the other way
+                // round: not the order Satchel confirmed.
+                link.conflict = Some(CONFLICT_DRIFTED.into());
+                link.last_error = None;
+                store::save_link(pool, &link).await.map_err(db)?;
+                links.insert(item.rule_id.clone(), link);
+                continue;
             } else if link.conflict.is_some() {
                 link.conflict = None;
             }
@@ -478,27 +631,36 @@ pub async fn reconcile(
             }
         }
 
+        // The ids that are there right now: a rule made by somebody else after
+        // the sync began must not look like the one made here.
+        let fresh = match api.list().await {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                links.insert(item.rule_id.clone(), link);
+                return settle(pool, &mut state, generation, error).await;
+            }
+        };
         let mut body = item.body.clone();
         let mut sequence = 0;
         if kind == ApiKind::Graph {
-            sequence = highest.max(last_sequence) + 1;
+            sequence = super::graph::max_sequence(&fresh).max(last_sequence) + 1;
             body["sequence"] = Value::from(sequence);
         }
         // Recorded before the request: if the answer is lost, the next sync
         // can tell a rule that is new since from one that was already there.
+        let known: Vec<String> = fresh.iter().map(|rule| rule.id.clone()).collect();
         link.begin_attempt(&known, &item.canonical);
         link.fingerprint.clear();
         link.last_error = None;
         store::save_link(pool, &link).await.map_err(db)?;
         match api.create(&body).await {
             Ok(remote_id) if super::safe_id(&remote_id) => {
-                known.push(remote_id.clone());
                 link.remote_id = Some(remote_id);
                 link.fingerprint = item.fingerprint.clone();
                 link.end_attempt();
                 link.conflict = None;
                 store::save_link(pool, &link).await.map_err(db)?;
-                highest = highest.max(sequence);
+                final_sequence.insert(link.remote_id.clone().unwrap_or_default(), sequence);
                 last_sequence = last_sequence.max(sequence);
             }
             Ok(_) => {
@@ -514,10 +676,11 @@ pub async fn reconcile(
                 return settle(pool, &mut state, generation, error).await;
             }
             Err(error) if is_rejected(&error) => {
-                // Refused: nothing was created.
+                // Refused: nothing was created. The account shows it.
                 link.end_attempt();
                 link.last_error = Some(error_key(&error));
                 store::save_link(pool, &link).await.map_err(db)?;
+                partial_error.get_or_insert(error_key(&error));
             }
             Err(error) => {
                 link.last_error = Some(error_key(&error));
@@ -542,6 +705,18 @@ pub async fn reconcile(
     } else {
         Vec::new()
     };
+    final_sequence.retain(|id, _| !deleted.contains(id));
+    state.confirmed_order = if kind == ApiKind::Graph && enabled_or_owned(&owned) {
+        let stoppers: BTreeSet<String> = remote
+            .iter()
+            .filter(|rule| stops_processing(rule) && !owned.contains(rule.id.as_str()))
+            .map(|rule| rule.id.clone())
+            .collect();
+        let managed: BTreeSet<String> = owned.iter().map(|id| id.to_string()).collect();
+        order_that_matters(&final_sequence, &managed, &stoppers)
+    } else {
+        Vec::new()
+    };
     state.last_error = partial_error.filter(|key| !key.is_empty());
     state.last_sync_at = Some(chrono::Utc::now().to_rfc3339());
     state.synced_generation = generation;
@@ -562,6 +737,9 @@ pub struct ApiRulePlacement {
     pub placement: RulePlacement,
     /// Some enabled API account is in the rule's scope.
     pub eligible: bool,
+    /// The provider matches this rule on its own terms (Gmail's sender), so
+    /// other mail can match than in Satchel.
+    pub inexact: bool,
     /// Why the rule cannot run on the server, when it cannot on one of them
     /// (the rule on its own, whether or not the person chose it).
     pub unsupported: Option<LocalReason>,
@@ -576,6 +754,11 @@ pub fn placements(
     accounts: &[AccountContext],
 ) -> Vec<ApiRulePlacement> {
     let enabled: Vec<&AccountContext> = accounts.iter().filter(|ctx| ctx.state.enabled).collect();
+    fn released_on(ctx: &AccountContext, rule_id: &str) -> bool {
+        ctx.links.iter().any(|link| {
+            link.rule_id == rule_id && link.conflict.as_deref() == Some(CONFLICT_RELEASED)
+        })
+    }
     fn target(ctx: &AccountContext) -> ApiTarget<'_> {
         ApiTarget {
             kind: ctx.kind,
@@ -590,7 +773,12 @@ pub fn placements(
             let pairs: Vec<(&RuleSpec, bool)> = rules
                 .iter()
                 .filter(|rule| rule.applies_to(&ctx.state.account_id))
-                .map(|rule| (rule, opted.contains(&rule.id)))
+                .map(|rule| {
+                    (
+                        rule,
+                        opted.contains(&rule.id) && !released_on(ctx, &rule.id),
+                    )
+                })
                 .collect();
             plan(&pairs, &target(ctx)).into_iter().collect()
         })
@@ -609,11 +797,26 @@ pub fn placements(
                         Mapped::Remote(_) => None,
                     });
             let chosen = opted.contains(&rule.id);
-            let scope: Vec<usize> = if chosen { in_scope.clone() } else { Vec::new() };
-            let local_reason: Option<LocalReason> =
-                scope.iter().find_map(|&i| match plans[i].get(&rule.id) {
+            // Not on an account where the person stopped managing it.
+            let scope: Vec<usize> = if chosen {
+                in_scope
+                    .iter()
+                    .copied()
+                    .filter(|&i| !released_on(enabled[i], &rule.id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let released_somewhere = chosen && scope.len() < in_scope.len();
+            let local_reason: Option<LocalReason> = scope
+                .iter()
+                .find_map(|&i| match plans[i].get(&rule.id) {
                     Some(Mapped::Local(reason)) => Some(reason.clone()),
                     _ => None,
+                })
+                .or_else(|| {
+                    (released_somewhere && scope.is_empty())
+                        .then(|| LocalReason::Condition("released".into()))
                 });
             let server_account_ids: Vec<String> = scope
                 .iter()
@@ -659,7 +862,11 @@ pub fn placements(
                     })
                     .collect()
             };
+            let inexact = in_scope
+                .iter()
+                .any(|&i| matches_on_provider_terms(rule, &target(enabled[i])));
             ApiRulePlacement {
+                inexact,
                 placement: RulePlacement {
                     rule_id: rule.id.clone(),
                     server_account_ids,

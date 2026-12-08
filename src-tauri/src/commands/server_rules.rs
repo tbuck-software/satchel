@@ -100,6 +100,10 @@ pub struct RulePlacementDto {
     pub api_eligible: bool,
     /// Why the rule cannot run on the server of such an account.
     pub api_unsupported: Option<LocalReasonDto>,
+    /// The provider matches the rule on its own terms (Gmail's sender), so
+    /// other mail can match than in Satchel: the person confirms that when
+    /// choosing it, and the rule says so afterwards.
+    pub api_inexact: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -367,13 +371,17 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
     let api = api_overview(pool, &rules).await?;
     let mut errors = api.errors;
     let mut conflicts = api.conflicts;
-    let facts: std::collections::HashMap<String, (bool, Option<LocalReasonDto>)> = api
+    let facts: std::collections::HashMap<String, (bool, Option<LocalReasonDto>, bool)> = api
         .placements
         .iter()
         .map(|placed| {
             (
                 placed.placement.rule_id.clone(),
-                (placed.eligible, placed.unsupported.clone().map(reason_dto)),
+                (
+                    placed.eligible,
+                    placed.unsupported.clone().map(reason_dto),
+                    placed.inexact,
+                ),
             )
         })
         .collect();
@@ -387,13 +395,14 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
     )
     .into_iter()
     .map(|placement| {
-        let (api_eligible, api_unsupported) =
+        let (api_eligible, api_unsupported, api_inexact) =
             facts.get(&placement.rule_id).cloned().unwrap_or_default();
         RulePlacementDto {
             errors: errors.remove(&placement.rule_id).unwrap_or_default(),
             conflicts: conflicts.remove(&placement.rule_id).unwrap_or_default(),
             api_eligible,
             api_unsupported,
+            api_inexact,
             rule_id: placement.rule_id,
             server_account_ids: placement.server_account_ids,
             local_reason: placement.local_reason.map(reason_dto),
@@ -673,7 +682,10 @@ async fn api_overview(
                 } else {
                     "drifted"
                 };
-                if conflict != api_store::CONFLICT_RESTORE {
+                if !matches!(
+                    conflict.as_str(),
+                    api_store::CONFLICT_RESTORE | api_store::CONFLICT_RELEASED
+                ) {
                     conflicts
                         .entry(link.rule_id.clone())
                         .or_default()

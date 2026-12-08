@@ -354,7 +354,10 @@ fn the_shared_mapping_cases_hold() {
         };
         let name = case["name"].as_str().unwrap();
         match (map_rule(&spec, &target), case["expect"]["kind"].as_str()) {
-            (Mapped::Remote(_), Some("server")) => {}
+            (Mapped::Remote(_), Some("server")) => {
+                let inexact = case["expect"]["inexact"].as_bool().unwrap_or(false);
+                assert_eq!(matches_on_provider_terms(&spec, &target), inexact, "{name}");
+            }
             (Mapped::Local(reason), Some("local")) => {
                 assert_eq!(
                     reason_json(&reason),
@@ -432,4 +435,44 @@ fn sender_values_are_disjoint_only_when_no_address_can_hold_both() {
     // Satchel matches parts of the address: "ba@x.test" contains "a@x.test".
     assert!(may_overlap(&a, &tail));
     assert!(may_overlap(&a, &subject));
+}
+
+#[test]
+fn a_gmail_archive_move_only_leaves_the_inbox() {
+    let cases: Value = serde_json::from_str(CASES).unwrap();
+    let folders = case_folders(&cases);
+    let spec = case_rule(
+        "r1",
+        "on_receive",
+        &json!({"from_contains": "a@x.test"}),
+        &json!(["move_to_folder:@archive"]),
+    );
+    let target = ApiTarget {
+        kind: ApiKind::Gmail,
+        account_id: "acc",
+        folders: &folders,
+    };
+    let Mapped::Remote(body) = map_rule(&spec, &target) else {
+        panic!("not mapped");
+    };
+    assert_eq!(body["action"], json!({"removeLabelIds": ["INBOX"]}));
+}
+
+#[test]
+fn a_page_that_is_not_a_list_is_refused_rather_than_read_as_no_rules() {
+    let mut rules = Vec::new();
+    assert!(graph::parse_rules("{}", &mut rules).is_err());
+    assert!(graph::parse_rules(r#"{"value": [{"displayName": "x"}]}"#, &mut rules).is_err());
+    assert!(graph::parse_rules(r#"{"value": "no"}"#, &mut rules).is_err());
+    assert!(graph::parse_rules(r#"{"value": []}"#, &mut Vec::new()).is_ok());
+    assert!(gmail::parse_filters("[]").is_err());
+    assert!(gmail::parse_filters(r#"{"filter": [{"criteria": {}}]}"#).is_err());
+    assert!(gmail::parse_filters(r#"{"filter": "x"}"#).is_err());
+    assert!(gmail::parse_filters("{}").unwrap().is_empty());
+    assert_eq!(
+        gmail::parse_filters(r#"{"filter": [{"id": "a"}]}"#)
+            .unwrap()
+            .len(),
+        1
+    );
 }

@@ -54,6 +54,51 @@ impl PendingFlagLocks {
     }
 }
 
+/// Gmail lists every label of a message at once, but each label is ingested as
+/// its own copy and only the first one is new. Whether the mail owes the local
+/// rules a look is decided from all of its labels, so a second label added by
+/// a filter does not hide it.
+fn gmail_labels_exclude(provider_kind: &str, labels: &[String]) -> bool {
+    provider_kind == "gmail"
+        && labels
+            .iter()
+            .any(|label| matches!(label.as_str(), "SENT" | "DRAFT" | "SPAM" | "TRASH"))
+}
+
+fn gmail_labels_include_inbox(provider_kind: &str, labels: &[String]) -> bool {
+    provider_kind == "gmail" && labels.iter().any(|label| label == "INBOX")
+}
+
+/// Whether a rule that runs at the provider files this mail into the folder
+/// it was found in, or (Gmail) into any label it carries.
+async fn server_rule_files_mail(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    provider_kind: &str,
+    account_id: &str,
+    folder_id: &str,
+    message: &crate::providers::traits::MessageEnvelope,
+) -> Result<bool, String> {
+    let store = satchel_core::server_rules::remote::store::rule_files_into;
+    if store(tx, account_id, folder_id)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(true);
+    }
+    if provider_kind != "gmail" {
+        return Ok(false);
+    }
+    for label in &message.mailbox_ids {
+        if satchel_core::server_rules::remote::store::rule_files_into_remote(tx, account_id, label)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn upsert_provider_message(
     app: Option<&AppHandle>,
     pool: &SqlitePool,
@@ -1283,12 +1328,11 @@ async fn persist_provider_message(
                     .bind(&message_id).bind(&thread_id).bind(account_id).bind(&now)
                     .execute(&mut **tx).await.map_err(|error| error.to_string())?;
         } else if !matches!(folder_type, "sent" | "drafts" | "spam" | "trash")
+            && !gmail_labels_exclude(provider_kind, &message.mailbox_ids)
             && (satchel_core::rules::has_filed_mark(&message.satchel_marks)
-                || satchel_core::server_rules::remote::store::rule_files_into(
-                    tx, account_id, folder_id,
-                )
-                .await
-                .map_err(|error| error.to_string())?)
+                || gmail_labels_include_inbox(provider_kind, &message.mailbox_ids)
+                || server_rule_files_mail(tx, provider_kind, account_id, folder_id, message)
+                    .await?)
         {
             // Satchel's server script filed it away from the Inbox. The
             // rules that run only here have not seen it yet; the ones the
@@ -3028,6 +3072,75 @@ mod tests {
         .await
         .unwrap();
         tx.commit().await.unwrap();
+    }
+
+    async fn persist_gmail_copy(pool: &sqlx::SqlitePool, folder: &str, message: &MessageEnvelope) {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        super::persist_provider_message(
+            &mut tx,
+            "gmail",
+            "account",
+            "account@example.com",
+            "Account",
+            folder,
+            folder,
+            "custom",
+            message,
+            None,
+            &super::PendingFlagLocks::default(),
+            Some("2026-01-01T00:00:00Z"),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_gmail_label_does_not_hide_mail_a_provider_rule_filed() {
+        let pool = ingest_pool().await;
+        // A filter of somebody else applies Label_1; Satchel's filter files into Label_2.
+        for (id, remote) in [("l1", "Label_1"), ("l2", "Label_2")] {
+            sqlx::query(
+                "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+                 VALUES (?, 'account', ?, ?, 'custom', ?, '', '')",
+            )
+            .bind(id).bind(remote).bind(remote).bind(remote)
+            .execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, run_on_server, created_at, updated_at) VALUES ('mover', 'Bills', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"move_to_folder:l2\"]', 1, 2, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO rules (id, name, trigger_type, trigger_config, actions, is_active, priority, created_at, updated_at) VALUES ('prio', 'Prioritise', 'on_receive', '{\"from_contains\":\"billing@shop.test\"}', '[\"set_priority:2\"]', 1, 1, '', '')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, updated_at) VALUES ('account', 'mover', 'remote-1', 'fp', '')")
+            .execute(&pool).await.unwrap();
+        let mut message = envelope("both-labels");
+        message.from_address = "billing@shop.test".into();
+        message.date_rfc3339 = "2026-01-02T03:00:00Z".into();
+        message.mailbox_ids = vec!["Label_1".into(), "Label_2".into()];
+        message.message_id_header = Some("<both-labels@shop.test>".into());
+        // The copy in the other label arrives first; the filed one second.
+        persist_gmail_copy(&pool, "l1", &message).await;
+        persist_gmail_copy(&pool, "l2", &message).await;
+        let pending: Vec<String> =
+            sqlx::query_scalar("SELECT message_id FROM ingest_effects WHERE run_rules = 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            pending.len(),
+            1,
+            "once per logical message, from the first delivery"
+        );
+        super::replay_ingest_effects(&pool, "account")
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM threads WHERE priority = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]

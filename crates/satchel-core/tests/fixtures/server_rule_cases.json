@@ -14,6 +14,11 @@
    "INBOX",
    "inbox",
    "Inbox"
+  ],
+  "@archive": [
+   "ARCHIVE",
+   "archive",
+   "Archive"
   ]
  },
  "mapping": [
@@ -28,7 +33,8 @@
     "move_to_folder:@bills"
    ],
    "expect": {
-    "kind": "server"
+    "kind": "server",
+    "inexact": true
    }
   },
   {
@@ -197,7 +203,8 @@
     "move_to_folder:@bills"
    ],
    "expect": {
-    "kind": "server"
+    "kind": "server",
+    "inexact": false
    }
   },
   {
@@ -400,7 +407,8 @@
     "star"
    ],
    "expect": {
-    "kind": "server"
+    "kind": "server",
+    "inexact": true
    }
   },
   {
@@ -413,7 +421,8 @@
     "mark_read"
    ],
    "expect": {
-    "kind": "server"
+    "kind": "server",
+    "inexact": false
    }
   },
   {
@@ -426,7 +435,8 @@
     "mark_read"
    ],
    "expect": {
-    "kind": "server"
+    "kind": "server",
+    "inexact": false
    }
   },
   {
@@ -480,6 +490,110 @@
      "kind": "action",
      "detail": "star"
     }
+   }
+  },
+  {
+   "name": "gmail: an address that is only a part of others (suffix) is still chosen on Gmail's terms",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "ing@shop.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "server",
+    "inexact": true
+   }
+  },
+  {
+   "name": "gmail: a plus address is chosen on Gmail's terms",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "billing+news@shop.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "server",
+    "inexact": true
+   }
+  },
+  {
+   "name": "gmail: another letter case is chosen on Gmail's terms",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "Billing@Shop.Test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "server",
+    "inexact": true
+   }
+  },
+  {
+   "name": "gmail: a display name that looks like an address is not a sender address",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "Billing Team <billing@shop.test>"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "substring"
+    }
+   }
+  },
+  {
+   "name": "gmail: a quoted display name has no faithful form",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "\"Billing\" <billing@shop.test>"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "characters"
+    }
+   }
+  },
+  {
+   "name": "gmail: moving to Archive only leaves the Inbox",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "move_to_folder:@archive"
+   ],
+   "expect": {
+    "kind": "server",
+    "inexact": true
+   }
+  },
+  {
+   "name": "outlook: a plus address is as before",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "billing+news@shop.test"
+   },
+   "actions": [
+    "mark_read"
+   ],
+   "expect": {
+    "kind": "server",
+    "inexact": false
    }
   }
  ],

@@ -154,17 +154,27 @@ pub(super) fn canonical(body: &Value) -> Value {
     })
 }
 
-/// Read one page of rules into `rules`; returns the next page's URL.
+/// Read one page of rules into `rules`; returns the next page's URL. A page
+/// without a `value` list, or with a rule without an id, is refused: an
+/// empty reading would pass for "no rules there".
 pub fn parse_rules(body: &str, rules: &mut Vec<RemoteRule>) -> SyncResult<Option<String>> {
     let value: Value =
         serde_json::from_str(body).map_err(|err| format!("outlook rules parse failed: {err}"))?;
-    for rule in value["value"].as_array().into_iter().flatten() {
-        if let Some(id) = rule["id"].as_str() {
-            rules.push(RemoteRule {
-                id: id.to_string(),
-                body: rule.clone(),
-            });
-        }
+    let Some(page) = value["value"].as_array() else {
+        return Err("outlook rules parse failed: the page has no value list"
+            .to_string()
+            .into());
+    };
+    for rule in page {
+        let Some(id) = rule["id"].as_str().filter(|id| !id.is_empty()) else {
+            return Err("outlook rules parse failed: a rule has no id"
+                .to_string()
+                .into());
+        };
+        rules.push(RemoteRule {
+            id: id.to_string(),
+            body: rule.clone(),
+        });
     }
     Ok(value["@odata.nextLink"].as_str().map(str::to_string))
 }

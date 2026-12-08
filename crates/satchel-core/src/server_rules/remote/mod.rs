@@ -151,6 +151,14 @@ pub fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     }
 }
 
+/// Whether the provider would run `rule` on its own matching terms: Gmail's
+/// `from` matches a sender's name or address by words, never the way Satchel's
+/// substring match does, so other mail can match there. Shown to the person
+/// before they choose it, and on the rule afterwards.
+pub fn matches_on_provider_terms(rule: &RuleSpec, target: &ApiTarget<'_>) -> bool {
+    target.kind == ApiKind::Gmail && matches!(map_rule(rule, target), Mapped::Remote(_))
+}
+
 /// A condition or action of a server rule, as shown in the list of rules
 /// Satchel did not create.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

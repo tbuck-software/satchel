@@ -16,6 +16,10 @@ pub struct AccountState {
     /// A message key.
     pub last_error: Option<String>,
     pub foreign_rules: Vec<ForeignRule>,
+    /// Remote ids of Satchel's copies, and of other rules that stop
+    /// processing ahead of them, in the order the last sync left them
+    /// (Outlook). A different order on the provider is a drift.
+    pub confirmed_order: Vec<String>,
 }
 
 impl AccountState {
@@ -28,6 +32,7 @@ impl AccountState {
             last_sync_at: None,
             last_error: None,
             foreign_rules: Vec::new(),
+            confirmed_order: Vec::new(),
         }
     }
 }
@@ -41,6 +46,7 @@ struct AccountRow {
     last_sync_at: Option<String>,
     last_error: Option<String>,
     foreign_rules: String,
+    confirmed_order: String,
 }
 
 impl From<AccountRow> for AccountState {
@@ -53,12 +59,13 @@ impl From<AccountRow> for AccountState {
             last_sync_at: row.last_sync_at,
             last_error: row.last_error,
             foreign_rules: serde_json::from_str(&row.foreign_rules).unwrap_or_default(),
+            confirmed_order: serde_json::from_str(&row.confirmed_order).unwrap_or_default(),
         }
     }
 }
 
 const ACCOUNT_COLUMNS: &str = "account_id, enabled, generation, synced_generation, last_sync_at, \
-    last_error, foreign_rules";
+    last_error, foreign_rules, confirmed_order";
 
 pub async fn get_account(
     pool: &SqlitePool,
@@ -90,13 +97,14 @@ pub async fn save_sync_result(pool: &SqlitePool, state: &AccountState) -> Result
     sqlx::query(
         "UPDATE provider_rule_accounts
          SET synced_generation = MAX(synced_generation, ?), last_sync_at = ?, last_error = ?,
-             foreign_rules = ?, updated_at = ?
+             foreign_rules = ?, confirmed_order = ?, updated_at = ?
          WHERE account_id = ?",
     )
     .bind(state.synced_generation)
     .bind(&state.last_sync_at)
     .bind(&state.last_error)
     .bind(serde_json::to_string(&state.foreign_rules).unwrap_or_else(|_| "[]".into()))
+    .bind(serde_json::to_string(&state.confirmed_order).unwrap_or_else(|_| "[]".into()))
     .bind(chrono::Utc::now().to_rfc3339())
     .bind(&state.account_id)
     .execute(pool)
@@ -126,6 +134,9 @@ pub struct Link {
 pub const CONFLICT_DRIFTED: &str = "drifted";
 pub const CONFLICT_RESTORE: &str = "restore";
 pub const CONFLICT_UNRESOLVED: &str = "unresolved";
+/// The person stopped managing the rule on this account: no copy, and none is
+/// made until the rule is chosen anew.
+pub const CONFLICT_RELEASED: &str = "released";
 
 impl Link {
     pub fn new(account_id: &str, rule_id: &str) -> Self {
@@ -393,11 +404,18 @@ pub async fn resolve_conflict(
     }
     match resolution {
         Resolution::Release => {
-            sqlx::query("DELETE FROM provider_rule_links WHERE account_id = ? AND rule_id = ?")
-                .bind(account_id)
-                .bind(rule_id)
-                .execute(&mut *tx)
-                .await
+            sqlx::query(
+                "UPDATE provider_rule_links
+                 SET conflict = ?, remote_id = NULL, fingerprint = '', last_error = NULL,
+                     attempt_before = NULL, attempt_canonical = NULL, updated_at = ?
+                 WHERE account_id = ? AND rule_id = ?",
+            )
+            .bind(CONFLICT_RELEASED)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(account_id)
+            .bind(rule_id)
+            .execute(&mut *tx)
+            .await
         }
         Resolution::Restore => {
             sqlx::query(
@@ -441,4 +459,22 @@ pub async fn rule_files_into(
     .fetch_one(conn)
     .await?;
     Ok(found != 0)
+}
+
+/// [`rule_files_into`] for a folder known by its provider id (a Gmail label).
+pub async fn rule_files_into_remote(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let folder: Option<String> =
+        sqlx::query_scalar("SELECT id FROM folders WHERE account_id = ? AND remote_id = ? LIMIT 1")
+            .bind(account_id)
+            .bind(remote_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    match folder {
+        Some(folder) => rule_files_into(conn, account_id, &folder).await,
+        None => Ok(false),
+    }
 }

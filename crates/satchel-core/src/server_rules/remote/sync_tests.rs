@@ -16,6 +16,8 @@ struct FakeApi {
     list_error: Mutex<Option<SyncError>>,
     /// The next create takes effect but its answer is lost.
     lose_answer: Mutex<bool>,
+    /// A rule somebody else makes right after the first listing of a sync.
+    after_first_list: Mutex<Option<RemoteRule>>,
 }
 
 impl FakeApi {
@@ -65,7 +67,11 @@ impl ServerRuleApi for FakeApi {
         if let Some(error) = self.list_error.lock().unwrap().take() {
             return Err(error);
         }
-        Ok(self.rules.lock().unwrap().clone())
+        let seen = self.rules.lock().unwrap().clone();
+        if let Some(rule) = self.after_first_list.lock().unwrap().take() {
+            self.rules.lock().unwrap().push(rule);
+        }
+        Ok(seen)
     }
     async fn create(&self, body: &Value) -> SyncResult<String> {
         self.calls.lock().unwrap().push("create".into());
@@ -455,7 +461,9 @@ async fn two_new_matching_rules_are_unresolved_and_left_alone() {
             .unwrap()
     );
     run(&pool, &api).await.unwrap();
-    assert!(links(&pool).await.is_empty());
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_RELEASED));
+    assert!(link.remote_id.is_none() && !link.has_attempt());
     assert_eq!(api.ids().len(), 2);
 }
 
@@ -527,21 +535,284 @@ async fn an_outlook_rule_switched_off_or_broken_is_a_conflict_and_stopping_leave
         links(&pool).await[0].conflict.as_deref(),
         Some(store::CONFLICT_DRIFTED)
     );
-    // Put back by hand: no conflict any more.
+    // Put back by hand: it stays a conflict until the person decides, since
+    // it may be the order that changed.
     api.edit("F1", |body| body["hasError"] = json!(false));
     run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
-    assert!(links(&pool).await[0].conflict.is_none());
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+    assert_eq!(api.count("delete"), 0);
+}
 
-    // Edited again, then the person turns the section off: the changed rule
-    // is let go, not deleted.
+#[tokio::test]
+async fn turning_off_right_after_an_outlook_edit_keeps_the_edited_rule_and_reports_it() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+
+    // Edited in Outlook, and the section is turned off before any sync saw it.
     api.edit("F1", |body| {
         body["exceptions"] = json!({"subjectContains": ["x"]})
     });
-    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
     set_enabled(&pool, false).await;
     run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(api.count("delete"), 0, "the edit is not deleted");
     assert_eq!(api.ids(), ["F1"]);
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_DRIFTED));
+    assert!(link.holds_copy(), "cleanup is not complete");
+
+    // Another sync does not drop it either; letting go ends it.
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(links(&pool).await.len(), 1);
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(
+        store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Release)
+            .await
+            .unwrap()
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(api.ids(), ["F1"]);
+    assert!(!links(&pool).await[0].holds_copy());
+}
+
+#[tokio::test]
+async fn turning_off_right_after_a_gmail_edit_keeps_the_edited_filter() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    api.edit("F1", |body| {
+        body["action"]["addLabelIds"] = json!(["TRASH"])
+    });
+    set_enabled(&pool, false).await;
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("delete"), 0);
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+}
+
+#[tokio::test]
+async fn a_rule_made_by_somebody_else_during_the_sync_is_not_adopted_later() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    // Exactly what Satchel sends, made by hand after the sync read the list.
+    *api.after_first_list.lock().unwrap() = Some(RemoteRule {
+        id: "theirs".into(),
+        body: json!({"criteria": {"from": A}, "action": {"removeLabelIds": ["UNREAD"]}}),
+    });
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run(&pool, &api).await.is_err());
+    assert_eq!(links(&pool).await[0].attempt_ids(), ["theirs"]);
+
+    run(&pool, &api).await.unwrap();
+    assert_eq!(links(&pool).await[0].remote_id.as_deref(), Some("F1"));
+    set_enabled(&pool, false).await;
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.ids(), ["theirs"], "only its own copy was removed");
+}
+
+#[tokio::test]
+async fn an_unresolved_attempt_is_never_taken_up_again_by_a_later_sync() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run(&pool, &api).await.is_err());
+    api.seed(
+        "theirs",
+        json!({"criteria": {"from": A}, "action": {"removeLabelIds": ["UNREAD"]}}),
+    );
+    run(&pool, &api).await.unwrap();
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_UNRESOLVED)
+    );
+
+    // One of the two goes away: exactly one match is left, and still nobody adopts it.
+    api.rules.lock().unwrap().retain(|rule| rule.id != "theirs");
+    run(&pool, &api).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+    assert!(link.remote_id.is_none() && link.has_attempt());
+    assert_eq!(api.count("create"), 1);
+    assert_eq!(api.count("delete"), 0);
+}
+
+#[tokio::test]
+async fn a_new_rule_that_differs_from_the_lost_create_is_left_to_the_person() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run(&pool, &api).await.is_err());
+    // Edited in the provider before the retry.
+    api.edit("F1", |body| {
+        body["action"]["addLabelIds"] = json!(["TRASH"])
+    });
+
+    run(&pool, &api).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+    assert!(link.has_attempt(), "the attempt is kept");
+    assert_eq!(api.count("create"), 1, "no second copy");
+    assert_eq!(api.count("delete"), 0);
+
+    // Turning off does not call it clean.
+    set_enabled(&pool, false).await;
+    run(&pool, &api).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert!(link.holds_copy());
+    assert_eq!(api.ids(), ["F1"]);
+}
+
+#[tokio::test]
+async fn stopping_to_manage_a_copy_does_not_upload_the_rule_again_until_it_is_chosen_anew() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    api.edit("F1", |body| {
+        body["action"]["addLabelIds"] = json!(["TRASH"])
+    });
+    run(&pool, &api).await.unwrap();
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(
+        store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Release)
+            .await
+            .unwrap()
+    );
+    run(&pool, &api).await.unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 1, "not made again");
+    assert_eq!(api.ids(), ["F1"], "and the copy is left as it is");
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_RELEASED));
+    // It is not reported as running there.
+    let context = AccountContext {
+        state: account(&pool).await,
+        kind: ApiKind::Gmail,
+        folders: load_folders(&pool, "acc").await.unwrap(),
+        links: vec![link],
+    };
+    let rules = load_rules(&pool).await.unwrap();
+    let opted: BTreeSet<String> = ["r1".to_string()].into();
+    let placed = placements(&rules, &opted, &[context]);
+    assert!(placed[0].placement.server_account_ids.is_empty());
+
+    // Choosing it anew (off, then on) uploads it again.
+    sqlx::query("UPDATE rules SET run_on_server = 0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
     assert!(links(&pool).await.is_empty());
+    sqlx::query("UPDATE rules SET run_on_server = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+}
+
+#[tokio::test]
+async fn an_outlook_reorder_that_changes_which_rule_sees_mail_first_is_a_conflict() {
+    let pool = pool().await;
+    add_rule_at(&pool, "r1", 20, true, from(A), &["move_to_folder:f-bills"]).await;
+    add_rule_at(
+        &pool,
+        "r2",
+        10,
+        true,
+        from("b@x.test"),
+        &["move_to_folder:f-shops"],
+    )
+    .await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(links(&pool)
+        .await
+        .iter()
+        .all(|link| link.conflict.is_none()));
+    assert_eq!(api.count("create"), 2);
+
+    // Swapped in Outlook.
+    let (one, two) = (
+        api.body("F1")["sequence"].clone(),
+        api.body("F2")["sequence"].clone(),
+    );
+    api.edit("F1", |body| body["sequence"] = two.clone());
+    api.edit("F2", |body| body["sequence"] = one.clone());
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let links = links(&pool).await;
+    assert!(
+        links
+            .iter()
+            .all(|link| link.conflict.as_deref() == Some(store::CONFLICT_DRIFTED)),
+        "{links:?}"
+    );
+    assert_eq!(api.count("create"), 2, "nothing is made again");
+    assert_eq!(api.count("delete"), 0);
+}
+
+#[tokio::test]
+async fn a_stopping_rule_moved_ahead_of_ours_is_a_conflict() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    api.seed(
+        "stopper",
+        json!({"displayName": "Theirs", "sequence": 1, "conditions": {"subjectContains": ["x"]}, "actions": {"stopProcessingRules": true}}),
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(api.body("F1")["sequence"].as_i64().unwrap() > 1);
+    assert_eq!(account(&pool).await.confirmed_order, ["stopper", "F1"]);
+
+    // Moved behind ours: now ours sees the mail first.
+    api.edit("stopper", |body| body["sequence"] = json!(99));
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(
+        links(&pool).await[0].conflict.as_deref(),
+        Some(store::CONFLICT_DRIFTED)
+    );
+}
+
+#[tokio::test]
+async fn resequencing_by_satchel_itself_is_not_a_conflict() {
+    let pool = pool().await;
+    add_rule_at(&pool, "r1", 20, true, from(A), &["move_to_folder:f-bills"]).await;
+    add_rule_at(&pool, "r2", 10, true, from(A), &["move_to_folder:f-shops"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    sqlx::query("UPDATE rules SET priority = CASE id WHEN 'r1' THEN 10 ELSE 20 END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(links(&pool)
+        .await
+        .iter()
+        .all(|link| link.conflict.is_none()));
+    let created = api.count("create");
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(api.count("create"), created, "settled");
 }
 
 #[tokio::test]
@@ -578,6 +849,11 @@ async fn a_refused_rule_is_recorded_on_the_rule_and_the_sync_still_settles() {
     );
     let state = account(&pool).await;
     assert_eq!(state.synced_generation, state.generation);
+    assert_eq!(
+        state.last_error.as_deref(),
+        Some(REMOTE_REJECTED),
+        "the account does not read as Active with nothing uploaded"
+    );
 }
 
 #[tokio::test]
