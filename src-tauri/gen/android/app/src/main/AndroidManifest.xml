@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- On-time calendar reminders. Off by default from Android 14, where
+         reminders fall back to inexact alarms. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!--
       SPECIAL_USE rather than DATA_SYNC: since Android 15 a dataSync service may
       run six hours in any 24, after which the system stops it and refuses to
@@ -148,6 +151,10 @@
 
         <receiver
             android:name=".background.NotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".background.CalendarReminderReceiver"
             android:exported="false" />
 
         <receiver

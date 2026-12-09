@@ -1123,7 +1123,7 @@ async fn writes_compare_the_change_key_and_never_send_if_match() {
             .map(|request| (request.method.as_str(), request.target.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("GET", "/v1.0/me/events/evt-1?%24select=changeKey"),
+            ("GET", "/v1.0/me/events/evt-1?%24select=changeKey%2Cstart%2CisAllDay%2CoriginalStartTimeZone"),
             ("PATCH", "/v1.0/me/events/evt-1"),
         ]
     );
@@ -1931,6 +1931,86 @@ fn a_new_series_is_written_in_its_zone_with_its_reminder() {
     assert_eq!(off["isReminderOn"], false);
 }
 
+/// An all-day event written in a zone west of UTC, over its clock change, and
+/// read back the way Graph answers: converted to UTC.
+#[test]
+fn an_all_day_reminder_survives_a_round_trip_through_another_zone() {
+    use crate::calendar::reminders;
+    let zone: chrono_tz::Tz = "America/New_York".parse().unwrap();
+    let date: chrono::NaiveDate = "2026-03-09".parse().unwrap();
+    let midnight_utc = date.and_time(chrono::NaiveTime::MIN).and_utc();
+    let fields = EventFields {
+        title: "Offsite",
+        starts_at: midnight_utc,
+        ends_at: midnight_utc + chrono::Duration::days(1),
+        all_day: true,
+        reminder: Some(Some(2_340)),
+        zone: Some(zone),
+        ..Default::default()
+    };
+    let body = create_body(&fields, &[], "tx");
+    assert_eq!(
+        body["start"],
+        json!({ "dateTime": "2026-03-09T00:00:00", "timeZone": "America/New_York" })
+    );
+    let start = reminders::midnight(date, &zone).unwrap();
+    assert_eq!(start.to_rfc3339(), "2026-03-09T04:00:00+00:00");
+    let counted = body["reminderMinutesBeforeStart"].as_i64().unwrap();
+    assert_eq!(
+        counted,
+        reminders::all_day_to_provider(date, 2_340, start, &chrono::Local)
+    );
+
+    let answer: GraphEvent = serde_json::from_value(json!({
+        "id": "e4",
+        "subject": "Offsite",
+        "isAllDay": true,
+        "originalStartTimeZone": "Eastern Standard Time",
+        "start": { "dateTime": "2026-03-09T04:00:00.0000000", "timeZone": "UTC" },
+        "end": { "dateTime": "2026-03-10T04:00:00.0000000", "timeZone": "UTC" },
+        "isReminderOn": true,
+        "reminderMinutesBeforeStart": counted,
+    }))
+    .unwrap();
+    let mapped = map_event("acc", true, answer).unwrap();
+    assert_eq!(mapped.starts_at, "2026-03-09");
+    assert_eq!(mapped.ends_at, "2026-03-10");
+    assert_eq!(mapped.reminders_json.as_deref(), Some("[2340]"));
+
+    // A change of the reminder alone counts from the start Graph already has.
+    let current = Current {
+        change_key: None,
+        start: Some(GraphDateTime {
+            date_time: "2026-03-09T04:00:00.0000000".into(),
+            time_zone: Some("UTC".into()),
+        }),
+        is_all_day: true,
+        original_zone: Some("America/New_York".into()),
+    };
+    let patch = counted_by_graph(&json!({ "reminderMinutesBeforeStart": 900 }), &current);
+    assert_eq!(
+        patch["reminderMinutesBeforeStart"],
+        json!(reminders::all_day_to_provider(
+            date,
+            900,
+            start,
+            &chrono::Local
+        ))
+    );
+}
+
+/// East of UTC+12 the nearest midnight is the wrong day; the event's zone says
+/// which one was meant.
+#[test]
+fn an_all_day_date_follows_the_events_own_zone() {
+    let time = GraphDateTime {
+        date_time: "2026-12-08T11:00:00.0000000".into(),
+        time_zone: Some("UTC".into()),
+    };
+    let (date, _) = all_day_start(&time, Some("Pacific/Auckland")).unwrap();
+    assert_eq!(date.to_string(), "2026-12-09");
+}
+
 fn series_master_event() -> Value {
     let mut master = event(
         "master-1",
@@ -2137,4 +2217,64 @@ async fn deleting_one_occurrence_deletes_only_that_occurrence() {
         .iter()
         .any(|request| request.method == "DELETE" && request.target == "/v1.0/me/events/occ-1"));
     assert!(rows(&pool).await.is_empty());
+}
+
+/// Berlin's clocks go forward on 2026-03-29: a date-only move onto the 30th
+/// changes what Graph must count, though the editor sends no reminder.
+#[test]
+fn a_date_only_move_over_the_clock_change_keeps_the_reminder_at_nine() {
+    use crate::calendar::reminders;
+    let berlin: chrono_tz::Tz = "Europe/Berlin".parse().unwrap();
+    let _wall = reminders::wall_in(berlin);
+    let previous = MirroredEventView {
+        title: "Offsite",
+        description: None,
+        location: None,
+        starts_at: "2026-03-16",
+        ends_at: "2026-03-17",
+        all_day: true,
+        rich_description: false,
+        reminder: Some(2_340),
+    };
+    let day = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(&format!("{text}T00:00:00Z"))
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    let moved = EventFields {
+        title: "Offsite",
+        starts_at: day("2026-03-30"),
+        ends_at: day("2026-03-31"),
+        all_day: true,
+        reminder: None,
+        zone: Some(berlin),
+        ..Default::default()
+    };
+    let patch = patch_body(&previous, &moved);
+    assert_eq!(patch["isReminderOn"], json!(true));
+    assert_eq!(patch["reminderMinutesBeforeStart"], json!(2_340));
+
+    // Graph counts from the start it will have: 09:00 two days before is 38
+    // hours back from midnight on the 30th, which came an hour early.
+    let current = Current {
+        change_key: None,
+        start: Some(GraphDateTime {
+            date_time: "2026-03-15T23:00:00.0000000".into(),
+            time_zone: Some("UTC".into()),
+        }),
+        is_all_day: true,
+        original_zone: Some("Europe/Berlin".into()),
+    };
+    let sent = counted_by_graph(&patch, &current);
+    assert_eq!(sent["reminderMinutesBeforeStart"], json!(2_280));
+
+    // A move between two ordinary weeks needs no reminder.
+    let quiet = EventFields {
+        starts_at: day("2026-03-20"),
+        ends_at: day("2026-03-21"),
+        ..moved.clone()
+    };
+    assert!(patch_body(&previous, &quiet)
+        .get("reminderMinutesBeforeStart")
+        .is_none());
 }

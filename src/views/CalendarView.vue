@@ -12,6 +12,7 @@ import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
+import { useReminderLimit } from '@/composables/useReminderLimit';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
@@ -194,6 +195,7 @@ function newEvent() {
   at.setHours(at.getHours() + 1);
   editorDraft.value = emptyDraft(at);
   void refreshWriteGrant(editorAccountId.value);
+  void refreshReminderLimit();
 }
 
 function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
@@ -204,6 +206,7 @@ function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
 function createAt(date: Date, anchorBox: AnchorBox) {
   selected.value = null;
   void refreshWriteGrant(newEventAccountId.value);
+  void refreshReminderLimit();
   quick.value = { draft: emptyDraft(date), anchor: anchorBox };
 }
 
@@ -467,10 +470,15 @@ const newEventAccountId = computed(() =>
   accounts.emailAccounts.find((account) => account.id === accounts.activeAccountId)?.id ||
   accounts.emailAccounts[0]?.id);
 
+/** Asked when a new event is started: the backend decides where it will go. */
+const { limit: newEventReminderLimit, refresh: refreshReminderLimit } =
+  useReminderLimit(newEventAccountId);
+
 /**
  * New events of a connected Outlook or Google calendar keep their guests only
  * with invitations on: both mail everyone on an event's list.
  */
+
 const guestsNeedInvites = computed(() => {
   const accountId = newEventAccountId.value;
   return Boolean(accountId) && invites.sources.some(
@@ -750,6 +758,7 @@ function onKeydown(event: KeyboardEvent) {
       :draft="editorDraft"
       :saving="saving"
       :guests-need-invites="guestsNeedInvites"
+      :new-event-reminder-limit="newEventReminderLimit"
       :account-id="editorAccountId"
       :write-access-missing="writeAccessMissing"
       @close="editorDraft = null"

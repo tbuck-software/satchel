@@ -213,6 +213,39 @@ async fn deleted_event_is_not_recreated_by_a_stale_editor() {
     ));
 }
 
+/// An AUDIO alarm and more reminders than the editor shows (five).
+const FOREIGN_ALARMS: &str = "BEGIN:VALARM\r\nACTION:AUDIO\r\nATTACH;FMTTYPE=audio/basic:https://example.com/bell.aud\r\nREPEAT:2\r\nDURATION:PT1M\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT7M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n";
+
+#[tokio::test]
+async fn editing_reminders_rewrites_only_the_ones_that_changed() {
+    let pool = pool().await;
+    create_event(&pool, input()).await;
+    let original = raw(&pool)
+        .await
+        .replace("END:VEVENT", &format!("{FOREIGN_ALARMS}END:VEVENT"));
+    sqlx::query("UPDATE calendar_events SET raw_ics = ? WHERE id = 'event'")
+        .bind(&original)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The editor shows 5, 10, 15, 30, 60; the user turns 10 into 20.
+    let mut edit = input();
+    edit.reminders = Some(vec![5, 15, 20, 30, 60]);
+    save_event(&pool, &SyncQueue::new(), edit).await.unwrap();
+    let ics = raw(&pool).await;
+    for kept in [
+        "ACTION:AUDIO\r\nATTACH;FMTTYPE=audio/basic:https://example.com/bell.aud\r\nREPEAT:2\r\nDURATION:PT1M\r\nTRIGGER:-PT5M",
+        "ACTION:EMAIL\r\nTRIGGER:-PT7M",
+        // The sixth reminder, which the editor never saw.
+        "TRIGGER:-P1D",
+        "TRIGGER:-PT20M",
+    ] {
+        assert!(ics.contains(kept), "{kept} missing in {ics}");
+    }
+    assert!(!ics.contains("TRIGGER:-PT10M"));
+    assert_eq!(ics.matches("BEGIN:VALARM").count(), 7);
+}
+
 #[tokio::test]
 async fn single_event_time_change_preserves_alarm_and_unknown_properties() {
     let pool = pool().await;

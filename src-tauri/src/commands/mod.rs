@@ -8,6 +8,7 @@ pub mod background_sync;
 pub mod backup;
 pub mod blocked_senders;
 pub mod calendar;
+pub mod calendar_reminders;
 pub mod categories;
 pub mod chats;
 pub mod connection;

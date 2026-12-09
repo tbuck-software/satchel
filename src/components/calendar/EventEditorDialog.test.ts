@@ -138,6 +138,8 @@ describe('untitled events', () => {
 });
 
 describe('reminders and recurrence', () => {
+  // The default reminder is persisted; one test's choice must not seed the next.
+  beforeEach(() => localStorage.clear());
   const mountEditor = (draft: ReturnType<typeof emptyDraft>) =>
     mount(EventEditorDialog, { props: { draft, saving: false }, global: { stubs: { Teleport: true } } });
   const submit = async (view: ReturnType<typeof mountEditor>) => {
@@ -162,36 +164,108 @@ describe('reminders and recurrence', () => {
     expect((await submit(view))!.reminders).toEqual([30]);
   });
 
+  const addReminder = (view: ReturnType<typeof mountEditor>) =>
+    view.get('[data-testid="reminder-add"]').trigger('click');
+  const choices = (view: ReturnType<typeof mountEditor>) =>
+    view.findAll<HTMLSelectElement>('[data-testid="reminder-choice"]');
+
   it('sends the picked lead time, a custom one converted to minutes', async () => {
     const view = mountEditor({ ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' });
+    await addReminder(view);
     await view.get('[data-testid="reminder-choice"]').setValue('1440');
     expect((await submit(view))!.reminders).toEqual([1440]);
 
     const custom = mountEditor({ ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' });
+    await addReminder(custom);
     await custom.get('[data-testid="reminder-choice"]').setValue('custom');
-    const [amount] = custom.findAll('input[type="number"]');
-    await amount!.setValue('3');
-    await custom.findAll('select').at(-1)!.setValue('hours');
+    await custom.get('[data-testid="reminder-amount"]').setValue('3');
+    await custom.get('[data-testid="reminder-unit"]').setValue('hours');
     expect((await submit(custom))!.reminders).toEqual([180]);
   });
 
   it('refuses a custom lead time beyond four weeks', async () => {
     const view = mountEditor({ ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' });
+    await addReminder(view);
     await view.get('[data-testid="reminder-choice"]').setValue('custom');
-    await view.find('input[type="number"]').setValue('29');
-    await view.findAll('select').at(-1)!.setValue('days');
+    await view.get('[data-testid="reminder-amount"]').setValue('29');
+    await view.get('[data-testid="reminder-unit"]').setValue('days');
     expect(await submit(view)).toBeUndefined();
     expect(view.find('[role="alert"]').exists()).toBe(true);
   });
 
-  it('leaves the stored reminders alone until one is picked', async () => {
+  it('leaves the stored reminders alone until one is changed', async () => {
     const untouched = mountEditor(stored([10, 60]));
-    expect((untouched.get('[data-testid="reminder-choice"]').element as HTMLSelectElement).value).toBe('10');
+    expect(choices(untouched).map((select) => select.element.value)).toEqual(['10', '60']);
     expect((await submit(untouched))!.reminders).toBeNull();
 
     const changed = mountEditor(stored([10, 60]));
-    await changed.get('[data-testid="reminder-choice"]').setValue('none');
-    expect((await submit(changed))!.reminders).toEqual([]);
+    await choices(changed)[1]!.setValue('1440');
+    expect((await submit(changed))!.reminders).toEqual([10, 1440]);
+  });
+
+  it('adds and removes several reminders, sorted and without repeats', async () => {
+    const view = mountEditor(stored([60]));
+    await addReminder(view);
+    await addReminder(view);
+    expect(choices(view).map((select) => select.element.value)).toEqual(['60', '10', '1440']);
+    await choices(view)[2]!.setValue('10');
+    expect((await submit(view))!.reminders).toEqual([10, 60]);
+
+    const emptied = mountEditor(stored([10]));
+    await emptied.get('[data-testid="reminder-row"] button').trigger('click');
+    expect((await submit(emptied))!.reminders).toEqual([]);
+  });
+
+  it('stops at five reminders', async () => {
+    const view = mountEditor(stored([0, 5, 10, 15]));
+    await addReminder(view);
+    expect(choices(view)).toHaveLength(5);
+    expect(view.find('[data-testid="reminder-add"]').exists()).toBe(false);
+    expect(view.text()).toContain('An event can have up to 5 reminders.');
+  });
+
+  it('offers a single reminder for an Outlook calendar and says why', async () => {
+    const existing = mountEditor({ ...stored([15]), source: 'outlook' });
+    expect(existing.find('[data-testid="reminder-add"]').exists()).toBe(false);
+    expect(existing.text()).toContain('Outlook keeps one reminder per event.');
+
+    const view = mount(EventEditorDialog, {
+      props: { draft: { ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' }, saving: false, newEventReminderLimit: 1 },
+      global: { stubs: { Teleport: true } },
+    });
+    await addReminder(view);
+    expect(view.find('[data-testid="reminder-add"]').exists()).toBe(false);
+  });
+
+  it('sets an all-day reminder as days before at a time', async () => {
+    const draft = { ...emptyDraft(new Date('2026-03-28T00:00')), allDay: true, title: 'Holiday' };
+    const view = mountEditor(draft);
+    await addReminder(view);
+    // 09:00 the day before.
+    expect(choices(view)[0]!.element.value).toBe('900');
+    await choices(view)[0]!.setValue('custom');
+    await view.get('[data-testid="reminder-days"]').setValue('2');
+    await view.get('[data-testid="reminder-time"]').setValue('18:30');
+    expect((await submit(view))!.reminders).toEqual([2 * 1440 - (18 * 60 + 30)]);
+  });
+
+  it('refuses a time after the start of an all-day event', async () => {
+    const view = mountEditor({ ...emptyDraft(new Date('2026-03-28T00:00')), allDay: true, title: 'Holiday' });
+    await addReminder(view);
+    await choices(view)[0]!.setValue('custom');
+    await view.get('[data-testid="reminder-days"]').setValue('0');
+    await view.get('[data-testid="reminder-time"]').setValue('09:00');
+    expect(await submit(view)).toBeUndefined();
+    expect(view.find('[role="alert"]').exists()).toBe(true);
+  });
+
+  it('keeps the lead times when switching between timed and all-day', async () => {
+    const view = mountEditor(stored([900]));
+    await view.get('input[role="switch"]').setValue(true);
+    expect(choices(view)[0]!.element.value).toBe('900');
+    await view.get('input[role="switch"]').setValue(false);
+    expect(view.get<HTMLInputElement>('[data-testid="reminder-amount"]').element.value).toBe('15');
+    expect((await submit(view))!.reminders).toBeNull();
   });
 
   it('builds the rule of a new weekly series', async () => {
@@ -199,8 +273,7 @@ describe('reminders and recurrence', () => {
     await view.get('[data-testid="recurrence-frequency"]').setValue('weekly');
     await view.find('.weekdays input[value="MO"]').setValue(true);
     await view.find('.weekdays input[value="WE"]').setValue(true);
-    const selects = view.findAll('select');
-    await selects.at(-2)!.setValue('count');
+    await view.findAll('.recurrence select').at(-1)!.setValue('count');
     const numbers = view.findAll('input[type="number"]');
     await numbers.at(-1)!.setValue('8');
     expect((await submit(view))!.recurrence).toEqual({
@@ -211,7 +284,7 @@ describe('reminders and recurrence', () => {
   it('refuses a series that ends before it starts', async () => {
     const view = mountEditor({ ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Standup' });
     await view.get('[data-testid="recurrence-frequency"]').setValue('daily');
-    await view.findAll('select').at(-2)!.setValue('until');
+    await view.findAll('.recurrence select').at(-1)!.setValue('until');
     await view.find('input[type="date"]').setValue('2026-03-01');
     expect(await submit(view)).toBeUndefined();
     expect(view.get('[role="alert"]').text()).not.toBe('');

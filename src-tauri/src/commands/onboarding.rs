@@ -484,7 +484,9 @@ pub async fn autoconfigure_groupware(
             false,
         )
         .await?;
-    let summary = dav::sync_groupware_account(pool.inner(), &account.id, &config).await?;
+    let synced = dav::sync_groupware_account(pool.inner(), &account.id, &config).await;
+    crate::sync::calendar_reminders::reconcile(pool.inner(), &app).await;
+    let summary = synced?;
     // The first sync may already have brought task lists.
     crate::commands::tasks::announce(&app, &summary.task_summary);
 

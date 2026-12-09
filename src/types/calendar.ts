@@ -1,3 +1,4 @@
+import type { ShownReminder } from '@/services/backend/generated/app/commands/calendar_reminders/ShownReminder';
 import type { CalendarInviteRecord as WireCalendarInviteRecord } from '../services/backend/generated/core/db/calendar/CalendarInviteRecord';
 import type { CalendarEventRecord as WireCalendarEventRecord } from '../services/backend/generated/core/db/calendar/CalendarEventRecord';
 import type { CalendarSourceRecord as WireCalendarSourceRecord } from '../services/backend/generated/core/db/calendar/CalendarSourceRecord';
@@ -25,4 +26,8 @@ export interface CalendarReminderPayload {
   title: string;
   starts_at: string;
   all_day: boolean;
+  minutes?: number;
+  /** The system refused the notification: only this window carries it. */
+  in_app_only?: boolean;
+  keys?: ShownReminder[];
 }

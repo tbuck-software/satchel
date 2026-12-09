@@ -26,6 +26,7 @@ export type UiStrings = {
     notification_no_subject: string;
     notification_channel_name: string;
     notification_channel_description: string;
+    notification_calendar_channel_name: string;
     notification_new_message: string;
     notification_syncing: string;
     notification_reply: string;

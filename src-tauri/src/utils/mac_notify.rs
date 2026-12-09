@@ -350,6 +350,42 @@ fn native_completion_distinguishes_acceptance_from_permission_and_dispatch_error
     assert!(submission_outcome(Some(&failed)).is_err());
 }
 
+/// Whether the system currently lets this app post; `None` when it cannot say.
+/// Not answered yet counts as no: nothing is shown until it is.
+pub async fn notifications_allowed() -> Option<bool> {
+    if native_unavailable().is_some() {
+        return None;
+    }
+    let receiver = {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let sender = std::sync::Mutex::new(Some(sender));
+        let settings = RcBlock::new(
+            move |settings: std::ptr::NonNull<objc2_user_notifications::UNNotificationSettings>| {
+                // SAFETY: the framework keeps the settings alive during this callback.
+                let status = unsafe { settings.as_ref() }.authorizationStatus();
+                let allowed = !matches!(
+                    status,
+                    UNAuthorizationStatus::Denied | UNAuthorizationStatus::NotDetermined
+                );
+                if let Some(sender) = sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    let _ = sender.send(allowed);
+                }
+            },
+        );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&settings);
+        receiver
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
+        .await
+        .ok()?
+        .ok()
+}
+
 /// Query live authorization, then wait for the system to accept the request.
 /// The callbacks retain the Objective-C objects. Only the result crosses await.
 fn submit(

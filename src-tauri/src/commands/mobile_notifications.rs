@@ -138,6 +138,116 @@ pub async fn show_mobile_mail_notification(
         .map_err(|error| format!("Unable to show mail notification: {error}"))
 }
 
+/// One calendar reminder for the native side; `fire_at_ms` only when scheduled.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeCalendarReminder {
+    id: String,
+    title: String,
+    body: String,
+    event_id: String,
+    starts_at: String,
+    fire_at_ms: Option<i64>,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl NativeCalendarReminder {
+    fn new(
+        reminder: &crate::commands::notifications::ReminderNotification,
+        fire_at_ms: Option<i64>,
+    ) -> Self {
+        Self {
+            id: reminder.id.clone(),
+            title: reminder.title.clone(),
+            body: reminder.body.clone(),
+            event_id: reminder.event_id.clone(),
+            starts_at: reminder.starts_at.clone(),
+            fire_at_ms,
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+async fn call_native<T: serde::de::DeserializeOwned + Send + 'static>(
+    app: &tauri::AppHandle,
+    command: &str,
+    payload: impl Serialize,
+) -> Result<T, String> {
+    app.state::<NativeMailNotifications<tauri::Wry>>()
+        .0
+        .run_mobile_plugin_async::<T>(command, payload)
+        .await
+        .map_err(|error| format!("{command} failed: {error}"))
+}
+
+/// Post one reminder now; answers like `showMailNotification`.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub async fn show_calendar_reminder(
+    app: &tauri::AppHandle,
+    reminder: &crate::commands::notifications::ReminderNotification,
+) -> Result<serde_json::Value, String> {
+    call_native(
+        app,
+        "showCalendarReminder",
+        NativeCalendarReminder::new(reminder, None),
+    )
+    .await
+}
+
+/// Schedule these, leave the late ones named in `keep` and drop the rest.
+/// Answers with the ids the system holds or has shown, and those it fired
+/// but could not show.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub async fn schedule_calendar_reminders(
+    app: &tauri::AppHandle,
+    reminders: &[(crate::commands::notifications::ReminderNotification, i64)],
+    keep: &[String],
+) -> Result<satchel_core::calendar::schedule::Held, String> {
+    #[derive(Serialize)]
+    struct Plan<'a> {
+        reminders: Vec<NativeCalendarReminder>,
+        keep: &'a [String],
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        accepted: Vec<String>,
+        #[serde(default)]
+        refused: Vec<String>,
+    }
+    let plan = Plan {
+        reminders: reminders
+            .iter()
+            .map(|(reminder, at)| NativeCalendarReminder::new(reminder, Some(*at)))
+            .collect(),
+        keep,
+    };
+    let answer: Answer = call_native(app, "scheduleCalendarReminders", plan).await?;
+    Ok(satchel_core::calendar::schedule::Held {
+        accepted: answer.accepted,
+        refused: answer.refused,
+    })
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub async fn notification_permission(
+    app: &tauri::AppHandle,
+) -> Result<crate::commands::calendar_reminders::NotificationPermission, String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        state: crate::commands::calendar_reminders::NotificationPermission,
+    }
+    let answer: Answer = call_native(app, "notificationPermission", serde_json::json!({})).await?;
+    Ok(answer.state)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub async fn open_notification_settings(app: &tauri::AppHandle) -> Result<(), String> {
+    call_native::<serde_json::Value>(app, "openNotificationSettings", serde_json::json!({}))
+        .await
+        .map(|_| ())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -169,6 +279,8 @@ pub async fn consume_pending_mobile_notification(
             message_id: Option<String>,
             #[serde(default)]
             chat: bool,
+            calendar_event_id: Option<String>,
+            starts_at: Option<String>,
         }
         let response: PendingNotification = app
             .state::<NativeMailNotifications<tauri::Wry>>()
@@ -176,6 +288,14 @@ pub async fn consume_pending_mobile_notification(
             .run_mobile_plugin_async("consumePendingNotification", serde_json::json!({}))
             .await
             .map_err(|error| format!("Android notification navigation failed: {error}"))?;
+        // A tapped reminder travels the same way as a desktop one.
+        if let Some(event_id) = response.calendar_event_id {
+            super::notification_navigation::focus_calendar_event(
+                &app,
+                event_id,
+                response.starts_at,
+            );
+        }
         return Ok(PendingMobileNotification {
             thread_id: response.thread_id.filter(|value| !value.trim().is_empty()),
             action_id: response.action_id,
@@ -372,9 +492,25 @@ mod ios_events {
         }
         if let Ok(mut pending) = PENDING.lock() {
             while let Some(event) = pending.pop_front() {
-                let _ = app.emit("mobile:notification-route", event);
+                route(app, event);
             }
         }
+    }
+
+    /// Mail responses wait in the frontend's listener lease; a reminder tap
+    /// needs no acknowledgement and takes the desktop's navigation slot.
+    fn route(app: &tauri::AppHandle, event: serde_json::Value) {
+        if event["type"] == "calendar-tap" {
+            if let Some(event_id) = event["calendarEventId"].as_str() {
+                crate::commands::notification_navigation::focus_calendar_event(
+                    app,
+                    event_id.to_string(),
+                    event["startsAt"].as_str().map(str::to_string),
+                );
+            }
+            return;
+        }
+        let _ = app.emit("mobile:notification-route", event);
     }
 
     #[unsafe(no_mangle)]
@@ -392,7 +528,7 @@ mod ios_events {
             return;
         };
         if let Some(app) = APP.get() {
-            let _ = app.emit("mobile:notification-route", event);
+            route(app, event);
         } else if let Ok(mut pending) = PENDING.lock() {
             if pending.len() == 500 {
                 pending.pop_front();

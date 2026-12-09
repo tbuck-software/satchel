@@ -44,6 +44,7 @@ const NATIVE_UI_FIELDS = {
   notification_no_subject: 'nativeUi.notifications.noSubject',
   notification_channel_name: 'nativeUi.notifications.channelName',
   notification_channel_description: 'nativeUi.notifications.channelDescription',
+  notification_calendar_channel_name: 'nav.calendar',
   notification_new_message: 'nativeUi.notifications.newMessage',
   notification_syncing: 'nativeUi.notifications.syncing',
   notification_reply: 'nativeUi.notifications.reply',

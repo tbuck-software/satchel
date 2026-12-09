@@ -53,6 +53,7 @@ object NativeUiStrings {
   const val BACKGROUND_SYNC_TEXT = "notification_background_sync_text"
   const val ACTION_FAILED_TITLE = "notification_action_failed_title"
   const val ACTION_NOT_APPLIED_MESSAGE = "notification_action_not_applied_message"
+  const val CALENDAR_CHANNEL_NAME = "notification_calendar_channel_name"
 
   private const val PREFERENCES = "satchel.ui-strings"
   private const val STRINGS = "strings"
@@ -526,6 +527,8 @@ object PendingNavigation {
     val actionId: String?,
     val messageId: String? = null,
     val chat: Boolean = false,
+    val calendarEventId: String? = null,
+    val startsAt: String? = null,
   )
 
   private const val preferencesName = "satchel.notification-navigation"
@@ -533,16 +536,22 @@ object PendingNavigation {
   private const val actionIdKey = "actionId"
   private const val messageIdKey = "messageId"
   private const val chatKey = "chat"
+  private const val calendarEventIdKey = "calendarEventId"
+  private const val startsAtKey = "startsAt"
   private var inMemory: PendingNotification? = null
 
   @Synchronized
   fun capture(context: Context, intent: Intent?) {
-    val threadId = intent?.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 } ?: return
-    val actionId = intent.getStringExtra(SatchelNotifications.EXTRA_ACTION_ID)
+    fun extra(name: String) = intent?.getStringExtra(name)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 }
+    val threadId = extra(SatchelNotifications.EXTRA_THREAD_ID)
+    val calendarEventId = extra(CalendarReminders.EXTRA_EVENT_ID)
+    if (threadId == null && calendarEventId == null) return
+    val actionId = extra(SatchelNotifications.EXTRA_ACTION_ID)
       ?.takeIf { it in setOf(SatchelNotifications.ACTION_ARCHIVE, SatchelNotifications.ACTION_READ, SatchelNotifications.ACTION_REPLY) }
-    val messageId = intent.getStringExtra(SatchelNotifications.EXTRA_EVENT_ID)?.takeIf { it.isNotBlank() && it.length <= 512 }
-    val chat = intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false)
-    val pending = PendingNotification(threadId, actionId, messageId, chat)
+    val messageId = extra(SatchelNotifications.EXTRA_EVENT_ID)
+    val chat = intent?.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false) ?: false
+    val startsAt = extra(CalendarReminders.EXTRA_STARTS_AT)
+    val pending = PendingNotification(threadId, actionId, messageId, chat, calendarEventId, startsAt)
     inMemory = pending
     // These are opaque navigation ids, not secrets. Keeping them in
     // their own tiny preference avoids doing Android Keystore I/O on the main
@@ -551,6 +560,8 @@ object PendingNavigation {
       context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
         .edit()
         .putString(threadIdKey, threadId)
+        .putString(calendarEventIdKey, calendarEventId)
+        .putString(startsAtKey, startsAt)
         .apply {
           if (actionId == null) remove(actionIdKey) else putString(actionIdKey, actionId)
           if (messageId == null) remove(messageIdKey) else putString(messageIdKey, messageId)
@@ -565,6 +576,8 @@ object PendingNavigation {
     intent?.removeExtra(SatchelNotifications.EXTRA_ACTION_ID)
     intent?.removeExtra(SatchelNotifications.EXTRA_EVENT_ID)
     intent?.removeExtra(SatchelNotifications.EXTRA_REPLY_CHAT)
+    intent?.removeExtra(CalendarReminders.EXTRA_EVENT_ID)
+    intent?.removeExtra(CalendarReminders.EXTRA_STARTS_AT)
   }
 
   @Synchronized
@@ -575,6 +588,8 @@ object PendingNavigation {
       preferences.getString(actionIdKey, null),
       preferences.getString(messageIdKey, null),
       preferences.getBoolean(chatKey, false),
+      preferences.getString(calendarEventIdKey, null),
+      preferences.getString(startsAtKey, null),
     )
     val pending = inMemory ?: persisted
     inMemory = null

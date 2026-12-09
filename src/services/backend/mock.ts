@@ -1438,6 +1438,13 @@ function mockEndFor(start: Date, durationMs: number, allDay: boolean): Date {
   return end;
 }
 
+/** Graph keeps one reminder per event; more are refused, not cut. */
+function assertMockReminderLimit(outlook: boolean, json: string | undefined) {
+  if (outlook && json !== undefined && (JSON.parse(json) as number[]).length > 1) {
+    throw new Error('backend.errors.calendarReminderOutlookLimit');
+  }
+}
+
 function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   const title = input.title.trim();
   if (!title) throw new Error('backend.errors.calendarTitleRequired');
@@ -1455,6 +1462,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
     const scope = input.scope ?? 'this';
     assertMockScope(existing, scope);
     assertMockWritable(existing);
+    assertMockReminderLimit(existing.source === 'outlook', reminders);
     // As the backend: guests of a provider event are not changed from this form.
     if ((existing.source === 'google' || existing.source === 'outlook')
       && JSON.stringify(normalizedGuests(JSON.parse(existing.attendees_json) as string[]))
@@ -1486,6 +1494,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   }
   const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
     && source.account_id === input.account_id);
+  assertMockReminderLimit(Boolean(outlookCalendar), reminders);
   const googleSource = !outlookCalendar
     ? calendarSources.find((source) => source.source === 'google' && source.account_id === input.account_id)
     : undefined;
@@ -3548,6 +3557,12 @@ const handlers: Record<string, Handler> = {
     if (split) split.progress = 'dismissed';
   },
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
+  // A browser has no system permission to read, like Linux and Windows.
+  notification_permission_status: () => 'unknown',
+  open_notification_settings: () => { throw new Error('backend.errors.notificationSettingsUnavailable'); },
+  confirm_calendar_reminder_shown: () => null,
+  calendar_reminder_limit: ({ accountId }) => (calendarSources.some(
+    (source) => source.source === 'outlook' && source.account_id === accountId) ? 1 : 5),
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);
     if (!event) throw new Error('backend.errors.calendarEventNotFound');

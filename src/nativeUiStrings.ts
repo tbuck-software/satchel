@@ -36,6 +36,7 @@ export function nativeUiStrings(
     notification_no_subject: t('nativeUi.notifications.noSubject'),
     notification_channel_name: t('nativeUi.notifications.channelName'),
     notification_channel_description: t('nativeUi.notifications.channelDescription'),
+    notification_calendar_channel_name: t('nav.calendar'),
     notification_new_message: t('nativeUi.notifications.newMessage'),
     notification_syncing: t('nativeUi.notifications.syncing'),
     notification_reply: t('nativeUi.notifications.reply'),

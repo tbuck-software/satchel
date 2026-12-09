@@ -242,4 +242,37 @@ DispatchQueue.concurrentPerform(iterations: 1000) { id in
 }
 racingGate.setListener(racingGate.beginListener(), ready: true)
 assert(racingCompletions == 1000)
+// A tapped calendar reminder routes from the request alone, cold start included.
+let reminderInfo = SatchelCalendarNotification.userInfo(eventId: "series#occ:1", startsAt: "2026-12-08T10:00:00Z")
+let tap = SatchelCalendarNotification.tapRoute(category: "satchel.calendar", userInfo: reminderInfo)!
+assert(tap["type"] as? String == "calendar-tap")
+assert(tap["calendarEventId"] as? String == "series#occ:1")
+assert(tap["startsAt"] as? String == "2026-12-08T10:00:00Z")
+assert(SatchelCalendarNotification.tapRoute(category: "satchel.mail", userInfo: reminderInfo) == nil)
+assert(SatchelCalendarNotification.tapRoute(category: "satchel.calendar", userInfo: [:]) == nil)
+// Replacing the plan drops obsolete requests, late ones included, and reports
+// only what the system really holds.
+let now = Date()
+let replacement = SatchelCalendarNotification.replacement(
+    pending: [
+        "satchel-calendar:kept", "satchel-calendar:gone", "satchel-calendar:late",
+        "satchel-calendar:deleted", "satchel-mail:event-42", "17",
+    ],
+    delivered: ["satchel-calendar:shown"],
+    wanted: [
+        ("satchel-calendar:kept", now.addingTimeInterval(60)),
+        ("satchel-calendar:new", now.addingTimeInterval(60)),
+        ("satchel-calendar:missed", now.addingTimeInterval(-1)),
+        ("satchel-calendar:shown", now.addingTimeInterval(-1)),
+    ],
+    keep: ["satchel-calendar:late"],
+    now: now
+)
+assert(replacement.cancel == ["satchel-calendar:gone", "satchel-calendar:deleted"])
+assert(replacement.add == ["satchel-calendar:kept", "satchel-calendar:new"])
+// "missed" passed before it could be added: neither added nor held.
+assert(replacement.held == ["satchel-calendar:late", "satchel-calendar:shown"])
+assert(SatchelCalendarNotification.id(from: "satchel-calendar:new") == "new")
+assert(SatchelCalendarNotification.id(from: "17") == nil)
+
 print("iOS notification payload, listener lifetime, replay and concurrency regressions passed")

@@ -39,6 +39,9 @@ async fn remote_error(pool: &SqlitePool, account_id: &str, error: WriteError) ->
     match error {
         WriteError::NotGranted => SaveError::Validation(NO_WRITE_ACCESS),
         WriteError::Forbidden => SaveError::Validation(READ_ONLY),
+        WriteError::TooManyReminders => {
+            SaveError::Validation("backend.errors.calendarReminderGoogleLimit")
+        }
         WriteError::Changed | WriteError::Gone => {
             resync(pool, account_id).await;
             SaveError::Validation(CHANGED_REMOTELY)
@@ -254,7 +257,7 @@ pub(super) async fn save_edit(
     }
 
     // A change to every occurrence goes to the series' master.
-    let series = match master_of(&session, account_id, &calendar_id, &event_id, &stored).await {
+    let series = match master_of(&session, &calendar_id, &event_id, &stored).await {
         Ok(series) => series,
         Err(error) => return Err(remote_error(pool, account_id, error).await),
     };
@@ -368,7 +371,6 @@ struct Series {
 
 async fn master_of(
     session: &Session,
-    account_id: &str,
     calendar_id: &str,
     event_id: &str,
     fallback: &[i64],
@@ -386,7 +388,7 @@ async fn master_of(
     let zone = master["start"]["timeZone"]
         .as_str()
         .and_then(crate::calendar::zones::iana);
-    let event = api::written(account_id, &master, calendar_id, fallback, session.own())?;
+    let event = session.mapped(&master, calendar_id, fallback).await?;
     Ok(Series { id, zone, event })
 }
 
@@ -459,7 +461,7 @@ pub(super) async fn delete(
         }
     }
     let stored = reminders::from_json(edit.event.reminders_json.as_deref()).unwrap_or_default();
-    let series = match master_of(&session, account_id, &calendar_id, &event_id, &stored).await {
+    let series = match master_of(&session, &calendar_id, &event_id, &stored).await {
         Ok(series) => series,
         Err(error) => return Err(remote_error(pool, account_id, error).await),
     };

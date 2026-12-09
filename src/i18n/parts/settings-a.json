@@ -335,7 +335,11 @@
         "syncPartial": "Not all calendars could be synced: {error}",
         "syncFailed": "Sync failed: {error}",
         "defaultReminder": "Default reminder",
-        "defaultReminderHint": "Applied to new events. You can change it per event."
+        "defaultReminderHint": "Applied to new events. You can change it per event.",
+        "notificationsOff": "Notifications are off",
+        "notificationsOffHint": "Reminders only appear in Satchel, and only while it is running.",
+        "openNotificationSettings": "Open system settings",
+        "allowNotifications": "Allow notifications"
       },
       "contacts": {
         "priorityHint": "Your own choice comes first, then contacts, sender logos and initials.",
@@ -892,7 +896,11 @@
         "syncPartial": "Nicht alle Kalender konnten synchronisiert werden: {error}",
         "syncFailed": "Synchronisierung fehlgeschlagen: {error}",
         "defaultReminder": "Standard-Erinnerung",
-        "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern."
+        "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern.",
+        "notificationsOff": "Mitteilungen sind ausgeschaltet",
+        "notificationsOffHint": "Erinnerungen erscheinen nur in Satchel und nur, solange es läuft.",
+        "openNotificationSettings": "Systemeinstellungen öffnen",
+        "allowNotifications": "Mitteilungen erlauben"
       },
       "contacts": {
         "priorityHint": "Deine eigene Wahl zuerst, dann Kontakte, Absender-Logos und Initialen.",
