@@ -341,6 +341,13 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
 
   /** What a quit waits for. `false` keeps the app open: the edit is not on disk. */
   async function flushBeforeExit(): Promise<boolean> {
+    const saved = await saveBeforeExit();
+    // A macOS shutdown leaves either way, so the local copy has to be current.
+    if (!saved && saveError.value?.kind === 'failed') options.keepLocalCopy?.();
+    return saved;
+  }
+
+  async function saveBeforeExit(): Promise<boolean> {
     const activeSave = runner.settle();
     if (activeSave) await activeSave;
     if (options.sending.value || paused) {
