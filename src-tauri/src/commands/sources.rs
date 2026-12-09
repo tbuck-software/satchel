@@ -681,8 +681,8 @@ where
         .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
     let mut entries = parse_feed(&document.body);
     if entries.is_empty() && !is_feed_document(&document.body) {
-        let discovered =
-            discover_feed_url(url, &document.body).ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
+        let discovered = discover_feed_url(document.url.as_str(), &document.body)
+            .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
         document = fetch_feed_document_with(&discovered, None, None, FEED_DEADLINE, client_for)
             .await?
             .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
@@ -1251,8 +1251,8 @@ where
     let mut effective_url = url.clone();
     let mut entries = parse_feed(&document.body);
     if entries.is_empty() && !is_feed_document(&document.body) {
-        let discovered =
-            discover_feed_url(&url, &document.body).ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
+        let discovered = discover_feed_url(document.url.as_str(), &document.body)
+            .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
         document = fetch_feed_document_with(&discovered, None, None, FEED_DEADLINE, client_for)
             .await?
             .ok_or_else(|| FEED_NOT_A_FEED.to_string())?;
@@ -1261,12 +1261,14 @@ where
             return Err(FEED_NOT_A_FEED.into());
         }
         effective_url = discovered;
-        // A permission for another origin does not move with the address.
-        sqlx::query("UPDATE accounts SET email=?,feed_local_origin=CASE WHEN feed_local_origin=? THEN feed_local_origin END,updated_at=? WHERE id=?")
+        // A permission for another origin does not move with the address, and
+        // an address changed during the fetch is not overwritten.
+        sqlx::query("UPDATE accounts SET email=?,feed_local_origin=CASE WHEN feed_local_origin=? THEN feed_local_origin END,updated_at=? WHERE id=? AND email=?")
             .bind(&effective_url)
             .bind(feed_origin_of(&effective_url))
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(source_id)
+            .bind(&url)
             .execute(pool)
             .await
             .map_err(|error| error.to_string())?;
@@ -1348,6 +1350,8 @@ where
 }
 
 struct FeedDocument {
+    /// Where it was served from, after redirects: what relative links mean.
+    url: reqwest::Url,
     body: String,
     etag: Option<String>,
     last_modified: Option<String>,
@@ -1470,6 +1474,7 @@ where
         body.extend_from_slice(&chunk);
     }
     Ok(Some(FeedDocument {
+        url: target,
         // Feeds in other encodings still read well enough; refusing them would not.
         body: String::from_utf8_lossy(&body).into_owned(),
         etag,
@@ -2288,6 +2293,13 @@ mod tests {
         pool
     }
 
+    async fn stored_address(pool: &SqlitePool) -> (String, Option<String>) {
+        sqlx::query_as("SELECT email, feed_local_origin FROM accounts WHERE id = 'source'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn a_poll_takes_the_address_and_its_permission_from_one_read() {
         let (address, requests) = serve_replies(vec![reply(EMPTY_RSS), reply(EMPTY_RSS)]).await;
@@ -2349,6 +2361,67 @@ mod tests {
             confirmed_origin(&preview.feed_url, preview.local_network_origin.as_deref()),
             Some(origin)
         );
+    }
+
+    #[tokio::test]
+    async fn a_relative_feed_link_resolves_against_the_page_that_was_served() {
+        let page = r#"<html><head><link rel="alternate" type="application/rss+xml" href="feed.xml"></head></html>"#;
+        let replies = || {
+            vec![
+                redirect_to("http://blog.example.test/posts/"),
+                reply(page),
+                reply(EMPTY_RSS),
+            ]
+        };
+        let expected = ["/feed", "/posts/", "/posts/feed.xml"];
+        let discovered = "http://blog.example.test/posts/feed.xml";
+
+        let (address, requests) = serve_replies(replies()).await;
+        let guard = FeedGuard::new(Some(format!("http://{address}")));
+        let guard = &guard;
+        let preview =
+            preview_with_guard(&format!("http://{address}/feed"), guard, &move |target| {
+                test_client(guard, address, target)
+            })
+            .await
+            .unwrap();
+        assert_eq!(preview.feed_url, discovered);
+        // The public feed needs no permission.
+        assert_eq!(preview.local_network_origin, None);
+        assert_eq!(*requests.lock().unwrap(), expected);
+
+        // Polling stores the same address; an address imported while the feed
+        // was being fetched stays.
+        for imported in [None, Some("https://other.example.test/feed")] {
+            let (address, requests) = serve_replies(replies()).await;
+            let pool = pool_with_local_feed(address).await;
+            let guard = FeedGuard::new(Some(format!("http://{address}")));
+            let guard = &guard;
+            let writer = &pool;
+            poll_rss_with_client(
+                &pool,
+                "source",
+                false,
+                &move |target: reqwest::Url| async move {
+                    if let Some(imported) = imported.filter(|_| target.path() == "/posts/feed.xml")
+                    {
+                        sqlx::query("UPDATE accounts SET email = ?, feed_local_origin = NULL")
+                            .bind(imported)
+                            .execute(writer)
+                            .await
+                            .unwrap();
+                    }
+                    test_client(guard, address, target).await
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(*requests.lock().unwrap(), expected);
+            assert_eq!(
+                stored_address(&pool).await,
+                (imported.unwrap_or(discovered).to_string(), None)
+            );
+        }
     }
 
     #[test]
