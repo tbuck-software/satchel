@@ -10,7 +10,7 @@ use crate::{
         traits::{
             FetchedAttachment, FlagUpdate, MailProvider, MessageEnvelope, MessageRef,
             OutgoingMessage, RemoteAttachment, RemoteFolder, RemoteIdTranslation,
-            RemoteMessageRemoval, SyncBatch, SyncCheckpoint,
+            RemoteMessageRemoval, SyncBatch, SyncCheckpoint, UploadedDraft,
         },
     },
     utils::oauth::{OAuthCredentials, OAuthProvider},
@@ -95,6 +95,10 @@ struct GraphMailFolder {
 #[derive(Debug, Deserialize)]
 struct GraphMessage {
     id: String,
+    #[serde(rename = "@odata.etag")]
+    etag: Option<String>,
+    #[serde(rename = "changeKey")]
+    change_key: Option<String>,
     #[serde(rename = "parentFolderId")]
     parent_folder_id: Option<String>,
     #[serde(rename = "conversationId")]
@@ -270,7 +274,7 @@ impl OutlookProvider {
             let mut query = url.query_pairs_mut();
             query.append_pair(
                 "$select",
-                "id,conversationId,parentFolderId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body",
+                "id,conversationId,parentFolderId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body,changeKey",
             );
             query.append_pair(
                 "$expand",
@@ -387,7 +391,7 @@ impl OutlookProvider {
                 query.append_pair("$top", "100");
                 query.append_pair(
                     "$select",
-                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body",
+                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body,changeKey",
                 );
                 query.append_pair(
                     "$expand",
@@ -476,7 +480,7 @@ impl OutlookProvider {
         token: &str,
         draft_id: &str,
         attachments: &[crate::providers::traits::OutgoingAttachment],
-    ) -> crate::sync::errors::SyncResult<()> {
+    ) -> crate::sync::errors::SyncResult<bool> {
         let mut next = Some(format!(
             "{}/me/messages/{draft_id}/attachments?$select=id,name,contentType,size,isInline,contentId,contentBytes&$top=100",
             graph_api_base()
@@ -563,13 +567,15 @@ impl OutlookProvider {
             created_ids.push(created.id);
         }
 
+        let mut wrote = !created_ids.is_empty();
         for attachment in existing {
             if retained_ids.contains(&attachment.id) {
                 continue;
             }
             Self::delete_draft_attachment(client, token, draft_id, &attachment.id).await?;
+            wrote = true;
         }
-        Ok(())
+        Ok(wrote)
     }
 
     async fn find_draft_by_client_id(
@@ -688,7 +694,7 @@ impl OutlookProvider {
                 query.append_pair("$top", "100");
                 query.append_pair(
                     "$select",
-                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body",
+                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body,changeKey",
                 );
                 query.append_pair(
                     "$expand",
@@ -1562,7 +1568,7 @@ impl MailProvider for OutlookProvider {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         _folder_hint: Option<&str>,
-    ) -> crate::sync::errors::SyncResult<Option<String>> {
+    ) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
         let token = self.access_token().await?;
         let client = self.client.clone();
         let create_payload = build_graph_message_object(&message);
@@ -1595,9 +1601,20 @@ impl MailProvider for OutlookProvider {
                 .await
                 .map_err(|err| format!("outlook draft update failed: {err}"))?;
             if response.status().is_success() {
-                Self::replace_draft_attachments(&client, &token, existing, &message.attachments)
-                    .await?;
-                return Ok(Some(existing.to_string()));
+                let version = response_version(response).await;
+                let wrote_attachments = Self::replace_draft_attachments(
+                    &client,
+                    &token,
+                    existing,
+                    &message.attachments,
+                )
+                .await?;
+                // An attachment write moves the draft past the PATCH's version
+                // and does not say to which one.
+                return Ok(Some(UploadedDraft {
+                    id: existing.to_string(),
+                    version: version.filter(|_| !wrote_attachments),
+                }));
             }
             if response.status().as_u16() != 404 {
                 let status = response.status();
@@ -1633,35 +1650,96 @@ impl MailProvider for OutlookProvider {
             .json()
             .await
             .map_err(|err| format!("outlook draft parse failed: {err}"))?;
-        Ok(parsed
-            .get("id")
-            .and_then(|value| value.as_str())
-            .map(str::to_string))
+        let text = |key: &str| parsed[key].as_str().map(str::to_string);
+        Ok(text("id").map(|id| UploadedDraft {
+            id,
+            version: graph_version(text("@odata.etag"), text("changeKey")),
+        }))
     }
 
-    async fn delete_draft(&self, remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
+    /// Never deletes: without the version Satchel saw, the draft may hold an
+    /// edit made elsewhere.
+    async fn delete_draft(&self, _remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
+        Ok(())
+    }
+
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        version: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let Some(version) = version.filter(|version| !version.is_empty()) else {
+            return Ok(());
+        };
         let token = self.access_token().await?;
-        let client = self.client.clone();
-        let response = client
+        // Graph's support for If-Match on this DELETE is unconfirmed.
+        let response = self
+            .client
             .delete(format!(
                 "{}/me/messages/{remote_draft_id}",
                 graph_api_base()
             ))
             .bearer_auth(token)
+            .header("Prefer", "IdType=\"ImmutableId\"")
+            .header(reqwest::header::IF_MATCH, version)
             .send()
             .await
             .map_err(|err| format!("outlook draft delete failed: {err}"))?;
-        if !response.status().is_success() && response.status().as_u16() != 404 {
-            let status = response.status();
+        let status = response.status();
+        // 412: edited since Satchel saw it, so it stays.
+        if status.is_success()
+            || status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::PRECONDITION_FAILED
+        {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(crate::sync::errors::http_failure(
+            "outlook",
+            "draft delete",
+            status.as_u16(),
+            &body,
+        ))
+    }
+
+    async fn remote_draft_version(
+        &self,
+        remote_draft_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<String>> {
+        let token = self.access_token().await?;
+        let response = self
+            .client
+            .get(format!(
+                "{}/me/messages/{remote_draft_id}?$select=id,isDraft,changeKey",
+                graph_api_base()
+            ))
+            .bearer_auth(token)
+            .header("Prefer", "IdType=\"ImmutableId\"")
+            .send()
+            .await
+            .map_err(|err| format!("outlook draft lookup failed: {err}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Some(String::new()));
+        }
+        if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             return Err(crate::sync::errors::http_failure(
                 "outlook",
-                "draft delete",
+                "draft lookup",
                 status.as_u16(),
                 &body,
             ));
         }
-        Ok(())
+        let message: GraphMessage = response
+            .json()
+            .await
+            .map_err(|err| format!("outlook draft lookup parse failed: {err}"))?;
+        // Sent elsewhere: the immutable id now names the delivered mail.
+        if message.is_draft == Some(false) {
+            return Ok(Some(String::new()));
+        }
+        Ok(graph_version(message.etag, message.change_key))
     }
 
     async fn resolve_draft_id(
@@ -1844,6 +1922,22 @@ fn outlook_message_needs_raw_crypto(message: &GraphMessage) -> bool {
         })
 }
 
+/// The version a message write answered with.
+async fn response_version(response: reqwest::Response) -> Option<String> {
+    let body: serde_json::Value = response.json().await.ok()?;
+    let text = |key: &str| body[key].as_str().map(str::to_string);
+    graph_version(text("@odata.etag"), text("changeKey"))
+}
+
+/// The `If-Match` value of a message.
+fn graph_version(etag: Option<String>, change_key: Option<String>) -> Option<String> {
+    etag.filter(|value| !value.is_empty()).or_else(|| {
+        change_key
+            .filter(|value| !value.is_empty())
+            .map(|key| format!("W/\"{key}\""))
+    })
+}
+
 fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
     let raw_body = message
         .raw_mime
@@ -2014,6 +2108,9 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         bcc_addresses,
         reply_to,
         remote_draft_id: is_draft.then_some(remote_id),
+        remote_draft_version: is_draft
+            .then(|| graph_version(message.etag, message.change_key))
+            .flatten(),
         received_at_rfc3339: message.received_date_time.clone(),
         date_rfc3339: message
             .received_date_time

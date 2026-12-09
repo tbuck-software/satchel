@@ -248,6 +248,25 @@ pub fn derive_remote_draft_id(
     })
 }
 
+/// The version of a synced draft, in the form the provider's uploads report.
+pub fn derive_remote_draft_version(
+    message_is_draft: bool,
+    provider_kind: &str,
+    message: &MessageEnvelope,
+) -> Option<String> {
+    if !message_is_draft {
+        return None;
+    }
+    if provider_kind.eq_ignore_ascii_case("gmail") {
+        return Some(message.remote_id.clone());
+    }
+    if provider_kind.eq_ignore_ascii_case("imap") {
+        let uid: u32 = message.remote_id.parse().ok()?;
+        return Some(format!("{}:{uid}", message.remote_uidvalidity?));
+    }
+    message.remote_draft_version.clone()
+}
+
 /// Was this message sent by the account owner?
 ///
 /// The folder alone is not enough: Gmail labels a sent message SENT wherever it
@@ -1052,8 +1071,8 @@ async fn merge_reply_split_threads_with_budget(
 mod tests {
     use super::{
         deduplicate_cached_draft_autosaves, derive_message_id_header, derive_remote_draft_id,
-        derive_thread_key, effective_from_name, message_is_sent, standalone_thread_key,
-        synthetic_classification_headers,
+        derive_remote_draft_version, derive_thread_key, effective_from_name, message_is_sent,
+        standalone_thread_key, synthetic_classification_headers,
     };
     use crate::providers::traits::MessageEnvelope;
     use sqlx::sqlite::SqlitePoolOptions;
@@ -1078,6 +1097,7 @@ mod tests {
             bcc_addresses: Vec::new(),
             reply_to: None,
             remote_draft_id: None,
+            remote_draft_version: None,
             received_at_rfc3339: None,
             date_rfc3339: String::new(),
             body_text: None,
@@ -1105,6 +1125,22 @@ mod tests {
             autocrypt_eligible: false,
             attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_synced_draft_version_matches_what_an_upload_reports() {
+        let mut message = envelope("9");
+        message.remote_uidvalidity = Some(42);
+        message.remote_draft_version = Some("etag".into());
+        for (provider, expected) in [("imap", "42:9"), ("gmail", "9"), ("outlook", "etag")] {
+            assert_eq!(
+                derive_remote_draft_version(true, provider, &message).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(derive_remote_draft_version(false, "gmail", &message), None);
+        message.remote_uidvalidity = None;
+        assert_eq!(derive_remote_draft_version(true, "imap", &message), None);
     }
 
     async fn reply_merge_pool() -> sqlx::SqlitePool {

@@ -793,6 +793,7 @@ impl<'a> AccountRepository<'a> {
             "DELETE FROM workflow_events
              WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)",
             "DELETE FROM imap_flag_reads_owed WHERE account_id = ?",
+            "DELETE FROM gmail_flag_rechecks WHERE account_id = ?",
             // Rebuild markers are keyed by the local folder id.
             "DELETE FROM app_settings WHERE key IN (
                SELECT 'imap_target_rebuild.' || id FROM folders WHERE account_id = ?)",

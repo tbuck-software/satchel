@@ -448,6 +448,21 @@ async fn run_once(
                 warn!(target: "satchel::maintenance", %err, "rule forward records not pruned")
             }
         }
+        match satchel_core::sync::sent_copy_jobs::expire_unverifiable_sent_copies(
+            pool,
+            chrono::Utc::now(),
+        )
+        .await
+        {
+            Ok(removed) if removed > 0 => info!(
+                target: "satchel::maintenance",
+                removed, "dropped aged unverifiable Sent copy jobs"
+            ),
+            Ok(_) => {}
+            Err(err) => {
+                warn!(target: "satchel::maintenance", %err, "Sent copy jobs not expired")
+            }
+        }
         // Topic links have no FK on item_id (polymorphic); sweep the ones
         // whose thread/message has been deleted meanwhile. The timeline
         // already hides them, this keeps the table from growing stale.

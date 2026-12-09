@@ -52,6 +52,9 @@ const UNKNOWN_FLAG_RESOLUTIONS_PER_RUN: usize = 50;
 /// Resolved messages stored together; a timeout keeps the groups already done.
 const UNKNOWN_FLAG_GROUP: usize = 10;
 
+/// Held-back flag changes looked up again per account run.
+const FLAG_RECHECKS_PER_RUN: i64 = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountSelection<'a> {
     AllActive,
@@ -1261,26 +1264,35 @@ async fn resolve_unknown_flag_messages(
     Ok(resolution)
 }
 
-/// Of two resume cursors the one that comes first in the run's records;
-/// `None` (the folder's stored cursor) precedes everything.
-fn earlier_resume(
-    updates: &[satchel_core::providers::traits::RemoteFlagUpdate],
-    a: Option<String>,
-    b: Option<String>,
-) -> Option<String> {
-    let position = |cursor: &Option<String>| {
-        cursor.as_ref().map_or(0, |cursor| {
-            updates
-                .iter()
-                .position(|update| update.resume_cursor.as_ref() == Some(cursor))
-                .unwrap_or(usize::MAX)
-        })
-    };
-    if position(&b) < position(&a) {
-        b
-    } else {
-        a
+/// Look up again the messages whose flags a concurrent local change held
+/// back, and apply what the server says now. Returns the changed threads.
+async fn recheck_held_flags(
+    pool: &SqlitePool,
+    provider: &dyn crate::providers::traits::MailProvider,
+    account_id: &str,
+) -> Result<HashSet<String>, String> {
+    use satchel_core::sync::flag_rechecks;
+    let ids =
+        flag_rechecks::due(pool, account_id, chrono::Utc::now(), FLAG_RECHECKS_PER_RUN).await?;
+    if ids.is_empty() {
+        return Ok(HashSet::new());
     }
+    let fetched_at = chrono::Utc::now().to_rfc3339();
+    let states = provider
+        .fetch_flag_states_by_id(&ids)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut tx = begin_sync_write(pool, account_id).await?;
+    let applied = satchel_core::sync::folder_reconcile::apply_remote_flag_updates_in_transaction(
+        &mut tx,
+        account_id,
+        &states,
+        &fetched_at,
+    )
+    .await?;
+    flag_rechecks::settle_in_transaction(&mut tx, account_id, &ids, &applied.stale).await?;
+    tx.commit().await.map_err(|err| err.to_string())?;
+    Ok(applied.changed_threads.into_iter().collect())
 }
 
 /// Ingest one group; `false` when a message of it failed and must be retried.
@@ -2130,6 +2142,14 @@ async fn sync_one_account(
                             &fetch_started_at,
                         )
                         .await?;
+                    // Flags a concurrent local change kept from applying are
+                    // looked up on their own; the cursor does not wait.
+                    satchel_core::sync::flag_rechecks::hold_in_transaction(
+                        &mut tx,
+                        &account.id,
+                        &applied.stale,
+                    )
+                    .await?;
                     tx.commit().await.map_err(|err| err.to_string())?;
                     // Only a flag change; the thread keeps the place the user gave it.
                     flag_changed_threads.extend(applied.changed_threads);
@@ -2154,21 +2174,9 @@ async fn sync_one_account(
                     )
                     .await?;
                     messages_synced += resolution.ingested;
-                    let unsettled = resolution.unsettled;
-                    // The earliest record that is not settled: a lookup that
-                    // did not finish, or flags a concurrent local change kept
-                    // from applying.
-                    let stale = applied.stale.first().map(|update| update.resume_cursor.clone());
-                    let (resume, failure) = match (unsettled, stale) {
-                        (Some((resume, failure)), Some(stale)) => (
-                            Some(earlier_resume(&batch.flag_updates, resume, stale)),
-                            failure,
-                        ),
-                        (Some((resume, failure)), None) => (Some(resume), failure),
-                        (None, Some(stale)) => (Some(stale), None),
-                        (None, None) => (None, None),
-                    };
-                    if let Some(resume) = resume {
+                    // A lookup that did not finish leaves the cursor before
+                    // its record.
+                    if let Some((resume, failure)) = resolution.unsettled {
                         batch.next.cursor =
                             resume.or_else(|| state.cursors.get(&folder.id).cloned());
                         if let Some(failure) = failure {
@@ -2311,6 +2319,15 @@ async fn sync_one_account(
                         Err(err) => summary.failures.push(encoded_folder_sync_failure(
                             &account.email, &folder_name, err,
                         )),
+                    }
+                }
+            }
+            if account.provider.eq_ignore_ascii_case("gmail") && rejected().is_none() {
+                match recheck_held_flags(pool, provider.as_ref(), &account.id).await {
+                    Ok(changed) => flag_changed_threads.extend(changed),
+                    // They stay held for the next run.
+                    Err(err) => {
+                        tracing::warn!(account_id = %account.id, %err, "flag recheck deferred")
                     }
                 }
             }

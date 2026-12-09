@@ -239,6 +239,10 @@ pub struct MessageEnvelope {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub remote_draft_id: Option<String>,
+    /// The version of a server draft, where the ids alone do not tell one
+    /// edit from another (Outlook's etag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_draft_version: Option<String>,
     pub date_rfc3339: String,
     /// Provider receive time, independent of the sender's Date header.
     #[serde(default)]
@@ -687,6 +691,15 @@ impl CredentialRejection {
     }
 }
 
+/// What a draft upload wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedDraft {
+    pub id: String,
+    /// The version of exactly this write, never one read afterwards: that
+    /// could hold an edit from elsewhere. `None` when the write did not say.
+    pub version: Option<String>,
+}
+
 #[async_trait]
 pub trait MailProvider: Send + Sync {
     /// Set once the server answered a login with a rejection of the
@@ -764,6 +777,14 @@ pub trait MailProvider: Send + Sync {
         _remote_id: &str,
     ) -> SyncResult<Option<MessageEnvelope>> {
         Err("provider does not support global snapshot resolution".into())
+    }
+    /// Current read and star state of account-wide ids; one that is gone is
+    /// left out.
+    async fn fetch_flag_states_by_id(
+        &self,
+        _remote_ids: &[String],
+    ) -> SyncResult<Vec<RemoteFlagUpdate>> {
+        Err("provider does not support global flag lookup".into())
     }
     /// Exactly these messages of `folder`, with the folder's generation in
     /// `remote_uidvalidity`. `None`: the provider cannot address single
@@ -882,10 +903,11 @@ pub trait MailProvider: Send + Sync {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         folder_hint: Option<&str>,
-    ) -> SyncResult<Option<String>> {
+    ) -> SyncResult<Option<UploadedDraft>> {
         let raw = crate::email::build::build_rfc822(&message, None, None)?;
         let _ = remote_draft_id;
-        self.save_draft(raw.as_bytes(), folder_hint).await
+        let saved = self.save_draft(raw.as_bytes(), folder_hint).await?;
+        Ok(saved.map(|id| UploadedDraft { id, version: None }))
     }
 
     async fn resolve_draft_id(
@@ -900,9 +922,20 @@ pub trait MailProvider: Send + Sync {
         Ok(())
     }
 
+    /// `delete_draft`, made atomic where the server can refuse a changed
+    /// draft itself. A refusal keeps the draft and is not an error.
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        _version: Option<&str>,
+    ) -> SyncResult<()> {
+        self.delete_draft(remote_draft_id).await
+    }
+
     /// A token that changes whenever the server's copy of the draft is edited
-    /// (Gmail: its message id; IMAP: `uidvalidity:uid`). `None` when the
-    /// provider cannot tell; an empty string when the draft is gone.
+    /// (Gmail: its message id; IMAP: `uidvalidity:uid`; Outlook: its etag).
+    /// `None` when the provider cannot tell; an empty string when the draft is
+    /// gone.
     async fn remote_draft_version(&self, _remote_draft_id: &str) -> SyncResult<Option<String>> {
         Ok(None)
     }

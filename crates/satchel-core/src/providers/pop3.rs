@@ -738,6 +738,7 @@ fn envelope_from_raw(uidl: &str, raw: Vec<u8>, receiver: &str) -> MessageEnvelop
         bcc_addresses: Vec::new(),
         reply_to: parse_header_value(&header, "Reply-To"),
         remote_draft_id: None,
+        remote_draft_version: None,
         // POP3 has no server-side receive time to fall back on.
         received_at_rfc3339: None,
         date_rfc3339: parse_message_date(&header, None, chrono::Utc::now()),

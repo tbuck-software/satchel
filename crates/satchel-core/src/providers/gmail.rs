@@ -10,7 +10,7 @@ use crate::{
         traits::{
             FetchedAttachment, FlagUpdate, MailProvider, MessageEnvelope, MessageRef,
             OutgoingMessage, RemoteAttachment, RemoteFlagUpdate, RemoteFolder,
-            RemoteMessageRemoval, RemoteMessageState, SyncBatch, SyncCheckpoint,
+            RemoteMessageRemoval, RemoteMessageState, SyncBatch, SyncCheckpoint, UploadedDraft,
         },
     },
     utils::{
@@ -486,9 +486,14 @@ async fn send_with_rate_limit_retry<F>(
 where
     F: Fn() -> reqwest::RequestBuilder,
 {
-    send_with_rate_limit_retry_mapped(quota, build, label, units, |err| {
-        format!("gmail {label} failed: {err}").into()
-    })
+    send_with_rate_limit_retry_mapped(
+        quota,
+        build,
+        label,
+        units,
+        RATE_LIMIT_ATTEMPTS as u32,
+        |err| format!("gmail {label} failed: {err}").into(),
+    )
     .await
 }
 
@@ -500,6 +505,7 @@ async fn send_with_rate_limit_retry_mapped<F, E>(
     build: F,
     label: &str,
     units: f64,
+    attempts: u32,
     transport_error: E,
 ) -> crate::sync::errors::SyncResult<reqwest::Response>
 where
@@ -566,7 +572,7 @@ where
             crate::sync::rate_limit_state::persist(pool, account_id).await;
         }
 
-        if attempt >= RATE_LIMIT_ATTEMPTS as u32 {
+        if attempt >= attempts {
             return Err(
                 crate::sync::errors::http_failure("gmail", label, status.as_u16(), &body)
                     .with_retry_after(delay),
@@ -1703,14 +1709,16 @@ impl GmailProvider {
         Ok(Vec::new())
     }
 
+    /// The listed drafts, and whether every one of them could be read.
     async fn fetch_current_drafts(
         &self,
         client: &reqwest::Client,
         token: &str,
         labels: &str,
-    ) -> crate::sync::errors::SyncResult<Vec<MessageEnvelope>> {
+    ) -> crate::sync::errors::SyncResult<(Vec<MessageEnvelope>, bool)> {
         let mut page_token = None::<String>;
         let mut messages = Vec::new();
+        let mut complete = true;
         loop {
             let mut url = Url::parse(&format!("{}/drafts", gmail_api_base()))
                 .map_err(|err| format!("invalid gmail drafts URL: {err}"))?;
@@ -1749,6 +1757,7 @@ impl GmailProvider {
                 if let Some(message) = fetched.first_mut() {
                     message.remote_draft_id = Some(draft.id);
                 }
+                complete &= !fetched.is_empty();
                 messages.extend(fetched);
             }
             match payload
@@ -1759,7 +1768,73 @@ impl GmailProvider {
                 None => break,
             }
         }
-        Ok(messages)
+        Ok((messages, complete))
+    }
+
+    /// The draft that carries `message_id`. An upsert that cannot tell waits:
+    /// creating or overwriting on a guess would duplicate or clobber a draft.
+    async fn draft_with_message_id(
+        &self,
+        token: &str,
+        message_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<String>> {
+        let (drafts, complete) = self
+            .fetch_current_drafts(
+                &crate::utils::http::client(),
+                token,
+                &self.account_key(token),
+            )
+            .await?;
+        let ids: std::collections::BTreeSet<String> = drafts
+            .into_iter()
+            .filter(|draft| draft.message_id_header.as_deref() == Some(message_id))
+            .filter_map(|draft| draft.remote_draft_id)
+            .collect();
+        let held = |reason: &str| {
+            Err(crate::sync::errors::SyncError::Transient(format!(
+                "gmail draft upsert held: {reason}"
+            )))
+        };
+        if !complete {
+            return held("a listed draft could not be read");
+        }
+        if ids.len() > 1 {
+            return held("several drafts carry its Message-ID");
+        }
+        Ok(ids.into_iter().next())
+    }
+
+    async fn send_draft_delete(
+        &self,
+        remote_draft_id: &str,
+        attempts: u32,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let response = send_with_rate_limit_retry_mapped(
+            &self.request_quota(&token),
+            || {
+                client
+                    .delete(format!("{}/drafts/{remote_draft_id}", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "draft delete",
+            cost::DRAFTS_DELETE,
+            attempts,
+            |err| format!("gmail draft delete failed: {err}").into(),
+        )
+        .await?;
+        if !response.status().is_success() && response.status().as_u16() != 404 {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(crate::sync::errors::http_failure(
+                "gmail",
+                "draft delete",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        Ok(())
     }
 
     /// Numeric max of two Gmail historyIds. The naive `.or()` chain used to keep
@@ -1985,7 +2060,8 @@ impl MailProvider for GmailProvider {
                 flag_updates: Vec::new(),
                 messages: self
                     .fetch_current_drafts(&client, &token, &self.account_key(&token))
-                    .await?,
+                    .await?
+                    .0,
                 removals: Vec::new(),
                 remote_uidvalidity: None,
                 reset_folder: false,
@@ -2388,6 +2464,30 @@ impl MailProvider for GmailProvider {
         Ok(message)
     }
 
+    async fn fetch_flag_states_by_id(
+        &self,
+        remote_ids: &[String],
+    ) -> crate::sync::errors::SyncResult<Vec<RemoteFlagUpdate>> {
+        let token = self.access_token().await?;
+        let client = crate::utils::http::client();
+        let (mut states, need_full) = self.fetch_flag_states(&client, &token, remote_ids).await?;
+        // A minimal reply without labels is confirmed by a full fetch.
+        let items = need_full
+            .into_iter()
+            .map(|id| GmailMessageListItem { id })
+            .collect();
+        let (messages, _, _) = self
+            .fetch_message_details(&client, &token, &self.account_key(&token), items)
+            .await?;
+        states.extend(messages.into_iter().map(|message| RemoteFlagUpdate {
+            remote_id: message.remote_id,
+            is_read: message.is_read,
+            is_starred: message.is_starred,
+            resume_cursor: None,
+        }));
+        Ok(states)
+    }
+
     async fn sync_message_state_snapshot(
         &self,
         folder: &str,
@@ -2466,6 +2566,7 @@ impl MailProvider for GmailProvider {
             },
             "send",
             cost::MESSAGES_SEND,
+            RATE_LIMIT_ATTEMPTS as u32,
             |err| {
                 crate::sync::errors::http_submission_transport_failure(
                     "gmail",
@@ -2867,55 +2968,55 @@ impl MailProvider for GmailProvider {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         _folder_hint: Option<&str>,
-    ) -> crate::sync::errors::SyncResult<Option<String>> {
+    ) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
         let token = self.access_token().await?;
-        let discovered_draft_id = if remote_draft_id.is_none() {
-            if let Some(message_id) = message
-                .message_id_header
-                .as_deref()
-                .filter(|value| !value.trim().is_empty())
-            {
-                self.fetch_current_drafts(
-                    &crate::utils::http::client(),
-                    &token,
-                    &self.account_key(&token),
-                )
-                .await?
-                .into_iter()
-                .find(|draft| draft.message_id_header.as_deref() == Some(message_id))
-                .and_then(|draft| draft.remote_draft_id)
-            } else {
-                None
-            }
-        } else {
-            None
+        let message_id = message
+            .message_id_header
+            .as_deref()
+            .filter(|value| !value.trim().is_empty());
+        let stored = remote_draft_id.filter(|id| !id.trim().is_empty());
+        let discovered_draft_id = match (stored, message_id) {
+            (None, Some(message_id)) => self.draft_with_message_id(&token, message_id).await?,
+            _ => None,
         };
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(build_gmail_raw_message(&message)?.as_bytes());
         let payload = serde_json::json!({"message": {"raw": raw}});
         let client = crate::utils::http::client();
-        let effective_draft_id = remote_draft_id
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_string)
-            .or(discovered_draft_id);
-        let response = send_with_rate_limit_retry(
-            &self.request_quota(&token),
-            || {
-                let request = if let Some(id) = effective_draft_id.as_deref() {
-                    client
-                        .put(format!("{}/drafts/{id}", gmail_api_base()))
-                        .bearer_auth(&token)
-                } else {
-                    client
-                        .post(format!("{}/drafts", gmail_api_base()))
-                        .bearer_auth(&token)
+        let effective_draft_id = stored.map(str::to_string).or(discovered_draft_id);
+        let upload = |draft_id: Option<String>| {
+            let quota = self.request_quota(&token);
+            let (client, token, payload) = (&client, &token, &payload);
+            async move {
+                let cost = match draft_id {
+                    Some(_) => cost::DRAFTS_UPDATE,
+                    None => cost::DRAFTS_CREATE,
                 };
-                request.json(&payload)
-            },
-            "draft upsert",
-            cost::DRAFTS_UPDATE,
-        )
-        .await?;
+                send_with_rate_limit_retry(
+                    &quota,
+                    || {
+                        let request = match draft_id.as_deref() {
+                            Some(id) => client.put(format!("{}/drafts/{id}", gmail_api_base())),
+                            None => client.post(format!("{}/drafts", gmail_api_base())),
+                        };
+                        request.bearer_auth(token).json(payload)
+                    },
+                    "draft upsert",
+                    cost,
+                )
+                .await
+            }
+        };
+        let mut response = upload(effective_draft_id.clone()).await?;
+        // The stored id no longer exists. An earlier replacement may have been
+        // created with its response lost, so look for it before creating one.
+        if effective_draft_id.is_some() && response.status().as_u16() == 404 {
+            let replacement = match message_id {
+                Some(message_id) => self.draft_with_message_id(&token, message_id).await?,
+                None => None,
+            };
+            response = upload(replacement).await?;
+        }
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -2930,10 +3031,10 @@ impl MailProvider for GmailProvider {
             .json()
             .await
             .map_err(|err| format!("gmail draft parse failed: {err}"))?;
-        Ok(parsed
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string))
+        Ok(parsed["id"].as_str().map(|id| UploadedDraft {
+            id: id.to_string(),
+            version: parsed["message"]["id"].as_str().map(str::to_string),
+        }))
     }
 
     async fn resolve_draft_id(
@@ -2946,6 +3047,7 @@ impl MailProvider for GmailProvider {
         Ok(self
             .fetch_current_drafts(&client, &token, &self.account_key(&token))
             .await?
+            .0
             .into_iter()
             .find(|message| message.remote_id == message_remote_id)
             .and_then(|message| message.remote_draft_id))
@@ -3028,30 +3130,22 @@ impl MailProvider for GmailProvider {
     }
 
     async fn delete_draft(&self, remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
-        let token = self.access_token().await?;
-        let client = crate::utils::http::client();
-        let response = send_with_rate_limit_retry(
-            &self.request_quota(&token),
-            || {
-                client
-                    .delete(format!("{}/drafts/{remote_draft_id}", gmail_api_base()))
-                    .bearer_auth(&token)
-            },
-            "draft delete",
-            cost::DRAFTS_DELETE,
-        )
-        .await?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(crate::sync::errors::http_failure(
-                "gmail",
-                "draft delete",
-                status.as_u16(),
-                &body,
-            ));
-        }
-        Ok(())
+        self.send_draft_delete(remote_draft_id, RATE_LIMIT_ATTEMPTS as u32)
+            .await
+    }
+
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        version: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        // Gmail has no revision-scoped draft delete: an edit between the version check and this
+        // request is lost. A resend would widen that gap, so the queue re-runs check and delete.
+        let attempts = match version {
+            Some(_) => 1,
+            None => RATE_LIMIT_ATTEMPTS as u32,
+        };
+        self.send_draft_delete(remote_draft_id, attempts).await
     }
 
     async fn fetch_attachment(
@@ -3270,6 +3364,7 @@ fn map_gmail_message(message: GmailMessageResponse) -> MessageEnvelope {
         bcc_addresses,
         reply_to,
         remote_draft_id: None,
+        remote_draft_version: None,
         received_at_rfc3339: message
             .internal_date
             .as_deref()
