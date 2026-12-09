@@ -30,6 +30,8 @@ const harness = vi.hoisted(() => ({
   templatesLoad: vi.fn(),
   cryptoLoad: vi.fn(),
   signingBlocked: { value: false },
+  cryptoMethod: 'none',
+  cryptoSign: false,
   templatesLoadFailed: false,
   startAutosave: vi.fn(),
   captureBaseline: vi.fn(),
@@ -135,11 +137,11 @@ vi.mock('@/composables/useComposerCrypto', () => ({
     smimeEncrypt: ref(false),
     pgpSignKeyId: ref<string | null>(null),
     pgpEncrypt: ref(false),
-    cryptoMethod: ref('none'),
+    cryptoMethod: ref(harness.cryptoMethod),
     cryptoOptions: ref([]),
     canSignSelected: ref(false),
     canEncryptSelected: ref(false),
-    cryptoSign: ref(false),
+    cryptoSign: ref(harness.cryptoSign),
     cryptoEncrypt: ref(false),
     cryptoHint: ref(''),
     signingBlocked: harness.signingBlocked,
@@ -485,6 +487,22 @@ describe('composer fields and actions', () => {
     }
     expect(sendButton(wrapper).attributes('title')).toMatch(/^Send · /);
     expect(sendButton(wrapper).attributes('aria-keyshortcuts')).toMatch(/^(Control|Meta)\+Enter$/);
+  });
+
+  it('lets a signature be dropped while its signer is still pending', async () => {
+    harness.cryptoMethod = 'smime';
+    harness.cryptoSign = true;
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('[title="More options"]').trigger('click');
+
+    const sign = wrapper.findAll('label.panel-check').find((label) => label.text() === 'Sign')!.get('input');
+    expect(sign.attributes('disabled')).toBeUndefined();
+    await sign.setValue(false);
+    expect(sign.attributes('disabled')).toBeDefined();
+    wrapper.unmount();
+    harness.cryptoMethod = 'none';
+    harness.cryptoSign = false;
   });
 
   it('keeps the page header to the title and puts Save beside Send', async () => {

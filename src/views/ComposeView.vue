@@ -1995,7 +1995,7 @@ defineExpose({
               <span class="panel-label" aria-hidden="true" />
               <div class="panel-field">
                 <label class="panel-check">
-                  <input v-model="cryptoSign" type="checkbox" :disabled="!canSignSelected" />
+                  <input v-model="cryptoSign" type="checkbox" :disabled="!canSignSelected && !cryptoSign" />
                   {{ $t('compose.crypto.sign') }}
                 </label>
                 <label class="panel-check">
