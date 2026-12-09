@@ -776,3 +776,71 @@ test('a wide table scrolls inside itself on a phone instead of widening the comp
   expect(await column.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 });
+
+/** Drops a 2:1 PNG of the given width into the editor, as Finder would. */
+async function dropImage(editor: Locator, width: number) {
+  await editor.evaluate(async (target, imageWidth) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = imageWidth;
+    canvas.height = imageWidth / 2;
+    canvas.getContext('2d')!.fillRect(0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), 'image/png'));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], 'chart.png', { type: 'image/png' }));
+    const box = target.getBoundingClientRect();
+    target.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: transfer, clientX: box.left + 8, clientY: box.top + 8,
+    }));
+  }, width);
+}
+
+test('an inline image resizes and aligns without distorting', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  const editor = composer.locator('.ProseMirror').first();
+  await expect(editor).toBeVisible({ timeout: 30_000 });
+  await dropImage(editor, 1600);
+
+  const image = editor.locator('.composer-image img');
+  await expect(image).toBeVisible();
+  const box = async () => (await image.boundingBox())!;
+  const ratio = async () => { const b = await box(); return b.width / b.height; };
+  await expect.poll(async () => (await box()).width).toBe(480);
+
+  await image.click();
+  const toolbar = composer.locator('.image-toolbar');
+  const readout = toolbar.getByTestId('editor-image-width');
+  await expect(readout).toHaveText('480 px');
+
+  await toolbar.getByRole('button', { name: 'Small (240 px)' }).click();
+  await expect.poll(async () => (await box()).width).toBe(240);
+  await expect(readout).toHaveText('240 px');
+  expect(await ratio()).toBeCloseTo(2, 1);
+  await expect(toolbar.getByRole('button', { name: 'Small (240 px)' })).toHaveAttribute('aria-pressed', 'true');
+
+  await toolbar.getByRole('button', { name: 'Align right' }).click();
+  await expect.poll(async () => (await box()).width).toBe(240);
+  expect(await ratio()).toBeCloseTo(2, 1);
+  const lane = (await editor.boundingBox())!;
+  const right = await box();
+  expect(lane.x + lane.width - (right.x + right.width)).toBeLessThan(20);
+
+  await toolbar.getByRole('button', { name: 'Centre' }).click();
+  const before = await box();
+  const handle = editor.locator('[data-image-handle="right"]');
+  const grip = (await handle.boundingBox())!;
+  const startX = grip.x + grip.width / 2;
+  const y = grip.y + grip.height / 2;
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  await page.mouse.move(startX + 40, y, { steps: 4 });
+  // A centred image grows on both sides: the handle follows the pointer, the width doubles the move.
+  const moved = (await handle.boundingBox())!;
+  expect(Math.abs(moved.x + moved.width / 2 - (startX + 40))).toBeLessThan(4);
+  await expect(editor.locator('.composer-image-readout')).toHaveText(`${Math.round(before.width) + 80} px`);
+  await page.mouse.up();
+  await expect.poll(async () => (await box()).width).toBe(Math.round(before.width) + 80);
+  expect(await ratio()).toBeCloseTo(2, 1);
+  await expect(readout).toHaveText(`${Math.round(before.width) + 80} px`);
+});
