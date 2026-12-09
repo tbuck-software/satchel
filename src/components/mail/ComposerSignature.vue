@@ -3,6 +3,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import MenuItem from '@/components/ui/MenuItem.vue';
 import { useDismissable } from '@/composables/useDismissable';
+import { useFocusReturn } from '@/composables/useFocusReturn';
 import { useUiStore } from '@/stores/ui';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ChevronDown } from 'lucide';
@@ -102,12 +103,16 @@ function toggleMenu() {
   menuOpen.value = !menuOpen.value;
 }
 
+const focusReturn = useFocusReturn(() => menuRef.value);
+
 // Capture phase: the composer body scrolls, not the window.
 watch(menuOpen, (open) => {
   if (open) {
+    focusReturn.remember();
     window.addEventListener('scroll', positionMenu, true);
     window.addEventListener('resize', positionMenu);
   } else {
+    focusReturn.restore();
     window.removeEventListener('scroll', positionMenu, true);
     window.removeEventListener('resize', positionMenu);
   }
@@ -128,6 +133,7 @@ function onDocumentPointerDown(event: PointerEvent) {
   const target = event.target as Node;
   // The menu is teleported out of the block — check it separately.
   if (rootRef.value?.contains(target) || menuRef.value?.contains(target)) return;
+  focusReturn.forfeit();
   menuOpen.value = false;
 }
 

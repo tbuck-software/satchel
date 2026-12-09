@@ -64,6 +64,7 @@ if (!sheetMode) {
       @dismiss="emit('cancel')"
     >
       <section
+        ref="dialogRef"
         class="link-sheet"
         role="alertdialog"
         aria-modal="true"

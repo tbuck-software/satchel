@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ContextMenu from '@/components/ui/ContextMenu.vue';
 import MenuItem from '@/components/ui/MenuItem.vue';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { sendLaterPresets } from '@/utils/sendLater';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const SendLaterPicker = defineAsyncComponent(() => import('./SendLaterPicker.vue'));
+const SendLaterPicker = defineAsyncSurface(() => import('./SendLaterPicker.vue'));
 const props = defineProps<{ open: boolean; anchor: AnchorBox; value: string | null }>();
 const emit = defineEmits<{ select: [value: string | null]; close: [] }>();
 const { t, d } = useI18n();

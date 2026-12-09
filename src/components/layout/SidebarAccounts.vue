@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { computed, defineAsyncComponent, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
@@ -157,11 +157,14 @@ const stack = computed(() => {
 
 const menuAccountId = ref('');
 const menuAnchor = ref<AnchorBox | null>(null);
+const menuTrigger = shallowRef<HTMLElement | null>(null);
 function openMenu(accountId: string, event: MouseEvent) {
   // Beside the row, not under the pointer: opened on top of it, the menu hid
   // the row's own state ("Resting") and the accounts below it. The
   // context-menu key fires at the focused row the same way.
-  const row = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const wrapper = event.currentTarget as HTMLElement;
+  const row = wrapper.getBoundingClientRect();
+  menuTrigger.value = wrapper.querySelector('button');
   menuAccountId.value = accountId;
   menuAnchor.value = { left: row.right, top: row.top, right: row.right, bottom: row.top };
 }
@@ -223,7 +226,7 @@ function openMenu(accountId: string, event: MouseEvent) {
         <AppIcon :icon="MARKER_ICONS[markers.get(account.id)!.kind]" />
       </IconButton>
     </div>
-    <SidebarAccountMenu v-if="menuAccountId" :account-id="menuAccountId" :anchor="menuAnchor" @close="menuAnchor = null" />
+    <SidebarAccountMenu v-if="menuAccountId" :account-id="menuAccountId" :anchor="menuAnchor" :return-to="menuTrigger" @close="menuAnchor = null" />
   </nav>
 </template>
 

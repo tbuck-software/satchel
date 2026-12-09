@@ -42,6 +42,7 @@ import { effectiveBindings, matchesKeybinding } from '@/config/keybindings';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { formatListTime } from '@/utils/listTime';
 import { describeSweepRule } from '@/utils/sweepRules';
+import { holdOpener } from '@/utils/focusReturn';
 
 const WINDOW_DAYS = 90;
 
@@ -175,8 +176,10 @@ async function unsubscribe(sender: BackendCleanupSender) {
 }
 
 async function confirmTrash(sender: BackendCleanupSender, keepLatest: boolean): Promise<boolean> {
+  const resumeOpener = holdOpener();
   const summary = await rules.previewSummary({ accountId: sender.account_id, email: sender.sender_email, keepLatest });
   if (summary.count === 0) return true;
+  resumeOpener();
   return confirm.ask({
     title: t('cleanup.trashConfirm.title', { count: summary.count, sender: sender.sender_name || sender.sender_email }, summary.count),
     body: t('cleanup.trashConfirm.body'),

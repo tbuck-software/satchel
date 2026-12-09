@@ -13,6 +13,7 @@ import { useMailboxesStore, type FolderTreeNode } from '@/stores/mailboxes';
 import { useThreadsStore } from '@/stores/threads';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
+import { useFocusReturn } from '@/composables/useFocusReturn';
 
 const props = defineProps<{
   open: boolean;
@@ -184,12 +185,20 @@ function onDocumentPointerDown(event: PointerEvent) {
     return;
   }
 
+  focusReturn.forfeit();
   emit('close');
 }
+
+// The phone draws it inside a sheet, which hands focus back itself.
+const focusReturn = useFocusReturn(() => panelRef.value);
 
 watch(
   () => props.open,
   (open) => {
+    if (!props.inline) {
+      if (open) focusReturn.remember();
+      else focusReturn.restore();
+    }
     if (typeof document === 'undefined') {
       return;
     }

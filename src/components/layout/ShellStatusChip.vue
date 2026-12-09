@@ -13,15 +13,16 @@
  * Offline and routine syncing are plain status text. An older-mail import
  * opens the same progress details as the desktop sidebar.
  */
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import CardButton from '@/components/ui/CardButton.vue';
 import { useShellStatus } from '@/composables/useShellStatus';
 
-const ShellStatusSheet = defineAsyncComponent(() => import('./ShellStatusSheet.vue'));
-const SyncProgressDetails = defineAsyncComponent(() => import('./SyncProgressDetails.vue'));
+const ShellStatusSheet = defineAsyncSurface(() => import('./ShellStatusSheet.vue'));
+const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetails.vue'));
 const progressOpen = ref(false);
-const SyncFailures = defineAsyncComponent(() => import('./SyncFailures.vue'));
+const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
 
 const { t } = useI18n();
 const status = useShellStatus();

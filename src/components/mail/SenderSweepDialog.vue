@@ -27,6 +27,7 @@ import { useToast } from '@/composables/useToast';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useSweepRulesStore, type SweepRule, type SweepSummary } from '@/stores/sweepRules';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { holdOpener } from '@/utils/focusReturn';
 
 const { t } = useI18n();
 const sweep = useSenderSweep();
@@ -214,6 +215,7 @@ async function confirmTrashRule(email: string): Promise<boolean> {
   // Asked again here: the preview may be a toggle behind, or not back yet.
   const current = request.value;
   if (!current) return false;
+  const resumeOpener = holdOpener();
   let count: number;
   try {
     count = (await rules.previewSummary({
@@ -226,6 +228,7 @@ async function confirmTrashRule(email: string): Promise<boolean> {
     toast.error(t('sweep.rule.saveFailed', { error: backendErrorLabel(error) }));
     return false;
   }
+  resumeOpener();
   return confirm.ask({
     title: t('sweep.rule.trashConfirmTitle', { count }, count),
     body: t('sweep.rule.trashConfirmBody', { sender: email, count: ruleDays.value }, ruleDays.value),

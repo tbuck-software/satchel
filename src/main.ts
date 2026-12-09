@@ -11,7 +11,7 @@ import './styles/transitions.css';
 import { installCommandFailureDiagnostics } from '@/utils/commandFailureDiagnostics';
 import { installInteractionDiagnostics } from '@/utils/diagnostics';
 import { installGlobalErrorHandlers } from '@/utils/globalErrors';
-import { installOpenerTracking } from '@/utils/openerTracking';
+import { installFocusReturn } from '@/utils/focusReturn';
 import { renderUnsupportedRuntimeNotice, supportsRequiredCss } from '@/utils/webviewSupport';
 import {
   backendRuntimeCapabilities,
@@ -93,7 +93,7 @@ function mountApp() {
   configureRuntimeShell();
   installKeyboardInset();
   installInteractionDiagnostics();
-  installOpenerTracking();
+  installFocusReturn();
   installCommandFailureDiagnostics();
   const app = createApp(App).use(createPinia()).use(i18n).use(router);
   installGlobalErrorHandlers(app, {

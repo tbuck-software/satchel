@@ -16,6 +16,7 @@ import { useAppBootstrap, useComposeWindowBootstrap } from '@/bootstrap';
 import { loadOmniSearch } from '@/components/navigation/loadOmniSearch';
 import { keyboardVisible } from '@/mobile/keyboardInset';
 import { IMAGE_GUARD_PHONE_ACTIONS } from '@/components/mail/imageGuardActions';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 const route = useRoute();
 /**
@@ -61,7 +62,7 @@ watch(() => ui.mailboxSwitcherOpen, (open) => { if (open) mailboxSwitcherMounted
 // the async boundary and the outer v-if is intentional: an async component is
 // fetched as soon as Vue mounts it, even when its own template renders nothing.
 const loadComposerHost = () => import('@/components/mail/ComposerHost.vue');
-const ComposerHost = defineAsyncComponent(loadComposerHost);
+const ComposerHost = defineAsyncSurface(loadComposerHost);
 const ToastStack = defineAsyncComponent(() => import('@/components/ui/ToastStack.vue'));
 const UndoFab = defineAsyncComponent(() => import('@/components/ui/UndoFab.vue'));
 // The phone's buttons on a blocked-images notice; the viewer has no provider.
@@ -69,24 +70,24 @@ provide(
   IMAGE_GUARD_PHONE_ACTIONS,
   defineAsyncComponent(() => import('@/components/mail/ImageGuardPhoneActions.vue')),
 );
-const OmniSearch = defineAsyncComponent(loadOmniSearch);
+const OmniSearch = defineAsyncSurface(loadOmniSearch);
 // Phone-only, and shown only while the backend reports trouble: neither is
 // needed to draw the first desktop frame.
 const ComposeFab = defineAsyncComponent(() => import('@/components/layout/ComposeFab.vue'));
 const MobileTabBar = defineAsyncComponent(() => import('@/components/layout/MobileTabBar.vue'));
-const MailboxSwitcherSheet = defineAsyncComponent(() => import('@/components/layout/MailboxSwitcherSheet.vue'));
+const MailboxSwitcherSheet = defineAsyncSurface(() => import('@/components/layout/MailboxSwitcherSheet.vue'));
 const ConnectionBanner = defineAsyncComponent(() => import('@/components/layout/ConnectionBanner.vue'));
-const ShortcutHelper = defineAsyncComponent(() => import('@/components/navigation/ShortcutHelper.vue'));
-const FilePickerOverlay = defineAsyncComponent(() => import('@/components/mail/FilePickerOverlay.vue'));
-const OnboardingFlow = defineAsyncComponent(() => import('@/components/onboarding/OnboardingFlow.vue'));
-const SettingsModal = defineAsyncComponent(() => import('@/components/settings/SettingsModal.vue'));
+const ShortcutHelper = defineAsyncSurface(() => import('@/components/navigation/ShortcutHelper.vue'));
+const FilePickerOverlay = defineAsyncSurface(() => import('@/components/mail/FilePickerOverlay.vue'));
+const OnboardingFlow = defineAsyncSurface(() => import('@/components/onboarding/OnboardingFlow.vue'));
+const SettingsModal = defineAsyncSurface(() => import('@/components/settings/SettingsModal.vue'));
 // The shared yes/no and one-line dialogs: their state lives in `useConfirm` /
 // `usePrompt`, so the frame (ModalShell, focus trap) loads with the first question.
-const ConfirmDialog = defineAsyncComponent(() => import('@/components/ui/ConfirmDialog.vue'));
-const PromptDialog = defineAsyncComponent(() => import('@/components/ui/PromptDialog.vue'));
-const SenderSweepDialog = defineAsyncComponent(() => import('@/components/mail/SenderSweepDialog.vue'));
+const ConfirmDialog = defineAsyncSurface(() => import('@/components/ui/ConfirmDialog.vue'));
+const PromptDialog = defineAsyncSurface(() => import('@/components/ui/PromptDialog.vue'));
+const SenderSweepDialog = defineAsyncSurface(() => import('@/components/mail/SenderSweepDialog.vue'));
 // The editor brings the tasks store with it; neither is parsed before a task is opened.
-const TaskEditorDialog = defineAsyncComponent(() => import('@/components/tasks/TaskEditorDialog.vue'));
+const TaskEditorDialog = defineAsyncSurface(() => import('@/components/tasks/TaskEditorDialog.vue'));
 
 watch(() => route.fullPath, () => {
   if (ui.mailboxSwitcherOpen) {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { RefreshCw } from 'lucide';
@@ -9,10 +10,10 @@ import { useConnectionStore } from '@/stores/connection';
 import { useOutboxStore } from '@/stores/outbox';
 import { formatListTime } from '@/utils/listTime';
 
-const SyncFailures = defineAsyncComponent(() => import('./SyncFailures.vue'));
+const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
 const failuresOpen = ref(false);
 const progressOpen = ref(false);
-const SyncProgressDetails = defineAsyncComponent(() => import('./SyncProgressDetails.vue'));
+const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetails.vue'));
 const { t } = useI18n();
 const connection = useConnectionStore();
 const { syncing, syncMail } = useMailSync();

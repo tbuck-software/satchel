@@ -35,8 +35,9 @@ import { IMAGE_GUARD_PHONE_ACTIONS } from './imageGuardActions';
 import { BODY_VIEW_SWITCH } from './bodyViewSwitch';
 import { useUiStore } from '@/stores/ui';
 import { formattingFreeText, isFormattingFreeHtml } from '@/utils/formattingFreeHtml';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const MailContextMenu = defineAsyncComponent(() => import('./MailContextMenu.vue'));
+const MailContextMenu = defineAsyncSurface(() => import('./MailContextMenu.vue'));
 const ImageGuardDomainConfirm = defineAsyncComponent(() => import('./ImageGuardDomainConfirm.vue'));
 
 const settings = useSettingsStore();

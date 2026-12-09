@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useDismissable } from '@/composables/useDismissable';
+import { useFocusReturn } from '@/composables/useFocusReturn';
 import { useUiStore } from '@/stores/ui';
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 const ui = useUiStore();
 const card = ref<HTMLElement | null>(null);
 const placement = ref<SidePlacement | null>(null);
+const focusReturn = useFocusReturn(() => card.value);
 let resizeObserver: ResizeObserver | null = null;
 
 function reposition() {
@@ -43,8 +45,10 @@ watch(
   (anchor) => {
     if (!anchor) {
       placement.value = null;
+      focusReturn.restore();
       return;
     }
+    if (!card.value?.contains(document.activeElement)) focusReturn.remember();
     // Render invisible first, measure the real height, then place. Focus must
     // wait until the placement style is applied: a visibility:hidden element
     // silently refuses focus, which left the quick-create title field dead.
@@ -60,7 +64,9 @@ watch(
 
 function onPointerdown(event: PointerEvent) {
   if (!props.anchor) return;
-  if (card.value && !card.value.contains(event.target as Node)) emit('close');
+  if (!card.value || card.value.contains(event.target as Node)) return;
+  focusReturn.forfeit();
+  emit('close');
 }
 
 function onKeydown(event: KeyboardEvent) {

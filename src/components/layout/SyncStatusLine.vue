@@ -11,7 +11,8 @@
  * `status`, never `alert`: being offline is a state the user usually caused,
  * not a failure that interrupts them.
  */
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConnectionStore } from '@/stores/connection';
 import { useOutboxStore } from '@/stores/outbox';
@@ -38,7 +39,7 @@ const props = withDefaults(defineProps<{
   bannerFailures?: boolean;
 }>(), { hideIdle: false, bannerFailures: false, progressOnly: false });
 
-const SyncProgressDetails = defineAsyncComponent(() => import('./SyncProgressDetails.vue'));
+const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetails.vue'));
 const progressOpen = ref(false);
 const connection = useConnectionStore();
 const progress = useSyncProgress();
@@ -59,7 +60,7 @@ function closeProgress() {
   }));
 }
 
-const SyncFailures = defineAsyncComponent(() => import('./SyncFailures.vue'));
+const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
 const failuresOpen = ref(false);
 let opener: HTMLElement | null = null;
 function openFailures(event: MouseEvent) {
