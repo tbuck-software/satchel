@@ -46,7 +46,7 @@ test('reports a miss and clears the marks when the bar closes', async ({ page })
   await page.keyboard.type('no such words');
   await expect(bar(page).getByRole('status')).toHaveText('No matches');
 
-  await page.keyboard.press('Control+A');
+  await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.type('quota');
   await expect(bar(page).getByRole('status')).toContainText(' of ');
 

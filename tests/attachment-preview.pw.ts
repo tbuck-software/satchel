@@ -81,11 +81,13 @@ test('shows the external-open fallback for an invalid PDF', async ({ page }) => 
   await expect(dialog.locator('canvas')).toHaveCount(0);
 });
 
-test('clicking a PDF card opens a modal above the reader and closes back to the card', async ({ page }) => {
+test('activating a PDF card opens a modal above the reader and closes back to the card', async ({ page }) => {
   await page.goto('/');
   await mountPreview(page, true);
   const card = page.locator('[data-attachment-modal-host] .attachment-card__open');
-  await card.click();
+  // Enter, not a click: WebKit on macOS leaves a clicked button unfocused, so the dialog has no opener to hand focus back to.
+  await card.focus();
+  await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Attachment preview' });
   await expect(dialog).toBeVisible();
   const backdrop = page.locator('.shell-backdrop').filter({ has: dialog });

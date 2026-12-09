@@ -717,12 +717,18 @@ test('a table is inserted, filled and reshaped from the keyboard alone', async (
   // Back from another field with a cell's text selected, the menu shows only
   // once the editor has looked at the selection again; Alt+F10 at once lands.
   await page.keyboard.press('Shift+Tab');
+  // A bare focus() on macOS puts the caret at the document start instead of back in the cell;
+  // restore the DOM selection by hand, as the browser's own focus return does elsewhere.
+  const cellSelection = await editor.evaluateHandle(() => window.getSelection()!.getRangeAt(0).cloneRange());
   await composer.getByRole('textbox', { name: 'Subject' }).focus();
   await expect(toolbar).toBeHidden();
-  await editor.evaluate((element, init) => {
+  await editor.evaluate((element, { init, range }) => {
     (element as HTMLElement).focus();
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
-  }, ALT_F10);
+  }, { init: ALT_F10, range: cellSelection });
   await expect(firstTool).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(editor).toBeFocused();
