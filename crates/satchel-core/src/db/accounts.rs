@@ -442,9 +442,7 @@ impl<'a> AccountRepository<'a> {
     }
 
     pub async fn primary_email(&self, account_id: &str) -> Result<Option<String>, AccountError> {
-        sqlx::query_scalar("SELECT email FROM accounts WHERE id = ? LIMIT 1")
-            .bind(account_id)
-            .fetch_optional(self.pool)
+        primary_email(self.pool, account_id)
             .await
             .map_err(Into::into)
     }
@@ -3416,6 +3414,20 @@ mod tests {
         assert!(out["smtp"].get("security").is_none());
         assert!(out["imap"].get("smtp_security").is_none());
     }
+}
+
+/// The account's own address.
+pub async fn primary_email<'e, E>(
+    executor: E,
+    account_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_scalar("SELECT email FROM accounts WHERE id = ? LIMIT 1")
+        .bind(account_id)
+        .fetch_optional(executor)
+        .await
 }
 
 /// An active account's stored (encrypted) configuration.
