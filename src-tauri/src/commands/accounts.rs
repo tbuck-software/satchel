@@ -11,7 +11,7 @@ use satchel_core::db::accounts::{
 use satchel_core::providers::security::{securities_to_try, MailSecurity};
 
 use super::error::{CommandError, CommandResult};
-use super::onboarding::first_working_security;
+use super::onboarding::{first_working_security, local_certificate};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -470,10 +470,20 @@ async fn local_security(
         }
     })
     .await;
-    // Nothing worked: the check below says why.
+    settled_security(found, current)
+}
+
+/// What the local probe found for one server. A certificate to confirm is the
+/// answer itself: falling back to the port's default would only hide it behind
+/// a vaguer failure. Any other failure leaves the choice as it was, and the
+/// check that follows says why.
+fn settled_security(
+    found: Result<(Option<MailSecurity>, ()), String>,
+    current: Option<MailSecurity>,
+) -> CommandResult<Option<MailSecurity>> {
     match found {
         Ok((security, ())) => Ok(security),
-        Err(_) => Ok(current),
+        Err(error) => local_certificate(&error).map_or(Ok(current), Err),
     }
 }
 
@@ -607,6 +617,23 @@ pub use satchel_core::accounts::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_certificate_to_confirm_is_not_hidden_by_the_port_default() {
+        let refusal = CommandError::new(satchel_core::providers::tls_trust::REJECTION_KEY)
+            .with_param("pinAllowed", true);
+        let found = settled_security(Err(refusal.encoded()), None);
+        assert_eq!(found.unwrap_err().key, refusal.key);
+        // Anything else leaves the choice for the check that follows.
+        assert_eq!(
+            settled_security(Err("timed out".into()), Some(MailSecurity::Starttls)).unwrap(),
+            Some(MailSecurity::Starttls)
+        );
+        assert_eq!(
+            settled_security(Ok((Some(MailSecurity::Implicit), ())), None).unwrap(),
+            Some(MailSecurity::Implicit)
+        );
+    }
 
     #[test]
     fn repository_errors_use_stable_keys_without_sql_details() {

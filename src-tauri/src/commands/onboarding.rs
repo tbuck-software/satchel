@@ -783,8 +783,10 @@ fn with_securities(candidate: MailCandidate) -> Vec<MailCandidate> {
         .collect()
 }
 
-/// The local probe behind the connection test and "Automatic": all securities
-/// at once, until one works or a local certificate needs confirming.
+/// The local probe behind the connection test and "Automatic": STARTTLS first,
+/// then implicit TLS, one at a time, until one works or a local certificate
+/// needs confirming. In turn, not at once: whichever answered first would
+/// otherwise decide, and a refusal to confirm could lose to a faster fallback.
 pub(crate) async fn first_working_security<T, Attempt>(
     securities: Vec<Option<MailSecurity>>,
     attempt: impl Fn(Option<MailSecurity>) -> Attempt,
@@ -883,7 +885,7 @@ struct ImapProbe {
 
 /// The rejected certificate of a server on this machine behind `error`. No
 /// username changes it, so discovery stops and asks the person.
-fn local_certificate(error: &str) -> Option<CommandError> {
+pub(crate) fn local_certificate(error: &str) -> Option<CommandError> {
     serde_json::from_str::<CommandError>(error)
         .ok()
         .filter(|decoded| {
@@ -1928,6 +1930,30 @@ mod tests {
         })
         .await;
         assert_eq!(blocked, Err(refused));
+    }
+
+    #[tokio::test]
+    async fn the_local_probe_asks_in_turn_so_a_certificate_to_confirm_cannot_lose_a_race() {
+        let refused = CommandError::new(tls_trust::REJECTION_KEY)
+            .with_param("pinAllowed", true)
+            .encoded();
+        let answer = refused.clone();
+        let outcome =
+            first_working_security(securities_to_try("127.0.0.1", 1143, None), |security| {
+                let answer = answer.clone();
+                async move {
+                    match security {
+                        // The slower first choice has the certificate to confirm.
+                        Some(MailSecurity::Starttls) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            Err::<(), _>(answer)
+                        }
+                        _ => Ok(()),
+                    }
+                }
+            })
+            .await;
+        assert_eq!(outcome, Err(refused));
     }
 
     #[test]
