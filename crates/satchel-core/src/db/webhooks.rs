@@ -669,20 +669,33 @@ impl<'a> WebhookRepository<'a> {
         thread_id: &str,
         filter: &WebhookFilter,
     ) -> Result<bool, WebhookError> {
-        if filter.folders.is_empty() && filter.senders.is_empty() {
-            return Ok(true);
+        if filter.senders.is_empty() {
+            if filter.folders.is_empty() {
+                return Ok(true);
+            }
+            // No sender to read: do not load them inside the write transaction.
+            let found: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM messages
+                 WHERE thread_id = ?
+                   AND COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?))
+                 LIMIT 1",
+            )
+            .bind(thread_id)
+            .bind(serde_json::to_string(&filter.folders)?)
+            .fetch_optional(transaction)
+            .await?;
+            return Ok(found.is_some());
         }
         // Matched in Rust: SQLite lower-cases ASCII only.
         let senders: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT from_address FROM messages
              WHERE thread_id = ?1
                AND (?2 OR COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?3)))
-               AND (?4 OR COALESCE(is_draft, 0) = 0)",
+               AND COALESCE(is_draft, 0) = 0",
         )
         .bind(thread_id)
         .bind(filter.folders.is_empty())
         .bind(serde_json::to_string(&filter.folders)?)
-        .bind(filter.senders.is_empty())
         .fetch_all(transaction)
         .await?;
         Ok(senders.iter().any(|from| filter.permits_sender(Some(from))))
