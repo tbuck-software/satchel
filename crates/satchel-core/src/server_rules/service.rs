@@ -708,6 +708,7 @@ pub async fn disable(
     let repo = ServerRulesRepository::new(pool);
     let mut state = repo.get_or_empty(account_id).await?;
     let was_on = state.enabled || state.activation_mode.is_some();
+    let mut session = None;
     if was_on && !force && has_server(&state) {
         let creds = credentials(pool, account_id).await?;
         let endpoint = trusted_endpoint(&repo, &mut state, &creds.imap_host).await?;
@@ -718,9 +719,7 @@ pub async fn disable(
         }
         .await;
         match outcome {
-            Ok(client) => {
-                finish_session(client, &mut state).await;
-            }
+            Ok(client) => session = Some(client),
             Err(error) => {
                 // The script may still run: keep the record so a retry finds it.
                 state.last_error = Some(error.message_key().to_string());
@@ -765,7 +764,11 @@ pub async fn disable(
     }
     state.pushed_vacation = false;
     state.last_error = None;
+    // Off is on record before anything that could still fail or be cut off.
     repo.save(&state).await?;
+    if let Some(client) = session {
+        list_after(&repo, client, &mut state).await;
+    }
     Ok(state)
 }
 
@@ -816,12 +819,8 @@ pub async fn verify(pool: &SqlitePool, account_id: &str) -> Result<Verified, Ser
                 Some(OWN_SCRIPT) => Some(client.get_script(OWN_SCRIPT).await?),
                 Some(WRAPPER_SCRIPT) => {
                     let wrapper = client.get_script(WRAPPER_SCRIPT).await?;
-                    let includes_own = is_satchel_script(&wrapper)
-                        && wrapper.contains(&format!(
-                            "include :personal {};",
-                            super::compiler::sieve_string(OWN_SCRIPT)
-                        ));
-                    if includes_own && exists(&scripts, OWN_SCRIPT) {
+                    let runs_own = is_satchel_script(&wrapper) && super::includes_own(&wrapper);
+                    if runs_own && exists(&scripts, OWN_SCRIPT) {
                         Some(client.get_script(OWN_SCRIPT).await?)
                     } else {
                         None

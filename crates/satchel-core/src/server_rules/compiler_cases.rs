@@ -105,15 +105,25 @@ fn body_stays_local_until_verified_on_a_server() {
 }
 
 #[test]
-fn line_breaks_in_a_needle_read_as_spaces() {
-    let (text, _) = fragment(compile_rule(
-        &rule(
-            serde_json::json!({"subject_contains": "two\r\nlines"}),
-            &["mark_read"],
-        ),
-        &all_extensions(),
-    ));
-    assert!(text.contains("\"subject\" \"two lines\""), "{text}");
+fn a_needle_with_nul_or_a_line_break_keeps_the_rule_local() {
+    for needle in [
+        "two\r\nlines",
+        "two\nlines",
+        "pay\0pal",
+        "\n",
+        "boss@\r",
+        "\0",
+    ] {
+        // Beside a good condition: dropping the bad one would widen the rule.
+        let config = serde_json::json!({"from_contains": "x@", "subject_contains": needle});
+        for actions in [["forward:me@example.org"], ["mark_read"]] {
+            assert_eq!(
+                compile_rule(&rule(config.clone(), &actions), &all_extensions()),
+                RuleCompilation::Local(LocalReason::Invalid),
+                "{needle:?} {actions:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -368,6 +378,21 @@ fn wrapper_names_round_trip() {
         wrapped_script_name("include :personal \"x\";", "satchel"),
         None
     );
+    // Comments and line ends may differ; anything else makes it someone's own.
+    let relaxed = wrapper.replace("\r\n", "\n") + "# note\n";
+    assert!(wrapped_script_name(&relaxed, "satchel").is_some());
+    let plain = wrapper_script("satchel", "a");
+    let first = "include :personal \"satchel\";\r\n";
+    for edited in [
+        format!("{plain}discard;\r\n"),
+        format!("{plain}include :personal \"b\";\r\n"),
+        plain.replace(first, ""),
+        plain.replace(first, "") + first,
+        plain.replace("require [\"include\"];", "require [\"include\"]; stop;"),
+        plain.replace("\"a\";", "\"a\"; discard; keep \"\";"),
+    ] {
+        assert_eq!(wrapped_script_name(&edited, "satchel"), None, "{edited}");
+    }
 }
 
 #[test]
@@ -765,7 +790,7 @@ fn golden_script_with_hostile_strings() {
     let mut moving = on_account(rule(
         serde_json::json!({
             "from_contains": "a\"b@example.test",
-            "subject_contains": "C:\\temp \"*?\" ${x}\r\n.\r\nstop;",
+            "subject_contains": "C:\\temp \"*?\" ${x} . stop;",
         }),
         &["star", "move_to_folder:f-1"],
     ));

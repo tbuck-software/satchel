@@ -266,7 +266,17 @@ it('asks about an unconfirmed server while server rules are on', async () => {
     })],
     rules: [],
   });
+  const confirmed = { accounts: [account({ enabled: true, host: 'sieve.example.com', source: 'override' })], rules: [] };
+  backend.backendSetServerRulesEndpoint.mockResolvedValue(confirmed);
+  backend.backendDetectServerRules.mockResolvedValue(confirmed);
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
   expect(wrapper.text()).toContain('Sign in to sieve.example.com:4190?');
+  await button(wrapper, 'Use this server').trigger('click');
+  await flushPromises();
+  expect(backend.backendSetServerRulesEndpoint).toHaveBeenCalledWith({
+    accountId: 'acc', host: 'sieve.example.com', port: 4190, tls: 'starttls',
+  });
+  expect(backend.backendDetectServerRules).toHaveBeenCalledWith('acc');
+  expect(wrapper.text()).not.toContain('Sign in to sieve.example.com:4190?');
 });

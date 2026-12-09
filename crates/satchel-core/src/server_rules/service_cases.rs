@@ -210,3 +210,38 @@ async fn a_failing_list_write_does_not_fail_a_verified_push() {
     assert!(saved.server_active && saved.last_error.is_none());
     assert!(saved.foreign_scripts.is_empty());
 }
+
+#[tokio::test]
+async fn a_failing_list_write_does_not_keep_a_removed_script_on() {
+    let host = "imap.turnoff-listing.test";
+    let fake = server(
+        host,
+        FakeState {
+            scripts: [("old".to_string(), "keep;".to_string())].into(),
+            active: Some("old".into()),
+            ..FakeState::default()
+        },
+    );
+    let pool = account(host).await;
+    enabled_on(&pool, host).await;
+    push_account(&pool, "acc", ActivationChoice::Wrapper, Some("old"))
+        .await
+        .unwrap();
+    assert_eq!(fake.lock().unwrap().active.as_deref(), Some("satchel-main"));
+    sqlx::query(
+        "CREATE TRIGGER no_listing BEFORE UPDATE OF foreign_scripts ON managesieve_accounts
+         WHEN NEW.foreign_scripts != OLD.foreign_scripts
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert!(!disable(&pool, "acc", false).await.unwrap().enabled);
+    let saved = stored(&pool).await;
+    assert!(!saved.enabled && saved.activation_mode.is_none());
+    push_enabled_accounts(&pool).await;
+    let fake = fake.lock().unwrap();
+    assert_eq!(fake.active.as_deref(), Some("old"));
+    assert_eq!(fake.scripts.keys().collect::<Vec<_>>(), vec!["old"]);
+}

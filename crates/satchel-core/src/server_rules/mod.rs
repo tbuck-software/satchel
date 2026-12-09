@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::server_rules::ServerScript;
 use crate::providers::managesieve::{ManageSieveClient, ScriptInfo, SieveError};
-use compiler::{is_satchel_script, wrapped_script_name, wrapper_script, CompiledScript};
+use compiler::{
+    is_satchel_script, sieve_string, wrapped_script_name, wrapper_script, CompiledScript,
+};
 
 /// The script Satchel owns.
 pub const OWN_SCRIPT: &str = "satchel";
@@ -91,6 +93,9 @@ pub enum PushError {
     /// A script by one of Satchel's names exists and is not Satchel's.
     #[error("a foreign script is named {0}")]
     NameTaken(String),
+    /// A script was rewritten or deleted elsewhere while Satchel was at it.
+    #[error("{0} changed on the server meanwhile")]
+    Changed(String),
     #[error("the server lacks the include extension")]
     IncludeUnavailable,
     #[error("the server reports {found:?} active after the push")]
@@ -102,6 +107,7 @@ impl PushError {
         match self {
             Self::Sieve(error) => error.message_key(),
             Self::NameTaken(_) => "backend.errors.serverRules.nameTaken",
+            Self::Changed(_) => "backend.errors.serverRules.scriptChanged",
             Self::IncludeUnavailable => "backend.errors.serverRules.includeUnavailable",
             Self::Unverified { .. } => "backend.errors.serverRules.unverified",
         }
@@ -119,6 +125,70 @@ fn exists(scripts: &[ScriptInfo], name: &str) -> bool {
     scripts.iter().any(|script| script.name == name)
 }
 
+/// `content`, found under one of Satchel's names, is Satchel's: the marker,
+/// and for the wrapper exactly the includes Satchel writes.
+fn is_ours(name: &str, content: &str) -> bool {
+    if name == WRAPPER_SCRIPT {
+        wrapped_script_name(content, OWN_SCRIPT).is_some()
+    } else {
+        is_satchel_script(content)
+    }
+}
+
+fn includes_own(content: &str) -> bool {
+    content.contains(&format!("include :personal {};", sieve_string(OWN_SCRIPT)))
+}
+
+/// An active `satchel-main` that is not (or no longer) Satchel's but still
+/// runs `satchel`: neither may be touched, and Satchel's script still runs.
+async fn edited_wrapper_runs_own(
+    client: &mut ManageSieveClient,
+    active: Option<&str>,
+) -> Result<(), PushError> {
+    if active == Some(WRAPPER_SCRIPT) {
+        let content = client.get_script(WRAPPER_SCRIPT).await?;
+        if !is_ours(WRAPPER_SCRIPT, &content) && includes_own(&content) {
+            return Err(PushError::NameTaken(WRAPPER_SCRIPT.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Right before overwriting or deleting `name`: it must still hold what was
+/// read earlier (`None`: nothing). ManageSieve cannot make either conditional.
+/// Returns the content now there.
+async fn recheck(
+    client: &mut ManageSieveClient,
+    name: &str,
+    seen: Option<&str>,
+) -> Result<Option<String>, PushError> {
+    let present = exists(&client.list_scripts().await?, name);
+    let now = if present {
+        Some(client.get_script(name).await?)
+    } else {
+        None
+    };
+    match now.as_deref() {
+        Some(content) if now.as_deref() != seen && !is_ours(name, content) => {
+            Err(PushError::NameTaken(name.to_string()))
+        }
+        Some(_) if now.as_deref() != seen => Err(PushError::Changed(name.to_string())),
+        _ => Ok(now),
+    }
+}
+
+/// DELETESCRIPT, unless the script is gone already; a changed one stops here.
+async fn delete_seen(
+    client: &mut ManageSieveClient,
+    name: &str,
+    seen: &str,
+) -> Result<(), PushError> {
+    if recheck(client, name, Some(seen)).await?.is_some() {
+        client.delete_script(name).await?;
+    }
+    Ok(())
+}
+
 /// A script named `name` exists and is Satchel's. `Err(NameTaken)` when the
 /// name is taken by someone else's script.
 async fn owned(
@@ -130,7 +200,7 @@ async fn owned(
         return Ok(None);
     }
     let content = client.get_script(name).await?;
-    if is_satchel_script(&content) {
+    if is_ours(name, &content) {
         Ok(Some(content))
     } else {
         Err(PushError::NameTaken(name.to_string()))
@@ -182,8 +252,12 @@ pub async fn foreign_scripts(
                 .as_deref()
                 .and_then(|content| wrapped_script_name(content, OWN_SCRIPT));
         }
-        // One of Satchel's names is foreign only if its content says so.
-        if ours_by_name && content.as_deref().is_none_or(is_satchel_script) {
+        // Hidden only when read and found to be Satchel's.
+        if ours_by_name
+            && content
+                .as_deref()
+                .is_some_and(|content| is_ours(&script.name, content))
+        {
             continue;
         }
         let mut truncated = false;
@@ -227,7 +301,8 @@ enum Plan {
 pub struct PlannedPush {
     plan: Plan,
     active: Option<String>,
-    /// Satchel's own `satchel-main`, if one exists.
+    /// Satchel's own `satchel` and `satchel-main` as read, if they exist.
+    own_script: Option<String>,
     own_wrapper: Option<String>,
 }
 
@@ -271,27 +346,24 @@ pub async fn plan(
 ) -> Result<Planned, PushError> {
     let include_available = client.capabilities().has_extension("include");
     let scripts = client.list_scripts().await?;
-    owned(client, &scripts, OWN_SCRIPT).await?;
+    let own_script = owned(client, &scripts, OWN_SCRIPT).await?;
     let active = active_name(&scripts);
-    let wrapper_content = if exists(&scripts, WRAPPER_SCRIPT) {
-        Some(client.get_script(WRAPPER_SCRIPT).await?)
-    } else {
-        None
-    };
-    let own_wrapper = wrapper_content.filter(|content| is_satchel_script(content));
+    edited_wrapper_runs_own(client, active.as_deref()).await?;
+    let own_wrapper = owned_or_none(client, &scripts, WRAPPER_SCRIPT).await?;
     let foreign_wrapper = exists(&scripts, WRAPPER_SCRIPT) && own_wrapper.is_none();
-    let is_ours = |name: &str| name == OWN_SCRIPT || name == WRAPPER_SCRIPT;
+    let is_satchel_name = |name: &str| name == OWN_SCRIPT || name == WRAPPER_SCRIPT;
 
     let plan = match active.as_deref() {
         None => Plan::Direct { previous: None },
         Some(OWN_SCRIPT) => Plan::Direct {
-            previous: previous_active.filter(|name| exists(&scripts, name) && !is_ours(name)),
+            previous: previous_active
+                .filter(|name| exists(&scripts, name) && !is_satchel_name(name)),
         },
         Some(WRAPPER_SCRIPT) if own_wrapper.is_some() => {
             let wrapped = own_wrapper
                 .as_deref()
                 .and_then(|content| wrapped_script_name(content, OWN_SCRIPT))
-                .filter(|other| exists(&scripts, other) && !is_ours(other));
+                .filter(|other| exists(&scripts, other) && !is_satchel_name(other));
             match wrapped {
                 Some(other) => Plan::Wrapper { other },
                 // Satchel's own wrapper around a script that is gone: it is
@@ -328,6 +400,7 @@ pub async fn plan(
     Ok(Planned::Ready(PlannedPush {
         plan,
         active,
+        own_script,
         own_wrapper,
     }))
 }
@@ -358,13 +431,15 @@ pub async fn apply(
     planned: &PlannedPush,
     compiled: &CompiledScript,
 ) -> Result<Applied, PushError> {
-    let warnings = store(client, OWN_SCRIPT, &compiled.content).await?;
+    let seen = planned.own_script.as_deref();
+    let warnings = store(client, OWN_SCRIPT, &compiled.content, seen).await?;
     let expected = match &planned.plan {
         Plan::Direct { .. } => OWN_SCRIPT,
         Plan::Wrapper { other } => {
             let wrapper = wrapper_script(OWN_SCRIPT, other);
             if planned.own_wrapper.as_deref() != Some(wrapper.as_str()) {
-                store(client, WRAPPER_SCRIPT, &wrapper).await?;
+                let seen = planned.own_wrapper.as_deref();
+                store(client, WRAPPER_SCRIPT, &wrapper, seen).await?;
             }
             WRAPPER_SCRIPT
         }
@@ -381,8 +456,10 @@ pub async fn apply(
         }
     }
     // A wrapper of ours that is no longer used (inactive now) goes away.
-    if expected == OWN_SCRIPT && planned.own_wrapper.is_some() {
-        client.delete_script(WRAPPER_SCRIPT).await?;
+    if expected == OWN_SCRIPT {
+        if let Some(seen) = planned.own_wrapper.as_deref() {
+            delete_seen(client, WRAPPER_SCRIPT, seen).await?;
+        }
     }
 
     // Read back: a push only counts once the server says it is active.
@@ -427,15 +504,21 @@ pub async fn push(
     }
 }
 
-/// HAVESPACE, CHECKSCRIPT where the server knows it, then PUTSCRIPT.
+/// HAVESPACE, CHECKSCRIPT where the server knows it, then PUTSCRIPT over what
+/// `seen` says is there.
 async fn store(
     client: &mut ManageSieveClient,
     name: &str,
     content: &str,
+    seen: Option<&str>,
 ) -> Result<Option<String>, PushError> {
     client.have_space(name, content.len()).await?;
     if client.capabilities().version.is_some() {
         client.check_script(content).await?;
+    }
+    // Deleted meanwhile (turned off elsewhere): writing it anew would undo that.
+    if recheck(client, name, seen).await?.is_none() && seen.is_some() {
+        return Err(PushError::Changed(name.to_string()));
     }
     Ok(client.put_script(name, content).await?)
 }
@@ -451,34 +534,40 @@ pub async fn remove(
     let own = owned_or_none(client, &scripts, OWN_SCRIPT).await?;
     let wrapper = owned_or_none(client, &scripts, WRAPPER_SCRIPT).await?;
     let active = active_name(&scripts);
+    edited_wrapper_runs_own(client, active.as_deref()).await?;
     let ours_active = match active.as_deref() {
         Some(OWN_SCRIPT) => own.is_some(),
         Some(WRAPPER_SCRIPT) => wrapper.is_some(),
         _ => false,
     };
     if ours_active {
-        let valid =
-            |name: &str| exists(&scripts, name) && name != OWN_SCRIPT && name != WRAPPER_SCRIPT;
-        // Without a record, the wrapper itself names the script it kept running.
-        let recovered = wrapper
-            .as_deref()
-            .filter(|_| active.as_deref() == Some(WRAPPER_SCRIPT))
-            .and_then(|content| wrapped_script_name(content, OWN_SCRIPT));
-        let restore = previous_active
-            .map(str::to_string)
-            .filter(|name| valid(name))
-            .or(recovered.filter(|name| valid(name)))
-            .unwrap_or_default();
         // As before activating: a script chosen meanwhile stays active.
-        if active_name(&client.list_scripts().await?) == active {
-            client.set_active(&restore).await?;
+        let scripts = client.list_scripts().await?;
+        if active_name(&scripts) == active {
+            // The wrapper says what it runs now; another device may have
+            // changed that since this one recorded it.
+            let before = if active.as_deref() == Some(WRAPPER_SCRIPT) {
+                let content = client.get_script(WRAPPER_SCRIPT).await?;
+                let Some(name) = wrapped_script_name(&content, OWN_SCRIPT) else {
+                    return Err(PushError::NameTaken(WRAPPER_SCRIPT.to_string()));
+                };
+                Some(name)
+            } else {
+                previous_active.map(str::to_string)
+            };
+            let restore = before.filter(|name| {
+                exists(&scripts, name) && name != OWN_SCRIPT && name != WRAPPER_SCRIPT
+            });
+            client
+                .set_active(restore.as_deref().unwrap_or_default())
+                .await?;
         }
     }
-    if wrapper.is_some() {
-        client.delete_script(WRAPPER_SCRIPT).await?;
+    if let Some(seen) = wrapper.as_deref() {
+        delete_seen(client, WRAPPER_SCRIPT, seen).await?;
     }
-    if own.is_some() {
-        client.delete_script(OWN_SCRIPT).await?;
+    if let Some(seen) = own.as_deref() {
+        delete_seen(client, OWN_SCRIPT, seen).await?;
     }
     Ok(())
 }

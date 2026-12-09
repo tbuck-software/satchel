@@ -33,6 +33,17 @@ Nutzers waren in Satchel nicht zu sehen.
   inzwischen jemand ein anderes aktiviert (Webmail), bleibt es, und Satchel
   fragt neu. ManageSieve kennt kein bedingtes SETACTIVE: Ein Wechsel genau
   zwischen Lesen und Umschalten geht trotzdem verloren.
+- **Direkt vor jedem Überschreiben und Löschen** liest Satchel das Ziel
+  erneut. Wurde es inzwischen geändert, angelegt oder (vor dem Schreiben)
+  gelöscht, bricht der Lauf ab. Auch PUTSCRIPT und DELETESCRIPT sind nicht
+  bedingt: Eine Änderung genau zwischen Lesen und Befehl geht verloren.
+- **Der Wrapper gehört Satchel nur unverändert**: erste Zeile und genau die
+  beiden `include`, Kommentare und Zeilenenden ausgenommen. Ein bearbeiteter
+  Wrapper wird weder überschrieben noch gelöscht; ist er aktiv und bindet
+  `satchel` ein, bleibt auch dieses, und Senden wie Ausschalten melden den
+  belegten Namen. Beim Ausschalten wird aktiv, was der aktive Wrapper **jetzt**
+  einbindet (ein anderes Gerät kann es gewechselt haben); der gemerkte
+  Vorgänger gilt nur, wenn `satchel` selbst aktiv ist.
 - **Nur der Nutzer schaltet ein.** Hintergrund-Läufe (Regeln geändert, neuer
   Versuch, veraltetes Skript) prüfen erst unter der Sperre, ob das Konto sie
   noch will, und setzen „ein“ nie selbst.
@@ -41,6 +52,8 @@ Nutzers waren in Satchel nicht zu sehen.
   auf den Server, der Grund steht wie bei Gmail und Outlook an der Regel.
   Satchels Regeln kennen weder Größe noch Löschen noch „hier aufhören“, deshalb
   erzeugt der Compiler weder `size` noch `discard` noch `stop`.
+  Eine Bedingung mit NUL oder Zeilenumbruch bleibt lokal: Umschreiben träfe
+  mehr Mail als die Regel.
 - **Eigener Zustand statt der API-Tabellen.** ManageSieve nutzt nicht die
   Link-Zeilen mit Revision aus ADR 0026 (`provider_rule_links`): Es gibt keine
   Regel je Server-Kopie, sondern ein Skript, das als Ganzes geschrieben und
@@ -59,7 +72,8 @@ Nutzers waren in Satchel nicht zu sehen.
   einbindet; sonst heißt es „Nicht aktiv“, denn ein aktives Skript kann ein
   anderes einbinden. Das ist nur Anzeige und
   ändert nie das Ergebnis der Sitzung. Scheitert schon das Auflisten, bleibt die
-  gespeicherte Liste; ein nicht gelesenes Skript steht nur mit Namen da.
+  gespeicherte Liste; ein nicht gelesenes Skript steht nur mit Namen da,
+  auch unter Satchels Namen.
 
 ## Folgen
 

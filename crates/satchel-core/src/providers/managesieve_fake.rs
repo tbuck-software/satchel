@@ -25,6 +25,10 @@ pub struct FakeState {
     pub drop_on: Option<(&'static str, usize)>,
     /// After answering this verb, another client (webmail) activates the script.
     pub webmail_activates: Option<(&'static str, &'static str)>,
+    /// After answering this verb, another client stores (name, content).
+    pub webmail_writes: Option<(&'static str, &'static str, String)>,
+    /// GETSCRIPT refuses this script.
+    pub unreadable: Option<&'static str>,
 }
 
 impl Default for FakeState {
@@ -48,6 +52,8 @@ impl Default for FakeState {
             quota: 64 * 1024,
             drop_on: None,
             webmail_activates: None,
+            webmail_writes: None,
+            unreadable: None,
         }
     }
 }
@@ -163,6 +169,12 @@ async fn serve(stream: DuplexStream, state: Shared) {
                         state.webmail_activates = None;
                     }
                 }
+                if let Some((after, name, content)) = state.webmail_writes.clone() {
+                    if after == verb {
+                        state.scripts.insert(name.to_string(), content);
+                        state.webmail_writes = None;
+                    }
+                }
                 Some(reply)
             }
         };
@@ -206,6 +218,9 @@ fn handle(state: &mut FakeState, verb: &str, args: &[String]) -> String {
             }
             out.push_str("OK\r\n");
             out
+        }
+        "GETSCRIPT" if state.unreadable == Some(arg(0).as_str()) => {
+            "NO \"not readable\"\r\n".into()
         }
         "GETSCRIPT" => match state.scripts.get(&arg(0)) {
             Some(content) => format!("{}\r\nOK\r\n", literal(content)),

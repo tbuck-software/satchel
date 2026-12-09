@@ -559,6 +559,7 @@
         "refused": "Der Filter-Server hat das Skript abgelehnt.",
         "remoteRejected": "Der Anbieter hat diese Regel abgelehnt.",
         "scopeMissing": "Der Anbieter braucht deine Erlaubnis, Regeln zu verwalten. Erteile sie in der Anmeldung des Kontos.",
+        "scriptChanged": "Ein Skript auf dem Server wurde inzwischen geändert. Versuche es noch einmal.",
         "syncFailed": "Die Regeln konnten nicht an den Anbieter gesendet werden. Satchel versucht es erneut.",
         "tls": "Der Filter-Server bietet keine sichere Verbindung.",
         "turnOffFirst": "Schalte die Server-Regeln aus, bevor du den Server änderst.",

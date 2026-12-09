@@ -3737,8 +3737,17 @@ const handlers: Record<string, Handler> = {
   set_server_rules_endpoint: ({ input: raw }) => {
     const input = raw as { account_id: string; host?: string | null; port?: number | null; tls?: string | null };
     const sieve = mockSieve(input.account_id);
-    if (sieve.enabled) throw new Error('backend.errors.serverRules.turnOffFirst');
-    const host = input.host?.trim().toLowerCase() || null;
+    const host = input.host?.trim().replace(/\.+$/, '').toLowerCase() || null;
+    if (sieve.enabled) {
+      // Only confirming the very server on record changes none.
+      const confirms = sieve.hostOverride === null && sieve.detected
+        && host === mockSieveHost(input.account_id)
+        && (input.port ?? 4190) === 4190
+        && (input.tls ?? 'starttls') === 'starttls';
+      if (!confirms) throw new Error('backend.errors.serverRules.turnOffFirst');
+      Object.assign(sieve, { hostOverride: host, portOverride: input.port ?? null, tlsOverride: input.tls ?? null, suggested: null });
+      return mockServerRulesOverview();
+    }
     // What was learned about the old server no longer applies.
     Object.assign(sieve, {
       hostOverride: host,
@@ -3818,6 +3827,11 @@ interface MockSieveAccount {
 }
 
 const mockSieveAccounts: Record<string, MockSieveAccount> = {};
+
+/** The server detection finds: the IMAP host. */
+function mockSieveHost(accountId: string): string {
+  return `imap.${accounts.find((entry) => entry.id === accountId)?.email.split('@')[1]}`;
+}
 
 function mockSieve(accountId: string): MockSieveAccount {
   const account = accounts.find((entry) => entry.id === accountId && entry.provider === 'imap');
@@ -3925,7 +3939,7 @@ function mockSieveOverview() {
         display_name: account.displayName,
         email: account.email,
         availability: sieve.availability,
-        host: sieve.hostOverride ?? (sieve.detected ? `imap.${account.email.split('@')[1]}` : null),
+        host: sieve.hostOverride ?? (sieve.detected ? mockSieveHost(account.id) : null),
         port: known ? sieve.portOverride ?? 4190 : null,
         tls: known ? sieve.tlsOverride ?? 'starttls' : null,
         source: sieve.hostOverride ? 'override' : sieve.detected ? 'imap_host' : null,

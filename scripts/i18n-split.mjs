@@ -121,7 +121,7 @@ export const LAZY_COMMAND_KEYS = {
   ...owned(SERVER_RULES, 'serverRules.authFailed', 'serverRules.consentNeeded', 'serverRules.gmailMatchingUnconfirmed',
     'serverRules.hostUnconfirmed', 'serverRules.includeUnavailable', 'serverRules.invalidChoice', 'serverRules.invalidHost', 'serverRules.invalidPort',
     'serverRules.invalidTls', 'serverRules.nameTaken', 'serverRules.noMechanism', 'serverRules.notConfigured',
-    'serverRules.persistence', 'serverRules.protocol', 'serverRules.quota', 'serverRules.refused', 'serverRules.tls',
+    'serverRules.persistence', 'serverRules.protocol', 'serverRules.quota', 'serverRules.refused', 'serverRules.scriptChanged', 'serverRules.tls',
     'serverRules.turnOffFirst', 'serverRules.unreachable', 'serverRules.unverified', 'serverRules.vacationUnsupported'),
   ...owned(settings('VacationSettings'), 'vacationPersistenceFailed', 'vacationRemoteUpdateFailed'),
   ...owned(ACCOUNT_SETUP, 'accountPasswordRequired', 'accountPasswordUnavailable', 'groupwareCredentialsRejected',
