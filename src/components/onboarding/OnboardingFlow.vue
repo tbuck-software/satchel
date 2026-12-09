@@ -875,6 +875,19 @@ async function runDiscovery(useManualValues = false) {
   }
 }
 
+/** The manual card before any lookup: the password goes only where the person points it. */
+function enterServersFirst() {
+  if (busy.value) return;
+  clearError();
+  pendingReceiveOnly.value = null;
+  services.value = defaultServices().map((service) => ({ ...service, status: 'needs_input' as const }));
+  incomingHost.value ||= defaultIncomingHost.value;
+  incomingPort.value ||= String(defaultIncomingPort.value);
+  smtpHost.value ||= `smtp.${emailDomain.value}`;
+  showAdvanced.value = true;
+  step.value = 2;
+}
+
 async function startConnection() {
   if (!canStart.value || busy.value) return;
   busy.value = true;
@@ -1038,6 +1051,16 @@ function finish() {
                   <pre>{{ errorDetail }}</pre>
                 </details>
                 <div class="actions-row">
+                  <AppButton
+                    v-if="usesPassword && validEmail"
+                    class="text-action"
+                    :disabled="busy"
+                    :title="$t('onboarding.account.enterServerManuallyHint')"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="onboarding-enter-servers"
+                    @click="enterServersFirst"
+                  >{{ $t('onboarding.account.enterServerManually') }}</AppButton>
                   <AppButton v-if="isAccountSetup" class="text-action" @click="cancelAccountSetup" variant="ghost" size="sm">{{ $t('common.cancel') }}</AppButton>
                   <AppButton v-if="!isAccountSetup" class="text-action" @click="skipAccount" variant="ghost" size="sm">{{ $t('onboarding.account.later') }}</AppButton>
                   <AppButton type="submit" class="primary-action" :disabled="!canStart || busy" variant="primary" size="sm">
