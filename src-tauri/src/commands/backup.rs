@@ -1079,8 +1079,6 @@ async fn vet_import_row(
     }
     match table {
         "accounts" => {
-            // Allowing a local address is a choice made on this device.
-            row.remove("feed_local_origin");
             if text(row, "kind").as_deref() == Some("rss") {
                 // A LAN feed comes along, but is not read until it is allowed.
                 let valid = text(row, "email")
@@ -1252,6 +1250,15 @@ async fn apply_platform_export(
                 None => None,
             };
             outcome.rows += import_portable_row(&mut tx, table, &columns, &row).await? as usize;
+            // Allowing a local address is a choice made on this device, for
+            // the address it was made for: an import neither brings nor keeps it.
+            if table.name == "accounts" {
+                sqlx::query("UPDATE accounts SET feed_local_origin = NULL WHERE id = ?")
+                    .bind(row.get("id").cloned().flatten())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
             if let Some(id) = &webhook_id {
                 satchel_core::db::webhooks::WebhookRepository::drop_pending_if_changed(
                     &mut tx, id, before,
@@ -3465,6 +3472,30 @@ mod tests {
         let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
         assert_eq!(outcome.rows, 1);
         let allowed = "SELECT feed_local_origin FROM accounts WHERE id = 'nas'";
+        let origin: Option<String> = sqlx::query_scalar(allowed).fetch_one(&pool).await.unwrap();
+        assert_eq!(origin, None);
+
+        // Over a feed already allowed here: another path on the allowed origin
+        // must not inherit the permission.
+        sqlx::query("UPDATE accounts SET feed_local_origin = 'http://192.168.1.5'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let export = export_with(vec![(
+            "accounts",
+            vec![vec![
+                ("id", Some("nas")),
+                ("display_name", Some("NAS")),
+                ("email", Some("http://192.168.1.5/admin/delete")),
+                ("provider", Some("rss")),
+                ("kind", Some("rss")),
+                ("config", Some("{}")),
+                ("credentials_ref", Some("")),
+                ("created_at", Some("")),
+                ("updated_at", Some("")),
+            ]],
+        )]);
+        apply_platform_export(None, &pool, &export).await.unwrap();
         let origin: Option<String> = sqlx::query_scalar(allowed).fetch_one(&pool).await.unwrap();
         assert_eq!(origin, None);
     }
