@@ -497,9 +497,6 @@
     "you": "You"
   },
   "compose": {
-    "subject": {
-      "replyFallback": "Reply"
-    },
     "title": {
       "new": "New message",
       "resend": "Send again"
@@ -666,72 +663,6 @@
       "brand": "The name says “{brand}”, but the address belongs to {domain}. Possible phishing attempt.",
       "domain": "The sender domain resembles {brand}, but {domain} is not an official domain. Possible phishing attempt.",
       "mechanismJoin": " and "
-    }
-  },
-  "nativeUi": {
-    "composeWindowTitle": "New message — Satchel",
-    "dock": {
-      "calendar": "Open calendar",
-      "closeOtherWindows": "Close all other windows",
-      "compose": "New email",
-      "settings": "Settings…",
-      "sync": "Sync email"
-    },
-    "draftQuit": {
-      "anyway": "Quit Anyway",
-      "message": "Quitting now may lose unsaved drafts and attachments.",
-      "wait": "Keep Waiting"
-    },
-    "notifications": {
-      "actionFailedMessage": "{action} was saved locally. Server sync will keep trying.",
-      "actionFailedTitle": "Action could not be completed",
-      "actionNotAppliedMessage": "{action} was not applied. Please open Satchel and try again.",
-      "archive": "Done",
-      "backgroundSyncChannel": "Background sync",
-      "backgroundSyncDescription": "Keeps the connection open for new email",
-      "backgroundSyncText": "Checking for new email in the background",
-      "channelDescription": "Notifications about new email",
-      "channelName": "New email",
-      "followUpDue": "Follow-up due",
-      "newMessage": "New message",
-      "noSubject": "(no subject)",
-      "read": "Mark as read",
-      "reply": "Reply",
-      "replyChatDraftMessage": "The reply could not be sent from the notification. It is waiting in the chat.",
-      "replyDraftMessage": "The reply could not be sent from the notification. It is in your drafts.",
-      "replyDraftTitle": "Reply saved as draft",
-      "replyOutboxMessage": "The reply is in your Outbox. Open it there to retry or edit it.",
-      "replyOutboxTitle": "Reply not sent",
-      "replyPlaceholder": "Your reply",
-      "replySend": "Send",
-      "replyUndo": "Undo",
-      "replyUndoneMessage": "The reply was not sent. It is in your drafts.",
-      "sendFailed": "Email could not be sent",
-      "summary": "{count} new emails",
-      "syncFailed": "Remote sync failed",
-      "syncing": "Syncing content",
-      "taskDue": "Task due",
-      "trash": "Delete"
-    },
-    "oauth": {
-      "cancelledMessage": "The provider did not complete sign-in.",
-      "cancelledTitle": "OAuth cancelled",
-      "closeHint": "You can close this window now.",
-      "connectedMessage": "{provider} is now connected to Satchel.",
-      "connectedTitle": "Satchel connected",
-      "failedMessage": "Satchel could not complete sign-in. Return to the app for details.",
-      "failedTitle": "OAuth failed",
-      "invalidCallback": "Satchel could not process the callback.",
-      "invalidState": "Satchel received an invalid state value.",
-      "invalidTitle": "Invalid OAuth callback",
-      "missingCode": "The provider did not return an authorization code.",
-      "providerFallback": "The account"
-    },
-    "tray": {
-      "briefing": "Satchel Briefing",
-      "hide": "Hide",
-      "quit": "Quit",
-      "show": "Open Satchel"
     }
   },
   "nav": {

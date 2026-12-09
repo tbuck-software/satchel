@@ -1539,15 +1539,13 @@ describe('bootstrap entries', () => {
 
   it('delivers the native UI strings from both entries', async () => {
     const app = boot(useAppBootstrap);
-    await flushPromises();
-    expect(backendSetUiStrings).toHaveBeenCalled();
+    await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     app.unmount();
 
     vi.mocked(backendSetUiStrings).mockClear();
 
     const popout = boot(useComposeWindowBootstrap);
-    await flushPromises();
-    expect(backendSetUiStrings).toHaveBeenCalled();
+    await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     popout.unmount();
   });
 });

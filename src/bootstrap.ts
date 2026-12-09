@@ -24,7 +24,6 @@ import {
   type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
-  type BackendUiStrings,
 } from '@/services/backend';
 import {
   MAIL_ACTION_TYPE,
@@ -93,73 +92,6 @@ function useNativeUiStrings(): void {
   const settingsStore = useSettingsStore();
   const appToast = useToast();
 
-  function translatedNativeUiStrings(): BackendUiStrings {
-    return {
-      lang: locale.value,
-      follow_system_locale: settingsStore.localePreference === 'system',
-      tray_show: t('nativeUi.tray.show'),
-      tray_hide: t('nativeUi.tray.hide'),
-      tray_quit: t('nativeUi.tray.quit'),
-      tray_briefing: t('nativeUi.tray.briefing'),
-      draft_quit_message: t('nativeUi.draftQuit.message'),
-      draft_quit_wait: t('nativeUi.draftQuit.wait'),
-      draft_quit_anyway: t('nativeUi.draftQuit.anyway'),
-      draft_quit_cancel: t('common.cancel'),
-      dock_compose: t('nativeUi.dock.compose'),
-      dock_calendar: t('nativeUi.dock.calendar'),
-      dock_sync: t('nativeUi.dock.sync'),
-      dock_settings: t('nativeUi.dock.settings'),
-      dock_close_other_windows: t('nativeUi.dock.closeOtherWindows'),
-      notification_archive: t('nativeUi.notifications.archive'),
-      notification_read: t('nativeUi.notifications.read'),
-      notification_trash: t('nativeUi.notifications.trash'),
-      notification_send_failed: t('nativeUi.notifications.sendFailed'),
-      notification_sync_failed: t('nativeUi.notifications.syncFailed'),
-      notification_follow_up_due: t('nativeUi.notifications.followUpDue'),
-      notification_task_due: t('nativeUi.notifications.taskDue'),
-      notification_no_subject: t('nativeUi.notifications.noSubject'),
-      notification_channel_name: t('nativeUi.notifications.channelName'),
-      notification_channel_description: t('nativeUi.notifications.channelDescription'),
-      notification_new_message: t('nativeUi.notifications.newMessage'),
-      notification_syncing: t('nativeUi.notifications.syncing'),
-      notification_reply: t('nativeUi.notifications.reply'),
-      notification_reply_send: t('nativeUi.notifications.replySend'),
-      notification_reply_subject_fallback: t('compose.subject.replyFallback'),
-      notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
-      notification_reply_draft_title: t('nativeUi.notifications.replyDraftTitle'),
-      notification_reply_draft_message: t('nativeUi.notifications.replyDraftMessage'),
-      notification_reply_chat_draft_message: t('nativeUi.notifications.replyChatDraftMessage'),
-      notification_reply_undo: t('nativeUi.notifications.replyUndo'),
-      notification_reply_undone_message: t('nativeUi.notifications.replyUndoneMessage'),
-      notification_reply_outbox_title: t('nativeUi.notifications.replyOutboxTitle'),
-      notification_reply_outbox_message: t('nativeUi.notifications.replyOutboxMessage'),
-      notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
-      notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
-      notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),
-      notification_background_sync_text: t('nativeUi.notifications.backgroundSyncText'),
-      notification_action_failed_title: t('nativeUi.notifications.actionFailedTitle'),
-      notification_action_failed_message: t('nativeUi.notifications.actionFailedMessage', {
-        action: '{action}',
-      }),
-      notification_action_not_applied_message: t('nativeUi.notifications.actionNotAppliedMessage', {
-        action: '{action}',
-      }),
-      compose_window_title: t('nativeUi.composeWindowTitle'),
-      oauth_invalid_title: t('nativeUi.oauth.invalidTitle'),
-      oauth_invalid_callback: t('nativeUi.oauth.invalidCallback'),
-      oauth_invalid_state: t('nativeUi.oauth.invalidState'),
-      oauth_cancelled_title: t('nativeUi.oauth.cancelledTitle'),
-      oauth_cancelled_message: t('nativeUi.oauth.cancelledMessage'),
-      oauth_missing_code: t('nativeUi.oauth.missingCode'),
-      oauth_connected_title: t('nativeUi.oauth.connectedTitle'),
-      oauth_connected_message: t('nativeUi.oauth.connectedMessage', { provider: '{provider}' }),
-      oauth_failed_title: t('nativeUi.oauth.failedTitle'),
-      oauth_failed_message: t('nativeUi.oauth.failedMessage'),
-      oauth_close_hint: t('nativeUi.oauth.closeHint'),
-      oauth_provider_fallback: t('nativeUi.oauth.providerFallback'),
-    };
-  }
-
   let nativeUiUpdate = Promise.resolve();
   let nativeUiRequest = 0;
   let lastNativeUiPreference = settingsStore.localePreference;
@@ -177,7 +109,11 @@ function useNativeUiStrings(): void {
           await applyLocalePreference(preference, false);
           if (request !== nativeUiRequest) return;
           try {
-            await backendSetUiStrings(translatedNativeUiStrings());
+            const { nativeUiStrings } = await import('@/nativeUiStrings');
+            if (request !== nativeUiRequest) return;
+            await backendSetUiStrings(
+              nativeUiStrings(t, locale.value, settingsStore.localePreference === 'system'),
+            );
             lastNativeUiPreference = preference;
           } catch (error) {
             if (request !== nativeUiRequest) return;
