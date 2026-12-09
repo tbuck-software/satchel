@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 /// to `src/commands`).
 const KNOWN: &[(&str, usize)] = &[
     ("accounts.rs", 1),
-    ("attachments.rs", 6),
     ("backup.rs", 20),
     ("groupware.rs", 2),
     ("inline_cache.rs", 3),
@@ -36,7 +35,7 @@ const KNOWN: &[(&str, usize)] = &[
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
-const BUDGET: usize = 52;
+const BUDGET: usize = 46;
 
 const MARKERS: &[&str] = &["sqlx::query", "QueryBuilder::"];
 
