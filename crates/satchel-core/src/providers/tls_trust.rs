@@ -191,6 +191,9 @@ pub struct CertificateRejection {
     pub exception_allowed: bool,
     /// The server is on this machine, so the certificate may be pinned.
     pub pin_allowed: bool,
+    /// Names this refusal. A confirmation spends it, so what a person once
+    /// confirmed cannot be replayed after the pin was taken back.
+    pub refusal_id: String,
 }
 
 /// A pinned local certificate.
@@ -346,6 +349,7 @@ fn encode_rejection(rejection: &CertificateRejection) -> String {
             "fingerprint": rejection.fingerprint,
             "exceptionAllowed": rejection.exception_allowed,
             "pinAllowed": rejection.pin_allowed,
+            "refusalId": rejection.refusal_id,
         }
     })
     .to_string()
@@ -368,15 +372,24 @@ pub async fn refresh(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .into_iter()
         .filter_map(|record| exception_from_record(&record))
         .collect();
-    let pins = repository
-        .list_pins()
-        .await?
+    // A row that cannot be read must not drop out of the list: the pin it
+    // holds would stop being enforced. Failing the load keeps the local
+    // servers closed until the row is removed or repaired.
+    let records = repository.list_pins().await?;
+    let pins = records
         .into_iter()
-        .filter_map(pin_from_record)
-        .collect();
+        .map(pin_from_record)
+        .collect::<Result<Vec<_>, _>>();
     let mut state = state();
     state.exceptions = exceptions;
-    state.pins = Some(pins);
+    match pins {
+        Ok(pins) => state.pins = Some(pins),
+        Err(error) => {
+            // Pins already in memory may predate the damaged row.
+            state.pins = None;
+            return Err(error);
+        }
+    }
     Ok(())
 }
 
@@ -526,6 +539,7 @@ pub async fn pin(
     pool: &SqlitePool,
     endpoint: &Endpoint,
     fingerprint: &str,
+    refusal_id: &str,
 ) -> Result<CertificatePin, GrantError> {
     let Some(owner) = endpoint.owner.as_ref() else {
         return Err(GrantError::NotAllowed);
@@ -533,7 +547,7 @@ pub async fn pin(
     if !is_loopback_host(&endpoint.host) {
         return Err(GrantError::NotAllowed);
     }
-    let rejection = take_rejection(endpoint, fingerprint)?;
+    let rejection = take_rejection(endpoint, fingerprint, refusal_id)?;
     let pin = CertificatePin {
         endpoint: endpoint.clone(),
         fingerprint: rejection.fingerprint.clone(),
@@ -572,11 +586,13 @@ pub async fn pin(
 fn take_rejection(
     endpoint: &Endpoint,
     fingerprint: &str,
+    refusal_id: &str,
 ) -> Result<CertificateRejection, GrantError> {
     let mut state = state();
     let rejection = state
         .rejections
         .get(endpoint)
+        .filter(|rejection| rejection.refusal_id == refusal_id)
         .ok_or(GrantError::NoRejection)?;
     if !rejection.pin_allowed {
         return Err(GrantError::NotAllowed);
@@ -626,14 +642,41 @@ async fn store_pin(
     refresh(pool).await.map_err(persistence)
 }
 
-/// Stores the pins confirmed during one setup under the account it created.
-/// `endpoints` are the account's own servers; all pins are written or none.
-pub async fn adopt_pins(
-    pool: &SqlitePool,
+/// Pins written for a new account but not yet visible to connections.
+#[must_use = "the pins apply only once published, after the transaction commits"]
+pub struct AdoptedPins {
+    setup_id: String,
+    pins: Vec<CertificatePin>,
+}
+
+impl AdoptedPins {
+    /// Makes the pins count, replacing what was pinned for the same endpoint
+    /// before, and ends the setup. Call after the transaction committed.
+    pub fn publish(self) {
+        let mut state = state();
+        if let Some(pins) = state.pins.as_mut() {
+            for pin in self.pins {
+                pins.retain(|known| known.endpoint != pin.endpoint);
+                pins.push(pin);
+            }
+        }
+        let owner = Some(PinOwner::Setup(self.setup_id));
+        state.pending_pins.retain(|pin| pin.endpoint.owner != owner);
+        state
+            .rejections
+            .retain(|endpoint, _| endpoint.owner != owner);
+    }
+}
+
+/// Writes the pins confirmed during one setup under the account it created,
+/// inside the caller's transaction. `endpoints` are the account's own servers;
+/// all pins are written or none.
+pub async fn store_adopted_pins(
+    connection: &mut sqlx::SqliteConnection,
     setup_id: &str,
     account_id: &str,
     endpoints: &[(MailProtocol, String, u16)],
-) -> Result<(), GrantError> {
+) -> Result<AdoptedPins, GrantError> {
     let owner = Some(PinOwner::Setup(setup_id.to_string()));
     let adopted: Vec<CertificatePin> = state()
         .pending_pins
@@ -649,19 +692,15 @@ pub async fn adopt_pins(
             pin
         })
         .collect();
-    let mut transaction = pool.begin().await.map_err(persistence)?;
     for pin in &adopted {
-        TlsExceptionRepository::upsert_pin_on(&mut transaction, &pin_record(account_id, pin))
+        TlsExceptionRepository::upsert_pin_on(connection, &pin_record(account_id, pin))
             .await
             .map_err(persistence)?;
     }
-    transaction.commit().await.map_err(persistence)?;
-    discard_setup(setup_id);
-    // In memory too, so the first connection does not depend on a second read.
-    if let Some(pins) = state().pins.as_mut() {
-        pins.extend(adopted);
-    }
-    Ok(())
+    Ok(AdoptedPins {
+        setup_id: setup_id.to_string(),
+        pins: adopted,
+    })
 }
 
 /// Forgets everything confirmed or refused during a setup that ended.
@@ -733,14 +772,17 @@ pub fn active_pins() -> Vec<CertificatePin> {
     state().pins.clone().unwrap_or_default()
 }
 
-fn pin_from_record(record: TlsPinRecord) -> Option<CertificatePin> {
-    Some(CertificatePin {
+fn pin_from_record(record: TlsPinRecord) -> Result<CertificatePin, sqlx::Error> {
+    let protocol = MailProtocol::parse(&record.protocol).ok_or_else(|| {
+        sqlx::Error::Decode(format!("unknown protocol in a stored pin: {}", record.protocol).into())
+    })?;
+    Ok(CertificatePin {
+        // Only shown to the person; a damaged date must not void the pin.
         created_at: DateTime::parse_from_rfc3339(&record.created_at)
-            .ok()?
-            .with_timezone(&Utc),
+            .map_or(DateTime::UNIX_EPOCH, |time| time.with_timezone(&Utc)),
         endpoint: Endpoint::new(
             Some(PinOwner::Account(record.account_id)),
-            MailProtocol::parse(&record.protocol)?,
+            protocol,
             &record.host,
             record.port,
         ),
@@ -835,7 +877,7 @@ fn note_exception_used(host: &str, now: DateTime<Utc>) {
     }
 }
 
-fn record_rejection(rejection: CertificateRejection) {
+fn record_rejection(mut rejection: CertificateRejection) {
     let mut state = state();
     // Every handshake meets the same certificate again; the log hears about it
     // once per certificate and reason.
@@ -843,6 +885,12 @@ fn record_rejection(rejection: CertificateRejection) {
     let repeated = state.rejections.get(&endpoint).is_some_and(|previous| {
         previous.fingerprint == rejection.fingerprint && previous.reason == rejection.reason
     });
+    // The same refusal keeps its id, so a dialog opened on it stays valid while
+    // syncs keep meeting the certificate.
+    rejection.refusal_id = match state.rejections.get(&endpoint) {
+        Some(previous) if repeated => previous.refusal_id.clone(),
+        _ => uuid::Uuid::new_v4().to_string(),
+    };
     if repeated {
         tracing::debug!(host = %endpoint.host, "mail server certificate rejected again");
     } else {
@@ -857,6 +905,25 @@ fn record_rejection(rejection: CertificateRejection) {
         );
     }
     state.rejections.insert(endpoint, rejection);
+}
+
+/// A refusal on record as a handshake leaves it, for tests of what is built on
+/// it. Returns its id.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn record_refusal_for_tests(endpoint: Endpoint, fingerprint: &str) -> String {
+    record_rejection(CertificateRejection {
+        endpoint: endpoint.clone(),
+        reason: RejectionReason::UnknownIssuer,
+        subject: None,
+        issuer: None,
+        not_before: None,
+        not_after: None,
+        fingerprint: fingerprint.to_string(),
+        exception_allowed: false,
+        pin_allowed: true,
+        refusal_id: String::new(),
+    });
+    state().rejections[&endpoint].refusal_id.clone()
 }
 
 /// Subject, issuer and validity, read with the OpenSSL that S/MIME already ships.
@@ -948,6 +1015,7 @@ impl MailCertVerifier {
             not_after: facts.not_after,
             fingerprint: fingerprint(end_entity.as_ref()),
             exception_allowed,
+            refusal_id: String::new(),
         });
     }
 

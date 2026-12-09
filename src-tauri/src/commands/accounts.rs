@@ -6,7 +6,7 @@ use crate::sync::idle::IdleControl;
 use crate::sync::queue::SyncQueue;
 use satchel_core::db::accounts::{
     AccountError, AccountRepository, AccountSummary, ConnectionSecurity, CreateEmailAccount,
-    PasswordChange, SecurityChange,
+    PasswordChange, PinAdoption, SecurityChange,
 };
 use satchel_core::providers::security::{securities_to_try, MailSecurity};
 
@@ -191,48 +191,34 @@ pub async fn add_account(
     input: NewAccount,
 ) -> CommandResult<AccountDto> {
     let setup_id = input.setup_id.clone();
-    let (provider, config, email) = (
-        input.provider.clone(),
-        input
+    let endpoints = crate::commands::tls_exceptions::adoption_endpoints(
+        &input.provider,
+        &input
             .config
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_default(),
-        input.email.clone(),
+        &input.email,
     );
+    // A certificate confirmed during setup is stored with the account, in one
+    // transaction: if it cannot be, nothing changes and the confirmation is
+    // still pending, so adding the account again works.
     let account = AccountRepository::new(pool.inner())
-        .create_email(CreateEmailAccount {
-            display_name: input.display_name,
-            label: input.label,
-            email: input.email,
-            provider: input.provider,
-            config: input.config,
-        })
-        .await
-        .map_err(CommandError::from)?;
-
-    // Before the first connection: a local certificate confirmed during setup.
-    if let Some(setup_id) = setup_id {
-        if let Err(error) = crate::commands::tls_exceptions::adopt_local_pins(
-            pool.inner(),
-            &setup_id,
-            &account.id,
-            &provider,
-            &config,
-            &email,
+        .create_email_adopting_pins(
+            CreateEmailAccount {
+                display_name: input.display_name,
+                label: input.label,
+                email: input.email,
+                provider: input.provider,
+                config: input.config,
+            },
+            setup_id.as_deref().map(|setup_id| PinAdoption {
+                setup_id,
+                endpoints: &endpoints,
+            }),
         )
         .await
-        {
-            // Without its pin the account could never connect. Take it back;
-            // the confirmation is still pending, so adding it again works.
-            tracing::error!(account_id = %account.id, %error, "could not store the pinned certificate");
-            AccountRepository::new(pool.inner())
-                .delete(&account.id)
-                .await
-                .map_err(CommandError::from)?;
-            return Err(error);
-        }
-    }
+        .map_err(CommandError::from)?;
     idle.add_account(&account.id);
     Ok(account.into())
 }
@@ -600,6 +586,10 @@ impl From<AccountError> for CommandError {
             AccountError::Persistence(error) => {
                 tracing::error!(error = ?error, "account persistence failed");
                 Self::new("backend.errors.accountPersistenceFailed")
+            }
+            AccountError::PinsNotStored { detail } => {
+                tracing::error!(%detail, "could not store the pinned certificates");
+                Self::new("backend.errors.tlsExceptionPersistenceFailed")
             }
         }
     }

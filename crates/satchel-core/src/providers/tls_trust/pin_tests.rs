@@ -23,7 +23,7 @@ use super::tests::SERIAL;
 use super::*;
 use crate::accounts::AccountConfig;
 use crate::providers::imap::{IdleGauge, ImapProvider};
-use crate::providers::traits::MailProvider;
+use crate::providers::traits::{MailProvider, MessageRef};
 
 struct Identity {
     certificate: CertificateDer<'static>,
@@ -144,6 +144,7 @@ async fn imap_connection(tcp: TcpStream, acceptor: TlsAcceptor, log: Log) {
                 idling = tag.to_string();
                 "+ idling\r\n".to_string()
             }
+            "UID" => format!("* 1 FETCH (UID 5 BODY[] {{5}}\r\nhello)\r\n{tag} OK done\r\n"),
             "LOGOUT" => format!("* BYE\r\n{tag} OK bye\r\n"),
             _ => format!("{tag} OK done\r\n"),
         };
@@ -242,6 +243,33 @@ fn shown(rejection: &serde_json::Value) -> String {
     rejection["fingerprint"].as_str().unwrap().to_string()
 }
 
+fn refusal_id(rejection: &serde_json::Value) -> String {
+    rejection["refusalId"].as_str().unwrap().to_string()
+}
+
+/// Confirms what a refusal showed, as the dialog does.
+async fn confirm(
+    pool: &SqlitePool,
+    endpoint: &Endpoint,
+    rejection: &serde_json::Value,
+) -> Result<CertificatePin, GrantError> {
+    pin(pool, endpoint, &shown(rejection), &refusal_id(rejection)).await
+}
+
+/// What `create_email_adopting_pins` does around the account row.
+async fn adopt_pins(
+    pool: &SqlitePool,
+    setup_id: &str,
+    account_id: &str,
+    endpoints: &[(MailProtocol, String, u16)],
+) -> Result<(), GrantError> {
+    let mut transaction = pool.begin().await.map_err(persistence)?;
+    let adopted = store_adopted_pins(&mut transaction, setup_id, account_id, endpoints).await?;
+    transaction.commit().await.map_err(persistence)?;
+    adopted.publish();
+    Ok(())
+}
+
 fn imap(owner: Option<PinOwner>, port: u16) -> Endpoint {
     Endpoint::new(owner, MailProtocol::Imap, "127.0.0.1", port)
 }
@@ -270,24 +298,30 @@ async fn a_local_certificate_connects_once_pinned_and_a_changed_one_is_refused()
     let confirmed = shown(&rejection);
     assert_eq!(confirmed, fingerprint(first.certificate.as_ref()));
     // SMTP refuses it the same way and says so with the same key.
-    let smtp_refused = mail.test_smtp_connection().await.expect_err("untrusted");
-    assert_eq!(params(&smtp_refused)["protocol"], "smtp");
+    let smtp_refused = params(&mail.test_smtp_connection().await.expect_err("untrusted"));
+    assert_eq!(smtp_refused["protocol"], "smtp");
 
     // A fingerprint the server did not present is not pinned.
+    let id = refusal_id(&rejection);
     assert_eq!(
-        pin(&pool, &endpoint, "AB:CD").await,
+        pin(&pool, &endpoint, "AB:CD", &id).await,
         Err(GrantError::CertificateChanged)
     );
-    pin(&pool, &endpoint, &confirmed).await.unwrap();
+    // Nor is a refusal that was never shown.
+    assert_eq!(
+        pin(&pool, &endpoint, &confirmed, "made-up").await,
+        Err(GrantError::NoRejection)
+    );
+    confirm(&pool, &endpoint, &rejection).await.unwrap();
     // The confirmation answered one refusal and is used up.
     assert_eq!(
-        pin(&pool, &endpoint, &confirmed).await,
+        confirm(&pool, &endpoint, &rejection).await,
         Err(GrantError::NoRejection)
     );
     mail.sync_folders().await.expect("pinned certificate");
     // The other server needs its own confirmation.
     mail.test_smtp_connection().await.expect_err("other server");
-    pin(&pool, &smtp(account("pinned"), smtp_port), &confirmed)
+    confirm(&pool, &smtp(account("pinned"), smtp_port), &smtp_refused)
         .await
         .unwrap();
     mail.test_smtp_connection().await.expect("pinned for SMTP");
@@ -315,13 +349,21 @@ async fn a_local_certificate_connects_once_pinned_and_a_changed_one_is_refused()
     // Pinning the new one replaces the old; undo brings the old one back.
     let renewed = shown(&changed);
     let changed_endpoint = imap(account("pinned"), changed_port);
-    pin(&pool, &changed_endpoint, &renewed).await.unwrap();
+    confirm(&pool, &changed_endpoint, &changed).await.unwrap();
     moved.sync_folders().await.expect("re-pinned");
     assert!(!undo_pin(&pool, &changed_endpoint, &confirmed)
         .await
         .unwrap());
     assert!(undo_pin(&pool, &changed_endpoint, &renewed).await.unwrap());
-    assert_eq!(refused(&moved).await["reason"], "pinChanged");
+    let after_undo = refused(&moved).await;
+    assert_eq!(after_undo["reason"], "pinChanged");
+    // Replaying the confirmation that was just undone grants nothing.
+    assert_eq!(
+        confirm(&pool, &changed_endpoint, &changed).await,
+        Err(GrantError::NoRejection)
+    );
+    assert_ne!(refusal_id(&after_undo), refusal_id(&changed));
+    moved.sync_folders().await.expect_err("still refused");
 
     assert!(unpin(&pool, &endpoint).await.unwrap());
     mail.sync_folders().await.expect_err("unpinned");
@@ -336,19 +378,53 @@ async fn accounts_sharing_a_login_do_not_share_pins() {
     let first = provider(account("first"), port, 1);
     let second = provider(account("second"), port, 1);
 
-    let confirmed = shown(&refused(&first).await);
+    let rejection = refused(&first).await;
     // The refusal belongs to the account that met it.
     assert_eq!(
-        pin(&pool, &imap(account("second"), port), &confirmed).await,
+        confirm(&pool, &imap(account("second"), port), &rejection).await,
         Err(GrantError::NoRejection)
     );
-    pin(&pool, &imap(account("first"), port), &confirmed)
+    confirm(&pool, &imap(account("first"), port), &rejection)
         .await
         .unwrap();
     first.sync_folders().await.expect("its own pin");
     second.sync_folders().await.expect_err("not its pin");
     // Nor does a connection that belongs to nobody.
     assert_eq!(refused(&provider(None, port, 1)).await["pinAllowed"], false);
+}
+
+/// A session one account opened and pooled is not another account's, even on
+/// the same server with the same login.
+#[tokio::test]
+async fn a_pooled_read_session_stays_with_the_account_that_trusted_it() {
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["reader", "intruder"]).await;
+    let server = identity();
+    let (port, log) = imap_server(&server).await;
+    let reader = provider(account("reader"), port, 1);
+    let intruder = provider(account("intruder"), port, 1);
+    let message = MessageRef {
+        remote_id: "5".into(),
+        source_folder: Some("INBOX".into()),
+        source_uidvalidity: Some(1),
+    };
+
+    let rejection = refused(&reader).await;
+    confirm(&pool, &imap(account("reader"), port), &rejection)
+        .await
+        .unwrap();
+    assert_eq!(reader.fetch_raw_message(&message).await.unwrap(), b"hello");
+    // The first read left its session in the pool.
+    assert_eq!(reader.fetch_raw_message(&message).await.unwrap(), b"hello");
+    let logins = || log.lock().unwrap().iter().filter(|v| *v == "LOGIN").count();
+    assert_eq!(logins(), 1, "the second read reused the pooled session");
+
+    let error = intruder
+        .fetch_raw_message(&message)
+        .await
+        .expect_err("not its pin");
+    assert!(error.contains(REJECTION_KEY), "{error}");
+    assert_eq!(logins(), 1, "it did not borrow the other account's login");
 }
 
 #[tokio::test]
@@ -358,9 +434,10 @@ async fn a_pin_confirmed_during_setup_is_stored_with_the_new_account_only() {
     let server = identity();
     let (port, _) = imap_server(&server).await;
     let mail = provider(setup("wizard"), port, 1);
-    let confirmed = shown(&refused(&mail).await);
+    let rejection = refused(&mail).await;
+    let confirmed = shown(&rejection);
 
-    pin(&pool, &imap(setup("wizard"), port), &confirmed)
+    confirm(&pool, &imap(setup("wizard"), port), &rejection)
         .await
         .unwrap();
     mail.sync_folders().await.expect("pending pin applies");
@@ -404,8 +481,8 @@ async fn a_cancelled_setup_leaves_nothing_behind() {
     let server = identity();
     let (port, _) = imap_server(&server).await;
     let mail = provider(setup("cancelled"), port, 1);
-    let confirmed = shown(&refused(&mail).await);
-    pin(&pool, &imap(setup("cancelled"), port), &confirmed)
+    let rejection = refused(&mail).await;
+    confirm(&pool, &imap(setup("cancelled"), port), &rejection)
         .await
         .unwrap();
 
@@ -422,6 +499,91 @@ async fn a_cancelled_setup_leaves_nothing_behind() {
         .is_empty());
 }
 
+/// Adopting a setup's pin over an account's older pin for the same endpoint:
+/// the old certificate stops working at once, not at the next refresh.
+#[tokio::test]
+async fn an_adopted_pin_replaces_the_old_one_in_memory() {
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["renewed"]).await;
+    let (old, new) = (identity(), identity());
+    TlsExceptionRepository::new(&pool)
+        .upsert_pin(&TlsPinRecord {
+            account_id: "renewed".into(),
+            protocol: "imap".into(),
+            host: "127.0.0.1".into(),
+            port: 1143,
+            fingerprint: fingerprint(old.certificate.as_ref()),
+            created_at: timestamp(Utc::now()),
+        })
+        .await
+        .unwrap();
+    refresh(&pool).await.unwrap();
+    handshake(&old, account("renewed"), "127.0.0.1", "127.0.0.1").expect("pinned");
+
+    let refusal = handshake(&new, setup("again"), "127.0.0.1", "127.0.0.1").expect_err("new");
+    pin(
+        &pool,
+        &Endpoint::new(setup("again"), MailProtocol::Imap, "127.0.0.1", 1143),
+        &fingerprint(new.certificate.as_ref()),
+        &refusal.refusal_id,
+    )
+    .await
+    .unwrap();
+    let endpoints = [(MailProtocol::Imap, "127.0.0.1".to_string(), 1143)];
+    adopt_pins(&pool, "again", "renewed", &endpoints)
+        .await
+        .unwrap();
+
+    let refused = handshake(&old, account("renewed"), "127.0.0.1", "127.0.0.1")
+        .expect_err("the previous certificate is refused at once");
+    assert_eq!(refused.reason, RejectionReason::PinChanged);
+    handshake(&new, account("renewed"), "127.0.0.1", "127.0.0.1").expect("the adopted one");
+}
+
+/// A row the code cannot make sense of must not switch the check off.
+#[tokio::test]
+async fn an_unreadable_pin_row_does_not_disable_enforcement() {
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["damaged"]).await;
+    let server = identity();
+    let (port, _) = imap_server(&server).await;
+    let mail = provider(account("damaged"), port, 1);
+    let insert = |protocol: &'static str, created_at: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT OR REPLACE INTO tls_certificate_pins
+                     (account_id, protocol, host, port, fingerprint, created_at)
+                 VALUES ('damaged', ?, '127.0.0.1', ?, 'AB:CD', ?)",
+            )
+            .bind(protocol)
+            .bind(i64::from(port))
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+
+    // A date nobody can parse still leaves a pin that refuses other certificates.
+    insert("imap", "yesterday-ish").await;
+    refresh(&pool).await.unwrap();
+    assert_eq!(refused(&mail).await["reason"], "pinChanged");
+
+    // A row of a kind this build does not know keeps the local servers closed.
+    insert("gopher", "2026-01-01T00:00:00Z").await;
+    assert!(refresh(&pool).await.is_err());
+    let error = mail.sync_folders().await.expect_err("closed");
+    assert!(error.to_string().contains(PINS_NOT_LOADED_KEY), "{error}");
+
+    sqlx::query("DELETE FROM tls_certificate_pins WHERE protocol = 'gopher'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    refresh(&pool).await.unwrap();
+    assert_eq!(refused(&mail).await["reason"], "pinChanged");
+}
+
 #[tokio::test]
 async fn a_remote_host_is_never_pinned() {
     let _turn = SERIAL.lock().await;
@@ -432,7 +594,10 @@ async fn a_remote_host_is_never_pinned() {
         "mail.example.test",
         993,
     );
-    assert_eq!(pin(&pool, &remote, "AB").await, Err(GrantError::NotAllowed));
+    assert_eq!(
+        pin(&pool, &remote, "AB", "any").await,
+        Err(GrantError::NotAllowed)
+    );
 }
 
 /// What one handshake with `peer` under the name `host` ends in.
@@ -473,6 +638,7 @@ async fn pins_follow_the_peer_address_not_the_name() {
     let _turn = SERIAL.lock().await;
     let pool = pool_with_accounts(&["peer"]).await;
     let server = identity();
+    let mut last = None;
     for (host, peer) in [
         ("localhost", "::1"),
         ("localhost", "127.0.0.1"),
@@ -481,10 +647,15 @@ async fn pins_follow_the_peer_address_not_the_name() {
     ] {
         let rejection = handshake(&server, account("peer"), host, peer).expect_err("untrusted");
         assert!(rejection.pin_allowed, "{host} {peer}");
+        last = Some(rejection);
     }
     let confirmed = fingerprint(server.certificate.as_ref());
     let endpoint = Endpoint::new(account("peer"), MailProtocol::Imap, "localhost", 1143);
-    pin(&pool, &endpoint, &confirmed).await.unwrap();
+    let refusal = handshake(&server, account("peer"), "localhost", "127.0.0.1")
+        .expect_err("untrusted")
+        .refusal_id;
+    drop(last);
+    pin(&pool, &endpoint, &confirmed, &refusal).await.unwrap();
     assert!(handshake(&server, account("peer"), "localhost", "127.0.0.1").is_ok());
 
     // `localhost` resolving elsewhere: the pin is not applied, none is offered.
@@ -494,7 +665,7 @@ async fn pins_follow_the_peer_address_not_the_name() {
         assert!(!rejection.pin_allowed, "{peer}");
         assert_ne!(rejection.reason, RejectionReason::PinChanged);
         assert_eq!(
-            pin(&pool, &endpoint, &confirmed).await,
+            pin(&pool, &endpoint, &confirmed, &rejection.refusal_id).await,
             Err(GrantError::NotAllowed)
         );
     }
@@ -548,8 +719,8 @@ async fn shutting_idle_down_logs_out_before_the_connection_counts_as_closed() {
     let server = identity();
     let (port, log) = imap_server(&server).await;
     let mut mail = provider(account("idle"), port, 1);
-    let confirmed = shown(&refused(&mail).await);
-    pin(&pool, &imap(account("idle"), port), &confirmed)
+    let rejection = refused(&mail).await;
+    confirm(&pool, &imap(account("idle"), port), &rejection)
         .await
         .unwrap();
     let gauge = IdleGauge::default();

@@ -184,6 +184,8 @@ pub struct LocalCertificateInput {
     pub port: u16,
     /// The fingerprint the person saw and confirmed.
     pub fingerprint: String,
+    /// The refusal that was shown. A confirmation spends it.
+    pub refusal_id: String,
 }
 
 impl LocalCertificateInput {
@@ -203,35 +205,38 @@ impl LocalCertificateInput {
 }
 
 /// Pins the certificate of one server on this machine, answering its refusal.
+///
+/// It never connects: what was confirmed has to be a refusal this process still
+/// has on record, so a confirmation cannot come back after it was taken back.
+/// Without one (a restart, an undone pin) the caller connects again and shows
+/// the person what that refusal says.
 #[tauri::command]
 pub async fn trust_local_certificate(
     pool: tauri::State<'_, SqlitePool>,
     input: LocalCertificateInput,
 ) -> CommandResult<CertificatePinDto> {
-    let pool = pool.inner();
+    confirm_local_certificate(pool.inner(), &input).await
+}
+
+async fn confirm_local_certificate(
+    pool: &SqlitePool,
+    input: &LocalCertificateInput,
+) -> CommandResult<CertificatePinDto> {
     let endpoint = input.endpoint()?;
-    let Some(account_id) = input.account_id.as_deref() else {
-        return Ok(tls_trust::pin(pool, &endpoint, &input.fingerprint)
-            .await?
-            .into());
-    };
-    let not_allowed = || CommandError::new("backend.errors.tlsExceptionNotAllowed");
-    let account = MailAccount::load(pool, account_id)
-        .await
-        .ok_or_else(not_allowed)?;
-    if !account.endpoints.contains(&endpoint) {
-        return Err(not_allowed());
-    }
-    match tls_trust::pin(pool, &endpoint, &input.fingerprint).await {
-        // After a restart the rejection has to be put on record again.
-        Err(GrantError::NoRejection) => {
-            account.probe(&endpoint).await;
-            Ok(tls_trust::pin(pool, &endpoint, &input.fingerprint)
-                .await?
-                .into())
+    if let Some(account_id) = input.account_id.as_deref() {
+        let not_allowed = || CommandError::new("backend.errors.tlsExceptionNotAllowed");
+        let endpoints = account_endpoints(pool, account_id)
+            .await
+            .ok_or_else(not_allowed)?;
+        if !endpoints.contains(&endpoint) {
+            return Err(not_allowed());
         }
-        result => Ok(result?.into()),
     }
+    Ok(
+        tls_trust::pin(pool, &endpoint, &input.fingerprint, &input.refusal_id)
+            .await?
+            .into(),
+    )
 }
 
 /// Takes back a confirmation: the certificate it replaced is pinned again.
@@ -240,7 +245,14 @@ pub async fn undo_certificate_pin(
     pool: tauri::State<'_, SqlitePool>,
     input: LocalCertificateInput,
 ) -> CommandResult<bool> {
-    Ok(tls_trust::undo_pin(pool.inner(), &input.endpoint()?, &input.fingerprint).await?)
+    undo_local_certificate(pool.inner(), &input).await
+}
+
+async fn undo_local_certificate(
+    pool: &SqlitePool,
+    input: &LocalCertificateInput,
+) -> CommandResult<bool> {
+    Ok(tls_trust::undo_pin(pool, &input.endpoint()?, &input.fingerprint).await?)
 }
 
 /// An account setup ended without an account: forget what it confirmed.
@@ -277,20 +289,16 @@ pub async fn remove_certificate_pin(
         .map_err(persistence_failed)
 }
 
-/// Stores the pins confirmed while this new account was being set up.
-pub async fn adopt_local_pins(
-    pool: &SqlitePool,
-    setup_id: &str,
-    account_id: &str,
+/// The servers of a new account, for the pins its setup confirmed.
+pub fn adoption_endpoints(
     provider: &str,
     config: &str,
     email: &str,
-) -> CommandResult<()> {
-    let endpoints: Vec<_> = mail_endpoints(provider, config, email)
+) -> Vec<(MailProtocol, String, u16)> {
+    mail_endpoints(provider, config, email)
         .into_iter()
         .map(|endpoint| (endpoint.protocol, endpoint.host, endpoint.port))
-        .collect();
-    Ok(tls_trust::adopt_pins(pool, setup_id, account_id, &endpoints).await?)
+        .collect()
 }
 
 /// The incoming and the outgoing server of an IMAP or POP3 config.
@@ -325,70 +333,18 @@ fn mail_endpoints<C: ProviderConfig + ?Sized>(
     .unwrap_or_default()
 }
 
-struct MailAccount {
-    id: String,
-    provider: String,
-    email: String,
-    config: satchel_core::accounts::AccountConfig,
-    endpoints: Vec<Endpoint>,
-}
-
-impl MailAccount {
-    async fn load(pool: &SqlitePool, account_id: &str) -> Option<Self> {
-        let (provider, email, encrypted) = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT provider, email, config FROM accounts
-             WHERE id = ? AND provider IN ('imap', 'pop3') AND is_active = 1",
-        )
-        .bind(account_id)
-        .fetch_optional(pool)
-        .await
-        .ok()??;
-        let config =
-            crate::commands::accounts::decrypt_account_config(account_id, &encrypted).ok()?;
-        Some(Self {
-            endpoints: mail_endpoints(&provider, &config, &email),
-            id: account_id.to_string(),
-            provider,
-            email,
-            config,
-        })
-    }
-
-    /// One connection attempt to this server, for its side effect: a refused
-    /// certificate is then on record in `tls_trust`.
-    async fn probe(&self, endpoint: &Endpoint) {
-        let smtp = endpoint.protocol == MailProtocol::Smtp;
-        let attempt = async {
-            let (config, email) = (&self.config, self.email.as_str());
-            if self.provider == "pop3" {
-                let provider = Pop3Provider::from_account_config(config, email)?;
-                if smtp {
-                    provider.test_smtp_connection().await
-                } else {
-                    provider.verify_credentials().await
-                }
-            } else {
-                let provider = ImapProvider::from_account_config(config, email)?;
-                if smtp {
-                    provider.test_smtp_connection().await
-                } else {
-                    use satchel_core::providers::traits::MailProvider;
-                    provider
-                        .sync_folders()
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| error.to_string())
-                }
-            }
-        };
-        match tokio::time::timeout(PROBE_TIMEOUT, attempt).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::debug!(account_id = %self.id, %error,
-                "certificate probe connection failed"),
-            Err(_) => tracing::debug!(account_id = %self.id,
-                "certificate probe connection timed out"),
-        }
-    }
+/// The servers an active IMAP or POP3 account connects to.
+async fn account_endpoints(pool: &SqlitePool, account_id: &str) -> Option<Vec<Endpoint>> {
+    let (provider, email, encrypted) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT provider, email, config FROM accounts
+         WHERE id = ? AND provider IN ('imap', 'pop3') AND is_active = 1",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let config = crate::commands::accounts::decrypt_account_config(account_id, &encrypted).ok()?;
+    Some(mail_endpoints(&provider, &config, &email))
 }
 
 /// What a mail account connects to, read from its own configuration.
@@ -447,5 +403,97 @@ async fn probe(connection: &AccountConnection) {
             "certificate probe connection failed"),
         Err(_) => tracing::debug!(account_id = %connection.account_id,
             "certificate probe connection timed out"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use satchel_core::db::accounts::{AccountRepository, CreateEmailAccount};
+    use satchel_core::providers::tls_trust::record_refusal_for_tests;
+
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn account_on_loopback() -> (SqlitePool, String) {
+        satchel_core::utils::crypto::seed_master_key_for_tests();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        satchel_core::db::init(&pool).await.unwrap();
+        let account = AccountRepository::new(&pool)
+            .create_email(CreateEmailAccount {
+                display_name: "Bridge".into(),
+                label: None,
+                email: "bridge@example.test".into(),
+                provider: "imap".into(),
+                config: Some(serde_json::json!({
+                    "imap": {"host": "127.0.0.1", "port": 1143, "password": "pw"},
+                })),
+            })
+            .await
+            .unwrap();
+        tls_trust::refresh(&pool).await.unwrap();
+        (pool, account.id)
+    }
+
+    fn input(account_id: &str, fingerprint: &str, refusal_id: &str) -> LocalCertificateInput {
+        LocalCertificateInput {
+            account_id: Some(account_id.into()),
+            setup_id: None,
+            protocol: MailProtocol::Imap,
+            host: "127.0.0.1".into(),
+            port: 1143,
+            fingerprint: fingerprint.into(),
+            refusal_id: refusal_id.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_taken_back_cannot_be_replayed() {
+        let _turn = TURN.lock().await;
+        let (pool, id) = account_on_loopback().await;
+        let endpoint = Endpoint::new(
+            Some(PinOwner::Account(id.clone())),
+            MailProtocol::Imap,
+            "127.0.0.1",
+            1143,
+        );
+        let refusal = record_refusal_for_tests(endpoint, "AB:CD");
+        let confirmation = input(&id, "AB:CD", &refusal);
+
+        confirm_local_certificate(&pool, &confirmation)
+            .await
+            .unwrap();
+        assert!(undo_local_certificate(&pool, &confirmation).await.unwrap());
+        // The same call again must neither connect nor grant.
+        let replay = confirm_local_certificate(&pool, &confirmation)
+            .await
+            .unwrap_err();
+        assert_eq!(replay.key, "backend.errors.tlsExceptionNoRejection");
+        assert!(satchel_core::providers::tls_trust::active_pins().is_empty());
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tls_certificate_pins")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_needs_the_refusal_it_answers() {
+        let _turn = TURN.lock().await;
+        let (pool, id) = account_on_loopback().await;
+        let endpoint = Endpoint::new(
+            Some(PinOwner::Account(id.clone())),
+            MailProtocol::Imap,
+            "127.0.0.1",
+            1143,
+        );
+        record_refusal_for_tests(endpoint, "AB:CD");
+        let error = confirm_local_certificate(&pool, &input(&id, "AB:CD", "guessed"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.key, "backend.errors.tlsExceptionNoRejection");
     }
 }
