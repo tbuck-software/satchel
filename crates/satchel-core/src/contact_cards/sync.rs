@@ -93,7 +93,10 @@ pub async fn apply_pull_listing(
                 summary.created += 1;
                 continue;
             };
-            let unchanged = remote.etag.is_some() && remote.etag == entry.etag;
+            // Groups are compared too: cards pulled before they were read have none.
+            let unchanged = remote.etag.is_some()
+                && remote.etag == entry.etag
+                && remote.fields.groups == entry.groups;
             if entry.sync_state == "synced" && entry.pending_op == "upsert" && !unchanged {
                 let applied = store::apply_remote_where(
                     &mut tx,
@@ -157,12 +160,11 @@ pub async fn pull_oauth_account(
     use crate::utils::oauth::{
         access_token_from_account_config, fresh_account_config_for_provider, OAuthProvider,
     };
-    let started_at = chrono::Utc::now().to_rfc3339();
     let config = fresh_account_config_for_provider(pool, account_id, provider)
         .await
         .map_err(|error| error.encoded())?;
     let client = crate::utils::http::client();
-    let (card_provider, listed) = match provider {
+    let (started_at, listed) = match provider {
         OAuthProvider::Gmail => {
             // Without any contacts grant the address book is not ours to read.
             if crate::utils::oauth::google_contacts_read_granted(&config) == Some(false) {
@@ -176,7 +178,7 @@ pub async fn pull_oauth_account(
                 token: &token,
                 base: &endpoints.google,
             };
-            (CardProvider::Google, google.list().await)
+            return pull_google(pool, &google, account_id).await;
         }
         OAuthProvider::Outlook => {
             let token = access_token_from_account_config(provider, &config)
@@ -187,14 +189,36 @@ pub async fn pull_oauth_account(
                 token: &token,
                 base: &endpoints.graph,
             };
-            (CardProvider::Graph, graph.list().await)
+            let started_at = chrono::Utc::now().to_rfc3339();
+            (started_at, graph.list().await)
         }
     };
-    let cards = listed.map_err(|error| match error {
-        RemoteError::Permanent(message) | RemoteError::Transient(message) => message,
-        other => format!("{other:?}"),
-    })?;
-    apply_pull(pool, account_id, card_provider, cards, &started_at)
+    let cards = listed.map_err(listing_error)?;
+    apply_pull(pool, account_id, CardProvider::Graph, cards, &started_at)
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Groups and people of one Google account, listed and stored in the account's
+/// turn: a group deleted meanwhile cannot come back with an older listing.
+pub(super) async fn pull_google(
+    pool: &SqlitePool,
+    google: &super::remote::GoogleClient<'_>,
+    account_id: &str,
+) -> Result<PullSummary, String> {
+    let _turn = super::groups::turn(account_id).await;
+    let started_at = chrono::Utc::now().to_rfc3339();
+    // The names behind the cards' groups; the cards do not wait for them.
+    super::groups::relist(pool, google, account_id).await;
+    let cards = google.list().await.map_err(listing_error)?;
+    apply_pull(pool, account_id, CardProvider::Google, cards, &started_at)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn listing_error(error: RemoteError) -> String {
+    match error {
+        RemoteError::Permanent(message) | RemoteError::Transient(message) => message,
+        other => format!("{other:?}"),
+    }
 }

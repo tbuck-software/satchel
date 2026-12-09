@@ -109,6 +109,11 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
   'backend.errors.contactCreateUncertain': 'src/views/ContactsView.vue',
   'backend.errors.contactChangedMeanwhile': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactGroupName': 'src/components/contacts/ContactGroupsDialog.vue',
+  'backend.errors.contactGroupMissing': 'src/components/contacts/ContactGroupsDialog.vue',
+  'backend.errors.contactGroupReadOnly': ['src/components/contacts/ContactGroupsDialog.vue', 'src/components/contacts/ContactEditorDialog.vue'],
+  'backend.errors.contactGroupConflict': 'src/components/contacts/ContactGroupsDialog.vue',
+  'backend.errors.contactGroupFailed': 'src/components/contacts/ContactGroupsDialog.vue',
   // Provider rules: only the account's server-rules section asks for them.
   ...owned(settings('ApiServerRules'), 'oauthRulesPermissionRequired', 'serverRules.noConflict'),
   ...owned(SERVER_RULES_QUEUE, 'serverRules.changed', 'serverRules.remoteRejected', 'serverRules.scopeMissing',

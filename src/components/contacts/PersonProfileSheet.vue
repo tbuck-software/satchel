@@ -25,6 +25,7 @@ import ContactSyncNotice from '@/components/contacts/ContactSyncNotice.vue';
 import { useContactCardsStore } from '@/stores/contactCards';
 import { useContactCardDelete } from '@/composables/useContactCardDelete';
 import { cardTitle } from '@/utils/contactCardTitle';
+import { cardInGroup } from '@/utils/contactGroups';
 
 const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
 import { useI18n } from 'vue-i18n';
@@ -111,6 +112,8 @@ async function toggleVip() {
     toast.error(backendErrorLabel(err));
   }
 }
+// A profile opened from a message has not read the group names.
+watch(() => !!card.value?.fields.groups.length, (grouped) => { if (grouped) void cards.loadGroups(); }, { immediate: true });
 const details = computed(() => {
   const fields = card.value?.fields;
   if (!fields) return [];
@@ -122,6 +125,9 @@ const details = computed(() => {
   }
   for (const phone of fields.phones) rows.push({ key: `p-${phone.value}`, label: t('contacts.editor.phone'), value: phone.value });
   if (fields.birthday) rows.push({ key: 'bday', label: t('contacts.fields.birthday'), value: fields.birthday });
+  const groups = cards.groups.filter((group) => card.value && cardInGroup(card.value, group)).map((group) => group.name);
+  const named = [...groups, ...fields.categories].join(', ');
+  if (named) rows.push({ key: 'groups', label: t('contacts.editor.groups'), value: named });
   return rows;
 });
 const pinned = computed(() => settings.pinnedContacts.includes(normalizedEmail.value));

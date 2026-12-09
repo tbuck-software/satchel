@@ -1120,6 +1120,7 @@ mod tests {
                 country: Some("UK".into()),
             }],
             categories: vec!["Friends".into(), "Pioneers".into()],
+            groups: Vec::new(),
         }
     }
 

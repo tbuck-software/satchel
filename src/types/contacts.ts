@@ -9,4 +9,5 @@ export type { CardPhone } from '../services/backend/generated/core/contact_cards
 export type { ContactCardDto as BackendContactCard } from '../services/backend/generated/app/commands/contact_cards/ContactCardDto';
 export type { ContactCardDetailDto as BackendContactCardDetail } from '../services/backend/generated/app/commands/contact_cards/ContactCardDetailDto';
 export type { ContactDestinationDto as BackendContactDestination } from '../services/backend/generated/app/commands/contact_cards/ContactDestinationDto';
+export type { ContactGroupDto as BackendContactGroup } from '../services/backend/generated/app/commands/contact_cards/ContactGroupDto';
 export type { ContactImportResult as BackendContactImportResult } from '../services/backend/generated/app/commands/contact_cards/ContactImportResult';

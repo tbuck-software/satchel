@@ -14,6 +14,7 @@ import AppBanner from '@/components/ui/AppBanner.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
+import AppCheckbox from '@/components/ui/AppCheckbox.vue';
 import ContactSyncNotice from '@/components/contacts/ContactSyncNotice.vue';
 
 const props = defineProps<{
@@ -39,10 +40,11 @@ function formFor(source: BackendContactCard | null): CardFields {
   return next;
 }
 const form = ref<CardFields>(formFor(card.value));
-const groups = ref(form.value.categories.join(', '));
+const categoriesText = ref(form.value.categories.join(', '));
 const destination = ref<string>(card.value?.account_id ?? '');
-/** What the form was opened on: the revision to save against, and the values to tell what the user changed. */
+/** What the form was opened on: the version to save against, and the values to tell what the user changed. */
 let openedRevision: number | null = card.value?.revision ?? null;
+let openedEtag: string | null = card.value?.etag ?? null;
 let opened: CardFields = emptyCardFields();
 // A card opened by id before the list was read: fetch it, then fill the form.
 const loading = ref(!!props.cardId && !card.value);
@@ -52,9 +54,10 @@ onMounted(async () => {
   const found = await cards.loadCard(props.cardId);
   if (found) {
     form.value = formFor(found);
-    groups.value = form.value.categories.join(', ');
+    categoriesText.value = form.value.categories.join(', ');
     destination.value = found.account_id ?? '';
     openedRevision = found.revision;
+    openedEtag = found.etag ?? null;
     opened = toPayload();
   } else {
     missing.value = true;
@@ -77,8 +80,17 @@ const target = computed(() => {
 const needsPermission = computed(() => !!target.value && !target.value.can_write);
 const canSave = computed(() => !saving.value && !loading.value && !missing.value && !gone.value && !blocked.value && !needsPermission.value);
 const providerKey = computed(() => (isNew.value ? target.value?.provider : card.value?.provider) ?? 'local');
-// Google groups are not written back, so the field would promise what is not kept.
-const showGroups = computed(() => providerKey.value !== 'google');
+// Google has groups of its own instead of free-text categories.
+const showCategories = computed(() => providerKey.value !== 'google');
+const accountId = computed(() => (isNew.value ? destination.value : card.value?.account_id) || null);
+const accountGroups = computed(() => (providerKey.value === 'google'
+  ? cards.groups.filter((group) => group.account_id === accountId.value && !group.system)
+  : []));
+function setGroup(resourceName: string, member: boolean) {
+  const others = form.value.groups.filter((item) => item !== resourceName);
+  form.value.groups = (member ? [...others, resourceName] : others).sort();
+}
+onMounted(() => void cards.loadGroups());
 const notesLabel = computed(() => (providerKey.value === 'local'
   ? t('contacts.editor.notes')
   : t('contacts.editor.providerNotes', { provider: t(`contacts.providers.${providerKey.value}`) })));
@@ -136,18 +148,22 @@ function toPayload(): CardFields {
         street: text(item.street), city: text(item.city), region: text(item.region),
         postal_code: text(item.postal_code), country: text(item.country),
       })),
-    categories: showGroups.value ? groups.value.split(',').map((item) => item.trim()).filter(Boolean) : form.value.categories,
+    categories: showCategories.value ? categoriesText.value.split(',').map((item) => item.trim()).filter(Boolean) : form.value.categories,
+    // Another account's groups mean nothing to a new card's destination.
+    groups: providerKey.value === 'google'
+      ? form.value.groups.filter((item) => !isNew.value || accountGroups.value.some((group) => group.resource_name === item))
+      : form.value.groups,
   };
 }
 
-const GROUPS = [
+const FIELD_GROUPS = [
   'display_name', 'given_name', 'family_name', 'organization', 'job_title', 'birthday', 'notes',
-  'emails', 'phones', 'addresses', 'categories',
+  'emails', 'phones', 'addresses', 'categories', 'groups',
 ] as const;
 
 /** The groups of the card the user changed; the backend keeps the rest as the card holds them now. */
 function changedGroups(next: CardFields): string[] {
-  return GROUPS.filter((key) => JSON.stringify(next[key]) !== JSON.stringify(opened[key]));
+  return FIELD_GROUPS.filter((key) => JSON.stringify(next[key]) !== JSON.stringify(opened[key]));
 }
 
 // A name is enough; an email is needed only when there is no name to show.
@@ -173,6 +189,7 @@ async function save() {
       fields,
       changed,
       baseRevision: isNew.value ? null : openedRevision,
+      baseEtag: isNew.value ? null : openedEtag,
     });
     // The card moved on while this form was open: nothing was merged, the user picks a side.
     if (saved.sync_state === 'conflict') toast.warning(t('contacts.editor.changedMeanwhile'));
@@ -288,7 +305,21 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
         </div>
         <AppButton variant="ghost" size="sm" @click="addAddress"><template #icon><AppIcon :icon="Plus" /></template>{{ t('contacts.editor.addAddress') }}</AppButton>
 
-        <label v-if="showGroups">{{ t('contacts.editor.groups') }}<input v-model="groups" :placeholder="t('contacts.editor.groupsHint')" /></label>
+        <label v-if="showCategories">{{ t('contacts.editor.groups') }}<input v-model="categoriesText" :placeholder="t('contacts.editor.groupsHint')" /></label>
+        <template v-if="accountGroups.length">
+          <SectionHeading :label="t('contacts.editor.groups')" />
+          <div class="group-list">
+            <AppCheckbox
+              v-for="group in accountGroups"
+              :key="group.resource_name"
+              :model-value="form.groups.includes(group.resource_name)"
+              :disabled="saving || blocked"
+              @update:model-value="setGroup(group.resource_name, $event)"
+            >
+              {{ group.name }}
+            </AppCheckbox>
+          </div>
+        </template>
         <label>{{ notesLabel }}<textarea v-model="form.notes" rows="3" /></label>
       </fieldset>
 
@@ -301,6 +332,11 @@ const title = computed(() => (isNew.value ? t('contacts.add.title') : t('contact
 </template>
 
 <style scoped>
+.group-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-lg);
+}
 .editor {
   display: grid;
   gap: var(--space-md);

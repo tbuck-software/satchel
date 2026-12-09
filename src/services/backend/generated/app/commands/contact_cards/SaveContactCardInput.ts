@@ -16,4 +16,8 @@ export type SaveContactCardInput = {
      * An edit: the revision the editor opened on.
      */
     base_revision?: number | null;
+    /**
+     * An edit: the etag the editor opened on.
+     */
+    base_etag?: string | null;
 };

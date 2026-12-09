@@ -4,6 +4,7 @@
 //! `db::contacts` keeps one row per e-mail address for ranking and
 //! autocomplete. A card is the person behind one or more of those rows.
 
+pub mod groups;
 pub mod remote;
 pub mod sync;
 pub mod vcard;
@@ -110,6 +111,9 @@ pub struct CardFields {
     pub addresses: Vec<CardAddress>,
     #[serde(default)]
     pub categories: Vec<String>,
+    /// Google contact groups the card is in, by resource name; sorted.
+    #[serde(default)]
+    pub groups: Vec<String>,
 }
 
 /// Which groups of a card differ between two states. A provider write sends
@@ -124,6 +128,7 @@ pub struct Changes {
     pub addresses: bool,
     pub notes: bool,
     pub categories: bool,
+    pub groups: bool,
 }
 
 impl Changes {
@@ -139,6 +144,7 @@ impl Changes {
             addresses: base.addresses != now.addresses,
             notes: base.notes != now.notes,
             categories: base.categories != now.categories,
+            groups: base.groups != now.groups,
         }
     }
 
@@ -266,6 +272,7 @@ pub fn payload_matches(sent: &CardFields, found: &CardFields) -> bool {
         && phones(sent) == phones(found)
         && addresses(sent) == addresses(found)
         && sent.categories == found.categories
+        && sent.groups == found.groups
 }
 
 pub fn clean(value: Option<String>) -> Option<String> {
@@ -375,6 +382,9 @@ impl CardFields {
             .map(|category| category.trim().to_owned())
             .filter(|category| !category.is_empty() && categories.insert(category.to_lowercase()))
             .collect();
+        self.groups.retain(|group| !group.trim().is_empty());
+        self.groups.sort();
+        self.groups.dedup();
         self
     }
 

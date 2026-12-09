@@ -2,7 +2,7 @@
 import ListRowButton from '@/components/ui/ListRowButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
-import { ArrowDownUp, Pin, Settings, UserPlus, Users } from 'lucide';
+import { ArrowDownUp, Pin, Settings, Tags, UserPlus, Users } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import Avatar from '@/components/common/Avatar.vue';
 import ErrorState from '@/components/ui/ErrorState.vue';
@@ -33,9 +33,11 @@ import { transportErrorLabel } from '@/utils/transportLabels';
 import { startContactDrag } from '@/utils/contactDrag';
 import { cardPrimaryEmail, cardTitle } from '@/utils/contactCardTitle';
 import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
+import { cardInGroup, contactGroupKey } from '@/utils/contactGroups';
 
 const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
 const ContactTransferDialog = defineAsyncComponent(() => import('@/components/contacts/ContactTransferDialog.vue'));
+const ContactGroupsDialog = defineAsyncComponent(() => import('@/components/contacts/ContactGroupsDialog.vue'));
 
 /** One person: a card, or a correspondent without one. Rows are keyed by `id`, never by address. */
 interface ContactRow {
@@ -67,6 +69,7 @@ const { ask } = useConfirm();
 const { confirmAndDelete } = useContactCardDelete();
 const addingContact = ref(false);
 const transferring = ref(false);
+const managingGroups = ref(false);
 const search = ref('');
 
 onMounted(() => {
@@ -98,6 +101,12 @@ function cardSearchText(card: (typeof cards.cards)[number]): string {
 }
 
 const activeSection = computed(() => resolveContactsSection(route.query.section));
+const activeGroup = computed(() => cards.groups.find((group) => contactGroupKey(group) === route.query.group) ?? null);
+const hasGroups = computed(() => cards.destinations.some((item) => item.provider === 'google'));
+function showGroup(key: string | null) {
+  managingGroups.value = false;
+  void router.replace({ name: 'contacts', query: key ? { group: key } : {} });
+}
 const frequentContacts = computed(() => threads.allContactSummaries);
 
 const rowsById = computed(() => {
@@ -191,6 +200,13 @@ function rowsInOrder(emails: string[]): ContactRow[] {
 }
 
 const visibleContacts = computed(() => {
+  const group = activeGroup.value;
+  if (group) {
+    return [...rowsById.value.values()].filter((row) => {
+      const card = row.cardId ? cards.byId.get(row.cardId) : undefined;
+      return !!card && cardInGroup(card, group);
+    });
+  }
   if (activeSection.value === 'address-book') {
     return [...rowsById.value.values()].filter((row) => row.cardId || addressBook.byEmail.has(row.email ?? ''));
   }
@@ -207,7 +223,7 @@ const visibleContacts = computed(() => {
 // something when the list holds more than one kind. Thirty identical
 // "Address book" tags were a column of noise.
 const showSource = computed(() =>
-  activeSection.value === 'all' && new Set(visibleContacts.value.map((contact) => contact.meta)).size > 1);
+  !activeGroup.value && activeSection.value === 'all' && new Set(visibleContacts.value.map((contact) => contact.meta)).size > 1);
 
 const contactGroups = computed(() => {
   const query = search.value.trim().toLocaleLowerCase(locale.value);
@@ -250,7 +266,13 @@ const sectionCopy = computed<Record<ContactsSection, { title: string; subtitle: 
   },
 }));
 
-const currentCopy = computed(() => sectionCopy.value[activeSection.value]);
+const currentCopy = computed(() => (activeGroup.value
+  ? {
+    title: activeGroup.value.name,
+    subtitle: accountLabel(activeGroup.value.account_id) ?? '',
+    empty: t('contacts.groups.empty'),
+  }
+  : sectionCopy.value[activeSection.value]));
 
 function openContact(row: ContactRow) {
   // A card with only a phone number has no mail to show.
@@ -330,7 +352,7 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void 
       :count="filteredCount"
     >
       <template #actions>
-        <!-- On the phone both header actions are bare icons of the same size;
+        <!-- On the phone the header actions are bare icons of the same size;
              an outlined pill beside a bare + read as two kinds of control. -->
         <IconButton
           v-if="ui.isMobile"
@@ -344,10 +366,24 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void 
           <template #icon><AppIcon :icon="Settings" /></template>
           <span class="contact-settings-label">{{ t('contacts.addressBookSettings') }}</span>
         </AppButton>
-        <AppButton variant="secondary" size="sm" @click="transferring = true">
-          <template #icon><AppIcon :icon="ArrowDownUp" /></template>
-          <span class="contact-settings-label">{{ t('contacts.transfer.open') }}</span>
-        </AppButton>
+        <template v-if="ui.isMobile">
+          <IconButton v-if="hasGroups" :title="t('contacts.groups.title')" :aria-label="t('contacts.groups.title')" @click="managingGroups = true">
+            <AppIcon :icon="Tags" />
+          </IconButton>
+          <IconButton :title="t('contacts.transfer.open')" :aria-label="t('contacts.transfer.open')" @click="transferring = true">
+            <AppIcon :icon="ArrowDownUp" />
+          </IconButton>
+        </template>
+        <template v-else>
+          <AppButton v-if="hasGroups" variant="secondary" size="sm" :aria-label="t('contacts.groups.title')" @click="managingGroups = true">
+            <template #icon><AppIcon :icon="Tags" /></template>
+            <span class="contact-settings-label">{{ t('contacts.groups.open') }}</span>
+          </AppButton>
+          <AppButton variant="secondary" size="sm" @click="transferring = true">
+            <template #icon><AppIcon :icon="ArrowDownUp" /></template>
+            <span class="contact-settings-label">{{ t('contacts.transfer.open') }}</span>
+          </AppButton>
+        </template>
         <!-- On the phone a + in the app bar, as in iOS Contacts; the pill
              crowded the title row. -->
         <IconButton
@@ -368,6 +404,7 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void 
 
     <div class="contact-search">
       <SearchInput id="contact-search" v-model="search" :label="t('contacts.search')" :placeholder="t('contacts.search')" />
+      <AppButton v-if="activeGroup" variant="ghost" size="sm" @click="showGroup(null)">{{ t('contacts.groups.showAll') }}</AppButton>
     </div>
     <div ref="scrollRef" class="contacts-view__scroll">
       <div v-if="filteredCount" class="contact-list">
@@ -417,7 +454,7 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void 
         v-else-if="!addressBook.loading"
         :title="currentCopy.empty"
         :description="activeSection === 'pinned' ? t('contacts.emptyPinnedDescription') : t('contacts.emptyDescription')"
-        :action-label="['pinned', 'frequent'].includes(activeSection) ? undefined : t('contacts.connectAddressBook')"
+        :action-label="activeGroup || ['pinned', 'frequent'].includes(activeSection) ? undefined : t('contacts.connectAddressBook')"
         @action="ui.openSettings('contacts')"
       >
         <template #icon>
@@ -427,6 +464,7 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void 
     </div>
     <ContactEditorDialog v-if="addingContact" @dismiss="addingContact = false" />
     <ContactTransferDialog v-if="transferring" @dismiss="transferring = false" />
+    <ContactGroupsDialog v-if="managingGroups" @dismiss="managingGroups = false" @show="showGroup" />
     <PersonProfileSheet
       v-if="profilePerson"
       open
