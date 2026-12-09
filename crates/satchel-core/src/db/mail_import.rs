@@ -1,6 +1,6 @@
 //! Writes behind the `.eml`, `.msg` and mbox import.
 
-use sqlx::SqlitePool;
+use sqlx::{Executor, Sqlite, SqlitePool};
 
 /// The folder imported mail lands in: the account's archive, else a local
 /// `Imported` folder that is not synced.
@@ -31,17 +31,20 @@ pub async fn ensure_import_folder(pool: &SqlitePool, account_id: &str) -> Result
 }
 
 /// Whether the account already holds a message with this `Message-ID`.
-pub async fn message_exists(
-    pool: &SqlitePool,
+pub async fn message_exists<'e, E>(
+    executor: E,
     account_id: &str,
     message_id_header: &str,
-) -> Result<bool, sqlx::Error> {
+) -> Result<bool, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
     let found = sqlx::query_scalar::<_, i64>(
         "SELECT 1 FROM messages WHERE account_id = ? AND message_id_header = ? LIMIT 1",
     )
     .bind(account_id)
     .bind(message_id_header)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(found.is_some())
 }
@@ -86,11 +89,14 @@ pub struct ImportedAttachment {
 
 /// Store the message, its thread and its attachments in one transaction. The
 /// thread arrives done and the message read.
+///
+/// `false` when the account already holds the `Message-ID`: nothing is stored.
+/// Asked under the write lock, so two imports of one mail cannot both pass.
 pub async fn store(
     pool: &SqlitePool,
     message: &ImportedMessage<'_>,
     attachments: &[ImportedAttachment],
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let has_attachments = !attachments.is_empty();
     let now = message.imported_at;
 
@@ -98,6 +104,13 @@ pub async fn store(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|err| err.to_string())?;
+    if message_exists(&mut *tx, message.account_id, message.message_id_header)
+        .await
+        .map_err(|err| err.to_string())?
+    {
+        tx.rollback().await.map_err(|err| err.to_string())?;
+        return Ok(false);
+    }
     sqlx::query(
         "INSERT INTO threads (id, account_id, subject, last_message_date, message_count, unread_count, has_attachments, participants, snippet, workflow_state, workflow_changed_at, snooze_until, due_date, priority, board_column, board_position, created_at, updated_at)
          VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, 'done', ?, NULL, NULL, 0, 'done', 1, ?, ?)",
@@ -173,7 +186,8 @@ pub async fn store(
     super::attachment_flag::refresh(&mut tx, message.message_id)
         .await
         .map_err(|err| err.to_string())?;
-    tx.commit().await.map_err(|err| err.to_string())
+    tx.commit().await.map_err(|err| err.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -261,9 +275,9 @@ mod tests {
         assert!(!message_exists(&pool, "account", "<one@example.test>")
             .await
             .unwrap());
-        store(&pool, &message(&folder), &[attachment("att")])
+        assert!(store(&pool, &message(&folder), &[attachment("att")])
             .await
-            .unwrap();
+            .unwrap());
         assert!(message_exists(&pool, "account", "<one@example.test>")
             .await
             .unwrap());
@@ -283,6 +297,26 @@ mod tests {
             name,
             crate::utils::filename::safe_attachment_name("../a.txt")
         );
+    }
+
+    #[tokio::test]
+    async fn the_same_message_is_not_stored_twice() {
+        let pool = seeded().await;
+        let folder = ensure_import_folder(&pool, "account").await.unwrap();
+        assert!(store(&pool, &message(&folder), &[]).await.unwrap());
+        let again = ImportedMessage {
+            thread_id: "thread-2",
+            message_id: "message-2",
+            ..message(&folder)
+        };
+        assert!(!store(&pool, &again, &[attachment("att")]).await.unwrap());
+        for (sql, expected) in [
+            ("SELECT COUNT(*) FROM threads", 1),
+            ("SELECT COUNT(*) FROM messages", 1),
+            ("SELECT COUNT(*) FROM attachments", 0),
+        ] {
+            assert_eq!(count(&pool, sql).await, expected, "{sql}");
+        }
     }
 
     #[tokio::test]

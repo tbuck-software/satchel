@@ -1271,7 +1271,11 @@ async fn import_parsed_message_inner(
     let cached_attachments =
         cache_import_attachments(cache_dir, &message_id, &parsed.attachments).await?;
 
-    mail_import::store(
+    #[cfg(test)]
+    if let Ok(staged) = IMPORT_STAGED.try_with(Clone::clone) {
+        staged.wait().await;
+    }
+    let stored = mail_import::store(
         pool,
         &ImportedMessage {
             thread_id: &thread_id,
@@ -1298,8 +1302,26 @@ async fn import_parsed_message_inner(
         },
         &cached_attachments,
     )
-    .await?;
-    Ok(true)
+    .await;
+    // Another import of the same mail can win after the check above; the
+    // files written for this one then belong to no row.
+    if !matches!(stored, Ok(true)) {
+        for path in cached_attachments
+            .iter()
+            .filter_map(|attachment| attachment.cached_path.as_deref())
+        {
+            if let Err(error) = tokio::fs::remove_file(path).await {
+                tracing::warn!(%error, "could not remove an unused imported attachment");
+            }
+        }
+    }
+    stored
+}
+
+// Holds concurrent imports between their staged files and the write.
+#[cfg(test)]
+tokio::task_local! {
+    static IMPORT_STAGED: std::sync::Arc<tokio::sync::Barrier>;
 }
 
 pub(crate) fn is_msg_path(path: &str) -> bool {
@@ -3199,6 +3221,64 @@ mod tests {
             .expect("import platform data");
 
         assert_eq!(account_secrets(&pool).await, before);
+    }
+
+    /// Both imports pass the first duplicate check; only one may store.
+    #[tokio::test]
+    async fn concurrent_imports_of_one_mail_store_it_once_and_drop_the_losers_files() {
+        let profile = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(profile.path().join("satchel.db"))
+                    .create_if_missing(true)
+                    .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        seed_account_with_children(&pool).await;
+        let folder_id = mail_import::ensure_import_folder(&pool, "account")
+            .await
+            .unwrap();
+        let raw = b"From: sender@example.test\r\nMessage-ID: <twice>\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nBody\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=local.txt\r\n\r\nAttachment\r\n--x--\r\n";
+        let cache = tempfile::tempdir().unwrap();
+        let import = || {
+            import_parsed_message_inner(
+                cache.path(),
+                &pool,
+                "account",
+                "me@example.test",
+                &folder_id,
+                crate::providers::imap::parse_raw_rfc822(raw).unwrap(),
+                raw,
+            )
+        };
+        let staged = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+
+        let (first, second) = tokio::join!(
+            IMPORT_STAGED.scope(staged.clone(), import()),
+            IMPORT_STAGED.scope(staged.clone(), import()),
+        );
+
+        assert_ne!(first.unwrap(), second.unwrap(), "exactly one is skipped");
+        for table in ["messages", "attachments"] {
+            assert_eq!(row_count(&pool, table).await, 1, "{table}");
+        }
+        let kept: String = sqlx::query_scalar("SELECT cached_path FROM attachments")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let files: Vec<PathBuf> = std::fs::read_dir(cache.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files, [PathBuf::from(kept)]);
+        pool.close().await;
     }
 
     /// A file nobody here encrypted changes nothing, in any table.
