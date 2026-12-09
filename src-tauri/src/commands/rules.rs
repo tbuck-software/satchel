@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::commands::error::CommandResult;
 use crate::sync::queue::{QueuedAction, SyncQueue};
 use crate::workflow::states::WorkflowState;
+use satchel_core::db::rules as store;
+use satchel_core::db::rules::{ForwardOutcome, RuleRow, RuleWrite, ThreadRuleContext};
 use satchel_core::rules::{decide_forward, rule_token, ForwardDecision, RuleAction};
 use satchel_core::server_rules::compiler::RuleSpec;
 
@@ -58,53 +60,15 @@ pub struct RunRulesForThreadsInput {
     pub thread_ids: Vec<String>,
 }
 
-#[derive(Debug, FromRow)]
-struct RuleRow {
-    id: String,
-    name: String,
-    description: Option<String>,
-    trigger_type: String,
-    trigger_config: String,
-    actions: String,
-    is_active: i64,
-    priority: i64,
-    account_id: Option<String>,
-    forward_paused_at: Option<String>,
-    run_on_server: i64,
-}
-
-impl RuleRow {
-    fn spec(&self) -> RuleSpec {
-        RuleSpec {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            trigger_type: self.trigger_type.clone(),
-            trigger_config: self.trigger_config.clone(),
-            actions: self.actions.clone(),
-            account_id: self.account_id.clone(),
-        }
+fn rule_spec(row: &RuleRow) -> RuleSpec {
+    RuleSpec {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        trigger_type: row.trigger_type.clone(),
+        trigger_config: row.trigger_config.clone(),
+        actions: row.actions.clone(),
+        account_id: row.account_id.clone(),
     }
-}
-
-const RULE_COLUMNS: &str = "id, name, description, trigger_type, trigger_config, actions, \
-    is_active, priority, account_id, forward_paused_at, run_on_server";
-
-#[derive(Debug, Default, FromRow)]
-struct ThreadRuleContext {
-    /// The message the rule run is about: the new one, or the thread's
-    /// newest when rules run on demand.
-    message_id: Option<String>,
-    account_id: String,
-    message_id_header: Option<String>,
-    received_at: Option<String>,
-    /// Where the message is: no forward out of Spam or Trash.
-    folder_type: Option<String>,
-    subject: Option<String>,
-    snippet: Option<String>,
-    from_address: Option<String>,
-    to_addresses: Option<String>,
-    cc_addresses: Option<String>,
-    body_text: Option<String>,
 }
 
 #[tauri::command]
@@ -115,21 +79,12 @@ pub async fn list_rules(
 }
 
 pub async fn list_rules_inner(pool: &SqlitePool) -> Result<Vec<RuleDto>, String> {
-    let rows = sqlx::query_as::<_, RuleRow>(&format!(
-        "SELECT {RULE_COLUMNS} FROM rules ORDER BY priority DESC, created_at ASC"
-    ))
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
-    let skips: std::collections::HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
-        "SELECT rule_token, COUNT(*) FROM rule_forwards
-         WHERE outcome = 'skipped_server_live' GROUP BY rule_token",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .into_iter()
-    .collect();
+    let rows = store::list_rules(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let skips = store::server_forward_skip_counts(pool)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(rows
         .into_iter()
         .map(|row| {
@@ -223,55 +178,37 @@ async fn upsert_rule_in(
     let trigger_config =
         serde_json::to_string(&input.trigger_config).map_err(|err| err.to_string())?;
     let actions = serde_json::to_string(&input.actions).map_err(|err| err.to_string())?;
-    let was_on: Option<i64> = sqlx::query_scalar("SELECT run_on_server FROM rules WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(&mut **tx)
+    let was_on = store::run_on_server_flag(tx, &id)
         .await
         .map_err(|err| err.to_string())?;
 
-    sqlx::query(
-        "INSERT INTO rules (id, name, description, is_active, priority, trigger_type, trigger_config, actions, account_id, run_on_server, last_triggered, trigger_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name,
-             description = excluded.description,
-             is_active = excluded.is_active,
-             priority = excluded.priority,
-             trigger_type = excluded.trigger_type,
-             trigger_config = excluded.trigger_config,
-             actions = excluded.actions,
-             account_id = excluded.account_id,
-             run_on_server = excluded.run_on_server,
-             updated_at = excluded.updated_at",
+    store::upsert_rule(
+        tx,
+        &RuleWrite {
+            id: &id,
+            name: &input.name,
+            description: input.description.as_deref(),
+            is_active: input.is_active,
+            priority: input.priority,
+            trigger_type: &input.trigger_type,
+            trigger_config: &trigger_config,
+            actions: &actions,
+            account_id: input.account_id.as_deref(),
+            run_on_server: input.run_on_server,
+            now: &now,
+        },
     )
-    .bind(&id)
-    .bind(&input.name)
-    .bind(&input.description)
-    .bind(if input.is_active { 1 } else { 0 })
-    .bind(input.priority)
-    .bind(&input.trigger_type)
-    .bind(&trigger_config)
-    .bind(&actions)
-    .bind(&input.account_id)
-    .bind(i64::from(input.run_on_server))
-    .bind(&now)
-    .bind(&now)
-    .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
     // Taking the rule off the provider also ends the confirmation of its forward.
     if !input.run_on_server {
-        sqlx::query("UPDATE rules SET server_forward_ack = NULL WHERE id = ?")
-            .bind(&id)
-            .execute(&mut **tx)
+        store::clear_server_forward_ack(tx, &id)
             .await
             .map_err(|err| err.to_string())?;
     }
     // Choosing the rule anew lifts a "stop managing" the person gave earlier.
     if input.run_on_server && was_on != Some(1) {
-        sqlx::query("DELETE FROM provider_rule_links WHERE rule_id = ? AND conflict = 'released'")
-            .bind(&id)
-            .execute(&mut **tx)
+        store::clear_released_provider_links(tx, &id)
             .await
             .map_err(|err| err.to_string())?;
         satchel_core::server_rules::remote::store::clear_forward_refusals(tx, None, Some(&id))
@@ -303,12 +240,9 @@ pub async fn delete_rule(pool: tauri::State<'_, SqlitePool>, rule_id: String) ->
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|err| err.to_string())?;
-    let changed = sqlx::query("DELETE FROM rules WHERE id = ?")
-        .bind(rule_id.trim())
-        .execute(&mut *tx)
+    let changed = store::delete_rule(&mut tx, rule_id.trim())
         .await
-        .map_err(|err| err.to_string())?
-        .rows_affected();
+        .map_err(|err| err.to_string())?;
     if changed == 0 {
         return Err("rule not found".into());
     }
@@ -376,18 +310,13 @@ pub(crate) async fn run_pending_ingest_rules(
     for (message_id, thread_id) in pending {
         let mut savepoint = tx.begin().await.map_err(|error| error.to_string())?;
         let result = async {
-            let pending: Option<i64> =
-                sqlx::query_scalar("SELECT run_rules FROM ingest_effects WHERE message_id = ?")
-                    .bind(message_id)
-                    .fetch_optional(&mut *savepoint)
-                    .await
-                    .map_err(|error| error.to_string())?;
+            let pending = store::pending_ingest_rules(&mut savepoint, message_id)
+                .await
+                .map_err(|error| error.to_string())?;
             if pending == Some(1) {
                 run_rules_for_thread_tx(&mut savepoint, thread_id, Some(message_id)).await?;
             }
-            sqlx::query("DELETE FROM ingest_effects WHERE message_id = ?")
-                .bind(message_id)
-                .execute(&mut *savepoint)
+            store::clear_ingest_effects(&mut savepoint, message_id)
                 .await
                 .map_err(|error| error.to_string())?;
             Ok::<_, String>(())
@@ -419,46 +348,19 @@ async fn run_rules_for_thread_tx(
 ) -> Result<Vec<String>, String> {
     validate_plain_value(thread_id.trim(), 320, "thread_id")?;
     let ctx = if let Some(message_id) = message_id {
-        sqlx::query_as::<_, ThreadRuleContext>(
-            "SELECT id AS message_id, account_id, message_id_header, received_at,
-                    (SELECT folder_type FROM folders WHERE folders.id = messages.folder_id) AS folder_type,
-                    subject, snippet, from_address, to_addresses, cc_addresses, body_text
-             FROM messages WHERE id = ? AND thread_id = ?"
-        ).bind(message_id).bind(thread_id).fetch_one(&mut **tx).await.map_err(|error| error.to_string())?
+        store::message_context(tx, message_id, thread_id)
+            .await
+            .map_err(|error| error.to_string())?
     } else {
-        sqlx::query_as::<_, ThreadRuleContext>(
-            "WITH newest AS (
-           SELECT * FROM messages WHERE thread_id = ? AND COALESCE(is_draft, 0) = 0
-           ORDER BY date DESC, id DESC LIMIT 1
-         )
-         SELECT
-           (SELECT id FROM newest) AS message_id,
-           threads.account_id,
-           (SELECT message_id_header FROM newest) AS message_id_header,
-           (SELECT received_at FROM newest) AS received_at,
-           (SELECT folder_type FROM folders WHERE folders.id = (SELECT folder_id FROM newest)) AS folder_type,
-           threads.subject,
-           threads.snippet,
-           (SELECT from_address FROM newest) AS from_address,
-           (SELECT to_addresses FROM newest) AS to_addresses,
-           (SELECT cc_addresses FROM newest) AS cc_addresses,
-           (SELECT body_text FROM newest) AS body_text
-         FROM threads WHERE id = ? LIMIT 1",
-        )
-        .bind(thread_id)
-        .bind(thread_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| "thread not found".to_string())?
+        store::thread_context(tx, thread_id)
+            .await
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| "thread not found".to_string())?
     };
 
-    let rows = sqlx::query_as::<_, RuleRow>(&format!(
-        "SELECT {RULE_COLUMNS} FROM rules WHERE is_active = 1 ORDER BY priority DESC, created_at ASC"
-    ))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::active_rules(tx)
+        .await
+        .map_err(|err| err.to_string())?;
 
     // Every rule runs here, also those the account's server runs too:
     // flags are idempotent, and a move into the folder the server already
@@ -469,7 +371,7 @@ async fn run_rules_for_thread_tx(
     let mut chosen_move: Option<String> = None;
     let queue = crate::sync::queue_worker::app_queue();
     for row in rows {
-        let spec = row.spec();
+        let spec = rule_spec(&row);
         if !spec.applies_to(&ctx.account_id) {
             continue;
         }
@@ -517,15 +419,9 @@ async fn run_rules_for_thread_tx(
             applied.push(format!("{}: {action}", row.name));
         }
         let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
-            "UPDATE rules SET last_triggered = ?, trigger_count = trigger_count + 1, updated_at = ? WHERE id = ?",
-        )
-        .bind(&now)
-        .bind(&now)
-        .bind(&row.id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
+        store::record_triggered(tx, &row.id, &now)
+            .await
+            .map_err(|err| err.to_string())?;
     }
     if let Some(folder_id) = chosen_move {
         move_for_rule(tx, &queue, thread_id, &ctx.account_id, &folder_id).await?;
@@ -547,13 +443,9 @@ async fn move_for_rule(
     account_id: &str,
     folder_id: &str,
 ) -> Result<(), String> {
-    let folder_type: Option<String> =
-        sqlx::query_scalar("SELECT folder_type FROM folders WHERE id = ? AND account_id = ?")
-            .bind(folder_id)
-            .bind(account_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| error.to_string())?;
+    let folder_type = store::account_folder_type(tx, folder_id, account_id)
+        .await
+        .map_err(|error| error.to_string())?;
     match folder_type {
         Some(kind) if !NOT_A_MOVE_TARGET.contains(&kind.as_str()) => {
             satchel_core::mail_actions::move_inbox_messages_in_transaction(
@@ -575,12 +467,9 @@ async fn is_own_address<'e, E>(executor: E, address: &str) -> Result<bool, Strin
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    let own: Vec<String> = sqlx::query_scalar(
-        "SELECT email FROM accounts UNION ALL SELECT email FROM account_aliases",
-    )
-    .fetch_all(executor)
-    .await
-    .map_err(|error| error.to_string())?;
+    let own = store::own_addresses(executor)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(own
         .iter()
         .any(|email| satchel_core::rules::same_mailbox(email, address)))
@@ -599,13 +488,9 @@ async fn server_forward_since(
     to: &str,
     ctx: &ThreadRuleContext,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT pushed_forwards, possibly_live_rules FROM managesieve_accounts WHERE account_id = ?",
-    )
-    .bind(account_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| error.to_string())?;
+    let row = store::managesieve_forward_state(tx, account_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let Some((forwards, possibly)) = row else {
         return Ok(None);
     };
@@ -645,15 +530,12 @@ pub(crate) async fn forward_limit_reached<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM rule_forwards
-         WHERE rule_token = ?1 AND outcome = 'outbox' AND created_at > ?2
-           AND created_at > COALESCE((SELECT forward_resumed_at FROM rules WHERE id = ?3), '')",
+    let count = store::forwards_since(
+        executor,
+        &rule_token(rule_id),
+        &(now - chrono::Duration::hours(1)).to_rfc3339(),
+        rule_id,
     )
-    .bind(rule_token(rule_id))
-    .bind((now - chrono::Duration::hours(1)).to_rfc3339())
-    .bind(rule_id)
-    .fetch_one(executor)
     .await
     .map_err(|error| error.to_string())?;
     Ok(count >= satchel_core::rules::FORWARDS_PER_HOUR)
@@ -668,14 +550,9 @@ pub(crate) async fn pause_forwarding<'e, E>(
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    sqlx::query(
-        "UPDATE rules SET forward_paused_at = ? WHERE id = ? AND forward_paused_at IS NULL",
-    )
-    .bind(now.to_rfc3339())
-    .bind(rule_id)
-    .execute(executor)
-    .await
-    .map_err(|error| error.to_string())?;
+    store::pause_forward(executor, rule_id, &now.to_rfc3339())
+        .await
+        .map_err(|error| error.to_string())?;
     tracing::warn!(%rule_id, "rule forward paused: too many forwards within an hour");
     Ok(())
 }
@@ -691,15 +568,9 @@ pub async fn resume_rule_forwarding(
 }
 
 pub async fn resume_rule_forwarding_inner(pool: &SqlitePool, rule_id: &str) -> Result<(), String> {
-    let changed = sqlx::query(
-        "UPDATE rules SET forward_paused_at = NULL, forward_resumed_at = ? WHERE id = ?",
-    )
-    .bind(chrono::Utc::now().to_rfc3339())
-    .bind(rule_id.trim())
-    .execute(pool)
-    .await
-    .map_err(|error| error.to_string())?
-    .rows_affected();
+    let changed = store::resume_forward(pool, rule_id.trim(), &chrono::Utc::now().to_rfc3339())
+        .await
+        .map_err(|error| error.to_string())?;
     if changed == 0 {
         return Err("rule not found".into());
     }
@@ -725,14 +596,9 @@ async fn provider_forward_since(
         satchel_core::server_rules::remote::store::rule_forwards(tx, &ctx.account_id, rule_id)
             .await
             .map_err(|error| error.to_string())?;
-    let link: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT remote_id, conflict FROM provider_rule_links WHERE account_id = ? AND rule_id = ?",
-    )
-    .bind(&ctx.account_id)
-    .bind(rule_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| error.to_string())?;
+    let link = store::provider_rule_link(tx, &ctx.account_id, rule_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let time = |value: &str| {
         chrono::DateTime::parse_from_rfc3339(value)
             .ok()
@@ -795,49 +661,36 @@ async fn forward_once(
     let token = rule_token(&spec.id);
     let now = chrono::Utc::now();
     let stamp = now.to_rfc3339();
-    let record = |outcome: &'static str| {
-        sqlx::query(
-            "INSERT OR IGNORE INTO rule_forwards (account_id, rule_token, message_key, message_id, outcome, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(ctx.account_id.clone())
-        .bind(token.clone())
-        .bind(message_key.clone())
-        .bind(message_id.to_string())
-        .bind(outcome)
-        .bind(stamp.clone())
-        .bind(stamp.clone())
+    let record = |outcome: &'static str| ForwardOutcome {
+        account_id: &ctx.account_id,
+        rule_token: &token,
+        message_key: &message_key,
+        message_id,
+        outcome,
+        stamp: &stamp,
     };
     // Once per Message-ID across accounts: an unscoped rule that sees the same
     // mail on two accounts forwards it once.
-    let recorded: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM rule_forwards WHERE rule_token = ? AND message_key = ?")
-            .bind(&token)
-            .bind(&message_key)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| error.to_string())?;
-    if recorded.is_some() {
+    if store::forward_recorded(tx, &token, &message_key)
+        .await
+        .map_err(|error| error.to_string())?
+    {
         return Ok(false);
     }
-    let skip = |outcome: &'static str| record(outcome);
     if row.forward_paused_at.is_some() {
-        skip("skipped_paused")
-            .execute(&mut **tx)
+        store::record_forward_outcome(tx, &record("skipped_paused"))
             .await
             .map_err(|error| error.to_string())?;
         return Ok(false);
     }
     if matches!(ctx.folder_type.as_deref(), Some("spam" | "trash")) {
-        skip("skipped_spam")
-            .execute(&mut **tx)
+        store::record_forward_outcome(tx, &record("skipped_spam"))
             .await
             .map_err(|error| error.to_string())?;
         return Ok(false);
     }
     if !satchel_core::rules::is_forward_address(to) || is_own_address(&mut **tx, to).await? {
-        skip("skipped_own_address")
-            .execute(&mut **tx)
+        store::record_forward_outcome(tx, &record("skipped_own_address"))
             .await
             .map_err(|error| error.to_string())?;
         return Ok(false);
@@ -856,36 +709,28 @@ async fn forward_once(
                 None => (None, None),
             },
         };
-    let marked: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM rule_server_marks WHERE account_id = ? AND message_key = ?",
-    )
-    .bind(&ctx.account_id)
-    .bind(&message_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    let decision = decide_forward(false, since, received, marked.is_some());
+    let marked = store::server_marked(tx, &ctx.account_id, &message_key)
+        .await
+        .map_err(|error| error.to_string())?;
+    let decision = decide_forward(false, since, received, marked);
     let Some(outcome) = decision.outcome() else {
         return Ok(false);
     };
     if decision != ForwardDecision::Forward {
-        let inserted = record(outcome)
-            .execute(&mut **tx)
+        let inserted = store::record_forward_outcome(tx, &record(outcome))
             .await
             .map_err(|error| error.to_string())?;
         // Held back for a provider forward that was never sure to run: a
         // refusal of that create sends the message from here after all.
-        if decision == ForwardDecision::ServerLive && inserted.rows_affected() == 1 {
+        if decision == ForwardDecision::ServerLive && inserted == 1 {
             if let Some(provider_record) = provider_record {
-                sqlx::query(
-                    "UPDATE rule_forwards SET provider_forward_id = ?
-                     WHERE account_id = ? AND rule_token = ? AND message_key = ?",
+                store::set_provider_forward_id(
+                    tx,
+                    provider_record,
+                    &ctx.account_id,
+                    &token,
+                    &message_key,
                 )
-                .bind(provider_record)
-                .bind(&ctx.account_id)
-                .bind(&token)
-                .bind(&message_key)
-                .execute(&mut **tx)
                 .await
                 .map_err(|error| error.to_string())?;
             }
@@ -896,14 +741,12 @@ async fn forward_once(
     // again where the forward goes to the outbox, for a burst queued at once.
     if forward_limit_reached(&mut **tx, &spec.id, now).await? {
         pause_forwarding(&mut **tx, &spec.id, now).await?;
-        skip("skipped_rate_limit")
-            .execute(&mut **tx)
+        store::record_forward_outcome(tx, &record("skipped_rate_limit"))
             .await
             .map_err(|error| error.to_string())?;
         return Ok(false);
     }
-    record(outcome)
-        .execute(&mut **tx)
+    store::record_forward_outcome(tx, &record(outcome))
         .await
         .map_err(|error| error.to_string())?;
     let payload = crate::sync::rule_forward::RuleForwardPayload {
@@ -1027,12 +870,10 @@ pub(crate) async fn validate_rule_targets(
     input: &UpsertRuleInput,
 ) -> Result<(), String> {
     if let Some(account_id) = input.account_id.as_deref() {
-        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM accounts WHERE id = ?")
-            .bind(account_id)
-            .fetch_optional(&mut *conn)
+        let exists = store::account_exists(conn, account_id)
             .await
             .map_err(|error| error.to_string())?;
-        if exists.is_none() {
+        if !exists {
             return Err("backend.errors.accountNotFound".to_string());
         }
     }
@@ -1042,14 +883,9 @@ pub(crate) async fn validate_rule_targets(
                 let Some(account_id) = input.account_id.as_deref() else {
                     return Err("backend.errors.rules.actionsInvalid".to_string());
                 };
-                let kind: Option<String> = sqlx::query_scalar(
-                    "SELECT folder_type FROM folders WHERE id = ? AND account_id = ?",
-                )
-                .bind(&folder_id)
-                .bind(account_id)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(|error| error.to_string())?;
+                let kind = store::account_folder_type(conn, &folder_id, account_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 match kind {
                     None => return Err("backend.errors.folderAccountMismatch".to_string()),
                     Some(kind) if NOT_A_MOVE_TARGET.contains(&kind.as_str()) => {
@@ -1174,64 +1010,26 @@ async fn apply_action(
     if let Some(next_state) = action.strip_prefix("set_state:") {
         let next_state = WorkflowState::from_db_value(next_state)
             .ok_or_else(|| "invalid workflow state".to_string())?;
-        let previous =
-            sqlx::query_scalar::<_, String>("SELECT workflow_state FROM threads WHERE id = ?")
-                .bind(thread_id)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|err| err.to_string())?;
-        sqlx::query(
-            "UPDATE threads SET workflow_state = ?, board_column = ?, workflow_changed_at = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(next_state.as_db_value())
-        .bind(next_state.as_db_value())
-        .bind(&now)
-        .bind(&now)
-        .bind(thread_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
-        sqlx::query(
-            "INSERT INTO workflow_events (id, thread_id, from_state, to_state, reason, created_at) VALUES (?, ?, ?, ?, 'rule', ?)",
-        )
-        .bind(format!("wf-{}", uuid::Uuid::new_v4()))
-        .bind(thread_id)
-        .bind(previous)
-        .bind(next_state.as_db_value())
-        .bind(&now)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
+        let previous = store::thread_workflow_state(tx, thread_id)
+            .await
+            .map_err(|err| err.to_string())?;
+        store::set_thread_workflow_state(tx, thread_id, &previous, next_state.as_db_value(), &now)
+            .await
+            .map_err(|err| err.to_string())?;
         return Ok(());
     }
     if let Some(priority) = action.strip_prefix("set_priority:") {
         let priority = priority.parse::<i64>().map_err(|err| err.to_string())?;
-        sqlx::query(
-            "UPDATE threads
-             SET priority = ?, priority_source = 'manual_thread', updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(priority)
-        .bind(&now)
-        .bind(thread_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
+        store::set_thread_priority(tx, thread_id, priority, &now)
+            .await
+            .map_err(|err| err.to_string())?;
         return Ok(());
     }
     if let Some(category) = action.strip_prefix("set_category:") {
         let category = (category != "none").then_some(category);
-        sqlx::query(
-            "UPDATE threads
-             SET category = ?, category_source = 'manual_thread', updated_at = ?
-             WHERE id = ?",
-        )
-        .bind(category)
-        .bind(&now)
-        .bind(thread_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| err.to_string())?;
+        store::set_thread_category(tx, thread_id, category, &now)
+            .await
+            .map_err(|err| err.to_string())?;
         return Ok(());
     }
     if action == "mark_read" {

@@ -36,7 +36,6 @@ const KNOWN: &[(&str, usize)] = &[
     ("plugins.rs", 2),
     ("provider_features.rs", 6),
     ("relay_push/desktop.rs", 10),
-    ("rules.rs", 31),
     ("server_rules.rs", 6),
     ("server_search.rs", 4),
     ("smime.rs", 1),
@@ -51,7 +50,7 @@ const KNOWN: &[(&str, usize)] = &[
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
-const BUDGET: usize = 232;
+const BUDGET: usize = 201;
 
 const MARKERS: &[&str] = &["sqlx::query", "sqlx::QueryBuilder"];
 
@@ -81,8 +80,7 @@ fn production_source(path: &Path) -> Option<String> {
     {
         return None;
     }
-    let source =
-        std::fs::read_to_string(path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+    let source = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
     let mut kept = String::new();
     let mut previous = "";
     for line in source.lines() {
