@@ -19,17 +19,24 @@ export interface PermissionOffer {
   editing: boolean;
 }
 
+/** The offers covering `purposes`. */
+export function offersFor(provider: string, purposes: readonly string[]): PermissionOffer[] {
+  if (provider !== 'gmail' && provider !== 'outlook') return [];
+  return OFFERS.flatMap((offer) => {
+    const all: readonly OAuthPurpose[] = offer[provider];
+    const covered = all.filter((purpose) => purposes.includes(purpose));
+    if (covered.length === 0) return [];
+    return [{ id: offer.id, purposes: covered, editing: offer.editOnly === provider || covered.length < all.length }];
+  });
+}
+
 export function missingOffers(
   provider: string,
   grantedScopes: readonly string[] | null | undefined,
 ): PermissionOffer[] {
   if (provider !== 'gmail' && provider !== 'outlook') return [];
-  return OFFERS.flatMap((offer) => {
-    const all: readonly OAuthPurpose[] = offer[provider];
-    const purposes = all.filter((purpose) => !hasOptionalGrant(provider, purpose, grantedScopes));
-    if (purposes.length === 0) return [];
-    return [{ id: offer.id, purposes, editing: offer.editOnly === provider || purposes.length < all.length }];
-  });
+  const purposes = OFFERS.flatMap((offer): readonly OAuthPurpose[] => offer[provider]);
+  return offersFor(provider, purposes.filter((purpose) => !hasOptionalGrant(provider, purpose, grantedScopes)));
 }
 
 /**

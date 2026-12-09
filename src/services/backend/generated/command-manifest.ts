@@ -1153,6 +1153,17 @@ export default {
                 }
             }
         },
+        "finish_permission_step": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "focus_draft_editor": {
             "kind": "object",
             "fields": {
@@ -2150,6 +2161,10 @@ export default {
             }
         },
         "pending_crash_reports": {
+            "kind": "object",
+            "fields": {}
+        },
+        "pending_permission_step": {
             "kind": "object",
             "fields": {}
         },
@@ -4886,6 +4901,15 @@ export default {
         "app::commands::oauth::AbortOAuthInput": {
             "kind": "object",
             "fields": {
+                "error": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "state": {
                     "required": true,
                     "shape": {
@@ -4940,6 +4964,18 @@ export default {
                         }
                     }
                 },
+                "offered": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
+                        }
+                    }
+                },
                 "provider": {
                     "required": true,
                     "shape": {
@@ -4964,6 +5000,15 @@ export default {
                             "item": {
                                 "kind": "value"
                             }
+                        }
+                    }
+                },
+                "wizard_step": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
                         }
                     }
                 }

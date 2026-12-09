@@ -15,6 +15,8 @@ import {
   backendDetectMailProvider,
   backendDiscoverAccount,
   backendListOpenOauthFlows,
+  backendPendingPermissionStep,
+  backendFinishPermissionStep,
   backendPollOauthFlow,
   backendStartOauthFlow,
   backendCommandsAvailable,
@@ -26,6 +28,7 @@ import {
   type BackendAccountDiscovery,
   type BackendDiscoveredService,
   type BackendOpenOauthFlow,
+  type BackendPendingPermissionStep,
 } from '@/services/backend';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
@@ -56,6 +59,7 @@ const AccountTransfer = defineAsyncComponent(() => import('@/components/settings
 const AlsoConnectStep = defineAsyncComponent(() => import('./AlsoConnectStep.vue'));
 /** The signed-in account that still has optional permissions to offer. */
 const permissionAccountId = ref('');
+const recoveredStep = ref<BackendPendingPermissionStep | null>(null);
 const receiving = ref(false);
 function finishTransfer() {
   receiving.value = false;
@@ -341,6 +345,35 @@ function resetWizard(startStep: number) {
 
 function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
+}
+
+// Leaving the step, by any route, consumes a recorded consent.
+watch(() => (step.value === 5 ? permissionAccountId.value : ''), (_, left) => {
+  if (!left) return;
+  recoveredStep.value = null;
+  if (commandsAvailable) void Promise.resolve(backendFinishPermissionStep(left)).catch(() => undefined);
+});
+
+/** The optional consent outlived the process: return to it, not to the start. */
+async function recoverPermissionStep(): Promise<boolean> {
+  const pending = await backendPendingPermissionStep();
+  if (!pending) return false;
+  await accounts.load();
+  const account = accounts.accounts.find((entry) => entry.id === pending.account_id);
+  if (!account) return false;
+  accounts.setActiveAccount(account.id);
+  email.value = account.email;
+  providerOverride.value = account.provider === 'outlook' ? 'outlook' : 'gmail';
+  connectedEmail.value = normalizedEmail.value;
+  connectedProvider.value = provider.value;
+  services.value = [
+    { kind: 'mail', label: t('onboarding.services.secureSignIn'), status: 'connected' },
+    { kind: 'smtp', label: t('onboarding.services.mailAndCalendar'), status: 'connected' },
+  ];
+  recoveredStep.value = pending;
+  permissionAccountId.value = account.id;
+  step.value = 5;
+  return true;
 }
 
 function offerPermissions(accountId: string) {
@@ -665,8 +698,16 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
 
 onMounted(async () => {
   if (!commandsAvailable || !wizardVisible.value) return;
+  if (!settings.onboardingComplete) {
+    try {
+      if (await recoverPermissionStep()) return;
+    } catch {
+      // Nothing recoverable; an open sign-in may still be.
+    }
+  }
   try {
-    const [flow] = await backendListOpenOauthFlows();
+    // An optional consent is no sign-in to resume.
+    const flow = (await backendListOpenOauthFlows()).find((entry) => !entry.permission_step);
     if (flow) await resumeOAuthFlow(flow);
   } catch {
     // No resumable flow, or a shell that predates the command: start fresh.
@@ -1036,7 +1077,7 @@ function finish() {
 
             <div v-else-if="step === 5" key="permissions" class="panel">
               <h2 tabindex="-1">{{ $t('onboarding.steps.permissions') }}</h2>
-              <AlsoConnectStep :account-id="permissionAccountId" @done="completeConnectionStep" />
+              <AlsoConnectStep :account-id="permissionAccountId" :recovered="recoveredStep" @done="completeConnectionStep" />
             </div>
 
             <div v-else-if="step === 3" key="preferences" class="panel preferences-panel">

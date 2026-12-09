@@ -10,6 +10,7 @@ import {
   backendMobileNotificationResponseHandled,
   backendDismissMobileNotifications,
   backendListAccounts,
+  backendPendingPermissionStep,
   backendTakePendingNotificationThread,
   backendConsumePendingMobileNotification,
   backendNotificationReplyTarget,
@@ -32,6 +33,7 @@ import { useAppBootstrap, useComposeWindowBootstrap } from '@/bootstrap';
 import { NOTIFICATION_RETRY_DELAY_MS } from '@/mobile/iosNotificationResponses';
 import ComposerHost from '@/components/mail/ComposerHost.vue';
 import type { Thread } from '@/types/mail';
+import { useSettingsStore } from '@/stores/settings';
 import { useToast } from '@/composables/useToast';
 import { BackendError } from '@/utils/backendErrors';
 import { useThreadsStore } from '@/stores/threads';
@@ -150,6 +152,7 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendMobileNotificationsFrontendReady: vi.fn(async (id: number | null) => id ?? 1),
     backendMobileNotificationResponseHandled: resolving(undefined),
     backendPendingCrashReports: resolving([]),
+    backendPendingPermissionStep: resolving(null),
     backendRuntimeCapabilities: resolving({ platform: 'ios', mobile: true }),
     backendTakePendingOpenWith: resolving([]),
     backendTakePendingNotificationThread: resolving(null),
@@ -308,6 +311,27 @@ describe('bootstrap entries', () => {
     for (const load of listLoads()) expect(load).toHaveBeenCalled();
 
     wrapper.unmount();
+  });
+
+  it.each([
+    ['leaves onboarding open while an optional consent waits to be shown', true],
+    ['completes onboarding for an account with nothing left to show', false],
+  ])('%s', async (_, waiting) => {
+    vi.mocked(backendListAccounts).mockResolvedValue([
+      { id: 'account', email: 'a@example.test', display_name: 'A', provider: 'gmail', dismissed_permissions: [] } as never,
+    ]);
+    vi.mocked(backendPendingPermissionStep).mockResolvedValue(
+      waiting ? { state: 'flow', account_id: 'account', selected: [], offered: [] } : null,
+    );
+    const pinia = createPinia();
+    const settings = useSettingsStore(pinia);
+    settings.resetOnboarding();
+    boot(useAppBootstrap, pinia);
+
+    await vi.waitFor(() => expect(backendRunImapSync).toHaveBeenCalled());
+    expect(settings.onboardingComplete).toBe(!waiting);
+    vi.mocked(backendListAccounts).mockResolvedValue([]);
+    vi.mocked(backendPendingPermissionStep).mockResolvedValue(null);
   });
 
   it('retries a failed mail sync from the connection banner by syncing', async () => {

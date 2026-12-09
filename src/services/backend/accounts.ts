@@ -34,6 +34,9 @@ export type BackendOauthStartResult = OptionalWireFields<WireStartOAuthResponse,
 export type BackendOauthPollResult = OptionalWireFields<WireOAuthFlowPollResponse, 'result' | 'error'>;
 
 
+export type BackendPendingPermissionStep = import('./generated/app/commands/oauth/PendingPermissionStep').PendingPermissionStep;
+
+
 /** An authorization the backend could still finish after a restart. */
 export type BackendOpenOauthFlow = WireOpenOAuthFlow;
 
@@ -253,6 +256,10 @@ export async function backendStartOauthFlow(payload: {
   purposes?: OAuthPurpose[];
   /** The setup wizard created this account just for the sign-in. */
   createdAccount?: boolean;
+  /** Everything that was put to the user, ticked or not. */
+  offered?: OAuthPurpose[];
+  /** The setup wizard asks, and wants the outcome back after a restart. */
+  wizardStep?: boolean;
 }): Promise<BackendOauthStartResult> {
   return invoke('start_oauth_flow', {
     input: {
@@ -261,6 +268,8 @@ export async function backendStartOauthFlow(payload: {
       purpose: payload.purpose ?? null,
       purposes: payload.purposes ?? null,
       created_account: payload.createdAccount ?? null,
+      offered: payload.offered ?? null,
+      wizard_step: payload.wizardStep ?? null,
     },
   });
 }
@@ -294,12 +303,24 @@ export async function backendCompleteOauthFlow(payload: {
  * A cancelled deep link carries no code to spend, so without this the flow
  * would stay pending until it times out.
  */
-export async function backendAbortOauthFlow(state: string): Promise<void> {
+export async function backendAbortOauthFlow(state: string, error?: string): Promise<void> {
   return invoke('abort_oauth_flow', {
     input: {
       state,
+      error: error ?? null,
     },
   });
+}
+
+
+/** The setup wizard's optional consent whose outcome it has not shown yet. */
+export async function backendPendingPermissionStep(): Promise<BackendPendingPermissionStep | null> {
+  return invoke('pending_permission_step');
+}
+
+
+export async function backendFinishPermissionStep(accountId: string): Promise<void> {
+  return invoke('finish_permission_step', { accountId });
 }
 
 

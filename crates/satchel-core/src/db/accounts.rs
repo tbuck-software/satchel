@@ -233,6 +233,8 @@ pub enum AccountError {
     OAuthIdentityMissing,
     #[error("oauth identity does not match the selected account")]
     OAuthIdentityMismatch,
+    #[error("the provider returned no refresh token for this consent")]
+    OAuthRefreshTokenMissing,
     #[error("an IMAP account cannot be replaced by OAuth")]
     OAuthImapConflict,
     #[error("oauth account configuration is invalid")]
@@ -687,9 +689,6 @@ impl<'a> AccountRepository<'a> {
             .await
     }
 
-    /// Set or clear the account's picture. The frontend scales it down to
-    /// 128px before it gets here; this only refuses what is not an image or
-    /// is too large to belong in every account list.
     /// Remember that the permission hint for these purposes was turned down.
     pub async fn dismiss_permission_hint(
         &self,
@@ -697,27 +696,16 @@ impl<'a> AccountRepository<'a> {
         purposes: &[oauth::OAuthPurpose],
     ) -> Result<(), AccountError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let stored: String =
-            sqlx::query_scalar("SELECT permission_hint_dismissed FROM accounts WHERE id = ?")
-                .bind(account_id)
-                .fetch_optional(&mut *transaction)
-                .await?
-                .ok_or(AccountError::NotFound)?;
-        let mut dismissed: Vec<&str> = stored.split_whitespace().collect();
-        for purpose in purposes {
-            if !dismissed.contains(&purpose.name()) {
-                dismissed.push(purpose.name());
-            }
+        if !add_dismissed_permissions(&mut transaction, account_id, purposes).await? {
+            return Err(AccountError::NotFound);
         }
-        sqlx::query("UPDATE accounts SET permission_hint_dismissed = ? WHERE id = ?")
-            .bind(dismissed.join(" "))
-            .bind(account_id)
-            .execute(&mut *transaction)
-            .await?;
         transaction.commit().await?;
         Ok(())
     }
 
+    /// Set or clear the account's picture. The frontend scales it down to
+    /// 128px before it gets here; this only refuses what is not an image or
+    /// is too large to belong in every account list.
     pub async fn set_avatar(
         &self,
         account_id: &str,
@@ -1140,8 +1128,16 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
     ) -> Result<OAuthAccountConnection, AccountError> {
-        self.connect_oauth_inner(session_account_id, client, token, identity, now, None)
-            .await
+        self.connect_oauth_inner(
+            session_account_id,
+            client,
+            token,
+            identity,
+            now,
+            None,
+            false,
+        )
+        .await
     }
 
     pub async fn connect_oauth_for_flow(
@@ -1152,6 +1148,7 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
         state: &str,
+        adds_access: bool,
     ) -> Result<OAuthAccountConnection, AccountError> {
         self.connect_oauth_inner(
             session_account_id,
@@ -1160,6 +1157,7 @@ impl<'a> AccountRepository<'a> {
             identity,
             now,
             Some(state),
+            adds_access,
         )
         .await
     }
@@ -1172,6 +1170,7 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
         state: Option<&str>,
+        adds_access: bool,
     ) -> Result<OAuthAccountConnection, AccountError> {
         let provider = client.provider;
         let normalized_email = identity.email.trim().to_lowercase();
@@ -1258,6 +1257,10 @@ impl<'a> AccountRepository<'a> {
             connection
         };
 
+        // Returning here drops the transaction, so working credentials stay.
+        if adds_access && !result.has_refresh_token {
+            return Err(AccountError::OAuthRefreshTokenMissing);
+        }
         if let Some(state) = state {
             super::oauth::complete_exchange(&mut transaction, state, session_account_id, &result)
                 .await?;
@@ -1398,22 +1401,55 @@ async fn insert_oauth_account(
     oauth_connection(&id, provider, &config)
 }
 
+/// `false`: no such account.
+pub(super) async fn add_dismissed_permissions(
+    transaction: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    purposes: &[oauth::OAuthPurpose],
+) -> Result<bool, sqlx::Error> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT permission_hint_dismissed FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let mut dismissed: Vec<&str> = stored.split_whitespace().collect();
+    for purpose in purposes {
+        if !dismissed.contains(&purpose.name()) {
+            dismissed.push(purpose.name());
+        }
+    }
+    sqlx::query("UPDATE accounts SET permission_hint_dismissed = ? WHERE id = ?")
+        .bind(dismissed.join(" "))
+        .bind(account_id)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(true)
+}
+
 /// Scopes are not secret. A plain copy lets the account list say which optional
 /// permissions are missing without unsealing the credentials.
+///
+/// `true`: the recorded list changed.
 pub(crate) async fn record_granted_scopes(
     transaction: &mut Transaction<'_, Sqlite>,
     account_id: &str,
     config: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let scope = oauth::load_stored_oauth(config)
         .ok()
         .and_then(|stored| stored.scope);
-    sqlx::query("UPDATE accounts SET oauth_granted_scopes = ? WHERE id = ?")
-        .bind(scope)
-        .bind(account_id)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(())
+    let updated = sqlx::query(
+        "UPDATE accounts SET oauth_granted_scopes = ?1
+         WHERE id = ?2 AND oauth_granted_scopes IS NOT ?1",
+    )
+    .bind(scope)
+    .bind(account_id)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(updated.rows_affected() > 0)
 }
 
 /// The first palette colour no active account wears yet, so a second account

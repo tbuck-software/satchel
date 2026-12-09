@@ -403,6 +403,24 @@ pub fn run() {
             sync::maintenance::spawn_calendar_reminder_worker(pool.clone(), app_handle.clone());
             sync::maintenance::spawn_webhook_worker(pool.clone());
 
+            let grants_app = app_handle.clone();
+            let mut grants = events::GRANTS_CHANGED.subscribe();
+            tauri::async_runtime::spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    let account_id = match grants.recv().await {
+                        Ok(account_id) => Some(account_id),
+                        // The listener reloads every account anyway.
+                        Err(RecvError::Lagged(_)) => None,
+                        Err(RecvError::Closed) => break,
+                    };
+                    let _ = grants_app.emit(
+                        "account:permissions-changed",
+                        serde_json::json!({ "account_id": account_id }),
+                    );
+                }
+            });
+
             // Bridge AppEvent -> Tauri events for the frontend.
             let event_app = app_handle.clone();
             let event_pool = pool.clone();
@@ -735,6 +753,8 @@ pub fn run() {
             commands::open_with::take_pending_open_with,
             commands::draft_flush::acknowledge_draft_flush,
             commands::oauth::abort_oauth_flow,
+            commands::oauth::pending_permission_step,
+            commands::oauth::finish_permission_step,
             commands::oauth::list_open_oauth_flows,
             commands::messages::list_message_bodies,
             commands::messages::load_thread_messages,

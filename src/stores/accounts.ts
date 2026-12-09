@@ -278,8 +278,24 @@ export const useAccountsStore = defineStore('accounts', () => {
     accounts.value.filter((a) => a.lastOauthError && a.lastOauthError.trim().length > 0),
   );
 
+  function patchAccount(accountId: string, change: Partial<Account>) {
+    const index = accounts.value.findIndex((account) => account.id === accountId);
+    const before = accounts.value[index];
+    if (before) accounts.value[index] = { ...before, ...change };
+  }
+
+  /** Mirrors what the backend recorded, without waiting for a reload. */
+  function markPermissionsDismissed(accountId: string, purposes: readonly string[]) {
+    const known = accounts.value.find((account) => account.id === accountId)?.dismissedPermissions;
+    patchAccount(accountId, { dismissedPermissions: [...new Set([...(known ?? []), ...purposes])] });
+  }
+
   /** A single purpose must be granted; the members of a list may each be declined. */
-  async function startReauth(accountId: string, purpose?: OAuthPurpose | OAuthPurpose[]) {
+  async function startReauth(
+    accountId: string,
+    purpose?: OAuthPurpose | OAuthPurpose[],
+    wizard?: { offered: OAuthPurpose[] },
+  ) {
     const account = accounts.value.find((a) => a.id === accountId);
     if (!account) return;
     if (account.provider !== 'gmail' && account.provider !== 'outlook') {
@@ -289,16 +305,29 @@ export const useAccountsStore = defineStore('accounts', () => {
       accountId,
       provider: account.provider,
       ...(typeof purpose === 'string' ? { purpose } : { purposes: purpose }),
+      ...(wizard && { offered: wizard.offered, wizardStep: true }),
     });
     // A phone has no desktop session for the Rust opener; open it from the shell.
     if (!flow.browser_opened) {
       const { openOAuthAuthorizationUrl } = await import('@/utils/mobileOAuth');
       await openOAuthAuthorizationUrl(flow.authorization_url);
     }
-    const recoveredAccountId = await waitForOAuthCompletion(flow.state);
-    if (recoveredAccountId) connectionStore.clearAccountSyncFailure(recoveredAccountId);
+    return awaitOAuthFlow(flow.state);
+  }
+
+  /** Wait for a flow and take over what it connected. */
+  async function awaitOAuthFlow(state: string) {
+    const connection = await waitForOAuthCompletion(state);
+    if (connection) {
+      connectionStore.clearAccountSyncFailure(connection.account_id);
+      // The reload may be late, superseded or failing; the flow's answer is not.
+      if (connection.granted_scopes) {
+        patchAccount(connection.account_id, { oauthScopes: connection.granted_scopes });
+      }
+    }
     connectionStore.requestRetry();
     await load();
+    return connection;
   }
 
   async function waitForOAuthCompletion(state: string) {
@@ -309,12 +338,13 @@ export const useAccountsStore = defineStore('accounts', () => {
       });
       const result = await backendPollOauthFlow(state);
       if (result.status === 'completed') {
-        return result.result?.account_id;
+        return result.result ?? undefined;
       }
       if (result.status === 'failed') {
+        // The cause keeps the key, which says whether the user said no.
         throw new Error(t('settings.accounts.reauth.failed', {
           error: translateBackendError(result.error) || t('errors.backendUnknown'),
-        }));
+        }), { cause: result.error });
       }
     }
     throw new Error(t('settings.accounts.reconnect.timeout'));
@@ -402,6 +432,8 @@ export const useAccountsStore = defineStore('accounts', () => {
     addAccount,
     load,
     startReauth,
+    awaitOAuthFlow,
+    markPermissionsDismissed,
     clearAuthError,
     setColor,
     setAvatar,

@@ -5,12 +5,26 @@
 //! same verifier even though the database row was consumed atomically.
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, FromRow, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
-use crate::utils::{crypto, oauth::OAuthGrantRequest};
+use crate::utils::{
+    crypto,
+    oauth::{OAuthGrantRequest, OAuthProvider, OAuthPurpose},
+};
 
-use super::accounts::OAuthAccountConnection;
+use super::accounts::{add_dismissed_permissions, OAuthAccountConnection};
+
+/// An optional consent: what was put to the user and what they ticked. It rides
+/// with the flow so the decision survives the process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionStep {
+    pub offered: Vec<OAuthPurpose>,
+    pub selected: Vec<OAuthPurpose>,
+    /// The setup wizard asked and has not shown the outcome yet.
+    pub wizard: bool,
+}
 
 #[derive(Clone)]
 pub struct NewOAuthFlowSession {
@@ -24,6 +38,7 @@ pub struct NewOAuthFlowSession {
     pub authorization_context: Option<OAuthGrantRequest>,
     /// The setup created `account_id` for this flow, so cleanup may deactivate it.
     pub created_account: bool,
+    pub permission_step: Option<PermissionStep>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -57,6 +72,7 @@ pub struct OAuthFlowStatus {
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub created_account: bool,
+    pub permission_step: Option<PermissionStep>,
     pub progress: OAuthFlowProgress,
 }
 
@@ -74,6 +90,7 @@ struct StoredOAuthFlowSession {
     redirect_uri: Option<String>,
     authorization_context: Option<String>,
     created_account: bool,
+    permission_step: Option<Json<PermissionStep>>,
 }
 
 #[derive(FromRow)]
@@ -87,6 +104,7 @@ struct StoredOAuthFlowStatus {
     completed_connection: Option<Json<OAuthAccountConnection>>,
     authorizing: bool,
     created_account: bool,
+    permission_step: Option<Json<PermissionStep>>,
 }
 
 #[derive(Debug, Error)]
@@ -147,8 +165,8 @@ impl<'a> OAuthFlowRepository<'a> {
         sqlx::query(
             "INSERT INTO oauth_flow_sessions
              (state, account_id, provider, encrypted_code_verifier, created_at, expires_at,
-              redirect_uri, authorization_context, created_account)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              redirect_uri, authorization_context, created_account, permission_step)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(session.state)
         .bind(session.account_id)
@@ -159,6 +177,7 @@ impl<'a> OAuthFlowRepository<'a> {
         .bind(session.redirect_uri)
         .bind(authorization_context)
         .bind(session.created_account)
+        .bind(session.permission_step.map(Json))
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -181,7 +200,7 @@ impl<'a> OAuthFlowRepository<'a> {
             "DELETE FROM oauth_flow_sessions
              WHERE state = ? AND expires_at > ?
              RETURNING account_id, provider, encrypted_code_verifier, created_at, expires_at,
-                       redirect_uri, authorization_context, created_account",
+                       redirect_uri, authorization_context, created_account, permission_step",
         )
         .bind(state)
         .bind(now.to_rfc3339())
@@ -190,8 +209,9 @@ impl<'a> OAuthFlowRepository<'a> {
         .ok_or(OAuthFlowError::NotFoundOrExpired)?;
         sqlx::query(
             "INSERT INTO oauth_flow_outcomes
-             (state, account_id, provider, created_at, expires_at, error_key, created_account)
-             VALUES (?, ?, ?, ?, ?, NULL, ?)
+             (state, account_id, provider, created_at, expires_at, error_key, created_account,
+              permission_step)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
              ON CONFLICT(state) DO NOTHING",
         )
         .bind(state)
@@ -200,6 +220,7 @@ impl<'a> OAuthFlowRepository<'a> {
         .bind(&stored.created_at)
         .bind(&stored.expires_at)
         .bind(stored.created_account)
+        .bind(&stored.permission_step)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -238,34 +259,43 @@ impl<'a> OAuthFlowRepository<'a> {
     }
 
     /// End an authorization that has not yet handed its verifier to an exchange.
+    /// `refused`: the user said no, so what was offered counts as turned down.
     pub async fn cancel_authorization(
         &self,
         state: &str,
         error_key: &str,
+        refused: bool,
     ) -> Result<(), OAuthFlowError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let removed = sqlx::query_as::<_, (String, String, String, String, bool)>(
+        let removed = sqlx::query_as::<_, StoredOAuthFlowSession>(
             "DELETE FROM oauth_flow_sessions WHERE state = ?
-             RETURNING account_id, provider, created_at, expires_at, created_account",
+             RETURNING account_id, provider, encrypted_code_verifier, created_at, expires_at,
+                       redirect_uri, authorization_context, created_account, permission_step",
         )
         .bind(state)
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((account_id, provider, created_at, expires_at, created_account)) = removed {
+        if let Some(removed) = removed {
             sqlx::query(
                 "INSERT INTO oauth_flow_outcomes
-                 (state, account_id, provider, created_at, expires_at, error_key, created_account)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (state, account_id, provider, created_at, expires_at, error_key, created_account,
+                  permission_step)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(state)
-            .bind(account_id)
-            .bind(provider)
-            .bind(created_at)
-            .bind(expires_at)
+            .bind(&removed.account_id)
+            .bind(&removed.provider)
+            .bind(&removed.created_at)
+            .bind(&removed.expires_at)
             .bind(error_key)
-            .bind(created_account)
+            .bind(removed.created_account)
+            .bind(&removed.permission_step)
             .execute(&mut *transaction)
             .await?;
+            if let Some(Json(step)) = removed.permission_step.filter(|_| refused) {
+                add_dismissed_permissions(&mut transaction, &removed.account_id, &step.offered)
+                    .await?;
+            }
         }
         transaction.commit().await?;
         Ok(())
@@ -292,11 +322,11 @@ impl<'a> OAuthFlowRepository<'a> {
     ) -> Result<Option<OAuthFlowStatus>, OAuthFlowError> {
         let row = sqlx::query_as::<_, StoredOAuthFlowStatus>(
             "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
-                    NULL AS completed_connection, 1 AS authorizing, created_account
+                    NULL AS completed_connection, 1 AS authorizing, created_account, permission_step
              FROM oauth_flow_sessions WHERE state = ? AND expires_at > ?
              UNION ALL
              SELECT state, account_id, provider, created_at, expires_at, error_key,
-                    completed_connection, 0, created_account
+                    completed_connection, 0, created_account, permission_step
              FROM oauth_flow_outcomes WHERE state = ?",
         )
         .bind(state)
@@ -315,11 +345,11 @@ impl<'a> OAuthFlowRepository<'a> {
         let now = now.to_rfc3339();
         sqlx::query_as::<_, StoredOAuthFlowStatus>(
             "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
-                    NULL AS completed_connection, 1 AS authorizing, created_account
+                    NULL AS completed_connection, 1 AS authorizing, created_account, permission_step
              FROM oauth_flow_sessions WHERE expires_at > ?
              UNION ALL
              SELECT state, account_id, provider, created_at, expires_at, error_key,
-                    completed_connection, 0, created_account
+                    completed_connection, 0, created_account, permission_step
              FROM oauth_flow_outcomes
              WHERE error_key IS NULL AND completed_connection IS NULL AND expires_at > ?
              ORDER BY created_at DESC",
@@ -331,6 +361,52 @@ impl<'a> OAuthFlowRepository<'a> {
         .into_iter()
         .map(decode_status)
         .collect()
+    }
+
+    /// The newest optional consent of the setup wizard whose outcome it has not
+    /// shown: still at the provider, or finished while the app was gone.
+    pub async fn pending_permission_step(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<OAuthFlowStatus>, OAuthFlowError> {
+        sqlx::query_as::<_, StoredOAuthFlowStatus>(
+            "SELECT flow.* FROM (
+               SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
+                      NULL AS completed_connection, 1 AS authorizing, created_account,
+                      permission_step
+               FROM oauth_flow_sessions WHERE expires_at > ?
+               UNION ALL
+               SELECT state, account_id, provider, created_at, expires_at, error_key,
+                      completed_connection, 0, created_account, permission_step
+               FROM oauth_flow_outcomes WHERE expires_at > ?
+             ) AS flow
+             JOIN accounts ON accounts.id = flow.account_id AND accounts.is_active = 1
+             WHERE json_extract(flow.permission_step, '$.wizard')
+             ORDER BY flow.created_at DESC LIMIT 1",
+        )
+        .bind(now.to_rfc3339())
+        .bind((now - chrono::Duration::hours(OUTCOME_RETENTION_HOURS)).to_rfc3339())
+        .fetch_optional(self.pool)
+        .await?
+        .map(decode_status)
+        .transpose()
+    }
+
+    /// The wizard has moved past the step; it is not recovered again.
+    pub async fn finish_permission_step(&self, account_id: &str) -> Result<(), OAuthFlowError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for table in ["oauth_flow_sessions", "oauth_flow_outcomes"] {
+            sqlx::query(&format!(
+                "UPDATE {table} SET permission_step =
+                   json_set(permission_step, '$.wizard', json('false'))
+                 WHERE account_id = ? AND permission_step IS NOT NULL"
+            ))
+            .bind(account_id)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 }
 
@@ -351,6 +427,21 @@ pub(super) async fn complete_exchange(
     .await?;
     if updated.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
+    }
+    let step: Option<Json<PermissionStep>> =
+        sqlx::query_scalar("SELECT permission_step FROM oauth_flow_outcomes WHERE state = ?")
+            .bind(state)
+            .fetch_one(&mut **transaction)
+            .await?;
+    if let (Some(Json(step)), Ok(provider)) = (step, OAuthProvider::parse(&connection.provider)) {
+        // Whatever was offered and not granted was turned down.
+        let granted = connection.granted_scopes.as_deref().unwrap_or_default();
+        let declined: Vec<OAuthPurpose> = step
+            .offered
+            .into_iter()
+            .filter(|purpose| !purpose.granted_by(provider, granted))
+            .collect();
+        add_dismissed_permissions(transaction, &connection.account_id, &declined).await?;
     }
     Ok(())
 }
@@ -373,6 +464,7 @@ fn decode_status(stored: StoredOAuthFlowStatus) -> Result<OAuthFlowStatus, OAuth
         created_at: parse_timestamp(&stored.created_at)?,
         expires_at: parse_timestamp(&stored.expires_at)?,
         created_account: stored.created_account,
+        permission_step: stored.permission_step.map(|Json(step)| step),
         progress,
     })
 }
@@ -424,6 +516,7 @@ mod tests {
             expires_at: now + chrono::Duration::minutes(15),
             redirect_uri: "http://127.0.0.1:1234/oauth/callback".into(),
             created_account: false,
+            permission_step: None,
             authorization_context: Some(OAuthGrantRequest {
                 purpose: crate::utils::oauth::OAuthPurpose::Calendar,
                 optional: Vec::new(),
@@ -664,7 +757,7 @@ mod tests {
 
         repository.create(new_session(now)).await.unwrap();
         repository
-            .cancel_authorization("state", "backend.errors.a")
+            .cancel_authorization("state", "backend.errors.a", false)
             .await
             .unwrap();
         assert_eq!(
@@ -752,7 +845,7 @@ mod tests {
         failed.state = "failed".into();
         repository.create(failed).await.unwrap();
         repository
-            .cancel_authorization("failed", "backend.errors.a")
+            .cancel_authorization("failed", "backend.errors.a", false)
             .await
             .unwrap();
 

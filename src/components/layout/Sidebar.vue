@@ -5,6 +5,7 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
+import { offersToHint } from '@/utils/permissionOffers';
 import { useSettingsStore } from '@/stores/settings';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useListSearchStore } from '@/stores/listSearch';
@@ -50,8 +51,7 @@ watch(() => connection.syncProgress.some(row => row.backfill_remaining > 0), (ac
 }, { immediate: true });
 const reauthNeeded = computed(() =>
   Boolean(accounts.credentialLock) || accounts.accountsWithAuthError.length > 0);
-// Only OAuth accounts record scopes; the hint itself decides what is missing.
-const mayLackPermissions = computed(() => accounts.accounts.some((account) => account.oauthScopes));
+const hasPermissionHint = computed(() => accounts.accounts.some((account) => offersToHint(account).length > 0));
 const threads = useThreadsStore();
 const settings = useSettingsStore();
 const composer = useComposerStore();
@@ -267,7 +267,7 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
     <footer class="sidebar-footer">
       <SyncStatusLine v-if="syncStatusReady" hide-idle progress-only />
       <AccountReauthBanner v-if="reauthNeeded" variant="card" />
-      <PermissionHint v-else-if="mayLackPermissions" />
+      <PermissionHint v-else-if="hasPermissionHint" />
       <ConnectionBanner variant="card" />
       <Suspense v-if="!contextualSidebarActive">
         <SidebarAgenda />

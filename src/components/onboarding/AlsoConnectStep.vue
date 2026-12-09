@@ -3,28 +3,40 @@
  * The optional part of an OAuth setup: tick what else to connect, one consent
  * for all of it. Skipping is always possible, also while the browser is open.
  */
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCheckbox from '@/components/ui/AppCheckbox.vue';
-import { usePermissionGrant } from '@/composables/usePermissionGrant';
+import { usePermissionGrant, type RecoveredConsent } from '@/composables/usePermissionGrant';
 import { useAccountsStore } from '@/stores/accounts';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
-import { missingOffers, type PermissionOffer } from '@/utils/permissionOffers';
+import { missingOffers, offersFor, type PermissionOffer } from '@/utils/permissionOffers';
 
-const props = defineProps<{ accountId: string }>();
+const props = defineProps<{
+  accountId: string;
+  /** A consent from before a restart: show its outcome instead of asking again. */
+  recovered?: RecoveredConsent | null;
+}>();
 const emit = defineEmits<{ done: [] }>();
 const { t } = useI18n();
 const accounts = useAccountsStore();
-const { offerTitle, dismiss, grant } = usePermissionGrant();
+const { offerTitle, dismiss, grant, resume } = usePermissionGrant();
 
 const account = accounts.accounts.find((entry) => entry.id === props.accountId);
 // Fixed when the step opens: the list must not change under the checkboxes.
-const offers = missingOffers(account?.provider ?? '', account?.oauthScopes);
-const ticked = ref<PermissionOffer['id'][]>([]);
+const offers = props.recovered
+  ? offersFor(account?.provider ?? '', props.recovered.offered)
+  : missingOffers(account?.provider ?? '', account?.oauthScopes);
+const selected = props.recovered?.selected ?? [];
+const ticked = ref<PermissionOffer['id'][]>(offers
+  .filter((offer) => offer.purposes.some((purpose) => selected.includes(purpose)))
+  .map((offer) => offer.id));
 const chosen = computed(() => offers.filter((offer) => ticked.value.includes(offer.id)));
 const busy = ref(false);
 const error = ref('');
+const skipping = ref(false);
+/** The choice could not be saved; the hint will simply ask again. */
+const skipFailed = ref(false);
 /** Set after a consent that left something out. */
 const declined = ref<PermissionOffer[] | null>(null);
 let left = false;
@@ -34,14 +46,11 @@ function tick(id: PermissionOffer['id'], value: boolean) {
   ticked.value = value ? [...ticked.value, id] : ticked.value.filter((entry) => entry !== id);
 }
 
-async function connect() {
-  if (busy.value || chosen.value.length === 0) return;
+async function settle(consent: () => Promise<PermissionOffer[]>) {
   busy.value = true;
   error.value = '';
-  const asked = chosen.value;
   try {
-    const missing = await grant(props.accountId, asked);
-    await dismiss(props.accountId, offers.filter((offer) => !asked.includes(offer)));
+    const missing = await consent();
     if (left) return;
     if (missing.length === 0) emit('done');
     else declined.value = missing;
@@ -52,10 +61,34 @@ async function connect() {
   }
 }
 
-function skip() {
-  // A choice that cannot be saved only means the hint asks again.
-  void dismiss(props.accountId, offers).catch(() => undefined);
-  emit('done');
+function connect() {
+  if (busy.value || chosen.value.length === 0) return;
+  const asked = chosen.value;
+  void settle(() => grant(props.accountId, asked, { offered: offers }));
+}
+
+onMounted(() => {
+  const pending = props.recovered;
+  if (!pending) return;
+  void settle(() => resume(pending));
+});
+
+async function skip() {
+  if (skipFailed.value) {
+    emit('done');
+    return;
+  }
+  if (skipping.value) return;
+  skipping.value = true;
+  try {
+    await dismiss(props.accountId, offers);
+    emit('done');
+  } catch (cause) {
+    error.value = backendErrorLabel(cause);
+    skipFailed.value = true;
+  } finally {
+    skipping.value = false;
+  }
 }
 
 /** What the consent asked for, each with its outcome. */
@@ -97,8 +130,10 @@ const outcome = computed(() => chosen.value.map((offer) => {
       <p v-if="busy" class="copy" role="status">{{ t('permissions.step.waiting') }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="actions">
-        <AppButton variant="ghost" size="sm" @click="skip">{{ t('permissions.step.skip') }}</AppButton>
-        <AppButton variant="primary" size="sm" :disabled="busy || chosen.length === 0" @click="void connect()">
+        <AppButton variant="ghost" size="sm" :disabled="skipping" @click="void skip()">
+          {{ skipFailed ? t('permissions.step.continue') : t('permissions.step.skip') }}
+        </AppButton>
+        <AppButton variant="primary" size="sm" :disabled="busy || chosen.length === 0" @click="connect">
           {{ t('permissions.step.connect') }}
         </AppButton>
       </div>

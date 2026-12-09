@@ -47,6 +47,12 @@ const OUTLOOK_BASE_SCOPES: [&str; 7] = [
     "https://graph.microsoft.com/Mail.Send",
 ];
 
+/// What a mail account cannot work without.
+const OUTLOOK_MAIL_SCOPES: [&str; 2] = [
+    "https://graph.microsoft.com/Mail.ReadWrite",
+    "https://graph.microsoft.com/Mail.Send",
+];
+
 /// Message key for credentials that changed under the caller. Reloading the
 /// account resolves it; nothing about the server or the sign-in is wrong.
 pub const OAUTH_RELOAD_REQUIRED: &str = "backend.errors.oauthReloadRequired";
@@ -79,6 +85,8 @@ struct OptionalGrant {
     /// Google scopes to request, and the ones the consent must come back with.
     google: &'static [&'static str],
     google_required: &'static [&'static str],
+    /// A broader Google scope that covers the feature on its own.
+    google_implied_by: Option<&'static str>,
     /// Empty where Outlook's mail sign-in already covers the feature.
     outlook: &'static [&'static str],
     denied: &'static str,
@@ -90,6 +98,7 @@ const OPTIONAL_GRANTS: &[OptionalGrant] = &[
         name: "contacts",
         google: &[GOOGLE_CONTACTS_SCOPE],
         google_required: &[GOOGLE_CONTACTS_SCOPE],
+        google_implied_by: Some(GOOGLE_CONTACTS_WRITE_SCOPE),
         outlook: &[],
         denied: "backend.errors.oauthContactsPermissionRequired",
     },
@@ -98,6 +107,7 @@ const OPTIONAL_GRANTS: &[OptionalGrant] = &[
         name: "contacts_write",
         google: &[GOOGLE_CONTACTS_SCOPE, GOOGLE_CONTACTS_WRITE_SCOPE],
         google_required: &[GOOGLE_CONTACTS_WRITE_SCOPE],
+        google_implied_by: None,
         outlook: &[OUTLOOK_CONTACTS_WRITE_SCOPE],
         denied: "backend.errors.oauthContactsWritePermissionRequired",
     },
@@ -106,6 +116,7 @@ const OPTIONAL_GRANTS: &[OptionalGrant] = &[
         name: "calendar",
         google: &[GOOGLE_CALENDAR_SCOPE],
         google_required: &[GOOGLE_CALENDAR_SCOPE],
+        google_implied_by: Some(GOOGLE_CALENDAR_WRITE_SCOPE),
         outlook: &[OUTLOOK_CALENDAR_SCOPE],
         denied: "backend.errors.oauthCalendarPermissionRequired",
     },
@@ -116,6 +127,7 @@ const OPTIONAL_GRANTS: &[OptionalGrant] = &[
         name: "calendar_write",
         google: &[GOOGLE_CALENDAR_SCOPE, GOOGLE_CALENDAR_WRITE_SCOPE],
         google_required: &[GOOGLE_CALENDAR_SCOPE, GOOGLE_CALENDAR_WRITE_SCOPE],
+        google_implied_by: None,
         outlook: &[OUTLOOK_CALENDAR_SCOPE],
         denied: "backend.errors.oauthCalendarPermissionRequired",
     },
@@ -124,6 +136,7 @@ const OPTIONAL_GRANTS: &[OptionalGrant] = &[
         name: "rules",
         google: &[GOOGLE_SETTINGS_SCOPE],
         google_required: &[GOOGLE_SETTINGS_SCOPE],
+        google_implied_by: None,
         outlook: &[OUTLOOK_RULES_SCOPE],
         denied: "backend.errors.oauthRulesPermissionRequired",
     },
@@ -153,6 +166,27 @@ impl OAuthPurpose {
             OAuthProvider::Gmail => !grant.google.is_empty(),
             OAuthProvider::Outlook => !grant.outlook.is_empty(),
         })
+    }
+
+    /// Whether `scopes`, as the provider reported them, cover this purpose.
+    pub fn granted_by(self, provider: OAuthProvider, scopes: &[String]) -> bool {
+        let Some(grant) = self.grant() else {
+            return true;
+        };
+        match provider {
+            OAuthProvider::Gmail => {
+                let has = |required: &str| scopes.iter().any(|scope| scope == required);
+                grant.google_implied_by.is_some_and(has)
+                    || grant.google_required.iter().all(|scope| has(scope))
+            }
+            OAuthProvider::Outlook => {
+                let joined = scopes.join(" ");
+                grant
+                    .outlook
+                    .iter()
+                    .all(|scope| outlook_scope_in(Some(&joined), scope) == Some(true))
+            }
+        }
     }
 
     fn grant(self) -> Option<&'static OptionalGrant> {
@@ -263,23 +297,28 @@ pub fn outlook_scope_granted(config_json: &str, required: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A calendar connection that came back without calendar access — or without
-/// saying which scopes it holds — did not do what it was started for. Mail
-/// sign-ins are not checked here: their scopes have always been taken as
-/// Microsoft returned them.
+/// RFC 6749 §5.1: a token response may leave out `scope` only when it granted
+/// what was requested, so that is what gets recorded.
+fn record_requested_when_omitted(token: &mut OAuthTokenPayload, request: &OAuthGrantRequest) {
+    if token.scope.is_none() {
+        token.scope = Some(request.scopes.join(" "));
+    }
+}
+
+/// A consent that adds access must still hold the whole mail permission, or it
+/// would replace working credentials with ones that cannot send. Plain mail
+/// sign-ins keep their scopes as Microsoft returned them.
 pub fn validate_outlook_grant(
-    token: &OAuthTokenPayload,
+    token: &mut OAuthTokenPayload,
     request: &OAuthGrantRequest,
 ) -> Result<(), &'static str> {
+    record_requested_when_omitted(token, request);
+    let has = |required: &str| outlook_scope_in(token.scope.as_deref(), required) == Some(true);
+    if request.adds_access() && !OUTLOOK_MAIL_SCOPES.iter().all(|scope| has(scope)) {
+        return Err("backend.errors.oauthMailPermissionRequired");
+    }
     match request.purpose.grant() {
-        Some(grant)
-            if !grant
-                .outlook
-                .iter()
-                .all(|scope| outlook_scope_in(token.scope.as_deref(), scope) == Some(true)) =>
-        {
-            Err(grant.denied)
-        }
+        Some(grant) if !grant.outlook.iter().all(|scope| has(scope)) => Err(grant.denied),
         _ => Ok(()),
     }
 }
@@ -320,14 +359,11 @@ pub fn google_contacts_read_granted(config_json: &str) -> Option<bool> {
     )
 }
 
-/// A token response may omit scope only when it equals the authorization request.
 pub fn validate_google_grant(
     token: &mut OAuthTokenPayload,
     request: &OAuthGrantRequest,
 ) -> Result<(), &'static str> {
-    if token.scope.is_none() {
-        token.scope = Some(request.scopes.join(" "));
-    }
+    record_requested_when_omitted(token, request);
     let scopes = token.scope.as_deref().unwrap_or_default();
     let has = |required: &str| scopes.split_whitespace().any(|scope| scope == required);
     if !has(GOOGLE_MAIL_SCOPE) && !has("https://mail.google.com/") {
@@ -936,6 +972,7 @@ pub fn merge_authorized_token_into_config(
     let refresh_token = token
         .refresh_token
         .clone()
+        .filter(|value| !value.trim().is_empty())
         .or_else(|| same_client.and_then(|oauth| oauth.refresh_token.clone()));
     let scope = token
         .scope
@@ -1208,7 +1245,11 @@ mod tests {
         let calendar = OAuthGrantRequest {
             purpose: OAuthPurpose::Calendar,
             optional: Vec::new(),
-            scopes: vec![OUTLOOK_CALENDAR_SCOPE.into()],
+            scopes: vec![
+                "Mail.ReadWrite".into(),
+                "Mail.Send".into(),
+                OUTLOOK_CALENDAR_SCOPE.into(),
+            ],
         };
         let mut token = OAuthTokenPayload {
             access_token: "access".into(),
@@ -1218,22 +1259,93 @@ mod tests {
             expires_at: None,
         };
         assert_eq!(
-            validate_outlook_grant(&token, &calendar),
-            Err("backend.errors.oauthCalendarPermissionRequired")
-        );
-        token.scope = None;
-        assert_eq!(
-            validate_outlook_grant(&token, &calendar),
+            validate_outlook_grant(&mut token, &calendar),
             Err("backend.errors.oauthCalendarPermissionRequired")
         );
         token.scope = Some("Mail.ReadWrite Calendars.ReadWrite".into());
-        assert_eq!(validate_outlook_grant(&token, &calendar), Ok(()));
+        assert_eq!(
+            validate_outlook_grant(&mut token, &calendar),
+            Err("backend.errors.oauthMailPermissionRequired")
+        );
+        token.scope = Some("Mail.ReadWrite Mail.Send Calendars.ReadWrite".into());
+        assert_eq!(validate_outlook_grant(&mut token, &calendar), Ok(()));
+        // A plain sign-in keeps whatever Microsoft returned.
         let mail = OAuthGrantRequest {
             purpose: OAuthPurpose::Mail,
             ..calendar
         };
         token.scope = Some("Mail.ReadWrite".into());
-        assert_eq!(validate_outlook_grant(&token, &mail), Ok(()));
+        assert_eq!(validate_outlook_grant(&mut token, &mail), Ok(()));
+    }
+
+    fn consent_over_a_longer_grant(
+        provider: OAuthProvider,
+        requested: &[&str],
+        returned: Option<&str>,
+    ) -> Option<String> {
+        let request = OAuthGrantRequest {
+            purpose: OAuthPurpose::Mail,
+            optional: vec![OAuthPurpose::Rules],
+            scopes: requested.iter().map(|scope| scope.to_string()).collect(),
+        };
+        let mut token = OAuthTokenPayload {
+            access_token: "access".into(),
+            refresh_token: Some("refresh".into()),
+            token_type: None,
+            scope: returned.map(str::to_owned),
+            expires_at: None,
+        };
+        match provider {
+            OAuthProvider::Gmail => validate_google_grant(&mut token, &request).unwrap(),
+            OAuthProvider::Outlook => validate_outlook_grant(&mut token, &request).unwrap(),
+        }
+        let previous = serde_json::json!({"oauth": {
+            "client_id": "desktop", "refresh_token": "old", "scope": "previous-only"
+        }})
+        .to_string();
+        let client = provider.build_config("desktop".into(), None, loopback_redirect_uri(1));
+        let merged = merge_authorized_token_into_config(&previous, &client, &token).unwrap();
+        load_stored_oauth(&merged).unwrap().scope
+    }
+
+    #[test]
+    fn an_omitted_scope_records_what_was_requested() {
+        for (provider, requested) in [
+            (
+                OAuthProvider::Gmail,
+                [GOOGLE_MAIL_SCOPE, GOOGLE_SETTINGS_SCOPE].as_slice(),
+            ),
+            (
+                OAuthProvider::Outlook,
+                ["Mail.ReadWrite", "Mail.Send", OUTLOOK_RULES_SCOPE].as_slice(),
+            ),
+        ] {
+            assert_eq!(
+                consent_over_a_longer_grant(provider, requested, None),
+                Some(requested.join(" "))
+            );
+        }
+    }
+
+    #[test]
+    fn a_shorter_scope_is_recorded_as_given() {
+        for (provider, requested, returned) in [
+            (
+                OAuthProvider::Gmail,
+                [GOOGLE_MAIL_SCOPE, GOOGLE_SETTINGS_SCOPE].as_slice(),
+                GOOGLE_MAIL_SCOPE,
+            ),
+            (
+                OAuthProvider::Outlook,
+                ["Mail.ReadWrite", "Mail.Send", OUTLOOK_RULES_SCOPE].as_slice(),
+                "Mail.ReadWrite Mail.Send",
+            ),
+        ] {
+            assert_eq!(
+                consent_over_a_longer_grant(provider, requested, Some(returned)),
+                Some(returned.into())
+            );
+        }
     }
 
     #[test]
@@ -1713,12 +1825,12 @@ mod tests {
         );
         token.scope = Some(format!("{GOOGLE_MAIL_SCOPE} {GOOGLE_CONTACTS_WRITE_SCOPE}"));
         assert_eq!(validate_google_grant(&mut token, &request), Ok(()));
-        let outlook = OAuthTokenPayload {
-            scope: Some("Contacts.Read".into()),
+        let mut outlook = OAuthTokenPayload {
+            scope: Some("Mail.ReadWrite Mail.Send Contacts.Read".into()),
             ..token.clone()
         };
         assert_eq!(
-            validate_outlook_grant(&outlook, &request),
+            validate_outlook_grant(&mut outlook, &request),
             Err("backend.errors.oauthContactsWritePermissionRequired")
         );
         assert_eq!(
@@ -1805,8 +1917,15 @@ mod tests {
         assert_eq!(validate_google_grant(&mut token, &request), Ok(()));
         // The stored scope is what was granted, not what was asked for.
         assert_eq!(token.scope, Some(granted));
-        token.scope = Some("Mail.ReadWrite MailboxSettings.ReadWrite".into());
-        assert_eq!(validate_outlook_grant(&token, &request), Ok(()));
+        token.scope = Some("Mail.ReadWrite Mail.Send MailboxSettings.ReadWrite".into());
+        assert_eq!(validate_outlook_grant(&mut token, &request), Ok(()));
+        for incomplete in ["Mail.ReadWrite", "Mail.Send"] {
+            token.scope = Some(format!("{incomplete} MailboxSettings.ReadWrite"));
+            assert_eq!(
+                validate_outlook_grant(&mut token, &request),
+                Err("backend.errors.oauthMailPermissionRequired")
+            );
+        }
         token.scope = Some(GOOGLE_SETTINGS_SCOPE.into());
         assert_eq!(
             validate_google_grant(&mut token, &request),

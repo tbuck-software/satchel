@@ -1550,7 +1550,7 @@ const googleContactsWriteScope = 'https://www.googleapis.com/auth/contacts';
 const googleRulesScope = 'https://www.googleapis.com/auth/gmail.settings.basic';
 const outlookRulesScope = 'https://graph.microsoft.com/MailboxSettings.ReadWrite';
 const oauthScopes = new Map<string, string[]>();
-const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
+const oauthFlows = new Map<string, { accountId: string; scopes: string[]; offered: string[] }>();
 const dismissedPermissions = new Map<string, string[]>();
 const googleContactsReadScope = 'https://www.googleapis.com/auth/contacts.readonly';
 const googlePurposeScopes: Record<string, string[]> = {
@@ -1974,7 +1974,9 @@ const handlers: Record<string, Handler> = {
   },
   oauth_status: (payload) => oauthStatus(String(payload.accountId)),
   start_oauth_flow: (payload) => {
-    const input = payload.input as { account_id: string; purpose?: string | null; purposes?: string[] | null };
+    const input = payload.input as {
+      account_id: string; purpose?: string | null; purposes?: string[] | null; offered?: string[] | null;
+    };
     const scopes = [...(oauthScopes.get(input.account_id) ?? defaultScopes(input.account_id))];
     const outlook = accounts.find((account) => account.id === input.account_id)?.provider === 'outlook';
     const set = input.purposes ?? [];
@@ -1992,7 +1994,8 @@ const handlers: Record<string, Handler> = {
       }
     }
     const state = `flow-${oauthFlows.size + 1}`;
-    oauthFlows.set(state, { accountId: input.account_id, scopes });
+    const offered = set.length ? [...new Set([...(input.offered ?? []), ...set])] : [];
+    oauthFlows.set(state, { accountId: input.account_id, scopes, offered });
     return { state, authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
       expires_at: new Date(Date.now() + 900_000).toISOString(), browser_opened: true, browser_error: null };
   },
@@ -2001,6 +2004,10 @@ const handlers: Record<string, Handler> = {
     const flow = oauthFlows.get(input.state);
     if (!flow) return { status: 'failed', result: null, error: 'backend.errors.oauthFlowNotFound' };
     oauthScopes.set(flow.accountId, flow.scopes);
+    const provider = accounts.find((account) => account.id === flow.accountId)?.provider;
+    const needed = provider === 'outlook' ? outlookPurposeScopes : googlePurposeScopes;
+    const left = flow.offered.filter((purpose) => !needed[purpose]?.every((scope) => flow.scopes.includes(scope)));
+    dismissedPermissions.set(flow.accountId, [...new Set([...(dismissedPermissions.get(flow.accountId) ?? []), ...left])]);
     mockResumeApiRules(flow.accountId);
     return { status: 'completed', result: oauthStatus(flow.accountId), error: null };
   },
@@ -2126,6 +2133,8 @@ const handlers: Record<string, Handler> = {
   },
   // The mock completes a flow on its first poll, so none is ever left open.
   list_open_oauth_flows: () => [],
+  pending_permission_step: () => null,
+  finish_permission_step: () => {},
   discover_account: ({ input }) => {
     const { email } = input as { email: string };
     const domain = email.split('@')[1] ?? '';

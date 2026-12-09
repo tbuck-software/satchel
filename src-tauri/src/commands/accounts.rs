@@ -446,6 +446,9 @@ impl From<AccountError> for CommandError {
                 Self::new("backend.errors.accountCredentialAccessFailed")
             }
             AccountError::OAuthIdentityMissing => Self::new("backend.errors.oauthIdentityMissing"),
+            AccountError::OAuthRefreshTokenMissing => {
+                Self::new("backend.errors.oauthRefreshTokenMissing")
+            }
             AccountError::OAuthIdentityMismatch => {
                 Self::new("backend.errors.oauthIdentityMismatch")
             }

@@ -1,8 +1,12 @@
 import { useI18n } from 'vue-i18n';
-import { backendDismissPermissionHint } from '@/services/backend';
+import { backendDismissPermissionHint, type BackendPendingPermissionStep } from '@/services/backend';
 import { useAccountsStore } from '@/stores/accounts';
 import { useInvitesStore } from '@/stores/invites';
-import { missingOffers, type PermissionOffer } from '@/utils/permissionOffers';
+import { backendErrorKey } from '@/utils/backendErrors';
+import { hasOptionalGrant, type OAuthPurpose } from '@/utils/oauthGrants';
+import { offersFor, type PermissionOffer } from '@/utils/permissionOffers';
+
+export type RecoveredConsent = BackendPendingPermissionStep;
 
 /** Ask for, and turn down, the optional permissions of one account. */
 export function usePermissionGrant() {
@@ -20,20 +24,54 @@ export function usePermissionGrant() {
     await accounts.load();
   }
 
-  /** One consent for all offers. Returns what the user left out on the provider's page. */
-  async function grant(accountId: string, offers: PermissionOffer[]): Promise<PermissionOffer[]> {
-    await accounts.startReauth(accountId, offers.flatMap((offer) => offer.purposes));
-    const account = accounts.accounts.find((entry) => entry.id === accountId);
-    const asked = new Set(offers.flatMap((offer) => offer.purposes));
-    const declined = missingOffers(account?.provider ?? '', account?.oauthScopes).flatMap((offer) => {
-      const purposes = offer.purposes.filter((purpose) => asked.has(purpose));
-      return purposes.length ? [{ ...offer, purposes }] : [];
-    });
-    // Asked and left out counts as turned down.
-    await dismiss(accountId, declined);
-    if (offers.some((offer) => offer.id === 'calendar')) void useInvitesStore().syncRemote();
-    return declined;
+  /**
+   * Judged from the flow's own answer, not from a reloaded account list. The
+   * backend has already recorded what was offered and not granted.
+   */
+  async function settle(
+    accountId: string,
+    asked: OAuthPurpose[],
+    offered: OAuthPurpose[],
+    flow: () => Promise<{ granted_scopes?: string[] | null } | undefined>,
+  ): Promise<PermissionOffer[]> {
+    const provider = accounts.accounts.find((entry) => entry.id === accountId)?.provider;
+    if (provider !== 'gmail' && provider !== 'outlook') return [];
+    let granted: string[] | null | undefined;
+    try {
+      granted = (await flow())?.granted_scopes;
+    } catch (error) {
+      // Saying no on the provider's page turns everything down; the rest stays retryable.
+      const cause = error instanceof Error ? error.cause : error;
+      if (backendErrorKey(cause) !== 'backend.errors.oauthAuthorizationCancelled') throw error;
+      accounts.markPermissionsDismissed(accountId, offered);
+      return offersFor(provider, asked);
+    }
+    const missing = (purpose: OAuthPurpose) => !hasOptionalGrant(provider, purpose, granted);
+    accounts.markPermissionsDismissed(accountId, offered.filter(missing));
+    if (offersFor(provider, asked.filter((purpose) => !missing(purpose))).some((offer) => offer.id === 'calendar')) {
+      void useInvitesStore().syncRemote();
+    }
+    return offersFor(provider, asked.filter(missing));
   }
 
-  return { offerTitle, dismiss, grant };
+  const purposesOf = (offers: PermissionOffer[]) => offers.flatMap((offer) => offer.purposes);
+
+  /**
+   * One consent for all offers. Returns what the user left out on the provider's
+   * page. `wizard`: everything the setup step showed, ticked or not.
+   */
+  function grant(accountId: string, offers: PermissionOffer[], wizard?: { offered: PermissionOffer[] }) {
+    const asked = purposesOf(offers);
+    const offered = wizard && purposesOf(wizard.offered);
+    return settle(accountId, asked, offered ?? asked, () =>
+      accounts.startReauth(accountId, asked, offered && { offered }));
+  }
+
+  /** `grant`, for a consent another process started. */
+  function resume(pending: RecoveredConsent) {
+    return settle(pending.account_id, pending.selected as OAuthPurpose[], pending.offered as OAuthPurpose[],
+      () => accounts.awaitOAuthFlow(pending.state));
+  }
+
+  return { offerTitle, dismiss, grant, resume };
 }

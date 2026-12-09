@@ -22,6 +22,7 @@ import {
   backendCommandsAvailable,
   backendTakePendingOpenWith,
   backendTakePendingNotificationThread,
+  backendPendingPermissionStep,
   type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
@@ -723,6 +724,14 @@ export function useAppBootstrap(): void {
         })),
       },
       {
+        // A token refresh came back with different permissions.
+        name: 'account:permissions-changed',
+        register: () => listen(
+          'account:permissions-changed',
+          bufferStartupEvent(async () => { await accountsStore.load(); }),
+        ),
+      },
+      {
         name: 'account:auth-required',
         register: () => listen<{ account_id: string; error?: string }>(
           'account:auth-required',
@@ -765,6 +774,10 @@ export function useAppBootstrap(): void {
       connectionStore.reportBackendError('threads', error);
     });
     void notificationRestore;
+    // Asked before the wizard can consume it: such a consent keeps onboarding open.
+    const pendingPermissionStep = settingsStore.onboardingComplete
+      ? null
+      : (async () => backendPendingPermissionStep())().catch(() => null);
 
     if (backendSupportsNativeCommands()) {
       registerMobileLifecycleListeners();
@@ -796,9 +809,10 @@ export function useAppBootstrap(): void {
         loadPublicSuffixTable(),
       ]);
     });
-    if (!settingsStore.onboardingComplete && accountsStore.accounts.length > 0) {
+    if (!settingsStore.onboardingComplete && accountsStore.accounts.length > 0 && !(await pendingPermissionStep)) {
       settingsStore.completeOnboarding();
     }
+    if (bootstrapDisposed) return;
     // Initialise auxiliary stores in parallel; failures are non-fatal.
     await Promise.allSettled([
       aliasesStore.load(),

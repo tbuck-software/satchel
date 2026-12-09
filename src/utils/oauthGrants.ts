@@ -40,7 +40,8 @@ export function hasOptionalGrant(
   }
   // Writing events needs the read grant too: the mirror shows the result with it.
   if (purpose === 'calendar_write') return scopes.includes(GOOGLE_SCOPES.calendar_write) && scopes.includes(GOOGLE_SCOPES.calendar);
-  // Write access to contacts reads them too, as the backend's mirror knows.
+  // Write access reads too, as the backend's mirrors know.
   if (purpose === 'contacts' && scopes.includes(GOOGLE_SCOPES.contacts_write)) return true;
+  if (purpose === 'calendar' && scopes.includes(GOOGLE_SCOPES.calendar_write)) return true;
   return scopes.includes(GOOGLE_SCOPES[purpose]);
 }

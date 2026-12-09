@@ -445,6 +445,7 @@
       "oauthMailPermissionRequired": "Gmail access was not granted. Please connect again and allow mail access. Your existing account has not been changed.",
       "oauthPersistenceFailed": "The sign-in state could not be saved. Please try again.",
       "oauthProviderRequestFailed": "The provider could not complete the sign-in. Please try again.",
+      "oauthRefreshTokenMissing": "The provider did not return a lasting sign-in, so nothing was changed. Renew this account's sign-in first, then try again.",
       "oauthReloadRequired": "The account's sign-in changed while this was in progress. Please try again.",
       "oauthRulesPermissionRequired": "The permission to manage server rules was not granted. Allow it to run rules on the provider's server.",
       "oauthUrlRejected": "Satchel refused an unexpected sign-in address.",
