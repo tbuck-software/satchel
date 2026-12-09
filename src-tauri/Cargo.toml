@@ -122,6 +122,8 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [dev-dependencies]
 satchel-core = { path = "../crates/satchel-core", features = ["test-support", "test-hooks"] }
+# Paused time for the shutdown budget tests.
+tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

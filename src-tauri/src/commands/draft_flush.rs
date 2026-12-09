@@ -8,6 +8,8 @@ pub fn acknowledge_draft_flush(window: tauri::WebviewWindow, round_id: String, s
     let _ = (window, round_id, saved);
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) use desktop::{abandon_round, composer_windows};
 #[cfg(desktop)]
 pub(crate) use desktop::{recheck_before_exit, request_exit};
 
@@ -147,7 +149,25 @@ mod desktop {
     static QUIT: Mutex<QuitState> = Mutex::new(QuitState::Idle);
 
     /// Only main and the composer popouts can hold unsaved drafts.
+    pub(crate) fn composer_windows(app: &AppHandle) -> BTreeSet<String> {
+        app.webview_windows()
+            .into_keys()
+            .filter(|label| label == "main" || label.starts_with("compose-"))
+            .collect()
+    }
+
+    /// A system shutdown takes over: forget the round and its pending dialog.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn abandon_round() {
+        *QUIT.lock().expect("draft flush lock") = QuitState::Idle;
+    }
+
     pub(crate) fn request_exit(app: &AppHandle) -> bool {
+        // AppKit is waiting for the shutdown's own answer.
+        #[cfg(target_os = "macos")]
+        if crate::utils::mac_terminate::pending() {
+            return true;
+        }
         let retry = match &*QUIT.lock().expect("draft flush lock") {
             QuitState::ExitAuthorized => return false,
             QuitState::Flushing(round) if round.phase == Phase::Waiting => Some(round.id.clone()),
@@ -162,11 +182,7 @@ mod desktop {
             return true;
         }
 
-        let windows: BTreeSet<_> = app
-            .webview_windows()
-            .into_keys()
-            .filter(|label| label == "main" || label.starts_with("compose-"))
-            .collect();
+        let windows = composer_windows(app);
         if windows.is_empty() {
             return app_update::install_on_exit(app);
         }
@@ -195,6 +211,8 @@ mod desktop {
     pub(super) fn acknowledge(window: WebviewWindow, id: String, saved: bool) {
         let app = window.app_handle().clone();
         let _ = app.clone().run_on_main_thread(move || {
+            #[cfg(target_os = "macos")]
+            crate::utils::mac_terminate::acknowledge(window.label(), &id, saved);
             advance(&app, &id, |round| round.acknowledge(window.label(), saved));
         });
     }

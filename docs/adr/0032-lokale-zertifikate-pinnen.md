@@ -95,8 +95,26 @@ Wer Pinning auf andere Hosts ausweiten will, schreibt ein neues ADR.
 Cmd+Q und „Beenden“ im Tray laufen über `ExitRequested`: Entwürfe werden
 gespeichert, die IDLE-Verbindungen melden sich begrenzt ab (höchstens eine
 Sekunde), danach fragt Satchel die Entwürfe noch einmal ab, weil die Fenster
-während der Wartezeit offen waren, und beendet sich erst dann. Das Dock-Menü
-„Beenden“ und das Abmelden des Systems enden in `terminate:` ohne
-`ExitRequested`; dort gibt es nur das Signal ohne Warten, und ungespeicherte
-Entwürfe sowie ein sauberes IDLE-LOGOUT sind nicht garantiert. Das bleibt eine
-Entscheidung des Eigentümers.
+während der Wartezeit offen waren, und beendet sich erst dann.
+
+Auf macOS endet alles andere in AppKits `terminate:`, ohne `ExitRequested`.
+Taos App-Delegate beantwortet `applicationShouldTerminate:` nicht; Satchel
+ergänzt die Methode (`utils::mac_terminate`) und unterscheidet am Grund im
+Quit-Event (`kAEQuitReason`):
+
+- **Ohne Grund** (Dock „Beenden“, App-Umschalter, AppleScript `quit`):
+  `terminate:` wird abgebrochen und derselbe Weg wie bei Cmd+Q gestartet, samt
+  Nachfrage und Update beim Beenden. AppleScript meldet dabei „abgebrochen“,
+  obwohl sich Satchel beendet.
+- **Abmelden, Neustart, Ausschalten:** Satchel antwortet `NSTerminateLater` und
+  hat insgesamt vier Sekunden: Entwürfe speichern, IDLE abmelden, noch einmal
+  nachfragen. Es gibt keinen Dialog und keine Update-Installation; eine schon
+  laufende wird innerhalb der Frist abgewartet. Nach Ablauf beendet sich Satchel
+  trotzdem. Ein Timer im Run-Loop antwortet nach fünf Sekunden, falls die
+  Vorbereitung selbst hängt.
+- **Meldet ein Fenster, dass es seinen Entwurf nicht speichern kann,** lehnt
+  Satchel wie bei Cmd+Q ab und zeigt das Fenster; macOS bricht das Abmelden ab.
+  Ein erneuter Versuch innerhalb von fünf Minuten geht durch, damit ein
+  dauerhafter Speicherfehler das System nicht festhält.
+
+„Sofort beenden“ und Signale wie `SIGKILL` bleiben ohne Vorbereitung.

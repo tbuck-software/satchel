@@ -55,6 +55,8 @@ pub mod runtime;
 pub mod sender_sweep;
 pub mod server_rules;
 pub mod share_target;
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+pub mod system_quit;
 pub mod write_grants;
 // Kept as a sibling file, unlike the crate's inline `mod tests`: it spans
 // `server_search` and `providers::traits`, while `messages.rs` is already
