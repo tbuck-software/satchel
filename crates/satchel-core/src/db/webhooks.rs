@@ -1,5 +1,6 @@
 //! Tauri-free persistence for local webhooks and their delivery queue.
 
+use futures::TryStreamExt;
 use sqlx::{FromRow, SqlitePool};
 use thiserror::Error;
 
@@ -44,6 +45,37 @@ fn parse_sender_rule(raw: &str) -> Option<SenderRule> {
     }
     let (local, domain) = value.split_once('@')?;
     (usable(local) && usable(domain)).then_some(SenderRule::Address(value))
+}
+
+/// The sender entries of one filter, parsed once; `None` when it lists none.
+struct SenderRules(Option<Vec<SenderRule>>);
+
+impl SenderRules {
+    fn of(filter: &WebhookFilter) -> Self {
+        Self((!filter.senders.is_empty()).then(|| {
+            filter
+                .senders
+                .iter()
+                .filter_map(|entry| parse_sender_rule(entry))
+                .collect()
+        }))
+    }
+
+    /// Exact address or exact domain; never a substring (`@example.org` does
+    /// not match `@example.org.uk`). An entry that is neither never matches.
+    fn permit(&self, from_address: Option<&str>) -> bool {
+        let Some(rules) = &self.0 else {
+            return true;
+        };
+        let Some(from) = from_address.map(|value| value.trim().to_lowercase()) else {
+            return false;
+        };
+        let domain = from.rsplit_once('@').map(|(_, domain)| domain);
+        rules.iter().any(|rule| match rule {
+            SenderRule::Address(address) => *address == from,
+            SenderRule::Domain(allowed) => domain == Some(allowed.as_str()),
+        })
+    }
 }
 
 impl WebhookFilter {
@@ -93,25 +125,6 @@ impl WebhookFilter {
             senders,
             folders,
         }
-    }
-
-    /// Exact address or exact domain; never a substring (`@example.org` does
-    /// not match `@example.org.uk`). An entry that is neither never matches.
-    fn permits_sender(&self, from_address: Option<&str>) -> bool {
-        if self.senders.is_empty() {
-            return true;
-        }
-        let Some(from) = from_address.map(|value| value.trim().to_lowercase()) else {
-            return false;
-        };
-        let domain = from.rsplit_once('@').map(|(_, domain)| domain);
-        self.senders
-            .iter()
-            .any(|entry| match parse_sender_rule(entry) {
-                Some(SenderRule::Address(address)) => address == from,
-                Some(SenderRule::Domain(allowed)) => domain == Some(allowed.as_str()),
-                None => false,
-            })
     }
 
     fn permits_account(&self, account_id: &str) -> bool {
@@ -550,12 +563,19 @@ impl<'a> WebhookRepository<'a> {
             let Some(filter) = WebhookFilter::parse(&filter_json) else {
                 continue;
             };
+            let senders = SenderRules::of(&filter);
             let (key, body) = match event_name {
                 "thread.updated" => {
                     let mut permitted: Vec<&ThreadState> = Vec::new();
                     for thread in &threads {
                         if filter.permits_account(&thread.account_id)
-                            && Self::thread_permitted(&mut transaction, &thread.id, &filter).await?
+                            && Self::thread_permitted(
+                                &mut transaction,
+                                &thread.id,
+                                &filter,
+                                &senders,
+                            )
+                            .await?
                         {
                             permitted.push(thread);
                         }
@@ -587,7 +607,7 @@ impl<'a> WebhookRepository<'a> {
                             .get("account_id")
                             .and_then(serde_json::Value::as_str)
                             .is_some_and(|id| filter.permits_account(id));
-                    let sender_ok = filter.permits_sender(
+                    let sender_ok = senders.permit(
                         payload
                             .get("from_address")
                             .and_then(serde_json::Value::as_str),
@@ -668,8 +688,9 @@ impl<'a> WebhookRepository<'a> {
         transaction: &mut sqlx::SqliteConnection,
         thread_id: &str,
         filter: &WebhookFilter,
+        senders: &SenderRules,
     ) -> Result<bool, WebhookError> {
-        if filter.senders.is_empty() {
+        if senders.0.is_none() {
             if filter.folders.is_empty() {
                 return Ok(true);
             }
@@ -686,9 +707,10 @@ impl<'a> WebhookRepository<'a> {
             .await?;
             return Ok(found.is_some());
         }
-        // Matched in Rust: SQLite lower-cases ASCII only.
-        let senders: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT from_address FROM messages
+        // Matched in Rust: SQLite lower-cases ASCII only. Row by row and
+        // without DISTINCT, so that the first match ends the read.
+        let mut candidates = sqlx::query_scalar::<_, String>(
+            "SELECT from_address FROM messages
              WHERE thread_id = ?1
                AND (?2 OR COALESCE(pending_folder_id, folder_id) IN (SELECT value FROM json_each(?3)))
                AND COALESCE(is_draft, 0) = 0",
@@ -696,9 +718,13 @@ impl<'a> WebhookRepository<'a> {
         .bind(thread_id)
         .bind(filter.folders.is_empty())
         .bind(serde_json::to_string(&filter.folders)?)
-        .fetch_all(transaction)
-        .await?;
-        Ok(senders.iter().any(|from| filter.permits_sender(Some(from))))
+        .fetch(transaction);
+        while let Some(from) = candidates.try_next().await? {
+            if senders.permit(Some(&from)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Load due deliveries in creation order. The worker only uses them as a
@@ -882,6 +908,16 @@ impl From<DueWebhookDeliveryRow> for DueWebhookDelivery {
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn sender_rules_that_cannot_be_read_permit_nobody() {
+        let unreadable = WebhookFilter {
+            senders: vec!["not an address".into()],
+            ..WebhookFilter::default()
+        };
+        assert!(!SenderRules::of(&unreadable).permit(Some("a@example.org")));
+        assert!(SenderRules::of(&WebhookFilter::default()).permit(None));
+    }
 
     async fn pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
