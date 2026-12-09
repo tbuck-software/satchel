@@ -19,6 +19,7 @@ export interface NewFeed {
   pollMinutes: number;
   notify: boolean;
   deliverToInbox: boolean;
+  localNetworkOrigin?: string;
 }
 
 /**
@@ -36,6 +37,7 @@ export function useFeedsManagement() {
         kind: 'rss',
         identity: input.url,
         color: input.color,
+        localNetworkOrigin: input.localNetworkOrigin,
         config: {
           poll_minutes: input.pollMinutes,
           notify: input.notify,
@@ -85,8 +87,9 @@ export function useFeedsManagement() {
     return backendExportOpml(path);
   }
 
-  function preview(url: string): Promise<BackendFeedPreview> {
-    return backendPreviewFeed(url);
+  /** `localNetworkOrigin` only after the person confirmed it. */
+  function preview(url: string, localNetworkOrigin?: string): Promise<BackendFeedPreview> {
+    return backendPreviewFeed(url, localNetworkOrigin);
   }
 
   /** Script and incoming-webhook sources from before feeds: listed so they can still be removed. */

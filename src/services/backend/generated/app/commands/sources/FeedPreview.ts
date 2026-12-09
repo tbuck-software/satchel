@@ -10,4 +10,9 @@ export type FeedPreview = {
     feed_url: string;
     title: string | null;
     items: Array<FeedPreviewItem>;
+    /**
+     * Set when `feed_url` is only readable with this local-network permission;
+     * subscribing passes it on.
+     */
+    local_network_origin: string | null;
 };

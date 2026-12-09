@@ -2100,6 +2100,15 @@ export default {
         "preview_feed": {
             "kind": "object",
             "fields": {
+                "localNetworkOrigin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "url": {
                     "required": true,
                     "shape": {
@@ -5834,6 +5843,15 @@ export default {
                         "kind": "value"
                     }
                 },
+                "local_network_origin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "name": {
                     "required": true,
                     "shape": {
@@ -5874,6 +5892,15 @@ export default {
         "app::commands::sources::UpdateSourceInput": {
             "kind": "object",
             "fields": {
+                "allow_local_network": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "color": {
                     "required": false,
                     "shape": {
@@ -5896,6 +5923,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "local_network_origin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "name": {

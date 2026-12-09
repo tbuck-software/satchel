@@ -8,7 +8,7 @@ export type WebhookFilter = {
     account_ids: Array<string>;
     /**
      * Address or `@domain` fragments, matched case-insensitively against the
-     * sender of a new message.
+     * sender of a new message, or of any message in a changed thread.
      */
     senders: Array<string>;
     /**

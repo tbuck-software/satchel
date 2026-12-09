@@ -47,6 +47,34 @@ describe('mock feeds and webhooks', () => {
     expect(await sendCommand<number>('poll_source', { sourceId: feed.id })).toBe(0);
   });
 
+  it('reads a local feed only with the permission, and metadata never', async () => {
+    const { sendCommand } = await import('./mock');
+    const url = 'http://192.168.1.5/feed';
+    const origin = 'http://192.168.1.5';
+    await expect(sendCommand('preview_feed', { url })).rejects.toThrow('backend.errors.feedLocalNetworkRequired');
+    for (const metadata of ['http://169.254.169.254/latest', 'http://[::ffff:169.254.169.254]/']) {
+      await expect(sendCommand('preview_feed', { url: metadata, localNetworkOrigin: metadata }))
+        .rejects.toThrow('backend.errors.feedTargetRejected');
+    }
+    await expect(sendCommand('preview_feed', { url: 'http://100.64.0.1/feed' }))
+      .rejects.toThrow('backend.errors.feedLocalNetworkRequired');
+    expect(await sendCommand('preview_feed', { url, localNetworkOrigin: origin }))
+      .toMatchObject({ local_network_origin: origin });
+
+    await expect(sendCommand('create_source', { input: { name: 'NAS', kind: 'rss', identity: url, config: {} } }))
+      .rejects.toThrow('backend.errors.feedLocalNetworkRequired');
+    const feed = await sendCommand<BackendSource>('create_source', {
+      input: { name: 'NAS', kind: 'rss', identity: url, config: {}, local_network_origin: origin },
+    });
+    expect(feed).toMatchObject({ allow_local_network: true, last_sync_error: null });
+    await sendCommand('update_source', { input: { id: feed.id, allow_local_network: false } });
+    await expect(sendCommand('poll_source', { sourceId: feed.id })).rejects.toThrow('backend.errors.feedLocalNetworkRequired');
+    // Another port is another origin.
+    await expect(sendCommand('update_source', {
+      input: { id: feed.id, allow_local_network: true, local_network_origin: `${origin}:8080` },
+    })).rejects.toThrow('backend.errors.feedLocalNetworkRequired');
+  });
+
   it('refuses a webhook filter with a blank entry and stores the folder list', async () => {
     const { sendCommand } = await import('./mock');
     const base = { url: 'https://hooks.example.test/in', events: ['message.received'], enabled: true };
