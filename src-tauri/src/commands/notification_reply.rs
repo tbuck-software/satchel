@@ -1655,7 +1655,7 @@ mod tests {
         answered_chat(&stranger, "m").await;
         chat_line(&stranger, "x", "eve@example.test", "me@example.test", 3).await;
         assert_eq!(banner(&stranger, "x").await.0, BannerReply::Composer);
-        assert_eq!(banner(&stranger, "m").await.0, BannerReply::Direct);
+        assert_eq!(banner(&stranger, "m").await.0, BannerReply::DirectChat);
 
         // The mail rules still apply: two authors, or a mailing list.
         for sql in [

@@ -231,8 +231,9 @@ mod tests {
         let pool = pool().await;
         for id in ["same", "rewritten", "replaced"] {
             sqlx::query(
-                "INSERT INTO messages (id, account_id, folder_id, from_address, subject, date, raw_headers, created_at, updated_at)
-                 VALUES (?, 'a', 'f', 'a@x.test', '', '', 'From: a@x.test', '', '')",
+                "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses,
+                                       raw_headers, date, created_at, updated_at)
+                 VALUES (?, 'a', 'f', 'a@x.test', '[]', 'From: a@x.test', '', '', '')",
             )
             .bind(id)
             .execute(&pool)
