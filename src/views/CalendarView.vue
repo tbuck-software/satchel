@@ -11,7 +11,8 @@ import { useCalendarDefaultsStore } from '@/stores/calendarDefaults';
 import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
-import { calendarReminderLimit, calendarWriteGranted } from '@/composables/calendarWriteGrant';
+import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
+import { useReminderLimit } from '@/composables/useReminderLimit';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
@@ -446,17 +447,8 @@ const newEventAccountId = computed(() =>
   accounts.emailAccounts[0]?.id);
 
 /** Asked when a new event is started: the backend decides where it will go. */
-const newEventReminderLimit = ref<number>();
-async function refreshReminderLimit() {
-  const accountId = newEventAccountId.value;
-  if (!accountId) return;
-  try {
-    const limit = await calendarReminderLimit(accountId);
-    if (accountId === newEventAccountId.value) newEventReminderLimit.value = limit;
-  } catch {
-    // Unknown: a refused save reports the limit itself.
-  }
-}
+const { limit: newEventReminderLimit, refresh: refreshReminderLimit } =
+  useReminderLimit(newEventAccountId);
 
 /**
  * New events of a connected Outlook or Google calendar keep their guests only

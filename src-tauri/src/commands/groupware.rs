@@ -90,6 +90,21 @@ pub async fn sync_groupware(
         .map_err(|err| err.to_string())?,
     };
 
+    let total = crate::sync::calendar_reminders::reconciled(
+        pool.inner(),
+        &app,
+        sync_accounts(pool.inner(), accounts),
+    )
+    .await?;
+    crate::commands::tasks::announce(&app, &total.task_summary);
+    Ok(total)
+}
+
+/// Sync each configured account; one that fails is reported, not fatal.
+async fn sync_accounts(
+    pool: &SqlitePool,
+    accounts: Vec<GroupwareAccountRow>,
+) -> CommandResult<GroupwareSyncSummary> {
     let mut total = GroupwareSyncSummary::default();
     for account in accounts {
         let config =
@@ -98,7 +113,7 @@ pub async fn sync_groupware(
             continue;
         }
         total.accounts_checked += 1;
-        match dav::sync_groupware_account(pool.inner(), &account.id, &config).await {
+        match dav::sync_groupware_account(pool, &account.id, &config).await {
             Ok(summary) => total.merge(summary),
             Err(error) => {
                 tracing::warn!(
@@ -114,8 +129,6 @@ pub async fn sync_groupware(
             }
         }
     }
-    crate::sync::calendar_reminders::reconcile(pool.inner(), &app).await;
-    crate::commands::tasks::announce(&app, &total.task_summary);
     Ok(total)
 }
 
