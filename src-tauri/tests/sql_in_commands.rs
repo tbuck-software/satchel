@@ -28,7 +28,6 @@ const KNOWN: &[(&str, usize)] = &[
     ("messages/eml_attachments.rs", 1),
     ("move_threads.rs", 1),
     ("notification_navigation.rs", 3),
-    ("notification_reply.rs", 17),
     ("notifications.rs", 16),
     ("onboarding.rs", 1),
     ("outbox.rs", 3),
@@ -48,7 +47,7 @@ const KNOWN: &[(&str, usize)] = &[
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
-const BUDGET: usize = 153;
+const BUDGET: usize = 136;
 
 const MARKERS: &[&str] = &["sqlx::query", "QueryBuilder::"];
 
