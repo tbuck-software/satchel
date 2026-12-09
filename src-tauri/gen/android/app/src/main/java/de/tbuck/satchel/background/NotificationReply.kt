@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -36,6 +37,7 @@ data class PendingReply(
   val accountId: String,
   val target: String,
   val text: String,
+  val chat: Boolean = false,
 ) {
   fun toJson(): JSONObject = JSONObject()
     .put("replyId", replyId)
@@ -44,6 +46,7 @@ data class PendingReply(
     .put("accountId", accountId)
     .put("target", target)
     .put("text", text)
+    .put("chat", chat)
 
   companion object {
     fun fromJson(json: JSONObject) = PendingReply(
@@ -53,6 +56,7 @@ data class PendingReply(
       json.getString("accountId"),
       json.getString("target"),
       json.getString("text"),
+      json.optBoolean("chat"),
     )
   }
 }
@@ -91,10 +95,27 @@ object PendingReplies {
 object NotificationReplyScheduler {
   private const val REPLY_ID = "replyId"
 
-  fun enqueue(context: Context, replyId: String) {
+  /**
+   * Below Android 12 a lock screen reply cannot be made to ask for the unlock,
+   * and expedited work needs a foreground service: Reply opens the app there.
+   */
+  val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+  fun enqueue(context: Context, replyId: String): Boolean =
+    schedule<NotificationReplyWorker>(context, "satchel-notification-reply:$replyId", replyId)
+
+  fun undo(context: Context, replyId: String): Boolean =
+    schedule<NotificationReplyUndoWorker>(context, "satchel-notification-reply-undo:$replyId", replyId)
+
+  private inline fun <reified W : RemoteCoroutineWorker> schedule(
+    context: Context,
+    name: String,
+    replyId: String,
+  ): Boolean {
+    if (!supported) return false
     val component = ComponentName(context.packageName, RemoteWorkerService::class.java.name)
     // Only the id travels: the text may exceed WorkManager's input limit.
-    val request = OneTimeWorkRequestBuilder<NotificationReplyWorker>()
+    val request = OneTimeWorkRequestBuilder<W>()
       .setInputData(workDataOf(
         REPLY_ID to replyId,
         RemoteListenableWorker.ARGUMENT_PACKAGE_NAME to component.packageName,
@@ -103,8 +124,8 @@ object NotificationReplyScheduler {
       .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
       .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
       .build()
-    WorkManager.getInstance(context)
-      .enqueueUniqueWork("satchel-notification-reply:$replyId", ExistingWorkPolicy.KEEP, request)
+    WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request)
+    return true
   }
 
   /** Replies a worker gave up on are tried again when the app starts. */
@@ -120,8 +141,9 @@ internal object NotificationReplyIntake {
   fun accept(
     context: Context,
     intent: Intent,
-    schedule: (Context, String) -> Unit = NotificationReplyScheduler::enqueue,
+    schedule: (Context, String) -> Unit = { app, id -> NotificationReplyScheduler.enqueue(app, id) },
   ) {
+    if (!NotificationReplyScheduler.supported) return
     fun extra(key: String) = intent.getStringExtra(key)?.takeIf { it.isNotBlank() && it.length <= 512 }
     val messageId = extra(SatchelNotifications.EXTRA_EVENT_ID) ?: return
     val threadId = extra(SatchelNotifications.EXTRA_THREAD_ID) ?: return
@@ -134,7 +156,10 @@ internal object NotificationReplyIntake {
       SatchelNotifications.showReplying(context, messageId, null)
       return
     }
-    val reply = PendingReply(UUID.randomUUID().toString(), messageId, threadId, accountId, target, text)
+    val reply = PendingReply(
+      UUID.randomUUID().toString(), messageId, threadId, accountId, target, text,
+      intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false),
+    )
     if (!PendingReplies.save(context, reply)) {
       NotificationReplyFeedback.failed(context, reply)
       return
@@ -152,24 +177,63 @@ class NotificationReplyWorker(context: Context, private val params: WorkerParame
   }
 }
 
+class NotificationReplyUndoWorker(context: Context, private val params: WorkerParameters) :
+  RemoteCoroutineWorker(context, params) {
+  override suspend fun doRemoteWork(): Result {
+    val replyId = NotificationReplyScheduler.replyId(params) ?: return Result.failure()
+    runNotificationReplyUndo(applicationContext, replyId)
+    return Result.success()
+  }
+}
+
+/** Rust's `execute_notification_reply`: database path and a request with an `op`. */
+internal typealias ReplyNative = (Context, String, String) -> String?
+
+private val nativeReply: ReplyNative = { app, path, request ->
+  NotificationActionNative.deliverNotificationReply(app, path, request)
+}
+
+private fun call(context: Context, native: ReplyNative, request: JSONObject): JSONObject? {
+  val database = context.dataDir.resolve("satchel/satchel.db")
+  return runCatching {
+    JSONObject(native(context, database.absolutePath, request.toString()) ?: "")
+  }.onFailure { Log.w(TAG, "Notification reply failed", it) }.getOrNull()
+}
+
 internal fun runNotificationReply(
   context: Context,
   replyId: String,
   attempt: Int,
-  deliver: (Context, String, String) -> String? = { app, path, request ->
-    NotificationActionNative.deliverNotificationReply(app, path, request)
-  },
+  native: ReplyNative = nativeReply,
 ): Result {
   val reply = PendingReplies.load(context, replyId) ?: return Result.success()
-  val request = reply.toJson().put(
-    "emptySubject",
-    NativeUiStrings.get(context, NativeUiStrings.REPLY_SUBJECT_FALLBACK),
-  )
-  val database = context.dataDir.resolve("satchel/satchel.db")
-  val status = runCatching {
-    JSONObject(deliver(context, database.absolutePath, request.toString()) ?: "").getString("status")
-  }.onFailure { Log.w(TAG, "Notification reply failed", it) }.getOrNull()
-  return NotificationReplyFeedback.settle(context, reply, status, attempt)
+  fun request(op: String) = reply.toJson()
+    .put("op", op)
+    .put("emptySubject", NativeUiStrings.get(context, NativeUiStrings.REPLY_SUBJECT_FALLBACK))
+  var answer = call(context, native, request("queue"))
+  if (answer?.optString("status") == "queued") {
+    if (answer.optLong("undoSeconds") > 0) {
+      SatchelNotifications.showReplying(context, reply.messageId, reply.text, replyId)
+    }
+    answer = call(context, native, request("deliver"))
+  }
+  val result = NotificationReplyFeedback.settle(context, reply, answer?.optString("status"), attempt)
+  // Only once the text is gone here may Rust forget that it has it.
+  if (PendingReplies.load(context, replyId) == null) {
+    call(context, native, JSONObject().put("op", "ack").put("replyId", replyId))
+  }
+  return result
+}
+
+internal fun runNotificationReplyUndo(
+  context: Context,
+  replyId: String,
+  native: ReplyNative = nativeReply,
+) {
+  val reply = PendingReplies.load(context, replyId) ?: return
+  val answer = call(context, native, JSONObject().put("op", "undo").put("replyId", replyId))
+  // Too late: the reply worker reports what became of it.
+  if (answer?.optString("status") == "undone") NotificationReplyFeedback.undone(context, reply)
 }
 
 /** What the worker leaves on screen; `status` is Rust's `HeadlessOutcome`. */
@@ -178,7 +242,7 @@ internal object NotificationReplyFeedback {
   private const val LAST_ATTEMPT = 5
 
   fun settle(context: Context, reply: PendingReply, status: String?, attempt: Int): Result {
-    val stored = status == "sent" || status == "draft" || status == "outbox" || status == "pending"
+    val stored = status in listOf("sent", "draft", "undone", "outbox", "pending")
     if ((!stored || status == "pending") && attempt < LAST_ATTEMPT) return Result.retry()
     if (!stored) {
       // The file stays for the next app start.
@@ -191,8 +255,12 @@ internal object NotificationReplyFeedback {
       "draft" -> show(
         context, reply,
         NativeUiStrings.get(context, NativeUiStrings.REPLY_DRAFT_TITLE),
-        NativeUiStrings.get(context, NativeUiStrings.REPLY_DRAFT_MESSAGE),
+        NativeUiStrings.get(
+          context,
+          if (reply.chat) NativeUiStrings.REPLY_CHAT_DRAFT_MESSAGE else NativeUiStrings.REPLY_DRAFT_MESSAGE,
+        ),
       )
+      "undone" -> undone(context, reply)
       "outbox", "pending" -> show(
         context, reply,
         NativeUiStrings.get(context, NativeUiStrings.REPLY_OUTBOX_TITLE),
@@ -204,14 +272,22 @@ internal object NotificationReplyFeedback {
     return Result.success()
   }
 
-  /** The text is in neither the Outbox nor the drafts: show it so it can be copied. */
+  fun undone(context: Context, reply: PendingReply) {
+    SatchelNotifications.dismissThreads(context, listOf(reply.threadId))
+    show(
+      context, reply,
+      NativeUiStrings.get(context, NativeUiStrings.REPLY_DRAFT_TITLE),
+      NativeUiStrings.get(context, NativeUiStrings.REPLY_UNDONE_MESSAGE),
+    )
+  }
+
+  /** Never with the text: a notification can be read without unlocking. */
   fun failed(context: Context, reply: PendingReply) {
     val action = NativeUiStrings.get(context, NativeUiStrings.REPLY)
     show(
       context, reply,
       NativeUiStrings.get(context, NativeUiStrings.ACTION_FAILED_TITLE),
-      NativeUiStrings.format(context, NativeUiStrings.ACTION_NOT_APPLIED_MESSAGE, "action", action) +
-        "\n\n" + reply.text,
+      NativeUiStrings.format(context, NativeUiStrings.ACTION_NOT_APPLIED_MESSAGE, "action", action),
     )
   }
 

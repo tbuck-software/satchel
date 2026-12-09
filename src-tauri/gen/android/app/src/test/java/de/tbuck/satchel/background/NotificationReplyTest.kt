@@ -74,22 +74,63 @@ class NotificationReplyTest {
     return reply
   }
 
-  private fun run(status: String?, attempt: Int = 0): Result =
-    runNotificationReply(context, "r-1", attempt) { _, _, request ->
-      assertEquals("typed", JSONObject(request).getString("text"))
-      assertEquals("Reply", JSONObject(request).getString("emptySubject"))
-      status?.let { """{"status":"$it"}""" }
+  private val ops = mutableListOf<String>()
+
+  /** Rust's side: `queued` for the first half, then `status`. */
+  private fun native(status: String?, undoSeconds: Int = 0, onDeliver: () -> Unit = {}): ReplyNative =
+    { _, _, raw ->
+      val request = JSONObject(raw)
+      val op = request.getString("op")
+      ops.add(op)
+      when (op) {
+        "queue" -> {
+          assertEquals("typed", request.getString("text"))
+          assertEquals("Reply", request.getString("emptySubject"))
+          """{"status":"queued","undoSeconds":$undoSeconds}"""
+        }
+        "deliver" -> {
+          onDeliver()
+          status?.let { """{"status":"$it"}""" }
+        }
+        "undo" -> """{"status":"${status}"}"""
+        else -> """{"status":"acknowledged"}"""
+      }
     }
+
+  private fun run(status: String?, attempt: Int = 0): Result =
+    runNotificationReply(context, "r-1", attempt, native(status))
 
   private fun titles() = manager.activeNotifications
     .mapNotNull { it.notification.extras.getCharSequence("android.title")?.toString() }
 
-  @Test fun aSentReplyClearsTheBannerAndTheFile() {
+  @Test fun aSentReplyClearsTheBannerTheFileAndThenTheClaim() {
     post("direct", "ann@x.test")
     pending()
     assertEquals(Result.success(), run("sent"))
     assertTrue(PendingReplies.ids(context).isEmpty())
     assertTrue(manager.activeNotifications.isEmpty())
+    assertEquals(listOf("queue", "deliver", "ack"), ops)
+  }
+
+  @Test fun theBannerOffersUndoWhileTheSendWaits() {
+    post("direct", "ann@x.test")
+    pending()
+    var offered = emptyList<String>()
+    val deliver = native("undone", 10) { offered = banner().actions.map { it.title.toString() } }
+    assertEquals(Result.success(), runNotificationReply(context, "r-1", 0, deliver))
+    assertEquals(listOf("Undo"), offered)
+    assertEquals(listOf("Reply saved as draft"), titles())
+  }
+
+  @Test fun undoSaysWhereTheTextWent() {
+    post("direct", "ann@x.test")
+    pending()
+    runNotificationReplyUndo(context, "r-1", native("too_late"))
+    assertEquals(listOf("Ann"), titles())
+    runNotificationReplyUndo(context, "r-1", native("undone"))
+    assertEquals(listOf("Reply saved as draft"), titles())
+    // The reply worker still owns the file.
+    assertEquals(listOf("r-1"), PendingReplies.ids(context))
   }
 
   @Test fun aDraftOrAnOutboxItemIsSaidOnScreen() {
@@ -106,13 +147,49 @@ class NotificationReplyTest {
     assertTrue(PendingReplies.ids(context).isEmpty())
   }
 
-  @Test fun anUnstoredReplyKeepsItsTextForTheNextStart() {
+  @Test fun anUnstoredReplyKeepsItsTextButNotOnScreen() {
     pending()
     assertEquals(Result.retry(), run("not_stored"))
     assertEquals(Result.retry(), run(null))
     assertEquals(Result.success(), run(null, 5))
     assertEquals(listOf("r-1"), PendingReplies.ids(context))
     val shown = manager.activeNotifications.single().notification
-    assertTrue(shown.extras.getCharSequence("android.text").toString().contains("typed"))
+    val text = shown.extras.getCharSequence("android.text").toString()
+    assertFalse(text.contains("typed"))
+    assertFalse(shown.extras.getCharSequence("android.bigText").toString().contains("typed"))
+    assertFalse(ops.contains("ack"))
+  }
+
+  @Test
+  @Config(sdk = [26, 30])
+  fun belowAndroid12ReplyOpensTheAppAndNoWorkerRuns() {
+    for (mode in listOf("direct", "chat")) {
+      post(mode, "ann@x.test")
+      val action = replyActions().single()
+      assertNull(action.remoteInputs)
+      assertTrue(shadowOf(action.actionIntent).isActivityIntent)
+      manager.cancelAll()
+    }
+    assertFalse(NotificationReplyScheduler.enqueue(context, "r-1"))
+    assertFalse(NotificationReplyScheduler.undo(context, "r-1"))
+    val scheduled = mutableListOf<String>()
+    NotificationReplyIntake.accept(context, Intent()) { _, id -> scheduled.add(id) }
+    assertTrue(scheduled.isEmpty())
+  }
+
+  @Test
+  @Config(sdk = [31, 34])
+  fun fromAndroid12ReplyAsksForTheUnlock() {
+    for (mode in listOf("direct", "chat")) {
+      post(mode, "ann@x.test")
+      val action = replyActions().single()
+      assertNotNull(action.remoteInputs)
+      assertTrue(action.isAuthenticationRequired)
+      assertEquals(
+        mode == "chat",
+        shadowOf(action.actionIntent).savedIntent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false),
+      )
+      manager.cancelAll()
+    }
   }
 }

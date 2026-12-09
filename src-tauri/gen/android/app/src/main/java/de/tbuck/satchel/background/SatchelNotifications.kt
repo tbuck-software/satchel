@@ -40,6 +40,9 @@ object NativeUiStrings {
   const val REPLY_SUBJECT_FALLBACK = "notification_reply_subject_fallback"
   const val REPLY_DRAFT_TITLE = "notification_reply_draft_title"
   const val REPLY_DRAFT_MESSAGE = "notification_reply_draft_message"
+  const val REPLY_CHAT_DRAFT_MESSAGE = "notification_reply_chat_draft_message"
+  const val REPLY_UNDO = "notification_reply_undo"
+  const val REPLY_UNDONE_MESSAGE = "notification_reply_undone_message"
   const val REPLY_OUTBOX_TITLE = "notification_reply_outbox_title"
   const val REPLY_OUTBOX_MESSAGE = "notification_reply_outbox_message"
   const val SUMMARY = "notification_summary"
@@ -89,9 +92,12 @@ object SatchelNotifications {
   const val ACTION_READ = "satchel.read"
   const val ACTION_REPLY = "satchel.reply"
   const val EXTRA_REPLY_TARGET = "satchel.replyTarget"
+  const val EXTRA_REPLY_CHAT = "satchel.replyChat"
+  const val EXTRA_REPLY_ID = "satchel.replyId"
   const val KEY_REPLY_TEXT = "satchel.replyText"
   /** `BannerReply` values from `commands/notification_reply.rs`. */
   const val REPLY_DIRECT = "direct"
+  const val REPLY_CHAT = "chat"
   const val REPLY_COMPOSER = "composer"
   const val REPLY_NONE = "none"
 
@@ -192,8 +198,11 @@ object SatchelNotifications {
       notification
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.ARCHIVE), backgroundActionIntent(context, eventId, threadId, ACTION_ARCHIVE))
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.READ), backgroundActionIntent(context, eventId, threadId, ACTION_READ))
-      if (reply == REPLY_DIRECT && !replyTarget.isNullOrBlank()) {
-        notification.addAction(inlineReplyAction(context, eventId, threadId, safeAccountId, replyTarget))
+      val inline = (reply == REPLY_DIRECT || reply == REPLY_CHAT) && NotificationReplyScheduler.supported
+      if (inline && !replyTarget.isNullOrBlank()) {
+        notification.addAction(
+          inlineReplyAction(context, eventId, threadId, safeAccountId, replyTarget, reply == REPLY_CHAT),
+        )
       } else if (reply != REPLY_NONE) {
         notification.addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId))
       }
@@ -206,7 +215,7 @@ object SatchelNotifications {
   }
 
   /** The banner once a reply was typed: the text, and no second chance to submit it. */
-  fun showReplying(context: Context, eventId: String, text: String?) {
+  fun showReplying(context: Context, eventId: String, text: String?, undoReplyId: String? = null) {
     val manager = context.getSystemService(NotificationManager::class.java)
     val posted = manager.activeNotifications
       .firstOrNull { it.mailEventId() == eventId }?.notification ?: return
@@ -229,6 +238,23 @@ object SatchelNotifications {
       .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
       .addExtras(kept)
     if (text != null) builder.setRemoteInputHistory(arrayOf<CharSequence>(text))
+    if (undoReplyId != null) {
+      val undo = Intent(context, NotificationActionReceiver::class.java).apply {
+        action = NotificationActionReceiver.ACTION_NOTIFICATION_REPLY_UNDO
+        data = notificationUri("undo-reply", eventId)
+        putExtra(EXTRA_REPLY_ID, undoReplyId)
+      }
+      builder.addAction(
+        R.drawable.ic_notification,
+        NativeUiStrings.get(context, NativeUiStrings.REPLY_UNDO),
+        PendingIntent.getBroadcast(
+          context,
+          "$eventId:undo-reply".hashCode() and Int.MAX_VALUE,
+          undo,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ),
+      )
+    }
     manager.notify(eventId, 0, builder.build())
   }
 
@@ -397,6 +423,7 @@ object SatchelNotifications {
     threadId: String,
     accountId: String,
     replyTarget: String,
+    chat: Boolean,
   ): NotificationCompat.Action {
     val intent = Intent(context, NotificationActionReceiver::class.java).apply {
       action = NotificationActionReceiver.ACTION_NOTIFICATION_REPLY
@@ -405,6 +432,7 @@ object SatchelNotifications {
       putExtra(EXTRA_THREAD_ID, threadId)
       putExtra(EXTRA_ACCOUNT_ID, accountId)
       putExtra(EXTRA_REPLY_TARGET, replyTarget)
+      putExtra(EXTRA_REPLY_CHAT, chat)
     }
     // The system writes the typed text into the intent, so it has to be
     // mutable; it names our own unexported receiver.
@@ -452,6 +480,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
       NotificationReplyIntake.accept(context, intent)
       return
     }
+    if (intent.action == ACTION_NOTIFICATION_REPLY_UNDO) {
+      intent.getStringExtra(SatchelNotifications.EXTRA_REPLY_ID)
+        ?.let { NotificationReplyScheduler.undo(context, it) }
+      return
+    }
     if (intent.action != ACTION_NOTIFICATION_ACTION) return
     val actionId = intent.getStringExtra(SatchelNotifications.EXTRA_ACTION_ID)
     if (actionId != SatchelNotifications.ACTION_ARCHIVE && actionId != SatchelNotifications.ACTION_READ) return
@@ -471,6 +504,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
   companion object {
     const val ACTION_NOTIFICATION_ACTION = "de.tbuck.satchel.NOTIFICATION_ACTION"
     const val ACTION_NOTIFICATION_REPLY = "de.tbuck.satchel.NOTIFICATION_REPLY"
+    const val ACTION_NOTIFICATION_REPLY_UNDO = "de.tbuck.satchel.NOTIFICATION_REPLY_UNDO"
   }
 }
 
