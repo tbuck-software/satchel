@@ -19,6 +19,9 @@ struct Facts {
     from_mailbox_count: Option<i64>,
     list_id: Option<String>,
     list_unsubscribe: Option<String>,
+    /// Stored with the facts: once the headers count as seen, nothing else
+    /// would say this is a chat.
+    chat: Option<crate::chat::ChatHeaders>,
 }
 
 struct Work {
@@ -62,6 +65,7 @@ fn facts(raw: &[u8], truncated: bool) -> Option<Facts> {
             .and_then(crate::providers::traits::from_mailbox_count),
         list_id: crate::providers::traits::list_id_from_headers(&block),
         list_unsubscribe: header("List-Unsubscribe"),
+        chat: crate::chat::parse_chat_headers(&block),
     })
 }
 
@@ -119,17 +123,24 @@ fn reply_headers_block<'c>(
         // Read outside this transaction: write only if the message still has
         // the source the facts came from.
         for (id, raw, facts) in work.rows {
+            let chat = facts.chat.as_ref();
             sqlx::query(
                 "UPDATE messages SET from_mailbox_count = ?,
                         list_id = COALESCE(list_id, ?),
                         list_unsubscribe = COALESCE(list_unsubscribe, ?),
-                        list_headers_seen = 1
+                        list_headers_seen = 1,
+                        chat_version = COALESCE(chat_version, ?),
+                        chat_group_id = COALESCE(chat_group_id, ?),
+                        chat_group_name = COALESCE(chat_group_name, ?)
                  WHERE id = ? AND from_mailbox_count IS NULL
                    AND substr(CAST(COALESCE(original_source, raw_headers) AS BLOB), 1, ?) = ?",
             )
             .bind(facts.from_mailbox_count)
             .bind(facts.list_id)
             .bind(facts.list_unsubscribe)
+            .bind(chat.map(|chat| chat.version.as_str()))
+            .bind(chat.and_then(|chat| chat.group_id.as_deref()))
+            .bind(chat.and_then(|chat| chat.group_name.as_deref()))
             .bind(id)
             .bind(HEADER_LIMIT as i64)
             .bind(raw)
@@ -221,6 +232,39 @@ mod tests {
                 ("partial", None, None, None),
                 ("long", None, None, None),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_repair_stores_the_chat_headers_it_read() {
+        let pool = pool().await;
+        sqlx::query(
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses,
+                                   raw_headers, date, created_at, updated_at)
+             VALUES ('chat', 'a', 'f', 'a@x.test', '[]', ?, '', '', '')",
+        )
+        .bind("From: a@x.test\r\nChat-Version: 1.0\r\nChat-Group-ID: abcDEF123_-x\r\nChat-Group-Name: Team")
+        .execute(&pool)
+        .await
+        .unwrap();
+        run_repair(&pool, &REPLY_HEADERS, 10, None, |_| {})
+            .await
+            .unwrap();
+        let stored: (Option<String>, Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT chat_version, chat_group_id, chat_group_name, list_headers_seen
+             FROM messages WHERE id = 'chat'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                Some("1.0".into()),
+                Some("abcDEF123_-x".into()),
+                Some("Team".into()),
+                Some(1)
+            )
         );
     }
 
