@@ -537,6 +537,20 @@ fn ensure_mutable(folder: &StoredFolder) -> Result<(), FolderError> {
     Ok(())
 }
 
+/// The folder's lowercased type, empty when it has none.
+pub async fn lowercase_type<'e, E>(
+    executor: E,
+    folder_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query_scalar("SELECT LOWER(COALESCE(folder_type, '')) FROM folders WHERE id = ?")
+        .bind(folder_id)
+        .fetch_optional(executor)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};

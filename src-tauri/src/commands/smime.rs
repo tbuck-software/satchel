@@ -501,11 +501,7 @@ pub async fn verify_smime_message(
         let payload = signed_payload.to_vec();
         let message_id = message_id.to_string();
         // Content, replacement keys and trust-origin edits all change this token.
-        let certificates = sqlx::query_as::<_, (String, String)>(
-            "SELECT pem_certificate, trust_origin FROM smime_certificates ORDER BY id",
-        )
-        .fetch_all(pool)
-        .await;
+        let certificates = satchel_core::db::smime::pem_and_trust_origins(pool).await;
         static CACHE: std::sync::LazyLock<
             std::sync::Mutex<
                 super::message_processing::ProcessingCache<

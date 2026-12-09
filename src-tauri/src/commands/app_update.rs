@@ -39,10 +39,7 @@ pub struct AppUpdatePreferences {
 const CHANNEL_SETTING: &str = "updates.channel";
 
 async fn saved_channel(pool: &sqlx::SqlitePool) -> Result<UpdateChannel, sqlx::Error> {
-    let saved: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(CHANNEL_SETTING)
-        .fetch_optional(pool)
-        .await?;
+    let saved = satchel_core::db::app_settings::get(pool, CHANNEL_SETTING).await?;
     Ok(
         match saved.as_deref().or(option_env!("SATCHEL_RELEASE_CHANNEL")) {
             Some("nightly") => UpdateChannel::Nightly,
@@ -53,16 +50,13 @@ async fn saved_channel(pool: &sqlx::SqlitePool) -> Result<UpdateChannel, sqlx::E
 
 #[cfg(desktop)]
 async fn save_channel(pool: &sqlx::SqlitePool, channel: UpdateChannel) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    satchel_core::db::app_settings::set(
+        pool,
+        CHANNEL_SETTING,
+        channel.as_str(),
+        &chrono::Utc::now().to_rfc3339(),
     )
-    .bind(CHANNEL_SETTING)
-    .bind(channel.as_str())
-    .bind(chrono::Utc::now().to_rfc3339())
-    .execute(pool)
-    .await?;
-    Ok(())
+    .await
 }
 
 fn updates_supported(app: &tauri::AppHandle) -> bool {

@@ -442,9 +442,7 @@ impl<'a> AccountRepository<'a> {
     }
 
     pub async fn primary_email(&self, account_id: &str) -> Result<Option<String>, AccountError> {
-        sqlx::query_scalar("SELECT email FROM accounts WHERE id = ? LIMIT 1")
-            .bind(account_id)
-            .fetch_optional(self.pool)
+        primary_email(self.pool, account_id)
             .await
             .map_err(Into::into)
     }
@@ -3416,4 +3414,80 @@ mod tests {
         assert!(out["smtp"].get("security").is_none());
         assert!(out["imap"].get("smtp_security").is_none());
     }
+}
+
+/// The account's own address.
+pub async fn primary_email<'e, E>(
+    executor: E,
+    account_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_scalar("SELECT email FROM accounts WHERE id = ? LIMIT 1")
+        .bind(account_id)
+        .fetch_optional(executor)
+        .await
+}
+
+/// An active account's stored (encrypted) configuration.
+#[derive(Debug, FromRow)]
+pub struct StoredAccountConfig {
+    pub id: String,
+    pub email: String,
+    pub config: String,
+}
+
+/// The active account, or `RowNotFound`.
+pub async fn active_account_config<'e, E>(
+    executor: E,
+    account_id: &str,
+) -> Result<StoredAccountConfig, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as("SELECT id, email, config FROM accounts WHERE id = ? AND is_active = 1 LIMIT 1")
+        .bind(account_id)
+        .fetch_one(executor)
+        .await
+}
+
+/// The active account `account_id` names, or every active one.
+pub async fn active_account_configs<'e, E>(
+    executor: E,
+    account_id: Option<&str>,
+) -> Result<Vec<StoredAccountConfig>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    match account_id {
+        Some(account_id) => {
+            sqlx::query_as("SELECT id, email, config FROM accounts WHERE id = ? AND is_active = 1")
+                .bind(account_id)
+                .fetch_all(executor)
+                .await
+        }
+        None => {
+            sqlx::query_as("SELECT id, email, config FROM accounts WHERE is_active = 1")
+                .fetch_all(executor)
+                .await
+        }
+    }
+}
+
+/// `(provider, email, stored config)` of an active IMAP or POP3 account.
+pub async fn active_mail_account<'e, E>(
+    executor: E,
+    account_id: &str,
+) -> Result<Option<(String, String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as(
+        "SELECT provider, email, config FROM accounts
+         WHERE id = ? AND provider IN ('imap', 'pop3') AND is_active = 1",
+    )
+    .bind(account_id)
+    .fetch_optional(executor)
+    .await
 }

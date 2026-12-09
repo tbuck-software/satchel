@@ -109,7 +109,7 @@ pub struct TrayPreferencesDto {
     pub autostart_enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/tray/"))]
 pub struct TrayThreadDto {
@@ -119,6 +119,19 @@ pub struct TrayThreadDto {
     pub subject: String,
     pub received_at: String,
     pub is_unread: bool,
+}
+
+impl From<satchel_core::db::tray::TrayThreadRow> for TrayThreadDto {
+    fn from(row: satchel_core::db::tray::TrayThreadRow) -> Self {
+        Self {
+            id: row.id,
+            sender_name: row.sender_name,
+            sender_address: row.sender_address,
+            subject: row.subject,
+            received_at: row.received_at,
+            is_unread: row.is_unread,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -465,39 +478,13 @@ fn err_str<E: std::fmt::Display>(err: E) -> String {
 /// conversation must not contribute to the app badge. Likewise, IMAP folders
 /// below `INBOX.*` are regular folders, not the primary inbox.
 pub async fn open_unread_count(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        &format!("SELECT COUNT(1)
-         FROM threads
-         WHERE workflow_state = 'inbox'
-           AND unread_count > 0
-           AND COALESCE(is_muted, 0) = 0
-           AND {}
-           AND EXISTS (
-             SELECT 1
-             FROM messages inbox_messages
-             JOIN folders inbox_folders ON inbox_folders.id = inbox_messages.folder_id
-             WHERE inbox_messages.thread_id = threads.id
-               AND inbox_messages.is_read = 0
-               AND (
-                 LOWER(TRIM(inbox_folders.name)) = 'inbox'
-                 OR (
-                   LOWER(inbox_folders.folder_type) = 'inbox'
-                   AND LOWER(TRIM(COALESCE(inbox_folders.full_path, inbox_folders.name))) NOT LIKE 'inbox.%'
-                   AND LOWER(TRIM(COALESCE(inbox_folders.full_path, inbox_folders.name))) NOT LIKE 'inbox/%'
-                 )
-               )
-           )", crate::db::account_visibility::visible_account_sql("threads.account_id")),
-    )
-    .fetch_one(pool)
-    .await
+    satchel_core::db::tray::open_unread_count(pool).await
 }
 
 /// Restore the unseen thread ids before the tray is installed. The list is
 /// intentionally tiny: it is an attention cursor, not another inbox index.
 pub async fn load_pending_thread_ids(pool: &SqlitePool) -> Vec<String> {
-    let raw = sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
-        .bind(PENDING_SETTING)
-        .fetch_optional(pool)
+    let raw = satchel_core::db::app_settings::get(pool, PENDING_SETTING)
         .await
         .ok()
         .flatten();
@@ -519,14 +506,9 @@ pub async fn mark_new_mail(app: &AppHandle, pool: &SqlitePool, thread_id: &str) 
     if thread_id.trim().is_empty() || thread_id.len() > 512 || user_is_viewing_satchel(app) {
         return;
     }
-    let visible: bool = sqlx::query_scalar(&format!(
-        "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ? AND {})",
-        crate::db::account_visibility::visible_account_sql("threads.account_id")
-    ))
-    .bind(thread_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false);
+    let visible = satchel_core::db::tray::thread_is_visible(pool, thread_id)
+        .await
+        .unwrap_or(false);
     if !visible {
         return;
     }
@@ -544,13 +526,10 @@ async fn visible_pending_thread_ids(
     pool: &SqlitePool,
     ids: &[String],
 ) -> Result<Vec<String>, String> {
-    sqlx::query_scalar(&format!(
-        "SELECT threads.id FROM json_each(?) pending JOIN threads ON threads.id = pending.value
-         WHERE {} ORDER BY CAST(pending.key AS INTEGER)",
-        crate::db::account_visibility::visible_account_sql("threads.account_id")
-    ))
-    .bind(serde_json::to_string(ids).map_err(|error| error.to_string())?)
-    .fetch_all(pool)
+    satchel_core::db::tray::visible_thread_ids(
+        pool,
+        &serde_json::to_string(ids).map_err(|error| error.to_string())?,
+    )
     .await
     .map_err(|error| error.to_string())
 }
@@ -655,30 +634,11 @@ async fn load_tray_threads(
 ) -> Result<Vec<TrayThreadDto>, String> {
     let mut rows = Vec::new();
     for thread_id in thread_ids {
-        let row = sqlx::query_as::<_, TrayThreadDto>(
-            &format!("SELECT
-                threads.id,
-                COALESCE(NULLIF(TRIM(latest.from_name), ''), NULLIF(TRIM(latest.from_address), ''), '') AS sender_name,
-                COALESCE(latest.from_address, '') AS sender_address,
-                COALESCE(NULLIF(TRIM(threads.subject), ''), '') AS subject,
-                threads.last_message_date AS received_at,
-                threads.unread_count > 0 AS is_unread
-             FROM threads
-             LEFT JOIN messages latest ON latest.id = (
-                 SELECT messages.id
-                 FROM messages
-                 WHERE messages.thread_id = threads.id
-                 ORDER BY messages.date DESC, messages.id DESC
-                 LIMIT 1
-             )
-             WHERE threads.id = ? AND {}", crate::db::account_visibility::visible_account_sql("threads.account_id")),
-        )
-        .bind(thread_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|err| err.to_string())?;
+        let row = satchel_core::db::tray::tray_thread(pool, thread_id)
+            .await
+            .map_err(|err| err.to_string())?;
         if let Some(row) = row {
-            rows.push(row);
+            rows.push(row.into());
         }
     }
     Ok(rows)
@@ -859,12 +819,9 @@ pub async fn act_on_tray_thread(app: AppHandle, input: TrayThreadActionInput) ->
     }
 
     let pool = app.state::<SqlitePool>();
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = ?")
-            .bind(thread_id)
-            .fetch_optional(pool.inner())
-            .await
-            .map_err(CommandError::unexpected)?;
+    let current = satchel_core::db::tray::workflow_state(pool.inner(), thread_id)
+        .await
+        .map_err(CommandError::unexpected)?;
     let from = current
         .as_deref()
         .and_then(WorkflowState::from_db_value)
@@ -1020,9 +977,7 @@ pub async fn set_start_minimized(
 }
 
 async fn read_bool(pool: &SqlitePool, key: &str) -> Option<bool> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
+    satchel_core::db::app_settings::get(pool, key)
         .await
         .ok()
         .flatten()
@@ -1035,16 +990,9 @@ async fn read_bool(pool: &SqlitePool, key: &str) -> Option<bool> {
 }
 
 async fn write_setting(pool: &SqlitePool, key: &str, value: &str, now: &str) -> Result<(), String> {
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-    )
-    .bind(key)
-    .bind(value)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    satchel_core::db::app_settings::set(pool, key, value, now)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(())
 }
 

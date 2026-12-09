@@ -110,35 +110,14 @@ fn dedupe(ids: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-#[derive(sqlx::FromRow)]
-struct EmlMessage {
-    subject: Option<String>,
-    #[sqlx(flatten)]
-    reference: ContentReference,
-}
-
-const EML_MESSAGE_COLUMNS: &str = "SELECT m.subject, m.id AS message_id, m.account_id,
-     m.folder_id, m.remote_id, m.remote_uidvalidity, m.created_at, a.provider,
-     COALESCE(f.remote_id, f.full_path) AS source_folder, f.uidvalidity AS folder_uidvalidity
-     FROM messages m JOIN accounts a ON a.id = m.account_id
-     LEFT JOIN folders f ON f.id = m.folder_id";
+use satchel_core::db::remote_content::EmlMessage;
 
 async fn eml_message(
     pool: &SqlitePool,
     target: EmlTarget,
     id: &str,
 ) -> Result<Option<EmlMessage>, sqlx::Error> {
-    let filter = match target {
-        EmlTarget::Thread => {
-            "WHERE m.thread_id = ? AND COALESCE(m.is_draft, 0) = 0
-             ORDER BY m.date DESC, m.id DESC
-             LIMIT 1"
-        }
-        EmlTarget::Message => "WHERE m.id = ? AND COALESCE(m.is_draft, 0) = 0",
-    };
-    sqlx::query_as(&format!("{EML_MESSAGE_COLUMNS} {filter}"))
-        .bind(id)
-        .fetch_optional(pool)
+    satchel_core::db::remote_content::eml_message(pool, matches!(target, EmlTarget::Thread), id)
         .await
 }
 

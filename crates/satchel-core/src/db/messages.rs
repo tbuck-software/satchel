@@ -1063,6 +1063,307 @@ fn log_perf(operation: &str, started_at: Instant, detail: String) {
     );
 }
 
+/// `(message id, thread id)` of the account's message with this provider id.
+pub async fn id_and_thread_by_remote_id<'e, E>(
+    executor: E,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<Option<(String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT id, thread_id FROM messages WHERE account_id = ? AND remote_id = ? LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(remote_id)
+    .fetch_optional(executor)
+    .await
+}
+
+/// Subject of the account's message, `None` when missing or without one.
+pub async fn subject_in_account<'e, E>(
+    executor: E,
+    message_id: Option<&str>,
+    account_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let subject: Option<Option<String>> =
+        sqlx::query_scalar("SELECT subject FROM messages WHERE id = ? AND account_id = ?")
+            .bind(message_id)
+            .bind(account_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(subject.flatten())
+}
+
+/// Subject of the thread, `None` when missing or without one.
+pub async fn thread_subject<'e, E>(
+    executor: E,
+    thread_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let subject: Option<Option<String>> =
+        sqlx::query_scalar("SELECT subject FROM threads WHERE id = ?")
+            .bind(thread_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(subject.flatten())
+}
+
+/// Subject of the newest message a provider reference names. A `None` folder
+/// or UIDVALIDITY matches any.
+pub async fn subject_by_remote_ref<'e, E>(
+    executor: E,
+    account_id: &str,
+    remote_id: &str,
+    source_folder: Option<&str>,
+    source_uidvalidity: Option<u32>,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let subject: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT m.subject FROM messages m LEFT JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+         WHERE m.account_id = ? AND m.remote_id = ?
+           AND (? IS NULL OR COALESCE(f.remote_id, f.full_path) = ?)
+           AND (? IS NULL OR m.remote_uidvalidity = ?)
+         ORDER BY m.date DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(remote_id)
+    .bind(source_folder)
+    .bind(source_folder)
+    .bind(source_uidvalidity)
+    .bind(source_uidvalidity)
+    .fetch_optional(executor)
+    .await?;
+    Ok(subject.flatten())
+}
+
+/// What loading a message body on demand needs from the row and its account.
+#[derive(Debug, FromRow)]
+pub struct BodyTarget {
+    pub remote_id: Option<String>,
+    pub remote_uidvalidity: Option<i64>,
+    pub body_text: Option<String>,
+    pub body_html: Option<String>,
+    pub provider: String,
+    pub account_id: String,
+    pub config: String,
+}
+
+pub async fn body_target<'e, E>(
+    executor: E,
+    message_id: &str,
+) -> Result<Option<BodyTarget>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as(
+        "SELECT m.remote_id, m.remote_uidvalidity,
+                m.body_text, m.body_html, a.provider, a.id AS account_id, a.config
+         FROM messages m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.id = ? LIMIT 1",
+    )
+    .bind(message_id)
+    .fetch_optional(executor)
+    .await
+}
+
+/// Store a body fetched on demand. The signature bundle is not refetched with
+/// it, so the signed-binding mark goes.
+pub async fn store_loaded_body(
+    conn: &mut sqlx::SqliteConnection,
+    message_id: &str,
+    body_text: &str,
+    body_html: Option<&str>,
+    original_body_html: Option<&str>,
+    now: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE messages
+         SET body_text = ?, body_html = ?, original_body_html = ?, updated_at = ?,
+             trust_metadata = CASE WHEN json_valid(trust_metadata)
+                 THEN json_set(trust_metadata, '$.signed_binding', json('false'))
+                 ELSE trust_metadata END
+         WHERE id = ?",
+    )
+    .bind(body_text)
+    .bind(body_html)
+    .bind(original_body_html)
+    .bind(now)
+    .bind(message_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The message's raw source as stored, `None` when it kept none.
+pub async fn original_source<'e, E>(
+    executor: E,
+    message_id: &str,
+) -> Result<Option<Vec<u8>>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let source: Option<Option<Vec<u8>>> =
+        sqlx::query_scalar("SELECT original_source FROM messages WHERE id = ?")
+            .bind(message_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(source.flatten())
+}
+
+/// What fetching a message's source from the provider needs; `config` is
+/// still sealed.
+#[derive(Debug, FromRow)]
+pub struct RemoteSourceTarget {
+    pub message_id_header: Option<String>,
+    pub remote_id: Option<String>,
+    pub account_email: String,
+    pub provider: String,
+    pub account_id: String,
+    pub config: String,
+}
+
+pub async fn remote_source_target<'e, E>(
+    executor: E,
+    message_id: &str,
+) -> Result<Option<RemoteSourceTarget>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as(
+        "SELECT m.message_id_header, m.remote_id,
+                a.email AS account_email, a.provider, a.id AS account_id, a.config
+         FROM messages m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.id = ? LIMIT 1",
+    )
+    .bind(message_id)
+    .fetch_optional(executor)
+    .await
+}
+
+/// `(account id, provider, sealed config)` of the message's account.
+pub async fn account_of_message(
+    conn: &mut sqlx::SqliteConnection,
+    message_id: &str,
+) -> Result<(String, String, String), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT a.id, a.provider, a.config FROM accounts a
+         JOIN messages m ON m.account_id = a.id WHERE m.id = ?",
+    )
+    .bind(message_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// What ingestion decided about a message's authentication.
+#[derive(Debug, Default, FromRow)]
+pub struct StoredAuthentication {
+    pub auth_spf: Option<String>,
+    pub auth_dkim: Option<String>,
+    pub auth_dmarc: Option<String>,
+    /// Ingestion wrote its trust record, so an empty verdict means "judged
+    /// and untrusted", not "never judged".
+    pub trust_recorded: bool,
+}
+
+impl StoredAuthentication {
+    /// Whether a verdict, or the lack of one, was settled when the mail arrived.
+    pub fn settled(&self) -> bool {
+        self.trust_recorded
+            || self.auth_spf.is_some()
+            || self.auth_dkim.is_some()
+            || self.auth_dmarc.is_some()
+    }
+}
+
+pub async fn stored_authentication(
+    conn: &mut sqlx::SqliteConnection,
+    message_id: &str,
+) -> Result<StoredAuthentication, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT auth_spf, auth_dkim, auth_dmarc, trust_metadata IS NOT NULL AS trust_recorded
+         FROM messages WHERE id = ?",
+    )
+    .bind(message_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// What a re-read raw source writes back onto the message row.
+pub struct RawMetadata<'a> {
+    pub original_source: &'a [u8],
+    pub raw_headers: Option<&'a str>,
+    pub list_id: Option<String>,
+    pub raw_size: i64,
+    pub smime_encrypted: Option<&'a [u8]>,
+    pub smime_signed: Option<&'a [u8]>,
+    pub pgp_signed: Option<&'a [u8]>,
+    pub trust_metadata: &'a str,
+    /// The body is replaced only for root-signed mail.
+    pub replace_body: bool,
+    pub body_text: Option<&'a str>,
+    pub body_html: Option<&'a str>,
+    pub auth_spf: Option<&'a str>,
+    pub auth_dkim: Option<&'a str>,
+    pub auth_dmarc: Option<&'a str>,
+    pub now: &'a str,
+}
+
+pub async fn store_raw_metadata(
+    conn: &mut sqlx::SqliteConnection,
+    message_id: &str,
+    update: &RawMetadata<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE messages
+         SET original_source = ?,
+             raw_headers = COALESCE(?, raw_headers),
+             list_id = COALESCE(?, list_id),
+             raw_size = ?,
+             smime_encrypted = ?,
+             smime_signed = ?,
+             pgp_signed = ?,
+             trust_metadata = ?,
+             body_text = CASE WHEN ? THEN ? ELSE body_text END,
+             body_html = CASE WHEN ? THEN ? ELSE body_html END,
+             auth_spf = ?,
+             auth_dkim = ?,
+             auth_dmarc = ?,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(update.original_source)
+    .bind(update.raw_headers)
+    .bind(&update.list_id)
+    .bind(update.raw_size)
+    .bind(update.smime_encrypted)
+    .bind(update.smime_signed)
+    .bind(update.pgp_signed)
+    .bind(update.trust_metadata)
+    .bind(update.replace_body)
+    .bind(update.body_text)
+    .bind(update.replace_body)
+    .bind(update.body_html)
+    .bind(update.auth_spf)
+    .bind(update.auth_dkim)
+    .bind(update.auth_dmarc)
+    .bind(update.now)
+    .bind(message_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::search_pred::{like_pattern, parse_search_date, parse_search_size};

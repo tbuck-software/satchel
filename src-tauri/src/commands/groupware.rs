@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use sqlx::{FromRow, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::commands::error::{CommandError, CommandResult};
 use crate::providers::dav::{self, GroupwareSyncSummary};
@@ -20,12 +20,7 @@ pub struct ConfigureGroupwareInput {
 }
 satchel_core::impl_redacted_debug!(ConfigureGroupwareInput { account_id, username, caldav_server, carddav_server; secret: password });
 
-#[derive(Debug, FromRow)]
-struct GroupwareAccountRow {
-    id: String,
-    email: String,
-    config: String,
-}
+use satchel_core::db::accounts::StoredAccountConfig as GroupwareAccountRow;
 
 #[tauri::command]
 pub async fn configure_groupware(
@@ -74,21 +69,10 @@ pub async fn sync_groupware(
     pool: tauri::State<'_, SqlitePool>,
     account_id: Option<String>,
 ) -> CommandResult<GroupwareSyncSummary> {
-    let accounts = match account_id {
-        Some(account_id) => sqlx::query_as::<_, GroupwareAccountRow>(
-            "SELECT id, email, config FROM accounts WHERE id = ? AND is_active = 1",
-        )
-        .bind(account_id)
-        .fetch_all(pool.inner())
-        .await
-        .map_err(|err| err.to_string())?,
-        None => sqlx::query_as::<_, GroupwareAccountRow>(
-            "SELECT id, email, config FROM accounts WHERE is_active = 1",
-        )
-        .fetch_all(pool.inner())
-        .await
-        .map_err(|err| err.to_string())?,
-    };
+    let accounts =
+        satchel_core::db::accounts::active_account_configs(pool.inner(), account_id.as_deref())
+            .await
+            .map_err(|err| err.to_string())?;
 
     let total = crate::sync::calendar_reminders::reconciled(
         pool.inner(),

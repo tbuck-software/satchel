@@ -93,16 +93,6 @@ impl ShownDecryptedParts {
     }
 }
 
-#[derive(FromRow)]
-struct AttachmentListingRow {
-    #[sqlx(flatten)]
-    attachment: AttachmentDto,
-    provider: String,
-    remote_id: Option<String>,
-    remote_uidvalidity: Option<i64>,
-    decrypted_beside_root_signature: bool,
-}
-
 pub(super) async fn attachments_for_messages(
     pool: &SqlitePool,
     message_ids: &[String],
@@ -113,37 +103,21 @@ pub(super) async fn attachments_for_messages(
     }
     let mut rows = Vec::new();
     for chunk in message_ids.chunks(MAX_ATTACHMENT_LISTING_IDS) {
-        let mut query = sqlx::QueryBuilder::new(format!(
-            "SELECT a.id, a.message_id, a.filename, a.content_type, a.size, a.content_id, a.is_inline, a.cached_path,
-                    acc.provider, m.remote_id, m.remote_uidvalidity,
-                    {} AS decrypted_beside_root_signature
-             FROM attachments a JOIN messages m ON m.id = a.message_id
-             JOIN accounts acc ON acc.id = m.account_id WHERE a.message_id IN (",
-            satchel_core::db::signed_attachments::DECRYPTED_BESIDE_ROOT_SIGNATURE
-        ));
-        let mut ids = query.separated(", ");
-        for id in chunk {
-            ids.push_bind(id);
-        }
-        // Beside a root signature, rows from older listing rules may name
-        // parts from outside the signed entity; they wait for their rebuild.
-        // `id` breaks filename ties: the renderer resolves `cid:` references
-        // and checks decryption provenance by position.
-        query.push(format!(
-            ") AND NOT {} ORDER BY a.message_id, a.filename, a.id",
-            satchel_core::db::signed_attachments::HIDDEN_BESIDE_ROOT_SIGNATURE
-        ));
-        rows.extend(
-            query
-                .build_query_as::<AttachmentListingRow>()
-                .fetch_all(pool)
-                .await?,
-        );
+        rows.extend(satchel_core::db::attachments::listing_rows(pool, chunk).await?);
     }
     let rows = rows
         .into_iter()
         .filter_map(|listing| {
-            let mut row = listing.attachment;
+            let mut row = AttachmentDto {
+                id: listing.id,
+                message_id: listing.message_id,
+                filename: listing.filename,
+                content_type: listing.content_type,
+                size: listing.size,
+                content_id: listing.content_id,
+                is_inline: listing.is_inline,
+                cached_path: listing.cached_path,
+            };
             let cache_id = attachment_cache_id(
                 &listing.provider,
                 listing.remote_id.as_deref(),
@@ -339,22 +313,6 @@ async fn download_prepared_attachment(
     })
 }
 
-#[derive(FromRow)]
-struct AttachmentTarget {
-    id: String,
-    filename: Option<String>,
-    mime: String,
-    cached_path: Option<String>,
-    account_id: String,
-    provider_kind: String,
-    config: String,
-    remote_part_id: Option<String>,
-    account_email: String,
-    message_id: String,
-    content_base64: Option<String>,
-    size: Option<i64>,
-}
-
 pub async fn prepare_attachment_inner(
     app: &AppHandle,
     pool: &SqlitePool,
@@ -398,28 +356,16 @@ async fn prepare_within(
     input: DownloadAttachmentInput,
     max_remote_bytes: Option<u64>,
 ) -> Result<Option<ReferencedAttachment>, String> {
-    let message_id: String = sqlx::query_scalar("SELECT message_id FROM attachments WHERE id = ?")
-        .bind(&input.attachment_id)
-        .fetch_optional(pool)
+    let message_id = satchel_core::db::attachments::message_id(pool, &input.attachment_id)
         .await
         .map_err(|err| err.to_string())?
         .ok_or_else(|| "backend.errors.messageNotAvailableLocally".to_string())?;
     let reference = ContentReference::load(pool, &message_id).await?;
     reference.validate_cached_read()?;
-    let row: Option<AttachmentTarget> = sqlx::query_as(
-        "SELECT a.id, a.filename, a.content_type AS mime, a.cached_path, m.account_id,
-                acc.provider AS provider_kind, acc.config, a.remote_part_id,
-                acc.email AS account_email, m.id AS message_id, a.content_base64, a.size
-         FROM attachments a
-         JOIN messages m ON m.id = a.message_id
-         JOIN accounts acc ON acc.id = m.account_id
-         WHERE a.id = ?",
-    )
-    .bind(&input.attachment_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())?;
-    let Some(AttachmentTarget {
+    let row = satchel_core::db::attachments::target(pool, &input.attachment_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let Some(satchel_core::db::attachments::AttachmentTarget {
         id,
         filename,
         mime,
@@ -478,12 +424,9 @@ async fn prepare_within(
         return Err("backend.errors.decryptedAttachmentUnavailable".into());
     } else if message_id.starts_with("m-import-") {
         let part_id = remote_part_id.ok_or("backend.errors.messageNotAvailableLocally")?;
-        let source: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT original_source FROM messages WHERE id = ?")
-                .bind(&message_id)
-                .fetch_one(pool)
-                .await
-                .map_err(|error| error.to_string())?;
+        let source = satchel_core::db::attachments::original_source(pool, &message_id)
+            .await
+            .map_err(|error| error.to_string())?;
         let source = source.ok_or("backend.errors.messageNotAvailableLocally")?;
         tokio::task::spawn_blocking(move || imported_attachment(&source, &part_id))
             .await
@@ -553,17 +496,9 @@ async fn prepare_within(
     let size = i64::try_from(fetched.bytes.len()).unwrap_or(i64::MAX);
     let mut tx = reference.begin_write(pool).await?;
     set_attachment_cache(&mut tx, &id, &message_id, &path_string, size).await?;
-    sqlx::query(
-        "UPDATE attachments
-         SET filename = ?, content_type = ?
-         WHERE id = ?",
-    )
-    .bind(&final_filename)
-    .bind(&mime_type)
-    .bind(&id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| err.to_string())?;
+    satchel_core::db::attachments::set_name_and_type(&mut tx, &id, &final_filename, &mime_type)
+        .await
+        .map_err(|err| err.to_string())?;
 
     tx.commit().await.map_err(|err| err.to_string())?;
 
@@ -607,17 +542,10 @@ pub(crate) async fn set_attachment_cache(
     path: &str,
     size: i64,
 ) -> Result<(), String> {
-    let result = sqlx::query(
-        "UPDATE attachments SET cached_path = ?, size = ? WHERE id = ? AND message_id = ?",
-    )
-    .bind(path)
-    .bind(size)
-    .bind(id)
-    .bind(message_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|err| err.to_string())?;
-    if result.rows_affected() != 1 {
+    let changed = satchel_core::db::attachments::set_cache(tx, id, message_id, path, size)
+        .await
+        .map_err(|err| err.to_string())?;
+    if changed != 1 {
         return Err("backend.errors.messageNotAvailableLocally".into());
     }
     Ok(())

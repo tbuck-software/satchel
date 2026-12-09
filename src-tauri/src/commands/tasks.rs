@@ -188,16 +188,11 @@ pub async fn create_task(
 ) -> CommandResult<TaskRecord> {
     let fields = validate(input.fields.into())?;
     let message_id = match input.thread_id.as_deref() {
-        Some(thread_id) => sqlx::query_scalar::<_, Option<String>>(
-            "SELECT message_id_header FROM messages
-             WHERE thread_id = ? AND message_id_header IS NOT NULL
-             ORDER BY date DESC LIMIT 1",
-        )
-        .bind(thread_id)
-        .fetch_optional(pool.inner())
-        .await
-        .map_err(TaskError::from)?
-        .flatten(),
+        Some(thread_id) => {
+            satchel_core::db::tasks::latest_message_id_header(pool.inner(), thread_id)
+                .await
+                .map_err(TaskError::from)?
+        }
         None => None,
     };
     let task = TaskRepository::new(pool.inner())
@@ -331,14 +326,10 @@ pub async fn sync_tasks(
     let options = sync::SyncOptions {
         manual: manual.unwrap_or(false),
     };
-    let accounts = sqlx::query_as::<_, (String, String)>(
-        "SELECT id, email FROM accounts WHERE is_active = 1 AND (? IS NULL OR id = ?)",
-    )
-    .bind(account_id.as_deref())
-    .bind(account_id.as_deref())
-    .fetch_all(pool.inner())
-    .await
-    .map_err(TaskError::from)?;
+    let accounts =
+        satchel_core::db::tasks::active_account_emails(pool.inner(), account_id.as_deref())
+            .await
+            .map_err(TaskError::from)?;
     let mut result = TasksSyncResult::default();
     for (account_id, email) in accounts {
         let remote = match account_remote(pool.inner(), &account_id).await {

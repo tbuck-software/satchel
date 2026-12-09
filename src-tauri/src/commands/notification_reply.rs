@@ -14,6 +14,7 @@
 #![allow(dead_code)]
 
 use satchel_core::db::chats::{ChatRepository, ChatThread};
+use satchel_core::db::reply_context::{self as store, FoundListHeaders, ListHeaderTarget};
 use satchel_core::drafts::DraftInput;
 use sqlx::SqlitePool;
 use tauri::AppHandle;
@@ -107,23 +108,11 @@ pub(crate) async fn message_list_status(
     pool: &SqlitePool,
     message_id: &str,
 ) -> Result<ListStatus, String> {
-    let (list_id, unsubscribe, headers, provider_size, headers_seen, provider): (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<i64>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT list_id, list_unsubscribe, raw_headers, provider_size, list_headers_seen,
-                (SELECT provider FROM accounts WHERE accounts.id = messages.account_id)
-         FROM messages WHERE id = ?",
-    )
-    .bind(message_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load list status: {error}"))?
-    .ok_or_else(|| "message is gone".to_string())?;
+    let (list_id, unsubscribe, headers, provider_size, headers_seen, provider) =
+        store::list_columns(pool, message_id)
+            .await
+            .map_err(|error| format!("load list status: {error}"))?
+            .ok_or_else(|| "message is gone".to_string())?;
     let header_list_id = headers
         .as_deref()
         .and_then(satchel_core::providers::traits::list_id_from_headers);
@@ -194,20 +183,9 @@ where
         Output = Result<Option<crate::providers::outlook::AnnouncementHeaders>, String>,
     >,
 {
-    let target: Option<LookupTarget> = sqlx::query_as(
-        "SELECT a.id AS account_id, a.config, m.remote_id, m.from_address, m.date,
-                m.received_at, COALESCE(f.folder_type, '') AS folder_type,
-                COALESCE(m.is_draft, 0) = 0
-                  AND LOWER(TRIM(m.from_address)) <> LOWER(TRIM(a.email)) AS from_a_peer
-         FROM messages m JOIN accounts a ON a.id = m.account_id
-         LEFT JOIN folders f ON f.id = m.folder_id
-         WHERE m.id = ? AND a.provider = 'outlook' AND a.kind = 'email'
-           AND m.remote_id IS NOT NULL AND m.list_id IS NULL AND m.list_headers_seen IS NULL",
-    )
-    .bind(message_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load list header target: {error}"))?;
+    let target: Option<ListHeaderTarget> = store::outlook_list_header_target(pool, message_id)
+        .await
+        .map_err(|error| format!("load list header target: {error}"))?;
     let Some(target) = target else {
         return Ok(());
     };
@@ -225,25 +203,19 @@ where
     let store = |error: sqlx::Error| format!("store list headers: {error}");
     // One transaction: the headers count as seen only once their key is in.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(store)?;
-    sqlx::query(
-        "UPDATE messages SET list_headers_seen = 1, list_id = ?,
-                list_unsubscribe = COALESCE(?, list_unsubscribe),
-                provider_size = COALESCE(?, provider_size),
-                from_mailbox_count = ?,
-                chat_version = COALESCE(?, chat_version),
-                chat_group_id = COALESCE(?, chat_group_id),
-                chat_group_name = COALESCE(?, chat_group_name)
-         WHERE id = ?",
+    store::store_list_headers(
+        &mut tx,
+        message_id,
+        &FoundListHeaders {
+            list_id: found.list_id.as_deref(),
+            list_unsubscribe: found.list_unsubscribe.as_deref(),
+            size: found.size,
+            from_mailbox_count: found.from_mailbox_count,
+            chat_version: chat.map(|chat| chat.version.as_str()),
+            chat_group_id: chat.and_then(|chat| chat.group_id.as_deref()),
+            chat_group_name: chat.and_then(|chat| chat.group_name.as_deref()),
+        },
     )
-    .bind(found.list_id)
-    .bind(found.list_unsubscribe)
-    .bind(found.size)
-    .bind(found.from_mailbox_count)
-    .bind(chat.map(|chat| chat.version.as_str()))
-    .bind(chat.and_then(|chat| chat.group_id.as_deref()))
-    .bind(chat.and_then(|chat| chat.group_name.as_deref()))
-    .bind(message_id)
-    .execute(&mut *tx)
     .await
     .map_err(store)?;
     if target.from_a_peer {
@@ -264,19 +236,6 @@ where
     }
     tx.commit().await.map_err(store)?;
     Ok(())
-}
-
-#[derive(sqlx::FromRow)]
-struct LookupTarget {
-    account_id: String,
-    config: String,
-    remote_id: String,
-    from_address: String,
-    date: String,
-    received_at: Option<String>,
-    folder_type: String,
-    /// Incoming from someone else: its key may be kept.
-    from_a_peer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,26 +277,11 @@ struct ChatSend {
     encrypts: bool,
 }
 
-#[derive(sqlx::FromRow)]
-struct TargetRow {
-    account_id: String,
-    thread_id: Option<String>,
-    subject: Option<String>,
-    from_address: String,
-    reply_to: Option<String>,
-    from_mailbox_count: Option<i64>,
-    chat_version: Option<String>,
-}
-
 /// Every address the user owns, across all accounts and aliases.
 async fn own_addresses(pool: &SqlitePool) -> Result<Vec<String>, String> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT LOWER(TRIM(email)) FROM accounts
-         UNION SELECT LOWER(TRIM(email)) FROM account_aliases",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("load own addresses: {error}"))
+    store::own_addresses_lowercased(pool)
+        .await
+        .map_err(|error| format!("load own addresses: {error}"))
 }
 
 /// The address providers store when a message had no usable From
@@ -433,16 +377,10 @@ async fn resolve(
     keys: KeyHost<'_>,
     message_id: &str,
 ) -> Result<Resolved, String> {
-    let row = sqlx::query_as::<_, TargetRow>(
-        "SELECT account_id, thread_id, subject, from_address, reply_to, from_mailbox_count,
-                chat_version
-         FROM messages WHERE id = ? LIMIT 1",
-    )
-    .bind(message_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load reply target: {error}"))?
-    .ok_or_else(|| "reply target message is gone".to_string())?;
+    let row = store::reply_target(pool, message_id)
+        .await
+        .map_err(|error| format!("load reply target: {error}"))?
+        .ok_or_else(|| "reply target message is gone".to_string())?;
     let thread_id = row.thread_id.clone().unwrap_or_default();
     let resolved = |target: Option<String>, safety: Safety| Resolved {
         account_id: row.account_id.clone(),
@@ -454,9 +392,7 @@ async fn resolve(
         chat_send: None,
     };
 
-    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM accounts WHERE id = ?")
-        .bind(&row.account_id)
-        .fetch_optional(pool)
+    let kind = store::account_kind(pool, &row.account_id)
         .await
         .map_err(|error| format!("load account kind: {error}"))?;
     if kind.as_deref() != Some("email") {
@@ -767,16 +703,15 @@ pub(crate) async fn keep_unsent(
             let store = |error: sqlx::Error| format!("keep chat reply: {error}");
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(store)?;
             if let Some(key) = key {
-                let claimed = sqlx::query(
-                    "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                let claimed = satchel_core::db::app_settings::insert_if_absent(
+                    &mut *tx,
+                    &key,
+                    &format!("{DRAFT_CLAIM}{id}"),
+                    &chrono::Utc::now().to_rfc3339(),
                 )
-                .bind(key)
-                .bind(format!("{DRAFT_CLAIM}{id}"))
-                .bind(chrono::Utc::now().to_rfc3339())
-                .execute(&mut *tx)
                 .await
                 .map_err(store)?;
-                if claimed.rows_affected() == 0 {
+                if !claimed {
                     return Ok(());
                 }
             }
@@ -837,41 +772,29 @@ pub(crate) async fn fallback_draft(
     if body.is_empty() {
         return Err("reply is empty".into());
     }
-    let message: Option<(String, Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT account_id, thread_id, subject FROM messages WHERE id = ?")
-            .bind(&binding.message_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("load reply message: {error}"))?;
+    let message = store::message_account_thread_subject(pool, &binding.message_id)
+        .await
+        .map_err(|error| format!("load reply message: {error}"))?;
     let account_id = match (&binding.account_id, &message) {
         (Some(account), _) => account.clone(),
         (None, Some((account, _, _))) => account.clone(),
-        (None, None) => sqlx::query_scalar("SELECT account_id FROM threads WHERE id = ?")
-            .bind(&binding.thread_id)
-            .fetch_optional(pool)
+        (None, None) => store::thread_account(pool, &binding.thread_id)
             .await
             .map_err(|error| format!("load reply thread: {error}"))?
             .ok_or_else(|| "reply has no account left".to_string())?,
     };
-    let account_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ? AND kind = 'email')")
-            .bind(&account_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|error| format!("load reply account: {error}"))?;
+    let account_exists = store::email_account_exists(pool, &account_id)
+        .await
+        .map_err(|error| format!("load reply account: {error}"))?;
     if !account_exists {
         return Err("the reply's account no longer exists".into());
     }
     let verified = message.as_ref().filter(|(account, thread, _)| {
         *account == account_id && thread.as_deref() == Some(binding.thread_id.as_str())
     });
-    let thread_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ? AND account_id = ?)")
-            .bind(&binding.thread_id)
-            .bind(&account_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|error| format!("load reply thread: {error}"))?;
+    let thread_exists = store::thread_in_account_exists(pool, &binding.thread_id, &account_id)
+        .await
+        .map_err(|error| format!("load reply thread: {error}"))?;
     let subject = crate::email::subject::reply_subject(
         verified
             .and_then(|(_, _, subject)| subject.as_deref())
@@ -903,12 +826,9 @@ pub(crate) async fn settle_unsent(
     thread_id: String,
 ) -> Result<ReplyOutcome, String> {
     if let Some(queued_id) = enqueued {
-        let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM sync_queue WHERE id = ?")
-                .bind(queued_id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| format!("load queued reply: {error}"))?;
+        let status = store::queue_status(pool, &queued_id)
+            .await
+            .map_err(|error| format!("load queued reply: {error}"))?;
         return Ok(match status.as_deref() {
             Some("delivery_unknown") => ReplyOutcome::DeliveryUnknown { thread_id },
             _ => ReplyOutcome::InOutbox { thread_id },
@@ -1031,9 +951,7 @@ fn checked_key(reply_id: &str) -> Result<String, String> {
 }
 
 async fn reply_claim(pool: &SqlitePool, key: &str) -> Result<Option<String>, String> {
-    sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
+    satchel_core::db::app_settings::get(pool, key)
         .await
         .map_err(|error| format!("load reply claim: {error}"))
 }
@@ -1170,24 +1088,16 @@ pub(crate) async fn acknowledge_headless_reply(
     pool: &SqlitePool,
     reply_id: &str,
 ) -> Result<(), String> {
-    sqlx::query("DELETE FROM app_settings WHERE key = ?")
-        .bind(checked_key(reply_id)?)
-        .execute(pool)
+    satchel_core::db::app_settings::delete(pool, &checked_key(reply_id)?)
         .await
-        .map(|_| ())
         .map_err(|error| format!("clear reply claim: {error}"))
 }
 
 /// How long the queued row's undo window still lasts.
 async fn undo_wait(pool: &SqlitePool, queued_id: &str) -> Result<std::time::Duration, String> {
-    let due: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT scheduled_for FROM sync_queue WHERE id = ?",
-    )
-    .bind(queued_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load queued reply: {error}"))?
-    .flatten();
+    let due = store::queue_scheduled_for(pool, queued_id)
+        .await
+        .map_err(|error| format!("load queued reply: {error}"))?;
     let wait = due
         .and_then(|due| chrono::DateTime::parse_from_rfc3339(&due).ok())
         .and_then(|due| {
@@ -1217,9 +1127,7 @@ async fn run_queued_reply(
         async |action: &QueuedAction| execute(action).await,
     )
     .await?;
-    let status: Option<String> = sqlx::query_scalar("SELECT status FROM sync_queue WHERE id = ?")
-        .bind(&queued_id)
-        .fetch_optional(pool)
+    let status = store::queue_status(pool, &queued_id)
         .await
         .map_err(|error| format!("load queued reply: {error}"))?;
     if status.is_none() {
@@ -1261,14 +1169,10 @@ pub(crate) async fn reply_target(
             ..open()
         };
     }
-    let verified: Option<String> =
-        sqlx::query_scalar("SELECT account_id FROM messages WHERE id = ? AND thread_id = ?")
-            .bind(&binding.message_id)
-            .bind(&binding.thread_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
+    let verified = store::message_account_in_thread(pool, &binding.message_id, &binding.thread_id)
+        .await
+        .ok()
+        .flatten();
     match verified {
         Some(account) if binding.account_id.as_deref().is_none_or(|a| a == account) => {
             NotificationTarget {

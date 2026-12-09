@@ -195,24 +195,18 @@ async fn failed_action_subject(
         remote_move_thread_id_from_json, RemoteMutationPayload,
     };
     if action.action_type == ACTION_RULE_FORWARD {
-        return sqlx::query_scalar("SELECT subject FROM messages WHERE id = ? AND account_id = ?")
-            .bind(payload_text(Some(&action.payload), "message_id"))
-            .bind(&action.account_id)
-            .fetch_optional(pool)
-            .await
-            .map(Option::flatten);
+        return satchel_core::db::messages::subject_in_account(
+            pool,
+            payload_text(Some(&action.payload), "message_id").as_deref(),
+            &action.account_id,
+        )
+        .await;
     }
     if action.action_type != "remote_mutation" {
         return Ok(None);
     }
     if let Some(thread_id) = remote_move_thread_id_from_json(&action.payload.to_string()) {
-        return Ok(
-            sqlx::query_scalar("SELECT subject FROM threads WHERE id = ?")
-                .bind(thread_id)
-                .fetch_optional(pool)
-                .await?
-                .flatten(),
-        );
+        return satchel_core::db::messages::thread_subject(pool, &thread_id).await;
     }
     let Ok(payload) = serde_json::from_value::<RemoteMutationPayload>(action.payload.clone())
     else {
@@ -230,22 +224,14 @@ async fn failed_action_subject(
     let Some(reference) = reference else {
         return Ok(None);
     };
-    sqlx::query_scalar(
-        "SELECT m.subject FROM messages m LEFT JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-         WHERE m.account_id = ? AND m.remote_id = ?
-           AND (? IS NULL OR COALESCE(f.remote_id, f.full_path) = ?)
-           AND (? IS NULL OR m.remote_uidvalidity = ?)
-         ORDER BY m.date DESC LIMIT 1",
+    satchel_core::db::messages::subject_by_remote_ref(
+        pool,
+        &action.account_id,
+        &reference.remote_id,
+        reference.source_folder.as_deref(),
+        reference.source_uidvalidity,
     )
-    .bind(&action.account_id)
-    .bind(&reference.remote_id)
-    .bind(&reference.source_folder)
-    .bind(&reference.source_folder)
-    .bind(reference.source_uidvalidity)
-    .bind(reference.source_uidvalidity)
-    .fetch_optional(pool)
     .await
-    .map(Option::flatten)
 }
 
 #[tauri::command]

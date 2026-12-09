@@ -66,13 +66,10 @@ pub(crate) async fn move_threads_to_folder_inner(
 /// The threads this move takes mail out of Spam for, if its target is a
 /// folder where wanted mail lives.
 async fn rescued_from_spam(pool: &SqlitePool, input: &MoveThreadsInput) -> Vec<String> {
-    let target: Option<String> =
-        sqlx::query_scalar("SELECT LOWER(COALESCE(folder_type, '')) FROM folders WHERE id = ?")
-            .bind(&input.target_folder_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
+    let target = satchel_core::db::folders::lowercase_type(pool, &input.target_folder_id)
+        .await
+        .ok()
+        .flatten();
     if target
         .as_deref()
         .is_none_or(|kind| matches!(kind, "spam" | "trash"))

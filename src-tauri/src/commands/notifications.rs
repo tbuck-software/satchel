@@ -70,6 +70,7 @@
 //! dedupe. The burst limit is the only rate limit, and every notifiable
 //! message still gets its own row.
 
+use satchel_core::db::notification_outbox::{self as outbox, DismissalReason};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::AppHandle;
@@ -728,131 +729,36 @@ pub async fn show_mail_notification(
     }
 }
 
-/// One reason the dispatcher can dismiss a claimed-but-not-yet-shown row.
-///
-/// `detail` and `predicate` are SQL fragments evaluated per row. Keeping the
-/// detail in SQL is what makes the Diagnose entry name the folder or the sender
-/// that decided the case instead of repeating the reason code.
-struct DismissalRule<'a> {
-    code: &'static str,
-    detail: &'static str,
-    predicate: &'a str,
+/// The reason code written to the row for each way a banner is dropped.
+fn dismissal_code(kind: DismissalReason) -> &'static str {
+    match kind {
+        DismissalReason::AccountResting => reason::FILTER_ACCOUNT_RESTING,
+        DismissalReason::MessageGone => reason::FILTER_MESSAGE_GONE,
+        DismissalReason::AccountInactive => reason::FILTER_ACCOUNT_INACTIVE,
+        DismissalReason::NotInbox => reason::FILTER_NOT_INBOX,
+        DismissalReason::OwnSent => reason::FILTER_OWN_SENT,
+        DismissalReason::AlreadyRead => reason::FILTER_ALREADY_READ,
+        DismissalReason::MutedThread => reason::FILTER_MUTED_THREAD,
+        DismissalReason::MutedSender => reason::FILTER_MUTED_SENDER,
+        DismissalReason::SpamMoved => reason::FILTER_SPAM_MOVED,
+    }
 }
 
-/// Evaluated in order; the first match owns the row, so the most specific
-/// reason wins. Every later rule only sees rows still `pending`.
-const DISMISSAL_RULES: &[DismissalRule<'static>] = &[
-    DismissalRule {
-        code: reason::FILTER_MESSAGE_GONE,
-        detail: "notification_outbox.message_id",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                WHERE m.id = notification_outbox.message_id)",
-    },
-    DismissalRule {
-        code: reason::FILTER_ACCOUNT_INACTIVE,
-        detail: "(SELECT m.account_id FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                JOIN accounts a ON a.id = m.account_id
-                                WHERE m.id = notification_outbox.message_id
-                                  AND a.is_active = 1)",
-    },
-    DismissalRule {
-        code: reason::FILTER_NOT_INBOX,
-        detail: "(SELECT COALESCE(NULLIF(f.folder_type, ''), f.full_path, m.folder_id)
-                  FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                JOIN folders f ON f.id = m.folder_id
-                                WHERE m.id = notification_outbox.message_id
-                                  AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')",
-    },
-    DismissalRule {
-        code: reason::FILTER_OWN_SENT,
-        detail: "(SELECT CASE WHEN COALESCE(m.is_sent, 0) <> 0 THEN 'is_sent' ELSE 'is_draft' END
-                  FROM messages m WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM messages m
-                            WHERE m.id = notification_outbox.message_id
-                              AND (COALESCE(m.is_sent, 0) <> 0 OR COALESCE(m.is_draft, 0) <> 0))",
-    },
-    DismissalRule {
-        code: reason::FILTER_ALREADY_READ,
-        detail: "(SELECT m.from_address FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM messages m
-                            WHERE m.id = notification_outbox.message_id
-                              AND COALESCE(m.is_read, 0) <> 0)",
-    },
-    DismissalRule {
-        code: reason::FILTER_MUTED_THREAD,
-        detail: "(SELECT m.thread_id FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM messages m
-                            JOIN threads t ON t.id = m.thread_id
-                            WHERE m.id = notification_outbox.message_id
-                              AND COALESCE(t.is_muted, 0) <> 0)",
-    },
-    DismissalRule {
-        code: reason::FILTER_MUTED_SENDER,
-        detail: "(SELECT m.from_address FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (
-                      SELECT 1 FROM messages m
-                      JOIN blocked_senders b
-                        ON (b.account_id IS NULL OR b.account_id = m.account_id)
-                       AND (
-                         (b.pattern_type = 'address'
-                          AND LOWER(TRIM(b.pattern)) = LOWER(TRIM(m.from_address)))
-                         OR
-                         (b.pattern_type = 'domain'
-                          AND INSTR(TRIM(m.from_address), '@') > 0
-                          AND LOWER(LTRIM(LTRIM(TRIM(b.pattern), '*'), '@')) =
-                              LOWER(SUBSTR(TRIM(m.from_address),
-                                           INSTR(TRIM(m.from_address), '@') + 1)))
-                       )
-                      WHERE m.id = notification_outbox.message_id)",
-    },
-    DismissalRule {
-        code: reason::FILTER_SPAM_MOVED,
-        detail: "(SELECT printf('%.3f', v.score) FROM spam_verdicts v
-                  WHERE v.message_id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM spam_verdicts v
-                            WHERE v.message_id = notification_outbox.message_id
-                              AND v.moved_at IS NOT NULL)",
-    },
-];
-
-/// Dismiss every still-pending row the rule matches, recording its reason.
+/// Dismiss every still-pending row the reason matches, recording its reason.
 async fn dismiss_with_reason(
     pool: &SqlitePool,
     now: &str,
     message_id: Option<&str>,
-    rule: &DismissalRule<'_>,
+    dismissal: DismissalReason,
 ) -> Result<u64, String> {
-    let sql = format!(
-        "UPDATE notification_outbox
-         SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
-             delivered_at = ?,
-             last_error = '{code}: ' || COALESCE({detail}, '?')
-         WHERE state = 'pending'
-           AND (? IS NULL OR message_id = ?)
-           AND ({predicate})",
-        code = rule.code,
-        detail = rule.detail,
-        predicate = rule.predicate,
-    );
-    let affected = sqlx::query(&sql)
-        .bind(now)
-        .bind(message_id)
-        .bind(message_id)
-        .execute(pool)
+    let code = dismissal_code(dismissal);
+    let affected = outbox::dismiss(pool, now, message_id, dismissal, code)
         .await
-        .map_err(|error| format!("dismiss notification intents ({}): {error}", rule.code))?
-        .rows_affected();
+        .map_err(|error| format!("dismiss notification intents ({code}): {error}"))?;
     if affected > 0 {
         tracing::debug!(
             target: "notify",
-            reason = rule.code,
+            reason = code,
             dismissed = affected,
             "mail notifications suppressed"
         );
@@ -871,25 +777,17 @@ const POLICY_SINCE_PREFIX: &str = "policy_unavailable: since ";
 /// Rows that have waited longer than the retention for a readable policy are
 /// dismissed instead of piling up behind a database that stays broken.
 async fn expire_policy_backlog(pool: &SqlitePool, now: &str) -> Result<u64, String> {
-    sqlx::query(
-        "UPDATE notification_outbox
-         SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
-             delivered_at = ?, last_error = ?
-         WHERE state = 'pending'
-           AND last_error LIKE ? || '%'
-           AND julianday(substr(last_error, ?, 20)) < julianday('now', ?)",
+    outbox::expire_policy_backlog(
+        pool,
+        now,
+        &reason_note(
+            reason::POLICY_UNAVAILABLE,
+            format!("unreadable for more than {POLICY_RETENTION_HOURS} hours"),
+        ),
+        POLICY_SINCE_PREFIX,
+        POLICY_RETENTION_HOURS,
     )
-    .bind(now)
-    .bind(reason_note(
-        reason::POLICY_UNAVAILABLE,
-        format!("unreadable for more than {POLICY_RETENTION_HOURS} hours"),
-    ))
-    .bind(POLICY_SINCE_PREFIX)
-    .bind(POLICY_SINCE_PREFIX.len() as i64 + 1)
-    .bind(format!("-{POLICY_RETENTION_HOURS} hours"))
-    .execute(pool)
     .await
-    .map(|done| done.rows_affected())
     .map_err(|error| format!("expire unreadable-policy notifications: {error}"))
 }
 
@@ -903,43 +801,17 @@ async fn release_for_policy_failure(pool: &SqlitePool, dispatch_token: &str, err
             notification_cutoff_at(chrono::Utc::now())
         ),
     );
-    let _ = sqlx::query(
-        "UPDATE notification_outbox
-         SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL,
-             last_error = CASE WHEN last_error LIKE ? || '%' THEN last_error ELSE ? END
-         WHERE state = 'dispatching' AND dispatch_token = ?",
-    )
-    .bind(POLICY_SINCE_PREFIX)
-    .bind(note)
-    .bind(dispatch_token)
-    .execute(pool)
-    .await;
+    let _ =
+        outbox::release_for_policy_failure(pool, dispatch_token, POLICY_SINCE_PREFIX, &note).await;
 }
 
 /// Bound the outbox. Runs only on a full pass — a per-message call happens once
 /// per ingested message, and a backfill would turn this into a quadratic scan.
 async fn trim_notification_outbox(pool: &SqlitePool) {
-    let _ = sqlx::query(
-        "DELETE FROM notification_outbox
-         WHERE state <> 'pending'
-           AND julianday(COALESCE(delivered_at, created_at)) < julianday('now', '-7 days')",
-    )
-    .execute(pool)
-    .await;
+    let _ = outbox::trim_settled(pool).await;
     // A ring buffer for the Diagnose pane: enough history to explain a morning
     // of missing notifications, not enough to grow with the mailbox.
-    let _ = sqlx::query(
-        "DELETE FROM notification_outbox
-         WHERE state = 'dismissed'
-           AND message_id NOT IN (
-             SELECT message_id FROM notification_outbox
-             WHERE state = 'dismissed'
-             ORDER BY created_at DESC, message_id DESC
-             LIMIT 2000
-           )",
-    )
-    .execute(pool)
-    .await;
+    let _ = outbox::trim_dismissed_history(pool).await;
 }
 
 /// INTERNALDATE has second precision; overlap within that second is idempotent.
@@ -1019,48 +891,30 @@ async fn claim_mail_notifications(
         other => other,
     };
     if let SessionCutoff::Dismiss(session_started_at) = cutoff {
-        sqlx::query(
-        "UPDATE notification_outbox
-         SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
-             delivered_at = ?, last_error = ?
-         WHERE state IN ('pending', 'dispatching')
-           AND (? IS NULL OR message_id = ?)
-           AND EXISTS (SELECT 1 FROM messages m
-                       WHERE m.id = notification_outbox.message_id
-                         AND (julianday(COALESCE(m.received_at, m.date)) IS NULL OR julianday(COALESCE(m.received_at, m.date)) < julianday(?)))",
-    )
-    .bind(&now)
-    .bind(reason_note(
-        reason::FILTER_BEFORE_SESSION,
-        session_started_at,
-    ))
-    .bind(message_id)
-    .bind(message_id)
-    .bind(session_started_at)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("dismiss mail from before this session: {error}"))?;
+        outbox::dismiss_before_session(
+            pool,
+            &now,
+            &reason_note(reason::FILTER_BEFORE_SESSION, session_started_at),
+            message_id,
+            session_started_at,
+        )
+        .await
+        .map_err(|error| format!("dismiss mail from before this session: {error}"))?;
     }
 
     // A claim that was never acknowledged: the process died between claiming and
     // showing, or the event bus dropped the event under load. Re-pend it, but
     // leave the reason on the row — a repeating `dispatch_timeout` is the only
     // trace that delivery, not filtering, is what swallows the notifications.
-    let timed_out = sqlx::query(
-        "UPDATE notification_outbox
-         SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL,
-             last_error = ?
-         WHERE state = 'dispatching'
-           AND julianday(dispatch_at) < julianday('now', '-10 minutes')",
+    let timed_out = outbox::recover_timed_out_claims(
+        pool,
+        &reason_note(
+            reason::DISPATCH_TIMEOUT,
+            "claimed but never acknowledged within 10 minutes",
+        ),
     )
-    .bind(reason_note(
-        reason::DISPATCH_TIMEOUT,
-        "claimed but never acknowledged within 10 minutes",
-    ))
-    .execute(pool)
     .await
-    .map_err(|error| format!("recover interrupted notification delivery: {error}"))?
-    .rows_affected();
+    .map_err(|error| format!("recover interrupted notification delivery: {error}"))?;
     if timed_out > 0 {
         tracing::debug!(
             target: "notify",
@@ -1070,15 +924,8 @@ async fn claim_mail_notifications(
         );
     }
 
-    let visibility = DismissalRule {
-        code: reason::FILTER_ACCOUNT_RESTING,
-        detail: "(SELECT account_id FROM messages WHERE id = notification_outbox.message_id)",
-        predicate: &format!("EXISTS (SELECT 1 FROM messages m WHERE m.id = notification_outbox.message_id AND NOT ({}))", crate::db::account_visibility::visible_account_sql("m.account_id")),
-    };
-    dismiss_with_reason(pool, &now, message_id, &visibility).await?;
-
-    for rule in DISMISSAL_RULES {
-        dismiss_with_reason(pool, &now, message_id, rule).await?;
+    for dismissal in DismissalReason::IN_ORDER {
+        dismiss_with_reason(pool, &now, message_id, dismissal).await?;
     }
 
     let skip_before = match cutoff {
@@ -1086,33 +933,9 @@ async fn claim_mail_notifications(
         SessionCutoff::None | SessionCutoff::Dismiss(_) => None,
     };
     let dispatch_token = uuid::Uuid::new_v4().to_string();
-    let claimed_ids = sqlx::query_scalar::<_, String>(
-        "UPDATE notification_outbox
-         SET state = 'dispatching', dispatch_token = ?, dispatch_at = ?
-         WHERE message_id IN (
-           SELECT message_id
-           FROM notification_outbox
-           WHERE state = 'pending'
-             AND (? IS NULL OR message_id = ?)
-             AND (? IS NULL OR EXISTS (
-                 SELECT 1 FROM messages m
-                 WHERE m.id = notification_outbox.message_id
-                   AND julianday(COALESCE(m.received_at, m.date)) >= julianday(?)
-             ))
-           ORDER BY created_at, message_id
-           LIMIT 500
-         )
-         RETURNING message_id",
-    )
-    .bind(&dispatch_token)
-    .bind(&now)
-    .bind(message_id)
-    .bind(message_id)
-    .bind(skip_before)
-    .bind(skip_before)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("claim pending mail notifications: {error}"))?;
+    let claimed_ids = outbox::claim_pending(pool, &dispatch_token, &now, message_id, skip_before)
+        .await
+        .map_err(|error| format!("claim pending mail notifications: {error}"))?;
     if claimed_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -1125,14 +948,7 @@ async fn claim_mail_notifications(
             if error.starts_with(POLICY_ERROR_PREFIX) {
                 release_for_policy_failure(pool, &dispatch_token, &error).await;
             } else {
-                let _ = sqlx::query(
-                    "UPDATE notification_outbox
-                     SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL
-                     WHERE state = 'dispatching' AND dispatch_token = ?",
-                )
-                .bind(&dispatch_token)
-                .execute(pool)
-                .await;
+                let _ = outbox::release_claim(pool, &dispatch_token).await;
             }
             Err(error)
         }
@@ -1147,32 +963,9 @@ async fn load_claimed(
     pool: &SqlitePool,
     dispatch_token: &str,
 ) -> Result<Vec<PendingMailNotification>, String> {
-    let rows = sqlx::query_as::<
-        _,
-        (
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            String,
-            Option<String>,
-            Option<String>,
-        ),
-    >(
-        "SELECT o.message_id, m.thread_id, m.account_id, a.email,
-                m.from_name, m.from_address, m.subject, m.snippet
-         FROM notification_outbox o
-         JOIN messages m ON m.id = o.message_id
-         JOIN accounts a ON a.id = m.account_id
-         WHERE o.state = 'dispatching' AND o.dispatch_token = ?
-         ORDER BY m.date, o.message_id
-         LIMIT 500",
-    )
-    .bind(dispatch_token)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("load pending mail notifications: {error}"))?;
+    let rows = outbox::claimed_rows(pool, dispatch_token)
+        .await
+        .map_err(|error| format!("load pending mail notifications: {error}"))?;
 
     let policy = satchel_core::db::notification_settings::PolicySnapshot::load(pool)
         .await
@@ -1224,24 +1017,9 @@ pub(crate) async fn stale_mail_notification_ids(
     let mut stale = Vec::new();
     for batch in active_ids.chunks(500) {
         let ids = serde_json::to_string(batch).map_err(|error| error.to_string())?;
-        let mut batch = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT ids.value
-             FROM json_each(?) ids
-             LEFT JOIN messages m ON m.id = ids.value
-             LEFT JOIN accounts a ON a.id = m.account_id
-             LEFT JOIN folders f ON f.id = m.folder_id
-             LEFT JOIN threads t ON t.id = m.thread_id
-             WHERE m.id IS NULL
-                OR a.id IS NULL
-                OR a.is_active = 0
-                OR m.is_read <> 0
-                OR t.workflow_state = 'done'
-                OR (a.kind = 'email' AND LOWER(COALESCE(f.folder_type, '')) <> 'inbox')",
-        )
-        .bind(ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| format!("reconcile active mail notifications: {error}"))?;
+        let mut batch = outbox::stale_alert_ids(pool, &ids)
+            .await
+            .map_err(|error| format!("reconcile active mail notifications: {error}"))?;
         stale.append(&mut batch);
     }
     Ok(stale)
@@ -1290,18 +1068,9 @@ pub async fn mark_mail_notification_delivered_with_note(
     }
     let now = chrono::Utc::now().to_rfc3339();
     for event_id in event_ids {
-        sqlx::query(
-            "UPDATE notification_outbox
-             SET state = 'delivered', dispatch_token = NULL, dispatch_at = NULL,
-                 delivered_at = ?, last_error = ?
-             WHERE message_id = ? AND state IN ('pending', 'dispatching')",
-        )
-        .bind(&now)
-        .bind(note)
-        .bind(event_id)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("acknowledge mail notification: {error}"))?;
+        outbox::mark_delivered(pool, event_id, &now, note)
+            .await
+            .map_err(|error| format!("acknowledge mail notification: {error}"))?;
     }
     Ok(())
 }
@@ -1314,18 +1083,9 @@ pub async fn mark_mail_notification_suppressed(
     note: &str,
 ) -> Result<(), String> {
     tracing::debug!(target: "notify", %event_id, %note, "mail notification suppressed");
-    sqlx::query(
-        "UPDATE notification_outbox
-         SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
-             delivered_at = ?, last_error = ?
-         WHERE message_id = ? AND state IN ('pending', 'dispatching')",
-    )
-    .bind(chrono::Utc::now().to_rfc3339())
-    .bind(note)
-    .bind(event_id)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("suppress mail notification: {error}"))?;
+    outbox::mark_dismissed(pool, event_id, &chrono::Utc::now().to_rfc3339(), note)
+        .await
+        .map_err(|error| format!("suppress mail notification: {error}"))?;
     Ok(())
 }
 
@@ -1338,17 +1098,9 @@ pub async fn mark_mail_notification_failed(
     note: &str,
 ) -> Result<(), String> {
     tracing::debug!(target: "notify", %event_id, %note, "mail notification could not be shown");
-    sqlx::query(
-        "UPDATE notification_outbox
-         SET state = 'pending', dispatch_token = NULL, dispatch_at = NULL,
-             last_error = ?
-         WHERE message_id = ? AND state IN ('pending', 'dispatching')",
-    )
-    .bind(note)
-    .bind(event_id)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("record mail notification failure: {error}"))?;
+    outbox::mark_failed(pool, event_id, note)
+        .await
+        .map_err(|error| format!("record mail notification failure: {error}"))?;
     Ok(())
 }
 
@@ -1586,9 +1338,7 @@ pub async fn load_preferences(pool: &SqlitePool) -> NotificationPreferences {
 }
 
 async fn read_string(pool: &SqlitePool, key: &str) -> Option<String> {
-    sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
+    satchel_core::db::app_settings::get(pool, key)
         .await
         .ok()
         .flatten()
@@ -1604,16 +1354,9 @@ async fn read_bool(pool: &SqlitePool, key: &str) -> Option<bool> {
 }
 
 async fn set_setting(pool: &SqlitePool, key: &str, value: &str, now: &str) -> Result<(), String> {
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-    )
-    .bind(key)
-    .bind(value)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    satchel_core::db::app_settings::set(pool, key, value, now)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(())
 }
 

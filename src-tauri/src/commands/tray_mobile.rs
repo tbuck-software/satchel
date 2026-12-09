@@ -27,31 +27,7 @@ pub fn install_tray(app: &AppHandle, _pending_thread_ids: Vec<String>) -> Result
 pub(crate) fn show_main(_app: &AppHandle) {}
 
 pub async fn open_unread_count(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        &format!("SELECT COUNT(1)
-         FROM threads
-         WHERE workflow_state = 'inbox'
-           AND unread_count > 0
-           AND COALESCE(is_muted, 0) = 0
-           AND {}
-           AND EXISTS (
-             SELECT 1
-             FROM messages inbox_messages
-             JOIN folders inbox_folders ON inbox_folders.id = inbox_messages.folder_id
-             WHERE inbox_messages.thread_id = threads.id
-               AND inbox_messages.is_read = 0
-               AND (
-                 LOWER(TRIM(inbox_folders.name)) = 'inbox'
-                 OR (
-                   LOWER(inbox_folders.folder_type) = 'inbox'
-                   AND LOWER(TRIM(COALESCE(inbox_folders.full_path, inbox_folders.name))) NOT LIKE 'inbox.%'
-                   AND LOWER(TRIM(COALESCE(inbox_folders.full_path, inbox_folders.name))) NOT LIKE 'inbox/%'
-                 )
-               )
-           )", crate::db::account_visibility::visible_account_sql("threads.account_id")),
-    )
-    .fetch_one(pool)
-    .await
+    satchel_core::db::tray::open_unread_count(pool).await
 }
 
 pub async fn refresh_account_visibility(_app: &AppHandle, _pool: &SqlitePool) {}

@@ -1683,15 +1683,22 @@ fn thread_list_snapshot_key(request: &ThreadListRequest) -> Result<String, Threa
 pub(super) async fn clear_thread_list_snapshots_tx(
     tx: &mut Transaction<'_, Sqlite>,
 ) -> Result<(), ThreadError> {
+    Ok(clear_thread_list_snapshots(tx).await?)
+}
+
+/// [`clear_thread_list_snapshots_tx`] on any write connection.
+pub async fn clear_thread_list_snapshots(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO app_settings(key, value, updated_at)
         VALUES('thread_list_snapshot_epoch', '1', '')
         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
     )
-    .execute(&mut **tx)
+    .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM thread_list_snapshots")
-        .execute(&mut **tx)
+        .execute(conn)
         .await?;
     Ok(())
 }
