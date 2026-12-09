@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use satchel_core::calendar::due::{self, DeliveryState, DueReminder};
+use satchel_core::calendar::schedule;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-use satchel_core::calendar::schedule::{self, Alarms, PlannedReminder, Scheduler};
+use satchel_core::calendar::schedule::{Alarms, Held, PlannedReminder, Scheduler};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter};
 use tracing::warn;
@@ -39,6 +40,33 @@ pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
     });
 }
 
+/// Report a calendar edit's result only once the phone's alarms follow it: a
+/// phone may be suspended right after, with a deleted event's alarm still armed.
+pub async fn after_write<T, E>(
+    pool: &SqlitePool,
+    app: &AppHandle,
+    write: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    schedule::confirmed(write, async {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            reconcile(pool, app).await;
+        } else {
+            nudge();
+        }
+    })
+    .await
+}
+
+/// `work`, then a reconciliation even when it failed: part of the calendar may
+/// have been written.
+pub async fn reconciled<T>(
+    pool: &SqlitePool,
+    app: &AppHandle,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    schedule::then_reconcile(work, reconcile(pool, app)).await
+}
+
 /// Bring notifications in line with the calendar before returning; a phone may
 /// be suspended right after a sync.
 pub async fn reconcile(pool: &SqlitePool, app: &AppHandle) {
@@ -47,10 +75,13 @@ pub async fn reconcile(pool: &SqlitePool, app: &AppHandle) {
         allow(unused_mut, unused_variables)
     )]
     let mut scheduler = PASS.lock().await;
-    // Hand over first, then log what the system fired, then claim the rest.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    hand_over(pool, app, &mut scheduler).await;
-    match due::claim_due(pool, chrono::Utc::now()).await {
+    let due = phone_pass(pool, app, &mut scheduler).await;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let due = due::claim_due(pool, chrono::Utc::now())
+        .await
+        .map_err(|err| err.to_string());
+    match due {
         Ok(due) => {
             for reminder in due {
                 deliver(pool, app, &reminder).await;
@@ -60,8 +91,14 @@ pub async fn reconcile(pool: &SqlitePool, app: &AppHandle) {
     }
 }
 
+/// Hand over, log what the system fired and claim the rest, on one reading
+/// of the clock.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-async fn hand_over(pool: &SqlitePool, app: &AppHandle, scheduler: &mut Scheduler) {
+async fn phone_pass(
+    pool: &SqlitePool,
+    app: &AppHandle,
+    scheduler: &mut Scheduler,
+) -> Result<Vec<DueReminder>, String> {
     use tauri::Manager;
     let permitted = crate::commands::calendar_reminders::permission(app)
         .await
@@ -70,29 +107,16 @@ async fn hand_over(pool: &SqlitePool, app: &AppHandle, scheduler: &mut Scheduler
         .path()
         .app_cache_dir()
         .map_err(|error| error.to_string())
-        .and_then(|dir| schedule::installation_id(&dir).map_err(|error| error.to_string()));
-    let installation = match installation {
-        Ok(installation) => installation,
-        Err(err) => {
-            warn!(target: "satchel::reminders", "no installation id: {err}");
-            return;
-        }
-    };
-    if let Err(err) = scheduler
-        .sync(
+        .and_then(|dir| schedule::installation_id(&dir).map_err(|error| error.to_string()))?;
+    scheduler
+        .pass(
             pool,
             &PhoneAlarms(app),
             &installation,
             permitted,
-            chrono::Utc::now(),
+            chrono::Utc::now,
         )
         .await
-    {
-        warn!(target: "satchel::reminders", "scheduling reminders failed: {err}");
-    }
-    if let Err(err) = schedule::settle(pool, &installation, permitted, chrono::Utc::now()).await {
-        warn!(target: "satchel::reminders", "settling reminders failed: {err}");
-    }
 }
 
 async fn deliver(pool: &SqlitePool, app: &AppHandle, reminder: &DueReminder) {
@@ -208,11 +232,7 @@ struct PhoneAlarms<'a>(&'a AppHandle);
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl Alarms for PhoneAlarms<'_> {
-    async fn replace(
-        &self,
-        plan: &[PlannedReminder],
-        keep: &[String],
-    ) -> Result<Vec<String>, String> {
+    async fn replace(&self, plan: &[PlannedReminder], keep: &[String]) -> Result<Held, String> {
         let reminders: Vec<_> = plan
             .iter()
             .map(|planned| {

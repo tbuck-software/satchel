@@ -13,7 +13,7 @@ pub use crate::db::calendar::{
 use crate::email::calendar::{
     build_invite_reply_ics, extract_ics_block, is_invitation_method, parse_invite,
 };
-use crate::sync::calendar_reminders::{nudge, reconcile};
+use crate::sync::calendar_reminders::{after_write, nudge, reconcile};
 use crate::sync::outbox::build_send_action;
 use crate::AppState;
 
@@ -220,33 +220,37 @@ pub async fn list_calendar_sources(
 
 #[tauri::command]
 pub async fn create_calendar_event(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, SqlitePool>,
     input: CalendarEventInput,
 ) -> CommandResult<CalendarEventDto> {
-    satchel_core::calendar::save_event(
+    after_write(
         pool.inner(),
-        &state.queue,
-        satchel_core::calendar::EventInput {
-            id: input.id,
-            expected_updated_at: input.expected_updated_at,
-            account_id: input.account_id,
-            title: input.title,
-            description: input.description,
-            location: input.location,
-            starts_at: input.starts_at,
-            ends_at: input.ends_at,
-            all_day: input.all_day,
-            attendees: input.attendees,
-            send_invites: input.send_invites,
-            scope: input.scope,
-            reminders: input.reminders,
-            recurrence: input.recurrence,
-            time_zone: input.time_zone,
-        },
+        &app,
+        satchel_core::calendar::save_event(
+            pool.inner(),
+            &state.queue,
+            satchel_core::calendar::EventInput {
+                id: input.id,
+                expected_updated_at: input.expected_updated_at,
+                account_id: input.account_id,
+                title: input.title,
+                description: input.description,
+                location: input.location,
+                starts_at: input.starts_at,
+                ends_at: input.ends_at,
+                all_day: input.all_day,
+                attendees: input.attendees,
+                send_invites: input.send_invites,
+                scope: input.scope,
+                reminders: input.reminders,
+                recurrence: input.recurrence,
+                time_zone: input.time_zone,
+            },
+        ),
     )
     .await
-    .inspect(|_| nudge())
     .map_err(Into::into)
 }
 
@@ -263,28 +267,36 @@ pub async fn calendar_reminder_limit(
 
 #[tauri::command]
 pub async fn delete_calendar_event(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, SqlitePool>,
     id: String,
     scope: Option<satchel_core::calendar::RecurrenceScope>,
 ) -> CommandResult<()> {
-    satchel_core::calendar::delete_event(pool.inner(), &state.queue, &id, scope)
-        .await
-        .inspect(|_| nudge())
-        .map_err(Into::into)
+    after_write(
+        pool.inner(),
+        &app,
+        satchel_core::calendar::delete_event(pool.inner(), &state.queue, &id, scope),
+    )
+    .await
+    .map_err(Into::into)
 }
 
 /// Answer an invitation of a provider calendar (Google) as the account itself.
 #[tauri::command]
 pub async fn respond_to_calendar_event(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     id: String,
     response: String,
 ) -> CommandResult<CalendarEventDto> {
-    satchel_core::calendar::respond_to_event(pool.inner(), &id, &response)
-        .await
-        .inspect(|_| nudge())
-        .map_err(Into::into)
+    after_write(
+        pool.inner(),
+        &app,
+        satchel_core::calendar::respond_to_event(pool.inner(), &id, &response),
+    )
+    .await
+    .map_err(Into::into)
 }
 
 #[tauri::command]

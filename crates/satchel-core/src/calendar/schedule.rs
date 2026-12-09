@@ -26,15 +26,24 @@ pub struct PlannedReminder {
     pub reminder: DueReminder,
 }
 
+/// What the platform's alarm service answers to a replacement.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// Ids it holds or has shown.
+    pub accepted: Vec<String>,
+    /// Ids it fired but could not show; the app shows these itself.
+    pub refused: Vec<String>,
+}
+
 /// The platform's alarm service.
 pub trait Alarms {
     /// Schedule `plan`, leave the late requests named in `keep` alone and drop
-    /// every other one. Returns the ids the system holds or has shown.
+    /// every other one.
     fn replace(
         &self,
         plan: &[PlannedReminder],
         keep: &[String],
-    ) -> impl Future<Output = Result<Vec<String>, String>> + Send;
+    ) -> impl Future<Output = Result<Held, String>> + Send;
 }
 
 pub fn identifier(key: &ClaimKey) -> String {
@@ -192,6 +201,28 @@ async fn record(
     Ok(())
 }
 
+/// Drop rows for firings the system could not show: nothing is logged, so the
+/// due scan hands them to the app.
+async fn forget(
+    pool: &SqlitePool,
+    installation: &str,
+    ids: &[String],
+) -> Result<(), CalendarError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for id in ids {
+        sqlx::query("DELETE FROM calendar_reminder_schedule WHERE installation = ? AND id = ?")
+            .bind(installation)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Log what the system fired by itself since the last look, whether or not
 /// the due scan would still find it. Without permission it showed nothing.
 pub async fn settle(
@@ -267,11 +298,8 @@ impl Scheduler {
             return Ok(());
         }
         self.sent = None;
-        let held: HashSet<String> = alarms
-            .replace(&survey.plan, &survey.keep)
-            .await?
-            .into_iter()
-            .collect();
+        let answer = alarms.replace(&survey.plan, &survey.keep).await?;
+        let held: HashSet<String> = answer.accepted.into_iter().collect();
         let accepted: Vec<&PlannedReminder> = survey
             .plan
             .iter()
@@ -280,12 +308,61 @@ impl Scheduler {
         record(pool, installation, now, &accepted, &survey.keep)
             .await
             .map_err(|error| error.to_string())?;
+        forget(pool, installation, &answer.refused)
+            .await
+            .map_err(|error| error.to_string())?;
         // A partly refused plan is offered again on the next pass.
         if accepted.len() == survey.plan.len() {
             self.sent = Some(survey);
         }
         Ok(())
     }
+
+    /// One pass over the calendar: hand over, log what the system fired, and
+    /// return what the app has to show itself. The clock is read once, so a
+    /// firing that falls between the steps cannot be both settled and claimed.
+    pub async fn pass(
+        &mut self,
+        pool: &SqlitePool,
+        alarms: &impl Alarms,
+        installation: &str,
+        permitted: bool,
+        clock: impl FnOnce() -> DateTime<Utc>,
+    ) -> Result<Vec<DueReminder>, String> {
+        let now = clock();
+        self.sync(pool, alarms, installation, permitted, now)
+            .await?;
+        // A reminder left in the schedule would be shown twice: by the system
+        // and by the app. Without the log entry, leave it for the next pass.
+        settle(pool, installation, permitted, now)
+            .await
+            .map_err(|error| error.to_string())?;
+        due::claim_due(pool, now)
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Run `work`, then `reconcile` whether it worked or not: a sync that failed
+/// midway may have written part of the calendar.
+pub async fn then_reconcile<T>(
+    work: impl Future<Output = T>,
+    reconcile: impl Future<Output = ()>,
+) -> T {
+    let outcome = work.await;
+    reconcile.await;
+    outcome
+}
+
+/// Wait for the platform to take the calendar's new state before `write`'s
+/// success is reported: a phone may be suspended right after.
+pub async fn confirmed<T, E>(
+    write: impl Future<Output = Result<T, E>>,
+    reconcile: impl Future<Output = ()>,
+) -> Result<T, E> {
+    let done = write.await?;
+    reconcile.await;
+    Ok(done)
 }
 
 #[cfg(test)]

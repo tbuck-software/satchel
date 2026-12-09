@@ -67,7 +67,20 @@ object CalendarReminderPlan {
   /** The reminder an alarm may still show: in the current plan, for the same moment. */
   fun current(held: List<CalendarReminder>, id: String, fireAtMs: Long): CalendarReminder? =
     held.firstOrNull { it.id == id && it.fireAtMs == fireAtMs }
+
+  /** A firing the receiver could not show, and when. */
+  data class Refusal(val id: String, val atMs: Long)
+
+  /** Adds [id] to the refusals still worth reporting; older ones are the app's business no longer. */
+  fun refuse(refusals: List<Refusal>, id: String, now: Long): List<Refusal> =
+    recent(refusals, now).filter { it.id != id } + Refusal(id, now)
+
+  fun recent(refusals: List<Refusal>, now: Long): List<Refusal> =
+    refusals.filter { now - it.atMs < STALE_MS }
 }
+
+/** What a replacement leaves the app to know. */
+data class Replaced(val accepted: List<String>, val refused: List<String>)
 
 /**
  * Calendar reminders on Android: AlarmManager fires them while the app is not
@@ -81,6 +94,7 @@ object CalendarReminders {
   private const val EXTRA_FIRE_AT = "satchel.calendarFireAtMs"
   private const val PREFERENCES = "satchel.calendar-reminders"
   private const val PENDING = "pending"
+  private const val REFUSED = "refused"
   private const val TAG = "SatchelCalendarReminders"
 
   /** `granted`, or `denied`: Android does not say whether it was ever asked. */
@@ -95,9 +109,12 @@ object CalendarReminders {
     return "granted"
   }
 
-  /** The ids now held; none, with nothing pending, when notifications are not allowed. */
+  /**
+   * The ids now held (none, with nothing pending, when notifications are not
+   * allowed) and the firings an alarm could not show, until the app has taken them over.
+   */
   @Synchronized
-  fun replace(context: Context, wanted: List<CalendarReminder>, keep: Set<String>): List<String> {
+  fun replace(context: Context, wanted: List<CalendarReminder>, keep: Set<String>): Replaced {
     ensureChannel(context)
     val allowed = permission(context) == "granted"
     val change = CalendarReminderPlan.replace(
@@ -109,7 +126,9 @@ object CalendarReminders {
     change.cancel.forEach { cancel(context, it.id) }
     save(context, change.stored)
     change.schedule.forEach { schedule(context, it) }
-    return change.stored.map { it.id }
+    val refused = CalendarReminderPlan.recent(loadRefusals(context), System.currentTimeMillis())
+    saveRefusals(context, refused)
+    return Replaced(change.stored.map { it.id }, refused.map { it.id })
   }
 
   /** Posts one right away; returns why not when Android would not show it. */
@@ -125,7 +144,20 @@ object CalendarReminders {
     val held = load(context)
     val reminder = CalendarReminderPlan.current(held, id, fireAtMs) ?: return
     save(context, held.filter { it.id != id })
-    post(context, reminder)
+    show(context, reminder)
+  }
+
+  /** Posts it, or keeps a refusal for the app: it must not count as shown by the system. */
+  private fun show(context: Context, reminder: CalendarReminder) {
+    val reason = runCatching { post(context, reminder) }
+      .onFailure { Log.e(TAG, "Unable to show a calendar reminder", it) }
+      .getOrDefault("failed")
+    if (reason != null) {
+      saveRefusals(
+        context,
+        CalendarReminderPlan.refuse(loadRefusals(context), reminder.id, System.currentTimeMillis()),
+      )
+    }
   }
 
   /** After a reboot or an update: set the alarms again, show the ones missed. */
@@ -135,7 +167,7 @@ object CalendarReminders {
     val (future, passed) = load(context).partition { it.fireAtMs > now }
     save(context, future)
     future.forEach { schedule(context, it) }
-    passed.filter { now - it.fireAtMs < CalendarReminderPlan.STALE_MS }.forEach { post(context, it) }
+    passed.filter { now - it.fireAtMs < CalendarReminderPlan.STALE_MS }.forEach { show(context, it) }
   }
 
   private fun ensureChannel(context: Context) {
@@ -243,6 +275,25 @@ object CalendarReminders {
       .commit()
   }
 
+  private fun loadRefusals(context: Context): List<CalendarReminderPlan.Refusal> = runCatching {
+    val array = JSONArray(
+      context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(REFUSED, "[]"),
+    )
+    (0 until array.length()).map { index ->
+      val item = array.getJSONObject(index)
+      CalendarReminderPlan.Refusal(item.getString("id"), item.getLong("atMs"))
+    }
+  }.getOrDefault(emptyList())
+
+  private fun saveRefusals(context: Context, refusals: List<CalendarReminderPlan.Refusal>) {
+    val array = JSONArray()
+    refusals.forEach { array.put(JSONObject().put("id", it.id).put("atMs", it.atMs)) }
+    context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+      .edit()
+      .putString(REFUSED, array.toString())
+      .commit()
+  }
+
   internal fun reminderId(intent: Intent): String? = intent.getStringExtra(EXTRA_REMINDER_ID)
 
   internal fun fireAtMs(intent: Intent): Long = intent.getLongExtra(EXTRA_FIRE_AT, 0)
@@ -252,6 +303,6 @@ class CalendarReminderReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val id = CalendarReminders.reminderId(intent) ?: return
     runCatching { CalendarReminders.fire(context, id, CalendarReminders.fireAtMs(intent)) }
-      .onFailure { Log.e("SatchelCalendarReminders", "Unable to show a calendar reminder", it) }
+      .onFailure { Log.e("SatchelCalendarReminders", "Unable to handle a calendar alarm", it) }
   }
 }

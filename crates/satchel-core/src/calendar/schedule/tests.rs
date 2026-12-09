@@ -73,6 +73,8 @@ struct Fake {
     refuse: bool,
     /// Requests due by then are too late to schedule.
     clock: Option<DateTime<Utc>>,
+    /// Firings the receiver could not show, reported with the next answer.
+    refused: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -82,28 +84,27 @@ impl Fake {
 }
 
 impl Alarms for Fake {
-    async fn replace(
-        &self,
-        plan: &[PlannedReminder],
-        keep: &[String],
-    ) -> Result<Vec<String>, String> {
+    async fn replace(&self, plan: &[PlannedReminder], keep: &[String]) -> Result<Held, String> {
         self.calls.lock().unwrap().push(
             plan.iter()
                 .map(|planned| (planned.reminder.title.clone(), planned.fire_at))
                 .collect(),
         );
         self.keeps.lock().unwrap().push(keep.to_vec());
-        Ok(plan
-            .iter()
-            .filter(|planned| {
-                !self.refuse && self.clock.is_none_or(|clock| planned.fire_at > clock)
-            })
-            .map(|planned| planned.id.clone())
-            .collect())
+        Ok(Held {
+            accepted: plan
+                .iter()
+                .filter(|planned| {
+                    !self.refuse && self.clock.is_none_or(|clock| planned.fire_at > clock)
+                })
+                .map(|planned| planned.id.clone())
+                .collect(),
+            refused: self.refused.lock().unwrap().clone(),
+        })
     }
 }
 
-/// One worker pass: hand over, log what the system fired, claim the rest.
+/// One worker pass, as the app runs it.
 async fn pass(
     pool: &SqlitePool,
     scheduler: &mut Scheduler,
@@ -112,11 +113,9 @@ async fn pass(
     now: DateTime<Utc>,
 ) -> Vec<DueReminder> {
     scheduler
-        .sync(pool, alarms, HERE, permitted, now)
+        .pass(pool, alarms, HERE, permitted, || now)
         .await
-        .unwrap();
-    settle(pool, HERE, permitted, now).await.unwrap();
-    claim_due(pool, now).await.unwrap()
+        .unwrap()
 }
 
 async fn states(pool: &SqlitePool) -> Vec<(i64, Option<String>)> {
@@ -499,4 +498,172 @@ async fn a_shown_reminder_is_not_planned_and_the_first_confirmation_wins() {
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn a_firing_on_the_edge_of_a_pass_is_never_claimed_by_the_app_as_well() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:00:00Z"),
+    )
+    .await;
+
+    // The alarm is due at 09:45:00. A pass that reads the clock for the
+    // hand-over just before it must not read it again for the claim just after.
+    let before = at("2026-12-08T09:44:59Z") + Duration::milliseconds(900);
+    let due = pass(&pool, &mut scheduler, &alarms, true, before).await;
+    assert!(due.is_empty());
+    assert_eq!(rows(&pool).await, 1);
+
+    let after = at("2026-12-08T09:45:00Z") + Duration::milliseconds(100);
+    let due = pass(&pool, &mut scheduler, &alarms, true, after).await;
+    assert!(due.is_empty());
+    assert_eq!(states(&pool).await, [(15, Some("os".into()))]);
+}
+
+#[tokio::test]
+async fn a_firing_the_receiver_could_not_show_goes_to_the_app() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:00:00Z"),
+    )
+    .await;
+    let id = upcoming(&pool, at("2026-12-08T09:00:00Z")).await.unwrap()[0]
+        .id
+        .clone();
+
+    // The alarm fired at 09:45 while notifications were off and said so.
+    alarms.refused.lock().unwrap().push(id);
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:50:00Z"),
+    )
+    .await;
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].minutes, 15);
+    // Not logged as shown by the system, and not held any longer.
+    assert_eq!(rows(&pool).await, 0);
+    assert_eq!(states(&pool).await, [(15, None)]);
+    // The same answer again, once the app has dealt with it, changes nothing.
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:51:00Z"),
+    )
+    .await;
+    assert!(due.is_empty());
+}
+
+/// A device that holds the replacement open until released.
+struct Slow {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl Alarms for Slow {
+    async fn replace(&self, _: &[PlannedReminder], _: &[String]) -> Result<Held, String> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Ok(Held::default())
+    }
+}
+
+#[tokio::test]
+async fn a_delete_is_not_reported_until_the_phone_dropped_its_alarm() {
+    use crate::calendar::{delete_event, save_event, EventInput};
+    use crate::sync::queue::SyncQueue;
+
+    let pool = pool().await;
+    let sealed = crate::accounts::encrypt_account_config("a", "{}").unwrap();
+    sqlx::query("UPDATE accounts SET config = ? WHERE id = 'a'")
+        .bind(sealed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let queue = SyncQueue::new();
+    let saved = save_event(
+        &pool,
+        &queue,
+        EventInput {
+            account_id: "a".into(),
+            title: "Standup".into(),
+            starts_at: (Utc::now() + Duration::days(1)).to_rfc3339(),
+            ends_at: (Utc::now() + Duration::days(1) + Duration::hours(1)).to_rfc3339(),
+            reminders: Some(vec![15]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let slow = std::sync::Arc::new(Slow {
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = {
+        let (pool, slow, done) = (pool.clone(), slow.clone(), done.clone());
+        let id = saved.id.clone();
+        tokio::spawn(async move {
+            let mut scheduler = Scheduler::default();
+            let outcome = confirmed(delete_event(&pool, &queue, &id, None), async {
+                let _ = scheduler.pass(&pool, &*slow, HERE, true, Utc::now).await;
+            })
+            .await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            outcome
+        })
+    };
+
+    slow.entered.notified().await;
+    // The event is gone, but the phone still holds its alarm.
+    assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM calendar_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    slow.release.notify_one();
+    task.await.unwrap().unwrap();
+    assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_failed_write_does_not_wait_for_the_phone() {
+    let outcome = confirmed(async { Err::<(), _>("refused") }, async {
+        panic!("nothing changed, nothing to reconcile")
+    })
+    .await;
+    assert_eq!(outcome, Err("refused"));
+}
+
+#[tokio::test]
+async fn a_sync_that_fails_midway_still_reconciles() {
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let outcome = then_reconcile(async { Err::<(), _>("second account failed") }, async {
+        ran.store(true, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    assert_eq!(outcome, Err("second account failed"));
+    assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
 }

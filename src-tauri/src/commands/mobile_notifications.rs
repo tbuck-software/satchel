@@ -196,13 +196,14 @@ pub async fn show_calendar_reminder(
 }
 
 /// Schedule these, leave the late ones named in `keep` and drop the rest.
-/// Answers with the ids the system holds or has shown.
+/// Answers with the ids the system holds or has shown, and those it fired
+/// but could not show.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub async fn schedule_calendar_reminders(
     app: &tauri::AppHandle,
     reminders: &[(crate::commands::notifications::ReminderNotification, i64)],
     keep: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<satchel_core::calendar::schedule::Held, String> {
     #[derive(Serialize)]
     struct Plan<'a> {
         reminders: Vec<NativeCalendarReminder>,
@@ -211,6 +212,8 @@ pub async fn schedule_calendar_reminders(
     #[derive(serde::Deserialize)]
     struct Answer {
         accepted: Vec<String>,
+        #[serde(default)]
+        refused: Vec<String>,
     }
     let plan = Plan {
         reminders: reminders
@@ -220,7 +223,10 @@ pub async fn schedule_calendar_reminders(
         keep,
     };
     let answer: Answer = call_native(app, "scheduleCalendarReminders", plan).await?;
-    Ok(answer.accepted)
+    Ok(satchel_core::calendar::schedule::Held {
+        accepted: answer.accepted,
+        refused: answer.refused,
+    })
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

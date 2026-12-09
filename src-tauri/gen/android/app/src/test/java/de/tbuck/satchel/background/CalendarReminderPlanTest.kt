@@ -53,4 +53,29 @@ class CalendarReminderPlanTest {
     assertEquals(emptyList<CalendarReminder>(), change.stored)
     assertEquals(listOf("old"), ids(change.cancel))
   }
+
+  @Test
+  fun aRefusalIsReportedUntilItIsOldAndOnceWhenRepeated() {
+    val first = CalendarReminderPlan.refuse(emptyList(), "a", now)
+    val again = CalendarReminderPlan.refuse(first, "a", now + 5)
+
+    assertEquals(listOf(CalendarReminderPlan.Refusal("a", now + 5)), again)
+    assertEquals(
+      listOf("a"),
+      CalendarReminderPlan.recent(again, now + CalendarReminderPlan.STALE_MS - 1).map { it.id },
+    )
+    assertEquals(
+      emptyList<CalendarReminderPlan.Refusal>(),
+      CalendarReminderPlan.recent(again, now + 5 + CalendarReminderPlan.STALE_MS),
+    )
+  }
+
+  @Test
+  fun aNewRefusalDropsOnesTooOldToMatter() {
+    val old = listOf(CalendarReminderPlan.Refusal("old", now - CalendarReminderPlan.STALE_MS))
+
+    val list = CalendarReminderPlan.refuse(old, "new", now)
+
+    assertEquals(listOf("new"), list.map { it.id })
+  }
 }
