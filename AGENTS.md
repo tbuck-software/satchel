@@ -228,6 +228,13 @@ im App-Crate lautet der Pfad `"../crates/satchel-core/src/db/migrations"`.
   Repository unter `crates/satchel-core/src/db/`. Die Rest-Bestände je Datei
   stehen in `KNOWN` in `src-tauri/tests/sql_in_commands.rs`, mit Gesamtbudget;
   die Liste darf nur schrumpfen. Ein neues `sqlx::query*` in einem Command ist rot.
+  Der Scan überspringt nur `cfg(test)`-Items (Code hinter einem Testmodul zählt)
+  und erkennt auch importierte Formen (`use sqlx::{query_scalar}`, Makros).
+- `accounts.config` wird nur über den Accessor gelesen und geschrieben
+  (`src-tauri/tests/credential_choke_point.rs`, je Funktion geprüft). Repositories
+  schreiben die Spalte nur mit einem `SealedConfig` (nur `SealedConfig::seal`
+  erzeugt eines); Funktionen, die sie noch versiegelt zurückgeben, stehen
+  einzeln in `SEALED_READERS`, die Zahl darf nur fallen.
 - Jeder neue `#[tauri::command]` braucht einen Aufrufer in
   `src/services/backend.ts` — `backend.ipc-coverage.test.ts` schlägt sonst fehl.
   Bewusste Ausnahmen kommen mit Begründung in dessen `KNOWN_UNWIRED`.

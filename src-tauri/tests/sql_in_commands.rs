@@ -5,11 +5,16 @@
 //! hold `sqlx::query*` calls are listed below with their count. The list may only
 //! shrink: a new call in a listed file, or in any other file, fails the scan, and
 //! so does a count that is higher than it needs to be (lower the number, or drop
-//! the entry once the file is clean). Test modules do not count.
+//! the entry once the file is clean). Test-only items do not count; code after
+//! a test module does. Imported forms count too: `use sqlx::{query_scalar}` and
+//! a bare `query_scalar(`.
 //!
 //! Shape mirrors `src/architecture/designSystem.test.ts`: exact match, no stale
 //! entry, and a total budget that only falls.
 
+mod common;
+
+use common::sql_call_sites;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +25,6 @@ const KNOWN: &[(&str, usize)] = &[("backup.rs", 20)];
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
 const BUDGET: usize = 20;
-
-const MARKERS: &[&str] = &["sqlx::query", "QueryBuilder::"];
 
 fn commands_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/commands")
@@ -39,9 +42,8 @@ fn rust_files(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Production code of a file: everything before the top-level
-/// `#[cfg(test)] mod …` (or `#[cfg(all(test, …))] mod …`). Files named `*_tests.rs` hold nothing else.
-fn production_source(path: &Path) -> Option<String> {
+/// Calls in a file's production code; `None` for a file that is all tests.
+fn production_calls(path: &Path) -> Option<usize> {
     if path
         .file_name()
         .and_then(|name| name.to_str())
@@ -50,19 +52,7 @@ fn production_source(path: &Path) -> Option<String> {
         return None;
     }
     let source = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
-    let mut kept = String::new();
-    let mut previous = "";
-    for line in source.lines() {
-        let test_gate = previous == "#[cfg(test)]" || previous.starts_with("#[cfg(all(test");
-        let opens_tests = test_gate && (line.starts_with("mod ") || line.starts_with("pub mod "));
-        if opens_tests {
-            break;
-        }
-        kept.push_str(line);
-        kept.push('\n');
-        previous = line;
-    }
-    Some(kept)
+    Some(sql_call_sites(&source))
 }
 
 fn counted() -> BTreeMap<String, usize> {
@@ -76,13 +66,9 @@ fn counted() -> BTreeMap<String, usize> {
     );
     let mut counts = BTreeMap::new();
     for path in files {
-        let Some(source) = production_source(&path) else {
+        let Some(count) = production_calls(&path) else {
             continue;
         };
-        let count: usize = MARKERS
-            .iter()
-            .map(|marker| source.matches(marker).count())
-            .sum();
         if count > 0 {
             let relative = path
                 .strip_prefix(&root)
@@ -142,4 +128,56 @@ fn total_budget_only_shrinks() {
     );
     let total: usize = counted().values().sum();
     assert_eq!(total, BUDGET, "commands hold {total} sqlx::query calls");
+}
+
+#[test]
+fn code_after_a_test_module_still_counts() {
+    let source = r#"
+fn before() { sqlx::query("SELECT 1"); }
+#[cfg(test)]
+mod tests {
+    fn fixture() { let _ = "}"; sqlx::query("SELECT 2"); }
+}
+fn after() { sqlx::query_scalar::<_, i64>("SELECT 3"); }
+"#;
+    assert_eq!(sql_call_sites(source), 2);
+}
+
+#[test]
+fn test_gated_items_of_any_kind_are_skipped_alone() {
+    let source = r#"
+#[cfg(test)]
+use sqlx::{query, Row};
+#[cfg(all(test, desktop))]
+mod desktop_tests { fn t() { sqlx::query("SELECT 1"); } }
+#[cfg(test)]
+fn helper() { sqlx::query("SELECT 2"); }
+fn live() { sqlx::query("SELECT 3"); }
+"#;
+    assert_eq!(sql_call_sites(source), 1);
+}
+
+#[test]
+fn imported_and_macro_forms_count() {
+    let grouped =
+        "use sqlx::{query_scalar, Row};\nfn f() { query_scalar::<_, i64>(\"SELECT 1\"); }";
+    assert_eq!(sql_call_sites(grouped), 1);
+    let aliased = "use sqlx::query as q;\nfn f() { q(\"SELECT 1\"); }\nfn g() { query(\"x\"); }";
+    assert_eq!(sql_call_sites(aliased), 1, "only the alias is sqlx");
+    let glob = "use sqlx::*;\nfn f() { query_as::<_, (i64,)>(\"SELECT 1\"); }";
+    assert_eq!(sql_call_sites(glob), 1);
+    let macros = "fn f() { sqlx::query!(\"SELECT 1\"); sqlx::query_as!(R, \"SELECT 2\"); sqlx::query_scalar!(\"SELECT 3\"); }";
+    assert_eq!(sql_call_sites(macros), 3);
+    let builder = "use sqlx::QueryBuilder;\nfn f() { let _ = QueryBuilder::<sqlx::Sqlite>::new(\"SELECT 1\"); }";
+    assert_eq!(sql_call_sites(builder), 1);
+}
+
+#[test]
+fn names_that_are_not_sqlx_do_not_count() {
+    let source = r#"
+use crate::store::query;
+// sqlx::query in a comment
+fn f() { query("x"); let s = "see docs"; self.query(1); store::query(2); }
+"#;
+    assert_eq!(sql_call_sites(source), 0);
 }
