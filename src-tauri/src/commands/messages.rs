@@ -290,26 +290,10 @@ async fn repair_unparsed_smime_messages(
     if message_ids.is_empty() {
         return Vec::new();
     }
-    let placeholders = vec!["?"; message_ids.len()].join(",");
-    let sql = format!(
-        "SELECT DISTINCT m.id, m.thread_id
-         FROM messages m
-         JOIN attachments a ON a.message_id = m.id
-         WHERE m.id IN ({placeholders})
-           AND m.smime_signed IS NULL
-           AND (m.smime_repair_attempted_at IS NULL OR m.smime_repair_attempted_at < ?)
-           AND LOWER(a.content_type) IN (
-             'application/pkcs7-signature',
-             'application/x-pkcs7-signature'
-           )
-         LIMIT 20"
-    );
-    let mut query = sqlx::query_as::<_, (String, String)>(&sql);
-    for id in message_ids {
-        query = query.bind(id);
-    }
     let retry_before = (Utc::now() - SMIME_REPAIR_RETRY).to_rfc3339();
-    let Ok(candidates) = query.bind(retry_before).fetch_all(pool).await else {
+    let Ok(candidates) =
+        satchel_core::db::smime_repair::repair_candidates(pool, message_ids, &retry_before).await
+    else {
         return Vec::new();
     };
     let claim = SmimeRepairClaim::new(candidates);
@@ -352,12 +336,13 @@ async fn record_smime_repair_attempt(
     reference: &ContentReference,
 ) -> Result<(), String> {
     let mut tx = reference.begin_write(pool).await?;
-    sqlx::query("UPDATE messages SET smime_repair_attempted_at = ? WHERE id = ?")
-        .bind(Utc::now().to_rfc3339())
-        .bind(&reference.message_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
+    satchel_core::db::smime_repair::record_attempt(
+        &mut tx,
+        &reference.message_id,
+        &Utc::now().to_rfc3339(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())
 }
 
@@ -1895,15 +1880,9 @@ async fn persist_decrypted_attachments_in_dir(
         .await
         .map_err(|error| format!("create attachment cache: {error}"))?;
     let now = chrono::Utc::now().to_rfc3339();
-    let cached_paths = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT id, cached_path FROM attachments WHERE message_id = ?",
-    )
-    .bind(message_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .collect::<std::collections::HashMap<_, _>>();
+    let cached_paths = satchel_core::db::decrypted_attachments::cached_paths(pool, message_id)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut bindings = Vec::new();
     for attachment in attachments {
@@ -1954,32 +1933,20 @@ async fn persist_decrypted_attachments_in_dir(
         // root signature do not apply to it (`decrypted::is_attachment_id`).
         let publication: Result<(), String> = async {
             let mut tx = reference.begin_write(pool).await?;
-            sqlx::query(
-                "INSERT INTO attachments
-             (id, message_id, filename, content_type, size, content_id, storage_path, is_inline,
-              cached_path, remote_uid, remote_part_id, created_at, listing_rules)
-             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               filename = excluded.filename,
-               content_type = excluded.content_type,
-               size = excluded.size,
-               content_id = excluded.content_id,
-               is_inline = excluded.is_inline,
-               cached_path = excluded.cached_path,
-               remote_uid = NULL, remote_part_id = NULL, content_base64 = NULL,
-               listing_rules = excluded.listing_rules",
+            satchel_core::db::decrypted_attachments::publish(
+                &mut tx,
+                &satchel_core::db::decrypted_attachments::DecryptedAttachmentRow {
+                    id: &attachment_id,
+                    message_id,
+                    filename: &filename,
+                    content_type: &attachment.content_type,
+                    size: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+                    content_id: attachment.content_id.as_deref(),
+                    is_inline: attachment.is_inline,
+                    cached_path: &path,
+                    created_at: &now,
+                },
             )
-            .bind(&attachment_id)
-            .bind(message_id)
-            .bind(&filename)
-            .bind(&attachment.content_type)
-            .bind(i64::try_from(bytes.len()).unwrap_or(i64::MAX))
-            .bind(attachment.content_id.as_deref())
-            .bind(if attachment.is_inline { 1 } else { 0 })
-            .bind(&path)
-            .bind(&now)
-            .bind(satchel_core::db::signed_attachments::LISTING_RULES)
-            .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
             tx.commit().await.map_err(|error| error.to_string())
@@ -2097,10 +2064,8 @@ fn mark_encrypted_body(
 }
 
 async fn has_any_private_pgp_key(pool: &SqlitePool) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(1) FROM pgp_keys WHERE key_type = 'private'")
-        .fetch_one(pool)
+    satchel_core::db::pgp_keys::has_private_key(pool)
         .await
-        .map(|count| count > 0)
         .unwrap_or(false)
 }
 
@@ -2201,13 +2166,11 @@ pub(crate) async fn resolve_sender(
     account_id: &str,
     from_address: Option<&str>,
 ) -> CommandResult<String> {
-    let primary =
-        sqlx::query_scalar::<_, String>("SELECT email FROM accounts WHERE id = ? LIMIT 1")
-            .bind(account_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(CommandError::unexpected)?
-            .ok_or_else(|| CommandError::new("backend.errors.accountNotFound"))?;
+    let primary = AccountRepository::new(pool)
+        .primary_email(account_id)
+        .await
+        .map_err(CommandError::unexpected)?
+        .ok_or_else(|| CommandError::new("backend.errors.accountNotFound"))?;
     let Some(candidate) = from_address
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -2540,16 +2503,13 @@ pub(crate) async fn build_send(
 }
 
 async fn read_undo_send_seconds(pool: &SqlitePool) -> i64 {
-    sqlx::query_scalar::<_, String>(
-        "SELECT value FROM app_settings WHERE key = 'compose.undo_send_seconds'",
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .and_then(|raw| raw.parse::<i64>().ok())
-    .map(|n| n.clamp(0, 60))
-    .unwrap_or(5)
+    satchel_core::db::app_settings::get(pool, "compose.undo_send_seconds")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .map(|n| n.clamp(0, 60))
+        .unwrap_or(5)
 }
 
 /// Validate new submissions only; due outbox actions execute without this check.

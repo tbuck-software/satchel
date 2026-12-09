@@ -487,3 +487,14 @@ where
         .await?;
     Ok(())
 }
+
+/// Whether any private key is stored.
+pub async fn has_private_key<'e, E>(executor: E) -> Result<bool, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM pgp_keys WHERE key_type = 'private'")
+        .fetch_one(executor)
+        .await?;
+    Ok(count > 0)
+}
