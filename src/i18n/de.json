@@ -255,6 +255,10 @@
       "accountTransfer": "Die Übertragung ist fehlgeschlagen. Prüfe die Netzwerkverbindung und starte auf beiden Geräten mit einem neuen Code.",
       "accountVisibilityInvalid": "Wähle gültige Wochentage und ein Zeitfenster, das am selben Tag später endet.",
       "aliasPersistenceFailed": "Aliase sind momentan nicht verfügbar. Bitte versuche es erneut.",
+      "archiveEntryEncrypted": "Diese Datei ist passwortgeschützt. Speichere das Archiv und öffne es mit einem Programm, das nach dem Passwort fragt.",
+      "archiveEntryTooLarge": "Satchel zeigt Dateien in einem Archiv bis {limit} MB in der Vorschau. Speichere das Archiv, um diese zu öffnen.",
+      "archiveEntryUnsupported": "Diese Datei ist so gepackt, dass Satchel sie nicht in der Vorschau zeigt. Speichere das Archiv, um sie zu öffnen.",
+      "archiveUnreadable": "Das Archiv lässt sich nicht lesen. Es ist beschädigt oder keine ZIP-Datei.",
       "asideFolderCreatedRefreshFailed": "Der Ordner „Beiseitegelegt“ für {account} wurde angelegt, aber die Ordnerliste konnte noch nicht aktualisiert werden: {message}",
       "asideFolderCreatedRefreshPending": "Der Ordner „Beiseitegelegt“ für {account} wurde angelegt, wird aber vom Anbieter noch nicht in der Ordnerliste zurückgegeben.",
       "asideFolderMissing": "Der serverseitige Ordner „Beiseitegelegt“ (Aside) ist noch nicht eingerichtet. Synchronisiere das Konto und versuche es erneut.",
@@ -1973,6 +1977,16 @@
   },
   "mail": {
     "attachment": {
+      "archive": {
+        "back": "Alle Dateien",
+        "disguised": "Programm, das sich als Dokument ausgibt",
+        "encrypted": "Passwortgeschützt",
+        "more": "{count} weiterer Eintrag nicht aufgelistet | {count} weitere Einträge nicht aufgelistet",
+        "open": "{name} anzeigen",
+        "program": "Programm: Das Betriebssystem führt diese Datei aus",
+        "programs": "Enthält ein Programm | Enthält {count} Programme",
+        "summary": "{count} Datei · {size} entpackt | {count} Dateien · {size} entpackt"
+      },
       "chooseFile": "Datei wählen",
       "dropHere": "Anhänge hier ablegen oder",
       "executableBody": "Das ist ein Programm (.{extension}), kein Dokument. Beim Öffnen übergibt Satchel es dem Betriebssystem, das es ausführt.",
@@ -2004,6 +2018,7 @@
       "save": "Anhang speichern",
       "saveEllipsis": "Speichern…",
       "saveFailed": "Anhang konnte nicht gespeichert werden: {error}",
+      "saveNamed": "{filename} speichern",
       "saved": "{filename} gespeichert.",
       "shareDropped": "{count} frühere geteilte Inhalte konnten nicht behalten werden und wurden verworfen.",
       "shareOmitted": "{count} weitere geteilte Dateien wurden nicht angehängt.",

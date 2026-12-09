@@ -1,8 +1,10 @@
 import type { Attachment, Message } from '@/types/mail';
-import type { BackendDownloadAttachmentResult } from '@/types/messages';
+import type { BackendArchiveListing, BackendDownloadAttachmentResult } from '@/types/messages';
 import {
   backendDownloadAttachment,
   backendDownloadAttachmentWithin,
+  backendListAttachmentArchive,
+  backendReadAttachmentArchiveEntry,
   backendOpenAttachmentDefault,
   backendOpenMessageFileInWindow,
   backendToggleAttachmentQuickLook,
@@ -102,6 +104,15 @@ export function useAttachmentActions() {
     }
   }
 
+  async function listArchive(attachmentId: string): Promise<BackendArchiveListing> {
+    return backendListAttachmentArchive(attachmentId);
+  }
+
+  async function readArchiveEntry(attachmentId: string, index: number): Promise<Uint8Array> {
+    const content = await backendReadAttachmentArchiveEntry(attachmentId, index);
+    return Uint8Array.from(atob(content.data_base64), (character) => character.charCodeAt(0));
+  }
+
   /** Returns false when the current platform has no native Quick Look. */
   async function toggleQuickLook(attachmentId: string): Promise<boolean> {
     return backendToggleAttachmentQuickLook(attachmentId);
@@ -196,6 +207,8 @@ export function useAttachmentActions() {
     openAttachmentDefault,
     toggleQuickLook,
     nestedMessagePath,
+    listArchive,
+    readArchiveEntry,
     openMessageFile,
     listDownloadableAttachments,
     saveAttachmentsToDirectory,

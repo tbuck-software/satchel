@@ -6,6 +6,7 @@ import { useAttachmentActions } from '@/composables/useAttachmentActions';
 import { useToast } from '@/composables/useToast';
 import { useSettingsStore } from '@/stores/settings';
 import { matchesKeybinding } from '@/config/keybindings';
+import { attachmentPreviewKind } from '@/utils/attachmentPreview';
 
 /**
  * What every attachment affordance does, once.
@@ -41,8 +42,15 @@ export function useAttachmentOpen(attachment: Ref<Attachment> | (() => Attachmen
     }
   }
 
+  // Without a preview, Satchel's side of the click is saving the file.
+  const previewable = computed(
+    () => attachmentPreviewKind(target.value.contentType, target.value.filename) !== null,
+  );
+
   function openInSatchel() {
-    if (!busy.value) previewing.value = true;
+    if (busy.value) return;
+    if (previewable.value) previewing.value = true;
+    else void save();
   }
 
   async function openWithSystem() {
@@ -58,6 +66,8 @@ export function useAttachmentOpen(attachment: Ref<Attachment> | (() => Attachmen
   }
 
   const systemFirst = computed(() => settings.attachmentOpenBehavior === 'system');
+  /** System-first, the alternate is the preview; a file without one has none. */
+  const hasAlternate = computed(() => !systemFirst.value || previewable.value);
 
   function openPrimary() {
     if (systemFirst.value) void openWithSystem();
@@ -74,7 +84,7 @@ export function useAttachmentOpen(attachment: Ref<Attachment> | (() => Attachmen
     opening.value = true;
     try {
       const handled = await actions.toggleQuickLook(target.value.id);
-      if (!handled) previewing.value = true;
+      if (!handled && previewable.value) previewing.value = true;
     } catch (error) {
       toast.error(t('mail.attachment.quickLookFailed', { error: backendErrorLabel(error) }));
     } finally {
@@ -89,9 +99,13 @@ export function useAttachmentOpen(attachment: Ref<Attachment> | (() => Attachmen
     void openQuickLook();
   }
 
-  const primaryTitle = computed(() => (systemFirst.value
-    ? t('mail.attachment.openWithDefaultNamed', { filename: target.value.filename })
-    : t('mail.attachment.viewInSatchelNamed', { filename: target.value.filename })));
+  const primaryTitle = computed(() => {
+    const filename = target.value.filename;
+    if (systemFirst.value) return t('mail.attachment.openWithDefaultNamed', { filename });
+    return previewable.value
+      ? t('mail.attachment.viewInSatchelNamed', { filename })
+      : t('mail.attachment.saveNamed', { filename });
+  });
 
   const alternateTitle = computed(() => (systemFirst.value
     ? t('mail.attachment.viewInSatchel')
@@ -103,6 +117,8 @@ export function useAttachmentOpen(attachment: Ref<Attachment> | (() => Attachmen
     opening,
     busy,
     systemFirst,
+    previewable,
+    hasAlternate,
     primaryTitle,
     alternateTitle,
     save,

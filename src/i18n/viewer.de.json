@@ -26,6 +26,16 @@
   },
   "mail": {
     "attachment": {
+      "archive": {
+        "back": "Alle Dateien",
+        "disguised": "Programm, das sich als Dokument ausgibt",
+        "encrypted": "Passwortgeschützt",
+        "more": "{count} weiterer Eintrag nicht aufgelistet | {count} weitere Einträge nicht aufgelistet",
+        "open": "{name} anzeigen",
+        "program": "Programm: Das Betriebssystem führt diese Datei aus",
+        "programs": "Enthält ein Programm | Enthält {count} Programme",
+        "summary": "{count} Datei · {size} entpackt | {count} Dateien · {size} entpackt"
+      },
       "chooseFile": "Datei wählen",
       "dropHere": "Anhänge hier ablegen oder",
       "executableBody": "Das ist ein Programm (.{extension}), kein Dokument. Beim Öffnen übergibt Satchel es dem Betriebssystem, das es ausführt.",
@@ -57,6 +67,7 @@
       "save": "Anhang speichern",
       "saveEllipsis": "Speichern…",
       "saveFailed": "Anhang konnte nicht gespeichert werden: {error}",
+      "saveNamed": "{filename} speichern",
       "saved": "{filename} gespeichert.",
       "shareDropped": "{count} frühere geteilte Inhalte konnten nicht behalten werden und wurden verworfen.",
       "shareOmitted": "{count} weitere geteilte Dateien wurden nicht angehängt.",

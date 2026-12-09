@@ -58,6 +58,8 @@ tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "chrono"] }
+# ZIP attachment previews: central directory and deflate only, no other codecs.
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2"] }
 tracing-appender = "0.2"
 tempfile = "3"
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time", "net", "io-util"] }

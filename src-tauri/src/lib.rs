@@ -1028,6 +1028,8 @@ pub fn run() {
             commands::attachments::download_attachment_within,
             commands::attachments::open_attachment_default,
             commands::attachments::toggle_attachment_quick_look,
+            commands::attachment_archive::list_attachment_archive,
+            commands::attachment_archive::read_attachment_archive_entry,
             commands::inline_cache::inline_image_cache_status,
             commands::inline_cache::start_inline_image_backfill,
             commands::inline_cache::stop_inline_image_backfill,

@@ -88,6 +88,10 @@ const owned = (owners, ...names) => Object.fromEntries(names.map((name) => [`bac
  * @type {Record<string, string | string[]>}
  */
 export const LAZY_COMMAND_KEYS = {
+  'backend.errors.archiveUnreadable': 'src/components/mail/ArchivePreview.vue',
+  'backend.errors.archiveEntryEncrypted': 'src/components/mail/ArchivePreview.vue',
+  'backend.errors.archiveEntryTooLarge': 'src/components/mail/ArchivePreview.vue',
+  'backend.errors.archiveEntryUnsupported': 'src/components/mail/ArchivePreview.vue',
   'backend.errors.outboxMailCannotBeRequeued': 'src/views/OutboxView.vue',
   // Only the calendar's own writes can fail with these.
   'backend.errors.calendarOccurrenceInvalid': 'src/views/CalendarView.vue',

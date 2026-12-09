@@ -44,8 +44,8 @@ test('renders a PDF without a native PDF viewer under the production CSP', async
   expect(violations).toEqual([]);
 });
 
-async function mountPreview(page: Page, card = false) {
-  await page.evaluate(async ({ messages, card }) => {
+async function mountPreview(page: Page, card = false, attachmentId = 'a-3') {
+  await page.evaluate(async ({ messages, card, attachmentId }) => {
     const vuePath = '/node_modules/.vite/deps/vue.js';
     const previewPath = card ? '/src/components/mail/AttachmentCard.vue' : '/src/components/mail/AttachmentPreview.vue';
     const piniaPath = '/node_modules/.vite/deps/pinia.js';
@@ -63,9 +63,9 @@ async function mountPreview(page: Page, card = false) {
     document.body.append(host);
     const props = card
       ? { attachment: { id: 'a-3', filename: 'oauth-config.pdf', contentType: 'application/pdf', size: 184_000 } }
-      : { attachmentId: 'a-3' };
+      : { attachmentId };
     createApp(Preview, props).use(createPinia()).use(i18n).mount(host);
-  }, { messages: JSON.parse(readFileSync('src/i18n/en.json', 'utf8')), card });
+  }, { messages: JSON.parse(readFileSync('src/i18n/en.json', 'utf8')), card, attachmentId });
 }
 
 test('shows the external-open fallback for an invalid PDF', async ({ page }) => {
@@ -99,4 +99,20 @@ test('activating a PDF card opens a modal above the reader and closes back to th
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(card).toBeFocused();
+});
+
+test('lists a ZIP and opens a file from it without unpacking', async ({ page }) => {
+  await page.goto('/');
+  await mountPreview(page, false, 'a-5');
+  const dialog = page.getByRole('dialog', { name: 'Attachment preview' });
+  await expect(dialog).toContainText('4 files');
+  await expect(dialog).toContainText('Contains a program');
+  await expect(dialog).not.toContainText('No preview available');
+  // Encrypted and executable entries are listed, never opened.
+  await expect(dialog.getByRole('button', { name: /secrets\.txt/ })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: /fix-login\.pdf\.exe/ })).toBeDisabled();
+  await dialog.getByRole('button', { name: /auth\.log/ }).click();
+  await expect(dialog.locator('pre')).toContainText('POST /oauth/token 500');
+  await dialog.getByRole('button', { name: 'All files' }).click();
+  await expect(dialog.getByRole('button', { name: /auth\.log/ })).toBeVisible();
 });

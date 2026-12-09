@@ -26,6 +26,16 @@
   },
   "mail": {
     "attachment": {
+      "archive": {
+        "back": "All files",
+        "disguised": "Program disguised as a document",
+        "encrypted": "Password-protected",
+        "more": "{count} more entry not listed | {count} more entries not listed",
+        "open": "Show {name}",
+        "program": "Program: the operating system runs this file",
+        "programs": "Contains a program | Contains {count} programs",
+        "summary": "{count} file · {size} unpacked | {count} files · {size} unpacked"
+      },
       "chooseFile": "Choose a file",
       "dropHere": "Drop attachments here or",
       "executableBody": "This is a program (.{extension}), not a document. Opening it hands it to the operating system, which will run it.",
@@ -57,6 +67,7 @@
       "save": "Save attachment",
       "saveEllipsis": "Save…",
       "saveFailed": "Could not save the attachment: {error}",
+      "saveNamed": "Save {filename}",
       "saved": "{filename} saved.",
       "shareDropped": "{count} earlier shares could not be kept and were dropped.",
       "shareOmitted": "{count} more shared files were not attached.",

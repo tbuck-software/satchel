@@ -134,6 +134,7 @@ watch(
 
     <span class="attachment-card__actions">
       <IconButton
+        v-if="open.hasAlternate.value"
         size="sm"
         :title="open.alternateTitle.value"
         :disabled="open.busy.value"

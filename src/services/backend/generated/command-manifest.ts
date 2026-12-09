@@ -1531,6 +1531,18 @@ export default {
                 }
             }
         },
+        "list_attachment_archive": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::attachments::DownloadAttachmentInput"
+                    }
+                }
+            }
+        },
         "list_attachments_for_messages": {
             "kind": "object",
             "fields": {
@@ -2337,6 +2349,18 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::availability::FreeBusyInput"
+                    }
+                }
+            }
+        },
+        "read_attachment_archive_entry": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::attachment_archive::ArchiveEntryInput"
                     }
                 }
             }
@@ -4052,6 +4076,23 @@ export default {
                 },
                 "is_default": {
                     "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::attachment_archive::ArchiveEntryInput": {
+            "kind": "object",
+            "fields": {
+                "attachment_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "index": {
+                    "required": true,
                     "shape": {
                         "kind": "value"
                     }

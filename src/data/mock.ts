@@ -666,12 +666,12 @@ const baseMessages: Message[] = [
     bodyText: 'Looking into it. Seems related to an OAuth config change. Update in 30 min.',
     timestamp: new Date(Date.now() - 100 * 60_000).toISOString(),
     isRead: true,
-    // One picture and one document on the newest message: the attachment card
-    // draws a thumbnail for the first and a type badge for the second, and
-    // both paths were unreachable in the mock while they were unattached.
+    // A picture, a document and an archive on the newest message: the card
+    // draws a thumbnail, a type badge, and the preview lists the archive.
     attachments: [
       { id: 'a-2', filename: 'staging-login.png', contentType: 'image/png', size: 48_210 },
       { id: 'a-3', filename: 'oauth-config.pdf', contentType: 'application/pdf', size: 184_000 },
+      { id: 'a-5', filename: 'staging-logs.zip', contentType: 'application/x-zip-compressed', size: 61_442 },
     ],
   },
   {

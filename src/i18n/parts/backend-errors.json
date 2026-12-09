@@ -395,7 +395,11 @@
         "contactGroupFailed": "Google did not accept the change to the group.",
         "contactChangedMeanwhile": "This contact was changed while the form was open. Close it and open the contact again.",
         "contactExportFormatInvalid": "That export format is not supported.",
-        "notificationSettingsUnavailable": "The notification settings could not be opened."
+        "notificationSettingsUnavailable": "The notification settings could not be opened.",
+        "archiveUnreadable": "This archive could not be read. It is damaged or not a ZIP file.",
+        "archiveEntryEncrypted": "This file is password-protected. Save the archive and open it with a program that asks for the password.",
+        "archiveEntryTooLarge": "Satchel previews files inside an archive up to {limit} MB. Save the archive to open this one.",
+        "archiveEntryUnsupported": "This file is packed in a way Satchel does not preview. Save the archive to open it."
       }
     }
   },
@@ -795,7 +799,11 @@
         "contactGroupFailed": "Google hat die Änderung an der Gruppe nicht angenommen.",
         "contactChangedMeanwhile": "Dieser Kontakt wurde geändert, während das Formular offen war. Schließe es und öffne den Kontakt erneut.",
         "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt.",
-        "notificationSettingsUnavailable": "Die Mitteilungseinstellungen konnten nicht geöffnet werden."
+        "notificationSettingsUnavailable": "Die Mitteilungseinstellungen konnten nicht geöffnet werden.",
+        "archiveUnreadable": "Das Archiv lässt sich nicht lesen. Es ist beschädigt oder keine ZIP-Datei.",
+        "archiveEntryEncrypted": "Diese Datei ist passwortgeschützt. Speichere das Archiv und öffne es mit einem Programm, das nach dem Passwort fragt.",
+        "archiveEntryTooLarge": "Satchel zeigt Dateien in einem Archiv bis {limit} MB in der Vorschau. Speichere das Archiv, um diese zu öffnen.",
+        "archiveEntryUnsupported": "Diese Datei ist so gepackt, dass Satchel sie nicht in der Vorschau zeigt. Speichere das Archiv, um sie zu öffnen."
       }
     }
   }
