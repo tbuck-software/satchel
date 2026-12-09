@@ -1145,6 +1145,65 @@ where
     Ok(subject.flatten())
 }
 
+/// What loading a message body on demand needs from the row and its account.
+#[derive(Debug, FromRow)]
+pub struct BodyTarget {
+    pub remote_id: Option<String>,
+    pub remote_uidvalidity: Option<i64>,
+    pub body_text: Option<String>,
+    pub body_html: Option<String>,
+    pub provider: String,
+    pub account_id: String,
+    pub config: String,
+}
+
+pub async fn body_target<'e, E>(
+    executor: E,
+    message_id: &str,
+) -> Result<Option<BodyTarget>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as(
+        "SELECT m.remote_id, m.remote_uidvalidity,
+                m.body_text, m.body_html, a.provider, a.id AS account_id, a.config
+         FROM messages m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.id = ? LIMIT 1",
+    )
+    .bind(message_id)
+    .fetch_optional(executor)
+    .await
+}
+
+/// Store a body fetched on demand. The signature bundle is not refetched with
+/// it, so the signed-binding mark goes.
+pub async fn store_loaded_body(
+    conn: &mut sqlx::SqliteConnection,
+    message_id: &str,
+    body_text: &str,
+    body_html: Option<&str>,
+    original_body_html: Option<&str>,
+    now: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE messages
+         SET body_text = ?, body_html = ?, original_body_html = ?, updated_at = ?,
+             trust_metadata = CASE WHEN json_valid(trust_metadata)
+                 THEN json_set(trust_metadata, '$.signed_binding', json('false'))
+                 ELSE trust_metadata END
+         WHERE id = ?",
+    )
+    .bind(body_text)
+    .bind(body_html)
+    .bind(original_body_html)
+    .bind(now)
+    .bind(message_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::search_pred::{like_pattern, parse_search_date, parse_search_size};

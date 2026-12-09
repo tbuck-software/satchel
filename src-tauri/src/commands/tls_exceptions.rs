@@ -335,14 +335,10 @@ fn mail_endpoints<C: ProviderConfig + ?Sized>(
 
 /// The servers an active IMAP or POP3 account connects to.
 async fn account_endpoints(pool: &SqlitePool, account_id: &str) -> Option<Vec<Endpoint>> {
-    let (provider, email, encrypted) = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT provider, email, config FROM accounts
-         WHERE id = ? AND provider IN ('imap', 'pop3') AND is_active = 1",
-    )
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
+    let (provider, email, encrypted) =
+        satchel_core::db::accounts::active_mail_account(pool, account_id)
+            .await
+            .ok()??;
     let config = crate::commands::accounts::decrypt_account_config(account_id, &encrypted).ok()?;
     Some(mail_endpoints(&provider, &config, &email))
 }
@@ -356,14 +352,10 @@ struct AccountConnection {
 }
 
 async fn account_connection(pool: &SqlitePool, account_id: &str) -> Option<AccountConnection> {
-    let (kind, email, encrypted_config) = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT provider, email, config FROM accounts
-         WHERE id = ? AND provider IN ('imap', 'pop3') AND is_active = 1",
-    )
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
+    let (kind, email, encrypted_config) =
+        satchel_core::db::accounts::active_mail_account(pool, account_id)
+            .await
+            .ok()??;
     let config =
         crate::commands::accounts::decrypt_account_config(account_id, &encrypted_config).ok()?;
     let (host, login) = if kind == "pop3" {

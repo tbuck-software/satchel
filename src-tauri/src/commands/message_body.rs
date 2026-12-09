@@ -40,16 +40,7 @@ pub struct LoadedMessageBody {
     pub fetched: bool,
 }
 
-#[derive(sqlx::FromRow)]
-struct BodyTarget {
-    remote_id: Option<String>,
-    remote_uidvalidity: Option<i64>,
-    body_text: Option<String>,
-    body_html: Option<String>,
-    provider: String,
-    account_id: String,
-    config: String,
-}
+use satchel_core::db::messages::BodyTarget;
 
 #[tauri::command]
 pub async fn load_message_body(
@@ -66,18 +57,10 @@ pub(crate) async fn load_message_body_with_pools(
     message_id: &str,
 ) -> CommandResult<LoadedMessageBody> {
     let reference = ContentReference::load(read, message_id).await?;
-    let target = sqlx::query_as::<_, BodyTarget>(
-        "SELECT m.remote_id, m.remote_uidvalidity,
-                m.body_text, m.body_html, a.provider, a.id AS account_id, a.config
-         FROM messages m
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.id = ? LIMIT 1",
-    )
-    .bind(message_id)
-    .fetch_optional(read)
-    .await
-    .map_err(|err| err.to_string())?
-    .ok_or_else(|| CommandError::new("backend.errors.messageNotAvailableLocally"))?;
+    let target = satchel_core::db::messages::body_target(read, message_id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| CommandError::new("backend.errors.messageNotAvailableLocally"))?;
 
     reference.validate_cached_read()?;
     let mut tx = read.begin().await.map_err(|e| e.to_string())?;
@@ -179,20 +162,14 @@ async fn persist_loaded_body(
     original_body_html: Option<&str>,
 ) -> Result<(), String> {
     let mut tx = reference.begin_write(write).await?;
-    sqlx::query(
-        "UPDATE messages
-         SET body_text = ?, body_html = ?, original_body_html = ?, updated_at = ?,
-             trust_metadata = CASE WHEN json_valid(trust_metadata)
-                 THEN json_set(trust_metadata, '$.signed_binding', json('false'))
-                 ELSE trust_metadata END
-         WHERE id = ?",
+    satchel_core::db::messages::store_loaded_body(
+        &mut tx,
+        &reference.message_id,
+        body_text,
+        body_html,
+        original_body_html,
+        &chrono::Utc::now().to_rfc3339(),
     )
-    .bind(body_text)
-    .bind(body_html)
-    .bind(original_body_html)
-    .bind(chrono::Utc::now().to_rfc3339())
-    .bind(&reference.message_id)
-    .execute(&mut *tx)
     .await
     .map_err(|err| err.to_string())?;
     // The body decides which inline parts it shows itself.

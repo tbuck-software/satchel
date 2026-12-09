@@ -268,9 +268,8 @@ pub async fn delete_account(
     // Deleting frees no disk on its own. Clearing the stamp makes the next
     // maintenance pass compact instead of waiting out its interval; doing it
     // here would hold the UI for minutes on a large mailbox.
-    let _ = sqlx::query("DELETE FROM app_settings WHERE key = 'maintenance.last_vacuum_at'")
-        .execute(pool.inner())
-        .await;
+    let _ =
+        satchel_core::db::app_settings::delete(pool.inner(), "maintenance.last_vacuum_at").await;
 
     Ok(())
 }
