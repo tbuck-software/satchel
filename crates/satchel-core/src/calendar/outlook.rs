@@ -23,6 +23,15 @@ const CHANGED_REMOTELY: &str = "backend.errors.outlookEventChangedRemotely";
 const READ_ONLY: &str = "backend.errors.calendarEventReadOnly";
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 const UNAVAILABLE: &str = "backend.errors.calendarRemoteUnavailable";
+const ONE_REMINDER: &str = "backend.errors.calendarReminderOutlookLimit";
+
+/// Graph keeps one reminder; refuse more before anything is sent.
+fn require_one_reminder(plan: &Plan<'_>) -> Result<(), SaveError> {
+    match &plan.reminders {
+        Some(list) if list.len() > 1 => Err(SaveError::Validation(ONE_REMINDER)),
+        _ => Ok(()),
+    }
+}
 async fn resync(pool: &SqlitePool, account_id: &str) {
     if let Err(error) = graph::sync_account(pool, account_id).await {
         tracing::warn!(%error, account_id, "Outlook calendar resync after a write failed");
@@ -62,7 +71,6 @@ fn fields<'a>(
         starts_at,
         ends_at,
         all_day: plan.input.all_day,
-        // Graph keeps one reminder; the editor offers one.
         reminder: plan
             .reminders
             .as_ref()
@@ -99,6 +107,7 @@ pub(super) async fn save_new(
     pool: &SqlitePool,
     plan: &Plan<'_>,
 ) -> Result<CalendarEventRecord, SaveError> {
+    require_one_reminder(plan)?;
     let account_id = &plan.input.account_id;
     let invite = if plan.input.send_invites {
         &plan.attendees[..]
@@ -156,6 +165,7 @@ pub(super) async fn save_edit(
     plan: &Plan<'_>,
     existing: &CalendarEventEditState,
 ) -> Result<CalendarEventRecord, SaveError> {
+    require_one_reminder(plan)?;
     let event = &existing.event;
     let account_id = &plan.input.account_id;
     if event.read_only == 1 {

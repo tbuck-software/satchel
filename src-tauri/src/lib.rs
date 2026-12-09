@@ -862,6 +862,7 @@ pub fn run() {
             commands::calendar::list_invites,
             commands::calendar::list_calendar_events,
             commands::calendar::list_calendar_sources,
+            commands::calendar::calendar_reminder_limit,
             commands::calendar::create_calendar_event,
             commands::calendar::delete_calendar_event,
             commands::calendar::respond_to_calendar_event,

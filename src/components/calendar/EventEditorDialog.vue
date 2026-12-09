@@ -62,8 +62,8 @@ const props = defineProps<{
   accountId?: string | null;
   /** The event's Google account has not granted calendar write access yet. */
   writeAccessMissing?: boolean;
-  /** A new event goes to an Outlook calendar. */
-  outlookTarget?: boolean;
+  /** Reminders the calendar a new event goes to keeps. */
+  newEventReminderLimit?: number;
 }>();
 
 const emit = defineEmits<{
@@ -127,7 +127,7 @@ const recurrenceIntervalUnit = computed(() => {
 
 const isEdit = computed(() => props.draft?.id != null);
 const reminderMax = computed(() =>
-  reminderLimit(isEdit.value ? props.draft?.source : props.outlookTarget ? 'outlook' : null));
+  isEdit.value ? reminderLimit(props.draft?.source) : props.newEventReminderLimit ?? reminderLimit(null));
 const descriptionLocked = computed(() => isEdit.value && props.draft?.descriptionLocked === true);
 const guestsDropped = computed(() =>
   !isEdit.value && props.guestsNeedInvites === true && !sendInvites.value && attendees.value.trim() !== '');

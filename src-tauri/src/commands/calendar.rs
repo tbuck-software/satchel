@@ -250,6 +250,17 @@ pub async fn create_calendar_event(
     .map_err(Into::into)
 }
 
+/// Reminders a new event of the account can carry, by where it will be saved.
+#[tauri::command]
+pub async fn calendar_reminder_limit(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<u32> {
+    satchel_core::calendar::new_event_reminder_limit(pool.inner(), &account_id)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn delete_calendar_event(
     state: tauri::State<'_, AppState>,

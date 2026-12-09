@@ -85,3 +85,22 @@ it('puts new events of a connected Outlook account in its calendar, guests only 
   expect(await create('acc-outlook', true)).toMatchObject({ attendees_json: '["bob@example.test"]' });
   expect(await create('acc-work', false)).toMatchObject({ source: 'local', attendees_json: '["bob@example.test"]' });
 });
+
+it('keeps one reminder per Outlook event and refuses more, like the backend', async () => {
+  const flow = await sendCommand<{ state: string }>('start_oauth_flow', {
+    input: { account_id: 'acc-outlook', provider: 'outlook', purpose: 'calendar' },
+  });
+  await sendCommand('poll_oauth_flow', { input: { state: flow.state } });
+  await sync();
+  const create = (account_id: string, reminders: number[]) => sendCommand<BackendCalendarEvent>('create_calendar_event', {
+    input: { id: null, expected_updated_at: null, account_id, title: 'Lunch', description: null, location: null,
+      starts_at: '2026-07-14T11:00:00Z', ends_at: '2026-07-14T12:00:00Z', all_day: false,
+      attendees: [], send_invites: false, reminders },
+  });
+
+  expect(await sendCommand('calendar_reminder_limit', { accountId: 'acc-outlook' })).toBe(1);
+  expect(await sendCommand('calendar_reminder_limit', { accountId: 'acc-work' })).toBe(5);
+  await expect(create('acc-outlook', [10, 60])).rejects.toThrow('calendarReminderOutlookLimit');
+  expect(await create('acc-outlook', [10])).toMatchObject({ reminders_json: '[10]' });
+  expect(await create('acc-work', [10, 60])).toMatchObject({ reminders_json: '[10,60]' });
+});

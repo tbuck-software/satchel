@@ -71,6 +71,45 @@ pub struct EventInput {
     pub time_zone: Option<String>,
 }
 
+/// Where a new event of an account is written.
+enum NewEventTarget {
+    Outlook,
+    Google,
+    GoogleReadOnly,
+    Local,
+}
+
+async fn new_event_target(pool: &SqlitePool, account_id: &str, config: &str) -> NewEventTarget {
+    use crate::providers::google_calendar::write;
+    if crate::providers::outlook::calendar::calendar_granted(config) {
+        NewEventTarget::Outlook
+    } else if write::write_granted(config) {
+        NewEventTarget::Google
+    } else if write::calendar_connected(config)
+        || write::legacy_mirror(pool, account_id, config).await
+    {
+        NewEventTarget::GoogleReadOnly
+    } else {
+        NewEventTarget::Local
+    }
+}
+
+/// Reminders a new event of this account can carry, by where it will be saved.
+pub async fn new_event_reminder_limit(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> Result<u32, SaveError> {
+    let account = AccountRepository::new(pool)
+        .calendar_connection(account_id)
+        .await?;
+    Ok(
+        match new_event_target(pool, account_id, &account.config).await {
+            NewEventTarget::Outlook => 1,
+            _ => reminders::MAX_REMINDERS as u32,
+        },
+    )
+}
+
 /// An input checked once, for every provider alike.
 pub(crate) struct Plan<'a> {
     pub input: &'a EventInput,
@@ -243,23 +282,19 @@ pub async fn save_event(
                 ))
             }
         }
-    } else if crate::providers::outlook::calendar::calendar_granted(&account.config) {
-        return outlook::save_new(pool, &plan).await;
-    } else if crate::providers::google_calendar::write::write_granted(&account.config) {
-        return google::save_new(pool, &plan).await;
-    } else if crate::providers::google_calendar::write::calendar_connected(&account.config)
-        || crate::providers::google_calendar::write::legacy_mirror(
-            pool,
-            &input.account_id,
-            &account.config,
-        )
-        .await
-    {
-        // Saving to the local calendar instead would hide the event from the
-        // user's Google calendar without a word.
-        return Err(SaveError::Validation(
-            "backend.errors.googleCalendarWriteAccessMissing",
-        ));
+    } else {
+        match new_event_target(pool, &input.account_id, &account.config).await {
+            NewEventTarget::Outlook => return outlook::save_new(pool, &plan).await,
+            NewEventTarget::Google => return google::save_new(pool, &plan).await,
+            // Saving to the local calendar instead would hide the event from
+            // the user's Google calendar without a word.
+            NewEventTarget::GoogleReadOnly => {
+                return Err(SaveError::Validation(
+                    "backend.errors.googleCalendarWriteAccessMissing",
+                ))
+            }
+            NewEventTarget::Local => {}
+        }
     }
 
     let id = plan.row_id.clone();

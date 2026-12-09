@@ -1436,6 +1436,13 @@ function mockEndFor(start: Date, durationMs: number, allDay: boolean): Date {
   return end;
 }
 
+/** Graph keeps one reminder per event; more are refused, not cut. */
+function assertMockReminderLimit(outlook: boolean, json: string | undefined) {
+  if (outlook && json !== undefined && (JSON.parse(json) as number[]).length > 1) {
+    throw new Error('backend.errors.calendarReminderOutlookLimit');
+  }
+}
+
 function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   const title = input.title.trim();
   if (!title) throw new Error('backend.errors.calendarTitleRequired');
@@ -1444,9 +1451,6 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   if (!(last.getTime() > first.getTime())) throw new Error('backend.errors.calendarEventEndInvalid');
   const reminders = mockReminders(input.reminders);
   const now = new Date().toISOString();
-  // Graph keeps one reminder per event.
-  const kept = (source: string | null | undefined, json: string) =>
-    source === 'outlook' ? JSON.stringify((JSON.parse(json) as number[]).slice(0, 1)) : json;
   const fields = { title, description: input.description, location: input.location, all_day: input.all_day ? 1 : 0,
     updated_at: now, ...(reminders === undefined ? {} : { reminders_json: reminders }) };
   if (input.id) {
@@ -1456,6 +1460,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
     const scope = input.scope ?? 'this';
     assertMockScope(existing, scope);
     assertMockWritable(existing);
+    assertMockReminderLimit(existing.source === 'outlook', reminders);
     // As the backend: guests of a provider event are not changed from this form.
     if ((existing.source === 'google' || existing.source === 'outlook')
       && JSON.stringify(normalizedGuests(JSON.parse(existing.attendees_json) as string[]))
@@ -1472,7 +1477,6 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
       && rows.length < mockScopeRows(existing, 'all').length ? `${existing.uid}-from-${rows.length}` : null;
     for (const row of rows) {
       Object.assign(row, fields, splitUid ? { uid: splitUid } : {});
-      if (reminders !== undefined) row.reminders_json = kept(row.source, reminders);
       if (row === existing) {
         row.starts_at = input.starts_at;
         row.ends_at = input.ends_at;
@@ -1488,6 +1492,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   }
   const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
     && source.account_id === input.account_id);
+  assertMockReminderLimit(Boolean(outlookCalendar), reminders);
   const googleSource = !outlookCalendar
     ? calendarSources.find((source) => source.source === 'google' && source.account_id === input.account_id)
     : undefined;
@@ -1516,7 +1521,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
     ends_at: formatBoundary(mockEndFor(start, duration, input.all_day), input.all_day),
     attendees_json: JSON.stringify(attendees), source, collection_href: target?.remote_id ?? null,
     read_only: 0, recurrence_instance: rule ? 1 : 0, rich_description: 0,
-    reminders_json: kept(source, reminders ?? '[]'), response_status: null, created_at: now,
+    reminders_json: reminders ?? '[]', response_status: null, created_at: now,
   }));
   calendarEvents.push(...rows);
   return { ...rows[0]! };
@@ -3443,6 +3448,8 @@ const handlers: Record<string, Handler> = {
   notification_permission_status: () => 'unknown',
   open_notification_settings: () => { throw new Error('backend.errors.notificationSettingsUnavailable'); },
   confirm_calendar_reminder_shown: () => null,
+  calendar_reminder_limit: ({ accountId }) => (calendarSources.some(
+    (source) => source.source === 'outlook' && source.account_id === accountId) ? 1 : 5),
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);
     if (!event) throw new Error('backend.errors.calendarEventNotFound');

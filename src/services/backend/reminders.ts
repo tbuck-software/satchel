@@ -18,3 +18,8 @@ export async function backendOpenNotificationSettings(): Promise<void> {
 export async function backendConfirmCalendarReminderShown(reminders: ShownReminder[]): Promise<void> {
   return invoke<void>('confirm_calendar_reminder_shown', { reminders });
 }
+
+/** Reminders a new event of the account can carry, by where it will be saved. */
+export async function backendCalendarReminderLimit(accountId: string): Promise<number> {
+  return invoke<number>('calendar_reminder_limit', { accountId });
+}

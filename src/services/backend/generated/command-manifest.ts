@@ -211,6 +211,17 @@ export default {
                 }
             }
         },
+        "calendar_reminder_limit": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "cancel_follow_up": {
             "kind": "object",
             "fields": {

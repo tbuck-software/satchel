@@ -230,7 +230,7 @@ describe('reminders and recurrence', () => {
     expect(existing.text()).toContain('Outlook keeps one reminder per event.');
 
     const view = mount(EventEditorDialog, {
-      props: { draft: { ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' }, saving: false, outlookTarget: true },
+      props: { draft: { ...emptyDraft(new Date('2026-03-28T10:00')), title: 'Call' }, saving: false, newEventReminderLimit: 1 },
       global: { stubs: { Teleport: true } },
     });
     await addReminder(view);
