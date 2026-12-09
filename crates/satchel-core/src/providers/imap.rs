@@ -1377,11 +1377,23 @@ impl ImapProvider {
         .await
     }
 
-    /// Which pooled sessions may serve this provider: same server, same login.
+    /// Which pooled sessions may serve this provider: same server, same login,
+    /// and the same owner of the pinned certificates. Two accounts that share a
+    /// login on a local server each have to be trusted on their own.
     fn session_key(&self) -> String {
         self.config
             .as_ref()
-            .map(|config| format!("{}:{}/{}", config.host, config.port, config.username))
+            .map(|config| {
+                let owner = match &config.pin_owner {
+                    Some(PinOwner::Account(id)) => format!("account:{id}"),
+                    Some(PinOwner::Setup(id)) => format!("setup:{id}"),
+                    None => String::new(),
+                };
+                format!(
+                    "{}:{}/{}#{owner}",
+                    config.host, config.port, config.username
+                )
+            })
             .unwrap_or_default()
     }
 
@@ -1433,13 +1445,8 @@ impl ImapProvider {
     /// Each attachment used to build its own provider, so the cache has to live
     /// outside them; the account fields keep two accounts' UID 42 apart.
     fn attachment_cache_key(&self, folder: &str, message: &MessageRef) -> AttachmentCacheKey {
-        let account = self
-            .config
-            .as_ref()
-            .map(|config| format!("{}:{}/{}", config.host, config.port, config.username))
-            .unwrap_or_default();
         AttachmentCacheKey {
-            account,
+            account: self.session_key(),
             folder: folder.to_string(),
             // A UID identifies a message only within one UIDVALIDITY.
             uidvalidity: message.source_uidvalidity,
@@ -7317,6 +7324,34 @@ mod tests {
         let (_, fresh) = super::attachment_parts_on_session(session, &key).await;
         assert_eq!(fresh.unwrap()[0].bytes, b"new payload");
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pooled_sessions_and_cached_parts_are_keyed_by_the_pin_owner() {
+        use crate::accounts::AccountConfig;
+        use crate::providers::tls_trust::PinOwner;
+        let json = serde_json::json!({
+            "imap": {"host": "127.0.0.1", "port": 1143, "username": "u", "password": "p"},
+        })
+        .to_string();
+        let provider = |owner| {
+            let config = AccountConfig::from_plaintext(json.clone()).owned_by(owner);
+            ImapProvider::from_account_config(&config, "u").unwrap()
+        };
+        let first = provider(Some(PinOwner::Account("a".into())));
+        let second = provider(Some(PinOwner::Account("b".into())));
+        let setup = provider(Some(PinOwner::Setup("a".into())));
+        let message = crate::providers::traits::MessageRef {
+            remote_id: "42".into(),
+            source_folder: Some("INBOX".into()),
+            source_uidvalidity: Some(1),
+        };
+        let keys = [&first, &second, &setup].map(|p| p.session_key());
+        assert!(keys[0] != keys[1] && keys[0] != keys[2] && keys[1] != keys[2]);
+        assert_ne!(
+            first.attachment_cache_key("INBOX", &message),
+            second.attachment_cache_key("INBOX", &message)
+        );
     }
 
     #[tokio::test]
