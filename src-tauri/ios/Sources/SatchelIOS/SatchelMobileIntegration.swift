@@ -162,10 +162,12 @@ private struct CalendarReminderArgs: Decodable {
 
 private struct CalendarReminderPlanArgs: Decodable {
     let reminders: [CalendarReminderArgs]
+    let keep: [String]
 }
 
 private struct ScheduleOutcome: Encodable {
-    let scheduled: Bool
+    /// Ids the system holds or has shown; the app posts the rest itself.
+    let accepted: [String]
 }
 
 private struct PermissionAnswer: Encodable {
@@ -270,59 +272,70 @@ private final class SatchelMailNotificationsPlugin: Plugin {
         }
     }
 
-    /// Make these the complete set of future reminders.
+    /// Schedule these, leave the late ones named in `keep` and drop the rest.
     @objc func scheduleCalendarReminders(_ invoke: Invoke) {
         do {
             let args = try invoke.parseArgs(CalendarReminderPlanArgs.self)
             let center = UNUserNotificationCenter.current()
             center.getNotificationSettings { settings in
                 let allowed = Self.allowsMailNotification(settings)
-                let wanted = allowed ? args.reminders : []
                 center.getPendingNotificationRequests { pending in
-                    let now = Date()
-                    let obsolete = SatchelCalendarNotification.cancelled(
-                        pending: pending.map { request in
-                            (request.identifier, (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate())
-                        },
-                        wanted: Set(wanted.map { $0.identifier }),
-                        now: now
-                    )
-                    center.removePendingNotificationRequests(withIdentifiers: obsolete)
-                    let group = DispatchGroup()
-                    let lock = NSLock()
-                    var failure: String?
-                    var calendar = Calendar(identifier: .gregorian)
-                    calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-                    for reminder in wanted {
-                        guard let millis = reminder.fireAtMs else { continue }
-                        let date = Date(timeIntervalSince1970: millis / 1000)
-                        guard date > now else { continue }
-                        var components = calendar.dateComponents(
-                            [.year, .month, .day, .hour, .minute, .second], from: date
-                        )
-                        components.timeZone = calendar.timeZone
-                        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-                        group.enter()
-                        center.add(reminder.request(trigger: trigger)) { error in
-                            if let error {
-                                lock.lock()
-                                failure = error.localizedDescription
-                                lock.unlock()
-                            }
-                            group.leave()
-                        }
-                    }
-                    group.notify(queue: .global()) {
-                        if let failure {
-                            invoke.reject("Unable to schedule calendar reminders: \(failure)")
-                        } else {
-                            invoke.resolve(ScheduleOutcome(scheduled: allowed))
+                    center.getDeliveredNotifications { delivered in
+                        Self.replaceCalendarReminders(
+                            allowed ? args.reminders : [],
+                            keep: allowed ? args.keep : [],
+                            pending: pending.map { $0.identifier },
+                            delivered: delivered.map { $0.request.identifier }
+                        ) { accepted in
+                            invoke.resolve(ScheduleOutcome(accepted: accepted))
                         }
                     }
                 }
             }
         } catch {
             invoke.reject("Invalid calendar reminder plan")
+        }
+    }
+
+    private static func replaceCalendarReminders(
+        _ wanted: [CalendarReminderArgs], keep: [String], pending: [String], delivered: [String],
+        done: @escaping ([String]) -> Void
+    ) {
+        let center = UNUserNotificationCenter.current()
+        let timed = wanted.map { reminder in
+            (reminder: reminder, fireAt: Date(timeIntervalSince1970: (reminder.fireAtMs ?? 0) / 1000))
+        }
+        let replacement = SatchelCalendarNotification.replacement(
+            pending: pending, delivered: delivered,
+            wanted: timed.map { ($0.reminder.identifier, $0.fireAt) },
+            keep: Set(keep.map { SatchelCalendarNotification.identifier(for: $0) }),
+            now: Date()
+        )
+        center.removePendingNotificationRequests(withIdentifiers: replacement.cancel)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var accepted = replacement.held
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let adding = Set(replacement.add)
+        for entry in timed where adding.contains(entry.reminder.identifier) {
+            var components = calendar.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second], from: entry.fireAt
+            )
+            components.timeZone = calendar.timeZone
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            group.enter()
+            center.add(entry.reminder.request(trigger: trigger)) { error in
+                if error == nil {
+                    lock.lock()
+                    accepted.append(entry.reminder.identifier)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .global()) {
+            done(accepted.compactMap { SatchelCalendarNotification.id(from: $0) })
         }
     }
 

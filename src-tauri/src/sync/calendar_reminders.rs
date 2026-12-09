@@ -4,9 +4,8 @@
 use std::time::Duration;
 
 use satchel_core::calendar::due::{self, DeliveryState, DueReminder};
-use satchel_core::calendar::schedule::Scheduler;
 #[cfg(any(target_os = "android", target_os = "ios"))]
-use satchel_core::calendar::schedule::{self, Alarms, Handover, PlannedReminder};
+use satchel_core::calendar::schedule::{self, Alarms, PlannedReminder, Scheduler};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter};
 use tracing::warn;
@@ -15,7 +14,13 @@ use crate::commands::notifications::{ReminderDelivery, ReminderNotification};
 
 static NUDGE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// Run a pass now: an edit or sync changed what is due or pending.
+/// Held for a whole pass, so the worker and a sync never run one at once.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+static PASS: tokio::sync::Mutex<Scheduler> = tokio::sync::Mutex::const_new(Scheduler::new());
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Run a pass soon: an edit changed what is due or pending.
 pub fn nudge() {
     NUDGE.notify_one();
 }
@@ -24,50 +29,70 @@ pub fn spawn_calendar_reminder_worker(pool: SqlitePool, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut scheduler = Scheduler::default();
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
                 _ = NUDGE.notified() => {}
             }
-            pass(&pool, &app, &mut scheduler).await;
+            reconcile(&pool, &app).await;
         }
     });
 }
 
-async fn pass(pool: &SqlitePool, app: &AppHandle, scheduler: &mut Scheduler) {
+/// Bring notifications in line with the calendar before returning; a phone may
+/// be suspended right after a sync.
+pub async fn reconcile(pool: &SqlitePool, app: &AppHandle) {
+    #[cfg_attr(
+        not(any(target_os = "android", target_os = "ios")),
+        allow(unused_mut, unused_variables)
+    )]
+    let mut scheduler = PASS.lock().await;
+    // Hand over first, then log what the system fired, then claim the rest.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    let permitted = crate::commands::calendar_reminders::permission(app)
-        .await
-        .allows();
+    hand_over(pool, app, &mut scheduler).await;
     match due::claim_due(pool, chrono::Utc::now()).await {
         Ok(due) => {
             for reminder in due {
-                // What the system was handed ahead of time it has shown itself.
-                #[cfg(any(target_os = "android", target_os = "ios"))]
-                if permitted
-                    && schedule::handed_over(pool, &reminder)
-                        .await
-                        .unwrap_or(false)
-                {
-                    announce(app, &reminder, false);
-                    confirm(pool, &reminder).await;
-                    continue;
-                }
                 deliver(pool, app, &reminder).await;
             }
         }
         Err(err) => warn!(target: "satchel::reminders", "calendar reminders failed: {err}"),
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+async fn hand_over(pool: &SqlitePool, app: &AppHandle, scheduler: &mut Scheduler) {
+    use tauri::Manager;
+    let permitted = crate::commands::calendar_reminders::permission(app)
+        .await
+        .allows();
+    let installation = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())
+        .and_then(|dir| schedule::installation_id(&dir).map_err(|error| error.to_string()));
+    let installation = match installation {
+        Ok(installation) => installation,
+        Err(err) => {
+            warn!(target: "satchel::reminders", "no installation id: {err}");
+            return;
+        }
+    };
     if let Err(err) = scheduler
-        .sync(pool, &PhoneAlarms(app), permitted, chrono::Utc::now())
+        .sync(
+            pool,
+            &PhoneAlarms(app),
+            &installation,
+            permitted,
+            chrono::Utc::now(),
+        )
         .await
     {
         warn!(target: "satchel::reminders", "scheduling reminders failed: {err}");
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let _ = scheduler;
+    if let Err(err) = schedule::settle(pool, &installation, permitted, chrono::Utc::now()).await {
+        warn!(target: "satchel::reminders", "settling reminders failed: {err}");
+    }
 }
 
 async fn deliver(pool: &SqlitePool, app: &AppHandle, reminder: &DueReminder) {
@@ -75,7 +100,10 @@ async fn deliver(pool: &SqlitePool, app: &AppHandle, reminder: &DueReminder) {
         crate::commands::notifications::show_calendar_reminder(app, &notification(reminder)).await;
     match shown {
         Ok(ReminderDelivery::Shown) => {
-            announce(app, reminder, false);
+            // A phone shows its notification over the app; a toast would repeat it.
+            if !cfg!(any(target_os = "android", target_os = "ios")) {
+                announce(app, reminder, false);
+            }
             confirm(pool, reminder).await;
         }
         // Stays claimed until the window says it showed it, so a reminder
@@ -180,7 +208,11 @@ struct PhoneAlarms<'a>(&'a AppHandle);
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl Alarms for PhoneAlarms<'_> {
-    async fn replace(&self, plan: &[PlannedReminder]) -> Result<Handover, String> {
+    async fn replace(
+        &self,
+        plan: &[PlannedReminder],
+        keep: &[String],
+    ) -> Result<Vec<String>, String> {
         let reminders: Vec<_> = plan
             .iter()
             .map(|planned| {
@@ -189,6 +221,7 @@ impl Alarms for PhoneAlarms<'_> {
                 (notification, planned.fire_at.timestamp_millis())
             })
             .collect();
-        crate::commands::mobile_notifications::schedule_calendar_reminders(self.0, &reminders).await
+        crate::commands::mobile_notifications::schedule_calendar_reminders(self.0, &reminders, keep)
+            .await
     }
 }

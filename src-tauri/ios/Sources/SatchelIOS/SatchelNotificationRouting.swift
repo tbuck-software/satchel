@@ -54,6 +54,10 @@ enum SatchelCalendarNotification {
 
     static func identifier(for id: String) -> String { identifierPrefix + id }
 
+    static func id(from identifier: String) -> String? {
+        identifier.hasPrefix(identifierPrefix) ? String(identifier.dropFirst(identifierPrefix.count)) : nil
+    }
+
     static func userInfo(eventId: String, startsAt: String) -> [String: Any] {
         ["satchelCalendar": ["eventId": eventId, "startsAt": startsAt]]
     }
@@ -68,16 +72,28 @@ enum SatchelCalendarNotification {
         return route
     }
 
-    /// Pending reminders to remove before adding `wanted`. A request whose time
-    /// has passed is about to fire and stays.
-    static func cancelled(
-        pending: [(identifier: String, fireAt: Date?)], wanted: Set<String>, now: Date
-    ) -> [String] {
-        pending.filter { request in
-            request.identifier.hasPrefix(identifierPrefix)
-                && !wanted.contains(request.identifier)
-                && (request.fireAt.map { $0 > now } ?? false)
-        }.map { $0.identifier }
+    struct Replacement: Equatable {
+        var cancel: [String]
+        var add: [String]
+        /// Already pending or shown, so accepted without adding again.
+        var held: [String]
+    }
+
+    /// `keep` names passed firings that still exist, so their late requests
+    /// stay. A wanted one whose time passed unheld is neither added nor held:
+    /// the app posts it itself.
+    static func replacement(
+        pending: [String], delivered: [String],
+        wanted: [(identifier: String, fireAt: Date)], keep: Set<String>, now: Date
+    ) -> Replacement {
+        let names = Set(wanted.map { $0.identifier }).union(keep)
+        let add = wanted.filter { $0.fireAt > now }.map { $0.identifier }
+        let present = Set(pending).union(delivered)
+        return Replacement(
+            cancel: pending.filter { $0.hasPrefix(identifierPrefix) && !names.contains($0) },
+            add: add,
+            held: names.subtracting(add).intersection(present).sorted()
+        )
     }
 }
 

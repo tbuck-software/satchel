@@ -56,11 +56,23 @@ async fn put(
         .unwrap();
 }
 
+const HERE: &str = "this-phone";
+
+async fn upcoming(
+    pool: &SqlitePool,
+    now: DateTime<Utc>,
+) -> Result<Vec<PlannedReminder>, CalendarError> {
+    Ok(survey(pool, now).await?.plan)
+}
+
 /// The system's pending list, as the platform code treats it.
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<Vec<(String, DateTime<Utc>)>>>,
+    keeps: Mutex<Vec<Vec<String>>>,
     refuse: bool,
+    /// Requests due by then are too late to schedule.
+    clock: Option<DateTime<Utc>>,
 }
 
 impl Fake {
@@ -70,18 +82,55 @@ impl Fake {
 }
 
 impl Alarms for Fake {
-    async fn replace(&self, plan: &[PlannedReminder]) -> Result<Handover, String> {
+    async fn replace(
+        &self,
+        plan: &[PlannedReminder],
+        keep: &[String],
+    ) -> Result<Vec<String>, String> {
         self.calls.lock().unwrap().push(
             plan.iter()
                 .map(|planned| (planned.reminder.title.clone(), planned.fire_at))
                 .collect(),
         );
-        Ok(if self.refuse {
-            Handover::Refused
-        } else {
-            Handover::Accepted
-        })
+        self.keeps.lock().unwrap().push(keep.to_vec());
+        Ok(plan
+            .iter()
+            .filter(|planned| {
+                !self.refuse && self.clock.is_none_or(|clock| planned.fire_at > clock)
+            })
+            .map(|planned| planned.id.clone())
+            .collect())
     }
+}
+
+/// One worker pass: hand over, log what the system fired, claim the rest.
+async fn pass(
+    pool: &SqlitePool,
+    scheduler: &mut Scheduler,
+    alarms: &Fake,
+    permitted: bool,
+    now: DateTime<Utc>,
+) -> Vec<DueReminder> {
+    scheduler
+        .sync(pool, alarms, HERE, permitted, now)
+        .await
+        .unwrap();
+    settle(pool, HERE, permitted, now).await.unwrap();
+    claim_due(pool, now).await.unwrap()
+}
+
+async fn states(pool: &SqlitePool) -> Vec<(i64, Option<String>)> {
+    sqlx::query_as("SELECT minutes, delivery_state FROM calendar_reminder_log ORDER BY minutes")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+async fn rows(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM calendar_reminder_schedule")
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -141,14 +190,36 @@ async fn edits_reschedule_and_deletes_cancel_and_nothing_is_resent_unchanged() {
     let mut scheduler = Scheduler::default();
     put(&pool, "e", at("2026-12-09T10:00:00Z"), "[15]", None).await;
 
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
-    assert_eq!(alarms.calls(), [[("e".into(), at("2026-12-09T09:45:00Z"))]]);
+    pass(&pool, &mut scheduler, &alarms, true, now).await;
+    let changes = || async {
+        sqlx::query_scalar::<_, i64>("SELECT total_changes()")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = changes().await;
+    scheduler
+        .sync(&pool, &alarms, HERE, true, now + Duration::minutes(1))
+        .await
+        .unwrap();
+    // A new process resends, but an unchanged plan rewrites no row.
+    Scheduler::default()
+        .sync(&pool, &alarms, HERE, true, now + Duration::minutes(2))
+        .await
+        .unwrap();
+    settle(&pool, HERE, true, now + Duration::minutes(2))
+        .await
+        .unwrap();
+    assert_eq!(changes().await, before);
+    assert_eq!(alarms.calls().len(), 2);
 
     put(&pool, "e", at("2026-12-10T10:00:00Z"), "[15]", None).await;
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    scheduler
+        .sync(&pool, &alarms, HERE, true, now)
+        .await
+        .unwrap();
     assert_eq!(
-        alarms.calls()[1],
+        alarms.calls()[2],
         [("e".into(), at("2026-12-10T09:45:00Z"))]
     );
 
@@ -156,13 +227,12 @@ async fn edits_reschedule_and_deletes_cancel_and_nothing_is_resent_unchanged() {
         .execute(&pool)
         .await
         .unwrap();
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
-    assert_eq!(alarms.calls()[2], []);
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM calendar_reminder_schedule")
-        .fetch_one(&pool)
+    scheduler
+        .sync(&pool, &alarms, HERE, true, now)
         .await
         .unwrap();
-    assert_eq!(rows, 0);
+    assert_eq!(alarms.calls()[3], []);
+    assert_eq!(rows(&pool).await, 0);
 }
 
 #[tokio::test]
@@ -170,30 +240,163 @@ async fn a_new_process_sends_even_an_empty_plan_to_drop_stale_requests() {
     let pool = pool().await;
     let alarms = Fake::default();
     Scheduler::default()
-        .sync(&pool, &alarms, true, at("2026-12-08T09:00:00Z"))
+        .sync(&pool, &alarms, HERE, true, at("2026-12-08T09:00:00Z"))
         .await
         .unwrap();
     assert_eq!(alarms.calls().len(), 1);
 }
 
 #[tokio::test]
-async fn the_worker_knows_what_the_system_already_holds() {
+async fn what_the_system_accepted_is_not_posted_again() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:00:00Z"),
+    )
+    .await;
+
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:46:00Z"),
+    )
+    .await;
+    assert!(due.is_empty());
+    assert_eq!(states(&pool).await, [(15, Some("os".into()))]);
+    assert_eq!(rows(&pool).await, 0);
+}
+
+#[tokio::test]
+async fn a_reminder_fired_while_suspended_is_logged_days_later() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:00:00Z"),
+    )
+    .await;
+
+    // The due scan no longer looks this far back.
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-11T08:00:00Z"),
+    )
+    .await;
+    assert!(due.is_empty());
+    assert_eq!(states(&pool).await, [(15, Some("os".into()))]);
+}
+
+#[tokio::test]
+async fn a_request_too_late_to_schedule_is_posted_at_once() {
+    let pool = pool().await;
+    // The phone's clock passed the first firing before the request arrived.
+    let alarms = Fake {
+        clock: Some(at("2026-12-08T09:45:00Z")),
+        ..Fake::default()
+    };
+    let mut scheduler = Scheduler::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[5, 15]", None).await;
+    scheduler
+        .sync(&pool, &alarms, HERE, true, at("2026-12-08T09:44:59Z"))
+        .await
+        .unwrap();
+    assert_eq!(rows(&pool).await, 1);
+
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:45:00Z"),
+    )
+    .await;
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].minutes, 15);
+}
+
+#[tokio::test]
+async fn another_phones_rows_do_not_silence_this_one() {
+    let pool = pool().await;
+    let alarms = Fake::default();
+    put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
+    // A backup carries what the other phone had been handed.
+    Scheduler::default()
+        .sync(
+            &pool,
+            &alarms,
+            "old-phone",
+            true,
+            at("2026-12-08T09:00:00Z"),
+        )
+        .await
+        .unwrap();
+    settle(&pool, HERE, true, at("2026-12-08T09:46:00Z"))
+        .await
+        .unwrap();
+    assert!(states(&pool).await.is_empty());
+    assert_eq!(rows(&pool).await, 0);
+    assert_eq!(
+        claim_due(&pool, at("2026-12-08T09:46:00Z"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn the_installation_id_stays_with_its_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = installation_id(dir.path()).unwrap();
+    assert_eq!(installation_id(dir.path()).unwrap(), id);
+    let other = tempfile::tempdir().unwrap();
+    assert_ne!(installation_id(other.path()).unwrap(), id);
+}
+
+#[tokio::test]
+async fn a_late_alarm_is_kept_while_its_event_exists() {
     let pool = pool().await;
     let alarms = Fake::default();
     let mut scheduler = Scheduler::default();
     put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
     scheduler
-        .sync(&pool, &alarms, true, at("2026-12-08T09:00:00Z"))
+        .sync(&pool, &alarms, HERE, true, at("2026-12-08T09:00:00Z"))
         .await
         .unwrap();
-    // A later pass no longer lists the passed firing but must remember it.
+    let planned = upcoming(&pool, at("2026-12-08T09:00:00Z")).await.unwrap()[0]
+        .id
+        .clone();
     scheduler
-        .sync(&pool, &alarms, true, at("2026-12-08T09:45:30Z"))
+        .sync(&pool, &alarms, HERE, true, at("2026-12-08T09:46:00Z"))
         .await
         .unwrap();
+    assert_eq!(alarms.keeps.lock().unwrap()[1], [planned]);
 
-    let due = claim_due(&pool, at("2026-12-08T09:46:00Z")).await.unwrap();
-    assert!(handed_over(&pool, &due[0]).await.unwrap());
+    sqlx::query("DELETE FROM calendar_events")
+        .execute(&pool)
+        .await
+        .unwrap();
+    scheduler
+        .sync(&pool, &alarms, HERE, true, at("2026-12-08T09:47:00Z"))
+        .await
+        .unwrap();
+    assert!(alarms.keeps.lock().unwrap()[2].is_empty());
 }
 
 #[tokio::test]
@@ -205,16 +408,24 @@ async fn a_moved_firing_is_not_mistaken_for_the_one_handed_over() {
     let first = raw("12");
     put(&pool, "s", at("2026-12-01T10:00:00Z"), "[]", Some(&first)).await;
     let alarms = Fake::default();
-    Scheduler::default()
-        .sync(&pool, &alarms, true, at("2026-12-08T09:00:00Z"))
+    let mut scheduler = Scheduler::default();
+    scheduler
+        .sync(&pool, &alarms, HERE, true, at("2026-12-08T09:00:00Z"))
         .await
         .unwrap();
     // The occurrence moves earlier; its new reminder is already due.
     let moved = raw("10");
     put(&pool, "s", at("2026-12-01T10:00:00Z"), "[]", Some(&moved)).await;
-    let due = claim_due(&pool, at("2026-12-08T09:50:00Z")).await.unwrap();
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:50:00Z"),
+    )
+    .await;
     assert_eq!(due.len(), 1);
-    assert!(!handed_over(&pool, &due[0]).await.unwrap());
+    assert_eq!(due[0].starts_at, "2026-12-08T10:00:00Z");
 }
 
 #[tokio::test]
@@ -223,12 +434,24 @@ async fn without_permission_everything_is_withdrawn() {
     let alarms = Fake::default();
     let mut scheduler = Scheduler::default();
     put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
-    let now = at("2026-12-08T09:00:00Z");
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
-    scheduler.sync(&pool, &alarms, false, now).await.unwrap();
+    pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:00:00Z"),
+    )
+    .await;
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        false,
+        at("2026-12-08T09:46:00Z"),
+    )
+    .await;
     assert_eq!(alarms.calls()[1], []);
-    let due = claim_due(&pool, at("2026-12-08T09:46:00Z")).await.unwrap();
-    assert!(!handed_over(&pool, &due[0]).await.unwrap());
+    assert_eq!(due.len(), 1);
 }
 
 #[tokio::test]
@@ -241,11 +464,19 @@ async fn a_refused_handover_is_not_recorded_and_is_tried_again() {
     let mut scheduler = Scheduler::default();
     put(&pool, "e", at("2026-12-08T10:00:00Z"), "[15]", None).await;
     let now = at("2026-12-08T09:00:00Z");
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
-    scheduler.sync(&pool, &alarms, true, now).await.unwrap();
+    pass(&pool, &mut scheduler, &alarms, true, now).await;
+    pass(&pool, &mut scheduler, &alarms, true, now).await;
     assert_eq!(alarms.calls().len(), 2);
-    let due = claim_due(&pool, at("2026-12-08T09:46:00Z")).await.unwrap();
-    assert!(!handed_over(&pool, &due[0]).await.unwrap());
+    assert_eq!(rows(&pool).await, 0);
+    let due = pass(
+        &pool,
+        &mut scheduler,
+        &alarms,
+        true,
+        at("2026-12-08T09:46:00Z"),
+    )
+    .await;
+    assert_eq!(due.len(), 1);
 }
 
 #[tokio::test]

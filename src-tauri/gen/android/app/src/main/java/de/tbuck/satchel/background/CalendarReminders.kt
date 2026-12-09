@@ -30,22 +30,43 @@ data class CalendarReminder(
   val startsAt: String,
 )
 
-/** What replacing the pending set cancels and keeps; pure, for the unit test. */
+/** What replacing the pending set does, and when an alarm still counts; pure, for the unit test. */
 object CalendarReminderPlan {
   /** A reminder this late is dropped instead of shown, as the app itself does. */
   const val STALE_MS = 24 * 60 * 60 * 1000L
 
-  /** Pending alarms that are no longer wanted. A passed one has yet to fire. */
-  fun cancelled(held: List<CalendarReminder>, wanted: List<CalendarReminder>, now: Long): List<CalendarReminder> {
-    val ids = wanted.mapTo(HashSet()) { it.id }
-    return held.filter { it.id !in ids && it.fireAtMs > now }
+  data class Change(
+    val cancel: List<CalendarReminder>,
+    val schedule: List<CalendarReminder>,
+    /** The current plan: an alarm for anything else is ignored. */
+    val stored: List<CalendarReminder>,
+  )
+
+  /**
+   * [keep] names passed firings that still exist, so their late alarms stay. A wanted one whose
+   * time passed without ever being held is left out: the app posts it itself.
+   */
+  fun replace(
+    held: List<CalendarReminder>,
+    wanted: List<CalendarReminder>,
+    keep: Set<String>,
+    now: Long,
+  ): Change {
+    val heldIds = held.mapTo(HashSet()) { it.id }
+    val schedule = wanted.filter { it.fireAtMs > now || it.id in heldIds }
+    val scheduled = schedule.mapTo(HashSet()) { it.id }
+    val late = held.filter { it.id !in scheduled && it.id in keep && now - it.fireAtMs < STALE_MS }
+    val lateIds = late.mapTo(HashSet()) { it.id }
+    return Change(
+      cancel = held.filter { it.id !in scheduled && it.id !in lateIds },
+      schedule = schedule,
+      stored = schedule + late,
+    )
   }
 
-  /** What stays stored: the wanted ones, and late ones still on their way. */
-  fun stored(held: List<CalendarReminder>, wanted: List<CalendarReminder>, now: Long): List<CalendarReminder> {
-    val ids = wanted.mapTo(HashSet()) { it.id }
-    return wanted + held.filter { it.id !in ids && it.fireAtMs <= now && now - it.fireAtMs < STALE_MS }
-  }
+  /** The reminder an alarm may still show: in the current plan, for the same moment. */
+  fun current(held: List<CalendarReminder>, id: String, fireAtMs: Long): CalendarReminder? =
+    held.firstOrNull { it.id == id && it.fireAtMs == fireAtMs }
 }
 
 /**
@@ -57,6 +78,7 @@ object CalendarReminders {
   const val EXTRA_EVENT_ID = "satchel.calendarEventId"
   const val EXTRA_STARTS_AT = "satchel.calendarStartsAt"
   private const val EXTRA_REMINDER_ID = "satchel.calendarReminderId"
+  private const val EXTRA_FIRE_AT = "satchel.calendarFireAtMs"
   private const val PREFERENCES = "satchel.calendar-reminders"
   private const val PENDING = "pending"
   private const val TAG = "SatchelCalendarReminders"
@@ -73,18 +95,21 @@ object CalendarReminders {
     return "granted"
   }
 
-  /** Returns false, with nothing pending, when notifications are not allowed. */
+  /** The ids now held; none, with nothing pending, when notifications are not allowed. */
   @Synchronized
-  fun replace(context: Context, wanted: List<CalendarReminder>): Boolean {
+  fun replace(context: Context, wanted: List<CalendarReminder>, keep: Set<String>): List<String> {
     ensureChannel(context)
     val allowed = permission(context) == "granted"
-    val next = if (allowed) wanted else emptyList()
-    val now = System.currentTimeMillis()
-    val held = load(context)
-    CalendarReminderPlan.cancelled(held, next, now).forEach { cancel(context, it.id) }
-    save(context, CalendarReminderPlan.stored(held, next, now))
-    next.forEach { schedule(context, it) }
-    return allowed
+    val change = CalendarReminderPlan.replace(
+      load(context),
+      if (allowed) wanted else emptyList(),
+      if (allowed) keep else emptySet(),
+      System.currentTimeMillis(),
+    )
+    change.cancel.forEach { cancel(context, it.id) }
+    save(context, change.stored)
+    change.schedule.forEach { schedule(context, it) }
+    return change.stored.map { it.id }
   }
 
   /** Posts one right away; returns why not when Android would not show it. */
@@ -96,9 +121,9 @@ object CalendarReminders {
   }
 
   @Synchronized
-  fun fire(context: Context, id: String) {
+  fun fire(context: Context, id: String, fireAtMs: Long) {
     val held = load(context)
-    val reminder = held.firstOrNull { it.id == id } ?: return
+    val reminder = CalendarReminderPlan.current(held, id, fireAtMs) ?: return
     save(context, held.filter { it.id != id })
     post(context, reminder)
   }
@@ -125,20 +150,21 @@ object CalendarReminders {
     }
   }
 
-  private fun alarmIntent(context: Context, id: String): PendingIntent = PendingIntent.getBroadcast(
+  private fun alarmIntent(context: Context, id: String, fireAtMs: Long = 0): PendingIntent = PendingIntent.getBroadcast(
     context,
     0,
     Intent(context, CalendarReminderReceiver::class.java).apply {
       // The data URI is what keeps one reminder's PendingIntent apart from another's.
       data = Uri.Builder().scheme("satchel-calendar").authority("alarm").appendPath(id).build()
       putExtra(EXTRA_REMINDER_ID, id)
+      putExtra(EXTRA_FIRE_AT, fireAtMs)
     },
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
   )
 
   private fun schedule(context: Context, reminder: CalendarReminder) {
     val alarms = context.getSystemService(AlarmManager::class.java)
-    val intent = alarmIntent(context, reminder.id)
+    val intent = alarmIntent(context, reminder.id, reminder.fireAtMs)
     // Without the exact-alarm grant (off by default from Android 14) the
     // system may deliver a few minutes late.
     val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
@@ -218,12 +244,14 @@ object CalendarReminders {
   }
 
   internal fun reminderId(intent: Intent): String? = intent.getStringExtra(EXTRA_REMINDER_ID)
+
+  internal fun fireAtMs(intent: Intent): Long = intent.getLongExtra(EXTRA_FIRE_AT, 0)
 }
 
 class CalendarReminderReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val id = CalendarReminders.reminderId(intent) ?: return
-    runCatching { CalendarReminders.fire(context, id) }
+    runCatching { CalendarReminders.fire(context, id, CalendarReminders.fireAtMs(intent)) }
       .onFailure { Log.e("SatchelCalendarReminders", "Unable to show a calendar reminder", it) }
   }
 }

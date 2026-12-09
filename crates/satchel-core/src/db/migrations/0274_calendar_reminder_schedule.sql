@@ -1,10 +1,12 @@
--- Reminders handed to a phone's alarm service ahead of time. A row whose
--- `fire_at` has passed tells the in-process worker not to post it again.
+-- Reminders a phone's alarm service accepted ahead of time. `installation`
+-- keeps a restored backup from speaking for another phone's alarms.
 CREATE TABLE calendar_reminder_schedule (
+    installation TEXT NOT NULL,
+    id TEXT NOT NULL,
     event_id TEXT NOT NULL,
     occurrence_at TEXT NOT NULL,
     minutes INTEGER NOT NULL,
     fire_at TEXT NOT NULL,
-    PRIMARY KEY (event_id, occurrence_at, minutes)
+    PRIMARY KEY (installation, id)
 );
 CREATE INDEX idx_calendar_reminder_schedule_fire ON calendar_reminder_schedule(fire_at);

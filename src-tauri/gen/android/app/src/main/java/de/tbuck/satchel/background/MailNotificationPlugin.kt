@@ -44,6 +44,7 @@ class CalendarReminderArgs {
 @InvokeArg
 class CalendarReminderPlanArgs {
   var reminders: Array<CalendarReminderArgs> = emptyArray()
+  var keep: Array<String> = emptyArray()
 }
 
 @InvokeArg
@@ -166,8 +167,8 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
   fun scheduleCalendarReminders(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(CalendarReminderPlanArgs::class.java)
-      val scheduled = CalendarReminders.replace(activity, args.reminders.map { it.reminder() })
-      invoke.resolve(JSObject().put("scheduled", scheduled))
+      val accepted = CalendarReminders.replace(activity, args.reminders.map { it.reminder() }, args.keep.toSet())
+      invoke.resolve(JSObject().put("accepted", JSONArray(accepted)))
     } catch (error: Exception) {
       invoke.reject(error.message ?: "Unable to schedule calendar reminders")
     }
