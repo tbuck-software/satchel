@@ -20,7 +20,6 @@
 //!   address. Running this step twice (a crash between the two writes) queues
 //!   the same send, which the queue keeps once and the outbox sends once.
 
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use crate::sync::queue::{QueuedAction, SyncQueue};
@@ -32,42 +31,7 @@ use satchel_core::sync::queue::ACTION_SEND_MESSAGE;
 /// The original is read only this far to find its header block.
 const HEADER_SCAN_BYTES: usize = 256 * 1024;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct RuleForwardPayload {
-    pub rule_id: String,
-    pub rule_token: String,
-    /// Local message id at the time of the rule run.
-    pub message_id: String,
-    /// The `rule_forwards` key: Message-ID header, or the local id.
-    pub message_key: String,
-    pub to: String,
-}
-
-impl RuleForwardPayload {
-    fn digest(&self) -> String {
-        let digest = Sha256::digest(
-            format!("{}\0{}\0{}", self.rule_token, self.message_key, self.to).as_bytes(),
-        );
-        digest
-            .iter()
-            .take(16)
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-
-    /// One queue row per rule, message and address.
-    pub fn queue_id(&self) -> String {
-        format!("rule-forward-{}", self.digest())
-    }
-
-    fn send_id(&self) -> String {
-        format!("rule-forward-send-{}", self.digest())
-    }
-
-    fn message_id_header(&self) -> String {
-        format!("<rule-forward-{}@satchel.local>", self.digest())
-    }
-}
+pub use satchel_core::rules::RuleForwardPayload;
 
 /// What became of a forward step.
 #[derive(Debug, Clone, PartialEq, Eq)]

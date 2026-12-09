@@ -38,7 +38,24 @@
    }
   },
   {
-   "name": "gmail: forwarding never runs on the server",
+   "name": "gmail: forwarding to an unverified address stays local",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward:nobody@home.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "forwardUnverified"
+    }
+   }
+  },
+  {
+   "name": "gmail: forwarding to a verified address runs there",
    "provider": "gmail",
    "config": {
     "from_contains": "a@x.test"
@@ -47,15 +64,15 @@
     "forward:me@home.test"
    ],
    "expect": {
-    "kind": "local",
-    "reason": {
-     "kind": "action",
-     "detail": "forward"
-    }
-   }
+    "kind": "server",
+    "inexact": true
+   },
+   "forwarding": [
+    "me@home.test"
+   ]
   },
   {
-   "name": "gmail: a forward without a copy stays local too",
+   "name": "gmail: a forward without a copy stays local",
    "provider": "gmail",
    "config": {
     "from_contains": "a@x.test"
@@ -68,6 +85,76 @@
     "reason": {
      "kind": "action",
      "detail": "forward_no_copy"
+    }
+   },
+   "forwarding": [
+    "me@home.test"
+   ]
+  },
+  {
+   "name": "gmail: forwarding back to the sender stays local",
+   "provider": "gmail",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward:a@x.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "forwardLoop"
+    }
+   },
+   "forwarding": [
+    "a@x.test"
+   ]
+  },
+  {
+   "name": "outlook: forwarding runs there",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward:me@home.test"
+   ],
+   "expect": {
+    "kind": "server"
+   }
+  },
+  {
+   "name": "outlook: a forward without a copy stays local, a redirect keeps the message",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward_no_copy:me@home.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "action",
+     "detail": "forward_no_copy"
+    }
+   }
+  },
+  {
+   "name": "outlook: forwarding back to the sender stays local",
+   "provider": "outlook",
+   "config": {
+    "from_contains": "a@x.test"
+   },
+   "actions": [
+    "forward:a@x.test"
+   ],
+   "expect": {
+    "kind": "local",
+    "reason": {
+     "kind": "condition",
+     "detail": "forwardLoop"
     }
    }
   },
@@ -205,40 +292,6 @@
    "expect": {
     "kind": "server",
     "inexact": false
-   }
-  },
-  {
-   "name": "outlook: forwarding never runs on the server",
-   "provider": "outlook",
-   "config": {
-    "from_contains": "a@x.test"
-   },
-   "actions": [
-    "forward:me@home.test"
-   ],
-   "expect": {
-    "kind": "local",
-    "reason": {
-     "kind": "action",
-     "detail": "forward"
-    }
-   }
-  },
-  {
-   "name": "outlook: a forward without a copy stays local too",
-   "provider": "outlook",
-   "config": {
-    "from_contains": "a@x.test"
-   },
-   "actions": [
-    "forward_no_copy:me@home.test"
-   ],
-   "expect": {
-    "kind": "local",
-    "reason": {
-     "kind": "action",
-     "detail": "forward_no_copy"
-    }
    }
   },
   {

@@ -19,9 +19,11 @@ import {
   type BackendRule,
   type BackendServerRulesOverview,
 } from '@/services/backend';
+import { backendConfirmServerForward, backendSyncApiServerRules } from '@/services/backend/providerRules';
 import { useAccountsStore } from '@/stores/accounts';
 import { useAliasesStore } from '@/stores/aliases';
 import { useThreadsStore } from '@/stores/threads';
+import { openExternalUrl } from '@/utils/openExternalUrl';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -36,6 +38,8 @@ interface ConditionDraft { field: ConditionField; value: string }
 /** `keepCopy` only matters for a forward (`forward` vs `forward_no_copy`). */
 interface ActionDraft { kind: ActionKind; value: string; keepCopy: boolean }
 
+/** Where Gmail's forwarding addresses are added and verified. */
+const GMAIL_FORWARDING_URL = 'https://mail.google.com/mail/u/0/#settings/fwdandpop';
 /** Mirrors `satchel_core::rules::FORWARDS_PER_HOUR`, for the notice. */
 const FORWARDS_PER_HOUR = 20;
 /** Actions that take no value of their own. */
@@ -234,22 +238,33 @@ function accountName(id: string): string {
 /** What the provider said about a rule it refused, per account. */
 function serverErrors(rule: BackendRule): string[] {
   const placement = placementOf(rule);
-  return (placement?.errors ?? []).map((entry) => t('settings.rules.placement.refused', {
+  // A held forward has its own notice.
+  const errors = (placement?.errors ?? [])
+    .filter((entry) => entry.message_key !== 'backend.errors.serverRules.forwardHeld');
+  return errors.map((entry) => t('settings.rules.placement.refused', {
     account: accountName(entry.account_id),
     reason: entry.message_key === 'backend.errors.serverRules.remoteRejected'
       ? t('settings.rules.placement.refusedByProvider')
-      : t('settings.rules.placement.refusedRetry'),
+      : entry.message_key === 'backend.errors.serverRules.forwardRefused'
+        ? t('settings.rules.placement.refusedForward')
+        : t('settings.rules.placement.refusedRetry'),
   }));
 }
 
 /** A copy at the provider that needs a decision, per account. */
 function serverConflicts(rule: BackendRule): string[] {
-  return (placementOf(rule)?.conflicts ?? []).map((entry) => t(
-    entry.kind === 'unresolved'
-      ? 'settings.rules.placement.conflictUnresolved'
-      : 'settings.rules.placement.conflictDrifted',
-    { account: accountName(entry.account_id) },
-  ));
+  return (placementOf(rule)?.conflicts ?? []).map((entry) => {
+    const account = accountName(entry.account_id);
+    if (entry.kind === 'unresolvedForward') {
+      return t('settings.rules.placement.conflictUnresolvedForward', { account });
+    }
+    if (entry.kind === 'driftedForward') {
+      return t('settings.rules.placement.conflictDriftedForward', { account });
+    }
+    return entry.kind === 'unresolved'
+      ? t('settings.rules.placement.conflictUnresolved', { account })
+      : t('settings.rules.placement.conflictDrifted', { account });
+  });
 }
 
 function placementOf(rule: BackendRule): Placement | undefined {
@@ -273,16 +288,74 @@ async function confirmRunOnServer(rule: BackendRule, next: boolean): Promise<boo
     const overview = await backendGetServerRulesOverview();
     const scope = overview.api_accounts.filter((account) => account.enabled
       && (!rule.account_id || rule.account_id === account.account_id));
-    return await confirmGmailMatching(scope);
+    return await confirmGmailMatching(scope) && await confirmForwardAtProvider(rule);
   } catch (err) {
     error.value = backendErrorLabel(err);
     return false;
   }
 }
 
+/** The rule's forward as stored (`forward:addr`), if it has one. */
+function forwardOf(rule: BackendRule): string | null {
+  return rule.actions.find((action) => /^forward(_no_copy)?:/.test(action)) ?? null;
+}
+
+/** A provider forwards without Satchel's limits, so it is confirmed per address. */
+async function confirmForwardAtProvider(rule: BackendRule): Promise<boolean> {
+  const forward = forwardOf(rule);
+  if (!forward) return true;
+  const address = forward.slice(forward.indexOf(':') + 1);
+  return ask({
+    title: t('settings.rules.serverForward.title'),
+    body: t('settings.rules.serverForward.body', { address }),
+    detail: t('settings.rules.serverForward.detail'),
+    confirmLabel: t('settings.rules.serverForward.confirm'),
+    tone: 'danger',
+  });
+}
+
+/** The rule runs at the provider, but this forward was not confirmed yet. */
+function forwardWaiting(rule: BackendRule): boolean {
+  return rule.run_on_server && placementOf(rule)?.local_reason?.detail === 'forwardUnconfirmed';
+}
+
+async function confirmWaitingForward(rule: BackendRule) {
+  const forward = forwardOf(rule);
+  if (!forward || !(await confirmRunOnServer(rule, true))) return;
+  try {
+    await backendConfirmServerForward(rule.id, forward);
+    await load();
+    refreshPlacementsSoon();
+  } catch (err) {
+    error.value = backendErrorLabel(err);
+  }
+}
+
+function forwardUnverified(rule: BackendRule): boolean {
+  return placementOf(rule)?.api_unsupported?.detail === 'forwardUnverified';
+}
+
+/** Read Gmail's verified forwarding addresses again. */
+async function checkForwarding(rule: BackendRule) {
+  try {
+    const overview = await backendGetServerRulesOverview();
+    for (const account of overview.api_accounts) {
+      if (account.provider === 'gmail' && account.enabled
+        && (!rule.account_id || rule.account_id === account.account_id)) {
+        await backendSyncApiServerRules(account.account_id);
+      }
+    }
+    refreshPlacementsSoon();
+  } catch (err) {
+    error.value = backendErrorLabel(err);
+  }
+}
+
 async function toggleRunOnServer(rule: BackendRule, next: boolean) {
   try {
     await backendUpsertRule({ ...ruleInput(rule), run_on_server: next });
+    const forward = forwardOf(rule);
+    if (next && forward) await backendConfirmServerForward(rule.id, forward);
     await load();
     refreshPlacementsSoon();
   } catch (err) {
@@ -313,6 +386,14 @@ function placementBadge(rule: BackendRule): RuleBadge | null {
       title: t('settings.rules.placement.serverOn', { accounts: names }),
     };
   }
+  // A forward that may still run at the provider outranks the plain "local".
+  if (placement?.forward_held || (placement?.conflicts ?? []).some((entry) => entry.kind.endsWith('Forward'))) {
+    return {
+      server: false,
+      label: t('settings.rules.placement.forwardHeldBadge'),
+      title: t('settings.rules.placement.forwardHeldTitle'),
+    };
+  }
   return { server: false, label: t('settings.rules.placement.local'), title: localReason(placement) };
 }
 
@@ -329,9 +410,13 @@ function localReason(placement: Placement | undefined): string {
 
 function reasonText(reason: LocalReason): string {
   if (reason.kind === 'folder') return t('settings.ruleActions.reasonFolder');
-  if (reason.kind === 'action' && (reason.detail === 'forward' || reason.detail === 'forward_no_copy')) {
-    return t('settings.rules.placement.reasonForwardLocal');
+  if (reason.kind === 'action' && reason.detail === 'forward_no_copy') {
+    return t('settings.rules.placement.reasonForwardNoCopy');
   }
+  if (reason.detail === 'forwardUnverified') return t('settings.rules.placement.reasonForwardUnverified');
+  if (reason.detail === 'forwardUnconfirmed') return t('settings.rules.placement.reasonForwardUnconfirmed');
+  if (reason.detail === 'forwardLoop') return t('settings.rules.placement.reasonForwardLoop');
+  if (reason.detail === 'forwardAllAccounts') return t('settings.rules.placement.reasonForwardAllAccounts');
   if (reason.kind === 'action') {
     const kind = reason.detail as ActionKind | null;
     const action = kind && kind in actionLabels.value ? actionLabels.value[kind] : reason.detail ?? '';
@@ -693,12 +778,24 @@ onMounted(() => {
               @update:model-value="(next: boolean) => void toggleRunOnServer(rule, next)"
             >{{ $t('settings.rules.runOnServer') }}</ToggleSwitch>
             <span v-if="serverUnsupported(rule)" class="field-hint" data-testid="rule-server-unsupported">{{ serverUnsupported(rule) }}</span>
-            <span v-else class="field-hint">{{ $t('settings.rules.runOnServerHint') }}</span>
+            <span v-else-if="(placementOf(rule)?.server_account_ids.length ?? 0) > 0" class="field-hint" data-testid="rule-server-live">{{ $t('settings.rules.runOnServerHint') }}</span>
+            <span v-else-if="rule.run_on_server" class="field-hint" data-testid="rule-server-pending">{{ $t('settings.rules.runOnServerPendingHint') }}</span>
             <span v-if="runsWithGmailMatching(rule)" class="badge-gmail" data-testid="rule-gmail-matching">{{ $t('settings.rules.gmailMatching.label') }}</span>
+            <div v-if="forwardUnverified(rule)" class="rule-server-actions" data-testid="rule-forward-unverified">
+              <AppButton size="sm" @click="void openExternalUrl(GMAIL_FORWARDING_URL)">{{ $t('settings.rules.serverForward.openGmail') }}</AppButton>
+              <AppButton size="sm" @click="void checkForwarding(rule)">{{ $t('settings.rules.serverForward.checkAgain') }}</AppButton>
+            </div>
+            <template v-if="forwardWaiting(rule)">
+              <span class="field-hint">{{ $t('settings.rules.placement.reasonForwardUnconfirmed') }}</span>
+              <AppButton size="sm" data-testid="rule-forward-confirm" @click="void confirmWaitingForward(rule)">{{ $t('settings.rules.serverForward.confirmAction') }}</AppButton>
+            </template>
           </div>
           <p v-if="rule.forward_paused_at" role="alert" class="rule-notice" data-testid="rule-forward-paused">
             {{ $t('settings.ruleActions.forwardPaused', { count: FORWARDS_PER_HOUR }) }}
             <AppButton size="sm" @click="void resumeForwarding(rule)">{{ $t('settings.ruleActions.forwardResume') }}</AppButton>
+          </p>
+          <p v-if="placementOf(rule)?.forward_held" role="alert" class="rule-notice" data-testid="rule-forward-held">
+            {{ $t('settings.rules.serverForward.held', { address: placementOf(rule)?.forward_held }) }}
           </p>
           <p v-for="conflict in serverConflicts(rule)" :key="conflict" role="alert" class="rule-notice" data-testid="rule-server-conflict">
             {{ conflict }}
@@ -843,6 +940,7 @@ onMounted(() => {
 <style scoped>
 .rules-section { display: grid; gap: 16px; }
 .rule-server { display: grid; gap: var(--space-xs); justify-items: start; }
+.rule-server-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
 .badge-gmail {
   padding: var(--space-2xs) var(--space-1-5);
   border-radius: var(--radius-full);

@@ -2,7 +2,7 @@
 export type RuleConflictDto = {
     account_id: string;
     /**
-     * `drifted` or `unresolved`.
+     * `drifted`, `driftedForward`, `unresolved` or `unresolvedForward`.
      */
     kind: string;
 };

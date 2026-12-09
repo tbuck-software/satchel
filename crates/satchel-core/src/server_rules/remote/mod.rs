@@ -6,15 +6,16 @@
 //! whole and says why ([`LocalReason`]). What the provider holds besides
 //! Satchel's copies is listed read-only ([`ForeignRule`]) and never touched.
 //! Every change goes out through the sync queue ([`sync`]), never inline.
-//! A rule runs on the server only when the person chose that for it, and a
-//! rule that forwards never does (ADR 0026).
+//! A rule runs on the server only when the person chose that for it, and its
+//! forward only once they confirmed that too (ADR 0031). A foreign rule is
+//! never taken over: no provider shape says exactly what a Satchel rule does.
 
 pub mod gmail;
 pub mod graph;
 pub mod store;
 pub mod sync;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,6 +55,8 @@ pub struct ApiTarget<'a> {
     pub account_id: &'a str,
     /// Local folder id -> folder.
     pub folders: &'a BTreeMap<String, FolderRef>,
+    /// Gmail's verified forwarding addresses, lower-cased.
+    pub forwarding: &'a BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,12 +146,25 @@ pub(crate) fn plain_value(value: &str) -> bool {
         .any(|ch| ch.is_control() || matches!(ch, '"' | '\\'))
 }
 
-/// Map `rule` onto the provider named by `target`.
+/// Map `rule` onto the provider named by `target`. A forward runs there only
+/// for a rule of that one account: the confirmation names no account, and an
+/// account added later must not start forwarding by itself.
 pub fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
-    match target.kind {
+    let mapped = match target.kind {
         ApiKind::Gmail => gmail::map_rule(rule, target),
         ApiKind::Graph => graph::map_rule(rule, target),
+    };
+    let forwards = || {
+        read_actions(rule).is_ok_and(|actions| {
+            actions
+                .iter()
+                .any(|action| matches!(action, RuleAction::Forward { .. }))
+        })
+    };
+    if matches!(mapped, Mapped::Remote(_)) && rule.account_id.is_none() && forwards() {
+        return Mapped::Local(LocalReason::Condition("forwardAllAccounts".into()));
     }
+    mapped
 }
 
 /// Whether the provider would run `rule` on its own matching terms: Gmail's
@@ -228,6 +244,10 @@ pub const SCOPE_MISSING: &str = "backend.errors.serverRules.scopeMissing";
 pub const REMOTE_REJECTED: &str = "backend.errors.serverRules.remoteRejected";
 /// A rule changed on the provider between looking at it and deleting it.
 pub const REMOTE_CHANGED: &str = "backend.errors.serverRules.changed";
+/// Gmail would not take a filter that forwards.
+pub const FORWARD_REFUSED: &str = "backend.errors.serverRules.forwardRefused";
+/// A forward to the same address may still run at the provider.
+pub const FORWARD_HELD: &str = "backend.errors.serverRules.forwardHeld";
 
 /// Classify a rule API answer: a missing permission and a rejected rule are
 /// settled by the person, so they are permanent and carry their key; the rest
@@ -255,6 +275,45 @@ pub fn failure(provider: &str, action: &str, status: u16, body: &str) -> SyncErr
         return SyncError::Permanent(REMOTE_REJECTED.into());
     }
     crate::sync::errors::http_failure(provider, action, status, body)
+}
+
+/// A client for creating rules: it follows no redirect. A redirected POST can
+/// land elsewhere and create the rule there, so what the final answer says
+/// would not describe what the first request did.
+pub fn create_client() -> reqwest::Client {
+    crate::utils::http::client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("HTTP client initialization failed")
+}
+
+/// Whether the rule may exist after the provider answered its create with
+/// `status`. A redirect or anything unrecognised says nothing about it; a 409
+/// or a 429 is a direct answer that nothing was created, and the create comes
+/// back after a backoff (the provider's `Retry-After` for a 429).
+pub fn create_answer(
+    provider: &str,
+    action: &str,
+    status: u16,
+    retry_after: Option<&str>,
+    body: &str,
+) -> crate::providers::traits::RuleCreateError {
+    use crate::providers::traits::RuleCreateError;
+    match status {
+        300..=399 => RuleCreateError::maybe_created(SyncError::Transient(format!(
+            "{provider} {action} was redirected (status {status})"
+        ))),
+        409 => RuleCreateError::not_created(SyncError::Transient(format!(
+            "{provider} {action} conflicted (status 409), trying again later"
+        ))),
+        429 => RuleCreateError::not_created(SyncError::rate_limited(
+            format!("{provider} {action} failed with status 429: {body}"),
+            retry_after
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .map(std::time::Duration::from_secs),
+        )),
+        _ => RuleCreateError::answered(status, failure(provider, action, status, body)),
+    }
 }
 
 /// The Gmail request helper turns a 403 into an error before the caller sees

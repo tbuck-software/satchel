@@ -4,8 +4,10 @@
 //! *any* of several conditions stays local: splitting it into one rule each
 //! would run its move once per matching condition. Sender and recipient
 //! values must hold an `@`: Outlook also matches display names there, Satchel
-//! the address only. Body text matching differs too, and a rule that forwards
-//! stays local (ADR 0026).
+//! the address only. Body text matching differs too. A forward is `forwardTo`,
+//! with exceptions that stand in for Satchel's loop guard (ADR 0031).
+//! `redirectTo` keeps the message in the mailbox as well, so forwarding
+//! without a copy stays local.
 
 use std::collections::BTreeMap;
 
@@ -15,13 +17,51 @@ use super::{
     plain_value, read_actions, read_conditions, ApiTarget, Fact, FolderRef, ForeignRule, Mapped,
 };
 use crate::providers::traits::RemoteRule;
-use crate::rules::{RuleAction, KIND_MOVE};
+use crate::rules::{RuleAction, KIND_FORWARD, KIND_MOVE};
 use crate::server_rules::compiler::{LocalReason, RuleSpec};
 use crate::sync::errors::SyncResult;
 
 /// Prefix of the display name of every rule Satchel creates.
 pub const NAME_PREFIX: &str = "Satchel: ";
 const NAME_MAX_CHARS: usize = 100;
+const TAG_CHARS: usize = 8;
+/// Recipient lists: Outlook adds display names, only the address counts.
+const RECIPIENT_ACTIONS: [&str; 3] = ["forwardTo", "redirectTo", "forwardAsAttachmentTo"];
+
+/// A display name with a tag no other create carries, so a rule that turns up
+/// after a lost answer proves which request made it.
+pub fn tagged_name(name: &str) -> String {
+    let tag: String = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(TAG_CHARS)
+        .collect();
+    format!("{name} [{tag}]")
+}
+
+/// The display name without the attempt tag of [`tagged_name`].
+pub fn untagged_name(name: &str) -> &str {
+    if !name.starts_with(NAME_PREFIX) {
+        return name;
+    }
+    name.strip_suffix(']')
+        .and_then(|rest| rest.rsplit_once(" ["))
+        .filter(|(_, tag)| tag.len() == TAG_CHARS && tag.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .map_or(name, |(name, _)| name)
+}
+
+/// What keeps a forwarding rule from feeding a loop: the closest Outlook can
+/// say to `forward_loop_guard`.
+pub(super) fn forward_guard(to: &str) -> Value {
+    json!({
+        "isAutomaticReply": true,
+        "isAutomaticForward": true,
+        "isNonDeliveryReport": true,
+        "headerContains": ["List-Id:", "List-Unsubscribe:", "Precedence: bulk", "Auto-Submitted: auto-"],
+        "senderContains": [to],
+    })
+}
 
 pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     let conditions = match read_conditions(rule) {
@@ -69,6 +109,7 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
         }
     }
     let mut action = Map::new();
+    let mut exceptions = None;
     for item in &actions {
         match item {
             RuleAction::MarkRead => {
@@ -86,16 +127,37 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
                     Value::String(folder.remote_id.clone()),
                 );
             }
+            RuleAction::Forward {
+                to,
+                keep_copy: true,
+            } => {
+                if conditions
+                    .from
+                    .as_deref()
+                    .is_some_and(|from| crate::rules::same_mailbox(to, from))
+                {
+                    return Mapped::Local(LocalReason::Condition("forwardLoop".into()));
+                }
+                action.insert(
+                    "forwardTo".into(),
+                    json!([{ "emailAddress": { "address": to } }]),
+                );
+                exceptions = Some(forward_guard(to));
+            }
             other => return Mapped::Local(LocalReason::Action(other.kind().to_string())),
         }
     }
     let name: String = rule.name.chars().take(NAME_MAX_CHARS).collect();
-    Mapped::Remote(json!({
+    let mut body = json!({
         "displayName": format!("{NAME_PREFIX}{name}"),
         "isEnabled": true,
         "conditions": condition,
         "actions": action,
-    }))
+    });
+    if let Some(exceptions) = exceptions {
+        body["exceptions"] = exceptions;
+    }
+    Mapped::Remote(body)
 }
 
 /// Everything a rule does, normalized: every condition, exception and action
@@ -115,6 +177,17 @@ pub(super) fn canonical(body: &Value) -> Value {
                 continue;
             }
             let value = match value {
+                Value::Array(items) if RECIPIENT_ACTIONS.contains(&key.as_str()) => {
+                    let mut items: Vec<Value> = items
+                        .iter()
+                        .map(|item| {
+                            let address = item["emailAddress"]["address"].as_str();
+                            Value::String(address.unwrap_or_default().to_lowercase())
+                        })
+                        .collect();
+                    items.sort_by_key(Value::to_string);
+                    Value::Array(items)
+                }
                 Value::Array(items) => {
                     let mut items: Vec<Value> = items
                         .iter()
@@ -145,7 +218,7 @@ pub(super) fn canonical(body: &Value) -> Value {
         }
     }
     json!({
-        "displayName": body["displayName"].as_str().unwrap_or_default(),
+        "displayName": untagged_name(body["displayName"].as_str().unwrap_or_default()),
         "isEnabled": body["isEnabled"].as_bool().unwrap_or(true),
         "hasError": body["hasError"].as_bool().unwrap_or(false),
         "conditions": clean(&body["conditions"]),
@@ -249,15 +322,15 @@ pub(super) fn describe(
                     true,
                 ));
             }
-            ("forwardTo", value) => {
-                let to = value
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| item["emailAddress"]["address"].as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                actions.push(Fact::new("forward", Some(to), false));
+            ("forwardTo" | "redirectTo", value) => {
+                let to = recipients(value);
+                // Satchel forwards to one address.
+                let kind = if key == "forwardTo" {
+                    KIND_FORWARD
+                } else {
+                    "redirect"
+                };
+                actions.push(Fact::new(kind, Some(to.join(", ")), to.len() == 1));
             }
             ("delete", Value::Bool(true)) => actions.push(Fact::new("delete", None, false)),
             (other, value) => {
@@ -265,18 +338,46 @@ pub(super) fn describe(
             }
         }
     }
-    // Conditions that only narrow a rule down change what it means.
-    if body["exceptions"]
-        .as_object()
-        .is_some_and(|exceptions| exceptions.values().any(|v| !v.is_null() && v != &json!([])))
-    {
+    // Conditions that only narrow a rule down change what it means. The loop
+    // guard of a Satchel forward is not one of them.
+    if has_exceptions(body) && !guards_its_forward(body) {
         conditions.push(Fact::new("exceptions", None, false));
     }
     ForeignRule {
         remote_id: id.to_string(),
-        name: body["displayName"].as_str().map(str::to_string),
+        name: body["displayName"]
+            .as_str()
+            .map(|name| untagged_name(name).to_string()),
         enabled: body["isEnabled"].as_bool().unwrap_or(true),
         conditions,
         actions,
     }
+}
+
+/// The addresses of a recipient list, lower-cased.
+pub(super) fn recipients(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["emailAddress"]["address"].as_str())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Whether the rule has an exception that is switched on.
+pub(super) fn has_exceptions(body: &Value) -> bool {
+    canonical(body)["exceptions"]
+        .as_object()
+        .is_some_and(|exceptions| !exceptions.is_empty())
+}
+
+/// Whether the exceptions are exactly the guard Satchel puts on a forward.
+pub(super) fn guards_its_forward(body: &Value) -> bool {
+    recipients(&body["actions"]["forwardTo"])
+        .first()
+        .is_some_and(|to| {
+            let guard = canonical(&json!({ "exceptions": forward_guard(to) }));
+            canonical(body)["exceptions"] == guard["exceptions"]
+        })
 }

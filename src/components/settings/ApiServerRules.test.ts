@@ -16,6 +16,7 @@ const confirm = vi.hoisted(() => vi.fn());
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ ask: confirm }) }));
 const store = vi.hoisted(() => ({ startReauth: vi.fn() }));
 vi.mock('@/services/backend', () => backend);
+vi.mock('@/services/backend/providerRules', () => backend);
 const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>(), unlisten: vi.fn() }));
 vi.mock('@/services/appEvents', () => ({
   listenToBackend: async (name: string, handler: () => void) => {
@@ -208,4 +209,34 @@ it('reads the outcome when the worker announces it, without polling', async () =
   expect(wrapper.get('[data-testid="api-rules-status"]').text()).toBe('Active');
   wrapper.unmount();
   expect(events.unlisten).toHaveBeenCalled();
+});
+
+it('offers no way to take over a rule the provider holds', async () => {
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  const rule = {
+    remote_id: 'filter-2', name: '',
+    conditions: [{ kind: 'from', value: 'news@shop.test', mappable: true }],
+    actions: [{ kind: 'archive', value: '', mappable: true }],
+  };
+  backend.backendGetServerRulesOverview.mockResolvedValue(
+    overview(api({ enabled: true, gmail_matching_acknowledged: true, foreign_rules: [rule] })),
+  );
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  expect(wrapper.find('[data-testid="api-rules-import"]').exists()).toBe(false);
+  expect(wrapper.text()).toContain('news@shop.test');
+  expect(wrapper.text()).toContain('Satchel cannot take over this rule exactly, so it stays as it is.');
+});
+
+it('offers no second create while a lost one may be forwarding', async () => {
+  backend.backendOauthStatus.mockResolvedValue({ granted_scopes: [SETTINGS] });
+  backend.backendGetServerRulesOverview.mockResolvedValue(overview(api({
+    enabled: true, conflicts: [{ rule_id: 'r1', rule_name: 'Books', kind: 'unresolvedForward' }],
+  })));
+  const wrapper = mount(ApiServerRules, { props: { accountId: 'acc' } });
+  await flushPromises();
+  const conflicts = wrapper.get('[data-testid="api-rules-conflicts"]');
+  expect(conflicts.text()).toContain('So that nothing is forwarded twice');
+  expect(conflicts.find('[data-testid="api-rules-retry"]').exists()).toBe(false);
+  expect(conflicts.findAll('button').map((button) => button.text())).toEqual(['Stop managing']);
 });

@@ -115,7 +115,9 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.contactGroupConflict': 'src/components/contacts/ContactGroupsDialog.vue',
   'backend.errors.contactGroupFailed': 'src/components/contacts/ContactGroupsDialog.vue',
   // Provider rules: only the account's server-rules section asks for them.
-  ...owned(settings('ApiServerRules'), 'oauthRulesPermissionRequired', 'serverRules.noConflict'),
+  ...owned(settings('ApiServerRules'), 'oauthRulesPermissionRequired', 'serverRules.noConflict',
+    'serverRules.forwardHeld', 'serverRules.forwardRefused'),
+  ...owned(settings('RuleBuilder'), 'serverRules.forwardChanged'),
   ...owned(SERVER_RULES_QUEUE, 'serverRules.changed', 'serverRules.remoteRejected', 'serverRules.scopeMissing',
     'serverRules.syncFailed', 'serverRules.unsupported'),
   ...owned(SERVER_RULES, 'serverRules.authFailed', 'serverRules.consentNeeded', 'serverRules.gmailMatchingUnconfirmed',

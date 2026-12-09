@@ -74,8 +74,13 @@ async fn spawn(route: Route) -> (String, Arc<Mutex<Vec<Request>>>) {
                 } else {
                     payload.to_string()
                 };
+                let extra = match status.get(..3) {
+                    Some("429") => "Retry-After: 7\r\n",
+                    Some("307") => "Location: /moved\r\n",
+                    _ => "",
+                };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                     payload.len()
                 );
                 let _ = writer.write_all(response.as_bytes()).await;
@@ -110,8 +115,20 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
                     json!({"error": {"message": "Insufficient Permission"}}),
                 ),
                 Some("down") => ("503 Service Unavailable", json!({})),
+                Some("conflict") => ("409 Conflict", json!({})),
+                Some("moved") => ("307 Temporary Redirect", json!({})),
                 _ => ("200 OK", json!({"id": "ANe2"})),
             },
+            // Where a followed redirect would end: a refusal that says nothing
+            // about the first request.
+            ("POST", "/moved") => ("400 Bad Request", json!({})),
+            ("GET", "/settings/forwardingAddresses") => (
+                "200 OK",
+                json!({"forwardingAddresses": [
+                    {"forwardingEmail": "Me@Home.test", "verificationStatus": "accepted"},
+                    {"forwardingEmail": "new@home.test", "verificationStatus": "pending"},
+                ]}),
+            ),
             ("DELETE", "/settings/filters/ANe1") => ("204 No Content", Value::Null),
             ("DELETE", "/settings/filters/gone") => ("404 Not Found", json!({})),
             _ => ("404 Not Found", json!({})),
@@ -142,6 +159,15 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
         "the provider's own JSON goes out as it is"
     );
 
+    assert_eq!(
+        provider
+            .list_forwarding_addresses()
+            .await
+            .expect("addresses"),
+        vec!["me@home.test".to_string()],
+        "only verified ones, lower-cased"
+    );
+
     provider
         .delete_server_rule("ANe1", None)
         .await
@@ -158,6 +184,7 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
                 .create_server_rule(&refused("rejected"))
                 .await
                 .unwrap_err()
+                .error
         ),
         "backend.errors.serverRules.remoteRejected"
     );
@@ -167,6 +194,7 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
                 .create_server_rule(&refused("nopermission"))
                 .await
                 .unwrap_err()
+                .error
         ),
         "backend.errors.serverRules.scopeMissing"
     );
@@ -174,7 +202,31 @@ async fn gmail_filters_are_listed_created_and_deleted_and_failures_are_keys() {
         .create_server_rule(&refused("down"))
         .await
         .unwrap_err();
-    assert!(!transient.is_permanent(), "{transient:?}");
+    assert!(!transient.error.is_permanent(), "{transient:?}");
+    assert!(
+        transient.maybe_created,
+        "a server error says nothing about the filter"
+    );
+    let refusal = provider
+        .create_server_rule(&refused("rejected"))
+        .await
+        .unwrap_err();
+    assert!(!refusal.maybe_created);
+
+    // A direct 409 created nothing and is tried again later, not refused.
+    let conflict = provider
+        .create_server_rule(&refused("conflict"))
+        .await
+        .unwrap_err();
+    assert!(!conflict.maybe_created && !conflict.error.is_permanent());
+    // A redirect is not followed: the 400 it leads to would read as a refusal.
+    let before = requests.lock().unwrap().len();
+    let moved = provider
+        .create_server_rule(&refused("moved"))
+        .await
+        .unwrap_err();
+    assert!(moved.maybe_created, "{moved:?}");
+    assert_eq!(requests.lock().unwrap().len(), before + 1, "not followed");
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }
 
@@ -227,8 +279,12 @@ async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
                     "403 Forbidden",
                     json!({"error": {"code": "ErrorAccessDenied", "message": "Access is denied."}}),
                 ),
+                Some("conflict") => ("409 Conflict", json!({})),
+                Some("limited") => ("429 Too Many Requests", json!({})),
+                Some("moved") => ("307 Temporary Redirect", json!({})),
                 _ => ("201 Created", json!({"id": "AQ3"})),
             },
+            ("POST", "/moved") => ("400 Bad Request", json!({})),
             ("DELETE", path) if path == format!("{rules}/AQ1") => ("204 No Content", Value::Null),
             _ => ("404 Not Found", json!({})),
         }
@@ -278,6 +334,7 @@ async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
                 .create_server_rule(&json!({"displayName": "rejected"}))
                 .await
                 .unwrap_err()
+                .error
         ),
         "backend.errors.serverRules.remoteRejected"
     );
@@ -287,9 +344,34 @@ async fn outlook_rules_are_listed_across_pages_created_and_deleted() {
                 .create_server_rule(&json!({"displayName": "nopermission"}))
                 .await
                 .unwrap_err()
+                .error
         ),
         "backend.errors.serverRules.scopeMissing"
     );
+
+    // A direct 409 or 429 created nothing and comes back after a backoff.
+    let conflict = provider
+        .create_server_rule(&json!({"displayName": "conflict"}))
+        .await
+        .unwrap_err();
+    assert!(!conflict.maybe_created && !conflict.error.is_permanent());
+    let limited = provider
+        .create_server_rule(&json!({"displayName": "limited"}))
+        .await
+        .unwrap_err();
+    assert!(!limited.maybe_created && limited.error.is_rate_limited());
+    assert_eq!(
+        limited.error.retry_after(),
+        Some(std::time::Duration::from_secs(7))
+    );
+    // A redirect is not followed: the 400 it leads to would read as a refusal.
+    let before = requests.lock().unwrap().len();
+    let moved = provider
+        .create_server_rule(&json!({"displayName": "moved"}))
+        .await
+        .unwrap_err();
+    assert!(moved.maybe_created, "{moved:?}");
+    assert_eq!(requests.lock().unwrap().len(), before + 1, "not followed");
 
     // A list that never ends is a failure, never a short list taken for all.
     *mode.lock().unwrap() = "endless";

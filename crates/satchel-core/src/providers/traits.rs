@@ -16,6 +16,48 @@ pub struct RemoteRule {
     pub etag: Option<String>,
 }
 
+/// Why a create was not confirmed.
+#[derive(Debug)]
+pub struct RuleCreateError {
+    pub error: SyncError,
+    /// The request may have reached the provider, so the rule may exist.
+    pub maybe_created: bool,
+}
+
+impl RuleCreateError {
+    /// Nothing left the machine, or the provider refused it.
+    pub fn not_created(error: SyncError) -> Self {
+        Self {
+            error,
+            maybe_created: false,
+        }
+    }
+
+    pub fn maybe_created(error: SyncError) -> Self {
+        Self {
+            error,
+            maybe_created: true,
+        }
+    }
+
+    /// An error status: a client error is a refusal, a timeout or a server
+    /// error says nothing about what happened.
+    pub fn answered(status: u16, error: SyncError) -> Self {
+        Self {
+            error,
+            maybe_created: status == 408 || !(400..500).contains(&status),
+        }
+    }
+
+    /// The request failed on the way.
+    pub fn transport(error: &reqwest::Error, message: String) -> Self {
+        Self {
+            error: message.into(),
+            maybe_created: !(error.is_connect() || error.is_builder()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteFolder {
     pub id: String,
@@ -923,11 +965,22 @@ pub trait MailProvider: Send + Sync {
         ))
     }
 
-    /// Create one rule from the provider's own JSON; returns its id.
-    async fn create_server_rule(&self, _body: &serde_json::Value) -> SyncResult<String> {
+    /// The addresses the provider lets a rule forward to, lower-cased (Gmail's
+    /// verified forwarding addresses). Only asked of providers that have them.
+    async fn list_forwarding_addresses(&self) -> SyncResult<Vec<String>> {
         Err(SyncError::Permanent(
             "backend.errors.serverRules.unsupported".into(),
         ))
+    }
+
+    /// Create one rule from the provider's own JSON; returns its id.
+    async fn create_server_rule(
+        &self,
+        _body: &serde_json::Value,
+    ) -> Result<String, RuleCreateError> {
+        Err(RuleCreateError::not_created(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        )))
     }
 
     /// One rule by id; `None` when it is gone.

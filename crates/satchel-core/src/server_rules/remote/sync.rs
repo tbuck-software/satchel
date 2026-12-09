@@ -2,8 +2,8 @@
 //!
 //! One sync lists the provider's rules, then deletes and creates so that every
 //! Satchel rule the person chose to run on the server, and that maps, has one
-//! copy. A copy is owned only if Satchel created it and saw it confirmed, or
-//! found exactly one new rule matching a create whose answer was lost; every
+//! copy. A copy is owned only if Satchel created it and saw it confirmed,
+//! or found the rule carrying the tag of a create whose answer was lost; every
 //! other rule the provider holds is only listed and never touched. A copy
 //! changed on the provider is reported, not overwritten. A permanent refusal
 //! is recorded (on the rule, or on the account for a missing permission) and
@@ -21,24 +21,28 @@ use sqlx::SqlitePool;
 use super::store::{self, AccountState, Link};
 use super::store::{CONFLICT_DRIFTED, CONFLICT_RELEASED, CONFLICT_RESTORE, CONFLICT_UNRESOLVED};
 use super::{
-    canonical, describe, error_key, map_rule, matches_on_provider_terms, plan, ApiKind, ApiTarget,
-    FolderRef, Mapped, REMOTE_CHANGED, REMOTE_REJECTED, SCOPE_MISSING,
+    canonical, describe, error_key, graph, map_rule, matches_on_provider_terms, plan, ApiKind,
+    ApiTarget, FolderRef, Mapped, FORWARD_HELD, FORWARD_REFUSED, REMOTE_CHANGED, REMOTE_REJECTED,
+    SCOPE_MISSING,
 };
-use crate::providers::traits::{MailProvider, RemoteRule};
+use crate::providers::traits::{MailProvider, RemoteRule, RuleCreateError};
+use crate::rules::RuleAction;
 use crate::server_rules::compiler::{LocalReason, RuleSpec};
 use crate::server_rules::service::{ActionPlacement, RulePlacement};
 use crate::sync::errors::{SyncError, SyncResult};
 use crate::sync::queue::QueuedAction;
 
-/// The three requests a sync makes.
+/// The requests a sync makes.
 #[async_trait]
 pub trait ServerRuleApi: Send + Sync {
     async fn list(&self) -> SyncResult<Vec<RemoteRule>>;
-    async fn create(&self, body: &Value) -> SyncResult<String>;
+    async fn create(&self, body: &Value) -> Result<String, RuleCreateError>;
     /// One rule as it is now; `None` when it is gone.
     async fn get(&self, remote_id: &str) -> SyncResult<Option<RemoteRule>>;
     /// Delete; with `if_match` the provider refuses a rule changed since.
     async fn delete(&self, remote_id: &str, if_match: Option<&str>) -> SyncResult<()>;
+    /// Gmail's verified forwarding addresses.
+    async fn forwarding_addresses(&self) -> SyncResult<Vec<String>>;
 }
 
 /// [`ServerRuleApi`] over a mail provider.
@@ -49,7 +53,7 @@ impl ServerRuleApi for ProviderApi {
     async fn list(&self) -> SyncResult<Vec<RemoteRule>> {
         self.0.list_server_rules().await
     }
-    async fn create(&self, body: &Value) -> SyncResult<String> {
+    async fn create(&self, body: &Value) -> Result<String, RuleCreateError> {
         self.0.create_server_rule(body).await
     }
     async fn get(&self, remote_id: &str) -> SyncResult<Option<RemoteRule>> {
@@ -57,6 +61,9 @@ impl ServerRuleApi for ProviderApi {
     }
     async fn delete(&self, remote_id: &str, if_match: Option<&str>) -> SyncResult<()> {
         self.0.delete_server_rule(remote_id, if_match).await
+    }
+    async fn forwarding_addresses(&self) -> SyncResult<Vec<String>> {
+        self.0.list_forwarding_addresses().await
     }
 }
 
@@ -66,14 +73,14 @@ fn db(error: sqlx::Error) -> SyncError {
 
 /// Folder id -> folder of an account.
 pub async fn load_folders(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
     account_id: &str,
 ) -> Result<BTreeMap<String, FolderRef>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, Option<String>, String, String)>(
         "SELECT id, remote_id, folder_type, name FROM folders WHERE account_id = ?",
     )
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()
@@ -102,8 +109,10 @@ pub fn fingerprint(kind: ApiKind, body: &Value) -> String {
 }
 
 /// The active rules in local priority order, with their stored JSON columns.
-pub async fn load_rules(pool: &SqlitePool) -> Result<Vec<RuleSpec>, sqlx::Error> {
-    crate::server_rules::service::load_rules(pool).await
+pub async fn load_rules(
+    executor: impl sqlx::SqliteExecutor<'_>,
+) -> Result<Vec<RuleSpec>, sqlx::Error> {
+    crate::server_rules::service::load_rules(executor).await
 }
 
 struct Desired {
@@ -113,6 +122,62 @@ struct Desired {
     fingerprint: String,
     /// Folder ids the rule moves mail into.
     destinations: Vec<String>,
+    /// The local rule as mapped, with the address it forwards to.
+    spec: RuleSpec,
+    forward: Option<String>,
+}
+
+pub fn forward_target(rule: &RuleSpec) -> Option<String> {
+    let action = store::forward_action(&rule.actions)?;
+    match RuleAction::parse(&action)? {
+        RuleAction::Forward { to, .. } => Some(to),
+        _ => None,
+    }
+}
+
+/// The one rule that proves a lost create landed: the only new one with the
+/// name that request alone carried, and saying exactly what it sent. Gmail
+/// filters have no field for such a mark, so nothing there proves it.
+fn proven_copy<'a>(
+    kind: ApiKind,
+    link: &Link,
+    remote: &'a [RemoteRule],
+    owned: &BTreeSet<String>,
+) -> Option<&'a RemoteRule> {
+    let marker = link.attempt_marker.as_deref()?;
+    let sent: Value = serde_json::from_str(link.attempt_canonical.as_deref()?).ok()?;
+    let before = link.attempt_ids();
+    let mut tagged = remote.iter().filter(|rule| {
+        rule.body["displayName"].as_str() == Some(marker)
+            && !before.contains(&rule.id)
+            && !owned.contains(&rule.id)
+            && super::safe_id(&rule.id)
+    });
+    match (tagged.next(), tagged.next()) {
+        (Some(rule), None) => (canonical(kind, &rule.body) == sent).then_some(rule),
+        _ => None,
+    }
+}
+
+/// End the records of forwards whose rule the provider no longer holds, so
+/// Satchel takes them over again. A rule that is there counts even while it is
+/// off or says something else, since it can be switched back; a forward whose
+/// rule Satchel never learned stays for good.
+async fn settle_forwards(
+    pool: &SqlitePool,
+    account_id: &str,
+    remote: &[RemoteRule],
+) -> SyncResult<()> {
+    for record in store::open_forwards(pool, account_id).await.map_err(db)? {
+        let gone = record
+            .remote_id
+            .as_ref()
+            .is_some_and(|id| !remote.iter().any(|rule| &rule.id == id));
+        if gone {
+            store::end_forward(pool, record.id).await.map_err(db)?;
+        }
+    }
+    Ok(())
 }
 
 fn move_targets(rule: &RuleSpec) -> Vec<String> {
@@ -124,6 +189,90 @@ fn move_targets(rule: &RuleSpec) -> Vec<String> {
         .collect()
 }
 
+enum Attempt {
+    /// Recorded; for a forwarding rule with the id of its record.
+    Recorded(Option<i64>),
+    /// A forward to this address may still run there.
+    Held,
+}
+
+/// Record a create before it is sent. For a forwarding rule that happens with a
+/// fresh look at the rule and its confirmation: what goes out is exactly what
+/// the person confirmed.
+async fn record_attempt(
+    pool: &SqlitePool,
+    kind: ApiKind,
+    link: &mut Link,
+    item: &Desired,
+) -> SyncResult<Attempt> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+    // Still on: the person may have switched the account off since the list.
+    let on: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM provider_rule_accounts a JOIN accounts ON accounts.id = a.account_id
+         WHERE a.account_id = ?1 AND a.enabled = 1 AND accounts.is_active = 1
+           AND (?2 = 0 OR a.gmail_matching_ack_at IS NOT NULL)",
+    )
+    .bind(&link.account_id)
+    .bind(i64::from(kind == ApiKind::Gmail))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    if on.is_none() {
+        return Err(stale());
+    }
+    let Some(to) = &item.forward else {
+        if !store::save_link_on(&mut tx, link).await.map_err(db)? {
+            return Err(stale());
+        }
+        tx.commit().await.map_err(db)?;
+        return Ok(Attempt::Recorded(None));
+    };
+    let current = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
+        "SELECT actions, trigger_type, trigger_config, account_id, server_forward_ack
+         FROM rules WHERE id = ? AND is_active = 1 AND run_on_server = 1",
+    )
+    .bind(&item.rule_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let spec = &item.spec;
+    let as_mapped = current.is_some_and(|(actions, trigger_type, trigger_config, account, ack)| {
+        actions == spec.actions
+            && trigger_type == spec.trigger_type
+            && trigger_config == spec.trigger_config
+            && account == spec.account_id
+            && store::forward_action(&actions)
+                .is_some_and(|forward| store::is_confirmed(ack.as_deref(), &forward))
+    });
+    if !as_mapped {
+        return Err(stale());
+    }
+    if store::forward_may_run(&mut tx, &link.account_id, &item.rule_id, to)
+        .await
+        .map_err(db)?
+    {
+        return Ok(Attempt::Held);
+    }
+    if !store::save_link_on(&mut tx, link).await.map_err(db)? {
+        return Err(stale());
+    }
+    let record = store::add_forward(
+        &mut tx,
+        &link.account_id,
+        &item.rule_id,
+        to,
+        &spec.trigger_type,
+        &spec.trigger_config,
+        None,
+        link.attempt_id.as_deref(),
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .await
+    .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(Attempt::Recorded(Some(record)))
+}
+
 fn stale() -> SyncError {
     SyncError::Transient("server rules: a decision changed while the sync ran".into())
 }
@@ -132,6 +281,15 @@ fn stale() -> SyncError {
 /// the queue runs it again from the new state.
 async fn put(pool: &SqlitePool, link: &mut Link) -> SyncResult<()> {
     if store::save_link(pool, link).await.map_err(db)? {
+        Ok(())
+    } else {
+        Err(stale())
+    }
+}
+
+/// [`put`] for a link that confirms a copy, with the record of its forward.
+async fn confirm(pool: &SqlitePool, link: &mut Link, attempt: Option<&str>) -> SyncResult<()> {
+    if store::confirm_link(pool, link, attempt).await.map_err(db)? {
         Ok(())
     } else {
         Err(stale())
@@ -221,23 +379,29 @@ pub async fn execute(pool: &SqlitePool, action: &QueuedAction) -> SyncResult<()>
     if generation > 0 && state.synced_generation >= generation {
         return Ok(());
     }
-    let built = async {
-        let config =
-            crate::utils::oauth::refresh_account_config(pool, &id, &provider, &config).await?;
-        let provider = crate::providers::provider_for_stored_account(
-            pool, &id, &provider, &config, &email, None,
-        )?;
-        Ok::<_, SyncError>(provider)
-    }
-    .await;
-    let provider = match built {
-        Ok(provider) => provider,
+    let api = match connect(pool, &id, &provider, &config, &email).await {
+        Ok(api) => api,
         Err(error) => {
             record_account_error(pool, &id, &error).await;
             return Err(error);
         }
     };
-    reconcile(pool, &id, kind, &ProviderApi(provider)).await
+    reconcile(pool, &id, kind, &api).await
+}
+
+/// The rule requests of one stored account, signed in.
+pub async fn connect(
+    pool: &SqlitePool,
+    account_id: &str,
+    provider: &str,
+    config: &str,
+    email: &str,
+) -> SyncResult<ProviderApi> {
+    let config =
+        crate::utils::oauth::refresh_account_config(pool, account_id, provider, config).await?;
+    Ok(ProviderApi(crate::providers::provider_for_stored_account(
+        pool, account_id, provider, &config, email, None,
+    )?))
 }
 
 enum Removal {
@@ -273,6 +437,12 @@ async fn remove_copy(
     }
     .await;
     match outcome {
+        Ok(Removal::Gone) => {
+            store::end_forwards_of(pool, &link.account_id, remote_id)
+                .await
+                .map_err(db)?;
+            Ok(Removal::Gone)
+        }
         Ok(removal) => Ok(removal),
         Err(error) if is_scope_missing(&error) => Ok(Removal::Abort(error)),
         Err(SyncError::Permanent(text)) if text == REMOTE_CHANGED => Ok(Removal::Changed),
@@ -411,23 +581,33 @@ pub async fn reconcile(
     // its own queue row.
     let generation = state.generation;
     let enabled = state.enabled;
-    let folders = load_folders(pool, account_id).await.map_err(db)?;
-    let account_rules: Vec<RuleSpec> = load_rules(pool)
-        .await
-        .map_err(db)?
-        .into_iter()
-        .filter(|rule| rule.applies_to(account_id))
-        .collect();
-    let opted = store::opted_in_rule_ids(pool).await.map_err(db)?;
+    // Links before rules: a rule seen without its link then fails to record an
+    // attempt instead of getting a second copy, while a link seen without its
+    // rule would be removed.
     let mut links: BTreeMap<String, Link> = store::links(pool, account_id)
         .await
         .map_err(db)?
         .into_iter()
         .map(|link| (link.rule_id.clone(), link))
         .collect();
+    // One snapshot: what a rule says, whether it was chosen and whether its
+    // forward was confirmed belong together.
+    let mut snapshot = pool.begin().await.map_err(db)?;
+    let folders = load_folders(&mut *snapshot, account_id).await.map_err(db)?;
+    let account_rules: Vec<RuleSpec> = load_rules(&mut *snapshot)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .filter(|rule| rule.applies_to(account_id))
+        .collect();
+    let opted = store::opted_in_rule_ids(&mut *snapshot).await.map_err(db)?;
+    let unconfirmed = store::unconfirmed_forward_rule_ids(&mut *snapshot)
+        .await
+        .map_err(db)?;
     // A rule the person stopped managing here is not uploaded again until it
     // is chosen anew; the decision ends only when the rule is deleted.
-    let existing = store::existing_rule_ids(pool).await.map_err(db)?;
+    let existing = store::existing_rule_ids(&mut *snapshot).await.map_err(db)?;
+    snapshot.commit().await.map_err(db)?;
     for rule_id in links
         .iter()
         .filter(|(id, link)| {
@@ -453,10 +633,26 @@ pub async fn reconcile(
         Err(error) => return settle(pool, &mut state, generation, error).await,
     };
 
+    // Which addresses Gmail may forward to, read when a rule asks for it.
+    let wants_forwarding = account_rules
+        .iter()
+        .any(|rule| forward_target(rule).is_some())
+        || remote
+            .iter()
+            .any(|rule| rule.body["action"]["forward"].is_string());
+    if kind == ApiKind::Gmail && enabled && wants_forwarding {
+        match api.forwarding_addresses().await {
+            Ok(addresses) => state.forwarding_addresses = addresses,
+            Err(error) => return settle(pool, &mut state, generation, error).await,
+        }
+    }
+    let forwarding: BTreeSet<String> = state.forwarding_addresses.iter().cloned().collect();
+
     let target = ApiTarget {
         kind,
         account_id,
         folders: &folders,
+        forwarding: &forwarding,
     };
     // Gmail matches a sender on its own terms: nothing goes there before the
     // person confirmed that for this account.
@@ -467,24 +663,27 @@ pub async fn reconcile(
             .map(|rule| {
                 (
                     rule,
-                    opted.contains(&rule.id) && !released.contains(&rule.id),
+                    opted.contains(&rule.id)
+                        && !released.contains(&rule.id)
+                        && !unconfirmed.contains(&rule.id),
                 )
             })
             .collect();
         plan(&pairs, &target)
             .into_iter()
             .filter_map(|(rule_id, mapped)| match mapped {
-                Mapped::Remote(body) => Some(Desired {
-                    canonical: canonical(kind, &body),
-                    fingerprint: fingerprint(kind, &body),
-                    destinations: account_rules
-                        .iter()
-                        .find(|rule| rule.id == rule_id)
-                        .map(move_targets)
-                        .unwrap_or_default(),
-                    rule_id,
-                    body,
-                }),
+                Mapped::Remote(body) => {
+                    let spec = account_rules.iter().find(|rule| rule.id == rule_id)?;
+                    Some(Desired {
+                        canonical: canonical(kind, &body),
+                        fingerprint: fingerprint(kind, &body),
+                        destinations: move_targets(spec),
+                        forward: forward_target(spec),
+                        spec: spec.clone(),
+                        rule_id,
+                        body,
+                    })
+                }
                 Mapped::Local(_) => None,
             })
             .collect()
@@ -538,22 +737,42 @@ pub async fn reconcile(
     }
 
     // An attempt that is still open is ambiguous (timeout, 5xx, lost answer,
-    // an id we cannot use): the request may still land later. Whatever the
-    // list shows now, it is never resent or adopted by itself; the person
-    // releases it or retries, knowing a duplicate is possible.
+    // an id we cannot use): the request may still land later. It is never
+    // resent, and adopted only on proof that this request made the rule; else
+    // the person releases it or retries, knowing a duplicate is possible.
+    let mut owned_before: BTreeSet<String> = links
+        .values()
+        .filter_map(|link| link.remote_id.clone())
+        .collect();
     for rule_id in links.keys().cloned().collect::<Vec<_>>() {
         let Some(link) = links.get_mut(&rule_id) else {
             continue;
         };
-        if link.remote_id.is_some()
-            || !link.has_attempt()
-            || link.conflict.as_deref() == Some(CONFLICT_UNRESOLVED)
-        {
+        if link.remote_id.is_some() || !link.has_attempt() {
             continue;
         }
-        link.conflict = Some(CONFLICT_UNRESOLVED.into());
-        put(pool, link).await?;
+        if let Some(found) = proven_copy(kind, link, &remote, &owned_before) {
+            let destinations: Vec<String> = link
+                .attempt_destinations
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                .unwrap_or_default();
+            let attempt = link.attempt_id.clone();
+            link.confirm_copy(
+                found.id.clone(),
+                fingerprint(kind, &found.body),
+                &destinations,
+            );
+            link.last_error = None;
+            // Link and record together: the record this attempt wrote.
+            confirm(pool, link, attempt.as_deref()).await?;
+            owned_before.insert(found.id.clone());
+        } else if link.conflict.as_deref() != Some(CONFLICT_UNRESOLVED) {
+            link.conflict = Some(CONFLICT_UNRESOLVED.into());
+            put(pool, link).await?;
+        }
     }
+    settle_forwards(pool, account_id, &remote).await?;
 
     // Copies of rules that are gone, off, local now, or on an account that
     // is off. A copy changed on the provider is let go, not deleted: it is no
@@ -678,6 +897,14 @@ pub async fn reconcile(
             }
         }
 
+        if link.forward_refused.as_deref() == Some(item.fingerprint.as_str()) {
+            link.last_error = Some(FORWARD_REFUSED.to_string());
+            put(pool, &mut link).await?;
+            partial_error.get_or_insert(FORWARD_REFUSED.to_string());
+            links.insert(item.rule_id.clone(), link);
+            continue;
+        }
+
         // The ids that are there right now: a rule made by somebody else after
         // the sync began must not look like the one made here.
         let fresh = match api.list().await {
@@ -689,25 +916,49 @@ pub async fn reconcile(
         };
         let mut body = item.body.clone();
         let mut sequence = 0;
+        let mut marker = None;
         if kind == ApiKind::Graph {
-            sequence = super::graph::max_sequence(&fresh).max(last_sequence) + 1;
+            sequence = graph::max_sequence(&fresh).max(last_sequence) + 1;
             body["sequence"] = Value::from(sequence);
+            let name = graph::tagged_name(body["displayName"].as_str().unwrap_or_default());
+            body["displayName"] = Value::from(name.clone());
+            marker = Some(name);
         }
         // Recorded before the request: if the answer is lost, the next sync
         // can tell a rule that is new since from one that was already there.
         let known: Vec<String> = fresh.iter().map(|rule| rule.id.clone()).collect();
+        let before = link.clone();
         link.begin_attempt(&known, &item.canonical, &item.destinations);
+        link.attempt_marker = marker;
         link.fingerprint.clear();
         link.last_error = None;
-        put(pool, &mut link).await?;
+        let forwarded = match record_attempt(pool, kind, &mut link, item).await? {
+            Attempt::Recorded(record) => record,
+            Attempt::Held => {
+                link = before;
+                link.last_error = Some(FORWARD_HELD.to_string());
+                put(pool, &mut link).await?;
+                partial_error.get_or_insert(FORWARD_HELD.to_string());
+                links.insert(item.rule_id.clone(), link);
+                continue;
+            }
+        };
+        // Refused: the forward never ran there.
+        let refused = || async {
+            match forwarded {
+                Some(record) => store::drop_forward(pool, record).await.map_err(db),
+                None => Ok(()),
+            }
+        };
         match api.create(&body).await {
             Ok(remote_id) if super::safe_id(&remote_id) => {
+                let attempt = link.attempt_id.clone();
                 link.confirm_copy(
                     remote_id.clone(),
                     item.fingerprint.clone(),
                     &item.destinations,
                 );
-                put(pool, &mut link).await?;
+                confirm(pool, &mut link, attempt.as_deref()).await?;
                 final_sequence.insert(remote_id, sequence);
                 last_sequence = last_sequence.max(sequence);
             }
@@ -717,28 +968,38 @@ pub async fn reconcile(
                 link.last_error = Some(REMOTE_REJECTED.to_string());
                 put(pool, &mut link).await?;
             }
-            Err(error) if is_scope_missing(&error) => {
-                link.end_attempt();
-                link.last_error = Some(error_key(&error));
-                put(pool, &mut link).await?;
-                return settle(pool, &mut state, generation, error).await;
-            }
-            Err(error) if is_rejected(&error) => {
-                // Refused: nothing was created. The account shows it.
-                link.end_attempt();
-                link.last_error = Some(error_key(&error));
-                put(pool, &mut link).await?;
-                partial_error.get_or_insert(error_key(&error));
-            }
-            Err(error) => {
-                // A definite refusal created nothing; anything else may still land.
-                if error.is_permanent() {
-                    link.end_attempt();
+            Err(RuleCreateError {
+                error,
+                maybe_created,
+            }) => {
+                if maybe_created {
+                    // It may still land: the attempt stays.
+                    link.last_error = Some(error_key(&error));
+                    put(pool, &mut link).await?;
+                    links.insert(item.rule_id.clone(), link);
+                    return settle(pool, &mut state, generation, error).await;
                 }
-                link.last_error = Some(error_key(&error));
+                refused().await?;
+                link.end_attempt();
+                // The list was just read, so Gmail's 403 is about forwarding.
+                let gmail_forward = kind == ApiKind::Gmail && item.forward.is_some();
+                let key = if gmail_forward && is_scope_missing(&error) {
+                    FORWARD_REFUSED.to_string()
+                } else {
+                    error_key(&error)
+                };
+                if gmail_forward && (is_scope_missing(&error) || is_rejected(&error)) {
+                    link.forward_refused = Some(item.fingerprint.clone());
+                }
+                link.last_error = Some(key.clone());
                 put(pool, &mut link).await?;
-                links.insert(item.rule_id.clone(), link);
-                return settle(pool, &mut state, generation, error).await;
+                if key == FORWARD_REFUSED || is_rejected(&error) {
+                    // Refused for good; the account shows it.
+                    partial_error.get_or_insert(key);
+                } else {
+                    links.insert(item.rule_id.clone(), link);
+                    return settle(pool, &mut state, generation, error).await;
+                }
             }
         }
         links.insert(item.rule_id.clone(), link);
@@ -810,6 +1071,7 @@ pub struct ApiRulePlacement {
 pub fn placements(
     rules: &[RuleSpec],
     opted: &BTreeSet<String>,
+    unconfirmed: &BTreeSet<String>,
     accounts: &[AccountContext],
 ) -> Vec<ApiRulePlacement> {
     let enabled: Vec<&AccountContext> = accounts.iter().filter(|ctx| ctx.state.enabled).collect();
@@ -818,28 +1080,34 @@ pub fn placements(
             link.rule_id == rule_id && link.conflict.as_deref() == Some(CONFLICT_RELEASED)
         })
     }
-    fn target(ctx: &AccountContext) -> ApiTarget<'_> {
-        ApiTarget {
-            kind: ctx.kind,
-            account_id: &ctx.state.account_id,
-            folders: &ctx.folders,
-        }
-    }
+    let forwarding: Vec<BTreeSet<String>> = enabled
+        .iter()
+        .map(|ctx| ctx.state.forwarding_addresses.iter().cloned().collect())
+        .collect();
+    let target = |i: usize| ApiTarget {
+        kind: enabled[i].kind,
+        account_id: &enabled[i].state.account_id,
+        folders: &enabled[i].folders,
+        forwarding: &forwarding[i],
+    };
     // The plan of each enabled account: rule id -> what it maps to there.
     let plans: Vec<BTreeMap<String, Mapped>> = enabled
         .iter()
-        .map(|ctx| {
+        .enumerate()
+        .map(|(i, ctx)| {
             let pairs: Vec<(&RuleSpec, bool)> = rules
                 .iter()
                 .filter(|rule| rule.applies_to(&ctx.state.account_id))
                 .map(|rule| {
                     (
                         rule,
-                        opted.contains(&rule.id) && !released_on(ctx, &rule.id),
+                        opted.contains(&rule.id)
+                            && !released_on(ctx, &rule.id)
+                            && !unconfirmed.contains(&rule.id),
                     )
                 })
                 .collect();
-            plan(&pairs, &target(ctx)).into_iter().collect()
+            plan(&pairs, &target(i)).into_iter().collect()
         })
         .collect();
     rules
@@ -848,13 +1116,12 @@ pub fn placements(
             let in_scope: Vec<usize> = (0..enabled.len())
                 .filter(|&i| rule.applies_to(&enabled[i].state.account_id))
                 .collect();
-            let unsupported =
-                in_scope
-                    .iter()
-                    .find_map(|&i| match map_rule(rule, &target(enabled[i])) {
-                        Mapped::Local(reason) => Some(reason),
-                        Mapped::Remote(_) => None,
-                    });
+            let unsupported = in_scope
+                .iter()
+                .find_map(|&i| match map_rule(rule, &target(i)) {
+                    Mapped::Local(reason) => Some(reason),
+                    Mapped::Remote(_) => None,
+                });
             let chosen = opted.contains(&rule.id);
             // Not on an account where the person stopped managing it.
             let scope: Vec<usize> = if chosen {
@@ -867,12 +1134,19 @@ pub fn placements(
                 Vec::new()
             };
             let released_somewhere = chosen && scope.len() < in_scope.len();
+            // Its forward waits for the person's confirmation.
+            let waiting = (!scope.is_empty() && unconfirmed.contains(&rule.id)).then(|| {
+                unsupported
+                    .clone()
+                    .unwrap_or_else(|| LocalReason::Condition("forwardUnconfirmed".into()))
+            });
             let local_reason: Option<LocalReason> = scope
                 .iter()
                 .find_map(|&i| match plans[i].get(&rule.id) {
                     Some(Mapped::Local(reason)) => Some(reason.clone()),
                     _ => None,
                 })
+                .or(waiting)
                 .or_else(|| {
                     (released_somewhere && scope.is_empty())
                         .then(|| LocalReason::Condition("released".into()))
@@ -906,12 +1180,12 @@ pub fn placements(
                             actions: serde_json::json!([action]).to_string(),
                             ..rule.clone()
                         };
-                        let own = scope.iter().find_map(|&i| {
-                            match map_rule(&alone, &target(enabled[i])) {
+                        let own = scope
+                            .iter()
+                            .find_map(|&i| match map_rule(&alone, &target(i)) {
                                 Mapped::Local(reason) => Some(reason),
                                 Mapped::Remote(_) => None,
-                            }
-                        });
+                            });
                         match (own, &local_reason) {
                             (Some(reason), _) => ActionPlacement::Local(reason),
                             (None, Some(reason)) => ActionPlacement::Local(reason.clone()),
@@ -923,7 +1197,7 @@ pub fn placements(
             };
             let inexact = in_scope
                 .iter()
-                .any(|&i| matches_on_provider_terms(rule, &target(enabled[i])));
+                .any(|&i| matches_on_provider_terms(rule, &target(i)));
             ApiRulePlacement {
                 inexact,
                 placement: RulePlacement {

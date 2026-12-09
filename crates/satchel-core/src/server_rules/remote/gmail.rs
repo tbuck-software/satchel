@@ -6,7 +6,8 @@
 //! given as a full address can be said at all; it never matches exactly as
 //! Satchel's substring does, so the person confirms that before choosing it
 //! ([`super::matches_on_provider_terms`]). Every other condition keeps the
-//! rule local (ADR 0026). A rule that forwards stays local too.
+//! rule local (ADR 0026). A forward goes only to an address verified in
+//! Gmail's settings, and Gmail always keeps the message (ADR 0031).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +18,7 @@ use super::{
     ForeignRule, Mapped,
 };
 use crate::providers::traits::RemoteRule;
-use crate::rules::{RuleAction, KIND_MOVE};
+use crate::rules::{RuleAction, KIND_FORWARD, KIND_FORWARD_NO_COPY, KIND_MOVE};
 use crate::server_rules::compiler::{LocalReason, RuleSpec};
 use crate::sync::errors::SyncResult;
 
@@ -87,6 +88,7 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     }
     let mut add: BTreeSet<String> = BTreeSet::new();
     let mut remove: BTreeSet<String> = BTreeSet::new();
+    let mut forward = None;
     for action in &actions {
         match action {
             RuleAction::MarkRead => {
@@ -111,6 +113,21 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
                 }
                 remove.insert("INBOX".into());
             }
+            RuleAction::Forward {
+                to,
+                keep_copy: true,
+            } => {
+                if crate::rules::same_mailbox(to, from) {
+                    return Mapped::Local(LocalReason::Condition("forwardLoop".into()));
+                }
+                if !target.forwarding.contains(&to.to_lowercase()) {
+                    return Mapped::Local(LocalReason::Condition("forwardUnverified".into()));
+                }
+                forward = Some(to.clone());
+            }
+            RuleAction::Forward {
+                keep_copy: false, ..
+            } => return Mapped::Local(LocalReason::Action(KIND_FORWARD_NO_COPY.into())),
             other => return Mapped::Local(LocalReason::Action(other.kind().to_string())),
         }
     }
@@ -121,7 +138,33 @@ pub(super) fn map_rule(rule: &RuleSpec, target: &ApiTarget<'_>) -> Mapped {
     if !remove.is_empty() {
         action.insert("removeLabelIds".into(), json!(remove));
     }
+    if let Some(to) = forward {
+        action.insert("forward".into(), json!(to));
+    }
     Mapped::Remote(json!({ "criteria": { "from": term(None, from) }, "action": action }))
+}
+
+/// The verified addresses in an answer of `settings/forwardingAddresses`,
+/// lower-cased: the only ones a filter may forward to.
+pub fn parse_forwarding_addresses(body: &str) -> SyncResult<Vec<String>> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|err| format!("gmail forwarding addresses parse failed: {err}"))?;
+    // Gmail leaves the list out when there are none.
+    let addresses = match &value["forwardingAddresses"] {
+        Value::Null if value.is_object() => return Ok(Vec::new()),
+        Value::Array(addresses) => addresses,
+        _ => {
+            return Err("gmail forwarding addresses parse failed: no list"
+                .to_string()
+                .into())
+        }
+    };
+    Ok(addresses
+        .iter()
+        .filter(|entry| entry["verificationStatus"].as_str() == Some("accepted"))
+        .filter_map(|entry| entry["forwardingEmail"].as_str())
+        .map(str::to_lowercase)
+        .collect())
 }
 
 /// Everything a filter does, normalized: every criterion and action it
@@ -139,14 +182,15 @@ pub(super) fn canonical(body: &Value) -> Value {
             if empty || (key == "sizeComparison" && value.as_str() == Some("unspecified")) {
                 continue;
             }
-            let value = match value.as_array() {
-                Some(items) => {
+            let value = match value {
+                Value::Array(items) => {
                     let mut items: Vec<Value> = items.clone();
                     items.sort_by_key(Value::to_string);
                     items.dedup();
                     Value::Array(items)
                 }
-                None => value.clone(),
+                Value::String(to) if key == "forward" => Value::String(to.to_lowercase()),
+                other => other.clone(),
             };
             out.insert(key.clone(), value);
         }
@@ -253,14 +297,21 @@ pub(super) fn describe(
         actions.push(match label.as_str() {
             "UNREAD" => Fact::new("markRead", None, true),
             "INBOX" if moved => continue,
-            "INBOX" => Fact::new("archive", None, false),
+            // "Archive" is a folder of the account: a move there says the same.
+            "INBOX" => Fact::new(
+                "archive",
+                None,
+                folders
+                    .values()
+                    .any(|folder| folder.remote_id.eq_ignore_ascii_case("ARCHIVE")),
+            ),
             "SPAM" => Fact::new("neverSpam", None, false),
             "IMPORTANT" => Fact::new("notImportant", None, false),
             _ => Fact::new("removeLabel", Some(label), false),
         });
     }
     if let Some(to) = body["action"]["forward"].as_str() {
-        actions.push(Fact::new("forward", Some(to.to_string()), false));
+        actions.push(Fact::new(KIND_FORWARD, Some(to.to_string()), true));
     }
     ForeignRule {
         remote_id: id.to_string(),

@@ -131,6 +131,51 @@ pub fn rule_token(rule_id: &str) -> String {
         .collect()
 }
 
+/// The one form of a forward's destination that is compared anywhere: the
+/// consent, the provider's open records and the local suppression. Lower-cased
+/// with the same Rust function everywhere, plus tags kept.
+pub fn destination_key(to: &str) -> String {
+    to.trim().to_lowercase()
+}
+
+/// A rule's forward of one message, between the rule run and the outbox.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RuleForwardPayload {
+    pub rule_id: String,
+    pub rule_token: String,
+    /// Local message id at the time of the rule run.
+    pub message_id: String,
+    /// The `rule_forwards` key: Message-ID header, or the local id.
+    pub message_key: String,
+    pub to: String,
+}
+
+impl RuleForwardPayload {
+    fn digest(&self) -> String {
+        let digest = Sha256::digest(
+            format!("{}\0{}\0{}", self.rule_token, self.message_key, self.to).as_bytes(),
+        );
+        digest
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// One queue row per rule, message and address.
+    pub fn queue_id(&self) -> String {
+        format!("rule-forward-{}", self.digest())
+    }
+
+    pub fn send_id(&self) -> String {
+        format!("rule-forward-send-{}", self.digest())
+    }
+
+    pub fn message_id_header(&self) -> String {
+        format!("<rule-forward-{}@satchel.local>", self.digest())
+    }
+}
+
 /// Keyword the server sets on the copy it keeps of a message it ran any
 /// forwarding rule on. One keyword for every rule: servers cap the custom
 /// keywords of a mailbox (Dovecot's Maildir at 26, Cyrus at 128), and which
@@ -381,7 +426,14 @@ pub async fn prune_forward_records(
         .execute(pool)
         .await?
         .rows_affected();
-    Ok(decisions + marks)
+    // What a provider rule forwarded long ago (still-running records stay).
+    let provider =
+        sqlx::query("DELETE FROM provider_rule_forwards WHERE until IS NOT NULL AND until < ?")
+            .bind(&cutoff)
+            .execute(pool)
+            .await?
+            .rows_affected();
+    Ok(decisions + marks + provider)
 }
 
 #[cfg(test)]

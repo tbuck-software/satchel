@@ -362,6 +362,23 @@ export default {
                 }
             }
         },
+        "confirm_server_forward": {
+            "kind": "object",
+            "fields": {
+                "forward": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "ruleId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "consume_pending_mobile_notification": {
             "kind": "object",
             "fields": {}

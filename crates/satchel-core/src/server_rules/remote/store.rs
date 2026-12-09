@@ -22,6 +22,8 @@ pub struct AccountState {
     pub confirmed_order: Vec<String>,
     /// When the person confirmed Gmail's own matching for this account.
     pub gmail_matching_ack_at: Option<String>,
+    /// Gmail's verified forwarding addresses, lower-cased, as last read.
+    pub forwarding_addresses: Vec<String>,
 }
 
 impl AccountState {
@@ -36,6 +38,7 @@ impl AccountState {
             foreign_rules: Vec::new(),
             confirmed_order: Vec::new(),
             gmail_matching_ack_at: None,
+            forwarding_addresses: Vec::new(),
         }
     }
 }
@@ -51,6 +54,7 @@ struct AccountRow {
     foreign_rules: String,
     confirmed_order: String,
     gmail_matching_ack_at: Option<String>,
+    forwarding_addresses: Option<String>,
 }
 
 impl From<AccountRow> for AccountState {
@@ -65,22 +69,26 @@ impl From<AccountRow> for AccountState {
             foreign_rules: serde_json::from_str(&row.foreign_rules).unwrap_or_default(),
             confirmed_order: serde_json::from_str(&row.confirmed_order).unwrap_or_default(),
             gmail_matching_ack_at: row.gmail_matching_ack_at,
+            forwarding_addresses: row
+                .forwarding_addresses
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default(),
         }
     }
 }
 
 const ACCOUNT_COLUMNS: &str = "account_id, enabled, generation, synced_generation, last_sync_at, \
-    last_error, foreign_rules, confirmed_order, gmail_matching_ack_at";
+    last_error, foreign_rules, confirmed_order, gmail_matching_ack_at, forwarding_addresses";
 
 pub async fn get_account(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
     account_id: &str,
 ) -> Result<Option<AccountState>, sqlx::Error> {
     Ok(sqlx::query_as::<_, AccountRow>(&format!(
         "SELECT {ACCOUNT_COLUMNS} FROM provider_rule_accounts WHERE account_id = ?"
     ))
     .bind(account_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?
     .map(Into::into))
 }
@@ -102,7 +110,7 @@ pub async fn save_sync_result(pool: &SqlitePool, state: &AccountState) -> Result
     sqlx::query(
         "UPDATE provider_rule_accounts
          SET synced_generation = MAX(synced_generation, ?), last_sync_at = ?, last_error = ?,
-             foreign_rules = ?, confirmed_order = ?, updated_at = ?
+             foreign_rules = ?, confirmed_order = ?, forwarding_addresses = ?, updated_at = ?
          WHERE account_id = ?",
     )
     .bind(state.synced_generation)
@@ -110,6 +118,7 @@ pub async fn save_sync_result(pool: &SqlitePool, state: &AccountState) -> Result
     .bind(&state.last_error)
     .bind(serde_json::to_string(&state.foreign_rules).unwrap_or_else(|_| "[]".into()))
     .bind(serde_json::to_string(&state.confirmed_order).unwrap_or_else(|_| "[]".into()))
+    .bind(json_list(&state.forwarding_addresses))
     .bind(chrono::Utc::now().to_rfc3339())
     .bind(&state.account_id)
     .execute(pool)
@@ -141,6 +150,14 @@ pub struct Link {
     pub destinations: Option<String>,
     /// The same for a create that may have landed.
     pub attempt_destinations: Option<String>,
+    /// Names the create in flight, so the record of its forward and the proof
+    /// that it landed belong to this attempt and no other.
+    pub attempt_id: Option<String>,
+    /// The display name, unique to the attempt, that a create sent.
+    pub attempt_marker: Option<String>,
+    /// Fingerprint of a forwarding rule the provider refused: not sent again
+    /// until the rule changes or the person asks.
+    pub forward_refused: Option<String>,
 }
 
 pub const CONFLICT_DRIFTED: &str = "drifted";
@@ -179,12 +196,15 @@ impl Link {
         self.attempt_before = Some(serde_json::to_string(before).unwrap_or_else(|_| "[]".into()));
         self.attempt_canonical = Some(canonical.to_string());
         self.attempt_destinations = Some(json_list(destinations));
+        self.attempt_id = Some(uuid::Uuid::new_v4().to_string());
     }
 
     pub fn end_attempt(&mut self) {
+        self.attempt_id = None;
         self.attempt_before = None;
         self.attempt_canonical = None;
         self.attempt_destinations = None;
+        self.attempt_marker = None;
     }
 
     /// The copy is confirmed with the id the provider gave.
@@ -197,6 +217,7 @@ impl Link {
         self.remote_id = Some(remote_id);
         self.fingerprint = fingerprint;
         self.destinations = Some(json_list(destinations));
+        self.forward_refused = None;
         self.end_attempt();
         self.conflict = None;
     }
@@ -221,14 +242,18 @@ fn json_list(items: &[String]) -> String {
 }
 
 const LINK_COLUMNS: &str = "account_id, rule_id, remote_id, fingerprint, last_error, \
-    attempt_before, attempt_canonical, conflict, revision, destinations, attempt_destinations";
+    attempt_before, attempt_canonical, conflict, revision, destinations, attempt_destinations, \
+    attempt_id, attempt_marker, forward_refused";
 
-pub async fn links(pool: &SqlitePool, account_id: &str) -> Result<Vec<Link>, sqlx::Error> {
+pub async fn links(
+    executor: impl sqlx::SqliteExecutor<'_>,
+    account_id: &str,
+) -> Result<Vec<Link>, sqlx::Error> {
     sqlx::query_as::<_, Link>(&format!(
         "SELECT {LINK_COLUMNS} FROM provider_rule_links WHERE account_id = ? ORDER BY rule_id"
     ))
     .bind(account_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
@@ -257,13 +282,22 @@ pub async fn get_link(
 /// Write a link if nobody else wrote it since it was read; `false` means a
 /// newer decision exists and the caller must not carry on from this copy.
 pub async fn save_link(pool: &SqlitePool, link: &mut Link) -> Result<bool, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    save_link_on(&mut conn, link).await
+}
+
+/// [`save_link`] on a connection of the caller's (inside its transaction).
+pub async fn save_link_on(
+    conn: &mut sqlx::SqliteConnection,
+    link: &mut Link,
+) -> Result<bool, sqlx::Error> {
     let now = chrono::Utc::now().to_rfc3339();
     let written = if link.revision == 0 {
         sqlx::query(
             "INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, last_error,
                  attempt_before, attempt_canonical, conflict, destinations, attempt_destinations,
-                 revision, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                 updated_at, attempt_id, attempt_marker, forward_refused, revision)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
              ON CONFLICT(account_id, rule_id) DO NOTHING",
         )
     } else {
@@ -271,8 +305,9 @@ pub async fn save_link(pool: &SqlitePool, link: &mut Link) -> Result<bool, sqlx:
             "UPDATE provider_rule_links
              SET remote_id = ?3, fingerprint = ?4, last_error = ?5, attempt_before = ?6,
                  attempt_canonical = ?7, conflict = ?8, destinations = ?9,
-                 attempt_destinations = ?10, revision = revision + 1, updated_at = ?11
-             WHERE account_id = ?1 AND rule_id = ?2 AND revision = ?12",
+                 attempt_destinations = ?10, updated_at = ?11, attempt_id = ?12,
+                 attempt_marker = ?13, forward_refused = ?14, revision = revision + 1
+             WHERE account_id = ?1 AND rule_id = ?2 AND revision = ?15",
         )
     }
     .bind(&link.account_id)
@@ -285,13 +320,16 @@ pub async fn save_link(pool: &SqlitePool, link: &mut Link) -> Result<bool, sqlx:
     .bind(&link.conflict)
     .bind(&link.destinations)
     .bind(&link.attempt_destinations)
-    .bind(&now);
+    .bind(&now)
+    .bind(&link.attempt_id)
+    .bind(&link.attempt_marker)
+    .bind(&link.forward_refused);
     let written = if link.revision == 0 {
         written
     } else {
         written.bind(link.revision)
     }
-    .execute(pool)
+    .execute(conn)
     .await?
     .rows_affected()
         > 0;
@@ -386,7 +424,10 @@ pub async fn accounts_to_sync(
                 AND (accounts.provider != 'gmail' OR a.gmail_matching_ack_at IS NOT NULL))
             OR EXISTS (SELECT 1 FROM provider_rule_links l
                        WHERE l.account_id = a.account_id
-                         AND (l.remote_id IS NOT NULL OR l.attempt_before IS NOT NULL))",
+                         AND (l.remote_id IS NOT NULL OR l.attempt_before IS NOT NULL))
+            OR EXISTS (SELECT 1 FROM provider_rule_forwards f
+                       WHERE f.account_id = a.account_id AND f.until IS NULL
+                         AND f.remote_id IS NOT NULL)",
     )
     .fetch_all(executor)
     .await
@@ -424,11 +465,11 @@ pub async fn request_sync_for_changed_rules(
 
 /// The rules the person chose to run at the provider.
 pub async fn opted_in_rule_ids(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
 ) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
     Ok(
         sqlx::query_scalar::<_, String>("SELECT id FROM rules WHERE run_on_server = 1")
-            .fetch_all(pool)
+            .fetch_all(executor)
             .await?
             .into_iter()
             .collect(),
@@ -482,13 +523,30 @@ pub async fn resolve_conflict(
     if !allowed {
         return Ok(false);
     }
+    // A forward whose rule Satchel never learned cannot be accounted for: a
+    // second create could forward every message twice.
+    if resolution == Resolution::Retry {
+        let unknown: i64 = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM provider_rule_forwards
+             WHERE account_id = ? AND rule_id = ? AND remote_id IS NULL AND until IS NULL)",
+        )
+        .bind(account_id)
+        .bind(rule_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if unknown != 0 {
+            return Ok(false);
+        }
+    }
     match resolution {
         Resolution::Release => {
             sqlx::query(
                 "UPDATE provider_rule_links
                  SET conflict = ?, remote_id = NULL, fingerprint = '', last_error = NULL,
                      attempt_before = NULL, attempt_canonical = NULL, destinations = NULL,
-                     attempt_destinations = NULL, revision = revision + 1, updated_at = ?
+                     attempt_destinations = NULL, attempt_id = NULL, attempt_marker = NULL,
+                     forward_refused = NULL, revision = revision + 1, updated_at = ?
                  WHERE account_id = ? AND rule_id = ?",
             )
             .bind(CONFLICT_RELEASED)
@@ -515,7 +573,8 @@ pub async fn resolve_conflict(
             sqlx::query(
                 "UPDATE provider_rule_links
                  SET conflict = NULL, attempt_before = NULL, attempt_canonical = NULL,
-                     attempt_destinations = NULL, last_error = NULL,
+                     attempt_destinations = NULL, attempt_id = NULL, attempt_marker = NULL,
+                     last_error = NULL,
                      revision = revision + 1, updated_at = ?
                  WHERE account_id = ? AND rule_id = ?",
             )
@@ -583,10 +642,10 @@ pub async fn rule_files_into_remote(
 /// The ids of all local rules, active or not: a stored decision about a rule
 /// ends only when the rule is deleted.
 pub async fn existing_rule_ids(
-    pool: &SqlitePool,
+    executor: impl sqlx::SqliteExecutor<'_>,
 ) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
     Ok(sqlx::query_scalar::<_, String>("SELECT id FROM rules")
-        .fetch_all(pool)
+        .fetch_all(executor)
         .await?
         .into_iter()
         .collect())
@@ -605,6 +664,344 @@ pub async fn acknowledge_gmail_matching(
     )
     .bind(account_id)
     .bind(&now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Rules whose forward the person has not confirmed for the provider.
+pub async fn unconfirmed_forward_rule_ids(
+    executor: impl sqlx::SqliteExecutor<'_>,
+) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT id, actions, server_forward_ack FROM rules",
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, actions, ack)| {
+            forward_action(actions).is_some_and(|forward| !is_confirmed(ack.as_deref(), &forward))
+        })
+        .map(|(id, _, _)| id)
+        .collect())
+}
+
+/// What a confirmation is about: the kind of forward and the destination.
+pub fn forward_key(action: &str) -> Option<String> {
+    match crate::rules::RuleAction::parse(action)? {
+        crate::rules::RuleAction::Forward { to, keep_copy } => Some(format!(
+            "{}:{}",
+            if keep_copy {
+                "forward"
+            } else {
+                "forward_no_copy"
+            },
+            crate::rules::destination_key(&to)
+        )),
+        _ => None,
+    }
+}
+
+/// Whether the stored confirmation `ack` covers the forward action.
+pub fn is_confirmed(ack: Option<&str>, forward: &str) -> bool {
+    let key = forward_key(forward);
+    key.is_some() && ack.and_then(forward_key) == key
+}
+
+/// The forward in a stored action list, as stored.
+pub fn forward_action(actions: &str) -> Option<String> {
+    serde_json::from_str::<Vec<String>>(actions)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|action| {
+            matches!(
+                crate::rules::RuleAction::parse(action),
+                Some(crate::rules::RuleAction::Forward { .. })
+            )
+        })
+}
+
+/// Record the person's confirmation that `forward` of the rule may run at the
+/// provider. `false` when the rule no longer says that.
+pub async fn confirm_server_forward(
+    conn: &mut sqlx::SqliteConnection,
+    rule_id: &str,
+    forward: &str,
+) -> Result<bool, sqlx::Error> {
+    let actions: Option<String> = sqlx::query_scalar("SELECT actions FROM rules WHERE id = ?")
+        .bind(rule_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let current = actions.as_deref().and_then(forward_action);
+    let Some(current) = current.filter(|current| is_confirmed(Some(forward), current)) else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE rules SET server_forward_ack = ? WHERE id = ?")
+        .bind(forward_key(&current))
+        .bind(rule_id)
+        .execute(conn)
+        .await?;
+    Ok(true)
+}
+
+/// The person asks again: forwarding rules the provider refused are sent once
+/// more.
+pub async fn clear_forward_refusals(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: Option<&str>,
+    rule_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE provider_rule_links SET forward_refused = NULL, revision = revision + 1
+         WHERE forward_refused IS NOT NULL
+           AND (?1 IS NULL OR account_id = ?1) AND (?2 IS NULL OR rule_id = ?2)",
+    )
+    .bind(account_id)
+    .bind(rule_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether a forward of this rule to this destination may still run at the
+/// provider: then no second one is made.
+pub async fn forward_may_run(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    rule_id: &str,
+    to: &str,
+) -> Result<bool, sqlx::Error> {
+    let key = crate::rules::destination_key(to);
+    Ok(rule_forwards(conn, account_id, rule_id)
+        .await?
+        .iter()
+        .any(|record| {
+            record.until.is_none() && crate::rules::destination_key(&record.to_address) == key
+        }))
+}
+
+/// When a forward of a rule may have run at the provider (ADR 0031).
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct ProviderForward {
+    pub id: i64,
+    pub rule_id: String,
+    pub to_address: String,
+    pub trigger_type: String,
+    pub trigger_config: String,
+    pub remote_id: Option<String>,
+    /// The create it was written for.
+    pub attempt_id: Option<String>,
+    pub since: String,
+    /// `None` while it may still run there.
+    pub until: Option<String>,
+}
+
+const FORWARD_COLUMNS: &str =
+    "id, rule_id, to_address, trigger_type, trigger_config, remote_id, attempt_id, since, until";
+
+/// Every record of a rule on an account.
+pub async fn rule_forwards(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    rule_id: &str,
+) -> Result<Vec<ProviderForward>, sqlx::Error> {
+    sqlx::query_as::<_, ProviderForward>(&format!(
+        "SELECT {FORWARD_COLUMNS} FROM provider_rule_forwards
+         WHERE account_id = ? AND rule_id = ? ORDER BY id"
+    ))
+    .bind(account_id)
+    .bind(rule_id)
+    .fetch_all(conn)
+    .await
+}
+
+/// The records of an account that may still run.
+pub async fn open_forwards(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> Result<Vec<ProviderForward>, sqlx::Error> {
+    sqlx::query_as::<_, ProviderForward>(&format!(
+        "SELECT {FORWARD_COLUMNS} FROM provider_rule_forwards
+         WHERE account_id = ? AND until IS NULL ORDER BY id"
+    ))
+    .bind(account_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Every record that may still run, of all accounts.
+pub async fn all_open_forwards(
+    pool: &SqlitePool,
+) -> Result<Vec<(String, ProviderForward)>, sqlx::Error> {
+    let rows = sqlx::query(&format!(
+        "SELECT account_id, {FORWARD_COLUMNS} FROM provider_rule_forwards
+         WHERE until IS NULL ORDER BY id"
+    ))
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                sqlx::Row::try_get(row, "account_id")?,
+                ProviderForward::from_row(row)?,
+            ))
+        })
+        .collect()
+}
+
+/// Accounts with a forward that may run at the provider: worth a closer look.
+pub async fn accounts_with_open_forwards(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT f.account_id FROM provider_rule_forwards f
+         JOIN accounts a ON a.id = f.account_id AND a.is_active = 1
+         WHERE f.until IS NULL AND f.remote_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// A new record. Written before the request that makes the provider forward,
+/// so a lost answer still counts as "it may run there".
+pub async fn add_forward(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: &str,
+    rule_id: &str,
+    to: &str,
+    trigger_type: &str,
+    trigger_config: &str,
+    remote_id: Option<&str>,
+    attempt_id: Option<&str>,
+    since: &str,
+) -> Result<i64, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO provider_rule_forwards
+             (account_id, rule_id, to_address, trigger_type, trigger_config, remote_id,
+              attempt_id, since)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(account_id)
+    .bind(rule_id)
+    .bind(to)
+    .bind(trigger_type)
+    .bind(trigger_config)
+    .bind(remote_id)
+    .bind(attempt_id)
+    .bind(since)
+    .execute(conn)
+    .await?
+    .last_insert_rowid())
+}
+
+/// Write the link that confirms a copy, and give the record of the create's
+/// forward the id the provider chose, in one transaction. The record is found
+/// by the attempt (`attempt_id`, read before the link let go of it): a create
+/// that did not forward has none and claims none. `false` means a newer
+/// decision replaced the link; nothing is written then.
+pub async fn confirm_link(
+    pool: &SqlitePool,
+    link: &mut Link,
+    attempt_id: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if !save_link_on(&mut tx, link).await? {
+        return Ok(false);
+    }
+    if let (Some(attempt_id), Some(remote_id)) = (attempt_id, link.remote_id.as_deref()) {
+        sqlx::query(
+            "UPDATE provider_rule_forwards SET remote_id = ?
+             WHERE attempt_id = ? AND account_id = ? AND remote_id IS NULL AND until IS NULL",
+        )
+        .bind(remote_id)
+        .bind(attempt_id)
+        .bind(&link.account_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The provider refused: it never ran. Messages Satchel held back because of
+/// this record go out from here after all.
+pub async fn drop_forward(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let record: Option<(String, String)> =
+        sqlx::query_as("SELECT rule_id, to_address FROM provider_rule_forwards WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some((rule_id, to)) = record {
+        let held: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT account_id, rule_token, message_id, message_key FROM rule_forwards
+             WHERE provider_forward_id = ? AND outcome = 'skipped_server_live'",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let queue = crate::sync::queue::SyncQueue::new();
+        for (account_id, rule_token, message_id, message_key) in held {
+            let payload = crate::rules::RuleForwardPayload {
+                rule_token: rule_token.clone(),
+                rule_id: rule_id.clone(),
+                message_id,
+                message_key: message_key.clone(),
+                to: to.trim().to_string(),
+            };
+            let mut action = crate::sync::queue::QueuedAction::new(
+                account_id.clone(),
+                crate::sync::queue::ACTION_RULE_FORWARD,
+                serde_json::to_value(&payload).unwrap_or_default(),
+            );
+            action.id = payload.queue_id();
+            queue
+                .enqueue_in_transaction(&mut tx, &action)
+                .await
+                .map_err(sqlx::Error::Protocol)?;
+            sqlx::query(
+                "UPDATE rule_forwards SET outcome = 'queued', provider_forward_id = NULL,
+                     updated_at = ?
+                 WHERE account_id = ? AND rule_token = ? AND message_key = ?",
+            )
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(&account_id)
+            .bind(&rule_token)
+            .bind(&message_key)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    sqlx::query("DELETE FROM provider_rule_forwards WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// It stopped running there, as of now.
+pub async fn end_forward(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE provider_rule_forwards SET until = ? WHERE id = ? AND until IS NULL")
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// [`end_forward`] for a copy the provider confirmed gone.
+pub async fn end_forwards_of(
+    pool: &SqlitePool,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE provider_rule_forwards SET until = ?
+         WHERE account_id = ? AND remote_id = ? AND until IS NULL",
+    )
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(account_id)
+    .bind(remote_id)
     .execute(pool)
     .await?;
     Ok(())

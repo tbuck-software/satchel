@@ -275,12 +275,14 @@ pub async fn set_override(
 }
 
 /// The active rules in local priority order.
-pub async fn load_rules(pool: &SqlitePool) -> Result<Vec<RuleSpec>, sqlx::Error> {
+pub async fn load_rules(
+    executor: impl sqlx::SqliteExecutor<'_>,
+) -> Result<Vec<RuleSpec>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, String, String, String, String, Option<String>)>(
         "SELECT id, name, trigger_type, trigger_config, actions, account_id
          FROM rules WHERE is_active = 1 ORDER BY priority DESC, created_at ASC",
     )
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()

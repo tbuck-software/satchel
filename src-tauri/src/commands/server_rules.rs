@@ -104,6 +104,9 @@ pub struct RulePlacementDto {
     /// other mail can match than in Satchel: the person confirms that when
     /// choosing it, and the rule says so afterwards.
     pub api_inexact: bool,
+    /// The address a rule at a provider may still forward to without being
+    /// Satchel's current copy, so Satchel does not forward there.
+    pub forward_held: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,7 +117,7 @@ pub struct RulePlacementDto {
 )]
 pub struct RuleConflictDto {
     pub account_id: String,
-    /// `drifted` or `unresolved`.
+    /// `drifted`, `driftedForward`, `unresolved` or `unresolvedForward`.
     pub kind: String,
 }
 
@@ -215,7 +218,8 @@ pub struct ApiRuleConflictDto {
     pub rule_id: String,
     /// The local rule's name; `None` when it is gone.
     pub rule_name: Option<String>,
-    /// `drifted` or `unresolved`.
+    /// `drifted`, `unresolved`, or `unresolvedForward` (it may forward, so
+    /// it cannot be retried).
     pub kind: String,
 }
 
@@ -374,6 +378,7 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
     let api = api_overview(pool, &rules).await?;
     let mut errors = api.errors;
     let mut conflicts = api.conflicts;
+    let mut held = api.held;
     let facts: std::collections::HashMap<String, (bool, Option<LocalReasonDto>, bool)> = api
         .placements
         .iter()
@@ -406,6 +411,7 @@ pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, Comma
             api_eligible,
             api_unsupported,
             api_inexact,
+            forward_held: held.remove(&placement.rule_id),
             rule_id: placement.rule_id,
             server_account_ids: placement.server_account_ids,
             local_reason: placement.local_reason.map(reason_dto),
@@ -609,6 +615,8 @@ struct ApiOverview {
     placements: Vec<api_sync::ApiRulePlacement>,
     errors: std::collections::HashMap<String, Vec<RuleServerErrorDto>>,
     conflicts: std::collections::HashMap<String, Vec<RuleConflictDto>>,
+    /// Rule id -> the address of a forward that may still run at a provider.
+    held: std::collections::HashMap<String, String>,
 }
 
 fn foreign_dto(rule: ForeignRule) -> ForeignRuleDto {
@@ -631,6 +639,40 @@ fn foreign_dto(rule: ForeignRule) -> ForeignRuleDto {
     }
 }
 
+/// Forwards that may run at a provider through something other than the copy
+/// Satchel manages: those hold the local forward back for as long.
+fn held_forwards(
+    rules: &[satchel_core::server_rules::compiler::RuleSpec],
+    links: &[api_store::Link],
+    open: &[(String, api_store::ProviderForward)],
+) -> std::collections::HashMap<String, String> {
+    open.iter()
+        .filter(|(account_id, record)| {
+            let link = links
+                .iter()
+                .find(|link| &link.account_id == account_id && link.rule_id == record.rule_id);
+            match link {
+                // Satchel's own copy.
+                Some(link) if link.remote_id.is_some() && link.remote_id == record.remote_id => {
+                    false
+                }
+                // A create on its way.
+                Some(link) if link.has_attempt() && link.conflict.is_none() => {
+                    record.remote_id.is_some()
+                }
+                _ => true,
+            }
+        })
+        .filter_map(|(_, record)| {
+            let rule = rules.iter().find(|rule| rule.id == record.rule_id)?;
+            let to = api_sync::forward_target(rule)?;
+            (satchel_core::rules::destination_key(&to)
+                == satchel_core::rules::destination_key(&record.to_address))
+            .then(|| (rule.id.clone(), to))
+        })
+        .collect()
+}
+
 /// Gmail and Outlook accounts with what their last sync found, and where each
 /// rule runs on them.
 async fn api_overview(
@@ -645,7 +687,11 @@ async fn api_overview(
     .await
     .map_err(db_error)?;
     let links = api_store::all_links(pool).await.map_err(db_error)?;
+    let open = api_store::all_open_forwards(pool).await.map_err(db_error)?;
     let opted = api_store::opted_in_rule_ids(pool).await.map_err(db_error)?;
+    let unconfirmed = api_store::unconfirmed_forward_rule_ids(pool)
+        .await
+        .map_err(db_error)?;
     let names: std::collections::HashMap<&str, &str> = rules
         .iter()
         .map(|rule| (rule.id.as_str(), rule.name.as_str()))
@@ -680,8 +726,23 @@ async fn api_overview(
             }
             if let Some(conflict) = &link.conflict {
                 // A restore the person asked for is on its way, not a conflict.
+                let may_forward = open.iter().any(|(account_id, record)| {
+                    account_id == &id
+                        && record.rule_id == link.rule_id
+                        && record.remote_id.is_none()
+                });
+                // A forward that may still run there makes either kind urgent.
+                let forwarding = open.iter().any(|(account_id, record)| {
+                    account_id == &id && record.rule_id == link.rule_id
+                });
                 let kind = if conflict == api_store::CONFLICT_UNRESOLVED {
-                    "unresolved"
+                    if may_forward {
+                        "unresolvedForward"
+                    } else {
+                        "unresolved"
+                    }
+                } else if forwarding {
+                    "driftedForward"
                 } else {
                     "drifted"
                 };
@@ -746,9 +807,10 @@ async fn api_overview(
     }
     Ok(ApiOverview {
         accounts: dtos,
-        placements: api_sync::placements(rules, &opted, &contexts),
+        placements: api_sync::placements(rules, &opted, &unconfirmed, &contexts),
         errors,
         conflicts,
+        held: held_forwards(rules, &links, &open),
     })
 }
 
@@ -862,6 +924,11 @@ pub async fn sync_api_server_rules(
     pool: tauri::State<'_, SqlitePool>,
     account_id: String,
 ) -> CommandResult<ServerRulesOverviewDto> {
+    let mut conn = pool.inner().acquire().await.map_err(db_error)?;
+    api_store::clear_forward_refusals(&mut conn, Some(&account_id), None)
+        .await
+        .map_err(db_error)?;
+    drop(conn);
     request_api_sync(pool.inner(), &state.queue, &account_id, None).await
 }
 
@@ -924,6 +991,35 @@ pub async fn resolve_api_server_rule(
     overview(pool.inner()).await
 }
 
+/// The person confirmed that this forward of the rule may run at the
+/// provider, where Satchel's hourly limit does not apply.
+#[tauri::command]
+pub async fn confirm_server_forward(
+    state: tauri::State<'_, crate::AppState>,
+    pool: tauri::State<'_, SqlitePool>,
+    rule_id: String,
+    forward: String,
+) -> CommandResult<ServerRulesOverviewDto> {
+    let pool = pool.inner();
+    let mut conn = pool.acquire().await.map_err(db_error)?;
+    let confirmed = api_store::confirm_server_forward(&mut conn, &rule_id, &forward)
+        .await
+        .map_err(db_error)?;
+    if confirmed {
+        api_store::clear_forward_refusals(&mut conn, None, Some(&rule_id))
+            .await
+            .map_err(db_error)?;
+    }
+    drop(conn);
+    if !confirmed {
+        return Err(CommandError::new(
+            "backend.errors.serverRules.forwardChanged",
+        ));
+    }
+    request_api_sync_for_rules(pool, &state.queue).await;
+    overview(pool).await
+}
+
 /// Rules changed: every account with server rules on syncs.
 pub async fn request_api_sync_for_rules(
     pool: &SqlitePool,
@@ -936,16 +1032,30 @@ pub async fn request_api_sync_for_rules(
 
 /// Shortly after start, then every six hours: look at the providers' rules
 /// again, so a copy removed elsewhere comes back and the list of other rules
-/// stays current. Queued like any change.
+/// stays current. An account whose provider forwards is looked at every ten
+/// minutes: a forward removed there is Satchel's to send again. Queued like
+/// any change.
 pub fn spawn_api_rules_worker(
     pool: SqlitePool,
     queue: std::sync::Arc<satchel_core::sync::queue::SyncQueue>,
 ) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        loop {
-            request_api_sync_for_rules(&pool, &queue).await;
-            tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+        for tick in (0..36u32).cycle() {
+            if tick == 0 {
+                request_api_sync_for_rules(&pool, &queue).await;
+            } else {
+                let forwarding = api_store::accounts_with_open_forwards(&pool)
+                    .await
+                    .unwrap_or_default();
+                for account in forwarding {
+                    if let Err(error) = api_store::request_sync(&pool, &queue, &account, None).await
+                    {
+                        tracing::warn!(%error, "server rules sync could not be queued");
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
         }
     });
 }

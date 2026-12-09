@@ -35,3 +35,4 @@ keine Statusquelle.
 | 0026 | Server-Regeln für Gmail und Outlook über die Provider-API | vorgeschlagen |
 | 0027 | „Dieser und die folgenden“ nur in lokalen Kalendern | angenommen |
 | 0030 | Kein PGP-Plugin, Releases ohne Plugins | angenommen |
+| 0031 | Provider-Regeln: Weiterleiten, Beweis nach verlorener Antwort, kein Import | vorgeschlagen |

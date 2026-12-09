@@ -1,5 +1,6 @@
 import { useI18n } from 'vue-i18n';
-import { backendAcknowledgeGmailMatching, type BackendApiRulesAccount } from '@/services/backend';
+import type { BackendApiRulesAccount } from '@/services/backend';
+import { backendAcknowledgeGmailMatching } from '@/services/backend/providerRules';
 import { useConfirm } from '@/composables/useConfirm';
 
 /**
