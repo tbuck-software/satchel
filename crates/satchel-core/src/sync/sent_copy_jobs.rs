@@ -17,18 +17,41 @@ use crate::db::data_repairs::{DataRepair, Prepared};
 /// month leaves time to choose "file again" without keeping the row for ever.
 pub const UNVERIFIABLE_DAYS: i64 = 30;
 
-/// Base64 characters decoded to find the header block.
-const HEADER_PREFIX: i64 = 87_384;
+/// Base64 characters read first; widened until the header block is complete.
+const HEADER_WINDOW: i64 = 87_384;
 
 const UNLABELLED: &str = "action_type = ? AND json_valid(payload)
     AND json_extract(payload, '$.kind') = 'append_sent'
     AND json_extract(payload, '$.message_id') IS NULL";
 
-fn message_id(raw_prefix: &str) -> Option<String> {
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(raw_prefix)
-        .ok()?;
-    header_of(&raw, "Message-ID")
+/// The `Message-ID` of a queued copy, read only from its complete header
+/// block, so a cut-off value is never taken for the id.
+async fn queued_message_id(
+    connection: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let mut window = HEADER_WINDOW;
+    loop {
+        let prefix: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT substr(json_extract(payload, '$.raw_base64'), 1, ?)
+             FROM sync_queue WHERE id = ?",
+        )
+        .bind(window)
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some(prefix) = prefix.flatten() else {
+            return Ok(None);
+        };
+        let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(&prefix) else {
+            return Ok(None);
+        };
+        let whole = (prefix.len() as i64) < window;
+        if whole || raw.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            return Ok(header_of(&raw, "Message-ID"));
+        }
+        window *= 4;
+    }
 }
 
 pub const APPEND_SENT_MESSAGE_IDS: DataRepair = DataRepair {
@@ -45,11 +68,10 @@ fn message_ids_block<'c>(
 ) -> BoxFuture<'c, Result<Option<String>, sqlx::Error>> {
     Box::pin(async move {
         let after: i64 = cursor.parse().unwrap_or(0);
-        let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(&format!(
-            "SELECT rowid, account_id, status, substr(json_extract(payload, '$.raw_base64'), 1, ?)
-             FROM sync_queue WHERE rowid > ? AND {UNLABELLED} ORDER BY rowid LIMIT ?"
+        let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
+            "SELECT rowid, id, account_id, status FROM sync_queue
+             WHERE rowid > ? AND {UNLABELLED} ORDER BY rowid LIMIT ?"
         ))
-        .bind(HEADER_PREFIX)
         .bind(after)
         .bind(ACTION_REMOTE_MUTATION)
         .bind(limit.min(16))
@@ -58,8 +80,8 @@ fn message_ids_block<'c>(
         let Some(last) = rows.last().map(|row| row.0) else {
             return Ok(None);
         };
-        for (rowid, account_id, status, raw) in rows {
-            let Some(id) = raw.as_deref().and_then(message_id) else {
+        for (rowid, job_id, account_id, status) in rows {
+            let Some(id) = queued_message_id(connection, &job_id).await? else {
                 continue;
             };
             // A copy synced before the repair will not be ingested again.
@@ -87,31 +109,31 @@ fn message_ids_block<'c>(
     })
 }
 
-/// End held jobs older than [`UNVERIFIABLE_DAYS`] whose message has no
-/// Message-ID. Jobs the repair can still label are left to it.
+/// End jobs that failed more than [`UNVERIFIABLE_DAYS`] ago and whose message
+/// has no Message-ID. `updated_at` of a failed row is when it failed. Jobs the
+/// repair can still label are left to it.
 pub async fn expire_unverifiable_sent_copies(
     pool: &SqlitePool,
     now: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
     let cutoff = (now - Duration::days(UNVERIFIABLE_DAYS)).to_rfc3339();
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(&format!(
-        "SELECT id, substr(json_extract(payload, '$.raw_base64'), 1, ?)
-         FROM sync_queue WHERE status = 'failed' AND julianday(created_at) < julianday(?)
-           AND {UNLABELLED}"
+    let jobs: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT id FROM sync_queue
+         WHERE status = 'failed' AND julianday(updated_at) < julianday(?) AND {UNLABELLED}"
     ))
-    .bind(HEADER_PREFIX)
     .bind(cutoff)
     .bind(ACTION_REMOTE_MUTATION)
     .fetch_all(pool)
     .await?;
+    let mut connection = pool.acquire().await?;
     let mut removed = 0;
-    for (id, raw) in rows {
-        if raw.as_deref().and_then(message_id).is_some() {
+    for id in jobs {
+        if queued_message_id(&mut connection, &id).await?.is_some() {
             continue;
         }
         removed += sqlx::query("DELETE FROM sync_queue WHERE id = ? AND status = 'failed'")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *connection)
             .await?
             .rows_affected();
     }
@@ -232,5 +254,58 @@ mod tests {
 
         let left: Vec<_> = jobs(&pool).await.into_iter().map(|job| job.0).collect();
         assert_eq!(left, ["labelable", "queued", "young"]);
+    }
+
+    #[tokio::test]
+    async fn the_age_of_a_held_job_counts_from_its_failure() {
+        let pool = pool().await;
+        let queued = "2026-01-01T00:00:00+00:00";
+        legacy_job(
+            &pool,
+            "late",
+            "pending",
+            queued,
+            "Subject: no id\r\n\r\nbody",
+        )
+        .await;
+        crate::sync::queue::SyncQueue::new()
+            .mark_failed_permanent(&pool, "late", "backend.errors.sentCopyUnverified")
+            .await
+            .unwrap();
+
+        let now = Utc::now();
+        assert_eq!(
+            expire_unverifiable_sent_copies(&pool, now).await.unwrap(),
+            0
+        );
+        let later = now + Duration::days(UNVERIFIABLE_DAYS + 1);
+        assert_eq!(
+            expire_unverifiable_sent_copies(&pool, later).await.unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_id_behind_long_headers_is_read_whole() {
+        let pool = pool().await;
+        let at = "2026-01-01T00:00:00+00:00";
+        // The id starts before the first window ends and finishes after it.
+        let filler = "x".repeat((HEADER_WINDOW as usize / 4) * 3 - 30);
+        let raw = format!(
+            "X-Filler: {filler}\r\nMessage-ID: <split-across-windows@example.test>\r\n\r\nbody"
+        );
+        legacy_job(&pool, "long", "failed", at, &raw).await;
+
+        run_repair(&pool, &APPEND_SENT_MESSAGE_IDS, 1, None, |_| {})
+            .await
+            .unwrap();
+
+        assert_eq!(
+            jobs(&pool).await,
+            [(
+                "long".into(),
+                Some("<split-across-windows@example.test>".into())
+            )]
+        );
     }
 }
