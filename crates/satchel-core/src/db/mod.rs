@@ -118,7 +118,9 @@ async fn main_database_file(pool: &SqlitePool) -> Result<Option<PathBuf>, sqlx::
 
 /// Apply only a completely published restore before opening the profile pool.
 pub async fn apply_pending_restore(profile_dir: &std::path::Path) -> Result<bool, String> {
-    if !crate::backup::restore_pending(profile_dir) {
+    // Before the key loads: this may be what puts it back.
+    crate::backup::confirm_adopted_key(profile_dir, &crate::utils::crypto::OsKeyEntries).await;
+    if !crate::backup::restore_staged(profile_dir) {
         return Ok(false);
     }
     let live = LiveKey::from_load(crate::utils::crypto::load_or_create_master_key(profile_dir));
@@ -133,11 +135,11 @@ pub(crate) async fn apply_pending_restore_with(
 ) -> Result<bool, String> {
     match crate::backup::apply_pending_restore_with(profile_dir, live, entries).await {
         Err(error)
-            if !crate::backup::recovery_in_progress(profile_dir)
+            if !crate::backup::blocks_open(profile_dir)
                 && profile_dir.join("satchel.db").is_file() =>
         {
-            // Preparation failed before touching the live database. Keep the
-            // app available so the user can cancel or stage another restore.
+            // The live database is the old, complete one. Keep the app
+            // available so the user can cancel or stage another restore.
             tracing::error!(%error, "staged restore skipped; live database retained");
             Ok(false)
         }

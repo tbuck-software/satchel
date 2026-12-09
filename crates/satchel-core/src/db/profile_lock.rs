@@ -75,8 +75,8 @@ pub async fn hold_open(profile: &Path) -> Result<DatabaseOpenLock, String> {
         match try_file_lock(&file, true) {
             Ok(()) => {
                 // An opener may have waited for recovery in another process.
-                // If that process failed, the incomplete swap still owns the DB.
-                if crate::backup::recovery_in_progress(profile) {
+                // If that process failed, an incomplete swap still owns the DB.
+                if crate::backup::blocks_open(profile) {
                     return Err("backend.errors.restoreRecoveryInProgress".into());
                 }
                 return Ok(DatabaseOpenLock { _file: file });

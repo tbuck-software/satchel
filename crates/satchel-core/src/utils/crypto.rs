@@ -757,6 +757,12 @@ pub trait KeyEntries: Send + Sync {
     fn delete(&self, account: &str) -> Result<(), String>;
     /// The key the loader would use now. Call with [`lock_profile_keys`] held.
     fn live_key(&self, profile_dir: &Path) -> LiveKey;
+    /// Names the process: its reads can show writes that never reached disk.
+    fn session(&self) -> String {
+        static SESSION: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+        SESSION.clone()
+    }
 }
 
 /// The operating system's credential store.
@@ -875,7 +881,7 @@ pub struct KeyRollback {
     accounts: Vec<(String, Option<String>)>,
 }
 
-/// Call before [`replace_profile_key`] and persist the result.
+/// Persist the result before [`install_planned_key`].
 pub fn plan_key_install(
     entries: &dyn KeyEntries,
     profile_dir: &Path,
@@ -919,7 +925,30 @@ pub fn roll_back_key_install(
                     .ok_or("the replaced master key is not in the keychain")?;
                 write_verified(entries, account, &old)?;
             }
-            None => entries.delete(account)?,
+            None => {
+                entries.delete(account)?;
+                // macOS reports a refused delete as done.
+                if entries.read(account)?.is_some() {
+                    return Err("the installed master key is still in the keychain".to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes `key` to the planned accounts and no others: only those can be
+/// rolled back. The first is the profile's own, an alias is best effort.
+pub fn install_planned_key(
+    entries: &dyn KeyEntries,
+    plan: &KeyRollback,
+    key: &[u8; 32],
+) -> Result<(), String> {
+    for (index, (account, _)) in plan.accounts.iter().enumerate() {
+        match replace_entry(entries, account, key) {
+            Ok(()) => {}
+            Err(error) if index == 0 => return Err(error),
+            Err(error) => tracing::warn!(%error, "keychain alias not updated"),
         }
     }
     Ok(())
@@ -950,13 +979,34 @@ pub(crate) mod memory {
     type WriteHook = Box<dyn Fn(&str) + Send>;
 
     /// A stand-in for the OS store. `broken` makes one account unreadable,
-    /// `read_only` refuses every write and `after_write` injects failures.
+    /// `read_only` refuses every write, `keep_on_delete` drops deletes,
+    /// `volatile` loses one account's writes at the next restart and
+    /// `after_write` injects failures.
     #[derive(Default)]
     pub(crate) struct MemoryEntries {
         pub(crate) entries: Mutex<HashMap<String, [u8; 32]>>,
         pub(crate) broken: Mutex<Option<String>>,
         pub(crate) read_only: std::sync::atomic::AtomicBool,
         pub(crate) after_write: Mutex<Option<WriteHook>>,
+        pub(crate) keep_on_delete: std::sync::atomic::AtomicBool,
+        pub(crate) volatile: Mutex<Option<String>>,
+        lost: Mutex<HashMap<String, Option<[u8; 32]>>>,
+        restarts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MemoryEntries {
+        pub(crate) fn restart(&self) {
+            self.restarts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut entries = self.entries.lock().unwrap();
+            for (account, persisted) in self.lost.lock().unwrap().drain() {
+                match persisted {
+                    Some(key) => entries.insert(account, key),
+                    None => entries.remove(&account),
+                };
+            }
+            *self.volatile.lock().unwrap() = None;
+        }
     }
 
     impl super::KeyEntries for MemoryEntries {
@@ -971,14 +1021,33 @@ pub(crate) mod memory {
             if self.read_only.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("keychain locked".into());
             }
-            self.entries.lock().unwrap().insert(account.into(), *key);
+            let replaced = self.entries.lock().unwrap().insert(account.into(), *key);
+            if self.volatile.lock().unwrap().as_deref() == Some(account) {
+                self.lost
+                    .lock()
+                    .unwrap()
+                    .entry(account.into())
+                    .or_insert(replaced);
+            }
             if let Some(hook) = self.after_write.lock().unwrap().as_ref() {
                 hook(account);
             }
             Ok(())
         }
 
+        fn session(&self) -> String {
+            self.restarts
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .to_string()
+        }
+
         fn delete(&self, account: &str) -> Result<(), String> {
+            if self
+                .keep_on_delete
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(());
+            }
             self.entries.lock().unwrap().remove(account);
             Ok(())
         }
@@ -1003,13 +1072,10 @@ pub(crate) mod memory {
 pub fn stage_restore_key(
     entries: &dyn KeyEntries,
     profile_dir: &Path,
+    id: &str,
     key: &[u8; 32],
 ) -> Result<String, String> {
-    let account = format!(
-        "{}:restore-pending-{}",
-        profile_account(profile_dir),
-        uuid::Uuid::new_v4().simple()
-    );
+    let account = format!("{}:restore-pending-{id}", profile_account(profile_dir));
     if let Err(error) = write_verified(entries, &account, key) {
         discard_restore_key(entries, &account);
         return Err(error);
@@ -1692,6 +1758,30 @@ mod wrapped_export_tests {
 #[cfg(all(test, desktop))]
 mod replace_key_tests {
     use super::{memory::MemoryEntries, profile_account, replace_profile_key, KeyEntries};
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_touches_only_the_accounts_it_planned_to_roll_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let profile = directory.path().join("link");
+        std::os::unix::fs::symlink(&target, &profile).unwrap();
+        let alias = profile_account(&std::fs::canonicalize(&profile).unwrap());
+        let entries = MemoryEntries::default();
+        entries.write(&alias, &[1; 32]).unwrap();
+
+        *entries.broken.lock().unwrap() = Some(alias.clone());
+        let plan = super::plan_key_install(&entries, &profile, &[2; 32]).unwrap();
+        *entries.broken.lock().unwrap() = None;
+        super::install_planned_key(&entries, &plan, &[2; 32]).unwrap();
+
+        assert_eq!(entries.read(&alias).unwrap(), Some([1; 32]));
+        assert_eq!(
+            entries.read(&profile_account(&profile)).unwrap(),
+            Some([2; 32])
+        );
+    }
 
     #[test]
     fn replacing_a_profile_key_keeps_the_displaced_one_and_skips_unreadable_entries() {

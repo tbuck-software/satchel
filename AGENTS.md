@@ -379,7 +379,7 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
 - Sicherung und Wiederherstellung sind App-Einstellungen (Backup & Export →
   `commands/backup.rs`: `create_backup`, `list_backups`, `restore_backup`,
   `credentials_status`). Restore ersetzt die laufende DB **nicht** sofort:
-  die Datei landet als `satchel.db.restore-pending` neben der DB und wird beim
+  die Datei landet als `satchel.db.restore-pending-<id>` neben der DB und wird beim
   nächsten Start vor dem Öffnen des Pools eingesetzt
   (`db::apply_pending_restore`); die verdrängte DB bleibt als
   `satchel.db.replaced-<UTC-Zeitstempel>-<Suffix>` liegen. Beim Start räumt
@@ -391,7 +391,9 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   Geheimnisse öffnet. Er wartet im Schlüsselbund (nie in einer Datei) und wird
   erst installiert, wenn Kopie der alten DB und Wiederherstellungs-Manifest
   geschrieben sind; scheitert der Tausch, gehen Schlüssel und DB gemeinsam
-  zurück. Restore verwirft keine verschlüsselte Zeile (nur abgelaufene
+  zurück, ohne die DB erneut zu kopieren. Die gestagte Kopie wird erst gelöscht,
+  wenn ein **späterer** Prozess den Profil-Eintrag die DB öffnen sieht (Android
+  meldet auch nicht gespeicherte Schreibvorgänge als Erfolg). Restore verwirft keine verschlüsselte Zeile (nur abgelaufene
   OAuth-Sitzungen): Lässt sie sich nicht umschlüsseln, wird nichts gestagt. Kein
   Pfad überschreibt einen Schlüsselbund-Eintrag, ohne den alten als
   `…:previous-<Fingerprint>` aufzuheben (`crypto::replace_profile_key`).

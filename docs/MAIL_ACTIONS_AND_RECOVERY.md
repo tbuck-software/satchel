@@ -54,12 +54,15 @@ disk, and only if the key still reads as lost under the key lock; an unreadable
 keychain defers the restore. If the swap then fails or the process dies, recovery
 puts the old key back together with the old database. Whatever the install or a
 credentials reset overwrites is first copied to `<account>:previous-<fingerprint>`
-and left there.
+and left there. After the swap the staged entry is kept, with a note in
+`satchel.restore-key-check.json`, until a later process finds the profile entry
+opening the database; a write the key store lost is repeated from it.
 
-A prepared restore consists of `satchel.db.restore-pending` and
-`satchel.restore-ready.json`. The manifest records the database hash and, when
-protected fields exist, the destination key fingerprint. A partial file without
-this manifest is never activated.
+A prepared restore consists of `satchel.db.restore-pending-<id>` and
+`satchel.restore-ready.json`, published last. The manifest names the database
+file and the staged key of the same id, and records the database hash and, when
+protected fields exist, the destination key fingerprint. A file the manifest does
+not name is never activated.
 
 Before opening the pool, activation checks both fingerprints and preserves the
 previous database and its WAL/SHM in a `satchel.db.replaced-*` directory. These
@@ -67,7 +70,12 @@ files are a startup rollback image; normal user backups still use `VACUUM INTO`.
 An applying journal is synced before sidecars are removed and the database is
 atomically replaced. Recovery uses the consumption of the staging file as well
 as its hash to distinguish an interrupted swap from a completed one. Before the
-swap it restores the previous files; after the swap it completes cleanup.
+swap the live database file is still the old one: recovery only moves the WAL and
+journal back and removes the recovery copy, so it needs no free space. After the
+swap it completes cleanup.
 
 An invalid prepared restore leaves the existing profile available for cancellation
-or restaging. Failure to recover an interrupted swap prevents opening the pool.
+or restaging. So does a recovery that cannot finish before the swap: the app
+starts, shows the pending restore, and Cancel retries only the key rollback. The
+pool stays closed while the swapped-in database has not had its copied work held,
+or while a WAL or journal still waits in the recovery copy.

@@ -1991,8 +1991,6 @@ async fn cache_import_attachments(
 /// normally lives in the profile-specific OS keychain entry.
 pub use satchel_core::db::MASTER_KEY_FILES;
 
-pub use satchel_core::db::RESTORE_PENDING_SUFFIX;
-
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/backup/"))]
@@ -2394,7 +2392,7 @@ async fn list_backups_in(dir: String) -> CommandResult<Vec<BackupEntry>> {
 /// was open. In-process there is no such moment: workers hold connections, the
 /// master key is cached, and replacing the database underneath them is unsafe. So
 /// a consistent snapshot is validated and re-encrypted for the active key,
-/// then published with a completion manifest as `satchel.db.restore-pending` and `db::apply_pending_restore` moves it into
+/// then published with a completion manifest as `satchel.db.restore-pending-<id>` and `db::apply_pending_restore` moves it into
 /// place before the pool opens.
 ///
 /// A backup whose master key is wrapped needs its passphrase; without it, or
@@ -2535,7 +2533,6 @@ async fn stage_backup(
 
     let profile = profile_dir(app)?;
     std::fs::create_dir_all(&profile).map_err(|err| err.to_string())?;
-    let pending = profile.join(format!("satchel.db{RESTORE_PENDING_SUFFIX}"));
     stage_with_live_key(
         &profile,
         db,
@@ -2545,6 +2542,8 @@ async fn stage_backup(
         &crate::utils::crypto::OsKeyEntries,
     )
     .await?;
+    let pending = satchel_core::backup::staged_database(&profile)
+        .ok_or("backend.errors.restoreStagingChanged")?;
 
     Ok(RestoreStaged {
         source,
