@@ -35,6 +35,10 @@ pub struct PluginDto {
     pub enforced_capabilities: Vec<PluginCapability>,
 }
 
+/// Held from a stored switch or grant to its publication into the runtime, so
+/// concurrent changes cannot leave either one older than the other.
+static PLUGIN_UPDATES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Plugin commands touch neither the profile nor the database in a build
 /// without the runtime.
 fn require_runtime() -> CommandResult<()> {
@@ -71,15 +75,18 @@ pub async fn list_plugins(
     state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, crate::db::ReadPool>,
 ) -> CommandResult<Vec<PluginDto>> {
+    list_plugins_in(&state.plugin_runtime, pool.inner().as_ref()).await
+}
+
+/// Read-only: publishing what was read here could undo a change made meanwhile.
+async fn list_plugins_in(
+    runtime: &crate::plugins::runtime::PluginRuntime,
+    pool: &SqlitePool,
+) -> CommandResult<Vec<PluginDto>> {
     require_runtime()?;
-    let grants = load_plugin_grants(pool.inner().as_ref()).await?;
-    state.plugin_runtime.set_permission_grants(grants.clone())?;
-    state
-        .plugin_runtime
-        .set_disabled_plugins(load_disabled_plugins(pool.inner().as_ref()).await?)?;
+    let grants = load_plugin_grants(pool).await?;
     let enforced = enforced_plugin_capabilities();
-    Ok(state
-        .plugin_runtime
+    Ok(runtime
         .list_plugins()?
         .into_iter()
         .map(|plugin| {
@@ -157,6 +164,7 @@ async fn set_plugin_permission_in(
     input: PluginPermissionInput,
 ) -> CommandResult<()> {
     require_runtime()?;
+    let _update = PLUGIN_UPDATES.lock().await;
     PluginPermissionRepository::new(pool)
         .upsert(PluginPermissionUpsertRequest {
             plugin_id: input.plugin_id,
@@ -165,8 +173,17 @@ async fn set_plugin_permission_in(
         })
         .await
         .map_err(CommandError::from)?;
-    let grants = load_plugin_grants(pool).await?;
-    runtime.set_permission_grants(grants)?;
+    runtime.set_permission_grants(load_plugin_grants(pool).await?)?;
+    Ok(())
+}
+
+/// Publishes the stored grants after something else wrote them.
+pub async fn reload_plugin_grants(
+    runtime: &crate::plugins::runtime::PluginRuntime,
+    pool: &SqlitePool,
+) -> CommandResult<()> {
+    let _update = PLUGIN_UPDATES.lock().await;
+    runtime.set_permission_grants(load_plugin_grants(pool).await?)?;
     Ok(())
 }
 
@@ -195,6 +212,7 @@ async fn set_plugin_enabled_in(
 ) -> CommandResult<()> {
     require_runtime()?;
     let reason = (!input.enabled).then_some(PluginDisabledReason::User);
+    let _update = PLUGIN_UPDATES.lock().await;
     store_plugin_disabled(pool, &input.plugin_id, reason).await?;
     runtime.set_disabled_plugins(load_disabled_plugins(pool).await?)?;
     Ok(())
@@ -354,62 +372,102 @@ mod tests {
     }
 
     #[cfg(all(desktop, feature = "plugins"))]
-    #[tokio::test]
-    async fn a_plugin_stored_as_switched_off_refuses_to_execute() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
-            .run(&pool)
-            .await
-            .unwrap();
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("example")).unwrap();
-        std::fs::write(
-            root.path().join("example/Cargo.toml"),
-            "[package]\nname = 'satchel-plugin-example'\nversion = '1.0.0'",
-        )
-        .unwrap();
-        let runtime = crate::plugins::runtime::PluginRuntime::default();
-        runtime
-            .set_plugin_dirs(vec![root.path().to_path_buf()])
-            .unwrap();
-        let execute = || {
+    mod switches {
+        use super::*;
+        use crate::plugins::runtime::PluginRuntime;
+
+        const EXAMPLE: &str = "satchel-plugin-example";
+
+        async fn migrated_pool() -> SqlitePool {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+                .run(&pool)
+                .await
+                .unwrap();
+            pool
+        }
+
+        fn example_runtime() -> PluginRuntime {
+            let runtime = PluginRuntime::default();
+            runtime.register_for_test(EXAMPLE);
             runtime
-                .execute(
-                    "satchel-plugin-example",
-                    "render-slot:sidebar_section",
-                    "{}",
-                )
+        }
+
+        /// Past the gate, the fixture fails for want of a component.
+        fn execute(runtime: &PluginRuntime) -> String {
+            runtime
+                .execute(EXAMPLE, "render-slot:sidebar_section", "{}")
                 .expect_err("the fixture has no component")
-        };
-        assert!(execute().contains("no Wasm component"));
+        }
 
-        sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, '')")
-            .bind(DISABLED_PLUGINS_KEY)
-            .bind(r#"{"satchel-plugin-example":"timeouts"}"#)
-            .execute(&pool)
-            .await
-            .unwrap();
-        runtime
-            .set_disabled_plugins(load_disabled_plugins(&pool).await.unwrap())
-            .unwrap();
-        let error = execute();
-        assert!(error.contains("backend.errors.pluginDisabled"), "{error}");
-
-        set_plugin_enabled_in(
-            &runtime,
-            &pool,
+        fn switch(plugin_id: &str, enabled: bool) -> PluginEnabledInput {
             PluginEnabledInput {
-                plugin_id: "satchel-plugin-example".into(),
-                enabled: true,
-            },
-        )
-        .await
-        .unwrap();
-        assert!(execute().contains("no Wasm component"));
+                plugin_id: plugin_id.into(),
+                enabled,
+            }
+        }
+
+        #[tokio::test]
+        async fn a_plugin_stored_as_switched_off_refuses_to_execute() {
+            let pool = migrated_pool().await;
+            let runtime = example_runtime();
+            assert!(execute(&runtime).contains("no Wasm component"));
+
+            sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, '')")
+                .bind(DISABLED_PLUGINS_KEY)
+                .bind(r#"{"satchel-plugin-example":"timeouts"}"#)
+                .execute(&pool)
+                .await
+                .unwrap();
+            runtime
+                .set_disabled_plugins(load_disabled_plugins(&pool).await.unwrap())
+                .unwrap();
+            let error = execute(&runtime);
+            assert!(error.contains("backend.errors.pluginDisabled"), "{error}");
+
+            set_plugin_enabled_in(&runtime, &pool, switch(EXAMPLE, true))
+                .await
+                .unwrap();
+            assert!(execute(&runtime).contains("no Wasm component"));
+        }
+
+        #[tokio::test]
+        async fn a_list_that_read_before_a_switch_leaves_the_plugin_off() {
+            let pool = migrated_pool().await;
+            // What the list read: the profile as it was before the switch.
+            let before = migrated_pool().await;
+            let runtime = example_runtime();
+
+            set_plugin_enabled_in(&runtime, &pool, switch(EXAMPLE, false))
+                .await
+                .unwrap();
+            let listed = list_plugins_in(&runtime, &before).await.unwrap();
+
+            assert!(!listed[0].enabled);
+            let error = execute(&runtime);
+            assert!(error.contains("backend.errors.pluginDisabled"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn concurrent_switches_do_not_overwrite_each_other() {
+            let pool = migrated_pool().await;
+            let runtime = example_runtime();
+
+            let (first, second) = tokio::join!(
+                set_plugin_enabled_in(&runtime, &pool, switch(EXAMPLE, false)),
+                set_plugin_enabled_in(&runtime, &pool, switch("satchel-plugin-other", false)),
+            );
+            first.unwrap();
+            second.unwrap();
+
+            assert_eq!(load_disabled_plugins(&pool).await.unwrap().len(), 2);
+            let error = execute(&runtime);
+            assert!(error.contains("backend.errors.pluginDisabled"), "{error}");
+        }
     }
 
     #[test]

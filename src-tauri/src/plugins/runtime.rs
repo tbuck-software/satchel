@@ -710,6 +710,33 @@ fn is_command_not_implemented_error(error: &str) -> bool {
 }
 
 #[cfg(test)]
+impl PluginRuntime {
+    /// An enabled plugin without a component, whatever the signature policy
+    /// of the test environment is.
+    pub(crate) fn register_for_test(&self, plugin_id: &str) {
+        let mut registry = PluginRegistry::default();
+        registry.register(RegisteredPlugin {
+            id: plugin_id.to_string(),
+            version: "1.0.0".into(),
+            enabled: true,
+            root_dir: PathBuf::new(),
+            component_path: None,
+            component_digest: None,
+            api_version: crate::plugins::registry::SATCHEL_PLUGIN_API_VERSION.into(),
+            capabilities: Vec::new(),
+            event_subscriptions: Vec::new(),
+            ui_slots: Vec::new(),
+            trust: Default::default(),
+            signature: None,
+            manifest_errors: Vec::new(),
+            signature_verified: false,
+            disabled_by: None,
+        });
+        *self.registry.lock().expect("plugin registry cache") = Some(registry);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
