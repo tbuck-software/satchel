@@ -105,15 +105,25 @@ fn body_stays_local_until_verified_on_a_server() {
 }
 
 #[test]
-fn line_breaks_in_a_needle_read_as_spaces() {
-    let (text, _) = fragment(compile_rule(
-        &rule(
-            serde_json::json!({"subject_contains": "two\r\nlines"}),
-            &["mark_read"],
-        ),
-        &all_extensions(),
-    ));
-    assert!(text.contains("\"subject\" \"two lines\""), "{text}");
+fn a_needle_with_nul_or_a_line_break_keeps_the_rule_local() {
+    for needle in [
+        "two\r\nlines",
+        "two\nlines",
+        "pay\0pal",
+        "\n",
+        "boss@\r",
+        "\0",
+    ] {
+        // Beside a good condition: dropping the bad one would widen the rule.
+        let config = serde_json::json!({"from_contains": "x@", "subject_contains": needle});
+        for actions in [["forward:me@example.org"], ["mark_read"]] {
+            assert_eq!(
+                compile_rule(&rule(config.clone(), &actions), &all_extensions()),
+                RuleCompilation::Local(LocalReason::Invalid),
+                "{needle:?} {actions:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -368,6 +378,21 @@ fn wrapper_names_round_trip() {
         wrapped_script_name("include :personal \"x\";", "satchel"),
         None
     );
+    // Comments and line ends may differ; anything else makes it someone's own.
+    let relaxed = wrapper.replace("\r\n", "\n") + "# note\n";
+    assert!(wrapped_script_name(&relaxed, "satchel").is_some());
+    let plain = wrapper_script("satchel", "a");
+    let first = "include :personal \"satchel\";\r\n";
+    for edited in [
+        format!("{plain}discard;\r\n"),
+        format!("{plain}include :personal \"b\";\r\n"),
+        plain.replace(first, ""),
+        plain.replace(first, "") + first,
+        plain.replace("require [\"include\"];", "require [\"include\"]; stop;"),
+        plain.replace("\"a\";", "\"a\"; discard; keep \"\";"),
+    ] {
+        assert_eq!(wrapped_script_name(&edited, "satchel"), None, "{edited}");
+    }
 }
 
 #[test]
@@ -590,7 +615,8 @@ fn a_forward_keeping_a_copy_is_redirect_copy_behind_the_loop_guard() {
     );
     for test in [
         "allof (exists \"auto-submitted\", not header :is \"auto-submitted\" \"no\")",
-        "exists [\"list-id\", \"list-unsubscribe\"]",
+        "exists \"list-id\",",
+        "exists \"list-unsubscribe\",",
         "header :is \"precedence\" [\"bulk\", \"list\", \"junk\"]",
         "header :is \"return-path\" [\"<>\", \"< >\"]",
         "address :localpart :is \"from\" [\"postmaster\", \"mailer-daemon\"]",
@@ -601,6 +627,9 @@ fn a_forward_keeping_a_copy_is_redirect_copy_behind_the_loop_guard() {
     ] {
         assert!(text.contains(test), "guard lacks {test}: {text}");
     }
+    // RFC 5228 5.5: `exists` with a list is true only if all of them are there,
+    // but the local guard stops on either list header.
+    assert!(!text.contains("exists ["), "{text}");
     let guard = text.find("if not anyof (").unwrap();
     let mark = text.find("addflag \"$SatchelFwd\";").unwrap();
     assert!(
@@ -754,4 +783,45 @@ fn a_legacy_tag_action_is_ignored() {
         ),
         compile_rule(&rule(config, &["mark_read"]), &all_extensions())
     );
+}
+
+#[test]
+fn golden_script_with_hostile_strings() {
+    let mut moving = on_account(rule(
+        serde_json::json!({
+            "from_contains": "a\"b@example.test",
+            "subject_contains": "C:\\temp \"*?\" ${x} . stop;",
+        }),
+        &["star", "move_to_folder:f-1"],
+    ));
+    moving.name = "Quote \" and \\ in\r\ndiscard;".into();
+    let folders =
+        std::collections::BTreeMap::from([("f-1".to_string(), "Lists/\"R&-D\" \\ 1".to_string())]);
+    let extensions: Vec<String> = ["fileinto", "imap4flags"].map(String::from).to_vec();
+    let compiled = compile_script_for(
+        &[moving],
+        &VacationSpec::default(),
+        &target(&extensions, &folders),
+    );
+    let expected = [
+        SCRIPT_MARKER,
+        r#"require ["fileinto", "imap4flags"];"#,
+        "",
+        r#"# Rule: Quote " and \ in discard;"#,
+        r#"if allof (address :all :contains "from" "a\"b@example.test","#,
+        r#"        header :contains "subject" "C:\\temp \"*?\" ${x} . stop;") {"#,
+        r#"    addflag "\\Flagged";"#,
+        "}",
+        "",
+        "# Moves: the first matching rule decides the folder.",
+        r#"if allof (address :all :contains "from" "a\"b@example.test","#,
+        r#"        header :contains "subject" "C:\\temp \"*?\" ${x} . stop;") {"#,
+        r#"    # Rule: Quote " and \ in discard;"#,
+        r#"    addflag "$SatchelFiled";"#,
+        r#"    fileinto "Lists/\"R&D\" \\ 1";"#,
+        "}",
+        "",
+    ]
+    .join("\r\n");
+    assert_eq!(compiled.content, expected);
 }

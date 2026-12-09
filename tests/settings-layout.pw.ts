@@ -86,3 +86,25 @@ test('Labs also fits the phone settings page', async ({ page }) => {
   expect(await labs.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   expect(await page.locator('.settings-view__scroll').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
 });
+
+test('the server script question and list fit a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/settings?section=accounts&account=acc-work');
+  const rules = page.getByTestId('server-rules-account');
+  await rules.getByRole('button', { name: 'Check server' }).click();
+  await rules.getByRole('button', { name: 'Turn on' }).click();
+  const title = rules.getByText('Your script “roundcube” is active');
+  await expect(title).toBeVisible();
+  expect((await title.boundingBox())!.width).toBeGreaterThan(200);
+  const keep = (await rules.getByRole('button', { name: 'Keep rules in Satchel' }).boundingBox())!;
+  expect(keep.x + keep.width).toBeLessThanOrEqual(390);
+  const script = rules.getByTestId('server-scripts').getByRole('listitem');
+  expect((await script.boundingBox())!.width).toBeGreaterThan(300);
+
+  // The shared row styles would shrink both to their content on a wide screen.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const width = async (locator: typeof script) => (await locator.boundingBox())!.width;
+  const row = await width(rules);
+  expect(await width(script)).toBeGreaterThan(row - 60);
+  expect(await width(rules.getByRole('status'))).toBeGreaterThan(row - 60);
+});

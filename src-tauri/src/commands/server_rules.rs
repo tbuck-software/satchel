@@ -53,6 +53,8 @@ pub struct ServerRulesAccountDto {
     pub previous_active_script: Option<String>,
     /// Another script is active and a push waits for the person's choice.
     pub consent_script: Option<String>,
+    /// Scripts on the server that are not Satchel's, as last listed. Read-only.
+    pub scripts: Vec<ServerScriptDto>,
     pub include_available: bool,
     pub vacation_available: bool,
     pub vacation_window_available: bool,
@@ -61,6 +63,23 @@ pub struct ServerRulesAccountDto {
     pub last_push_at: Option<String>,
     /// A message key.
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/server_rules/")
+)]
+pub struct ServerScriptDto {
+    pub name: String,
+    pub active: bool,
+    /// `None` when it could not be read.
+    pub content: Option<String>,
+    /// `content` is only the start of the script.
+    pub truncated: bool,
+    /// Satchel's active wrapper runs it after Satchel's own rules.
+    pub after_satchel: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -308,6 +327,17 @@ fn account_dto(
         activation_mode: state.activation_mode.clone(),
         previous_active_script: state.previous_active_script.clone(),
         consent_script: state.consent_script.clone(),
+        scripts: state
+            .foreign_scripts
+            .into_iter()
+            .map(|script| ServerScriptDto {
+                name: script.name,
+                active: script.active,
+                content: script.content,
+                truncated: script.truncated,
+                after_satchel: script.after_satchel,
+            })
+            .collect(),
         pushed_vacation: state.pushed_vacation,
         pushed_rule_count: u32::try_from(state.pushed_rules.len()).unwrap_or(u32::MAX),
         last_push_at: state.last_push_at.clone(),
@@ -588,9 +618,13 @@ pub async fn push_vacation(
     if !state.as_ref().is_some_and(|state| state.enabled) {
         return Ok(());
     }
-    let state = service::push_account(pool, account_id, ActivationChoice::Ask, None)
+    let state = service::refresh_account(pool, account_id, |_| true)
         .await
         .map_err(service_error)?;
+    // Turned off while this waited for its turn.
+    if !state.enabled {
+        return Ok(());
+    }
     if state.consent_script.is_some() {
         return Err(CommandError::new(
             "backend.errors.serverRules.consentNeeded",
