@@ -148,6 +148,7 @@ describe('thread group list action context', () => {
         bulkBusy: false,
         topics: [],
       },
+      global: { stubs: { ThreadListFolderSection: false } },
     });
     expect(withoutTopics.findComponent(TopicsFolderCard).exists()).toBe(false);
 
@@ -159,6 +160,7 @@ describe('thread group list action context', () => {
         bulkBusy: false,
         topics: [{ id: 'topic-1' } as never],
       },
+      global: { stubs: { ThreadListFolderSection: false } },
     });
     expect(withTopics.findComponent(TopicsFolderCard).exists()).toBe(true);
   });

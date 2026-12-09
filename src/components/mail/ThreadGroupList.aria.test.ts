@@ -73,6 +73,7 @@ function mountList() {
     },
     global: {
       stubs: {
+        ThreadListBucketRow: false,
         ThreadListItem: {
           props: ['thread', 'posInSet', 'setSize'],
           template: '<div role="option" :data-thread="thread.id" :aria-posinset="posInSet" :aria-setsize="setSize" />',
@@ -151,7 +152,7 @@ describe('bucket row keys', () => {
   });
 
   it('keeps its action buttons inert until hover or focus reveals them', () => {
-    const source = readFileSync('src/components/mail/ThreadGroupList.vue', 'utf8');
+    const source = readFileSync('src/components/mail/ThreadListBucketRow.vue', 'utf8');
     const rule = /\.bucket-actions \{[^}]*\}/.exec(source)?.[0] ?? '';
     expect(rule).toContain('opacity: 0');
     expect(rule).toContain('pointer-events: none');

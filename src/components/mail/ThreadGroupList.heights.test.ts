@@ -20,10 +20,14 @@ import ThreadGroupList from './ThreadGroupList.vue';
 
 // Not `import.meta.url`: under jsdom that is an http URL, and `readFileSync`
 // wants a path. Vitest runs from the repository root.
-const SOURCE = readFileSync(
-  join(process.cwd(), 'src/components/mail/ThreadGroupList.vue'),
-  'utf8',
-);
+// The list and the section components it renders rows from: a height written in
+// any of them is a second copy.
+const SOURCE = [
+  'ThreadGroupList.vue',
+  'ThreadListBucketRow.vue',
+  'ThreadListFolderSection.vue',
+  'ThreadListNewSenders.vue',
+].map((file) => readFileSync(join(process.cwd(), 'src/components/mail', file), 'utf8')).join('\n');
 
 /**
  * Pixel height literals in classes, excluding the ones that are not row
