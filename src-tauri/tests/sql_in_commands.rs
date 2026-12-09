@@ -15,9 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// `sqlx::query*` calls outside test modules, per command file (path relative
 /// to `src/commands`).
-const KNOWN: &[(&str, usize)] = &[
-    ("backup.rs", 20),
-];
+const KNOWN: &[(&str, usize)] = &[("backup.rs", 20)];
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
