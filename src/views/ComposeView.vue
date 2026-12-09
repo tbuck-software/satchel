@@ -31,12 +31,12 @@ import ComposerThreadContext from '@/components/mail/ComposerThreadContext.vue';
 import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
 import ComposerAfterSend from '@/components/mail/ComposerAfterSend.vue';
 import ComposerNotices from '@/components/mail/ComposerNotices.vue';
-import SegmentedControl from '@/components/ui/SegmentedControl.vue';
+import ComposerOptionsPanel from '@/components/mail/ComposerOptionsPanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import SplitButton from '@/components/ui/SplitButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { CalendarCheck, CalendarClock, ChevronDown, Ellipsis, FileText, Paperclip, Save, Send, Trash2, X } from 'lucide';
+import { CalendarCheck, CalendarClock, ChevronDown, Ellipsis, FileText, Paperclip, Save, Send, X } from 'lucide';
 import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, isComposerHistoryIntro } from '@/utils/composerHistory';
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
@@ -46,10 +46,7 @@ import {
   useComposerDraftPersistence,
   type ComposerStatus,
 } from '@/composables/useComposerDraftPersistence';
-import {
-  useComposerCrypto,
-  type ComposerCryptoMethod,
-} from '@/composables/useComposerCrypto';
+import { useComposerCrypto } from '@/composables/useComposerCrypto';
 import { useComposerInlineAttachments, type ComposerInlineAttachmentEditor } from '@/composables/useComposerInlineAttachments';
 import { useThreadEmlDrop } from '@/composables/useThreadEmlDrop';
 import { useRecipientDrop } from '@/composables/useRecipientDrop';
@@ -216,7 +213,7 @@ const priority = ref<'high' | 'normal' | 'low'>('normal');
 const plainTextCompose = ref(settings.composePlainText);
 const richEditorRef = ref<InstanceType<typeof RichTextEditor> | null>(null);
 const signatureRef = ref<InstanceType<typeof ComposerSignature> | null>(null);
-const moreSettingsRef = ref<HTMLDetailsElement | null>(null);
+const moreSettingsRef = ref<InstanceType<typeof ComposerOptionsPanel> | null>(null);
 const historyEditorRef = ref<InstanceType<typeof RichTextEditor> | null>(null);
 /**
  * Finding the quote parses the whole body, so it is looked for once typing
@@ -341,7 +338,7 @@ function measureOptionsSpace() {
   const more = moreSettingsRef.value;
   if (!section || !footer || !more) return;
   const footerRect = footer.getBoundingClientRect();
-  const anchorLeft = isPhone.value ? footerRect.left : more.getBoundingClientRect().left;
+  const anchorLeft = isPhone.value ? footerRect.left : more.getBoundingClientRect()?.left ?? footerRect.left;
   optionsSpace.value = {
     height: Math.max(0, footerRect.top - section.getBoundingClientRect().top),
     width: Math.max(0, footerRect.right - anchorLeft),
@@ -1516,12 +1513,12 @@ const signatureName = computed(() =>
 );
 
 function openAvailabilityFromPanel() {
-  if (moreSettingsRef.value) moreSettingsRef.value.open = false;
+  moreSettingsRef.value?.close();
   showAvailability.value = true;
 }
 
 function openSignatureMenu() {
-  if (moreSettingsRef.value) moreSettingsRef.value.open = false;
+  moreSettingsRef.value?.close();
   signatureRef.value?.openMenu();
 }
 
@@ -1885,103 +1882,32 @@ defineExpose({
         <IconButton size="lg" v-if="supportsBackend && !isPhone" :title="$t('availability.insert.button')" :aria-label="$t('availability.insert.button')" :disabled="sending" data-testid="compose-insert-availability" @click="showAvailability = true">
           <AppIcon :icon="CalendarCheck" size="lg" />
         </IconButton>
-        <details ref="moreSettingsRef" class="more-settings" @toggle="measureOptionsSpace">
-          <summary class="more-summary" :title="$t('compose.toolbar.more')" :aria-label="$t('compose.toolbar.more')">
-            <AppIcon :icon="Ellipsis" size="lg" /><span v-if="advancedActive" class="tool-dot" aria-hidden="true" />
-          </summary>
-          <div class="advanced-panel">
-            <div v-if="isPhone && supportsBackend && availableSignatures.length > 0" class="panel-row">
-              <span class="panel-label">{{ $t('compose.signature.title') }}</span>
-              <AppButton
-                variant="ghost"
-                class="panel-signature"
-                aria-haspopup="menu"
-                :disabled="sending"
-                :title="$t('compose.signature.switch')"
-                data-testid="compose-signature-choice"
-                @click="openSignatureMenu"
-              >
-                <span class="panel-signature-name">{{ signatureName }}</span>
-                <AppIcon :icon="ChevronDown" size="sm" />
-              </AppButton>
-            </div>
-            <!-- A phone gets the words, not just an icon in the dock. -->
-            <div v-if="isPhone && supportsBackend" class="panel-row">
-              <AppButton
-                variant="ghost"
-                class="panel-signature"
-                :disabled="sending"
-                data-testid="compose-insert-availability-panel"
-                @click="openAvailabilityFromPanel"
-              >
-                <template #icon><AppIcon :icon="CalendarCheck" /></template>
-                {{ $t('availability.insert.button') }}
-              </AppButton>
-            </div>
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.priority') }}</span>
-              <SegmentedControl
-                :options="priorityOptions"
-                :model-value="priority"
-                :aria-label="$t('compose.options.priorityAriaLabel')"
-                @update:model-value="priority = $event as 'high' | 'normal' | 'low'"
-              />
-            </div>
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.format') }}</span>
-              <label class="panel-check">
-                <input v-model="plainTextCompose" type="checkbox" />
-                {{ $t('compose.options.plainText') }}
-              </label>
-            </div>
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.followUp') }}</span>
-              <div class="panel-field">
-                <input
-                  v-model.lazy="followUpLocal"
-                  class="follow-input"
-                  type="datetime-local" step="60"
-                  :aria-label="$t('compose.options.followUpAriaLabel')"
-                />
-                <small class="panel-note">{{ $t('compose.options.followUpNote') }}</small>
-              </div>
-            </div>
-            <div class="panel-sep" role="separator" />
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.security') }}</span>
-              <SegmentedControl
-                :options="cryptoOptions"
-                :model-value="cryptoMethod"
-                :aria-label="$t('compose.options.securityAriaLabel')"
-                @update:model-value="cryptoMethod = $event as ComposerCryptoMethod"
-              />
-            </div>
-            <div v-if="cryptoMethod !== 'none'" class="panel-row">
-              <span class="panel-label" aria-hidden="true" />
-              <div class="panel-field">
-                <label class="panel-check">
-                  <input v-model="cryptoSign" type="checkbox" :disabled="!canSignSelected && !cryptoSign" />
-                  {{ $t('compose.crypto.sign') }}
-                </label>
-                <label class="panel-check">
-                  <input v-model="cryptoEncrypt" type="checkbox" :disabled="!canEncryptSelected" />
-                  {{ $t('compose.crypto.encrypt') }}
-                </label>
-                <small v-if="cryptoHint" class="panel-note">{{ cryptoHint }}</small>
-              </div>
-            </div>
-            <template v-if="draftId">
-              <div class="panel-sep" role="separator" />
-              <AppButton size="sm" variant="danger"
-                :disabled="sending || discarding"
-                @click="discardDraft()"
-              >
-                <template #icon><AppIcon :icon="Trash2" /></template>
-                {{ $t('compose.discardDraft') }}
-              </AppButton>
-            </template>
-          </div>
-        </details>
+        <ComposerOptionsPanel
+          ref="moreSettingsRef"
+          v-model:priority="priority"
+          v-model:plain-text="plainTextCompose"
+          v-model:follow-up="followUpLocal"
+          v-model:crypto-method="cryptoMethod"
+          v-model:crypto-sign="cryptoSign"
+          v-model:crypto-encrypt="cryptoEncrypt"
+          :active="advancedActive"
+          :is-phone="isPhone"
+          :supports-backend="supportsBackend"
+          :has-signatures="availableSignatures.length > 0"
+          :signature-name="signatureName"
+          :sending="sending"
+          :discarding="discarding"
+          :has-draft="Boolean(draftId)"
+          :priority-options="priorityOptions"
+          :crypto-options="cryptoOptions"
+          :can-sign-selected="canSignSelected"
+          :can-encrypt-selected="canEncryptSelected"
+          :crypto-hint="cryptoHint"
+          @toggle="measureOptionsSpace"
+          @open-signature-menu="openSignatureMenu"
+          @open-availability="openAvailabilityFromPanel"
+          @discard="discardDraft()"
+        />
         <span class="footer-spacer" />
         <!-- From sits with Send: it is the last thing checked before sending,
              and a row of its own above To cost the answer a line. -->
@@ -2594,138 +2520,7 @@ textarea:focus {
    touch, like the template button (IconButton) beside them already does. */
 @media (pointer: coarse) {
   .tool-button { min-width: var(--touch-target); min-height: var(--touch-target); }
-  .compose .more-summary { width: var(--touch-target); height: var(--touch-target); }
 }
-
-.more-summary {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  flex: none;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.more-summary:hover { background: var(--bg-hover); color: var(--text-primary); }
-
-.more-settings {
-  position: relative;
-  flex: none;
-}
-
-.more-settings > summary { list-style: none; letter-spacing: 1px; }
-.more-settings > summary::-webkit-details-marker { display: none; }
-
-.advanced-panel {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 10px);
-  z-index: 40;
-  width: min(380px, var(--compose-options-width, calc(100vw - 60px)));
-  max-block-size: max(0px, calc(var(--compose-options-height, 50dvh) - 2 * var(--space-sm)));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-overlay);
-  box-shadow: var(--shadow-lg);
-}
-
-.panel-row {
-  display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-  min-height: 30px;
-}
-
-.panel-label {
-  color: var(--text-tertiary);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-semibold);
-}
-
-.panel-field {
-  display: grid;
-  gap: 7px;
-  justify-items: start;
-}
-
-.panel-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-primary);
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-}
-
-.panel-check:has(input:disabled) {
-  color: var(--text-tertiary);
-  cursor: not-allowed;
-}
-
-.panel-check input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
-.panel-note {
-  color: var(--text-tertiary);
-  font-size: var(--font-size-xs);
-  line-height: 1.45;
-}
-
-.panel-signature {
-  justify-self: start;
-  max-width: 100%;
-  min-height: 44px;
-  padding-inline: 0;
-}
-
-.panel-signature-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.panel-sep {
-  height: 1px;
-  margin: 2px 0;
-  background: var(--border-color-muted);
-}
-
-.follow-input {
-  width: 200px;
-  padding: 7px 9px;
-  font-size: var(--font-size-sm);
-}
-
-.more-summary {
-  position: relative;
-}
-
-.tool-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--accent-primary);
-}
-
 
 .footer-spacer { flex: 1; }
 
@@ -2794,28 +2589,9 @@ textarea:focus {
   overflow: hidden;
 }
 
-/* The ⋯ panel hangs from the toolbar's left edge, not from the ⋯ button,
-   which would push it off the right edge of the screen. */
+/* The options panel hangs from the toolbar's left edge, not from its button. */
 .compose--phone .footer {
   position: relative;
-}
-
-.compose--phone .more-settings {
-  position: static;
-}
-
-.compose--phone .advanced-panel {
-  bottom: calc(100% + var(--space-sm));
-  width: min(380px, 100%);
-}
-
-.compose--phone .panel-field {
-  min-width: 0;
-}
-
-.compose--phone .follow-input {
-  width: min(200px, 100%);
-  min-width: 0;
 }
 
 .compose--phone .recipient-row {
