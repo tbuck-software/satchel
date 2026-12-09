@@ -256,24 +256,6 @@ where
     .await
 }
 
-/// `(message id, thread id)` of the article with this external id.
-pub async fn article_by_external_id<'e, E>(
-    executor: E,
-    account_id: &str,
-    external_id: &str,
-) -> Result<Option<(String, String)>, sqlx::Error>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    sqlx::query_as::<_, (String, String)>(
-        "SELECT id,thread_id FROM messages WHERE account_id=? AND remote_id=? LIMIT 1",
-    )
-    .bind(account_id)
-    .bind(external_id)
-    .fetch_optional(executor)
-    .await
-}
-
 /// Create the article's thread, or count one more message in it.
 pub async fn upsert_article_thread(
     conn: &mut SqliteConnection,

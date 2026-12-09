@@ -889,9 +889,10 @@ async fn ingest_source_checked(
         .map(|value| clean(value, 500, "external_id"))
         .transpose()?
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if let Some((mid, tid)) = store::article_by_external_id(pool, source_id, &external)
-        .await
-        .map_err(|e| IngestError::Storage(e.to_string()))?
+    if let Some((mid, tid)) =
+        satchel_core::db::messages::id_and_thread_by_remote_id(pool, source_id, &external)
+            .await
+            .map_err(|e| IngestError::Storage(e.to_string()))?
     {
         return Ok(IngestResult {
             thread_id: tid,

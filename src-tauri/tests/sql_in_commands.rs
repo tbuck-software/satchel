@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 /// to `src/commands`).
 const KNOWN: &[(&str, usize)] = &[
     ("accounts.rs", 1),
-    ("app_update.rs", 5),
     ("attachments.rs", 6),
     ("backup.rs", 20),
     ("groupware.rs", 2),
@@ -29,7 +28,6 @@ const KNOWN: &[(&str, usize)] = &[
     ("onboarding.rs", 1),
     ("outbox.rs", 3),
     ("plugins.rs", 2),
-    ("server_search.rs", 5),
     ("smime.rs", 1),
     ("tasks.rs", 2),
     ("tls_exceptions.rs", 2),
@@ -38,7 +36,7 @@ const KNOWN: &[(&str, usize)] = &[
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
-const BUDGET: usize = 62;
+const BUDGET: usize = 52;
 
 const MARKERS: &[&str] = &["sqlx::query", "QueryBuilder::"];
 
@@ -59,7 +57,7 @@ fn rust_files(root: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Production code of a file: everything before the top-level
-/// `#[cfg(test)] mod …`. Files named `*_tests.rs` hold nothing else.
+/// `#[cfg(test)] mod …` (or `#[cfg(all(test, …))] mod …`). Files named `*_tests.rs` hold nothing else.
 fn production_source(path: &Path) -> Option<String> {
     if path
         .file_name()
@@ -72,8 +70,8 @@ fn production_source(path: &Path) -> Option<String> {
     let mut kept = String::new();
     let mut previous = "";
     for line in source.lines() {
-        let opens_tests = previous == "#[cfg(test)]"
-            && (line.starts_with("mod ") || line.starts_with("pub mod "));
+        let test_gate = previous == "#[cfg(test)]" || previous.starts_with("#[cfg(all(test");
+        let opens_tests = test_gate && (line.starts_with("mod ") || line.starts_with("pub mod "));
         if opens_tests {
             break;
         }

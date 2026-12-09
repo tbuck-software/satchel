@@ -1063,6 +1063,24 @@ fn log_perf(operation: &str, started_at: Instant, detail: String) {
     );
 }
 
+/// `(message id, thread id)` of the account's message with this provider id.
+pub async fn id_and_thread_by_remote_id<'e, E>(
+    executor: E,
+    account_id: &str,
+    remote_id: &str,
+) -> Result<Option<(String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT id, thread_id FROM messages WHERE account_id = ? AND remote_id = ? LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(remote_id)
+    .fetch_optional(executor)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::search_pred::{like_pattern, parse_search_date, parse_search_size};

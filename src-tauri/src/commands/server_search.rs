@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::commands::error::{CommandError, CommandResult};
 use crate::providers::gmail::{GmailProvider, SearchRead};
@@ -115,23 +115,15 @@ pub(crate) async fn server_search_impl(
     pool: &SqlitePool,
     input: &ServerSearchInput,
 ) -> CommandResult<ServerSearchResult> {
-    let row: (String, String, String, String, Option<String>) = sqlx::query_as(
-        "SELECT provider, config, email, display_name, label FROM accounts WHERE id = ? LIMIT 1",
-    )
-    .bind(&input.account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let row = satchel_core::db::server_search::search_account(pool, &input.account_id)
+        .await
+        .map_err(|err| err.to_string())?;
     let (provider, stored_config, email, display_name, label) = row;
     // Decided before any request: only accounts the query names are asked,
     // and only with what their provider can check.
-    let local_only: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM account_workflow_sync WHERE account_id = ? AND mode = 'local_only')",
-    )
-    .bind(&input.account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let local_only = satchel_core::db::server_search::is_local_only(pool, &input.account_id)
+        .await
+        .map_err(|err| err.to_string())?;
     let account = RemoteAccount {
         email: &email,
         display_name: &display_name,
@@ -278,13 +270,9 @@ pub(crate) async fn fetch_server_search_hit_impl(
         return Ok(existing);
     }
 
-    let row: (String, String, String, String) = sqlx::query_as(
-        "SELECT provider, email, display_name, config FROM accounts WHERE id = ? LIMIT 1",
-    )
-    .bind(&input.account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let row = satchel_core::db::server_search::fetch_account(pool, &input.account_id)
+        .await
+        .map_err(|err| err.to_string())?;
     let (provider, email, display_name, config) = row;
     let config =
         crate::utils::oauth::refresh_account_config(pool, &input.account_id, &provider, &config)
@@ -339,14 +327,9 @@ async fn find_local_message(
     account_id: &str,
     remote_id: &str,
 ) -> Result<Option<FetchedServerHit>, String> {
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, thread_id FROM messages WHERE account_id = ? AND remote_id = ? LIMIT 1",
-    )
-    .bind(account_id)
-    .bind(remote_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let row = satchel_core::db::messages::id_and_thread_by_remote_id(pool, account_id, remote_id)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(row.map(|(message_id, thread_id)| FetchedServerHit {
         message_id,
         thread_id,
@@ -370,22 +353,10 @@ pub(crate) async fn resolve_target_folder(
         .collect();
 
     if !candidates.is_empty() {
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT id, remote_id, folder_type FROM folders WHERE account_id = ",
-        );
-        query.push_bind(account_id.to_string());
-        query.push(" AND remote_id IN (");
-        let mut ids = query.separated(", ");
-        for candidate in &candidates {
-            ids.push_bind(candidate.clone());
-        }
-        query.push(")");
-
-        let rows: Vec<(String, String, String)> = query
-            .build_query_as()
-            .fetch_all(pool)
-            .await
-            .map_err(|err| err.to_string())?;
+        let rows =
+            satchel_core::db::server_search::folders_by_remote_ids(pool, account_id, &candidates)
+                .await
+                .map_err(|err| err.to_string())?;
         let rank = |folder_type: &str| match folder_type {
             "inbox" => 0,
             "sent" => 1,

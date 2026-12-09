@@ -44,6 +44,7 @@ pub mod sender_preferences;
 pub mod sender_sweep;
 pub mod sent_copies;
 pub mod server_rules;
+pub mod server_search;
 pub mod signatures;
 pub mod signed_attachments;
 pub mod smart_folders;
