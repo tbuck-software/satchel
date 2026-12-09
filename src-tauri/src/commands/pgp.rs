@@ -685,7 +685,10 @@ pub async fn delete_pgp_key(
 
 /// The key and every default pointing at it go together, or neither does.
 async fn delete_key_and_defaults(pool: &SqlitePool, key_id: &str) -> CommandResult<()> {
-    let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
     let removed = store::delete_key(&mut tx, key_id)
         .await
         .map_err(|err| err.to_string())?;
@@ -1375,7 +1378,10 @@ async fn split_legacy_keyring_rows(pool: &SqlitePool, app: &AppHandle) -> Result
         }
 
         let now = chrono::Utc::now().to_rfc3339();
-        let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|error| error.to_string())?;
         let (_, first_label, first_fingerprint, first_armored) = &replacements[0];
         // A previous re-import may already have created this exact row. It is
         // redundant material; keep the original row id because compose

@@ -402,8 +402,11 @@ pub async fn create_source_inner(
         "inbox"
     };
     let folder_name = FEED_FOLDER_NAME;
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let sealed_config = satchel_core::accounts::SealedConfig::seal(&id, &config.to_string())?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| e.to_string())?;
     store::insert_source(
         &mut tx,
         &NewSource {
@@ -943,7 +946,7 @@ async fn ingest_source_checked(
     let snippet = snippet_of(&body);
     let folder_id = feed_folder_id(source_id);
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| IngestError::Storage(e.to_string()))?;
     store::upsert_article_thread(
