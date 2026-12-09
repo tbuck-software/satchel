@@ -1432,12 +1432,15 @@ mod tests {
     async fn only_a_known_person_to_person_mail_gets_the_text_field() {
         let pool = pool().await;
         assert_eq!(mode(&pool, Mail::new("ok")).await, BannerReply::Direct);
-        // Chat: the chat composer, never a text field.
+        // Chat: the chat composer, never a text field. Its thread is a chat.
         let chat = Mail {
             chat: true,
             ..Mail::new("chat")
         };
-        assert_eq!(mode(&pool, chat).await, BannerReply::ChatComposer);
+        assert_eq!(
+            mode(&self::pool().await, chat).await,
+            BannerReply::ChatComposer
+        );
         // Placeholder senders are unresolved.
         for (id, from) in [("p1", "unknown@imap.local"), ("p2", "Unknown@Gmail.local")] {
             let mail = Mail {
