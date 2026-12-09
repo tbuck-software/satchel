@@ -13,9 +13,13 @@ Nutzers waren in Satchel nicht zu sehen.
 
 ## Entscheidung
 
-- **Finden.** „Server prüfen“ probiert den eingetragenen Server; ohne Eintrag
-  den per Autoconfig genannten derselben Domain, dann den IMAP-Host auf 4190.
-  Ein Server auf fremder Domain bekommt das Passwort erst nach Zustimmung.
+- **Finden.** „Server prüfen“ probiert den eingetragenen Server; ohne Eintrag,
+  was Autoconfig für genau den IMAP-Host nennt, dann diesen Host auf 4190.
+  Ungefragt bekommt nur der IMAP-Host selbst das Passwort. Jeder andere Name,
+  auch ein Nachbar derselben Domain, wird mit seinem Namen zur Zustimmung
+  gezeigt: Unter gemeinsamen Suffixen kann er jemand anderem gehören. Das gilt
+  auch für früher erkannte Server und nach einem Wechsel des IMAP-Hosts; den
+  Server zu bestätigen, auf dem das Skript liegt, geht bei laufenden Regeln.
   Anmeldung mit den IMAP-Zugangsdaten (SASL PLAIN, sonst LOGIN), nur über TLS.
   Die Sieve-Erweiterungen werden je Konto gespeichert. Host, Port und TLS
   lassen sich im Abschnitt „Server-Regeln“ des Kontos überschreiben.
@@ -25,6 +29,13 @@ Nutzers waren in Satchel nicht zu sehen.
   sonst oder auf Wunsch Satchels statt des anderen. Das andere bleibt dabei
   unverändert auf dem Server (eine zusätzliche Kopie braucht es nicht) und wird
   beim Ausschalten wieder aktiv.
+- **Direkt vor jedem Umschalten** liest Satchel das aktive Skript erneut. Hat
+  inzwischen jemand ein anderes aktiviert (Webmail), bleibt es, und Satchel
+  fragt neu. ManageSieve kennt kein bedingtes SETACTIVE: Ein Wechsel genau
+  zwischen Lesen und Umschalten geht trotzdem verloren.
+- **Nur der Nutzer schaltet ein.** Hintergrund-Läufe (Regeln geändert, neuer
+  Versuch, veraltetes Skript) prüfen erst unter der Sperre, ob das Konto sie
+  noch will, und setzen „ein“ nie selbst.
 - **Nur Ausdrückbares.** Bedingungen Absender, Empfänger, Betreff; Aktionen
   gelesen, Stern, Verschieben, Weiterleiten. Eine Regel geht ganz oder gar nicht
   auf den Server, der Grund steht wie bei Gmail und Outlook an der Regel.
@@ -42,8 +53,11 @@ Nutzers waren in Satchel nicht zu sehen.
   Regeln: Sieve bildet Satchels Reihenfolge und Teilzeichenketten treu ab.
 - **Fremde Skripte werden gezeigt, nie geändert.** Jede Sitzung, die ohnehin
   offen ist (Prüfen, Senden, Rücklesen, Ausschalten), listet danach die Skripte,
-  die nicht Satchels sind, und liest sie (`foreign_scripts`, Migration `0282`):
-  höchstens 20 Skripte, je 16 KiB, in fünf Sekunden. Das ist nur Anzeige und
+  die nicht Satchels sind (`foreign_scripts`, Migration `0282`): alle Namen,
+  den Inhalt von höchstens 20, je 16 KiB, in fünf Sekunden. „Läuft nach
+  Satchels“ steht nur da, wenn Satchels Wrapper aktiv war und das Skript
+  einbindet; sonst heißt es „Nicht aktiv“, denn ein aktives Skript kann ein
+  anderes einbinden. Das ist nur Anzeige und
   ändert nie das Ergebnis der Sitzung. Scheitert schon das Auflisten, bleibt die
   gespeicherte Liste; ein nicht gelesenes Skript steht nur mit Namen da.
 

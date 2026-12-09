@@ -78,6 +78,8 @@ pub struct ServerScriptDto {
     pub content: Option<String>,
     /// `content` is only the start of the script.
     pub truncated: bool,
+    /// Satchel's active wrapper runs it after Satchel's own rules.
+    pub after_satchel: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -333,6 +335,7 @@ fn account_dto(
                 active: script.active,
                 content: script.content,
                 truncated: script.truncated,
+                after_satchel: script.after_satchel,
             })
             .collect(),
         pushed_vacation: state.pushed_vacation,
@@ -615,9 +618,13 @@ pub async fn push_vacation(
     if !state.as_ref().is_some_and(|state| state.enabled) {
         return Ok(());
     }
-    let state = service::push_account(pool, account_id, ActivationChoice::Ask, None)
+    let state = service::refresh_account(pool, account_id, |_| true)
         .await
         .map_err(service_error)?;
+    // Turned off while this waited for its turn.
+    if !state.enabled {
+        return Ok(());
+    }
     if state.consent_script.is_some() {
         return Err(CommandError::new(
             "backend.errors.serverRules.consentNeeded",

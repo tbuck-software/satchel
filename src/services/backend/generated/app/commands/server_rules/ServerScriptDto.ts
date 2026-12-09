@@ -10,4 +10,8 @@ export type ServerScriptDto = {
      * `content` is only the start of the script.
      */
     truncated: boolean;
+    /**
+     * Satchel's active wrapper runs it after Satchel's own rules.
+     */
+    after_satchel: boolean;
 };

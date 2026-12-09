@@ -160,7 +160,7 @@ it('signs in to a server on another domain only after the person accepts it', as
   backend.backendDetectServerRules.mockResolvedValue({ accounts: [account({ host: 'sieve.hoster.net', source: 'override' })], rules: [] });
   const wrapper = mount(ServerRulesSettings);
   await flushPromises();
-  expect(wrapper.text()).toContain('Autoconfig names sieve.hoster.net:4190');
+  expect(wrapper.text()).toContain('Sign in to sieve.hoster.net:4190?');
   expect(backend.backendDetectServerRules).not.toHaveBeenCalled();
   await button(wrapper, 'Use this server').trigger('click');
   await flushPromises();
@@ -235,9 +235,9 @@ it('shows the other scripts on the server read-only', async () => {
       activation_mode: 'wrapper',
       previous_active_script: 'roundcube',
       scripts: [
-        { name: 'roundcube', active: false, content: 'if true {\n    discard;\n}', truncated: false },
-        { name: 'old', active: false, content: null, truncated: false },
-        { name: 'huge', active: false, content: 'keep;', truncated: true },
+        { name: 'roundcube', active: false, content: 'if true {\n    discard;\n}', truncated: false, after_satchel: true },
+        { name: 'old', active: false, content: null, truncated: false, after_satchel: false },
+        { name: 'huge', active: false, content: 'keep;', truncated: true, after_satchel: false },
       ],
     })],
     rules: [],
@@ -248,8 +248,25 @@ it('shows the other scripts on the server read-only', async () => {
   expect(items).toHaveLength(3);
   expect(items[0]!.text()).toContain('Runs after Satchel’s');
   expect(items[0]!.get('pre').text()).toContain('discard;');
-  expect(items[1]!.text()).toContain('Not running');
-  expect(items[1]!.text()).toContain('This script could not be read.');
+  expect(items[1]!.text()).toContain('Not active');
+  expect(items[1]!.text()).toContain('Its content was not read.');
   expect(items[2]!.text()).toContain('Only the beginning is shown.');
   expect(wrapper.get('[data-testid="server-scripts"]').find('button, input, textarea').exists()).toBe(false);
+});
+
+it('asks about an unconfirmed server while server rules are on', async () => {
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [account({
+      enabled: true,
+      host: 'sieve.example.com',
+      suggested_host: 'sieve.example.com',
+      suggested_port: 4190,
+      suggested_tls: 'starttls',
+      last_error: 'backend.errors.serverRules.hostUnconfirmed',
+    })],
+    rules: [],
+  });
+  const wrapper = mount(ServerRulesSettings);
+  await flushPromises();
+  expect(wrapper.text()).toContain('Sign in to sieve.example.com:4190?');
 });

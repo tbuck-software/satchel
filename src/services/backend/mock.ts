@@ -3946,7 +3946,13 @@ function mockSieveOverview() {
         // Listed whenever the server answered, the person's own only.
         scripts: sieve.availability !== 'available' ? [] : Object.entries(sieve.server.scripts)
           .filter(([name]) => name !== 'satchel' && name !== 'satchel-main')
-          .map(([name, content]) => ({ name, active: sieve.server.active === name, content, truncated: false }))
+          .map(([name, content]) => ({
+            name,
+            active: sieve.server.active === name,
+            content,
+            truncated: false,
+            after_satchel: sieve.server.active === 'satchel-main' && sieve.previous === name,
+          }))
           .sort((a, b) => Number(b.active) - Number(a.active)),
         include_available: extensions.includes('include'),
         vacation_available: extensions.includes('vacation'),

@@ -77,14 +77,10 @@ function status(state: BackendServerRulesAccount): { label: string; tone: Status
   return { label: t('settings.serverRules.status.unknown'), tone: 'muted' };
 }
 
-function scriptStatus(
-  state: BackendServerRulesAccount,
-  script: BackendServerRulesAccount['scripts'][number],
-): { label: string; tone: StatusTone } {
+/** "Not active" claims no more than the listing: an active script may include it. */
+function scriptStatus(script: BackendServerRulesAccount['scripts'][number]): { label: string; tone: StatusTone } {
   if (script.active) return { label: t('settings.serverRules.scriptActive'), tone: 'available' };
-  if (state.server_active && state.activation_mode === 'wrapper' && state.previous_active_script === script.name) {
-    return { label: t('settings.serverRules.scriptAlongside'), tone: 'active' };
-  }
+  if (script.after_satchel) return { label: t('settings.serverRules.scriptAlongside'), tone: 'active' };
   return { label: t('settings.serverRules.scriptInactive'), tone: 'muted' };
 }
 
@@ -104,7 +100,7 @@ function enable(state: BackendServerRulesAccount, choice: BackendServerRulesChoi
   void run(state.account_id, () => backendEnableServerRules(state.account_id, choice, expected));
 }
 
-/** Autoconfig named a server on another domain: only a yes sends the password there. */
+/** A server that is not the IMAP host: only a yes sends the password there. */
 function acceptSuggested(state: BackendServerRulesAccount) {
   if (!state.suggested_host) return;
   const host = state.suggested_host;
@@ -269,8 +265,8 @@ defineExpose({ load });
         </div>
       </div>
 
-      <!-- Autoconfig pointed somewhere else than the mail domain: ask first. -->
-      <div v-if="state.suggested_host && !state.enabled" class="setting-row setting-row--single banner-row">
+      <!-- A server other than the IMAP host: ask first. -->
+      <div v-if="state.suggested_host" class="setting-row setting-row--single banner-row">
         <AppBanner
           variant="card"
           tone="info"
@@ -318,7 +314,7 @@ defineExpose({ load });
           <li v-for="script in state.scripts" :key="script.name" class="script">
             <span class="script__head">
               <strong>{{ script.name }}</strong>
-              <span :class="['badge', `badge--${scriptStatus(state, script).tone}`]">{{ scriptStatus(state, script).label }}</span>
+              <span :class="['badge', `badge--${scriptStatus(script).tone}`]">{{ scriptStatus(script).label }}</span>
             </span>
             <details v-if="script.content !== null">
               <summary>{{ $t('settings.serverRules.scriptShow') }}</summary>

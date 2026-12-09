@@ -65,6 +65,9 @@ pub struct ServerScript {
     pub content: Option<String>,
     /// `content` is only the start of the script.
     pub truncated: bool,
+    /// Satchel's wrapper was active and included it when it was listed.
+    #[serde(default)]
+    pub after_satchel: bool,
 }
 
 /// One version of a rule a push may have put on the server.
@@ -327,6 +330,20 @@ impl<'a> ServerRulesRepository<'a> {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// Write only the script list: it is for display, apart from the rest.
+    pub async fn save_foreign_scripts(
+        &self,
+        account_id: &str,
+        scripts: &[ServerScript],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE managesieve_accounts SET foreign_scripts = ? WHERE account_id = ?")
+            .bind(serde_json::to_string(scripts).unwrap_or_else(|_| "[]".into()))
+            .bind(account_id)
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Write the whole row. Callers read, change and save under the push lock.
     pub async fn save(&self, state: &ServerRulesState) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().to_rfc3339();
@@ -446,6 +463,7 @@ mod tests {
             active: true,
             content: Some("keep;".into()),
             truncated: false,
+            after_satchel: true,
         }];
         state.pushed_rules.insert("rule-1".into(), "abc".into());
         state

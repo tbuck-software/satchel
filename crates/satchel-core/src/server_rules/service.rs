@@ -15,16 +15,20 @@ use super::compiler::{
     VacationCompilation, VacationSpec,
 };
 use super::{
-    active_name, apply, exists, foreign_scripts, plan, remove, ActivationChoice, Planned,
+    active_name, apply, exists, foreign_scripts, plan, remove, ActivationChoice, Applied, Planned,
     PushError, OWN_SCRIPT, WRAPPER_SCRIPT,
 };
 use crate::db::accounts::{AccountError, AccountRepository};
 use crate::db::server_rules::{ServerRulesRepository, ServerRulesState};
 use crate::db::vacation::VacationRepository;
 use crate::providers::imap::ImapProvider;
+#[cfg(not(test))]
+use crate::providers::managesieve::connect;
 use crate::providers::managesieve::{
-    self, ManageSieveClient, SieveEndpoint, SieveError, SieveTls, DEFAULT_PORT,
+    ManageSieveClient, SieveEndpoint, SieveError, SieveTls, DEFAULT_PORT,
 };
+#[cfg(test)]
+use crate::providers::managesieve_fake::dial as connect;
 
 /// One push, detection or removal at a time: they read, change and write the
 /// same row, and two pushes racing on one server could interleave
@@ -41,6 +45,8 @@ pub enum ServiceError {
     NotConfigured,
     #[error("the server cannot change while server rules are on")]
     TurnOffFirst,
+    #[error("the filter server is not the IMAP host and was not confirmed")]
+    HostUnconfirmed,
     #[error("account credentials: {0}")]
     Credentials(String),
     #[error(transparent)]
@@ -62,12 +68,15 @@ impl ServiceError {
             Self::NotImap => "backend.errors.accountNotImap",
             Self::NotConfigured => "backend.errors.serverRules.notConfigured",
             Self::TurnOffFirst => "backend.errors.serverRules.turnOffFirst",
+            Self::HostUnconfirmed => HOST_UNCONFIRMED,
             Self::Credentials(_) => "backend.errors.accountCredentialAccessFailed",
             Self::Push(error) => error.message_key(),
             Self::Db(_) => "backend.errors.serverRules.persistence",
         }
     }
 }
+
+const HOST_UNCONFIRMED: &str = "backend.errors.serverRules.hostUnconfirmed";
 
 struct Credentials {
     imap_host: String,
@@ -128,7 +137,7 @@ async fn open(
     endpoint: &SieveEndpoint,
     creds: &Credentials,
 ) -> Result<ManageSieveClient, SieveError> {
-    let mut client = managesieve::connect(endpoint, &creds.username).await?;
+    let mut client = connect(endpoint, &creds.username).await?;
     client
         .authenticate(&creds.username, &creds.password)
         .await?;
@@ -155,38 +164,43 @@ async fn finish_session(mut client: ManageSieveClient, state: &mut ServerRulesSt
     }
 }
 
-/// Second-level labels under which a country code hands out names, so that
-/// `example.co.uk` counts as the site and not `co.uk`. Without a public
-/// suffix list this errs towards "different site", which only means asking.
-const SECOND_LEVEL_SUFFIXES: [&str; 13] = [
-    "co", "com", "net", "org", "ac", "gov", "edu", "gv", "or", "ne", "go", "me", "ltd",
-];
-
-fn site(host: &str) -> String {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let labels: Vec<&str> = host.split('.').collect();
-    let take = match labels.as_slice() {
-        [.., second, tld] if tld.len() == 2 && SECOND_LEVEL_SUFFIXES.contains(second) => 3,
-        _ => 2,
-    };
-    labels[labels.len().saturating_sub(take)..].join(".")
+/// Whether two names are the same host. Nothing looser: under a shared suffix
+/// a sibling name can belong to someone else, who would get the password.
+fn same_host(a: &str, b: &str) -> bool {
+    a.trim_end_matches('.')
+        .eq_ignore_ascii_case(b.trim_end_matches('.'))
 }
 
-fn is_ip_literal(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.parse::<std::net::IpAddr>().is_ok()
+/// Where Satchel may sign in without asking: the person's own entry, else a
+/// detected server that is the IMAP host. Any other recorded one (an older
+/// detection, or the IMAP host changed since) becomes a suggestion to confirm.
+async fn trusted_endpoint(
+    repo: &ServerRulesRepository<'_>,
+    state: &mut ServerRulesState,
+    imap_host: &str,
+) -> Result<SieveEndpoint, ServiceError> {
+    if let Some(endpoint) = state.override_endpoint() {
+        return Ok(endpoint);
+    }
+    let detected = state.detected.clone().ok_or(ServiceError::NotConfigured)?;
+    if same_host(&detected.host, imap_host) {
+        return Ok(detected);
+    }
+    state.suggested = Some(detected);
+    state.last_error = Some(HOST_UNCONFIRMED.to_string());
+    repo.save(state).await?;
+    Err(ServiceError::HostUnconfirmed)
 }
 
-/// Whether two hosts belong to the same registrable domain. An IP address
-/// belongs to no domain: it is never the same site as anything.
-pub fn same_site(a: &str, b: &str) -> bool {
-    !is_ip_literal(a) && !is_ip_literal(b) && site(a) == site(b)
+/// Whether any server is on record for the account.
+fn has_server(state: &ServerRulesState) -> bool {
+    state.host_override.is_some() || state.detected.is_some()
 }
 
 /// Where to look, in order: the person's override alone if there is one;
-/// otherwise what autoconfig advertised on the IMAP host's own domain, then
-/// the IMAP host on 4190. An autoconfig server on another domain is returned
-/// separately: logging in there would hand it the password unasked.
+/// otherwise what autoconfig advertised for the IMAP host itself, then that
+/// host on 4190. Any other advertised host is returned separately: logging in
+/// there would hand it the password unasked.
 fn candidates(
     state: &ServerRulesState,
     imap_host: &str,
@@ -198,7 +212,7 @@ fn candidates(
     let (same, foreign): (Vec<_>, Vec<_>) = autoconfig
         .iter()
         .cloned()
-        .partition(|endpoint| same_site(&endpoint.host, imap_host));
+        .partition(|endpoint| same_host(&endpoint.host, imap_host));
     let mut list: Vec<(SieveEndpoint, &'static str)> = same
         .into_iter()
         .map(|endpoint| (endpoint, "autoconfig"))
@@ -268,7 +282,8 @@ pub async fn detect(
 /// Save (or clear, with `host: None`) the endpoint the person typed in. What
 /// was learned about the old server no longer applies and is dropped; while
 /// Satchel's script runs on the old server the endpoint cannot change, or
-/// turning off would talk to the wrong one.
+/// turning off would talk to the wrong one. Confirming the very server on
+/// record changes none and is always possible.
 pub async fn set_override(
     pool: &SqlitePool,
     account_id: &str,
@@ -279,12 +294,30 @@ pub async fn set_override(
     let _guard = LOCK.lock().await;
     let repo = ServerRulesRepository::new(pool);
     let mut state = repo.get_or_empty(account_id).await?;
-    if state.enabled {
-        return Err(ServiceError::TurnOffFirst);
-    }
     let host = host
         .map(|host| host.trim().trim_end_matches('.').to_ascii_lowercase())
         .filter(|host| !host.is_empty());
+    if state.enabled {
+        let confirms =
+            host.as_deref()
+                .zip(state.detected.as_ref())
+                .is_some_and(|(host, detected)| {
+                    state.host_override.is_none()
+                        && same_host(host, &detected.host)
+                        && port.unwrap_or(DEFAULT_PORT) == detected.port
+                        && tls.unwrap_or(SieveTls::Starttls) == detected.tls
+                });
+        if !confirms {
+            return Err(ServiceError::TurnOffFirst);
+        }
+        state.host_override = host;
+        state.port_override = port;
+        state.tls_override = tls;
+        state.suggested = None;
+        state.last_error = None;
+        repo.save(&state).await?;
+        return Ok(state);
+    }
     let mut fresh = ServerRulesState::empty(account_id);
     fresh.port_override = host.as_ref().and(port);
     fresh.tls_override = host.as_ref().and(tls);
@@ -392,12 +425,12 @@ async fn load_vacation(
     })
 }
 
-/// Compile and push the account's script.
+/// The person turned server rules on (or asked to send again): compile and
+/// push the account's script.
 ///
-/// `choice` decides what happens when another script is active; background
-/// pushes pass [`ActivationChoice::Ask`]. `expected_active` is the script the
-/// person saw when they chose: if a different one is active now, they are
-/// asked again.
+/// `choice` decides what happens when another script is active.
+/// `expected_active` is the script the person saw when they chose: if a
+/// different one is active now, they are asked again.
 pub async fn push_account(
     pool: &SqlitePool,
     account_id: &str,
@@ -405,13 +438,46 @@ pub async fn push_account(
     expected_active: Option<&str>,
 ) -> Result<ServerRulesState, ServiceError> {
     let _guard = LOCK.lock().await;
+    let state = ServerRulesRepository::new(pool)
+        .get_or_empty(account_id)
+        .await?;
+    push_locked(pool, state, choice, expected_active).await
+}
+
+/// A push nobody asked for just now (rules changed, a retry, a stale script).
+/// It never turns server rules on and never takes over a script. Whether the
+/// account still wants it is read under the lock: it may have been turned off
+/// while this push waited.
+pub async fn refresh_account(
+    pool: &SqlitePool,
+    account_id: &str,
+    wanted: fn(&ServerRulesState) -> bool,
+) -> Result<ServerRulesState, ServiceError> {
+    let _guard = LOCK.lock().await;
+    let state = ServerRulesRepository::new(pool)
+        .get_or_empty(account_id)
+        .await?;
+    if !state.enabled || !wanted(&state) {
+        return Ok(state);
+    }
+    push_locked(pool, state, ActivationChoice::Ask, None).await
+}
+
+/// The push itself; the caller holds [`LOCK`].
+async fn push_locked(
+    pool: &SqlitePool,
+    mut state: ServerRulesState,
+    choice: ActivationChoice,
+    expected_active: Option<&str>,
+) -> Result<ServerRulesState, ServiceError> {
+    let account_id = state.account_id.clone();
+    let account_id = account_id.as_str();
     let repo = ServerRulesRepository::new(pool);
-    let mut state = repo.get_or_empty(account_id).await?;
-    let endpoint = state
-        .override_endpoint()
-        .or_else(|| state.detected.clone())
-        .ok_or(ServiceError::NotConfigured)?;
+    if !has_server(&state) {
+        return Err(ServiceError::NotConfigured);
+    }
     let creds = credentials(pool, account_id).await?;
+    let endpoint = trusted_endpoint(&repo, &mut state, &creds.imap_host).await?;
     state.enabled = true;
 
     let mut client = match open(&endpoint, &creds).await {
@@ -453,16 +519,7 @@ pub async fn push_account(
     {
         Ok(Planned::Ready(planned)) => planned,
         Ok(Planned::NeedsConsent { active_script, .. }) => {
-            finish_session(client, &mut state).await;
-            // Nothing was written, and another script is active: none of
-            // Satchel's runs on the server. The rules run in Satchel alone.
-            state.server_active = false;
-            state.clear_live();
-            state.pushed_vacation = false;
-            state.consent_script = Some(active_script);
-            state.last_error = None;
-            repo.save(&state).await?;
-            return Ok(state);
+            return wait_for_consent(&repo, client, state, active_script).await;
         }
         Err(error) => return fail(&repo, state, error).await,
     };
@@ -477,7 +534,10 @@ pub async fn push_account(
     repo.save(&state).await?;
 
     match apply(&mut client, &planned, &compiled).await {
-        Ok(warnings) => {
+        Ok(Applied::NeedsConsent { active_script }) => {
+            wait_for_consent(&repo, client, state, active_script).await
+        }
+        Ok(Applied::Activated { warnings }) => {
             if let Some(warnings) = warnings {
                 tracing::info!(%warnings, "managesieve accepted the script with warnings");
             }
@@ -489,13 +549,45 @@ pub async fn push_account(
                 _ => None,
             };
             repo.save(&state).await?;
-            // After the verified state is stored: listing must not delay it.
-            if finish_session(client, &mut state).await {
-                repo.save(&state).await?;
-            }
+            list_after(&repo, client, &mut state).await;
             Ok(state)
         }
         Err(error) => fail(&repo, state, error).await,
+    }
+}
+
+/// Another script is active: none of Satchel's runs on the server, and the
+/// rules run in Satchel alone until the person chooses.
+async fn wait_for_consent(
+    repo: &ServerRulesRepository<'_>,
+    client: ManageSieveClient,
+    mut state: ServerRulesState,
+    active_script: String,
+) -> Result<ServerRulesState, ServiceError> {
+    state.server_active = false;
+    state.clear_live();
+    state.pushed_vacation = false;
+    state.consent_script = Some(active_script);
+    state.last_error = None;
+    repo.save(&state).await?;
+    list_after(repo, client, &mut state).await;
+    Ok(state)
+}
+
+/// Refresh the script list once the session's result is stored. Display only:
+/// neither listing nor writing the list can fail the caller.
+async fn list_after(
+    repo: &ServerRulesRepository<'_>,
+    client: ManageSieveClient,
+    state: &mut ServerRulesState,
+) {
+    if finish_session(client, state).await {
+        if let Err(error) = repo
+            .save_foreign_scripts(&state.account_id, &state.foreign_scripts)
+            .await
+        {
+            tracing::warn!(%error, "server script list could not be stored");
+        }
     }
 }
 
@@ -615,10 +707,10 @@ pub async fn disable(
     let _guard = LOCK.lock().await;
     let repo = ServerRulesRepository::new(pool);
     let mut state = repo.get_or_empty(account_id).await?;
-    let endpoint = state.override_endpoint().or_else(|| state.detected.clone());
     let was_on = state.enabled || state.activation_mode.is_some();
-    if let (true, false, Some(endpoint)) = (was_on, force, endpoint) {
+    if was_on && !force && has_server(&state) {
         let creds = credentials(pool, account_id).await?;
+        let endpoint = trusted_endpoint(&repo, &mut state, &creds.imap_host).await?;
         let outcome = async {
             let mut client = open(&endpoint, &creds).await?;
             remove(&mut client, state.previous_active_script.as_deref()).await?;
@@ -708,13 +800,14 @@ pub async fn verify(pool: &SqlitePool, account_id: &str) -> Result<Verified, Ser
         };
         let repo = ServerRulesRepository::new(pool);
         let mut state = repo.get_or_empty(account_id).await?;
-        let Some(endpoint) = state.override_endpoint().or_else(|| state.detected.clone()) else {
-            return Ok(Verified::Skipped);
-        };
-        if !state.enabled && state.possibly_live.is_empty() {
+        if !has_server(&state) || (!state.enabled && state.possibly_live.is_empty()) {
             return Ok(Verified::Skipped);
         }
         let creds = credentials(pool, account_id).await?;
+        let endpoint = match trusted_endpoint(&repo, &mut state, &creds.imap_host).await {
+            Err(ServiceError::HostUnconfirmed) => return Ok(Verified::Skipped),
+            other => other?,
+        };
         let read = async {
             let mut client = open(&endpoint, &creds).await?;
             let scripts = client.list_scripts().await?;
@@ -748,14 +841,12 @@ pub async fn verify(pool: &SqlitePool, account_id: &str) -> Result<Verified, Ser
         };
         state.verified_at = Some(chrono::Utc::now().to_rfc3339());
         repo.save(&state).await?;
-        if finish_session(client, &mut state).await {
-            repo.save(&state).await?;
-        }
+        list_after(&repo, client, &mut state).await;
         outcome
     };
     if outcome != Verified::NotActive {
         if let Ok(true) = script_is_stale(pool, account_id).await {
-            push_account(pool, account_id, ActivationChoice::Ask, None).await?;
+            refresh_account(pool, account_id, |state| state.consent_script.is_none()).await?;
         }
     }
     Ok(outcome)
@@ -877,7 +968,7 @@ pub async fn verify_if_due(pool: &SqlitePool, account_id: &str) {
     }
 }
 
-async fn push_where(pool: &SqlitePool, wanted: impl Fn(&ServerRulesState) -> bool) {
+async fn push_where(pool: &SqlitePool, wanted: fn(&ServerRulesState) -> bool) {
     let states = match ServerRulesRepository::new(pool).list().await {
         Ok(states) => states,
         Err(error) => {
@@ -885,9 +976,8 @@ async fn push_where(pool: &SqlitePool, wanted: impl Fn(&ServerRulesState) -> boo
             return;
         }
     };
-    for state in states.into_iter().filter(|state| wanted(state)) {
-        if let Err(error) = push_account(pool, &state.account_id, ActivationChoice::Ask, None).await
-        {
+    for state in states.into_iter().filter(wanted) {
+        if let Err(error) = refresh_account(pool, &state.account_id, wanted).await {
             tracing::warn!(%error, account_id = %state.account_id, "server rules push failed");
         }
     }
@@ -904,13 +994,17 @@ pub async fn push_enabled_accounts(pool: &SqlitePool) {
 /// (an unreachable server keeps the old script, e.g. a vacation reply that was
 /// switched off since). A clean push clears `last_error`. Accounts waiting
 /// for the person's choice stay waiting; a reply the server cannot express
-/// is not retried, since a retry would fail the same way.
+/// is not retried, since a retry would fail the same way; nor is a server
+/// the person has not confirmed.
 pub fn needs_retry(state: &ServerRulesState) -> bool {
     let failed = state
         .last_error
         .as_deref()
         .is_some_and(|key| key != VACATION_UNSUPPORTED);
-    state.enabled && state.consent_script.is_none() && (!state.server_active || failed)
+    state.enabled
+        && state.consent_script.is_none()
+        && state.last_error.as_deref() != Some(HOST_UNCONFIRMED)
+        && (!state.server_active || failed)
 }
 
 const VACATION_UNSUPPORTED: &str = "backend.errors.serverRules.vacationUnsupported";
@@ -1052,21 +1146,6 @@ mod tests {
             port: DEFAULT_PORT,
             tls: SieveTls::Starttls,
         }
-    }
-
-    #[test]
-    fn sites_compare_registrable_domains() {
-        assert!(same_site("sieve.example.com", "imap.example.com"));
-        assert!(same_site("example.com", "mail.example.com."));
-        assert!(same_site("sieve.example.co.uk", "imap.example.co.uk"));
-        assert!(!same_site("sieve.other.co.uk", "imap.example.co.uk"));
-        assert!(!same_site("sieve.example.net", "imap.example.com"));
-        assert!(same_site("sieve.gmx.de", "imap.gmx.de"));
-        assert!(same_site("sieve.example.org.uk", "imap.example.org.uk"));
-        assert!(!same_site("sieve.alice.me.uk", "imap.bob.me.uk"));
-        assert!(!same_site("sieve.a.ltd.uk", "imap.b.ltd.uk"));
-        assert!(!same_site("192.0.2.10", "192.0.2.10"));
-        assert!(!same_site("[2001:db8::1]", "imap.example.com"));
     }
 
     #[tokio::test]
@@ -1416,16 +1495,29 @@ mod tests {
     }
 
     #[test]
-    fn autoconfig_on_another_domain_is_suggested_not_probed() {
+    fn only_the_imap_host_itself_is_probed_unasked() {
         let state = ServerRulesState::empty("acc");
         let (probes, suggested) = candidates(
             &state,
             "imap.example.com",
-            &[endpoint("sieve.example.com"), endpoint("sieve.hoster.net")],
+            &[
+                endpoint("sieve.example.com"),
+                SieveEndpoint {
+                    port: 2000,
+                    ..endpoint("IMAP.example.com.")
+                },
+            ],
         );
-        let hosts: Vec<&str> = probes.iter().map(|(e, _)| e.host.as_str()).collect();
-        assert_eq!(hosts, vec!["sieve.example.com", "imap.example.com"]);
-        assert_eq!(suggested, Some(endpoint("sieve.hoster.net")));
+        let hosts: Vec<(&str, u16)> = probes
+            .iter()
+            .map(|(e, _)| (e.host.as_str(), e.port))
+            .collect();
+        assert_eq!(
+            hosts,
+            vec![("IMAP.example.com.", 2000), ("imap.example.com", 4190)]
+        );
+        // A sibling under the same suffix may be another tenant's.
+        assert_eq!(suggested, Some(endpoint("sieve.example.com")));
     }
 
     #[test]
@@ -1438,3 +1530,7 @@ mod tests {
         assert!(suggested.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "service_cases.rs"]
+mod cases;

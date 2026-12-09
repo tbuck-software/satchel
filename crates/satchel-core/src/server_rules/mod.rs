@@ -33,9 +33,9 @@ pub const OWN_SCRIPT: &str = "satchel";
 /// The wrapper that runs Satchel's script and the one that was active before.
 pub const WRAPPER_SCRIPT: &str = "satchel-main";
 
-/// How many foreign scripts are listed, how much of each is kept, and how
-/// long reading them may take.
-const MAX_LISTED_SCRIPTS: usize = 20;
+/// How many foreign scripts are read (all are listed), how much of each is
+/// kept, and how long reading them may take.
+const MAX_READ_SCRIPTS: usize = 20;
 const MAX_SCRIPT_BYTES: usize = 16 * 1024;
 const LISTING_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -164,20 +164,23 @@ pub async fn foreign_scripts(
     scripts.sort_by_key(|script| !script.active);
 
     let mut usable = true;
-    let mut listed = Vec::new();
+    let mut wrapped = None;
+    let mut listed: Vec<ServerScript> = Vec::new();
     for script in scripts {
-        if listed.len() == MAX_LISTED_SCRIPTS {
-            break;
-        }
         let ours_by_name = script.name == OWN_SCRIPT || script.name == WRAPPER_SCRIPT;
         let mut content = None;
-        if usable {
+        if usable && (ours_by_name || listed.len() < MAX_READ_SCRIPTS) {
             match tokio::time::timeout_at(deadline, client.get_script(&script.name)).await {
                 Ok(Ok(text)) => content = Some(text),
                 Ok(Err(SieveError::Refused(_))) => {}
                 // Timed out or out of step: no further command can be trusted.
                 Ok(Err(_)) | Err(_) => usable = false,
             }
+        }
+        if script.active && script.name == WRAPPER_SCRIPT {
+            wrapped = content
+                .as_deref()
+                .and_then(|content| wrapped_script_name(content, OWN_SCRIPT));
         }
         // One of Satchel's names is foreign only if its content says so.
         if ours_by_name && content.as_deref().is_none_or(is_satchel_script) {
@@ -199,7 +202,11 @@ pub async fn foreign_scripts(
             active: script.active,
             content,
             truncated,
+            after_satchel: false,
         });
+    }
+    for script in &mut listed {
+        script.after_satchel = wrapped.as_deref() == Some(script.name.as_str());
     }
     Ok((listed, usable))
 }
@@ -325,13 +332,32 @@ pub async fn plan(
     }))
 }
 
+#[derive(Debug)]
+pub enum Applied {
+    /// Verified active; the server's warnings.
+    Activated { warnings: Option<String> },
+    /// Another script became active while Satchel was writing. It stays.
+    NeedsConsent { active_script: String },
+}
+
+/// The active script is not what was planned for: ask about someone else's,
+/// fail otherwise so that the next push plans afresh.
+fn changed(found: Option<String>) -> Result<Applied, PushError> {
+    match found {
+        Some(name) if name != OWN_SCRIPT && name != WRAPPER_SCRIPT => Ok(Applied::NeedsConsent {
+            active_script: name,
+        }),
+        found => Err(PushError::Unverified { found }),
+    }
+}
+
 /// Write `compiled` as `satchel` and activate the planned script, then read
-/// the active script back. Returns the server's warnings.
+/// the active script back.
 pub async fn apply(
     client: &mut ManageSieveClient,
     planned: &PlannedPush,
     compiled: &CompiledScript,
-) -> Result<Option<String>, PushError> {
+) -> Result<Applied, PushError> {
     let warnings = store(client, OWN_SCRIPT, &compiled.content).await?;
     let expected = match &planned.plan {
         Plan::Direct { .. } => OWN_SCRIPT,
@@ -344,7 +370,15 @@ pub async fn apply(
         }
     };
     if planned.active.as_deref() != Some(expected) {
-        client.set_active(expected).await?;
+        // ManageSieve has no conditional SETACTIVE: look again right before
+        // it, since webmail may have switched scripts during the upload.
+        let now = active_name(&client.list_scripts().await?);
+        if now.as_deref() != Some(expected) {
+            if now != planned.active {
+                return changed(now);
+            }
+            client.set_active(expected).await?;
+        }
     }
     // A wrapper of ours that is no longer used (inactive now) goes away.
     if expected == OWN_SCRIPT && planned.own_wrapper.is_some() {
@@ -354,9 +388,12 @@ pub async fn apply(
     // Read back: a push only counts once the server says it is active.
     let found = active_name(&client.list_scripts().await?);
     if found.as_deref() != Some(expected) {
-        return Err(PushError::Unverified { found });
+        if found == planned.active {
+            return Err(PushError::Unverified { found });
+        }
+        return changed(found);
     }
-    Ok(warnings)
+    Ok(Applied::Activated { warnings })
 }
 
 /// [`plan`] and [`apply`] in one go, for callers with nothing to record in
@@ -376,14 +413,17 @@ pub async fn push(
             active_script,
             include_available,
         }),
-        Planned::Ready(planned) => {
-            let warnings = apply(client, &planned, compiled).await?;
-            Ok(PushOutcome::Activated {
+        Planned::Ready(planned) => match apply(client, &planned, compiled).await? {
+            Applied::Activated { warnings } => Ok(PushOutcome::Activated {
                 mode: planned.mode(),
                 previous_active: planned.previous_active(),
                 warnings,
-            })
-        }
+            }),
+            Applied::NeedsConsent { active_script } => Ok(PushOutcome::NeedsConsent {
+                active_script,
+                include_available: client.capabilities().has_extension("include"),
+            }),
+        },
     }
 }
 
@@ -429,7 +469,10 @@ pub async fn remove(
             .filter(|name| valid(name))
             .or(recovered.filter(|name| valid(name)))
             .unwrap_or_default();
-        client.set_active(&restore).await?;
+        // As before activating: a script chosen meanwhile stays active.
+        if active_name(&client.list_scripts().await?) == active {
+            client.set_active(&restore).await?;
+        }
     }
     if wrapper.is_some() {
         client.delete_script(WRAPPER_SCRIPT).await?;

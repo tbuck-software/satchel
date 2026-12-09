@@ -59,6 +59,8 @@ async fn activates_directly_when_nothing_is_active() {
             "HAVESPACE",
             "CHECKSCRIPT",
             "PUTSCRIPT",
+            // Looked at again right before switching.
+            "LISTSCRIPTS",
             "SETACTIVE",
             "LISTSCRIPTS"
         ]
@@ -395,7 +397,7 @@ async fn removal_recovers_the_wrapped_script_without_a_record() {
 async fn a_push_broken_off_after_setactive_can_still_be_undone() {
     // The read-back after SETACTIVE never answers.
     let mut fake = with_scripts(&[("main", "keep;")], Some("main"));
-    fake.drop_on = Some(("LISTSCRIPTS", 2));
+    fake.drop_on = Some(("LISTSCRIPTS", 3));
     let state = shared(fake);
     let mut client = connected(state.clone()).await;
     let Planned::Ready(planned) = plan(&mut client, ActivationChoice::Replace, None, Some("main"))
@@ -497,4 +499,117 @@ async fn a_dropped_connection_still_names_every_script() {
         .map(|script| (script.name.as_str(), script.content.is_some()))
         .collect();
     assert_eq!(listed, vec![("a", true), ("b", false), ("c", false)]);
+}
+
+#[tokio::test]
+async fn a_script_activated_during_the_upload_is_not_displaced() {
+    for (choice, expected) in [
+        (ActivationChoice::Replace, Some("roundcube")),
+        (ActivationChoice::Wrapper, Some("roundcube")),
+        (ActivationChoice::Ask, None),
+    ] {
+        let state = shared(FakeState {
+            webmail_activates: Some(("PUTSCRIPT", "newer")),
+            ..with_scripts(&[("roundcube", "keep;"), ("newer", "keep;")], expected)
+        });
+        let mut client = connected(state.clone()).await;
+        let outcome = push(&mut client, &compiled(), choice, None, expected)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&outcome, PushOutcome::NeedsConsent { active_script, .. } if active_script == "newer"),
+            "{choice:?}: {outcome:?}"
+        );
+        let state = state.lock().unwrap();
+        assert_eq!(state.active.as_deref(), Some("newer"), "{choice:?}");
+        assert!(!state.log.iter().any(|verb| verb == "SETACTIVE"));
+    }
+}
+
+#[tokio::test]
+async fn a_script_activated_during_a_push_over_our_own_is_asked_about() {
+    let own = format!("{SCRIPT_MARKER}\r\nkeep;\r\n");
+    let state = shared(FakeState {
+        webmail_activates: Some(("PUTSCRIPT", "newer")),
+        ..with_scripts(
+            &[(OWN_SCRIPT, own.as_str()), ("newer", "keep;")],
+            Some(OWN_SCRIPT),
+        )
+    });
+    let mut client = connected(state.clone()).await;
+    let outcome = push(&mut client, &compiled(), ActivationChoice::Ask, None, None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, PushOutcome::NeedsConsent { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(state.lock().unwrap().active.as_deref(), Some("newer"));
+}
+
+#[tokio::test]
+async fn turning_off_leaves_a_script_activated_meanwhile() {
+    let own = format!("{SCRIPT_MARKER}\r\nkeep;\r\n");
+    let state = shared(FakeState {
+        webmail_activates: Some(("GETSCRIPT", "newer")),
+        ..with_scripts(
+            &[
+                (OWN_SCRIPT, own.as_str()),
+                ("roundcube", "keep;"),
+                ("newer", "keep;"),
+            ],
+            Some(OWN_SCRIPT),
+        )
+    });
+    let mut client = connected(state.clone()).await;
+    remove(&mut client, Some("roundcube")).await.unwrap();
+    let state = state.lock().unwrap();
+    assert_eq!(state.active.as_deref(), Some("newer"));
+    assert!(!state.scripts.contains_key(OWN_SCRIPT));
+}
+
+#[tokio::test]
+async fn names_every_script_past_the_read_limit() {
+    let names: Vec<String> = (0..MAX_READ_SCRIPTS + 5)
+        .map(|index| format!("s{index:02}"))
+        .collect();
+    let scripts: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "keep;")).collect();
+    let state = shared(with_scripts(&scripts, None));
+    let mut client = connected(state.clone()).await;
+    let (listed, usable) = foreign_scripts(&mut client).await.unwrap();
+    assert!(usable);
+    assert_eq!(listed.len(), names.len());
+    let read = listed
+        .iter()
+        .filter(|script| script.content.is_some())
+        .count();
+    assert_eq!(read, MAX_READ_SCRIPTS);
+    let fetched = state
+        .lock()
+        .unwrap()
+        .log
+        .iter()
+        .filter(|verb| *verb == "GETSCRIPT")
+        .count();
+    assert_eq!(fetched, MAX_READ_SCRIPTS);
+}
+
+#[tokio::test]
+async fn only_an_active_wrapper_marks_the_script_it_runs() {
+    let wrapper = wrapper_script(OWN_SCRIPT, "roundcube");
+    let scripts = [
+        (WRAPPER_SCRIPT, wrapper.as_str()),
+        ("roundcube", "keep;"),
+        ("other", "keep;"),
+    ];
+    for (active, expected) in [(Some(WRAPPER_SCRIPT), true), (None, false)] {
+        let mut client = connected(shared(with_scripts(&scripts, active))).await;
+        let (listed, _) = foreign_scripts(&mut client).await.unwrap();
+        let marked: Vec<&str> = listed
+            .iter()
+            .filter(|script| script.after_satchel)
+            .map(|script| script.name.as_str())
+            .collect();
+        assert_eq!(marked, if expected { vec!["roundcube"] } else { vec![] });
+    }
 }

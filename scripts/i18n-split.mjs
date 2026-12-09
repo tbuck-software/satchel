@@ -119,7 +119,7 @@ export const LAZY_COMMAND_KEYS = {
   ...owned(SERVER_RULES_QUEUE, 'serverRules.changed', 'serverRules.remoteRejected', 'serverRules.scopeMissing',
     'serverRules.syncFailed', 'serverRules.unsupported'),
   ...owned(SERVER_RULES, 'serverRules.authFailed', 'serverRules.consentNeeded', 'serverRules.gmailMatchingUnconfirmed',
-    'serverRules.includeUnavailable', 'serverRules.invalidChoice', 'serverRules.invalidHost', 'serverRules.invalidPort',
+    'serverRules.hostUnconfirmed', 'serverRules.includeUnavailable', 'serverRules.invalidChoice', 'serverRules.invalidHost', 'serverRules.invalidPort',
     'serverRules.invalidTls', 'serverRules.nameTaken', 'serverRules.noMechanism', 'serverRules.notConfigured',
     'serverRules.persistence', 'serverRules.protocol', 'serverRules.quota', 'serverRules.refused', 'serverRules.tls',
     'serverRules.turnOffFirst', 'serverRules.unreachable', 'serverRules.unverified', 'serverRules.vacationUnsupported'),
