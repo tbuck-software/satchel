@@ -1,4 +1,5 @@
 import { nextTick, onBeforeUnmount, onMounted, watch, type Ref } from 'vue';
+import { activationChain } from '@/utils/openerTracking';
 
 /**
  * The three halves of a keyboard-correct overlay: focus moved in, kept in, and
@@ -56,7 +57,7 @@ export function useFocusTrap(
   container: Ref<HTMLElement | null>,
   options: FocusTrapOptions = {},
 ): FocusTrap {
-  let previouslyFocused: HTMLElement | null = null;
+  let openers: HTMLElement[] = [];
 
   function focusables(): HTMLElement[] {
     return Array.from(container.value?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter(
@@ -99,9 +100,16 @@ export function useFocusTrap(
     items[next]?.focus();
   }
 
+  // Return rule: the first of trigger, its menu's or dialog's openers, and prior focus that can still take it.
   function remember() {
     if (typeof document === 'undefined') return;
-    previouslyFocused = document.activeElement as HTMLElement | null;
+    const active = document.activeElement as HTMLElement | null;
+    const lost = !active || active === document.body;
+    const acted = activationChain();
+    // WebKit leaves a clicked button unfocused: focus is on body, or on a focusable ancestor of it.
+    const clicked = acted[0] && (lost || active.contains(acted[0]));
+    openers = clicked ? [...acted] : [];
+    if (!lost) openers.push(active);
   }
 
   function focusIn() {
@@ -116,13 +124,19 @@ export function useFocusTrap(
   }
 
   function leave() {
-    if (typeof document === 'undefined' || !previouslyFocused) return;
+    if (typeof document === 'undefined' || openers.length === 0) return;
     // Something that deliberately took focus on the way out — an editor after
     // an insert — keeps it. Otherwise it goes back where it came from.
     const active = document.activeElement;
     const movedOn = active && active !== document.body && !container.value?.contains(active);
-    if (!movedOn) previouslyFocused.focus();
-    previouslyFocused = null;
+    if (!movedOn) {
+      for (const opener of openers) {
+        if (!opener.isConnected || container.value?.contains(opener)) continue;
+        opener.focus();
+        if (document.activeElement === opener) break;
+      }
+    }
+    openers = [];
   }
 
   if (options.isOpen) {

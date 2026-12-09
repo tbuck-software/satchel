@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { mount } from '@vue/test-utils';
+import { installOpenerTracking } from '@/utils/openerTracking';
 import { useFocusTrap } from './useFocusTrap';
 
 const Overlay = defineComponent({
@@ -184,5 +185,121 @@ describe('useFocusTrap', () => {
 
     wrapper.unmount();
     outside.remove();
+  });
+});
+
+/** WebKit on macOS: a click on a button reaches the page but moves no focus onto it. */
+describe('useFocusTrap return focus after a click', () => {
+  let uninstall: () => void;
+  beforeEach(() => {
+    uninstall = installOpenerTracking();
+  });
+  afterEach(() => {
+    uninstall();
+    document.body.innerHTML = '';
+  });
+
+  function page(markup: string) {
+    (document.activeElement as HTMLElement | null)?.blur();
+    document.body.innerHTML = markup;
+    return (selector: string) => document.querySelector<HTMLElement>(selector)!;
+  }
+  const click = (element: Element) => element.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+  const press = (element: Element, key = 'Enter') => element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+
+  async function openAndClose(before: () => void = () => {}) {
+    const host = document.body.appendChild(document.createElement('div'));
+    const wrapper = mount(Overlay, { attachTo: host });
+    await settled();
+    before();
+    wrapper.unmount();
+  }
+
+  it('returns to the clicked trigger, also through its glyph', async () => {
+    const $ = page('<button id="trigger"><svg></svg></button>');
+    click($('svg'));
+    expect(document.activeElement).toBe(document.body);
+    await openAndClose();
+    expect(document.activeElement).toBe($('#trigger'));
+  });
+
+  it('prefers the trigger over the focusable container the click focused', async () => {
+    const $ = page('<div tabindex="-1" id="panel"><button id="trigger">open</button></div>');
+    click($('#trigger'));
+    $('#panel').focus();
+    await openAndClose();
+    expect(document.activeElement).toBe($('#trigger'));
+  });
+
+  it('keeps the focused element when a keyboard opened it after a click elsewhere', async () => {
+    const $ = page('<button id="clicked">a</button><button id="focused">b</button>');
+    click($('#clicked'));
+    $('#focused').focus();
+    press($('#focused'));
+    await openAndClose();
+    expect(document.activeElement).toBe($('#focused'));
+  });
+
+  it.each([
+    ['clicked', click],
+    ['chosen with Enter', press],
+  ])('returns to the menu button when the %s item is gone', async (_, act) => {
+    const $ = page('<button id="more">more</button><div role="menu"><button id="item">source</button></div>');
+    click($('#more'));
+    act($('#item'));
+    $('[role="menu"]').remove();
+    await openAndClose();
+    expect(document.activeElement).toBe($('#more'));
+  });
+
+  it('walks back through a flyout and ignores blank clicks inside the menu', async () => {
+    const $ = page('<button id="more">more</button><div role="menu" id="a"><button id="sub">sub</button></div>'
+      + '<div role="menu" id="b"><p>label</p><button id="item">file</button></div>');
+    click($('#more'));
+    click($('#sub'));
+    click($('p'));
+    click($('#item'));
+    $('#a').remove();
+    $('#b').remove();
+    await openAndClose();
+    expect(document.activeElement).toBe($('#more'));
+  });
+
+  it('goes to the owner when the trigger leaves while the dialog is open', async () => {
+    const $ = page('<button id="more">more</button><div role="dialog"><button id="item">edit</button></div>');
+    click($('#more'));
+    click($('#item'));
+    await openAndClose(() => $('[role="dialog"]').remove());
+    expect(document.activeElement).toBe($('#more'));
+  });
+
+  it('leaves focus alone when the trigger is gone and had no owner', async () => {
+    const $ = page('<button id="trigger">open</button>');
+    click($('#trigger'));
+    await openAndClose(() => $('#trigger').remove());
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('forgets the trigger after a click on the plain page', async () => {
+    const $ = page('<button id="trigger">open</button><p>text</p>');
+    click($('#trigger'));
+    click($('p'));
+    await openAndClose();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  /** Escape blurs a field; returning there would swallow the single-key shortcuts. */
+  it('does not return to a text field that was blurred', async () => {
+    const $ = page('<input id="search">');
+    click($('#search'));
+    await openAndClose();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('does not take focus from something that claimed it on the way out', async () => {
+    const $ = page('<button id="trigger">open</button><textarea></textarea>');
+    click($('#trigger'));
+    await openAndClose(() => $('textarea').focus());
+    expect(document.activeElement).toBe($('textarea'));
   });
 });
