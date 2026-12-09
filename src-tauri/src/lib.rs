@@ -1132,7 +1132,12 @@ fn log_out_before_exit(app: &tauri::AppHandle, code: i32) -> bool {
                 }
                 idle.quit_logout_finished();
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || handle.exit(code));
+                let _ = app.run_on_main_thread(move || {
+                    // The composers took edits during the wait: look once more.
+                    if !commands::draft_flush::recheck_before_exit(&handle) {
+                        handle.exit(code);
+                    }
+                });
             });
             true
         }

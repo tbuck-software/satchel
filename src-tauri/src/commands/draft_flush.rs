@@ -9,7 +9,7 @@ pub fn acknowledge_draft_flush(window: tauri::WebviewWindow, round_id: String, s
 }
 
 #[cfg(desktop)]
-pub(crate) use desktop::request_exit;
+pub(crate) use desktop::{recheck_before_exit, request_exit};
 
 #[cfg(desktop)]
 mod desktop {
@@ -119,6 +119,14 @@ mod desktop {
     }
 
     impl QuitState {
+        /// Drafts were acknowledged, then the exit waited: the composers took
+        /// edits in between, so the next request asks for them again.
+        fn reopen(&mut self) {
+            if matches!(self, Self::ExitAuthorized) {
+                *self = Self::Idle;
+            }
+        }
+
         fn advance(&mut self, id: &str, advance: impl FnOnce(&mut Round) -> Step) -> Step {
             let Self::Flushing(round) = self else {
                 return Step::Wait;
@@ -175,6 +183,13 @@ mod desktop {
                 .run_on_main_thread(move || advance(&app, &id, Round::deadline));
         });
         true
+    }
+
+    /// The last look before leaving, after a wait the composers were still open
+    /// through. Returns whether a round has started; it ends the app itself.
+    pub(crate) fn recheck_before_exit(app: &AppHandle) -> bool {
+        QUIT.lock().expect("draft flush lock").reopen();
+        request_exit(app)
     }
 
     pub(super) fn acknowledge(window: WebviewWindow, id: String, saved: bool) {
@@ -246,6 +261,31 @@ mod desktop {
 
         fn round() -> Round {
             Round::new(BTreeSet::from(["main".into(), "compose-1".into()]))
+        }
+
+        #[test]
+        fn a_wait_after_the_acknowledgements_asks_for_the_drafts_again() {
+            let mut state = QuitState::Flushing(round());
+            let id = match &state {
+                QuitState::Flushing(round) => round.id.clone(),
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                state.advance(&id, |r| r.acknowledge("main", true)),
+                Step::Wait
+            );
+            assert_eq!(
+                state.advance(&id, |r| r.acknowledge("compose-1", true)),
+                Step::Exit
+            );
+            // Authorized: a second request would let the exit through unasked.
+            assert!(matches!(state, QuitState::ExitAuthorized));
+            state.reopen();
+            assert!(matches!(state, QuitState::Idle));
+            // A round in progress is left alone.
+            let mut flushing = QuitState::Flushing(round());
+            flushing.reopen();
+            assert!(matches!(flushing, QuitState::Flushing(_)));
         }
 
         #[test]
