@@ -1,6 +1,7 @@
 //! Draft uploads and deletes against fake Gmail and Graph APIs. The API bases
 //! are process-wide, so each provider keeps to one test.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -187,6 +188,7 @@ async fn gmail_draft_uploads_and_deletes() {
     // The server's drafts as (draft id, message id).
     let listed = Arc::new(Mutex::new(Vec::<(&str, &str)>::new()));
     let server = listed.clone();
+    let raced_reads = AtomicUsize::new(0);
     let (base, requests) = fake_api(move |line| {
         let draft =
             |id: &str, message: &str| ("200 OK", json!({"id": id, "message": {"id": message}}));
@@ -200,6 +202,9 @@ async fn gmail_draft_uploads_and_deletes() {
             ("200 OK", json!({"drafts": drafts}))
         } else if let Some(rest) = line.strip_prefix("GET /messages/") {
             let id = rest.split('?').next().unwrap_or_default();
+            if id == "unreadable" {
+                return ("404 Not Found", json!({}));
+            }
             let header = if id == "m9" {
                 "<lost@satchel.draft>"
             } else {
@@ -214,6 +219,14 @@ async fn gmail_draft_uploads_and_deletes() {
             )
         } else if line.starts_with("GET /labels") {
             ("200 OK", json!({"labels": []}))
+        } else if line.starts_with("GET /drafts/raced") {
+            // Replaced in webmail right after the first version check.
+            match raced_reads.fetch_add(1, Ordering::SeqCst) {
+                0 => draft("raced", "m1"),
+                _ => draft("raced", "m2"),
+            }
+        } else if line.starts_with("DELETE /drafts/raced") {
+            ("429 Too Many Requests\r\nRetry-After: 1", json!({}))
         } else if line.starts_with("GET /drafts/kept") {
             draft("kept", "m1")
         } else if line.starts_with("GET /drafts/edited") {
@@ -340,6 +353,27 @@ async fn gmail_draft_uploads_and_deletes() {
     let held = save("<twice@satchel.draft>").await.unwrap_err();
     assert!(!held.is_permanent());
     assert!(sent(&requests, "POST").is_empty());
+    let first_upload = |id: &str| provider.upsert_draft(message(id), None, None);
+    first_upload("<twice@satchel.draft>").await.unwrap_err();
+
+    // A listed draft cannot be read: it may be the one, so nothing is written.
+    *listed.lock().unwrap() = vec![("r1", "m9"), ("r4", "unreadable")];
+    requests.lock().unwrap().clear();
+    first_upload("<lost@satchel.draft>").await.unwrap_err();
+    save("<lost@satchel.draft>").await.unwrap_err();
+    assert!(sent(&requests, "POST").is_empty());
+    assert!(sent(&requests, "PUT /drafts/r1").is_empty());
+
+    // A rate-limited delete is not sent again without a fresh version check.
+    let job = json!({"kind": "delete_draft", "intent": "cleanup", "remote_draft_id": "raced",
+        "remote_message_id": "m1", "source_folder": "DRAFT", "expected_version": "m1"});
+    requests.lock().unwrap().clear();
+    execute_remote_mutation(&pool, "a", job.clone())
+        .await
+        .unwrap_err();
+    // Replayed as another account, which has no rate-limit block to sit out.
+    execute_remote_mutation(&pool, "b", job).await.unwrap();
+    assert_eq!(sent(&requests, "DELETE").len(), 1);
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }
 
