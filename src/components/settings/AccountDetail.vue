@@ -39,6 +39,7 @@ import AccountAppearanceSettings from './AccountAppearanceSettings.vue';
 import AccountQuotaSettings from './AccountQuotaSettings.vue';
 import AccountSecuritySettings from './AccountSecuritySettings.vue';
 import AccountWorkflowSyncNote from './AccountWorkflowSyncNote.vue';
+import PermissionHint from './PermissionHint.vue';
 import AccountAvatar from '@/components/common/AccountAvatar.vue';
 import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -413,6 +414,7 @@ async function removeAccount() {
         </template>
       </AppBanner>
     </div>
+    <PermissionHint :account-id="account.id" />
     <AccountWorkflowSyncNote :account-id="account.id" />
 
     <section class="account-detail__section">

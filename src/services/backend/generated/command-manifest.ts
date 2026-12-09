@@ -915,6 +915,26 @@ export default {
                 }
             }
         },
+        "dismiss_permission_hint": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "purposes": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "download_app_update": {
             "kind": "object",
             "fields": {}
@@ -1129,6 +1149,23 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::availability::FreeSlotsInput"
+                    }
+                }
+            }
+        },
+        "finish_permission_step": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "state": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -2130,6 +2167,10 @@ export default {
             }
         },
         "pending_crash_reports": {
+            "kind": "object",
+            "fields": {}
+        },
+        "pending_permission_step": {
             "kind": "object",
             "fields": {}
         },
@@ -4866,6 +4907,15 @@ export default {
         "app::commands::oauth::AbortOAuthInput": {
             "kind": "object",
             "fields": {
+                "error": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "state": {
                     "required": true,
                     "shape": {
@@ -4920,6 +4970,18 @@ export default {
                         }
                     }
                 },
+                "offered": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
+                        }
+                    }
+                },
                 "provider": {
                     "required": true,
                     "shape": {
@@ -4927,6 +4989,27 @@ export default {
                     }
                 },
                 "purpose": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "purposes": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
+                        }
+                    }
+                },
+                "wizard_step": {
                     "required": false,
                     "shape": {
                         "kind": "optional",

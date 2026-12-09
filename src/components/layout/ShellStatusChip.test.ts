@@ -67,4 +67,20 @@ describe('ShellStatusChip', () => {
     expect(wrapper.find('[data-testid="status-details"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="import-details"]').exists()).toBe(false);
   });
+
+  it('offers new permissions when nothing more urgent is going on', async () => {
+    useAccountsStore().accounts = [{
+      id: 'a', email: 'a@gmail.test', provider: 'gmail', displayName: 'A', kind: 'email', color: '',
+      oauthScopes: ['https://www.googleapis.com/auth/gmail.modify'],
+    } as Account];
+    const wrapper = mount(ShellStatusChip, { global: { stubs: {
+      ShellStatusSheet: { template: '<div data-testid="status-details" />' },
+    } } });
+
+    const chip = wrapper.get('button');
+    expect(chip.text()).toBe('New permissions');
+    await chip.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="status-details"]').exists()).toBe(true);
+  });
 });

@@ -10,7 +10,7 @@ import { BackendError } from '@/utils/backendErrors';
  */
 export type OAuthCallback =
   | { kind: 'code'; state: string; code: string }
-  | { kind: 'refused'; state: string; reason: string };
+  | { kind: 'refused'; state: string; error: string; reason: string };
 
 const CALLBACK_SCHEME = 'de.tbuck.satchel:';
 const CALLBACK_HOST = 'oauth';
@@ -42,7 +42,7 @@ export function parseOAuthCallbackUrl(rawUrl: string): OAuthCallback | null {
   const error = url.searchParams.get('error')?.trim();
   if (error) {
     const description = url.searchParams.get('error_description')?.trim();
-    return { kind: 'refused', state, reason: description || error };
+    return { kind: 'refused', state, error, reason: description || error };
   }
 
   const code = url.searchParams.get('code')?.trim();
@@ -120,6 +120,6 @@ export function installOAuthCallbackBridge(): Promise<() => void> {
       return;
     }
     console.warn('OAuth authorization was refused', callback.reason);
-    await backendAbortOauthFlow(callback.state);
+    await backendAbortOauthFlow(callback.state, callback.error);
   });
 }

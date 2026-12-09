@@ -12,10 +12,11 @@ import type { MailSecurity } from './generated/core/providers/security/MailSecur
 import type { DiscoveredService as WireDiscoveredService } from './generated/app/commands/onboarding/DiscoveredService';
 import type { AccountDiscoveryDto as WireAccountDiscoveryDto } from './generated/app/commands/onboarding/AccountDiscoveryDto';
 import type { GroupwareSyncSummary as WireGroupwareSyncSummary } from './generated/core/providers/dav/GroupwareSyncSummary';
+import type { OAuthPurpose } from '@/utils/oauthGrants';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 
-export type BackendAccount = RefinedWireFields<OptionalWireFields<WireAccountDto, 'label' | 'color' | 'last_oauth_error' | 'last_oauth_error_at' | 'last_sync_at' | 'sync_status' | 'last_sync_error' | 'last_sync_error_at' | 'sync_progress_json' | 'avatar'>, { kind: 'email' | 'webhook' | 'script' | 'rss' }>;
+export type BackendAccount = RefinedWireFields<OptionalWireFields<WireAccountDto, 'label' | 'color' | 'last_oauth_error' | 'last_oauth_error_at' | 'last_sync_at' | 'sync_status' | 'last_sync_error' | 'last_sync_error_at' | 'sync_progress_json' | 'avatar' | 'oauth_scopes' | 'dismissed_permissions'>, { kind: 'email' | 'webhook' | 'script' | 'rss' }>;
 
 
 export type BackendDiscoveredService = OptionalWireFields<WireDiscoveredService, 'host' | 'port' | 'collections'>;
@@ -31,6 +32,9 @@ export type BackendOauthStartResult = OptionalWireFields<WireStartOAuthResponse,
 
 
 export type BackendOauthPollResult = OptionalWireFields<WireOAuthFlowPollResponse, 'result' | 'error'>;
+
+
+export type BackendPendingPermissionStep = import('./generated/app/commands/oauth/PendingPermissionStep').PendingPermissionStep;
 
 
 /** An authorization the backend could still finish after a restart. */
@@ -73,6 +77,11 @@ export async function backendDeleteAccount(accountId: string): Promise<void> {
   return invoke<void>('delete_account', { accountId });
 }
 
+
+/** "Not now" for the hint that offers these purposes. */
+export function backendDismissPermissionHint(accountId: string, purposes: OAuthPurpose[]): Promise<void> {
+  return invoke<void>('dismiss_permission_hint', { accountId, purposes });
+}
 
 export async function backendClearAccountOauthError(accountId: string): Promise<void> {
   return invoke<void>('clear_account_oauth_error', { accountId });
@@ -242,16 +251,25 @@ export function backendTestPop3Connection(payload: {
 export async function backendStartOauthFlow(payload: {
   accountId: string;
   provider: 'gmail' | 'outlook';
-  purpose?: 'mail' | 'contacts' | 'calendar' | 'calendar_write' | 'contacts_write' | 'rules';
+  purpose?: 'mail' | OAuthPurpose;
+  /** Several optional permissions in one consent. */
+  purposes?: OAuthPurpose[];
   /** The setup wizard created this account just for the sign-in. */
   createdAccount?: boolean;
+  /** Everything that was put to the user, ticked or not. */
+  offered?: OAuthPurpose[];
+  /** The setup wizard asks, and wants the outcome back after a restart. */
+  wizardStep?: boolean;
 }): Promise<BackendOauthStartResult> {
   return invoke('start_oauth_flow', {
     input: {
       account_id: payload.accountId,
       provider: payload.provider,
       purpose: payload.purpose ?? null,
+      purposes: payload.purposes ?? null,
       created_account: payload.createdAccount ?? null,
+      offered: payload.offered ?? null,
+      wizard_step: payload.wizardStep ?? null,
     },
   });
 }
@@ -285,12 +303,25 @@ export async function backendCompleteOauthFlow(payload: {
  * A cancelled deep link carries no code to spend, so without this the flow
  * would stay pending until it times out.
  */
-export async function backendAbortOauthFlow(state: string): Promise<void> {
+export async function backendAbortOauthFlow(state: string, error?: string): Promise<void> {
   return invoke('abort_oauth_flow', {
     input: {
       state,
+      error: error ?? null,
     },
   });
+}
+
+
+/** The setup wizard's optional consent whose outcome it has not shown yet. */
+export async function backendPendingPermissionStep(): Promise<BackendPendingPermissionStep | null> {
+  return invoke('pending_permission_step');
+}
+
+
+/** Acknowledge exactly this flow's step; a newer attempt's step stays. */
+export async function backendFinishPermissionStep(accountId: string, state: string): Promise<void> {
+  return invoke('finish_permission_step', { accountId, state });
 }
 
 

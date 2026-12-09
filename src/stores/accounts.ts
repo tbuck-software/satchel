@@ -24,6 +24,7 @@ import { useConnectionStore } from '@/stores/connection';
 import { t } from '@/i18n/runtime';
 import { useToast } from '@/composables/useToast';
 import { ACCOUNT_COLORS, DEFAULT_ACCOUNT_COLOR } from '@/config/accountColors';
+import type { OAuthPurpose } from '@/utils/oauthGrants';
 
 function normalizeProvider(input: string): Account['provider'] {
   return input || 'imap';
@@ -249,6 +250,8 @@ export const useAccountsStore = defineStore('accounts', () => {
         lastSyncError: row.last_sync_error ?? null,
         lastSyncErrorAt: row.last_sync_error_at ?? null,
         syncProgressJson: row.sync_progress_json ?? null,
+        oauthScopes: row.oauth_scopes,
+        dismissedPermissions: row.dismissed_permissions,
       }));
       connectionStore.clearBackendError('accounts');
 
@@ -275,22 +278,57 @@ export const useAccountsStore = defineStore('accounts', () => {
     accounts.value.filter((a) => a.lastOauthError && a.lastOauthError.trim().length > 0),
   );
 
-  async function startReauth(accountId: string, purpose?: 'contacts' | 'calendar' | 'calendar_write' | 'contacts_write' | 'rules') {
+  function patchAccount(accountId: string, change: Partial<Account>) {
+    const index = accounts.value.findIndex((account) => account.id === accountId);
+    const before = accounts.value[index];
+    if (before) accounts.value[index] = { ...before, ...change };
+  }
+
+  /** Mirrors what the backend recorded, without waiting for a reload. */
+  function markPermissionsDismissed(accountId: string, purposes: readonly string[]) {
+    const known = accounts.value.find((account) => account.id === accountId)?.dismissedPermissions;
+    patchAccount(accountId, { dismissedPermissions: [...new Set([...(known ?? []), ...purposes])] });
+  }
+
+  /** A single purpose must be granted; the members of a list may each be declined. */
+  async function startReauth(
+    accountId: string,
+    purpose?: OAuthPurpose | OAuthPurpose[],
+    wizard?: { offered: OAuthPurpose[]; onStarted?: (state: string) => void },
+  ) {
     const account = accounts.value.find((a) => a.id === accountId);
     if (!account) return;
     if (account.provider !== 'gmail' && account.provider !== 'outlook') {
       return;
     }
-    const flow = await backendStartOauthFlow({ accountId, provider: account.provider, ...(purpose ? { purpose } : {}) });
+    const flow = await backendStartOauthFlow({
+      accountId,
+      provider: account.provider,
+      ...(typeof purpose === 'string' ? { purpose } : { purposes: purpose }),
+      ...(wizard && { offered: wizard.offered, wizardStep: true }),
+    });
+    wizard?.onStarted?.(flow.state);
     // A phone has no desktop session for the Rust opener; open it from the shell.
     if (!flow.browser_opened) {
       const { openOAuthAuthorizationUrl } = await import('@/utils/mobileOAuth');
       await openOAuthAuthorizationUrl(flow.authorization_url);
     }
-    const recoveredAccountId = await waitForOAuthCompletion(flow.state);
-    if (recoveredAccountId) connectionStore.clearAccountSyncFailure(recoveredAccountId);
+    return awaitOAuthFlow(flow.state);
+  }
+
+  /** Wait for a flow and take over what it connected. */
+  async function awaitOAuthFlow(state: string) {
+    const connection = await waitForOAuthCompletion(state);
+    if (connection) {
+      connectionStore.clearAccountSyncFailure(connection.account_id);
+      // The reload may be late, superseded or failing; the flow's answer is not.
+      if (connection.granted_scopes) {
+        patchAccount(connection.account_id, { oauthScopes: connection.granted_scopes });
+      }
+    }
     connectionStore.requestRetry();
     await load();
+    return connection;
   }
 
   async function waitForOAuthCompletion(state: string) {
@@ -301,12 +339,13 @@ export const useAccountsStore = defineStore('accounts', () => {
       });
       const result = await backendPollOauthFlow(state);
       if (result.status === 'completed') {
-        return result.result?.account_id;
+        return result.result ?? undefined;
       }
       if (result.status === 'failed') {
+        // The cause keeps the key, which says whether the user said no.
         throw new Error(t('settings.accounts.reauth.failed', {
           error: translateBackendError(result.error) || t('errors.backendUnknown'),
-        }));
+        }), { cause: result.error });
       }
     }
     throw new Error(t('settings.accounts.reconnect.timeout'));
@@ -394,6 +433,8 @@ export const useAccountsStore = defineStore('accounts', () => {
     addAccount,
     load,
     startReauth,
+    awaitOAuthFlow,
+    markPermissionsDismissed,
     clearAuthError,
     setColor,
     setAvatar,

@@ -124,6 +124,7 @@
       "importing": "Ältere E-Mails {percent}",
       "more": "+{count}",
       "offline": "Offline",
+      "permissions": "Neue Rechte",
       "review": "{count} zu prüfen",
       "signIn": "Anmeldung nötig",
       "syncFailed": "Abgleich gestört",
@@ -439,11 +440,13 @@
       "oauthCredentialAccessFailed": "Auf den geschützten Anmeldestatus konnte nicht zugegriffen werden. Bitte starte erneut.",
       "oauthFlowInvalid": "Der gespeicherte Anmeldestatus ist ungültig. Bitte starte erneut.",
       "oauthFlowNotFound": "Die Anmeldung ist abgelaufen oder wurde bereits abgeschlossen. Bitte starte erneut.",
+      "oauthFlowSuperseded": "Eine neuere Anmeldung für dieses Konto hat diese ersetzt, daher wurde nichts geändert. Nutze das neueste Browserfenster.",
       "oauthIdentityMismatch": "Die angemeldete Adresse stimmt nicht mit dem ausgewählten Konto überein.",
       "oauthIdentityMissing": "Der Anbieter hat keine E-Mail-Adresse für dieses Konto zurückgegeben.",
-      "oauthMailPermissionRequired": "Der Gmail-Zugriff wurde nicht freigegeben. Bitte verbinde das Konto erneut und erlaube den Mail-Zugriff. Dein bestehendes Konto wurde nicht verändert.",
+      "oauthMailPermissionRequired": "Der Mail-Zugriff wurde nicht vollständig freigegeben. Bitte verbinde das Konto erneut und erlaube das Lesen und Senden von Mails. Dein bestehendes Konto wurde nicht verändert.",
       "oauthPersistenceFailed": "Der Anmeldestatus konnte nicht gespeichert werden. Bitte versuche es erneut.",
       "oauthProviderRequestFailed": "Der Anbieter konnte die Anmeldung nicht abschließen. Bitte versuche es erneut.",
+      "oauthRefreshTokenMissing": "Der Anbieter hat keine dauerhafte Anmeldung geliefert, daher wurde nichts geändert. Erneuere zuerst die Anmeldung dieses Kontos und versuche es dann erneut.",
       "oauthReloadRequired": "Die Anmeldung des Kontos hat sich währenddessen geändert. Bitte versuche es erneut.",
       "oauthRulesPermissionRequired": "Die Berechtigung für Serverregeln wurde nicht erteilt. Erlaube sie, damit Regeln beim Anbieter laufen.",
       "oauthUrlRejected": "Satchel hat eine unerwartete Anmeldeadresse abgelehnt.",
@@ -2547,6 +2550,7 @@
       "account": "Konto",
       "connection": "Verbindung",
       "done": "Fertig",
+      "permissions": "Außerdem verbinden",
       "preferences": "Arbeitsweise"
     },
     "stepsLabel": "Einrichtungsschritte",
@@ -2648,6 +2652,43 @@
     "unverifiedSentCopyDiscardBody": "Satchel behält in jedem Fall eine eigene Kopie dieser E-Mail. Beim Verwerfen endet nur der Versuch, eine Kopie im Ordner „Gesendet“ deines Anbieters abzulegen. Verwirf nur, wenn du die E-Mail im Webmail im Ordner „Gesendet“ gesehen hast.",
     "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
     "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, dass diese gesendete E-Mail im Ordner „Gesendet“ deines Anbieters liegt. Prüfe den Ordner „Gesendet“ im Webmail: Liegt sie dort, verwirf diesen Eintrag. Sonst lege sie erneut ab. Erneutes Ablegen kann ein Duplikat erzeugen, falls die erste Kopie doch angekommen ist."
+  },
+  "permissions": {
+    "hint": {
+      "declined": "Nicht erlaubt: {features}. Du kannst es später in den Einstellungen erlauben.",
+      "detail": "{email}: {features}",
+      "grant": "Erlauben",
+      "notNow": "Nicht jetzt",
+      "title": "Neue Funktionen brauchen weitere Berechtigungen",
+      "waiting": "Warte auf Anmeldung…"
+    },
+    "offer": {
+      "calendar": {
+        "editTitle": "Kalender bearbeiten",
+        "hint": "Termine sehen, anlegen und ändern und Einladungen beantworten.",
+        "title": "Kalender"
+      },
+      "contacts": {
+        "editTitle": "Kontakte bearbeiten",
+        "hint": "Kontaktdaten nutzen und in Satchel bearbeiten.",
+        "title": "Kontakte"
+      },
+      "rules": {
+        "editTitle": "Server-Regeln",
+        "hint": "Regeln laufen auf dem Server des Anbieters, auch wenn Satchel geschlossen ist. Du schaltest sie später je Konto ein.",
+        "title": "Server-Regeln"
+      }
+    },
+    "step": {
+      "connect": "Verbinden",
+      "continue": "Weiter",
+      "copy": "Optional. Mail funktioniert auch ohne, und du kannst alles später in den Einstellungen erlauben.",
+      "declined": "Nicht erlaubt",
+      "granted": "Verbunden",
+      "later": "Du kannst es später in den Einstellungen erlauben.",
+      "skip": "Überspringen",
+      "waiting": "Anmeldung im Browser abschließen…"
+    }
   },
   "search": {
     "accountScope": "Konto: {account}",

@@ -42,6 +42,7 @@ const COMMANDS: &[&str] = &[
     "get_account_connection_security",
     "update_account_connection_security",
     "clear_account_oauth_error",
+    "dismiss_permission_hint",
     "set_account_color",
     "set_account_avatar",
     "set_account_names",
@@ -54,6 +55,8 @@ const COMMANDS: &[&str] = &[
     "take_pending_open_with",
     "acknowledge_draft_flush", // Each reply carries its quit round ID.
     "abort_oauth_flow",
+    "pending_permission_step",
+    "finish_permission_step",
     "list_open_oauth_flows",
     "list_message_bodies",
     "load_thread_messages",

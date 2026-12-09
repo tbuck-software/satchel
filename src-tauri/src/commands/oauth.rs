@@ -3,7 +3,7 @@ use satchel_core::db::{
     accounts::{AccountRepository, OAuthAccountConnection, OAuthAccountStatus},
     oauth::{
         NewOAuthFlowSession, OAuthFlowError, OAuthFlowProgress, OAuthFlowRepository,
-        OAuthFlowSession, OAuthFlowStatus,
+        OAuthFlowSession, OAuthFlowStatus, PermissionStep,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,12 @@ pub struct StartOAuthInput {
     pub account_id: String,
     pub provider: String,
     pub purpose: Option<String>,
+    /// Several optional permissions in one consent; each may be declined.
+    pub purposes: Option<Vec<String>>,
+    /// Everything that was put to the user, ticked or not.
+    pub offered: Option<Vec<String>>,
+    /// The setup wizard asks, and wants the outcome back after a restart.
+    pub wizard_step: Option<bool>,
     /// The setup wizard created this account for the sign-in.
     pub created_account: Option<bool>,
 }
@@ -69,6 +75,8 @@ pub struct PollOAuthInput {
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/oauth/", optional_fields = nullable))]
 pub struct AbortOAuthInput {
     pub state: String,
+    /// The provider's `error` code, when a callback carried one.
+    pub error: Option<String>,
 }
 
 /// A flow a restarted app could still finish.
@@ -82,6 +90,8 @@ pub struct OpenOAuthFlow {
     pub created_at: String,
     pub expires_at: String,
     pub created_account: bool,
+    /// An optional consent, not a sign-in the wizard could resume.
+    pub permission_step: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +113,18 @@ pub struct OAuthFlowPollResponse {
     pub status: String,
     pub result: Option<OAuthStatus>,
     pub error: Option<String>,
+}
+
+/// An optional consent of the setup wizard whose outcome it still has to show.
+/// The outcome itself comes from polling `state`.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/oauth/"))]
+pub struct PendingPermissionStep {
+    pub state: String,
+    pub account_id: String,
+    pub selected: Vec<String>,
+    pub offered: Vec<String>,
 }
 
 impl From<OAuthAccountStatus> for OAuthStatus {
@@ -127,6 +149,7 @@ impl From<OAuthFlowStatus> for OpenOAuthFlow {
             created_at: status.created_at.to_rfc3339(),
             expires_at: status.expires_at.to_rfc3339(),
             created_account: status.created_account,
+            permission_step: status.permission_step.is_some(),
         }
     }
 }
@@ -150,8 +173,11 @@ pub async fn start_oauth_flow(
     let mut provider_config = provider
         .load_config()
         .map_err(|error| oauth_configuration_error("could not load OAuth provider", error))?;
-    let purpose = oauth::OAuthPurpose::parse(input.purpose.as_deref())
-        .map_err(|error| oauth_configuration_error("invalid OAuth purpose", error))?;
+    let (purpose, optional) = requested_purposes(
+        provider,
+        input.purpose.as_deref(),
+        input.purposes.as_deref().unwrap_or_default(),
+    )?;
     if !AccountRepository::new(pool.inner())
         .exists(&input.account_id)
         .await
@@ -160,14 +186,6 @@ pub async fn start_oauth_flow(
         return Err(CommandError::new("backend.errors.accountNotFound"));
     }
 
-    // Outlook's base sign-in already covers contacts; only the calendar is
-    // an optional feature there.
-    if matches!(provider, oauth::OAuthProvider::Outlook) && purpose == oauth::OAuthPurpose::Contacts
-    {
-        return Err(CommandError::new(
-            "backend.errors.oauthConfigurationInvalid",
-        ));
-    }
     let account_config = AccountRepository::new(pool.inner())
         .load_provider_config(&input.account_id)
         .await
@@ -175,16 +193,25 @@ pub async fn start_oauth_flow(
     let previous = account_config
         .as_ref()
         .and_then(|account| oauth::load_stored_oauth(&account.config).ok());
+    let permission_step = permission_step(
+        provider,
+        &optional,
+        input.offered.as_deref().unwrap_or_default(),
+        input.wizard_step.unwrap_or(false),
+    )?;
+    let mut wanted = optional.clone();
+    wanted.push(purpose);
     match provider {
         oauth::OAuthProvider::Gmail => {
-            oauth::configure_google_grants(&mut provider_config, purpose, previous.as_ref());
+            oauth::configure_google_grants(&mut provider_config, &wanted, previous.as_ref());
         }
         oauth::OAuthProvider::Outlook => {
-            oauth::configure_outlook_grants(&mut provider_config, purpose, previous.as_ref());
+            oauth::configure_outlook_grants(&mut provider_config, &wanted, previous.as_ref());
         }
     }
     let authorization_context = oauth::OAuthGrantRequest {
         purpose,
+        optional,
         scopes: provider_config
             .scopes
             .iter()
@@ -234,6 +261,7 @@ pub async fn start_oauth_flow(
             redirect_uri,
             authorization_context: Some(authorization_context),
             created_account: input.created_account.unwrap_or(false),
+            permission_step,
         })
         .await
         .map_err(oauth_flow_command_error)?;
@@ -265,6 +293,61 @@ pub async fn start_oauth_flow(
         browser_opened,
         browser_error,
     })
+}
+
+/// One required purpose, or a set whose members may each be declined.
+fn requested_purposes(
+    provider: oauth::OAuthProvider,
+    purpose: Option<&str>,
+    purposes: &[String],
+) -> CommandResult<(oauth::OAuthPurpose, Vec<oauth::OAuthPurpose>)> {
+    let parse = |value: Option<&str>| {
+        let purpose = oauth::OAuthPurpose::parse(value)
+            .map_err(|error| oauth_configuration_error("invalid OAuth purpose", error))?;
+        if !purpose.needs_consent(provider) {
+            return Err(CommandError::new(
+                "backend.errors.oauthConfigurationInvalid",
+            ));
+        }
+        Ok(purpose)
+    };
+    let purpose = parse(purpose)?;
+    let mut optional = Vec::new();
+    for value in purposes {
+        let next = parse(Some(value))?;
+        if next != oauth::OAuthPurpose::Mail && !optional.contains(&next) {
+            optional.push(next);
+        }
+    }
+    if !optional.is_empty() && purpose != oauth::OAuthPurpose::Mail {
+        return Err(CommandError::new(
+            "backend.errors.oauthConfigurationInvalid",
+        ));
+    }
+    Ok((purpose, optional))
+}
+
+/// Only a set of optional purposes is a step whose decision has to be kept.
+fn permission_step(
+    provider: oauth::OAuthProvider,
+    selected: &[oauth::OAuthPurpose],
+    offered: &[String],
+    wizard: bool,
+) -> CommandResult<Option<PermissionStep>> {
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    let (_, mut offered) = requested_purposes(provider, None, offered)?;
+    for purpose in selected {
+        if !offered.contains(purpose) {
+            offered.push(*purpose);
+        }
+    }
+    Ok(Some(PermissionStep {
+        offered,
+        selected: selected.to_vec(),
+        wizard,
+    }))
 }
 
 #[tauri::command]
@@ -306,13 +389,68 @@ pub async fn abort_oauth_flow(
     pool: tauri::State<'_, SqlitePool>,
     input: AbortOAuthInput,
 ) -> CommandResult<()> {
-    cancel_oauth_authorization(
-        pool.inner(),
-        &input.state,
-        &CommandError::new("backend.errors.oauthAuthorizationCancelled"),
-    )
-    .await;
+    refuse_oauth_authorization(pool.inner(), &input.state, input.error.as_deref()).await;
     Ok(())
+}
+
+/// `access_denied` is the user saying no. Any other provider error stays
+/// retryable and turns nothing down.
+async fn refuse_oauth_authorization(pool: &SqlitePool, state: &str, provider_error: Option<&str>) {
+    let denied = provider_error == Some("access_denied");
+    let error = CommandError::new(if denied {
+        "backend.errors.oauthAuthorizationCancelled"
+    } else {
+        "backend.errors.oauthProviderRequestFailed"
+    });
+    record_cancellation(pool, state, &error, denied).await;
+}
+
+/// The wizard's optional consent that outlived the process, if any.
+#[tauri::command]
+pub async fn pending_permission_step(
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<Option<PendingPermissionStep>> {
+    resolve_pending_permission_step(pool.inner(), Utc::now()).await
+}
+
+async fn resolve_pending_permission_step(
+    pool: &SqlitePool,
+    now: DateTime<Utc>,
+) -> CommandResult<Option<PendingPermissionStep>> {
+    let Some(flow) = OAuthFlowRepository::new(pool)
+        .pending_permission_step(now)
+        .await
+        .map_err(oauth_flow_command_error)?
+    else {
+        return Ok(None);
+    };
+    let Some(step) = flow.permission_step.as_ref() else {
+        return Ok(None);
+    };
+    let names = |purposes: &[oauth::OAuthPurpose]| {
+        purposes
+            .iter()
+            .map(|purpose| purpose.name().to_string())
+            .collect()
+    };
+    Ok(Some(PendingPermissionStep {
+        selected: names(&step.selected),
+        offered: names(&step.offered),
+        state: flow.state,
+        account_id: flow.account_id,
+    }))
+}
+
+#[tauri::command]
+pub async fn finish_permission_step(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    state: String,
+) -> CommandResult<()> {
+    OAuthFlowRepository::new(pool.inner())
+        .finish_permission_step(&account_id, &state)
+        .await
+        .map_err(oauth_flow_command_error)
 }
 
 fn completed_poll_response(connection: OAuthAccountConnection) -> OAuthFlowPollResponse {
@@ -358,15 +496,15 @@ async fn resolve_persisted_oauth_flow(
         .map_err(oauth_flow_command_error)?
         .ok_or_else(|| CommandError::new("backend.errors.oauthFlowNotFound"))?;
 
-    match status.progress {
-        OAuthFlowProgress::Authorizing => Ok(pending_poll_response()),
-        OAuthFlowProgress::Failed(error) => Ok(failed_poll_response(error)),
-        OAuthFlowProgress::Completed(connection) => Ok(completed_poll_response(connection)),
-        OAuthFlowProgress::Exchanging if now <= status.expires_at => Ok(pending_poll_response()),
-        OAuthFlowProgress::Exchanging => Ok(failed_poll_response(
-            CommandError::new("backend.errors.oauthFlowNotFound").encoded(),
-        )),
-    }
+    Ok(match status.progress {
+        OAuthFlowProgress::Authorizing => pending_poll_response(),
+        OAuthFlowProgress::Failed(error) => failed_poll_response(error),
+        OAuthFlowProgress::Completed(connection) => completed_poll_response(connection),
+        OAuthFlowProgress::Exchanging if now <= status.expires_at => pending_poll_response(),
+        OAuthFlowProgress::Exchanging => {
+            failed_poll_response(CommandError::new("backend.errors.oauthFlowNotFound").encoded())
+        }
+    })
 }
 
 #[tauri::command]
@@ -439,27 +577,53 @@ async fn exchange_oauth_code(
     if let Some(redirect_uri) = session.redirect_uri.clone() {
         provider_config.redirect_uri = redirect_uri;
     }
-    let mut token =
+    let token =
         oauth::exchange_code_for_token(&provider_config, &input.code, &session.code_verifier)
             .await
             .map_err(|error| oauth_provider_error("OAuth token exchange failed", error))?;
+    store_grant(
+        pool,
+        &input.state,
+        &session,
+        &provider_config,
+        token,
+        |access_token| async move { oauth::fetch_identity(provider, &access_token).await },
+    )
+    .await
+}
+
+/// Check the token against what the flow asked for and store it. A refusal
+/// here leaves the account's working credentials as they were.
+async fn store_grant<F, Fut>(
+    pool: &SqlitePool,
+    flow_state: &str,
+    session: &OAuthFlowSession,
+    provider_config: &oauth::OAuthClientConfig,
+    mut token: oauth::OAuthTokenPayload,
+    identity: F,
+) -> CommandResult<OAuthAccountConnection>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<oauth::OAuthIdentity, String>>,
+{
     if let Some(request) = session.authorization_context.as_ref() {
-        match provider {
+        match provider_config.provider {
             oauth::OAuthProvider::Gmail => {
                 oauth::validate_google_grant(&mut token, request).map_err(CommandError::new)?;
             }
             oauth::OAuthProvider::Outlook => {
-                oauth::validate_outlook_grant(&token, request).map_err(CommandError::new)?;
+                oauth::validate_outlook_grant(&mut token, request).map_err(CommandError::new)?;
             }
         }
     }
-    let identity = oauth::fetch_identity(provider, &token.access_token)
+    let identity = identity(token.access_token.clone())
         .await
         .map_err(|error| oauth_provider_error("OAuth identity lookup failed", error))?;
-    if session
+    let adds_access = session
         .authorization_context
         .as_ref()
-        .is_some_and(|request| request.purpose != oauth::OAuthPurpose::Mail)
+        .is_some_and(oauth::OAuthGrantRequest::adds_access);
+    if adds_access
         && !AccountRepository::new(pool)
             .owns_primary_identity(&session.account_id, &identity.email.trim().to_lowercase())
             .await
@@ -471,11 +635,12 @@ async fn exchange_oauth_code(
     AccountRepository::new(pool)
         .connect_oauth_for_flow(
             &session.account_id,
-            &provider_config,
+            provider_config,
             &token,
             &identity,
             &now,
-            &input.state,
+            flow_state,
+            adds_access,
         )
         .await
         .map_err(CommandError::from)
@@ -626,14 +791,9 @@ async fn handle_callback_query(
         let detail = query
             .error_description
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or(error);
+            .unwrap_or_else(|| error.clone());
         tracing::info!(%detail, "OAuth authorization was not completed");
-        cancel_oauth_authorization(
-            pool,
-            expected_state,
-            &CommandError::new("backend.errors.oauthAuthorizationCancelled"),
-        )
-        .await;
+        refuse_oauth_authorization(pool, expected_state, Some(&error)).await;
         return http_response(
             400,
             "Bad Request",
@@ -827,8 +987,12 @@ fn provider_label<'a>(provider: &'a str, fallback: &'a str) -> &'a str {
 }
 
 async fn cancel_oauth_authorization(pool: &SqlitePool, state: &str, error: &CommandError) {
+    record_cancellation(pool, state, error, false).await;
+}
+
+async fn record_cancellation(pool: &SqlitePool, state: &str, error: &CommandError, refused: bool) {
     if let Err(persistence) = OAuthFlowRepository::new(pool)
-        .cancel_authorization(state, &error.encoded())
+        .cancel_authorization(state, &error.encoded(), refused, Utc::now())
         .await
     {
         tracing::error!(error = ?persistence, "cancelled OAuth authorization could not be recorded");
@@ -931,6 +1095,35 @@ mod tests {
     use satchel_core::db::oauth::OAuthFlowError;
     use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
+    #[test]
+    fn a_purpose_set_is_deduplicated_and_cannot_mix_with_a_required_purpose() {
+        use super::{oauth::OAuthProvider, oauth::OAuthPurpose, requested_purposes};
+        let set = |provider, purpose, values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|value| value.to_string()).collect();
+            requested_purposes(provider, purpose, &values)
+        };
+        assert_eq!(
+            set(
+                OAuthProvider::Gmail,
+                None,
+                &["calendar", "rules", "calendar"]
+            )
+            .unwrap(),
+            (
+                OAuthPurpose::Mail,
+                vec![OAuthPurpose::Calendar, OAuthPurpose::Rules]
+            )
+        );
+        assert_eq!(
+            set(OAuthProvider::Gmail, Some("rules"), &[]).unwrap(),
+            (OAuthPurpose::Rules, Vec::new())
+        );
+        assert!(set(OAuthProvider::Gmail, Some("rules"), &["calendar"]).is_err());
+        assert!(set(OAuthProvider::Gmail, None, &["drive"]).is_err());
+        assert!(set(OAuthProvider::Outlook, None, &["contacts"]).is_err());
+        assert!(set(OAuthProvider::Outlook, Some("contacts"), &[]).is_err());
+    }
+
     #[tokio::test]
     async fn mobile_configured_loopback_callback_accepts_the_browser_request() {
         use super::{bind_callback_listener, oauth, read_callback_query};
@@ -1004,6 +1197,481 @@ mod tests {
         .await
         .expect("account");
         pool
+    }
+
+    const GOOGLE: &str = satchel_core::utils::oauth::GOOGLE_MAIL_SCOPE;
+
+    /// A connected account of each provider, signed in with `client`.
+    async fn connected_account(pool: &SqlitePool, provider: &str, client: &str) -> String {
+        satchel_core::utils::crypto::seed_master_key_for_tests();
+        let config = serde_json::json!({"oauth": {
+            "provider": provider, "client_id": client, "access_token": "old-access",
+            "refresh_token": "old-refresh", "scope": "previous-scope",
+        }})
+        .to_string();
+        let config = crate::commands::accounts::encrypt_account_config("account", &config).unwrap();
+        sqlx::query("UPDATE accounts SET provider = ?, config = ? WHERE id = 'account'")
+            .bind(provider)
+            .bind(&config)
+            .execute(pool)
+            .await
+            .expect("connect");
+        config
+    }
+
+    async fn stored_config(pool: &SqlitePool) -> String {
+        sqlx::query_scalar("SELECT config FROM accounts WHERE id = 'account'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn stored_oauth(pool: &SqlitePool) -> satchel_core::utils::oauth::StoredOAuthConfig {
+        let config = crate::commands::accounts::decrypt_account_config(
+            "account",
+            &stored_config(pool).await,
+        )
+        .unwrap();
+        satchel_core::utils::oauth::load_stored_oauth(&config).unwrap()
+    }
+
+    async fn dismissed(pool: &SqlitePool) -> Vec<String> {
+        let stored: String = sqlx::query_scalar(
+            "SELECT permission_hint_dismissed FROM accounts WHERE id = 'account'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mut values: Vec<String> = stored.split_whitespace().map(str::to_owned).collect();
+        values.sort();
+        values
+    }
+
+    /// The wizard offered calendar and rules; calendar was ticked.
+    async fn start_wizard_step(pool: &SqlitePool, provider: &str) {
+        let extra = if provider == "gmail" {
+            satchel_core::utils::oauth::GOOGLE_CALENDAR_SCOPE
+        } else {
+            "Calendars.ReadWrite"
+        };
+        start_step(
+            pool,
+            provider,
+            "flow",
+            Calendar,
+            extra,
+            &["calendar", "rules"],
+        )
+        .await;
+    }
+
+    use satchel_core::utils::oauth::OAuthPurpose::{Calendar, Contacts};
+
+    /// A flow for `state` that asks for `optional` on top of mail.
+    async fn start_step(
+        pool: &SqlitePool,
+        provider: &str,
+        state: &str,
+        optional: satchel_core::utils::oauth::OAuthPurpose,
+        extra_scope: &str,
+        offered: &[&str],
+    ) {
+        use satchel_core::db::oauth::{NewOAuthFlowSession, OAuthFlowRepository};
+        use satchel_core::utils::oauth::{OAuthGrantRequest, OAuthProvider, OAuthPurpose};
+        satchel_core::utils::crypto::seed_master_key_for_tests();
+        let provider_kind = OAuthProvider::parse(provider).unwrap();
+        let mut scopes: Vec<String> = match provider_kind {
+            OAuthProvider::Gmail => vec![GOOGLE.to_string()],
+            OAuthProvider::Outlook => vec!["Mail.ReadWrite".into(), "Mail.Send".into()],
+        };
+        scopes.push(extra_scope.to_string());
+        let now = Utc::now();
+        OAuthFlowRepository::new(pool)
+            .create(NewOAuthFlowSession {
+                state: state.into(),
+                account_id: "account".into(),
+                provider: provider.into(),
+                code_verifier: "verifier".into(),
+                created_at: now,
+                expires_at: now + Duration::minutes(15),
+                redirect_uri: "http://127.0.0.1:1/x".into(),
+                created_account: false,
+                authorization_context: Some(OAuthGrantRequest {
+                    purpose: OAuthPurpose::Mail,
+                    optional: vec![optional],
+                    scopes,
+                }),
+                permission_step: super::permission_step(
+                    provider_kind,
+                    &[optional],
+                    &offered
+                        .iter()
+                        .map(|name| name.to_string())
+                        .collect::<Vec<_>>(),
+                    true,
+                )
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn answer(
+        pool: &SqlitePool,
+        provider: &str,
+        client: &str,
+        refresh_token: Option<&str>,
+        scope: Option<&str>,
+    ) -> super::CommandResult<satchel_core::db::accounts::OAuthAccountConnection> {
+        answer_flow(pool, "flow", provider, client, refresh_token, scope).await
+    }
+
+    async fn answer_flow(
+        pool: &SqlitePool,
+        state: &str,
+        provider: &str,
+        client: &str,
+        refresh_token: Option<&str>,
+        scope: Option<&str>,
+    ) -> super::CommandResult<satchel_core::db::accounts::OAuthAccountConnection> {
+        let session = consume_flow(pool, state).await;
+        store_flow(
+            pool,
+            state,
+            &session,
+            provider,
+            client,
+            refresh_token,
+            scope,
+        )
+        .await
+    }
+
+    async fn consume_flow(
+        pool: &SqlitePool,
+        state: &str,
+    ) -> satchel_core::db::oauth::OAuthFlowSession {
+        super::OAuthFlowRepository::new(pool)
+            .consume(state, Utc::now())
+            .await
+            .unwrap()
+    }
+
+    async fn store_flow(
+        pool: &SqlitePool,
+        state: &str,
+        session: &satchel_core::db::oauth::OAuthFlowSession,
+        provider: &str,
+        client: &str,
+        refresh_token: Option<&str>,
+        scope: Option<&str>,
+    ) -> super::CommandResult<satchel_core::db::accounts::OAuthAccountConnection> {
+        use satchel_core::utils::oauth::{OAuthIdentity, OAuthProvider, OAuthTokenPayload};
+        let config = satchel_core::utils::oauth::OAuthClientConfig {
+            provider: OAuthProvider::parse(provider).unwrap(),
+            client_id: client.into(),
+            client_secret: None,
+            redirect_uri: "http://127.0.0.1:1/x".into(),
+            auth_url: String::new(),
+            token_url: String::new(),
+            scopes: Vec::new(),
+        };
+        let token = OAuthTokenPayload {
+            access_token: "new-access".into(),
+            refresh_token: refresh_token.map(str::to_owned),
+            token_type: Some("Bearer".into()),
+            scope: scope.map(str::to_owned),
+            expires_at: None,
+        };
+        super::store_grant(pool, state, session, &config, token, |_| async {
+            Ok(OAuthIdentity {
+                email: "user@example.com".into(),
+                display_name: None,
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_combined_consent_without_the_mail_permission_changes_nothing() {
+        for (provider, scope) in [
+            ("gmail", satchel_core::utils::oauth::GOOGLE_CALENDAR_SCOPE),
+            ("outlook", "Mail.ReadWrite Calendars.ReadWrite"),
+        ] {
+            let pool = pool_with_account().await;
+            let before = connected_account(&pool, provider, "client").await;
+            start_wizard_step(&pool, provider).await;
+            let error = answer(&pool, provider, "client", Some("new"), Some(scope))
+                .await
+                .expect_err("mail is required");
+            assert_eq!(error.key, "backend.errors.oauthMailPermissionRequired");
+            assert_eq!(stored_config(&pool).await, before);
+            assert!(dismissed(&pool).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_partly_granted_consent_is_stored_and_the_rest_dismissed() {
+        for (provider, scope) in [("gmail", GOOGLE), ("outlook", "Mail.ReadWrite Mail.Send")] {
+            let pool = pool_with_account().await;
+            connected_account(&pool, provider, "client").await;
+            start_wizard_step(&pool, provider).await;
+            answer(&pool, provider, "client", Some("new"), Some(scope))
+                .await
+                .expect("stored");
+            assert_eq!(stored_oauth(&pool).await.scope.as_deref(), Some(scope));
+            assert_eq!(dismissed(&pool).await, ["calendar", "rules"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_consent_that_would_lose_the_refresh_token_is_refused() {
+        for (provider, scope) in [("gmail", GOOGLE), ("outlook", "Mail.ReadWrite Mail.Send")] {
+            for token in [None, Some("  ")] {
+                let pool = pool_with_account().await;
+                let before = connected_account(&pool, provider, "older-client").await;
+                start_wizard_step(&pool, provider).await;
+                let error = answer(&pool, provider, "client", token, Some(scope))
+                    .await
+                    .expect_err("nothing to refresh with");
+                assert_eq!(error.key, "backend.errors.oauthRefreshTokenMissing");
+                assert_eq!(stored_config(&pool).await, before);
+                assert!(dismissed(&pool).await.is_empty());
+
+                // The same client keeps the token it already holds.
+                let pool = pool_with_account().await;
+                connected_account(&pool, provider, "client").await;
+                start_wizard_step(&pool, provider).await;
+                answer(&pool, provider, "client", token, Some(scope))
+                    .await
+                    .expect("stored");
+                assert_eq!(
+                    stored_oauth(&pool).await.refresh_token.as_deref(),
+                    Some("old-refresh")
+                );
+            }
+        }
+    }
+
+    /// A database on disk, so the second pool stands for the next process.
+    async fn file_pool(directory: &tempfile::TempDir) -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!(
+                "sqlite://{}?mode=rwc",
+                directory.path().join("satchel.db").display()
+            ))
+            .await
+            .expect("database");
+        sqlx::migrate!("../crates/satchel-core/src/db/migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        sqlx::query(
+            "INSERT OR IGNORE INTO accounts
+             (id, display_name, email, provider, config, credentials_ref, sync_state, color,
+              is_active, created_at, updated_at)
+             VALUES ('account', 'Account', 'user@example.com', 'gmail', '{}', '', '{}',
+                     '#000000', 1, ?, ?)",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(Utc::now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .expect("account");
+        pool
+    }
+
+    async fn recovered(pool: &SqlitePool) -> Option<super::PendingPermissionStep> {
+        super::resolve_pending_permission_step(pool, Utc::now())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_wizard_recovers_a_consent_answered_before_or_after_a_restart() {
+        let granted = format!(
+            "{GOOGLE} {}",
+            satchel_core::utils::oauth::GOOGLE_CALENDAR_SCOPE
+        );
+        for answered_first in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let pool = file_pool(&directory).await;
+            connected_account(&pool, "gmail", "client").await;
+            start_wizard_step(&pool, "gmail").await;
+            if answered_first {
+                answer(&pool, "gmail", "client", Some("new"), Some(&granted))
+                    .await
+                    .unwrap();
+            }
+            pool.close().await;
+
+            let pool = file_pool(&directory).await;
+            let step = recovered(&pool).await.expect("pending step");
+            let poll = || resolve_persisted_oauth_flow(&pool, "flow", Utc::now());
+            assert_eq!(step.selected, ["calendar"]);
+            assert_eq!(step.offered, ["calendar", "rules"]);
+            if !answered_first {
+                assert_eq!(poll().await.unwrap().status, "pending");
+                answer(&pool, "gmail", "client", Some("new"), Some(&granted))
+                    .await
+                    .unwrap();
+            }
+            let step = recovered(&pool).await.expect("outcome");
+            assert_eq!(poll().await.unwrap().status, "completed");
+            assert_eq!(dismissed(&pool).await, ["rules"]);
+
+            super::OAuthFlowRepository::new(&pool)
+                .finish_permission_step(&step.account_id, "flow")
+                .await
+                .unwrap();
+            assert!(recovered(&pool).await.is_none());
+        }
+    }
+
+    const CONTACTS: &str = satchel_core::utils::oauth::GOOGLE_CONTACTS_SCOPE;
+    const ALL: &[&str] = &["calendar", "contacts", "rules"];
+    const CALENDAR: &str = satchel_core::utils::oauth::GOOGLE_CALENDAR_SCOPE;
+
+    #[tokio::test]
+    async fn a_retry_replaces_the_attempt_that_timed_out() {
+        // Calendar times out on the client, Contacts is retried and lands, then the
+        // browser finally answers the Calendar consent.
+        let pool = pool_with_account().await;
+        connected_account(&pool, "gmail", "client").await;
+        start_step(&pool, "gmail", "calendar-attempt", Calendar, CALENDAR, ALL).await;
+        start_step(&pool, "gmail", "contacts-attempt", Contacts, CONTACTS, ALL).await;
+        answer_flow(
+            &pool,
+            "contacts-attempt",
+            "gmail",
+            "client",
+            Some("new"),
+            Some(&format!("{GOOGLE} {CONTACTS}")),
+        )
+        .await
+        .expect("the retry lands");
+
+        let repository = super::OAuthFlowRepository::new(&pool);
+        assert!(matches!(
+            repository.consume("calendar-attempt", Utc::now()).await,
+            Err(satchel_core::db::oauth::OAuthFlowError::NotFoundOrExpired)
+        ));
+        let poll = resolve_persisted_oauth_flow(&pool, "calendar-attempt", Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            (poll.status.as_str(), poll.error.as_deref()),
+            ("failed", Some("backend.errors.oauthFlowSuperseded"))
+        );
+        let scope = stored_oauth(&pool).await.scope.unwrap();
+        assert!(
+            scope.contains(CONTACTS) && !scope.contains(CALENDAR),
+            "{scope}"
+        );
+        // Only the attempt that is still current is the wizard's step.
+        let step = recovered(&pool).await.expect("current step");
+        assert_eq!(step.state, "contacts-attempt");
+    }
+
+    #[tokio::test]
+    async fn an_exchange_in_flight_cannot_overwrite_the_retry() {
+        let pool = pool_with_account().await;
+        connected_account(&pool, "gmail", "client").await;
+        start_step(&pool, "gmail", "calendar-attempt", Calendar, CALENDAR, ALL).await;
+        // The callback came in: the verifier is spent, the token request is out.
+        let spent = consume_flow(&pool, "calendar-attempt").await;
+        start_step(&pool, "gmail", "contacts-attempt", Contacts, CONTACTS, ALL).await;
+        answer_flow(
+            &pool,
+            "contacts-attempt",
+            "gmail",
+            "client",
+            Some("new"),
+            Some(&format!("{GOOGLE} {CONTACTS}")),
+        )
+        .await
+        .expect("the retry lands");
+        let landed = stored_config(&pool).await;
+
+        let late = store_flow(
+            &pool,
+            "calendar-attempt",
+            &spent,
+            "gmail",
+            "client",
+            Some("late"),
+            Some(&format!("{GOOGLE} {CALENDAR}")),
+        )
+        .await
+        .expect_err("superseded");
+        assert_eq!(late.key, "backend.errors.oauthFlowSuperseded");
+        assert_eq!(stored_config(&pool).await, landed);
+        assert_eq!(dismissed(&pool).await, ["calendar", "rules"]);
+    }
+
+    #[tokio::test]
+    async fn an_expired_wizard_step_comes_back_as_a_retryable_timeout() {
+        let pool = pool_with_account().await;
+        connected_account(&pool, "gmail", "client").await;
+        start_wizard_step(&pool, "gmail").await;
+        // Long past the verifier's expiry, and past the outcome retention.
+        let later = Utc::now() + Duration::days(3);
+        let step = super::resolve_pending_permission_step(&pool, later)
+            .await
+            .unwrap()
+            .expect("kept until finished");
+        assert_eq!(step.selected, ["calendar"]);
+        let poll = resolve_persisted_oauth_flow(&pool, "flow", later)
+            .await
+            .unwrap();
+        assert_eq!(
+            poll.error.as_deref(),
+            Some("backend.errors.oauthCallbackTimedOut")
+        );
+        assert!(dismissed(&pool).await.is_empty());
+        // Another flow's start must not sweep it away either.
+        start_step(&pool, "gmail", "other", Contacts, CONTACTS, ALL).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_denial_turns_the_offered_permissions_down() {
+        for (provider_error, key, turned_down) in [
+            (
+                Some("access_denied"),
+                "backend.errors.oauthAuthorizationCancelled",
+                vec!["calendar", "rules"],
+            ),
+            (
+                Some("server_error"),
+                "backend.errors.oauthProviderRequestFailed",
+                vec![],
+            ),
+            (None, "backend.errors.oauthProviderRequestFailed", vec![]),
+        ] {
+            let pool = pool_with_account().await;
+            start_wizard_step(&pool, "gmail").await;
+            super::refuse_oauth_authorization(&pool, "flow", provider_error).await;
+            assert!(recovered(&pool).await.is_some());
+            let outcome = resolve_persisted_oauth_flow(&pool, "flow", Utc::now())
+                .await
+                .unwrap();
+            assert_eq!(outcome.status, "failed");
+            assert_eq!(
+                outcome.error.as_deref(),
+                Some(CommandError::new(key).encoded().as_str())
+            );
+            assert_eq!(dismissed(&pool).await, turned_down);
+        }
+        let pool = pool_with_account().await;
+        start_wizard_step(&pool, "gmail").await;
+        super::cancel_oauth_authorization(
+            &pool,
+            "flow",
+            &CommandError::new("backend.errors.oauthCallbackTimedOut"),
+        )
+        .await;
+        assert!(dismissed(&pool).await.is_empty());
     }
 
     async fn insert_session(
@@ -1181,6 +1849,7 @@ mod tests {
                 },
                 &now.to_rfc3339(),
                 "flow",
+                false,
             )
             .await
             .expect("store grant and flow outcome atomically");

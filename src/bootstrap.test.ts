@@ -10,6 +10,9 @@ import {
   backendMobileNotificationResponseHandled,
   backendDismissMobileNotifications,
   backendListAccounts,
+  backendPendingPermissionStep,
+  backendListOpenOauthFlows,
+  backendFinishPermissionStep,
   backendTakePendingNotificationThread,
   backendConsumePendingMobileNotification,
   backendNotificationReplyTarget,
@@ -32,6 +35,8 @@ import { useAppBootstrap, useComposeWindowBootstrap } from '@/bootstrap';
 import { NOTIFICATION_RETRY_DELAY_MS } from '@/mobile/iosNotificationResponses';
 import ComposerHost from '@/components/mail/ComposerHost.vue';
 import type { Thread } from '@/types/mail';
+import { useSettingsStore } from '@/stores/settings';
+import { useUiStore } from '@/stores/ui';
 import { useToast } from '@/composables/useToast';
 import { BackendError } from '@/utils/backendErrors';
 import { useThreadsStore } from '@/stores/threads';
@@ -150,6 +155,9 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendMobileNotificationsFrontendReady: vi.fn(async (id: number | null) => id ?? 1),
     backendMobileNotificationResponseHandled: resolving(undefined),
     backendPendingCrashReports: resolving([]),
+    backendPendingPermissionStep: resolving(null),
+    backendListOpenOauthFlows: resolving([]),
+    backendFinishPermissionStep: resolving(undefined),
     backendRuntimeCapabilities: resolving({ platform: 'ios', mobile: true }),
     backendTakePendingOpenWith: resolving([]),
     backendTakePendingNotificationThread: resolving(null),
@@ -308,6 +316,73 @@ describe('bootstrap entries', () => {
     for (const load of listLoads()) expect(load).toHaveBeenCalled();
 
     wrapper.unmount();
+  });
+
+  describe('the setup wizard after a restart', () => {
+    const account = { id: 'account', email: 'a@example.test', display_name: 'A', provider: 'gmail', dismissed_permissions: [] } as never;
+    const step = { state: 'flow', account_id: 'account', selected: [], offered: [] };
+    const openFlow = { state: 'first', account_id: 'account', provider: 'gmail', permission_step: false };
+
+    async function start(onboardingComplete: boolean) {
+      const pinia = createPinia();
+      const settings = useSettingsStore(pinia);
+      if (onboardingComplete) settings.completeOnboarding();
+      else settings.resetOnboarding();
+      boot(useAppBootstrap, pinia);
+      await vi.waitFor(() => expect(backendRunImapSync).toHaveBeenCalled());
+      await flushPromises();
+      return { settings, ui: useUiStore(pinia) };
+    }
+
+    beforeEach(() => {
+      vi.mocked(backendListAccounts).mockResolvedValue([account]);
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(null);
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([]);
+    });
+    afterEach(() => {
+      vi.mocked(backendListAccounts).mockResolvedValue([]);
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(null);
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([]);
+    });
+
+    it('leaves first-run onboarding open while an optional consent waits to be shown', async () => {
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(step);
+      expect((await start(false)).settings.onboardingComplete).toBe(false);
+    });
+
+    it('leaves first-run onboarding open while the first sign-in is still open', async () => {
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([openFlow as never]);
+      expect((await start(false)).settings.onboardingComplete).toBe(false);
+    });
+
+    it('completes onboarding for an account with nothing left to show', async () => {
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([{ ...openFlow, permission_step: true } as never]);
+      expect((await start(false)).settings.onboardingComplete).toBe(true);
+    });
+
+    it('does not take a failed lookup for an empty one', async () => {
+      vi.mocked(backendPendingPermissionStep).mockRejectedValue(new Error('locked'));
+      expect((await start(false)).settings.onboardingComplete).toBe(false);
+    });
+
+    it('reopens the wizard for a consent that outlived a completed onboarding', async () => {
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(step);
+      const { ui } = await start(true);
+      expect(ui.accountSetupOpen).toBe(true);
+      expect(backendListOpenOauthFlows).not.toHaveBeenCalled();
+    });
+
+    it('stays out of the way once nothing is waiting', async () => {
+      expect((await start(true)).ui.accountSetupOpen).toBe(false);
+    });
+
+    it('clears a record whose account is gone instead of opening the wizard', async () => {
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue({ ...step, account_id: 'gone' });
+      const { settings, ui } = await start(false);
+      expect(settings.onboardingComplete).toBe(true);
+      expect(ui.accountSetupOpen).toBe(false);
+      expect(backendFinishPermissionStep).toHaveBeenCalledExactlyOnceWith('gone', 'flow');
+    });
   });
 
   it('retries a failed mail sync from the connection banner by syncing', async () => {

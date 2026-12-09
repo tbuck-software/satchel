@@ -61,6 +61,10 @@ pub struct AccountSummary {
     pub last_sync_error_at: Option<String>,
     pub sync_progress_json: Option<String>,
     pub avatar: Option<String>,
+    /// Space-separated, as the provider reported them; `None` until a sign-in or refresh.
+    pub oauth_granted_scopes: Option<String>,
+    /// Space-separated purposes whose hint was dismissed.
+    pub permission_hint_dismissed: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +233,10 @@ pub enum AccountError {
     OAuthIdentityMissing,
     #[error("oauth identity does not match the selected account")]
     OAuthIdentityMismatch,
+    #[error("the provider returned no refresh token for this consent")]
+    OAuthRefreshTokenMissing,
+    #[error("a later authorization for this account replaced this one")]
+    OAuthFlowSuperseded,
     #[error("an IMAP account cannot be replaced by OAuth")]
     OAuthImapConflict,
     #[error("oauth account configuration is invalid")]
@@ -519,7 +527,8 @@ impl<'a> AccountRepository<'a> {
             "SELECT id, display_name, label, email, provider, kind, color,
                     last_oauth_error, last_oauth_error_at, last_sync_at,
                     sync_status, last_sync_error, last_sync_error_at,
-                    sync_progress_json, avatar
+                    sync_progress_json, avatar,
+                    oauth_granted_scopes, permission_hint_dismissed
              FROM accounts
              WHERE is_active = 1
              ORDER BY created_at ASC",
@@ -607,7 +616,8 @@ impl<'a> AccountRepository<'a> {
                  RETURNING id, display_name, label, email, provider, kind, color,
                            last_oauth_error, last_oauth_error_at, last_sync_at,
                            sync_status, last_sync_error, last_sync_error_at,
-                           sync_progress_json, avatar",
+                           sync_progress_json, avatar,
+                           oauth_granted_scopes, permission_hint_dismissed",
             )
             .bind(stored_config)
             .bind(&now)
@@ -638,7 +648,8 @@ impl<'a> AccountRepository<'a> {
              RETURNING id, display_name, label, email, provider, kind, color,
                        last_oauth_error, last_oauth_error_at, last_sync_at,
                        sync_status, last_sync_error, last_sync_error_at,
-                       sync_progress_json, avatar",
+                       sync_progress_json, avatar,
+                       oauth_granted_scopes, permission_hint_dismissed",
         )
         .bind(&id)
         .bind(display_name)
@@ -678,6 +689,20 @@ impl<'a> AccountRepository<'a> {
         let color = color.to_ascii_lowercase();
         self.update_appearance(account_id, "color", Some(&color))
             .await
+    }
+
+    /// Remember that the permission hint for these purposes was turned down.
+    pub async fn dismiss_permission_hint(
+        &self,
+        account_id: &str,
+        purposes: &[oauth::OAuthPurpose],
+    ) -> Result<(), AccountError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if !add_dismissed_permissions(&mut transaction, account_id, purposes).await? {
+            return Err(AccountError::NotFound);
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 
     /// Set or clear the account's picture. The frontend scales it down to
@@ -1105,8 +1130,16 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
     ) -> Result<OAuthAccountConnection, AccountError> {
-        self.connect_oauth_inner(session_account_id, client, token, identity, now, None)
-            .await
+        self.connect_oauth_inner(
+            session_account_id,
+            client,
+            token,
+            identity,
+            now,
+            None,
+            false,
+        )
+        .await
     }
 
     pub async fn connect_oauth_for_flow(
@@ -1117,6 +1150,7 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
         state: &str,
+        adds_access: bool,
     ) -> Result<OAuthAccountConnection, AccountError> {
         self.connect_oauth_inner(
             session_account_id,
@@ -1125,6 +1159,7 @@ impl<'a> AccountRepository<'a> {
             identity,
             now,
             Some(state),
+            adds_access,
         )
         .await
     }
@@ -1137,6 +1172,7 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
         state: Option<&str>,
+        adds_access: bool,
     ) -> Result<OAuthAccountConnection, AccountError> {
         let provider = client.provider;
         let normalized_email = identity.email.trim().to_lowercase();
@@ -1146,6 +1182,12 @@ impl<'a> AccountRepository<'a> {
 
         wait_for_credentials().await?;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // A later attempt for this account may have replaced this one meanwhile.
+        if let Some(state) = state {
+            if !super::oauth::flow_is_open(&mut transaction, state, session_account_id).await? {
+                return Err(AccountError::OAuthFlowSuperseded);
+            }
+        }
         let session_account =
             load_stored_oauth_account_in_transaction(&mut transaction, session_account_id)
                 .await?
@@ -1223,6 +1265,10 @@ impl<'a> AccountRepository<'a> {
             connection
         };
 
+        // Returning here drops the transaction, so working credentials stay.
+        if adds_access && !result.has_refresh_token {
+            return Err(AccountError::OAuthRefreshTokenMissing);
+        }
         if let Some(state) = state {
             super::oauth::complete_exchange(&mut transaction, state, session_account_id, &result)
                 .await?;
@@ -1318,6 +1364,7 @@ async fn update_oauth_account(
     .bind(&account.id)
     .execute(&mut **transaction)
     .await?;
+    record_granted_scopes(transaction, &account.id, &config).await?;
 
     oauth_connection(&account.id, provider, &config)
 }
@@ -1357,8 +1404,60 @@ async fn insert_oauth_account(
     .bind(now)
     .execute(&mut **transaction)
     .await?;
+    record_granted_scopes(transaction, &id, &config).await?;
 
     oauth_connection(&id, provider, &config)
+}
+
+/// `false`: no such account.
+pub(super) async fn add_dismissed_permissions(
+    transaction: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    purposes: &[oauth::OAuthPurpose],
+) -> Result<bool, sqlx::Error> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT permission_hint_dismissed FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let mut dismissed: Vec<&str> = stored.split_whitespace().collect();
+    for purpose in purposes {
+        if !dismissed.contains(&purpose.name()) {
+            dismissed.push(purpose.name());
+        }
+    }
+    sqlx::query("UPDATE accounts SET permission_hint_dismissed = ? WHERE id = ?")
+        .bind(dismissed.join(" "))
+        .bind(account_id)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(true)
+}
+
+/// Scopes are not secret. A plain copy lets the account list say which optional
+/// permissions are missing without unsealing the credentials.
+///
+/// `true`: the recorded list changed.
+pub(crate) async fn record_granted_scopes(
+    transaction: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    config: &str,
+) -> Result<bool, sqlx::Error> {
+    let scope = oauth::load_stored_oauth(config)
+        .ok()
+        .and_then(|stored| stored.scope);
+    let updated = sqlx::query(
+        "UPDATE accounts SET oauth_granted_scopes = ?1
+         WHERE id = ?2 AND oauth_granted_scopes IS NOT ?1",
+    )
+    .bind(scope)
+    .bind(account_id)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(updated.rows_affected() > 0)
 }
 
 /// The first palette colour no active account wears yet, so a second account
@@ -2752,6 +2851,59 @@ mod tests {
         let oauth = oauth::load_stored_oauth(&plain).unwrap();
         assert_eq!(oauth.refresh_token.as_deref(), Some("old-refresh"));
         assert_eq!(oauth.access_token.as_deref(), Some("new-access"));
+    }
+
+    #[tokio::test]
+    async fn the_account_list_carries_granted_scopes_and_dismissed_permissions() {
+        use crate::utils::oauth::OAuthPurpose;
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        insert_oauth_fixture(
+            &pool,
+            "existing",
+            "person@gmail.com",
+            &oauth_config("old-refresh", "old-access"),
+        )
+        .await;
+        let repository = AccountRepository::new(&pool);
+        let listed = repository.list_active().await.unwrap();
+        assert_eq!(listed[0].oauth_granted_scopes, None);
+        assert_eq!(listed[0].permission_hint_dismissed, "");
+
+        let mut token = oauth_token(None);
+        token.scope = Some("mail calendar".into());
+        repository
+            .connect_oauth(
+                "existing",
+                &oauth_client("client"),
+                &token,
+                &oauth_identity("person@gmail.com"),
+                "2026-02-01",
+            )
+            .await
+            .unwrap();
+        repository
+            .dismiss_permission_hint("existing", &[OAuthPurpose::Rules])
+            .await
+            .unwrap();
+        repository
+            .dismiss_permission_hint(
+                "existing",
+                &[OAuthPurpose::Rules, OAuthPurpose::ContactsWrite],
+            )
+            .await
+            .unwrap();
+
+        let listed = repository.list_active().await.unwrap();
+        assert_eq!(
+            listed[0].oauth_granted_scopes.as_deref(),
+            Some("mail calendar")
+        );
+        assert_eq!(listed[0].permission_hint_dismissed, "rules contacts_write");
+        assert!(matches!(
+            repository.dismiss_permission_hint("missing", &[]).await,
+            Err(AccountError::NotFound)
+        ));
     }
 
     #[tokio::test]

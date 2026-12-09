@@ -227,6 +227,7 @@ where
         };
         let now = chrono::Utc::now().to_rfc3339();
         let mut recorded = None;
+        let mut grants_changed = false;
         match &result {
             Ok(_) => {
                 let stored = match &updated {
@@ -245,6 +246,12 @@ where
                 .execute(&mut *tx)
                 .await
                 .map_err(|err| SyncError::Transient(err.to_string()))?;
+                if let Some(updated) = &updated {
+                    grants_changed =
+                        crate::db::accounts::record_granted_scopes(&mut tx, account_id, updated)
+                            .await
+                            .map_err(|err| SyncError::Transient(err.to_string()))?;
+                }
             }
             // A rejection already on record keeps its first occurrence and is
             // not announced again.
@@ -271,6 +278,9 @@ where
             .await
             .map_err(|err| SyncError::Transient(err.to_string()))?;
         *recorded_error = recorded;
+        if grants_changed {
+            let _ = crate::events::GRANTS_CHANGED.send(account_id.to_string());
+        }
         return result.map(|_| {
             updated
                 .map(AccountConfig::from_plaintext)
@@ -518,12 +528,46 @@ mod tests {
         let oauth = load_stored_oauth(&result).unwrap();
         assert_eq!(oauth.refresh_token.as_deref(), Some("rotated-refresh"));
         assert_eq!(oauth.scope.as_deref(), Some("old-scope"));
+        // An account connected before the plain copy existed gets it here.
+        let scopes: Option<String> =
+            sqlx::query_scalar("SELECT oauth_granted_scopes FROM accounts")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scopes.as_deref(), Some("old-scope"));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&result).unwrap()["setting"],
             "old"
         );
         assert_eq!(stored(&pool).await, result.as_str());
         assert!(fresh_account_config(&pool, "account").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_announces_changed_scopes_once() {
+        let pool = fixture().await;
+        let id = "grants-announced";
+        sqlx::query("INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+            VALUES (?, 'Grants', 'grants@example.test', 'gmail', ?, 'encrypted-in-config', '2026-01-01', '2026-01-01')")
+            .bind(id)
+            .bind(encrypt_account_config(id, &config("old", false)).unwrap())
+            .execute(&pool).await.unwrap();
+        let mut announced = crate::events::GRANTS_CHANGED.subscribe();
+        let mut count = || {
+            let mut count = 0;
+            while let Ok(account) = announced.try_recv() {
+                count += usize::from(account == id);
+            }
+            count
+        };
+        for expected in [1, 0] {
+            fresh_account_config_with(&pool, id, None, |_, config| async move {
+                Ok(Some(refreshed(&config)))
+            })
+            .await
+            .unwrap();
+            assert_eq!(count(), expected);
+        }
     }
 
     #[tokio::test]

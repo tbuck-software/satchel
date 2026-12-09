@@ -22,6 +22,9 @@ import {
   backendCommandsAvailable,
   backendTakePendingOpenWith,
   backendTakePendingNotificationThread,
+  backendPendingPermissionStep,
+  backendListOpenOauthFlows,
+  backendFinishPermissionStep,
   type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
@@ -723,6 +726,14 @@ export function useAppBootstrap(): void {
         })),
       },
       {
+        // A token refresh came back with different permissions.
+        name: 'account:permissions-changed',
+        register: () => listen(
+          'account:permissions-changed',
+          bufferStartupEvent(async () => { await accountsStore.load(); }),
+        ),
+      },
+      {
         name: 'account:auth-required',
         register: () => listen<{ account_id: string; error?: string }>(
           'account:auth-required',
@@ -765,6 +776,17 @@ export function useAppBootstrap(): void {
       connectionStore.reportBackendError('threads', error);
     });
     void notificationRestore;
+    // Asked before the wizard can consume it, on every start. `null`: the lookup failed,
+    // which says nothing about whether something is waiting.
+    const wizardRecovery = (async () => {
+      const firstRun = !settingsStore.onboardingComplete;
+      const [step, flows] = await Promise.all([
+        backendPendingPermissionStep(),
+        // A first sign-in still open has its placeholder account but no optional step yet.
+        firstRun ? backendListOpenOauthFlows() : Promise.resolve([]),
+      ]);
+      return { step, signingIn: flows.some((flow) => !flow.permission_step) };
+    })().catch(() => null);
 
     if (backendSupportsNativeCommands()) {
       registerMobileLifecycleListeners();
@@ -796,8 +818,23 @@ export function useAppBootstrap(): void {
         loadPublicSuffixTable(),
       ]);
     });
-    if (!settingsStore.onboardingComplete && accountsStore.accounts.length > 0) {
-      settingsStore.completeOnboarding();
+    const recovery = await wizardRecovery;
+    if (bootstrapDisposed) return;
+    if (recovery) {
+      const stepAccount = recovery.step
+        && accountsStore.accounts.some((account) => account.id === recovery.step?.account_id);
+      // Its account is gone: nothing to show, and the record must not wait forever.
+      if (recovery.step && !stepAccount) {
+        void backendFinishPermissionStep(recovery.step.account_id, recovery.step.state).catch(() => undefined);
+      }
+      if (!settingsStore.onboardingComplete) {
+        if (accountsStore.accounts.length > 0 && !stepAccount && !recovery.signingIn) {
+          settingsStore.completeOnboarding();
+        }
+      } else if (stepAccount && !ui.accountSetupOpen) {
+        // The wizard finds its consent again and shows that step.
+        ui.openAccountSetup();
+      }
     }
     // Initialise auxiliary stores in parallel; failures are non-fatal.
     await Promise.allSettled([

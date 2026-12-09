@@ -24,4 +24,12 @@ export type AccountDto = {
      * A `data:` URL the user chose for the account, at most 128px.
      */
     avatar: string | null;
+    /**
+     * OAuth scopes the provider granted; `null` until a sign-in or token refresh.
+     */
+    oauth_scopes: Array<string> | null;
+    /**
+     * Optional permissions whose hint was dismissed.
+     */
+    dismissed_permissions: Array<string>;
 };

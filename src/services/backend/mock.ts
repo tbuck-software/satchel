@@ -931,6 +931,8 @@ function accountDto(account: Account) {
     last_sync_error_at: account.lastSyncErrorAt ?? null,
     sync_progress_json: account.syncProgressJson ?? null,
     avatar: account.avatar ?? null,
+    oauth_scopes: oauthScopes.get(account.id) ?? null,
+    dismissed_permissions: dismissedPermissions.get(account.id) ?? [],
   };
 }
 
@@ -1548,7 +1550,26 @@ const googleContactsWriteScope = 'https://www.googleapis.com/auth/contacts';
 const googleRulesScope = 'https://www.googleapis.com/auth/gmail.settings.basic';
 const outlookRulesScope = 'https://graph.microsoft.com/MailboxSettings.ReadWrite';
 const oauthScopes = new Map<string, string[]>();
-const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
+const oauthFlows = new Map<string, { accountId: string; scopes: string[]; offered: string[] }>();
+/** Flows a newer attempt for the same account replaced. */
+const supersededFlows = new Set<string>();
+/** The setup wizard's optional consents, kept until acknowledged (`finish_permission_step`). */
+const permissionSteps = new Map<string, { state: string; account_id: string; selected: string[]; offered: string[] }>();
+const dismissedPermissions = new Map<string, string[]>();
+const googleContactsReadScope = 'https://www.googleapis.com/auth/contacts.readonly';
+const googlePurposeScopes: Record<string, string[]> = {
+  contacts: [googleContactsReadScope],
+  contacts_write: [googleContactsReadScope, googleContactsWriteScope],
+  calendar: [googleCalendarReadScope],
+  calendar_write: [googleCalendarReadScope, googleCalendarWriteScope],
+  rules: [googleRulesScope],
+};
+const outlookPurposeScopes: Record<string, string[]> = {
+  contacts_write: [outlookContactsWriteScope],
+  calendar: [outlookCalendarScope],
+  calendar_write: [outlookCalendarScope],
+  rules: [outlookRulesScope],
+};
 function defaultScopes(accountId: string): string[] {
   const account = accounts.find((item) => item.id === accountId);
   return account?.provider === 'outlook' ? outlookMailScopes : [googleMailScope];
@@ -1957,26 +1978,38 @@ const handlers: Record<string, Handler> = {
   },
   oauth_status: (payload) => oauthStatus(String(payload.accountId)),
   start_oauth_flow: (payload) => {
-    const input = payload.input as { account_id: string; purpose?: string | null };
+    const input = payload.input as {
+      account_id: string; purpose?: string | null; purposes?: string[] | null; offered?: string[] | null;
+      wizard_step?: boolean | null;
+    };
     const scopes = [...(oauthScopes.get(input.account_id) ?? defaultScopes(input.account_id))];
     const outlook = accounts.find((account) => account.id === input.account_id)?.provider === 'outlook';
-    // Outlook's sign-in already covers contacts; the real command refuses it.
-    if (outlook && input.purpose === 'contacts') throw new Error('backend.errors.oauthConfigurationInvalid');
-    // Outlook's calendar grant is read and write at once; only Google splits them.
-    if (outlook && input.purpose === 'calendar_write') throw new Error('backend.errors.oauthConfigurationInvalid');
-    const optional = input.purpose === 'calendar'
-      ? (outlook ? outlookCalendarScope : googleCalendarReadScope)
-      : input.purpose === 'calendar_write' ? googleCalendarWriteScope
-      : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly'
-        : input.purpose === 'contacts_write' ? (outlook ? outlookContactsWriteScope : googleContactsWriteScope)
-        : input.purpose === 'rules' ? (outlook ? outlookRulesScope : googleRulesScope) : null;
-    if (optional && !scopes.includes(optional)) scopes.push(optional);
-    // Google's write consent also keeps the read grant the mirror needs.
-    if (!outlook && input.purpose === 'calendar_write' && !scopes.includes(googleCalendarReadScope)) {
-      scopes.push(googleCalendarReadScope);
+    const set = input.purposes ?? [];
+    const wanted = input.purpose ? [input.purpose, ...set] : set;
+    // `requested_purposes`: Outlook's sign-in reads contacts already, and a set takes no required purpose.
+    if ((outlook && wanted.includes('contacts')) || (set.length && input.purpose && input.purpose !== 'mail')) {
+      throw new Error('backend.errors.oauthConfigurationInvalid');
+    }
+    // `?mockDeclinePermission=rules` unticks that box on the provider's consent screen.
+    const declined = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search)
+      .get('mockDeclinePermission')?.split(',') ?? [];
+    for (const purpose of wanted.filter((entry) => !set.length || !declined.includes(entry))) {
+      for (const scope of (outlook ? outlookPurposeScopes : googlePurposeScopes)[purpose] ?? []) {
+        if (!scopes.includes(scope)) scopes.push(scope);
+      }
     }
     const state = `flow-${oauthFlows.size + 1}`;
-    oauthFlows.set(state, { accountId: input.account_id, scopes });
+    const offered = set.length ? [...new Set([...(input.offered ?? []), ...set])] : [];
+    // A newer attempt replaces the open ones of its account, and their wizard step.
+    for (const [older, flow] of oauthFlows) {
+      if (flow.accountId !== input.account_id) continue;
+      supersededFlows.add(older);
+      permissionSteps.delete(older);
+    }
+    oauthFlows.set(state, { accountId: input.account_id, scopes, offered });
+    if (input.wizard_step && set.length) {
+      permissionSteps.set(state, { state, account_id: input.account_id, selected: [...set], offered });
+    }
     return { state, authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
       expires_at: new Date(Date.now() + 900_000).toISOString(), browser_opened: true, browser_error: null };
   },
@@ -1984,7 +2017,14 @@ const handlers: Record<string, Handler> = {
     const input = payload.input as { state: string };
     const flow = oauthFlows.get(input.state);
     if (!flow) return { status: 'failed', result: null, error: 'backend.errors.oauthFlowNotFound' };
+    if (supersededFlows.has(input.state)) {
+      return { status: 'failed', result: null, error: 'backend.errors.oauthFlowSuperseded' };
+    }
     oauthScopes.set(flow.accountId, flow.scopes);
+    const provider = accounts.find((account) => account.id === flow.accountId)?.provider;
+    const needed = provider === 'outlook' ? outlookPurposeScopes : googlePurposeScopes;
+    const left = flow.offered.filter((purpose) => !needed[purpose]?.every((scope) => flow.scopes.includes(scope)));
+    dismissedPermissions.set(flow.accountId, [...new Set([...(dismissedPermissions.get(flow.accountId) ?? []), ...left])]);
     mockResumeApiRules(flow.accountId);
     return { status: 'completed', result: oauthStatus(flow.accountId), error: null };
   },
@@ -2090,6 +2130,50 @@ const handlers: Record<string, Handler> = {
   acknowledge_app_update_flush: () => null,
   /* --- accounts ------------------------------------------------------- */
   list_accounts: () => accounts.map(accountDto),
+  add_account: ({ input }) => {
+    const next = input as { display_name: string; label: string | null; email: string; provider: Account['provider'] };
+    const account: Account = {
+      id: nextId('acc'), displayName: next.label ?? next.display_name, label: next.label,
+      senderName: next.display_name, email: next.email, provider: next.provider, kind: 'email', color: '#4cd68a',
+    };
+    accounts.push(account);
+    return accountDto(account);
+  },
+  deactivate_account: ({ accountId }) => {
+    const index = accounts.findIndex((account) => account.id === accountId);
+    if (index >= 0) accounts.splice(index, 1);
+  },
+  dismiss_permission_hint: ({ accountId, purposes }) => {
+    const id = String(accountId);
+    if (!accounts.some((account) => account.id === id)) throw new Error('backend.errors.accountNotFound');
+    dismissedPermissions.set(id, [...new Set([...(dismissedPermissions.get(id) ?? []), ...(purposes as string[])])]);
+  },
+  // The mock completes a flow on its first poll, so none is ever left open.
+  list_open_oauth_flows: () => [],
+  pending_permission_step: () => [...permissionSteps.values()].at(-1) ?? null,
+  finish_permission_step: (payload) => {
+    const step = permissionSteps.get(String(payload.state));
+    if (step && step.account_id === payload.accountId) permissionSteps.delete(step.state);
+  },
+  discover_account: ({ input }) => {
+    const { email } = input as { email: string };
+    const domain = email.split('@')[1] ?? '';
+    return {
+      ready: true, username: email, config: {}, warnings: [],
+      services: [['mail', `imap.${domain}`, 993], ['smtp', `smtp.${domain}`, 587]].map(([kind, host, port]) => ({
+        kind, status: 'connected', label: `onboarding.services.${kind}`, host, port, security: null, collections: null,
+      })),
+    };
+  },
+  upsert_signature: ({ input }) => {
+    const next = input as Omit<BackendSignature, 'id' | 'assets' | 'is_default'> & { id: string | null; is_default: boolean };
+    const signature: BackendSignature = { ...next, id: next.id ?? nextId('sig'), assets: [],
+      is_default: next.is_default ? 1 : 0, created_at: '', updated_at: '' };
+    const index = signatures.findIndex((item) => item.id === signature.id);
+    if (index >= 0) signatures[index] = signature;
+    else signatures.push(signature);
+    return signature;
+  },
   // Like the Rust query: removed accounts take their quota with them.
   list_account_quotas: () => accounts.flatMap(account => {
     const quota = quotas.get(account.id);

@@ -174,4 +174,8 @@ export interface Account {
   lastSyncError?: string | null;
   lastSyncErrorAt?: string | null;
   syncProgressJson?: string | null;
+  /** Scopes the provider granted; absent until a sign-in or token refresh recorded them. */
+  oauthScopes?: string[] | null;
+  /** Optional permissions whose hint was dismissed. */
+  dismissedPermissions?: string[];
 }

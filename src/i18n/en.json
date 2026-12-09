@@ -124,6 +124,7 @@
       "importing": "Older mail {percent}",
       "more": "+{count}",
       "offline": "Offline",
+      "permissions": "New permissions",
       "review": "{count} to review",
       "signIn": "Sign-in needed",
       "syncFailed": "Sync failed",
@@ -439,11 +440,13 @@
       "oauthCredentialAccessFailed": "The protected sign-in state could not be accessed. Please start again.",
       "oauthFlowInvalid": "The saved sign-in state is invalid. Please start again.",
       "oauthFlowNotFound": "The sign-in has expired or was already completed. Please start again.",
+      "oauthFlowSuperseded": "A newer sign-in for this account replaced this one, so nothing was changed. Use the newest browser window.",
       "oauthIdentityMismatch": "The signed-in address does not match the selected account.",
       "oauthIdentityMissing": "The provider did not return an email address for this account.",
-      "oauthMailPermissionRequired": "Gmail access was not granted. Please connect again and allow mail access. Your existing account has not been changed.",
+      "oauthMailPermissionRequired": "Mail access was not fully granted. Please connect again and allow reading and sending mail. Your existing account has not been changed.",
       "oauthPersistenceFailed": "The sign-in state could not be saved. Please try again.",
       "oauthProviderRequestFailed": "The provider could not complete the sign-in. Please try again.",
+      "oauthRefreshTokenMissing": "The provider did not return a lasting sign-in, so nothing was changed. Renew this account's sign-in first, then try again.",
       "oauthReloadRequired": "The account's sign-in changed while this was in progress. Please try again.",
       "oauthRulesPermissionRequired": "The permission to manage server rules was not granted. Allow it to run rules on the provider's server.",
       "oauthUrlRejected": "Satchel refused an unexpected sign-in address.",
@@ -2547,6 +2550,7 @@
       "account": "Account",
       "connection": "Connection",
       "done": "Done",
+      "permissions": "Also connect",
       "preferences": "How you work"
     },
     "stepsLabel": "Setup steps",
@@ -2648,6 +2652,43 @@
     "unverifiedSentCopyDiscardBody": "Satchel keeps its own copy of this email either way. Discarding only stops the attempt to file a copy in your provider's Sent folder. Discard only if you have seen the email in the Sent folder in webmail.",
     "unverifiedSentCopyDiscardTitle": "Already in Sent? Discard this entry",
     "unverifiedSentCopyHint": "Satchel could not confirm that this sent email is in your provider's Sent folder. Check the Sent folder in webmail: if it is there, discard this entry. If not, file it again. Filing again may create a duplicate if the first copy did arrive."
+  },
+  "permissions": {
+    "hint": {
+      "declined": "Not granted: {features}. You can allow it later in Settings.",
+      "detail": "{email}: {features}",
+      "grant": "Grant",
+      "notNow": "Not now",
+      "title": "New features need more permissions",
+      "waiting": "Waiting for sign-in…"
+    },
+    "offer": {
+      "calendar": {
+        "editTitle": "Calendar editing",
+        "hint": "See your events, create and change them, and answer invitations.",
+        "title": "Calendar"
+      },
+      "contacts": {
+        "editTitle": "Contact editing",
+        "hint": "Use your contacts' details and edit them in Satchel.",
+        "title": "Contacts"
+      },
+      "rules": {
+        "editTitle": "Server rules",
+        "hint": "Run rules on the provider's server, even while Satchel is closed. You turn them on per account later.",
+        "title": "Server rules"
+      }
+    },
+    "step": {
+      "connect": "Connect",
+      "continue": "Continue",
+      "copy": "Optional. Mail works without any of these, and you can allow them later in Settings.",
+      "declined": "Not granted",
+      "granted": "Connected",
+      "later": "You can allow it later in Settings.",
+      "skip": "Skip",
+      "waiting": "Complete sign-in in your browser…"
+    }
   },
   "search": {
     "accountScope": "Account: {account}",
