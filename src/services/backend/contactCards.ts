@@ -42,6 +42,8 @@ export async function backendSaveContactCard(input: {
   changed?: string[] | null;
   /** An edit: the revision the editor opened on, so a card that moved on becomes a conflict. */
   baseRevision?: number | null;
+  /** An edit: the server version the editor opened on; a settled write moves only this. */
+  baseEtag?: string | null;
 }): Promise<BackendContactCard> {
   return invoke<BackendContactCard>('save_contact_card', {
     input: {
@@ -50,6 +52,7 @@ export async function backendSaveContactCard(input: {
       fields: input.fields,
       changed: input.changed ?? null,
       base_revision: input.baseRevision ?? null,
+      base_etag: input.baseEtag ?? null,
     },
   });
 }

@@ -2,7 +2,11 @@
 //! server at once rather than through the queue, so a group only ever exists
 //! here as the server has it. Membership is part of the card (`writeback`).
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
 use sqlx::SqlitePool;
+use tokio::sync::OwnedMutexGuard;
 
 use super::remote::{GoogleClient, RemoteError};
 use super::writeback::Session;
@@ -11,10 +15,24 @@ use crate::db::contact_groups::{self as store, ContactGroup};
 
 const NAME_KEY: &str = "backend.errors.contactGroupName";
 const MISSING_KEY: &str = "backend.errors.contactGroupMissing";
-const READ_ONLY_KEY: &str = "backend.errors.contactGroupReadOnly";
+pub(super) const READ_ONLY_KEY: &str = "backend.errors.contactGroupReadOnly";
 /// The name is taken, or the group changed on the server meanwhile.
 const CONFLICT_KEY: &str = "backend.errors.contactGroupConflict";
 const FAILED_KEY: &str = "backend.errors.contactGroupFailed";
+
+/// Held across a request and the write of its answer, so a listing that began
+/// before a change is never stored after it.
+async fn turn(account_id: &str) -> OwnedMutexGuard<()> {
+    static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let turn = TURNS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(account_id.to_owned())
+        .or_default()
+        .clone();
+    turn.lock_owned().await
+}
 
 fn google<'a>(
     session: &'a Session,
@@ -77,13 +95,24 @@ async fn stored(
         .ok_or(CardError::Group(MISSING_KEY))
 }
 
-/// Read the groups again after a refusal, so the next try is made on what the
-/// server holds now.
+/// Replace the stored groups with the server's. A failure keeps what is there.
+pub(super) async fn refresh(pool: &SqlitePool, server: &GoogleClient<'_>, account_id: &str) {
+    let _turn = turn(account_id).await;
+    relist(pool, server, account_id).await;
+}
+
+/// `refresh` for a caller that has the account's turn: after a refusal, the
+/// next try is made on what the server holds now.
 async fn relist(pool: &SqlitePool, server: &GoogleClient<'_>, account_id: &str) {
-    if let Ok(groups) = server.list_groups().await {
-        if let Err(error) = store::replace(pool, account_id, &groups).await {
-            tracing::warn!(error = ?error, "contact group refresh failed");
+    let stored = match server.list_groups().await {
+        Ok(groups) => store::replace(pool, account_id, &groups).await,
+        Err(error) => {
+            tracing::warn!(error = ?error, account_id, "contact group refresh failed");
+            return;
         }
+    };
+    if let Err(error) = stored {
+        tracing::warn!(error = ?error, account_id, "contact group persistence failed");
     }
 }
 
@@ -96,6 +125,7 @@ pub async fn create_group(
 ) -> Result<ContactGroup, CardError> {
     let name = clean_name(name)?;
     let server = google(session, client)?;
+    let _turn = turn(account_id).await;
     let group = match server.create_group(name).await {
         Ok(group) => group,
         Err(error) => {
@@ -118,6 +148,7 @@ pub async fn rename_group(
     name: &str,
 ) -> Result<ContactGroup, CardError> {
     let name = clean_name(name)?;
+    let _turn = turn(account_id).await;
     let group = user_group(pool, account_id, resource_name).await?;
     let server = google(session, client)?;
     let renamed = match server
@@ -144,6 +175,7 @@ pub async fn delete_group(
     account_id: &str,
     resource_name: &str,
 ) -> Result<(), CardError> {
+    let _turn = turn(account_id).await;
     let group = user_group(pool, account_id, resource_name).await?;
     let server = google(session, client)?;
     match server.delete_group(&group.resource_name).await {

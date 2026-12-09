@@ -11,6 +11,10 @@ export type ContactCardDto = {
      */
     revision: number;
     /**
+     * The server's version of the card; sent back with the save like `revision`.
+     */
+    etag?: string | null;
+    /**
      * local | synced | pending | conflict | failed
      */
     sync_state: string;

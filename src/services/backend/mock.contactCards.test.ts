@@ -78,6 +78,11 @@ describe('mock contact cards', () => {
     });
     expect(card.fields.groups).toEqual([made.resource_name]);
 
+    // Google's own groups cannot be put on a card.
+    await expect(save(sendCommand, {
+      id: card.id, account_id: accountId, fields: fields({ groups: [made.resource_name, 'contactGroups/starred'] }),
+    })).rejects.toThrow('backend.errors.contactGroupReadOnly');
+
     await sendCommand('delete_contact_group', { accountId, resourceName: made.resource_name });
     const after = (await sendCommand<BackendContactCard[]>('list_contact_cards')).find((item) => item.id === card.id)!;
     expect(after.fields.groups).toEqual([]);

@@ -180,18 +180,7 @@ pub async fn pull_oauth_account(
                 base: &endpoints.google,
             };
             // The names behind the cards' groups; the cards do not wait for them.
-            match google.list_groups().await {
-                Ok(groups) => {
-                    if let Err(error) =
-                        crate::db::contact_groups::replace(pool, account_id, &groups).await
-                    {
-                        tracing::warn!(error = ?error, account_id, "contact group persistence failed");
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(error = ?error, account_id, "contact group refresh failed")
-                }
-            }
+            super::groups::refresh(pool, &google, account_id).await;
             (CardProvider::Google, google.list().await)
         }
         OAuthProvider::Outlook => {

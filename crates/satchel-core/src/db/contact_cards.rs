@@ -708,7 +708,7 @@ pub async fn set_server_names(
     fields.display_name = names.display_name.clone();
     fields.given_name = names.given_name.clone();
     fields.family_name = names.family_name.clone();
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE contact_cards SET display_name = ?, given_name = ?, family_name = ?, base_json = ?
          WHERE id = ? AND revision = ? AND sync_state = 'synced'",
     )
@@ -719,7 +719,12 @@ pub async fn set_server_names(
     .bind(id)
     .bind(sent_revision)
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected();
+    // A card that moved on keeps its own addresses and names.
+    if updated == 0 {
+        return Ok(());
+    }
     link_contacts(conn, id, &fields, false, &[], named.as_deref()).await
 }
 
@@ -1092,6 +1097,20 @@ pub async fn rebase_on_conflict(conn: &mut SqliteConnection, id: &str) -> Result
     .bind(id)
     .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+/// Replace a card's memberships without it counting as an edit of its own.
+pub async fn set_groups(
+    conn: &mut SqliteConnection,
+    id: &str,
+    groups: &[String],
+) -> Result<(), CardError> {
+    sqlx::query("UPDATE contact_cards SET contact_groups = ? WHERE id = ?")
+        .bind(json_or_null(&groups))
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 

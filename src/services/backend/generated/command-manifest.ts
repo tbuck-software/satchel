@@ -4307,6 +4307,15 @@ export default {
                         }
                     }
                 },
+                "base_etag": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "base_revision": {
                     "required": false,
                     "shape": {

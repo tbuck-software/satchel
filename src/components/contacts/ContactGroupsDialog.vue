@@ -143,6 +143,8 @@ async function remove(group: BackendContactGroup) {
 
 <style scoped>
 .groups {
+  min-height: 0;
+  overflow-y: auto;
   display: grid;
   gap: var(--space-md);
   padding: var(--space-lg);

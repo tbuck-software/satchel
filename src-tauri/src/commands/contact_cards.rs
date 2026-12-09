@@ -28,6 +28,8 @@ pub struct ContactCardDto {
     /// What an edit opened on: sent back with the save so a card that moved on
     /// meanwhile becomes a conflict instead of being overwritten.
     pub revision: i64,
+    /// The server's version of the card; sent back with the save like `revision`.
+    pub etag: Option<String>,
     /// local | synced | pending | conflict | failed
     pub sync_state: String,
     pub sync_error: Option<String>,
@@ -49,6 +51,7 @@ impl From<ContactCard> for ContactCardDto {
             provider: card.provider,
             fields: card.fields,
             revision: card.revision,
+            etag: card.etag,
             sync_state: card.sync_state,
             sync_error: card.sync_error,
             conflict: card.conflict,
@@ -80,6 +83,9 @@ pub struct SaveContactCardInput {
     /// An edit: the revision the editor opened on.
     #[serde(default)]
     pub base_revision: Option<i64>,
+    /// An edit: the etag the editor opened on.
+    #[serde(default)]
+    pub base_etag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -237,7 +243,10 @@ pub async fn save_contact_card(
             account_id: input.account_id,
             fields: input.fields,
             changed: input.changed,
-            base: input.base_revision.map(|revision| SaveBase { revision }),
+            base: input.base_revision.map(|revision| SaveBase {
+                revision,
+                etag: input.base_etag,
+            }),
             ..Default::default()
         },
     )

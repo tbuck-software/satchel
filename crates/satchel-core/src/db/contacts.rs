@@ -133,6 +133,9 @@ impl From<sqlx::Error> for ContactError {
 }
 
 /// Upsert clause for the name: a row a card owns is named by the card alone.
+/// Mail only fills a missing name, and never on an address a card owns.
+const NAME_FROM_MAIL: &str = "display_name = CASE WHEN contacts.card_id IS NULL THEN COALESCE(contacts.display_name, excluded.display_name) ELSE contacts.display_name END";
+
 const NAME_ON_CONFLICT: &str = "display_name = CASE WHEN contacts.card_id IS NULL THEN COALESCE(excluded.display_name, contacts.display_name) ELSE contacts.display_name END";
 
 const CONTACT_SELECT: &str = "SELECT id, email, display_name, avatar_url, avatar_source, avatar_locked, avatar_updated_at, frequency, last_contacted, notes, card_id, created_at, updated_at FROM contacts";
@@ -334,15 +337,15 @@ impl<'a> ContactRepository<'a> {
         let id = format!("contact-{}", uuid::Uuid::new_v4());
         let display_name = display_name.and_then(clean_mailbox_display_name);
 
-        sqlx::query(
+        sqlx::query(&format!(
             "INSERT INTO contacts (id, email, display_name, avatar_url, frequency, last_contacted, notes, created_at, updated_at)
              VALUES (?, ?, ?, NULL, 1, ?, NULL, ?, ?)
              ON CONFLICT(email) DO UPDATE SET
-                display_name = COALESCE(contacts.display_name, excluded.display_name),
+                {NAME_FROM_MAIL},
                 frequency = contacts.frequency + 1,
                 last_contacted = excluded.last_contacted,
                 updated_at = excluded.updated_at",
-        )
+        ))
         .bind(id)
         .bind(email)
         .bind(display_name.as_deref())
@@ -532,7 +535,7 @@ pub async fn touch_contacts_tx(
                 .push_bind(&now)
                 .push_bind(&now);
         });
-        query.push(" ON CONFLICT(email) DO UPDATE SET display_name = COALESCE(contacts.display_name, excluded.display_name), frequency = contacts.frequency + excluded.frequency, last_contacted = excluded.last_contacted, updated_at = excluded.updated_at");
+        query.push(format!(" ON CONFLICT(email) DO UPDATE SET {NAME_FROM_MAIL}, frequency = contacts.frequency + excluded.frequency, last_contacted = excluded.last_contacted, updated_at = excluded.updated_at"));
         query.build().execute(&mut **tx).await?;
     }
     Ok(())

@@ -82,7 +82,7 @@ describe('ContactEditorDialog', () => {
     const store = useContactCardsStore();
     store.save = harness.save;
     store.cards = [{
-      id: 'card-9', provider: 'local', account_id: null, revision: 3, sync_state: 'local', sync_error: null, conflict: null, deleting: false,
+      id: 'card-9', provider: 'local', account_id: null, revision: 3, etag: 'e1', sync_state: 'local', sync_error: null, conflict: null, deleting: false,
       created_at: '', updated_at: '',
       fields: {
         display_name: 'Pat', given_name: null, family_name: null, organization: 'Initech', job_title: null,
@@ -99,12 +99,12 @@ describe('ContactEditorDialog', () => {
     await flushPromises();
     // Only what the user changed is sent, with the revision the form opened on.
     expect(harness.save.mock.calls[0]![0]).toMatchObject({
-      id: 'card-9', changed: ['display_name'], baseRevision: 3,
+      id: 'card-9', changed: ['display_name'], baseRevision: 3, baseEtag: 'e1',
       fields: { display_name: 'Pat Q', organization: 'Initech', categories: ['Team'], groups: [] },
     });
   });
 
-  function storeWith(provider: string, accountId: string | null) {
+  function storeWith(provider: string, accountId: string | null, groups: string[] = []) {
     setActivePinia(createPinia());
     const store = useContactCardsStore();
     store.save = harness.save;
@@ -114,7 +114,7 @@ describe('ContactEditorDialog', () => {
       fields: {
         display_name: 'Pat', given_name: null, family_name: null, organization: null, job_title: null,
         birthday: null, notes: 'server note', emails: [{ value: 'pat@example.test', kind: null, primary: true }],
-        phones: [], addresses: [], categories: ['Team'], groups: [],
+        phones: [], addresses: [], categories: ['Team'], groups,
       },
     }];
     return mount(ContactEditorDialog, { props: { cardId: 'card-p' }, global: { stubs: {
@@ -207,15 +207,15 @@ describe('ContactEditorDialog', () => {
   });
 
   it('ticks the own groups of a Google card and keeps the one Google manages', async () => {
-    const wrapper = storeWith('google', 'g1');
+    // The card is starred before the form opens.
+    const wrapper = storeWith('google', 'g1', ['contactGroups/starred']);
     const store = useContactCardsStore();
     store.groups = [
       { account_id: 'g1', resource_name: 'contactGroups/team', name: 'Team', system: false },
       { account_id: 'g1', resource_name: 'contactGroups/starred', name: 'Starred', system: true },
       { account_id: 'g2', resource_name: 'contactGroups/other', name: 'Elsewhere', system: false },
     ];
-    store.cards[0]!.fields.groups = ['contactGroups/starred'];
-    await wrapper.setProps({ cardId: 'card-p' });
+    await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain('Team');
     expect(wrapper.text()).not.toContain('Starred');
     expect(wrapper.text()).not.toContain('Elsewhere');
@@ -224,6 +224,6 @@ describe('ContactEditorDialog', () => {
     await flushPromises();
     const call = harness.save.mock.calls[0]![0];
     expect(call.changed).toContain('groups');
-    expect(call.fields.groups).toContain('contactGroups/team');
+    expect(call.fields.groups).toEqual(['contactGroups/starred', 'contactGroups/team']);
   });
 });

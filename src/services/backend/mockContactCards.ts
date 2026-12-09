@@ -92,6 +92,8 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
   let sequence = 0;
   /** Writes the fake queue has not answered yet, with the list reads they wait for. */
   const waiting = new Map<string, { op: 'upsert' | 'delete'; ticks: number }>();
+  /** Settled writes, each of which gives its card a new etag. */
+  let writes = 0;
   /** Cards whose one-off server answer (see the header) has been given. */
   const spent = new Set<string>();
   /** Each Google account's groups, made on first use. */
@@ -228,6 +230,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       card.conflict = serverCopy(card);
     } else {
       card.sync_state = 'synced';
+      card.etag = `mock-${++writes}`;
     }
   }
 
@@ -275,6 +278,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     fields: CardFields;
     changed?: string[] | null;
     base_revision?: number | null;
+    base_etag?: string | null;
   }): BackendContactCard {
     const existing = input.id ? find(input.id) : null;
     if (existing?.sync_state === 'conflict') throw new Error('backend.errors.contactConflictUnresolved');
@@ -304,15 +308,24 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       if (!destination.canWrite) throw new Error(WRITE_KEY);
       provider = destination.provider;
     }
-    const known = accountId && provider === 'google' ? groupsOf(accountId).map((group) => group.resource_name) : null;
-    fields.groups = known
-      ? fields.groups.filter((group) => known.includes(group) || existing?.fields.groups.includes(group))
-      : [];
+    // The user chooses among their own groups; Google's stay as the card holds them.
+    if (accountId && provider === 'google') {
+      const list = groupsOf(accountId);
+      const held = existing?.fields.groups ?? [];
+      const own = (name: string) => list.some((group) => group.resource_name === name && !group.system);
+      if (fields.groups.some((name) => !held.includes(name) && list.some((group) => group.resource_name === name && group.system))) {
+        throw new Error('backend.errors.contactGroupReadOnly');
+      }
+      fields.groups = [...new Set([...fields.groups.filter(own), ...held.filter((name) => !own(name))])].sort();
+    } else {
+      fields.groups = [];
+    }
     const card: BackendContactCard = existing ?? {
       id: `card-${++sequence}`, account_id: accountId, provider, fields, revision: 1, sync_state: 'local',
       sync_error: null, conflict: null, conflict_kind: null, deleting: false, created_at: now, updated_at: now,
     };
-    const stale = !!existing && !!accountId && input.base_revision != null && input.base_revision !== existing.revision;
+    const stale = !!existing && !!accountId && input.base_revision != null
+      && (input.base_revision !== existing.revision || (input.base_etag ?? null) !== (existing.etag ?? null));
     const before = structuredClone(card);
     const server = structuredClone(card.fields);
     card.fields = fields;

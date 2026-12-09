@@ -122,12 +122,28 @@ describe('mock contact cards queue', () => {
     list(); list();
     const opened = call<BackendContactCard>('get_contact_card', { id: card.id }) as unknown as { card: BackendContactCard };
     // Another edit lands first.
-    save('Pat B', { id: card.id, account_id: null, base_revision: opened.card.revision });
+    const base = { id: card.id, account_id: null, base_revision: opened.card.revision, base_etag: opened.card.etag };
+    save('Pat B', base);
     list(); list();
-    const stale = save('Pat C', { id: card.id, account_id: null, base_revision: opened.card.revision });
+    const stale = save('Pat C', base);
     expect(stale).toMatchObject({ sync_state: 'conflict', conflict_kind: 'changed' });
     expect(stale.fields.display_name).toBe('Pat C');
     expect(stale.conflict?.display_name).toBe('Pat B');
+  });
+
+  it('parks a form opened before a queued write settled, though the revision never moved', () => {
+    const { save, list, call, fields } = setup();
+    const card = save('Pat');
+    list(); list();
+    save('Pat B', { id: card.id });
+    // Opened while that write is still on its way.
+    const opened = call<{ card: BackendContactCard }>('get_contact_card', { id: card.id }).card;
+    list(); list();
+    const saved = save('ignored', {
+      id: card.id, fields: { ...fields('Pat B'), organization: 'Initech' }, changed: ['organization'],
+      base_revision: opened.revision, base_etag: opened.etag,
+    });
+    expect(saved).toMatchObject({ revision: opened.revision + 1, sync_state: 'conflict' });
   });
 
   it('applies only the changed groups to what the card holds now', () => {
@@ -136,7 +152,7 @@ describe('mock contact cards queue', () => {
     list(); list();
     const current = call<{ card: BackendContactCard }>('get_contact_card', { id: card.id }).card;
     const form = { ...fields('Old Name'), organization: 'Initech' };
-    const saved = save('ignored', { id: card.id, fields: form, changed: ['organization'], base_revision: current.revision });
+    const saved = save('ignored', { id: card.id, fields: form, changed: ['organization'], base_revision: current.revision, base_etag: current.etag });
     expect(saved.fields).toMatchObject({ display_name: 'Pat', organization: 'Initech' });
   });
 

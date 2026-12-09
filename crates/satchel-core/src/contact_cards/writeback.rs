@@ -72,7 +72,7 @@ pub struct SaveCard {
     pub uid: Option<String>,
     /// Import only: properties the model does not carry, kept for export.
     pub extra: Vec<String>,
-    /// An edit: the revision the editor opened on.
+    /// An edit: what the editor opened on.
     pub base: Option<SaveBase>,
     /// An edit: the groups the user changed. The others keep what the card
     /// holds now, so a stale form cannot overwrite what it never touched.
@@ -81,9 +81,10 @@ pub struct SaveCard {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveBase {
-    /// A pull that changed the card, or any other write, moves the revision;
-    /// our own write settling does not, so it never counts as a change under the editor.
+    /// Moves with a pull or a local edit, but not when a queued write settles.
     pub revision: i64,
+    /// Moves when a write settles, ours included.
+    pub etag: Option<String>,
 }
 
 /// `current` with the named groups taken from `edited`.
@@ -128,8 +129,9 @@ fn follow_name_parts(before: &CardFields, after: &mut CardFields) {
     }
 }
 
-/// Only Google cards have groups, and only ones the account has (or that the
-/// card was already in): a group deleted while the form was open is dropped.
+/// Only Google cards have groups. The user chooses among the account's own
+/// groups; Google's (and any not listed yet) stay as the card holds them. A
+/// group deleted while the form was open is dropped.
 async fn keep_known_groups(
     conn: &mut sqlx::SqliteConnection,
     google_account: Option<&str>,
@@ -140,15 +142,45 @@ async fn keep_known_groups(
         fields.groups.clear();
         return Ok(());
     };
-    let known: Vec<String> =
-        sqlx::query_scalar("SELECT resource_name FROM contact_groups WHERE account_id = ?")
+    let known = known_groups(conn, account).await?;
+    let held = current.map(|card| card.fields.groups.clone());
+    let held = held.unwrap_or_default();
+    let adds_system = fields
+        .groups
+        .iter()
+        .any(|group| !held.contains(group) && known.get(group).is_some_and(|system| *system));
+    if adds_system {
+        return Err(CardError::Group(super::groups::READ_ONLY_KEY));
+    }
+    fields.groups = groups_of(&known, &fields.groups, &held);
+    Ok(())
+}
+
+/// The account's groups and whether each is Google's own.
+async fn known_groups(
+    conn: &mut sqlx::SqliteConnection,
+    account: &str,
+) -> Result<std::collections::HashMap<String, bool>, CardError> {
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT resource_name, is_system FROM contact_groups WHERE account_id = ?")
             .bind(account)
             .fetch_all(conn)
             .await?;
-    fields.groups.retain(|group| {
-        known.contains(group) || current.is_some_and(|card| card.fields.groups.contains(group))
-    });
-    Ok(())
+    Ok(rows.into_iter().collect())
+}
+
+/// The user's own groups as `chosen` has them, every other one as `held` has.
+fn groups_of(
+    known: &std::collections::HashMap<String, bool>,
+    chosen: &[String],
+    held: &[String],
+) -> Vec<String> {
+    let own = |group: &&String| known.get(*group) == Some(&false);
+    let mut out: Vec<String> = chosen.iter().filter(own).cloned().collect();
+    out.extend(held.iter().filter(|group| !own(group)).cloned());
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Fails with the consent error when the account's sign-in may not write contacts.
@@ -231,7 +263,7 @@ async fn retire_failed_rows(
 
 /// Create or edit a card. A provider-backed card is queued for write-back in
 /// the same transaction; a local one stays on the device. An edit made on a
-/// base the card has moved on from (a pull, a settled write) is not merged: it
+/// base the card has moved on from (a pull, a settled write) is not sent: it
 /// parks the card as "changed on the server" and the user picks a side.
 pub async fn save_card(
     pool: &SqlitePool,
@@ -299,7 +331,7 @@ pub async fn save_card(
     validate_for_provider(provider, &fields).map_err(CardError::ProviderLimit)?;
 
     let stale = match (&current, &input.base) {
-        (Some(card), Some(base)) => base.revision != card.revision,
+        (Some(card), Some(base)) => base.revision != card.revision || base.etag != card.etag,
         _ => false,
     };
     let id = match current {
@@ -449,6 +481,11 @@ pub async fn resolve_conflict(
                 }
             } else {
                 store::rebase_on_conflict(&mut tx, id).await?;
+                if let (Some(account), Some(server)) = (&card.account_id, &card.conflict) {
+                    let known = known_groups(&mut tx, account).await?;
+                    let groups = groups_of(&known, &card.fields.groups, &server.groups);
+                    store::set_groups(&mut tx, id, &groups).await?;
+                }
             }
             store::set_pending(&mut tx, id).await?;
             let payload = if deleting {
@@ -1026,12 +1063,13 @@ async fn create_step(
     if !claimed {
         return Ok(Step::Again);
     }
+    drop(conn);
     match session
         .create(client, &card.fields, &key, href.as_deref())
         .await
     {
         Ok(written) => {
-            record_written(&mut conn, session, card, &written).await?;
+            record_written(pool, session, card, &written).await?;
             Ok(Step::Done)
         }
         // The resource name is taken: the earlier attempt did arrive.
@@ -1041,13 +1079,16 @@ async fn create_step(
             .map_err(sync_error)?
         {
             Some(found) => adopt(pool, card, &found).await,
-            None => Err(sync_error(RemoteError::Conflict)),
+            // Something else sits there: the create stays unresolved.
+            None => Err(SyncError::Permanent(CREATE_UNCERTAIN_KEY.into())),
         },
         // A timeout or a lost answer: the server may have made the card.
         Err(RemoteError::Transient(_)) => Err(SyncError::Permanent(CREATE_UNCERTAIN_KEY.into())),
         // Refused outright: nothing was created, so a later send is a first one.
         Err(error) => {
-            let _ = store::release_create(&mut conn, &card.id).await;
+            if let Ok(mut conn) = pool.acquire().await {
+                let _ = store::release_create(&mut conn, &card.id).await;
+            }
             Err(sync_error(error))
         }
     }
@@ -1055,13 +1096,15 @@ async fn create_step(
 
 /// The write reached the server: record it, with the name Google made of it.
 async fn record_written(
-    conn: &mut sqlx::SqliteConnection,
+    pool: &SqlitePool,
     session: &Session,
     card: &ContactCard,
     written: &Written,
 ) -> SyncResult<()> {
+    // One write transaction: no edit can land between these steps.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
     let matched = store::mark_synced(
-        conn,
+        &mut tx,
         &card.id,
         card.revision,
         &written.remote_id,
@@ -1080,11 +1123,11 @@ async fn record_written(
         _ => None,
     };
     if let (true, Some(names)) = (matched, composed) {
-        store::set_server_names(conn, &card.id, card.revision, &names)
+        store::set_server_names(&mut tx, &card.id, card.revision, &names)
             .await
             .map_err(card_error)?;
     }
-    Ok(())
+    tx.commit().await.map_err(db_error)
 }
 
 /// The server holds this card already; continue as an edit of what it holds,
@@ -1121,7 +1164,7 @@ async fn update_step(
     let etag = card.etag.clone().filter(|etag| !etag.trim().is_empty());
     let (Some(etag), Some(raw)) = (etag, card.remote_raw.clone()) else {
         // Nothing to precondition on: read the server's copy before writing.
-        return refetch(pool, session, client, card, remote_id).await;
+        return refetch(pool, session, client, card, remote_id, Refetch::NoEtag).await;
     };
     let base = card.base.clone().unwrap_or_default();
     match session
@@ -1129,11 +1172,12 @@ async fn update_step(
         .await
     {
         Ok(written) => {
-            let mut conn = pool.acquire().await.map_err(db_error)?;
-            record_written(&mut conn, session, card, &written).await?;
+            record_written(pool, session, card, &written).await?;
             Ok(Step::Done)
         }
-        Err(RemoteError::Conflict) => refetch(pool, session, client, card, remote_id).await,
+        Err(RemoteError::Conflict) => {
+            refetch(pool, session, client, card, remote_id, Refetch::Refused).await
+        }
         // Gone on the server: whether to bring it back is the user's decision.
         Err(RemoteError::NotFound) => settle(pool, card, Settled::ServerGone).await,
         Err(error) => Err(sync_error(error)),
@@ -1191,15 +1235,23 @@ fn remote_parts(remote: &RemoteCard) -> (&CardFields, Option<&str>, Option<&str>
     )
 }
 
-/// The server refused the etag (or there was none): read its copy. If it is
-/// what the edit was made on, only the etag moved and the edit is sent against
-/// the new one; anything else is a conflict. Nothing is merged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refetch {
+    /// No etag is stored, so there is nothing to precondition on.
+    NoEtag,
+    /// The server refused the stored etag: its copy has changed.
+    Refused,
+}
+
+/// Read the server's copy. A refused etag is always a conflict. Without one, a
+/// copy that is what the edit was made on lets the edit be sent. Nothing is merged.
 async fn refetch(
     pool: &SqlitePool,
     session: &Session,
     client: &reqwest::Client,
     card: &ContactCard,
     remote_id: &str,
+    why: Refetch,
 ) -> SyncResult<Step> {
     let remote = match session.get(client, remote_id).await {
         Ok(remote) => remote,
@@ -1215,7 +1267,7 @@ async fn refetch(
     if card.provider == "google" && unread_groups && base.groups == card.fields.groups {
         base.groups = remote.fields.groups.clone();
     }
-    if base == remote.fields {
+    if why == Refetch::NoEtag && base == remote.fields {
         return match settle(pool, card, Settled::Rebased(&remote)).await? {
             Step::Done => Ok(Step::Again),
             step => Ok(step),

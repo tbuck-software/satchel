@@ -724,7 +724,8 @@ pub fn google_update_body(
     if mask.is_empty() {
         return None;
     }
-    if let Some(marker) = google_shown_marker(raw) {
+    // Moves the shown field into hidden data; a hidden value already there wins.
+    if let (Some(_), Some(marker)) = (google_shown_marker(raw), google_marker(raw)) {
         let others = |list: &str, key: &str| -> Vec<Value> {
             existing(list)
                 .iter()

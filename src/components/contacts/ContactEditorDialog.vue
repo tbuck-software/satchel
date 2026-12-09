@@ -42,8 +42,9 @@ function formFor(source: BackendContactCard | null): CardFields {
 const form = ref<CardFields>(formFor(card.value));
 const categoriesText = ref(form.value.categories.join(', '));
 const destination = ref<string>(card.value?.account_id ?? '');
-/** What the form was opened on: the revision to save against, and the values to tell what the user changed. */
+/** What the form was opened on: the version to save against, and the values to tell what the user changed. */
 let openedRevision: number | null = card.value?.revision ?? null;
+let openedEtag: string | null = card.value?.etag ?? null;
 let opened: CardFields = emptyCardFields();
 // A card opened by id before the list was read: fetch it, then fill the form.
 const loading = ref(!!props.cardId && !card.value);
@@ -56,6 +57,7 @@ onMounted(async () => {
     categoriesText.value = form.value.categories.join(', ');
     destination.value = found.account_id ?? '';
     openedRevision = found.revision;
+    openedEtag = found.etag ?? null;
     opened = toPayload();
   } else {
     missing.value = true;
@@ -187,6 +189,7 @@ async function save() {
       fields,
       changed,
       baseRevision: isNew.value ? null : openedRevision,
+      baseEtag: isNew.value ? null : openedEtag,
     });
     // The card moved on while this form was open: nothing was merged, the user picks a side.
     if (saved.sync_state === 'conflict') toast.warning(t('contacts.editor.changedMeanwhile'));
