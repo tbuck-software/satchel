@@ -163,21 +163,24 @@ pub(super) async fn save_edit(
         RecurrenceScope::Following => {
             ics_series::require_organizer(raw, &event.uid, &account.email)?;
             let suffix = uuid::Uuid::new_v4();
-            let (new_uid, new_id) = (format!("{suffix}@satchel.local"), format!("cal-{suffix}"));
+            let new_uid = format!("{suffix}@satchel.local");
             let halves = halves(plan, existing, raw, occurrence, &new_uid, &account.email)?;
             if event.source != "local" {
                 let remote = split::caldav::Plan::new(
                     account,
                     existing,
+                    raw,
                     halves.ended,
-                    Some((new_id.clone(), new_uid.clone(), halves.continuation)),
+                    Some((new_uid.clone(), halves.continuation)),
                 )?;
+                let new_id = remote.next.as_ref().map(|next| next.row_id.clone());
                 split::run(pool, event, Some(new_uid), SplitPlan::Caldav(remote)).await?;
                 return CalendarRepository::new(pool)
-                    .get_event(&account.id, &new_id)
+                    .get_event(&account.id, new_id.as_deref().unwrap_or(&event.id))
                     .await
                     .map_err(SaveError::RemoteCommittedLocalFailed);
             }
+            let new_id = format!("cal-{suffix}");
             let row = Row {
                 title: &halves.values.title,
                 description: halves.values.description.as_deref(),
@@ -352,7 +355,7 @@ pub(super) async fn delete(
             ics_series::require_organizer(raw, &event.uid, &account.email)?;
             let ended = ics_series::split_at(raw, &event.uid, "dropped", occurrence)?.ended;
             if event.source != "local" {
-                let remote = split::caldav::Plan::new(account, existing, ended, None)?;
+                let remote = split::caldav::Plan::new(account, existing, raw, ended, None)?;
                 split::run(pool, event, None, SplitPlan::Caldav(remote)).await?;
                 return Ok(true);
             }

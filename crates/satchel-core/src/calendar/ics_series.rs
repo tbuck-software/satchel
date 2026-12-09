@@ -553,11 +553,19 @@ fn ended_rule(rule: &str, spelling: &Spelling, at: DateTime<Utc>) -> Result<Stri
             .ok_or_else(unsupported)?
             .format("%Y%m%d")
             .to_string(),
-        _ => at
-            .checked_sub_signed(Duration::seconds(1))
-            .ok_or_else(unsupported)?
-            .format("%Y%m%dT%H%M%SZ")
-            .to_string(),
+        spelling => {
+            let last = at
+                .checked_sub_signed(Duration::seconds(1))
+                .ok_or_else(unsupported)?;
+            // UNTIL is written the way DTSTART is: floating stays floating.
+            if matches!(spelling, Spelling::Floating) {
+                last.with_timezone(&chrono::Local)
+                    .format("%Y%m%dT%H%M%S")
+                    .to_string()
+            } else {
+                last.format("%Y%m%dT%H%M%SZ").to_string()
+            }
+        }
     };
     let until = format!("UNTIL={until}");
     parts.push(&until);
@@ -611,11 +619,16 @@ pub(super) fn continued_rule(raw: &str, uid: &str, at: DateTime<Utc>) -> Result<
     mini.push(format!("RRULE:{}", ended_rule(&rule, &spelling, at)?));
     mini.push("END:VEVENT".into());
     mini.push("END:VCALENDAR".into());
+    // A count cut short by a scan limit would repeat dates in the new series.
+    const HORIZON_DAYS: i64 = 200_000;
+    if (at - start).num_days() >= HORIZON_DAYS - 1 {
+        return Err(unsupported());
+    }
     let before = recurrence_occurrences_within(
         &mini.join("\r\n"),
         start - Duration::days(1),
-        10_000,
-        36_500,
+        count.min(HORIZON_DAYS as usize),
+        HORIZON_DAYS,
     )
     .ok_or_else(unsupported)?
     .len();
@@ -777,6 +790,12 @@ pub(super) fn split_at(
     {
         return Err(unsupported());
     }
+    if let Spelling::Zone(zone, tzid) = check.spelling()? {
+        let lines: Vec<String> = check.lines.iter().map(|line| unfolded(line)).collect();
+        if !super::vtimezone::agrees(&lines, &tzid, zone, at) {
+            return Err(unsupported());
+        }
+    }
     let rule = continued_rule(raw, uid, at)?;
     let ended_text = end_series_before(raw, uid, at)?;
     let mut ended = Resource::parse(&ended_text, uid)?;
@@ -807,6 +826,7 @@ pub(super) fn split_at(
     }
     next.uid = new_uid.to_string();
     next.reindex()?;
+    next.set(SPLIT_MARK, None)?;
     next.set("SEQUENCE", Some("SEQUENCE:0".to_string()))?;
     next.set(
         "DTSTAMP",
@@ -923,6 +943,68 @@ pub(super) fn until_of(raw: &str, uid: &str) -> Result<DateTime<Utc>, SaveError>
             .and_then(|at| at.checked_add_signed(Duration::seconds(1)))
     };
     at.map(|at| at.and_utc()).ok_or_else(unsupported)
+}
+
+/// Master property naming the operation that cut a series.
+pub(super) const SPLIT_MARK: &str = "X-SATCHEL-SPLIT";
+
+/// The resource with the cut of operation `op` marked on its master.
+pub(super) fn marked(raw: &str, uid: &str, op: &str) -> Result<String, SaveError> {
+    let mut resource = Resource::parse(raw, uid)?;
+    resource.set(SPLIT_MARK, Some(format!("{SPLIT_MARK}:{op}")))?;
+    Ok(resource.text())
+}
+
+/// The operation that last cut the series, if one is named.
+pub(super) fn split_mark(raw: &str, uid: &str) -> Option<String> {
+    let resource = Resource::parse(raw, uid).ok()?;
+    resource
+        .field(SPLIT_MARK)
+        .map(|(_, _, value)| value.trim().to_string())
+}
+
+/// What makes the series reach the dates it reaches: start and rule.
+pub(super) fn shape(raw: &str, uid: &str) -> Option<String> {
+    let resource = Resource::parse(raw, uid).ok()?;
+    let line = |name: &str| {
+        resource
+            .field(name)
+            .map(|(_, header, value)| format!("{header}:{value}"))
+    };
+    Some(format!("{:?} {:?}", line("DTSTART"), line("RRULE")))
+}
+
+/// The dates and texts of every VEVENT, for telling whether a resource still
+/// says what was written; servers reorder and add properties.
+pub(super) fn content(raw: &str, uid: &str) -> Option<Vec<String>> {
+    const SAYS: [&str; 10] = [
+        "DTSTART",
+        "DTEND",
+        "DURATION",
+        "RRULE",
+        "EXDATE",
+        "RECURRENCE-ID",
+        "SUMMARY",
+        "LOCATION",
+        "DESCRIPTION",
+        "STATUS",
+    ];
+    let resource = Resource::parse(raw, uid).ok()?;
+    let mut lines: Vec<String> = resource
+        .events
+        .iter()
+        .flat_map(|span| {
+            let of = span.replaces.clone().unwrap_or_default();
+            span.fields
+                .iter()
+                .map(|&index| unfolded(&resource.lines[index]))
+                .filter(|line| SAYS.contains(&property(line).0.as_str()))
+                .map(move |line| format!("{of} {line}"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    lines.sort();
+    Some(lines)
 }
 
 /// How the series' times are written, for a new series that follows it.
@@ -1130,5 +1212,31 @@ mod tests {
         assert!(!is_series(&no_rule, "series").unwrap());
         let repeated = with_rrule(&no_rule, "series", "FREQ=WEEKLY").unwrap();
         assert!(repeated.contains("RRULE:FREQ=WEEKLY"));
+    }
+
+    #[test]
+    fn a_floating_series_ends_with_a_floating_until() {
+        let floating = SERIES.replace(";TZID=Europe/Berlin", "");
+        let split = split_at(&floating, "series", "next", at("2026-04-02T09:00:00Z")).unwrap();
+        let rule = split
+            .ended
+            .lines()
+            .find(|line| line.starts_with("RRULE:"))
+            .unwrap();
+        assert!(rule.contains("UNTIL=2026040"), "{rule}");
+        assert!(!rule.ends_with('Z'), "{rule}");
+    }
+
+    #[test]
+    fn a_long_count_is_counted_up_to_the_split() {
+        let long = SERIES
+            .replace(";TZID=Europe/Berlin:20260330T090000", ":20260330T090000Z")
+            .replace(";TZID=Europe/Berlin:20260330T100000", ":20260330T100000Z")
+            .replace("COUNT=10", "COUNT=12000");
+        let boundary = at("2026-03-30T09:00:00Z") + Duration::days(11_000);
+        assert_eq!(
+            continued_rule(&long, "series", boundary).unwrap(),
+            "FREQ=DAILY;COUNT=1000"
+        );
     }
 }

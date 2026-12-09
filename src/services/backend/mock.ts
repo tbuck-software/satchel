@@ -1608,6 +1608,12 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
   }
 }
 
+/* `?mockSeriesSplit` shows a series change that could not be confirmed. */
+const mockSeriesSplits =
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockSeriesSplit')
+    ? [{ id: 'split-1', title: 'Design review', progress: 'attention', original: 'cut_elsewhere', continuation: 'present' }]
+    : [];
+
 /*
  * `?mockGoogleCalendar` adds a Google account signed in for calendar
  * reading only: its events are mirrored, and changing them asks for the write
@@ -3519,6 +3525,15 @@ const handlers: Record<string, Handler> = {
   // access to Google, every other one stays local.
   create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
   take_calendar_split_notices: () => [],
+  list_calendar_series_splits: () => mockSeriesSplits.map((split) => ({ ...split })),
+  stop_calendar_series_split: ({ id }) => {
+    const split = mockSeriesSplits.find((own) => own.id === id);
+    if (split) split.progress = 'stopped';
+  },
+  dismiss_calendar_series_split: ({ id }) => {
+    const index = mockSeriesSplits.findIndex((own) => own.id === id && own.progress === 'stopped');
+    if (index >= 0) mockSeriesSplits.splice(index, 1);
+  },
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);

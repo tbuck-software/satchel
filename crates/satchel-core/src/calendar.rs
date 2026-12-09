@@ -228,7 +228,7 @@ pub async fn save_event(
         {
             return Err(CalendarError::EventChanged.into());
         }
-        split::settle_before_write(pool, &existing.event).await?;
+        split::settle_before_write(pool, existing).await?;
         match existing.event.source.as_str() {
             "outlook" => return outlook::save_edit(pool, &plan, existing).await,
             "google" => return google::save_edit(pool, &plan, existing).await,
@@ -537,7 +537,7 @@ pub async fn delete_event(
         .event_edit_state(&remote.account_id, row_id)
         .await?
         .ok_or(CalendarError::EventNotFound)?;
-    split::settle_before_write(pool, &edit.event).await?;
+    split::settle_before_write(pool, &edit).await?;
     match remote.source.as_str() {
         // An omitted scope stays on one occurrence; a series master needs an explicit All.
         "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,

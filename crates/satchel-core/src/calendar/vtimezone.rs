@@ -3,7 +3,7 @@
 /// Marks a definition derived from the tz database, so a later edit may trust it.
 pub(crate) const GENERATED_MARK: &str = "X-SATCHEL-GENERATED";
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::{OffsetComponents, OffsetName, Tz};
 
 const DAY_NAMES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
@@ -202,6 +202,151 @@ pub(crate) fn vtimezone_lines(
     }
     lines.push("END:VTIMEZONE".to_string());
     lines
+}
+
+/// One STANDARD or DAYLIGHT part of a resource's VTIMEZONE.
+#[derive(Default)]
+struct Part {
+    start: Option<NaiveDateTime>,
+    from: Option<i32>,
+    to: Option<i32>,
+    rule: Option<String>,
+    dates: Vec<NaiveDateTime>,
+}
+
+fn wall(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text.trim().trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()
+}
+
+fn offset_seconds(text: &str) -> Option<i32> {
+    let text = text.trim();
+    let sign = match text.chars().next()? {
+        '+' => 1,
+        '-' => -1,
+        _ => return None,
+    };
+    let digits = text.get(1..)?;
+    let at = |from: usize| digits.get(from..from + 2)?.parse::<i32>().ok();
+    Some(sign * (at(0)? * 3600 + at(2)? * 60 + at(4).unwrap_or(0)))
+}
+
+impl Part {
+    /// The onset a yearly rule gives `year`; `None` for a rule not followed.
+    fn onset_in(&self, year: i32) -> Option<Option<NaiveDateTime>> {
+        let start = self.start?;
+        let rule = self.rule.as_deref()?;
+        let value = |name: &str| {
+            rule.split(';')
+                .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+        };
+        if value("FREQ")? != "YEARLY" {
+            return None;
+        }
+        let month: u32 = value("BYMONTH")?.parse().ok()?;
+        let day = value("BYDAY")?;
+        let (ordinal, weekday) = day.split_at(day.len().checked_sub(2)?);
+        let ordinal: i32 = ordinal.parse().ok()?;
+        let weekday = DAY_NAMES.iter().position(|name| *name == weekday)?;
+        let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+        let matching: Vec<NaiveDate> = (0..i64::from(days_in_month(first)))
+            .map(|offset| first + Duration::days(offset))
+            .filter(|date| date.weekday().num_days_from_monday() as usize == weekday)
+            .collect();
+        let date = if ordinal > 0 {
+            matching.get(ordinal as usize - 1)
+        } else {
+            matching
+                .len()
+                .checked_sub(ordinal.unsigned_abs() as usize)
+                .and_then(|at| matching.get(at))
+        }?;
+        let onset = date.and_time(start.time());
+        let until = value("UNTIL").and_then(wall);
+        Some((onset >= start && until.is_none_or(|until| onset <= until)).then_some(onset))
+    }
+}
+
+/// The parts of the VTIMEZONE named `tzid` and whether Satchel wrote it;
+/// `None` when the resource has none. `lines` are unfolded.
+fn definition(lines: &[String], tzid: &str) -> Option<(bool, Vec<Part>)> {
+    let mut inside = false;
+    let (mut named, mut generated) = (false, false);
+    let mut parts: Vec<Part> = Vec::new();
+    for line in lines {
+        let line = line.trim_end();
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
+        let name = name.to_ascii_uppercase();
+        match (name.as_str(), value) {
+            ("BEGIN", "VTIMEZONE") => {
+                (inside, named, generated) = (true, false, false);
+                parts.clear();
+            }
+            ("END", "VTIMEZONE") if named => return Some((generated, parts)),
+            ("END", "VTIMEZONE") => inside = false,
+            ("TZID", own) if inside => named = own == tzid,
+            (GENERATED_MARK, _) if inside => generated = true,
+            ("BEGIN", "STANDARD" | "DAYLIGHT") if inside => parts.push(Part::default()),
+            _ if inside => {
+                let Some(part) = parts.last_mut() else {
+                    continue;
+                };
+                match name.split(';').next().unwrap_or_default() {
+                    "DTSTART" => part.start = wall(value),
+                    "TZOFFSETFROM" => part.from = offset_seconds(value),
+                    "TZOFFSETTO" => part.to = offset_seconds(value),
+                    "RRULE" => part.rule = Some(value.to_string()),
+                    "RDATE" => part.dates.extend(value.split(',').filter_map(wall)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The offset the parts give the wall clock time `at`.
+fn defined_offset(parts: &[Part], at: NaiveDateTime) -> Option<i32> {
+    let mut latest: Option<(NaiveDateTime, i32)> = None;
+    for part in parts {
+        let mut onsets: Vec<NaiveDateTime> = part.dates.clone();
+        onsets.push(part.start?);
+        if part.rule.is_some() {
+            for year in [at.year() - 1, at.year()] {
+                onsets.extend(part.onset_in(year)?);
+            }
+        }
+        for onset in onsets.into_iter().filter(|onset| *onset <= at) {
+            if latest.is_none_or(|(own, _)| onset > own) {
+                latest = Some((onset, part.to?));
+            }
+        }
+    }
+    match latest {
+        Some((_, offset)) => Some(offset),
+        None => parts.iter().min_by_key(|part| part.start)?.from,
+    }
+}
+
+/// Whether the resource's own definition of `tzid` puts the dates around `at`
+/// where the tz database's `zone` does. A split computes with the latter.
+pub(crate) fn agrees(lines: &[String], tzid: &str, zone: Tz, at: DateTime<Utc>) -> bool {
+    let Some((generated, parts)) = definition(lines, tzid) else {
+        return true;
+    };
+    // Two years either side, weekly at midday: every transition shows.
+    generated
+        || (-52..=104).all(|week| {
+            let local = (at + Duration::weeks(week))
+                .date_naive()
+                .and_hms_opt(12, 0, 0)
+                .expect("midday exists");
+            let known = zone
+                .from_local_datetime(&local)
+                .earliest()
+                .map(|there| (local - there.naive_utc()).num_seconds() as i32);
+            known.is_some() && defined_offset(&parts, local) == known
+        })
 }
 
 #[cfg(test)]

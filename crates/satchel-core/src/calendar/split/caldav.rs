@@ -1,13 +1,13 @@
 //! A split on CalDAV: the new resource is created with `If-None-Match: *` under
-//! a UID chosen here, the original replaced with `If-Match`.
+//! a UID chosen here, the original replaced with `If-Match` and marked.
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::times::rule_ends_before;
-use super::{Failure, Original, READ_ONLY, WRITE_FAILED};
+use super::{Continuation, Failure, Original, READ_ONLY, WRITE_FAILED};
 use crate::calendar::{ics_series, SaveError};
 use crate::db::accounts::{AccountRepository, CalendarAccountConnection};
-use crate::db::calendar::{CalendarEventEditState, CalendarRepository};
+use crate::db::calendar::{caldav_event_id, CalendarEventEditState, CalendarRepository};
 use crate::providers::dav::{CalendarObjects, DavWriteError};
 
 const CHANGED: &str = "backend.errors.calendarEventChanged";
@@ -18,8 +18,12 @@ pub(crate) struct Plan {
     pub row_id: String,
     pub href: String,
     pub collection: String,
+    /// Operation id, written onto the original with the cut.
+    pub op: String,
     /// The original's ETag when the split was planned.
     pub version: String,
+    /// The original's start and rule then.
+    pub shape: Option<String>,
     pub uid: String,
     /// First date, as the original's RRULE counts, that leaves it.
     pub boundary: chrono::DateTime<chrono::Utc>,
@@ -34,15 +38,19 @@ pub(crate) struct Next {
     pub href: String,
     pub uid: String,
     pub ics: String,
+    /// The ETag of the resource as this operation wrote it.
+    #[serde(default)]
+    pub owned: Option<String>,
 }
 
 impl Plan {
-    /// `next` is `(row id, UID, resource)` of the new series, `None` to delete.
+    /// `next` is `(UID, resource)` of the new series, `None` to delete.
     pub(crate) fn new(
         account: &CalendarAccountConnection,
         existing: &CalendarEventEditState,
+        raw: &str,
         ended: String,
-        next: Option<(String, String, String)>,
+        next: Option<(String, String)>,
     ) -> Result<Self, SaveError> {
         let unavailable = || SaveError::Validation(UNAVAILABLE);
         let present = |value: &Option<String>| {
@@ -57,31 +65,48 @@ impl Plan {
         let href = present(&existing.remote_href)?;
         let collection = present(&existing.event.collection_href)?;
         let next = next
-            .map(|(row_id, uid, ics)| {
+            .map(|(uid, ics)| {
+                // Without the domain: servers disagree on how to encode `@`.
+                let name = uid.split('@').next().unwrap_or(&uid);
                 let href = objects
-                    .href_in(&collection, &uid)
+                    .href_in(&collection, name)
                     .map_err(|error| SaveError::Remote(error.to_string()))?;
                 Ok::<_, SaveError>(Next {
-                    row_id,
+                    row_id: caldav_event_id(&account.id, &href),
                     href,
                     uid,
                     ics,
+                    owned: None,
                 })
             })
             .transpose()?;
+        let uid = existing.event.uid.clone();
         // The cut rule's UNTIL says where the original now ends.
-        let boundary = ics_series::until_of(&ended, &existing.event.uid)?;
+        let boundary = ics_series::until_of(&ended, &uid)?;
+        let op = uuid::Uuid::new_v4().to_string();
         Ok(Self {
             row_id: existing.event.id.clone(),
             href,
             collection,
             version: present(&existing.remote_etag)?,
-            uid: existing.event.uid.clone(),
+            shape: ics_series::shape(raw, &uid),
+            ended: ics_series::marked(&ended, &uid, &op)?,
+            op,
+            uid,
             boundary,
-            ended,
             next,
         })
     }
+}
+
+/// Whether the resource still says what was sent: proof for an unanswered PUT.
+fn same_content(ics: &str, next: &Next) -> bool {
+    let sent = ics_series::content(&next.ics, &next.uid);
+    sent.is_some() && ics_series::content(ics, &next.uid) == sent
+}
+
+fn holds(ics: &str, uid: &str) -> bool {
+    ics_series::Resource::parse(ics, uid).is_ok()
 }
 
 fn failure(error: DavWriteError) -> Failure {
@@ -128,47 +153,73 @@ impl Remote {
         let Some((ics, etag)) = self.get(&self.plan.href).await? else {
             return Ok(Original::Gone);
         };
-        let cut = ics_series::Resource::parse(&ics, &self.plan.uid)
+        let uid = &self.plan.uid;
+        let cut = ics_series::Resource::parse(&ics, uid)
             .ok()
             .and_then(|resource| resource.rrule())
             .is_some_and(|rule| rule_ends_before(&rule, self.plan.boundary));
         Ok(if cut {
-            Original::Cut
+            if ics_series::split_mark(&ics, uid).as_deref() == Some(self.plan.op.as_str()) {
+                Original::Cut
+            } else {
+                Original::CutElsewhere
+            }
         } else if etag.is_none_or(|etag| etag == self.plan.version) {
             // Without an ETag here, `If-Match` on the cut still guards it.
             Original::Intact
         } else {
-            Original::Changed
+            Original::Changed {
+                covers: ics_series::shape(&ics, uid) == self.plan.shape,
+            }
         })
     }
 
-    pub async fn created(&mut self) -> Result<bool, Failure> {
-        match &self.plan.next {
-            Some(next) => Ok(self.get(&next.href).await?.is_some()),
-            None => Ok(false),
-        }
+    pub async fn continuation(&mut self) -> Result<Continuation, Failure> {
+        let Some(next) = &self.plan.next else {
+            return Ok(Continuation::Absent);
+        };
+        Ok(match self.get(&next.href).await? {
+            None => Continuation::Absent,
+            // Somebody else's resource under our name is left alone.
+            Some((ics, _)) if !holds(&ics, &next.uid) => Continuation::Absent,
+            Some((_, Some(etag))) if next.owned.as_ref() == Some(&etag) => Continuation::Ours,
+            Some(_) => Continuation::Changed,
+        })
     }
 
     pub async fn create(&mut self) -> Result<(), Failure> {
-        let Some(next) = &self.plan.next else {
+        let Some(next) = self.plan.next.clone() else {
             return Ok(());
         };
-        match self.objects.create(&next.href, &next.ics).await {
-            Ok(()) => Ok(()),
-            // Taken: ours only if it holds the UID chosen for it.
-            Err(DavWriteError::PreconditionFailed) => {
-                let ours = self
-                    .get(&next.href)
-                    .await?
-                    .is_some_and(|(ics, _)| ics_series::Resource::parse(&ics, &next.uid).is_ok());
-                if ours {
-                    Ok(())
-                } else {
-                    Err(Failure::Refused(WRITE_FAILED))
+        let named = match self.objects.create(&next.href, &next.ics).await {
+            Ok(etag) => etag,
+            // Taken: ours only if it holds the UID chosen for it, as written.
+            Err(DavWriteError::PreconditionFailed) => None,
+            Err(error) => return Err(failure(error)),
+        };
+        let owned = match named {
+            Some(etag) => etag,
+            None => match self.get(&next.href).await? {
+                Some((ics, Some(etag))) if holds(&ics, &next.uid) => {
+                    let unchanged = match &next.owned {
+                        Some(owned) => *owned == etag,
+                        None => same_content(&ics, &next),
+                    };
+                    if !unchanged {
+                        return Err(Failure::Unproven("the new series was changed"));
+                    }
+                    etag
                 }
-            }
-            Err(error) => Err(failure(error)),
+                Some((ics, _)) if holds(&ics, &next.uid) => {
+                    return Err(Failure::Unproven("the server names no version"))
+                }
+                _ => return Err(Failure::Refused(WRITE_FAILED)),
+            },
+        };
+        if let Some(next) = self.plan.next.as_mut() {
+            next.owned = Some(owned);
         }
+        Ok(())
     }
 
     pub async fn cut(&mut self) -> Result<(), Failure> {
@@ -179,10 +230,20 @@ impl Remote {
     }
 
     pub async fn discard(&mut self) -> Result<(), Failure> {
-        match &self.plan.next {
-            Some(next) => self.objects.delete(&next.href).await.map_err(failure),
-            None => Ok(()),
+        match self.continuation().await? {
+            Continuation::Absent => return Ok(()),
+            Continuation::Changed => return Err(Failure::Unproven("the new series was changed")),
+            Continuation::Ours => {}
         }
+        let Some((href, etag)) = self
+            .plan
+            .next
+            .as_ref()
+            .and_then(|next| Some((next.href.clone(), next.owned.clone()?)))
+        else {
+            return Ok(());
+        };
+        self.objects.delete(&href, &etag).await.map_err(failure)
     }
 
     async fn mirror(

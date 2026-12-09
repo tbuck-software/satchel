@@ -1,12 +1,16 @@
 //! A split on Google Calendar: the new series is inserted under an id chosen
-//! here, which proves it is ours on every retry.
+//! here, and the cut original is marked with the operation id.
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use super::times::{cut_rule, local_day, rule_ends_before, Moved, Shift};
-use super::{moved_rule, Failure, Original, READ_ONLY, RICH_DESCRIPTION, WRITE_FAILED};
+use super::times::{cut_rule, local_day, rule_ends_before, Moved, Selected, Shift};
+use super::{
+    moved_rule, Continuation, Failure, Original, READ_ONLY, RICH_DESCRIPTION, WRITE_FAILED,
+};
 use crate::calendar::{carried, ics_series, reminders, SaveError, Shown, Values};
 use crate::db::calendar::CalendarEventEditState;
 use crate::providers::google_calendar::write::{self as api, Session, WriteError};
@@ -14,6 +18,8 @@ use crate::providers::google_calendar::write::{self as api, Session, WriteError}
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 const TIME_ZONE: &str = "backend.errors.calendarTimeZoneInvalid";
 const CHANGED: &str = "backend.errors.googleEventChangedRemotely";
+/// Private extended property naming the operation that cut a series.
+const MARKER: &str = "satchelSplit";
 /// What the new series takes over from the old one as it is.
 const COPIED: [&str; 16] = [
     "summary",
@@ -49,8 +55,15 @@ pub(crate) struct Plan {
     pub calendar_id: String,
     pub master_id: String,
     pub uid: String,
+    /// Operation id, written onto the original with the cut.
+    pub op: String,
     /// The original's etag when the split was planned.
     pub version: Option<String>,
+    /// The original's dates then: unchanged, it still covers the tail.
+    pub shape: Value,
+    /// Exceptions carried to the new series, by id, in the version carried.
+    #[serde(default)]
+    pub copied: BTreeMap<String, String>,
     pub boundary: DateTime<Utc>,
     pub notify: bool,
     /// `recurrence` of the original once cut.
@@ -68,6 +81,10 @@ pub(crate) struct Next {
     pub edited: Vec<String>,
     /// Left-out dates of the original from the split on.
     pub excluded: Vec<DateTime<Utc>>,
+    pub selected: Option<Selected>,
+    /// The new series as this operation left it.
+    #[serde(default)]
+    pub owned: Option<String>,
 }
 
 #[derive(Debug)]
@@ -166,6 +183,10 @@ pub(crate) async fn plan(
         .to_string();
     let (boundary, _) = time(&instance["originalStartTime"]).ok_or_else(|| invalid(UNSUPPORTED))?;
     let master = session.get(calendar_id, &master_id).await?;
+    // Only the organizer's series may be cut: Google omits `self` when false.
+    if master["organizer"]["self"].as_bool() != Some(true) {
+        return Err(invalid(UNSUPPORTED));
+    }
     let (master_start, all_day) = time(&master["start"]).ok_or_else(|| invalid(UNSUPPORTED))?;
     let (master_end, _) = time(&master["end"]).ok_or_else(|| invalid(UNSUPPORTED))?;
     if boundary <= master_start {
@@ -180,11 +201,9 @@ pub(crate) async fn plan(
     if !live(&instance) || rule_ends_before(rule, boundary) {
         return Err(WriteError::Changed.into());
     }
-    // Only the organizer's series may be cut in two: the new one is theirs.
     if lines
         .iter()
         .any(|line| line.starts_with("RDATE") || line.starts_with("EXRULE"))
-        || master["organizer"]["self"].as_bool() == Some(false)
     {
         return Err(invalid(UNSUPPORTED));
     }
@@ -265,6 +284,13 @@ pub(crate) async fn plan(
                     body.insert(key.into(), value.clone());
                 }
             }
+            // An earlier cut's mark does not belong to the new series.
+            if let Some(private) = body
+                .get_mut("extendedProperties")
+                .and_then(|properties| properties["private"].as_object_mut())
+            {
+                private.remove(MARKER);
+            }
             if kept.title != mapped.title {
                 body.insert("summary".into(), json!(kept.title));
             }
@@ -325,12 +351,19 @@ pub(crate) async fn plan(
                 (edit.starts_at, edit.ends_at) != shown || edit.input.all_day != day,
                 "time",
             );
+            let selected = edited
+                .iter()
+                .any(|key| key == "time")
+                .then(|| Selected::of((edit.starts_at, edit.ends_at), edit.input.all_day, &shift))
+                .flatten();
             Some(Next {
                 id,
                 body: Value::Object(body),
                 shift,
                 edited,
                 excluded: left_out(&lines, boundary),
+                selected,
+                owned: None,
             })
         }
     };
@@ -338,7 +371,10 @@ pub(crate) async fn plan(
         calendar_id: calendar_id.to_string(),
         master_id,
         uid: event.uid.clone(),
+        op: uuid::Uuid::new_v4().to_string(),
         version: master["etag"].as_str().map(str::to_string),
+        shape: shape(&master),
+        copied: BTreeMap::new(),
         boundary,
         notify,
         cut,
@@ -415,6 +451,64 @@ fn exception_patch(exception: &Value, master: &Value, skip: &[String]) -> Map<St
     patch
 }
 
+/// What makes a series reach the dates it reaches.
+fn shape(master: &Value) -> Value {
+    json!([master["recurrence"], master["start"]])
+}
+
+/// Whether `event` still says what was sent: proof for an unanswered insert.
+fn same_content(event: &Value, body: &Value) -> bool {
+    let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
+    ["summary", "description", "location"]
+        .iter()
+        .all(|key| text(event, key) == text(body, key))
+        && time(&event["start"]) == time(&body["start"])
+        && time(&event["end"]) == time(&body["end"])
+        && event["recurrence"] == body["recurrence"]
+}
+
+/// What the new series' occurrence at `at` takes over; `None` cancels it.
+fn change_for(
+    at: DateTime<Utc>,
+    exception: Option<&Value>,
+    master: &Value,
+    next: &Next,
+    boundary: DateTime<Utc>,
+) -> Option<Map<String, Value>> {
+    if exception.is_some_and(|exception| !live(exception)) {
+        return None;
+    }
+    let skip: &[String] = if at == boundary { &next.edited } else { &[] };
+    let mut patch = exception
+        .map(|exception| exception_patch(exception, master, skip))
+        .unwrap_or_default();
+    if let Some(selected) = next.selected.as_ref().filter(|_| at == boundary) {
+        let zone = next.shift.zone();
+        patch.insert(
+            "start".into(),
+            api::time_json(selected.start, selected.all_day, zone),
+        );
+        patch.insert(
+            "end".into(),
+            api::time_json(selected.end, selected.all_day, zone),
+        );
+    }
+    Some(patch)
+}
+
+fn version_of(event: &Value) -> (String, String) {
+    let text = |key: &str| event[key].as_str().unwrap_or_default().to_string();
+    (text("id"), text("etag"))
+}
+
+/// A failed write to one occurrence: it is read again and retried.
+fn occurrence_failure(error: WriteError) -> Failure {
+    match error {
+        WriteError::Changed => Failure::Later("an occurrence changed meanwhile".into()),
+        error => failure(error),
+    }
+}
+
 pub(crate) struct Remote {
     session: Session,
     pub plan: Plan,
@@ -440,62 +534,31 @@ impl Remote {
             return Ok(Original::Gone);
         };
         if rrule(&master).is_some_and(|rule| rule_ends_before(rule, self.plan.boundary)) {
-            return Ok(Original::Cut);
+            let marked = master["extendedProperties"]["private"][MARKER].as_str();
+            return Ok(if marked == Some(self.plan.op.as_str()) {
+                Original::Cut
+            } else {
+                Original::CutElsewhere
+            });
         }
         Ok(if master["etag"].as_str() == self.plan.version.as_deref() {
             Original::Intact
         } else {
-            Original::Changed
+            Original::Changed {
+                covers: shape(&master) == self.plan.shape,
+            }
         })
     }
 
-    pub async fn created(&mut self) -> Result<bool, Failure> {
-        match &self.plan.next {
-            Some(next) => Ok(self.find(&next.id).await?.is_some()),
-            None => Ok(false),
-        }
-    }
-
-    pub async fn create(&mut self) -> Result<(), Failure> {
-        let Some(next) = self.plan.next.clone() else {
-            return Ok(());
-        };
-        let calendar = &self.plan.calendar_id;
-        match self.session.get(calendar, &next.id).await {
-            Ok(event) if live(&event) => {}
-            // Ours, and deleted since: it is not brought back.
-            Ok(_) => return Err(Failure::Refused(CHANGED)),
-            Err(WriteError::Gone) => {
-                let updates = if self.plan.notify { "all" } else { "none" };
-                let query = [
-                    ("sendUpdates", updates),
-                    ("conferenceDataVersion", "1"),
-                    ("supportsAttachments", "true"),
-                ];
-                match self.session.insert(calendar, &next.body, &query).await {
-                    Ok(()) => {}
-                    Err(WriteError::Remote(error)) if error.ends_with("status 409") => {
-                        if self.find(&next.id).await?.is_none() {
-                            return Err(Failure::Refused(CHANGED));
-                        }
-                    }
-                    Err(error) => return Err(failure(error)),
-                }
-            }
-            Err(error) => return Err(failure(error)),
-        }
-        self.carry_exceptions(&next).await
-    }
-
-    /// The original's exceptions from the split on.
-    async fn tail(&self) -> Result<Vec<(DateTime<Utc>, Value)>, Failure> {
+    /// The exceptions of the series `series_id`, deleted ones included.
+    async fn exceptions(&self, uid: &str, series_id: &str) -> Result<Vec<Value>, Failure> {
         let events = self
             .session
             .list(
                 &self.plan.calendar_id,
                 None,
                 &[
-                    ("iCalUID", &self.plan.uid),
+                    ("iCalUID", uid),
                     ("showDeleted", "true"),
                     ("maxResults", "2500"),
                 ],
@@ -504,75 +567,231 @@ impl Remote {
             .map_err(failure)?;
         Ok(events
             .into_iter()
-            .filter(|event| event["recurringEventId"].as_str() == Some(&self.plan.master_id))
+            .filter(|event| event["recurringEventId"].as_str() == Some(series_id))
+            .collect())
+    }
+
+    /// The new series' etag and its whole state, `None` while it is not there.
+    async fn snapshot(&self, id: &str) -> Result<Option<(Option<String>, String)>, Failure> {
+        let Some(master) = self.find(id).await? else {
+            return Ok(None);
+        };
+        let uid = master["iCalUID"]
+            .as_str()
+            .map_or_else(|| format!("{id}@google.com"), str::to_string);
+        let mut parts: Vec<String> = self
+            .exceptions(&uid, id)
+            .await?
+            .iter()
+            .map(|event| {
+                let (id, etag) = version_of(event);
+                format!("{id} {etag}")
+            })
+            .collect();
+        parts.sort();
+        let etag = master["etag"].as_str().map(str::to_string);
+        parts.insert(0, etag.clone().unwrap_or_default());
+        Ok(Some((etag, parts.join("\n"))))
+    }
+
+    pub async fn continuation(&mut self) -> Result<Continuation, Failure> {
+        let Some(next) = &self.plan.next else {
+            return Ok(Continuation::Absent);
+        };
+        Ok(match self.snapshot(&next.id).await? {
+            None => Continuation::Absent,
+            Some((_, state)) if next.owned.as_ref() == Some(&state) => Continuation::Ours,
+            Some(_) => Continuation::Changed,
+        })
+    }
+
+    /// Note the new series as it is right after writing to it.
+    async fn own(&mut self) -> Result<(), Failure> {
+        let Some(id) = self.plan.next.as_ref().map(|next| next.id.clone()) else {
+            return Ok(());
+        };
+        let state = self.snapshot(&id).await?.map(|(_, state)| state);
+        if let Some(next) = self.plan.next.as_mut() {
+            next.owned = state;
+        }
+        Ok(())
+    }
+
+    pub async fn create(&mut self) -> Result<(), Failure> {
+        let Some(next) = self.plan.next.clone() else {
+            return Ok(());
+        };
+        let calendar = self.plan.calendar_id.clone();
+        let found = match self.session.get(&calendar, &next.id).await {
+            Ok(event) if live(&event) => Some(event),
+            // Ours, and deleted since: it is not brought back.
+            Ok(_) => return Err(Failure::Refused(CHANGED)),
+            Err(WriteError::Gone) => None,
+            Err(error) => return Err(failure(error)),
+        };
+        match found {
+            Some(event) => {
+                let known = match &next.owned {
+                    Some(owned) => self
+                        .snapshot(&next.id)
+                        .await?
+                        .is_some_and(|(_, state)| state == *owned),
+                    None => same_content(&event, &next.body),
+                };
+                if !known {
+                    return Err(Failure::Unproven("the new series was changed"));
+                }
+            }
+            None => {
+                let updates = if self.plan.notify { "all" } else { "none" };
+                let query = [
+                    ("sendUpdates", updates),
+                    ("conferenceDataVersion", "1"),
+                    ("supportsAttachments", "true"),
+                ];
+                match self.session.insert(&calendar, &next.body, &query).await {
+                    Ok(()) => {}
+                    Err(WriteError::Remote(error)) if error.ends_with("status 409") => {
+                        let ours = self
+                            .find(&next.id)
+                            .await?
+                            .is_some_and(|event| same_content(&event, &next.body));
+                        if !ours {
+                            return Err(Failure::Unproven("the new series' id is taken"));
+                        }
+                    }
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+        }
+        if let Some(next) = self.plan.next.as_mut() {
+            next.owned = None;
+        }
+        let carried = self.carry_exceptions(&next).await;
+        let owned = self.own().await;
+        carried.and(owned)
+    }
+
+    /// The original's exceptions from the split on.
+    async fn tail(&self) -> Result<Vec<(DateTime<Utc>, Value)>, Failure> {
+        Ok(self
+            .exceptions(&self.plan.uid, &self.plan.master_id)
+            .await?
+            .into_iter()
             .filter_map(|event| Some((time(&event["originalStartTime"])?.0, event)))
             .filter(|(at, _)| *at >= self.plan.boundary)
             .collect())
     }
 
-    async fn carry_exceptions(&self, next: &Next) -> Result<(), Failure> {
-        let Some(master) = self.find(&self.plan.master_id).await? else {
-            return Err(Failure::Refused(CHANGED));
-        };
-        let mut changes: Vec<(DateTime<Utc>, Option<Map<String, Value>>)> =
-            next.excluded.iter().map(|at| (*at, None)).collect();
-        for (at, exception) in self.tail().await? {
-            let skip: &[String] = if at == self.plan.boundary {
-                &next.edited
-            } else {
-                &[]
-            };
-            changes.push((
-                at,
-                live(&exception).then(|| exception_patch(&exception, &master, skip)),
-            ));
+    async fn master(&self) -> Result<Value, Failure> {
+        self.find(&self.plan.master_id)
+            .await?
+            .ok_or(Failure::Refused(CHANGED))
+    }
+
+    /// Delete or patch the new series' counterpart of the date `at`.
+    async fn carry(
+        &self,
+        next: &Next,
+        at: DateTime<Utc>,
+        change: Option<Map<String, Value>>,
+    ) -> Result<(), Failure> {
+        if change.as_ref().is_some_and(Map::is_empty) {
+            return Ok(());
         }
         let zone = next.shift.zone();
+        let target = next.shift.apply(at);
+        let original = if next.shift.all_day {
+            local_day(target, true, zone).format("%Y-%m-%d").to_string()
+        } else {
+            target
+                .with_timezone(&zone)
+                .to_rfc3339_opts(SecondsFormat::Secs, false)
+        };
         let calendar = &self.plan.calendar_id;
-        for (at, change) in changes {
-            if change.as_ref().is_some_and(Map::is_empty) {
-                continue;
+        let found = self
+            .session
+            .list(
+                calendar,
+                Some(&next.id),
+                &[("originalStart", &original), ("showDeleted", "true")],
+            )
+            .await
+            .map_err(failure)?;
+        // A date past the new series' end has nothing to change.
+        let Some(instance) = found.first() else {
+            return Ok(());
+        };
+        let Some(id) = instance["id"].as_str() else {
+            return Ok(());
+        };
+        let etag = instance["etag"].as_str();
+        match change {
+            None if live(instance) => {
+                self.session
+                    .delete(calendar, id, etag, self.plan.notify)
+                    .await
             }
-            let target = next.shift.apply(at);
-            let original = if next.shift.all_day {
-                local_day(target, true, zone).format("%Y-%m-%d").to_string()
-            } else {
-                target
-                    .with_timezone(&zone)
-                    .to_rfc3339_opts(SecondsFormat::Secs, false)
-            };
-            let found = self
-                .session
-                .list(
-                    calendar,
-                    Some(&next.id),
-                    &[("originalStart", &original), ("showDeleted", "true")],
-                )
-                .await
-                .map_err(failure)?;
-            // A date past the new series' end has nothing to change.
-            let Some(instance) = found.first() else {
-                continue;
-            };
-            let Some(id) = instance["id"].as_str() else {
-                continue;
-            };
-            let written = match change {
-                None if live(instance) => {
-                    self.session
-                        .delete(calendar, id, None, self.plan.notify)
-                        .await
-                }
-                None => Ok(()),
-                Some(patch) => {
-                    self.session
-                        .update(calendar, id, None, &Value::Object(patch), self.plan.notify)
-                        .await
-                }
-            };
-            written.map_err(failure)?;
+            None => Ok(()),
+            Some(patch) => {
+                self.session
+                    .update(calendar, id, etag, &Value::Object(patch), self.plan.notify)
+                    .await
+            }
+        }
+        .map_err(occurrence_failure)
+    }
+
+    async fn carry_exceptions(&mut self, next: &Next) -> Result<(), Failure> {
+        let master = self.master().await?;
+        let boundary = self.plan.boundary;
+        for at in &next.excluded {
+            self.carry(next, *at, None).await?;
+        }
+        let tail = self.tail().await?;
+        if next.selected.is_some() && !tail.iter().any(|(at, _)| *at == boundary) {
+            let change = change_for(boundary, None, &master, next, boundary);
+            self.carry(next, boundary, change).await?;
+        }
+        for (at, exception) in tail {
+            let change = change_for(at, Some(&exception), &master, next, boundary);
+            self.carry(next, at, change).await?;
+            let (id, etag) = version_of(&exception);
+            self.plan.copied.insert(id, etag);
         }
         Ok(())
+    }
+
+    /// Carry again what changed on the original since it was copied.
+    pub async fn before_cut(&mut self) -> Result<(), Failure> {
+        let Some(next) = self.plan.next.clone() else {
+            return Ok(());
+        };
+        let stale: Vec<_> = self
+            .tail()
+            .await?
+            .into_iter()
+            .filter(|(_, exception)| {
+                let (id, etag) = version_of(exception);
+                self.plan.copied.get(&id) != Some(&etag)
+            })
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let master = self.master().await?;
+        let mut carried = Ok(());
+        for (at, exception) in stale {
+            let change = change_for(at, Some(&exception), &master, &next, self.plan.boundary);
+            carried = self.carry(&next, at, change).await;
+            if carried.is_err() {
+                break;
+            }
+            let (id, etag) = version_of(&exception);
+            self.plan.copied.insert(id, etag);
+        }
+        let owned = self.own().await;
+        carried.and(owned)
     }
 
     pub async fn cut(&mut self) -> Result<(), Failure> {
@@ -581,22 +800,42 @@ impl Remote {
                 &self.plan.calendar_id,
                 &self.plan.master_id,
                 self.plan.version.as_deref(),
-                &json!({ "recurrence": self.plan.cut }),
+                &json!({
+                    "recurrence": self.plan.cut,
+                    "extendedProperties": { "private": { MARKER: self.plan.op } },
+                }),
                 self.plan.notify,
             )
             .await
             .map_err(failure)
     }
 
-    /// Google may keep exceptions past the new end; they go.
+    /// Google may keep exceptions past the new end; they go, once the new
+    /// series has their latest version.
     pub async fn finish(&mut self) -> Result<(), Failure> {
-        for (_, exception) in self.tail().await? {
-            if let Some(id) = exception["id"].as_str().filter(|_| live(&exception)) {
-                self.session
-                    .delete(&self.plan.calendar_id, id, None, false)
-                    .await
-                    .map_err(failure)?;
+        let next = self.plan.next.clone();
+        for (at, exception) in self.tail().await? {
+            if !live(&exception) {
+                continue;
             }
+            let (id, etag) = version_of(&exception);
+            if let Some(next) = &next {
+                if self.plan.copied.get(&id) != Some(&etag) {
+                    let master = self.master().await?;
+                    let change =
+                        change_for(at, Some(&exception), &master, next, self.plan.boundary);
+                    self.carry(next, at, change).await?;
+                    self.plan.copied.insert(id.clone(), etag.clone());
+                }
+            }
+            let version = Some(etag.as_str()).filter(|etag| !etag.is_empty());
+            self.session
+                .delete(&self.plan.calendar_id, &id, version, false)
+                .await
+                .map_err(occurrence_failure)?;
+        }
+        if self.tail().await?.iter().any(|(_, left)| live(left)) {
+            return Err(Failure::Unproven("exceptions remain past the cut"));
         }
         Ok(())
     }
@@ -605,8 +844,19 @@ impl Remote {
         let Some(next) = &self.plan.next else {
             return Ok(());
         };
+        let Some((etag, state)) = self.snapshot(&next.id).await? else {
+            return Ok(());
+        };
+        if next.owned.as_ref() != Some(&state) {
+            return Err(Failure::Unproven("the new series was changed"));
+        }
         self.session
-            .delete(&self.plan.calendar_id, &next.id, None, self.plan.notify)
+            .delete(
+                &self.plan.calendar_id,
+                &next.id,
+                etag.as_deref(),
+                self.plan.notify,
+            )
             .await
             .map_err(failure)
     }

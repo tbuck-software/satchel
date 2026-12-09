@@ -110,6 +110,30 @@
         "span": "{start} – {end}",
         "weekSameMonth": "{first}–{last} {monthYear}"
       },
+      "split": {
+        "pending": "Still changing “{name}” and the following events",
+        "attention": "“{name}” needs your attention",
+        "stopped": "Stopped changing “{name}”",
+        "original": {
+          "uncut": "Old series: not shortened.",
+          "changed": "Old series: changed elsewhere.",
+          "cut": "Old series: shortened.",
+          "cutElsewhere": "Old series: shortened by another change.",
+          "gone": "Old series: deleted.",
+          "unknown": "Old series: unknown."
+        },
+        "continuation": {
+          "present": "New series: on the server.",
+          "changed": "New series: on the server, but not as Satchel wrote it.",
+          "absent": "New series: not on the server.",
+          "unknown": "New series: unknown.",
+          "none": "No new series: this was a deletion."
+        },
+        "locked": "The series is locked. Check it before unlocking.",
+        "stop": "Stop retrying",
+        "unlock": "Unlock series",
+        "dismiss": "Dismiss"
+      },
       "toast": {
         "accepted": "Acceptance sent.",
         "declined": "Decline sent.",
@@ -749,6 +773,30 @@
         "dayTime": "{day}, {time} Uhr",
         "span": "{start} – {end}",
         "weekSameMonth": "{first}.–{last}. {monthYear}"
+      },
+      "split": {
+        "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+        "attention": "„{name}“ braucht deine Aufmerksamkeit",
+        "stopped": "Änderung an „{name}“ abgebrochen",
+        "original": {
+          "uncut": "Alte Serie: nicht gekürzt.",
+          "changed": "Alte Serie: anderswo geändert.",
+          "cut": "Alte Serie: gekürzt.",
+          "cutElsewhere": "Alte Serie: durch eine andere Änderung gekürzt.",
+          "gone": "Alte Serie: gelöscht.",
+          "unknown": "Alte Serie: unbekannt."
+        },
+        "continuation": {
+          "present": "Neue Serie: auf dem Server.",
+          "changed": "Neue Serie: auf dem Server, aber nicht so, wie Satchel sie geschrieben hat.",
+          "absent": "Neue Serie: nicht auf dem Server.",
+          "unknown": "Neue Serie: unbekannt.",
+          "none": "Keine neue Serie: es war eine Löschung."
+        },
+        "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+        "stop": "Nicht weiter versuchen",
+        "unlock": "Serie entsperren",
+        "dismiss": "Ausblenden"
       },
       "toast": {
         "accepted": "Zusage gesendet.",

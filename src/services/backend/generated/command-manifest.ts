@@ -901,6 +901,17 @@ export default {
                 }
             }
         },
+        "dismiss_calendar_series_split": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "dismiss_mobile_notifications": {
             "kind": "object",
             "fields": {
@@ -1540,6 +1551,10 @@ export default {
                     }
                 }
             }
+        },
+        "list_calendar_series_splits": {
+            "kind": "object",
+            "fields": {}
         },
         "list_calendar_sources": {
             "kind": "object",
@@ -3255,6 +3270,17 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::oauth::StartOAuthInput"
+                    }
+                }
+            }
+        },
+        "stop_calendar_series_split": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }

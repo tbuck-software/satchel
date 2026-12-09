@@ -43,6 +43,7 @@ import CalendarPopover from '@/components/calendar/CalendarPopover.vue';
 import EventDetailsPopover from '@/components/calendar/EventDetailsPopover.vue';
 import QuickCreatePopover from '@/components/calendar/QuickCreatePopover.vue';
 import RecurrenceScopeDialog from '@/components/calendar/RecurrenceScopeDialog.vue';
+import SeriesSplitNotices from '@/components/calendar/SeriesSplitNotices.vue';
 import EventEditorDialog, {
   type EventEditorPayload,
 } from '@/components/calendar/EventEditorDialog.vue';
@@ -325,9 +326,12 @@ async function removeItem(item: CalendarItem) {
     await deleteWithGrant(item, scope);
     selected.value = null;
     toast.success(t('calendar.toast.eventDeleted'));
+    void seriesSplits.refresh();
   } catch (err) {
     await reloadAfterRemoteConflict(err);
-    if (await splitStillRunning(err)) return;
+    // The write may have settled, or run into, an earlier series change.
+    void seriesSplits.refresh();
+    if (await splitStored(err)) return;
     toast.error(t('calendar.toast.deleteFailed', { error: backendErrorLabel(err) }));
   }
 }
@@ -336,15 +340,19 @@ function isSeriesMaster(id: string): boolean {
   return invites.events.find((event) => event.id === id)?.recurrence_instance === 2;
 }
 
-/** The change is stored and finishes on its own: not a failure to retry. */
-async function splitStillRunning(err: unknown): Promise<boolean> {
-  if (backendErrorKey(err) !== 'backend.errors.calendarSplitPending') return false;
+/** The change is journalled, finishing or waiting for the user: not one to retry. */
+async function splitStored(err: unknown): Promise<boolean> {
+  const key = backendErrorKey(err);
+  if (key !== 'backend.errors.calendarSplitPending' && key !== 'backend.errors.calendarSplitAttention') {
+    return false;
+  }
   toast.info(backendErrorLabel(err));
   await invites.load().catch(() => {});
   return true;
 }
 
-useCalendarSplitNotices(() => void invites.load());
+const seriesSplits = useCalendarSplitNotices(() => void invites.load());
+const { splits } = seriesSplits;
 
 const WRITE_ACCESS_MISSING = 'backend.errors.googleCalendarWriteAccessMissing';
 
@@ -533,10 +541,12 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
     if (payload.recurrence || (scope && scope !== 'this') || payload.id?.includes('#occ:')) await invites.load();
     if (editorDraft.value === draft) editorDraft.value = null;
     toast.success(t(payload.id ? 'calendar.toast.eventUpdated' : 'calendar.toast.eventCreated'));
+    void seriesSplits.refresh();
     return true;
   } catch (err) {
     await reloadAfterRemoteConflict(err);
-    if (await splitStillRunning(err)) {
+    void seriesSplits.refresh();
+    if (await splitStored(err)) {
       if (editorDraft.value === draft) editorDraft.value = null;
       return true;
     }
@@ -641,6 +651,8 @@ function onKeydown(event: KeyboardEvent) {
         </AppButton>
       </template>
     </AppBanner>
+
+    <SeriesSplitNotices :splits="splits" @stop="seriesSplits.stop" @dismiss="seriesSplits.dismiss" />
 
     <div v-if="invites.loaded && undatedInvites.length > 0" class="calendar__undated">
       <p>{{ $t('calendar.undated.heading') }}</p>

@@ -22,6 +22,29 @@ pub(crate) struct Shift {
     pub all_day: bool,
 }
 
+/// The times the user gave the opened occurrence, where the new series' first
+/// occurrence would not have them by itself (it had been moved on its own).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Selected {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub all_day: bool,
+}
+
+impl Selected {
+    pub fn of(
+        edited: (DateTime<Utc>, DateTime<Utc>),
+        all_day: bool,
+        shift: &Shift,
+    ) -> Option<Self> {
+        (edited != (shift.start, shift.end)).then_some(Self {
+            start: edited.0,
+            end: edited.1,
+            all_day,
+        })
+    }
+}
+
 /// One edit of a shown occurrence, as far as it concerns dates.
 pub(crate) struct Moved<'a> {
     pub edit: &'a Shown,

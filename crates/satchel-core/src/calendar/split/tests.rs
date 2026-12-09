@@ -1,5 +1,5 @@
 //! "This and following" against scripted servers: both phases, a failure
-//! between them, lost answers and a refused cut.
+//! between them, lost answers, a refused cut and states nobody can prove.
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -8,17 +8,21 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{resume_pending, take_reverted};
+use super::{
+    dismiss, resume_pending, stop, take_reverted, unfinished, SeriesSplitProgress, ATTENTION,
+    LOCKED, PENDING,
+};
 use crate::calendar::{delete_event, save_event, EventInput, RecurrenceScope, SaveError};
 use crate::db::calendar::{CalendarEventWrite, CalendarRepository, EventFlags};
 use crate::sync::queue::SyncQueue;
 
-const PENDING: &str = "backend.errors.calendarSplitPending";
+const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 
 #[derive(Debug, Clone)]
 struct Request {
     method: String,
     path: String,
+    query: BTreeMap<String, String>,
     headers: String,
     body: String,
 }
@@ -26,6 +30,19 @@ struct Request {
 impl Request {
     fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+
+    fn param(&self, name: &str) -> &str {
+        self.query.get(name).map_or("", String::as_str)
+    }
+
+    /// Whether an `If-Match`, if sent, names `etag`.
+    fn matches(&self, etag: &Value) -> bool {
+        let Some(sent) = self.headers.split("if-match: ").nth(1) else {
+            return true;
+        };
+        let own = etag.as_str().unwrap_or_default().to_ascii_lowercase();
+        sent.lines().next() == Some(own.as_str())
     }
 }
 
@@ -70,7 +87,7 @@ impl Server {
                     let mut world = server.lock().unwrap();
                     world.log.push(request.clone());
                     let fault = world.faults.iter().position(|fault| {
-                        fault.method == request.method && request.path.contains(fault.path)
+                        fault.method == request.method && request.path.ends_with(fault.path)
                     });
                     match fault.map(|index| world.faults.remove(index)) {
                         Some(fault) => {
@@ -147,9 +164,15 @@ async fn read(socket: &mut tokio::net::TcpStream) -> Option<Request> {
         let method = line.next()?.to_string();
         let target = line.next()?;
         let path = target.split('?').next().unwrap_or(target);
+        let query = reqwest::Url::parse(&format!("http://x{target}"))
+            .ok()?
+            .query_pairs()
+            .into_owned()
+            .collect();
         return Some(Request {
             method,
             path: path.replace("%40", "@"),
+            query,
             headers: headers.to_ascii_lowercase(),
             body: String::from_utf8_lossy(&bytes[end + 4..end + 4 + length]).to_string(),
         });
@@ -189,6 +212,17 @@ async fn database(provider: &str, config: &str) -> SqlitePool {
 
 /// The mirrored row of the occurrence of 31 March, 09:00 Berlin time.
 async fn occurrence_row(pool: &SqlitePool, source: &str, href: &str, etag: &str) {
+    let times = ("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z");
+    occurrence_at(pool, source, href, etag, times).await;
+}
+
+async fn occurrence_at(
+    pool: &SqlitePool,
+    source: &str,
+    href: &str,
+    etag: &str,
+    times: (&str, &str),
+) {
     CalendarRepository::new(pool)
         .upsert_event(CalendarEventWrite {
             id: "row",
@@ -197,8 +231,8 @@ async fn occurrence_row(pool: &SqlitePool, source: &str, href: &str, etag: &str)
             title: "Standup",
             description: None,
             location: None,
-            starts_at: "2026-03-31T07:00:00Z",
-            ends_at: "2026-03-31T07:30:00Z",
+            starts_at: times.0,
+            ends_at: times.1,
             all_day: false,
             attendees_json: "[\"guest@example.com\"]",
             source,
@@ -244,6 +278,30 @@ async fn resume(pool: &SqlitePool) -> usize {
         .unwrap()
 }
 
+/// Progress and the last seen state of both halves of every unfinished split.
+async fn splits(pool: &SqlitePool) -> Vec<(SeriesSplitProgress, String, String)> {
+    unfinished(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|split| (split.progress, split.original, split.continuation))
+        .collect()
+}
+
+fn status(
+    progress: SeriesSplitProgress,
+    original: &str,
+    continuation: &str,
+) -> (SeriesSplitProgress, String, String) {
+    (progress, original.into(), continuation.into())
+}
+
+fn instant(value: &Value) -> chrono::DateTime<Utc> {
+    chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap())
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
 async fn journal(pool: &SqlitePool) -> Vec<String> {
     sqlx::query_scalar("SELECT state FROM calendar_series_splits")
         .fetch_all(pool)
@@ -261,31 +319,46 @@ mod google {
             return (500, None, String::new());
         };
         let parts: Vec<&str> = rest.split('/').filter(|part| !part.is_empty()).collect();
+        let version = json!(format!("e{}", world.log.len()));
         match (request.method.as_str(), parts.as_slice()) {
-            ("GET", []) => list(
-                "items",
-                world
-                    .items
-                    .values()
-                    .filter(|event| event["recurringEventId"] == "m")
-                    .cloned()
-                    .collect(),
-            ),
+            ("GET", []) => {
+                let uid = request.param("iCalUID");
+                let deleted = request.param("showDeleted") == "true";
+                let exceptions = world.items.values().filter(|event| {
+                    event["recurringEventId"].is_string()
+                        && (uid.is_empty() || event["iCalUID"] == uid)
+                        && (deleted || event["status"] != "cancelled")
+                });
+                list("items", exceptions.cloned().collect())
+            }
             ("GET", [series, "instances"]) => {
-                let id = format!("{series}_x");
-                let instance = world
-                    .items
-                    .entry(id.clone())
-                    .or_insert_with(|| json!({ "id": id }));
+                let original = request.param("originalStart");
+                if original.len() < 10 {
+                    // Unfiltered, the first instance is not the wanted one.
+                    return list("items", vec![json!({ "id": format!("{series}_first") })]);
+                }
+                let id = format!("{series}_{}", original[..10].replace('-', ""));
+                let uid = world.items[*series]["iCalUID"].clone();
+                let end = instant(&json!(original)) + Duration::minutes(30);
+                let instance = world.items.entry(id.clone()).or_insert_with(|| {
+                    json!({
+                        "id": id, "etag": "fresh", "recurringEventId": series, "iCalUID": uid,
+                        "originalStartTime": { "dateTime": original },
+                        "start": { "dateTime": original },
+                        "end": { "dateTime": end.to_rfc3339() },
+                    })
+                });
                 list("items", vec![instance.clone()])
             }
             ("GET", [id]) => found(world.items.get(*id)),
             ("POST", []) => {
-                let body = request.json();
+                let mut body = request.json();
                 let id = body["id"].as_str().unwrap().to_string();
                 if world.items.contains_key(&id) {
                     return (409, None, String::new());
                 }
+                body["etag"] = version;
+                body["iCalUID"] = json!(format!("{id}@google.com"));
                 world.items.insert(id, body);
                 (200, None, "{}".into())
             }
@@ -293,23 +366,71 @@ mod google {
                 let Some(event) = world.items.get_mut(*id) else {
                     return (404, None, String::new());
                 };
-                if let Some(etag) = event["etag"].as_str() {
-                    let wanted = format!("if-match: {etag}").to_ascii_lowercase();
-                    if request.headers.contains("if-match:") && !request.headers.contains(&wanted) {
-                        return (412, None, String::new());
-                    }
+                if !request.matches(&event["etag"]) {
+                    return (412, None, String::new());
                 }
                 for (key, value) in request.json().as_object().unwrap() {
-                    event[key] = value.clone();
+                    if key == "extendedProperties" {
+                        for (name, own) in value["private"].as_object().unwrap() {
+                            event[key]["private"][name] = own.clone();
+                        }
+                    } else {
+                        event[key] = value.clone();
+                    }
                 }
+                event["etag"] = version;
                 (200, None, event.to_string())
             }
             ("DELETE", [id]) => {
-                world.items.remove(*id);
+                let Some(event) = world.items.get_mut(*id) else {
+                    return (404, None, String::new());
+                };
+                if !request.matches(&event["etag"]) {
+                    return (412, None, String::new());
+                }
+                if event["recurringEventId"].is_string() {
+                    event["status"] = json!("cancelled");
+                    event["etag"] = version;
+                } else {
+                    world.items.remove(*id);
+                    world
+                        .items
+                        .retain(|_, event| event["recurringEventId"] != **id);
+                }
                 (204, None, String::new())
             }
             _ => (500, None, String::new()),
         }
+    }
+
+    fn time(at: &str) -> Value {
+        json!({ "dateTime": at, "timeZone": "Europe/Berlin" })
+    }
+
+    /// An exception of the series `series`, on the day of April given.
+    fn exception(series: &str, uid: &str, day: u32, from: &str, summary: &str) -> Value {
+        json!({
+            "id": format!("{series}_0{day}"), "etag": format!("x{day}"),
+            "recurringEventId": series, "iCalUID": uid, "summary": summary,
+            "originalStartTime": time(&format!("2026-04-0{day}T09:00:00+02:00")),
+            "start": time(&format!("2026-04-0{day}T{from}:00+02:00")),
+            "end": time(&format!("2026-04-0{day}T{from}:00+02:00").replace(":00:00+", ":30:00+")),
+            "attendees": [{ "email": "guest@example.com", "responseStatus": "accepted" }],
+        })
+    }
+
+    /// Whether the exception is removed or cancelled.
+    fn gone(server: &Server, id: &str) -> bool {
+        server
+            .item(id)
+            .is_none_or(|event| event["status"] == "cancelled")
+    }
+
+    fn created_id(server: &Server) -> String {
+        server.sent("POST", "/events")[0].json()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     async fn setup() -> (Server, SqlitePool) {
@@ -323,11 +444,11 @@ mod google {
         }})
         .to_string();
         let pool = database("gmail", &config).await;
-        let time = |at: &str| json!({ "dateTime": at, "timeZone": "Europe/Berlin" });
         server.put(
             "m",
             json!({
                 "id": "m", "etag": "m1", "status": "confirmed", "summary": "Standup",
+                "iCalUID": "series@example.com",
                 "start": time("2026-03-27T09:00:00+01:00"),
                 "end": time("2026-03-27T09:30:00+01:00"),
                 "recurrence": ["RRULE:FREQ=DAILY;COUNT=10"],
@@ -339,21 +460,25 @@ mod google {
             "m_31",
             json!({
                 "id": "m_31", "etag": "i1", "recurringEventId": "m",
+                "iCalUID": "series@example.com", "summary": "Standup",
                 "originalStartTime": time("2026-03-31T09:00:00+02:00"),
                 "start": time("2026-03-31T09:00:00+02:00"),
                 "end": time("2026-03-31T09:30:00+02:00"),
-            }),
-        );
-        // A later occurrence with a title of its own.
-        server.put(
-            "m_02",
-            json!({
-                "id": "m_02", "recurringEventId": "m", "summary": "Retro",
-                "originalStartTime": time("2026-04-02T09:00:00+02:00"),
-                "start": time("2026-04-02T09:00:00+02:00"),
-                "end": time("2026-04-02T09:30:00+02:00"),
                 "attendees": [{ "email": "guest@example.com", "responseStatus": "accepted" }],
             }),
+        );
+        // Two later exceptions: one renamed, one moved.
+        let uid = "series@example.com";
+        server.put("m_02", exception("m", uid, 2, "09:00", "Retro"));
+        server.put("m_03", exception("m", uid, 3, "15:00", "Standup"));
+        // Another series with an exception on the same date.
+        server.put(
+            "other",
+            json!({ "id": "other", "etag": "o1", "iCalUID": "other@example.com" }),
+        );
+        server.put(
+            "other_02",
+            exception("other", "other@example.com", 2, "09:00", "Decoy"),
         );
         occurrence_row(&pool, "google", "m_31/cal", "i1").await;
         (server, pool)
@@ -371,8 +496,18 @@ mod google {
         assert_eq!(created["attendees"][0]["responseStatus"], "accepted");
         assert_eq!(server.item("m").unwrap()["recurrence"], json!([UNTIL]));
         let id = created["id"].as_str().unwrap();
-        assert_eq!(server.item(&format!("{id}_x")).unwrap()["summary"], "Retro");
-        assert!(server.item("m_02").is_none());
+        let second = server.item(&format!("{id}_20260402")).unwrap();
+        assert_eq!(second["summary"], "Retro");
+        let third = server.item(&format!("{id}_20260403")).unwrap();
+        assert_eq!(
+            instant(&third["start"]["dateTime"]),
+            instant(&json!("2026-04-03T15:00:00+02:00"))
+        );
+        assert!(third
+            .get("summary")
+            .is_none_or(|summary| summary == "Standup"));
+        assert!(gone(&server, "m_02") && gone(&server, "m_03"));
+        assert_eq!(server.item("other_02").unwrap()["summary"], "Decoy");
         assert!(journal(&pool).await.is_empty());
     }
 
@@ -416,7 +551,7 @@ mod google {
             .unwrap()
             .to_string();
         assert!(server.item(&id).is_none());
-        assert!(server.item("m_02").is_some());
+        assert!(!gone(&server, "m_02"));
         assert!(journal(&pool).await.is_empty());
     }
 
@@ -469,56 +604,300 @@ mod google {
         .unwrap();
         assert_eq!(server.item("m").unwrap()["recurrence"], json!([UNTIL]));
         assert!(server.sent("POST", "/events").is_empty());
-        assert!(server.item("m_02").is_none());
+        assert!(gone(&server, "m_02"));
+    }
+
+    #[tokio::test]
+    async fn a_moved_occurrence_ends_at_the_time_it_was_given() {
+        let (server, pool) = setup().await;
+        let mut moved = server.item("m_31").unwrap();
+        moved["start"] = time("2026-03-31T11:00:00+02:00");
+        moved["end"] = time("2026-03-31T11:30:00+02:00");
+        server.put("m_31", moved);
+        let shown = ("2026-03-31T09:00:00Z", "2026-03-31T09:30:00Z");
+        occurrence_at(&pool, "google", "m_31/cal", "i1", shown).await;
+        let input = EventInput {
+            starts_at: "2026-03-31T10:00:00Z".into(),
+            ends_at: "2026-03-31T10:30:00Z".into(),
+            ..following("Standup")
+        };
+        assert_eq!(save(&pool, input).await, None);
+        let first = server
+            .item(&format!("{}_20260331", created_id(&server)))
+            .unwrap();
+        assert_eq!(
+            instant(&first["start"]["dateTime"]),
+            instant(&json!("2026-03-31T12:00:00+02:00"))
+        );
+        assert_eq!(
+            instant(&first["end"]["dateTime"]),
+            instant(&json!("2026-03-31T12:30:00+02:00"))
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_proven_organizer_may_split() {
+        for original_start in ["2026-03-31T09:00:00+02:00", "2026-03-27T09:00:00+01:00"] {
+            let (server, pool) = setup().await;
+            let mut master = server.item("m").unwrap();
+            master["organizer"] = json!({ "email": "boss@example.com" });
+            server.put("m", master);
+            let mut instance = server.item("m_31").unwrap();
+            instance["originalStartTime"] = time(original_start);
+            server.put("m_31", instance);
+            assert_eq!(save(&pool, following("Renamed")).await, Some(UNSUPPORTED));
+            for method in ["POST", "PATCH", "DELETE"] {
+                assert!(server.sent(method, "").is_empty(), "{method}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_by_somebody_else_keeps_both_series_and_waits_for_the_user() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/m", 500, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        let mut master = server.item("m").unwrap();
+        master["etag"] = json!("m2");
+        master["recurrence"] = json!([UNTIL]);
+        master["extendedProperties"] = json!({ "private": { "satchelSplit": "another" } });
+        server.put("m", master);
+        assert_eq!(resume(&pool).await, 1);
+        assert!(server.item(&created_id(&server)).is_some());
+        assert!(server.sent("DELETE", "").is_empty());
+        let attention = SeriesSplitProgress::Attention;
+        assert_eq!(
+            splits(&pool).await,
+            [status(attention, "cut_elsewhere", "present")]
+        );
+        assert_eq!(resume(&pool).await, 0);
+        assert_eq!(save(&pool, following("Again")).await, Some(LOCKED));
+    }
+
+    #[tokio::test]
+    async fn stopping_releases_the_series_and_keeps_the_journal() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/m", 500, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        let id = unfinished(&pool).await.unwrap()[0].id.clone();
+        stop(&pool, &id).await.unwrap();
+        let stopped = SeriesSplitProgress::Stopped;
+        assert_eq!(splits(&pool).await, [status(stopped, "unknown", "present")]);
+        assert_eq!(resume(&pool).await, 0);
+        // The series is free: the next change runs as a new operation.
+        assert_eq!(save(&pool, following("Again")).await, None);
+        assert_eq!(journal(&pool).await, ["created"]);
+        dismiss(&pool, &id).await.unwrap();
+        assert!(splits(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_read_or_removal_keeps_the_step() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/m", 500, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        server.fail("GET", "/events/m", 403, false);
+        assert_eq!(resume(&pool).await, 1);
+        assert_eq!(journal(&pool).await, ["created"]);
+        assert_eq!(splits(&pool).await[0].0, SeriesSplitProgress::Attention);
+
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/m", 412, false);
+        server.fail("DELETE", "", 403, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(ATTENTION));
+        assert_eq!(journal(&pool).await, ["reverting"]);
+        assert!(server.item(&created_id(&server)).is_some());
+        assert!(take_reverted(&pool).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_exception_changed_meanwhile_is_carried_again_before_it_goes() {
+        let (server, pool) = setup().await;
+        server.fail("DELETE", "/events/m_02", 412, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        assert_eq!(journal(&pool).await, ["truncated"]);
+        let mut changed = server.item("m_02").unwrap();
+        changed["etag"] = json!("x9");
+        changed["summary"] = json!("Retro, later");
+        server.put("m_02", changed);
+        assert_eq!(resume(&pool).await, 1);
+        let carried = server
+            .item(&format!("{}_20260402", created_id(&server)))
+            .unwrap();
+        assert_eq!(carried["summary"], "Retro, later");
+        assert!(gone(&server, "m_02"));
+        let deletes = server.sent("DELETE", "/events/m_02");
+        assert!(deletes
+            .iter()
+            .all(|sent| sent.headers.contains("if-match:")));
     }
 }
 
 mod outlook {
     use super::*;
 
+    /// A Graph resource returns collections and properties only when asked.
+    fn view(item: &Value, request: &Request) -> Value {
+        let mut view = item.clone();
+        let selected = |name: &str| request.param("$select").split(',').any(|own| own == name);
+        let expand = request.param("$expand");
+        let fields = view.as_object_mut().unwrap();
+        if !selected("cancelledOccurrences") {
+            fields.remove("cancelledOccurrences");
+        }
+        if !(selected("exceptionOccurrences") && expand.contains("exceptionOccurrences")) {
+            fields.remove("exceptionOccurrences");
+        }
+        if let Some(Value::Array(properties)) = fields.remove("singleValueExtendedProperties") {
+            let wanted: Vec<Value> = properties
+                .into_iter()
+                .filter(|own| expand.contains(&format!("'{}'", own["id"].as_str().unwrap())))
+                .collect();
+            if !wanted.is_empty() {
+                fields.insert("singleValueExtendedProperties".into(), json!(wanted));
+            }
+        }
+        view
+    }
+
+    /// Add, replace or drop the exception of `series` standing for `original`.
+    fn note_exception(world: &mut World, series: &str, original: &Value, now: Option<Value>) {
+        if let Some(list) = world
+            .items
+            .get_mut(series)
+            .and_then(|master| master["exceptionOccurrences"].as_array_mut())
+        {
+            list.retain(|own| &own["originalStart"] != original);
+            list.extend(now);
+        }
+    }
+
     fn handler(world: &mut World, request: &Request) -> (u16, Option<String>, String) {
         let parts: Vec<&str> = request.path.split('/').filter(|p| !p.is_empty()).collect();
+        let version = json!(format!("k{}", world.log.len()));
         match (request.method.as_str(), parts.as_slice()) {
-            ("GET", ["me", "events", id]) => found(world.items.get(*id)),
+            ("GET", ["me", "events", id]) => match world.items.get(*id) {
+                Some(item) => (200, None, view(item, request).to_string()),
+                None => (404, None, String::new()),
+            },
             ("GET", ["me", "events", series, "instances"]) => {
-                let instances = world
-                    .items
-                    .iter()
-                    .filter(|(name, _)| name.starts_with(&format!("{series}_")))
-                    .map(|(_, instance)| instance.clone())
-                    .collect();
-                list("value", instances)
+                let from = request.param("startDateTime");
+                let to = request.param("endDateTime");
+                if from.len() < 19 || to.len() < 19 {
+                    return (400, None, String::new());
+                }
+                let instances = world.items.iter().filter(|(name, instance)| {
+                    let at = instance["start"]["dateTime"].as_str().unwrap_or_default();
+                    name.starts_with(&format!("{series}_")) && at >= &from[..19] && at < &to[..19]
+                });
+                list("value", instances.map(|(_, own)| own.clone()).collect())
             }
-            ("GET", ["me", "calendars", "cal", "events"]) => list(
-                "value",
-                world.items.get("new").cloned().into_iter().collect(),
-            ),
+            ("GET", ["me", "calendars", "cal", "events"]) => {
+                let wanted = request
+                    .param("$filter")
+                    .split("ep/value eq '")
+                    .nth(1)
+                    .and_then(|rest| rest.split('\'').next());
+                let series = world.items.values().filter(|item| {
+                    item["type"] == "seriesMaster"
+                        && wanted.is_none_or(|wanted| {
+                            item["singleValueExtendedProperties"]
+                                .as_array()
+                                .is_some_and(|own| own.iter().any(|own| own["value"] == wanted))
+                        })
+                });
+                list("value", series.cloned().collect())
+            }
             ("POST", ["me", "calendars", "cal", "events"]) => {
                 let mut body = request.json();
                 body["id"] = json!("new");
                 body["changeKey"] = json!("n1");
+                body["type"] = json!("seriesMaster");
+                body["cancelledOccurrences"] = json!([]);
+                body["exceptionOccurrences"] = json!([]);
+                let first = body["recurrence"]["range"]["startDate"].as_str().unwrap();
+                let first = chrono::NaiveDate::parse_from_str(first, "%Y-%m-%d").unwrap();
+                for day in first.iter_days().take(8) {
+                    let name = format!("new_{}", day.format("%m%d"));
+                    world.items.insert(
+                        name.clone(),
+                        instance(
+                            &name,
+                            "new",
+                            &day.to_string(),
+                            body["subject"].as_str().unwrap(),
+                        ),
+                    );
+                }
                 world.items.insert("new".into(), body.clone());
-                world.items.insert(
-                    "new_0402".into(),
-                    json!({ "id": "new_0402", "start": { "dateTime": "2026-04-02T07:00:00.0000000" } }),
-                );
                 (201, None, body.to_string())
             }
             ("PATCH", ["me", "events", id]) => {
+                let resets = world.items.contains_key("resets");
                 let Some(event) = world.items.get_mut(*id) else {
                     return (404, None, String::new());
                 };
                 for (key, value) in request.json().as_object().unwrap() {
-                    event[key] = value.clone();
+                    if key == "singleValueExtendedProperties" {
+                        let mut own = event[key].as_array().cloned().unwrap_or_default();
+                        for added in value.as_array().unwrap() {
+                            own.retain(|property| property["id"] != added["id"]);
+                            own.push(added.clone());
+                        }
+                        event[key] = Value::Array(own);
+                    } else {
+                        event[key] = value.clone();
+                        // Exchange may drop a series' exceptions with its range.
+                        if key == "recurrence" && resets {
+                            event["exceptionOccurrences"] = json!([]);
+                        }
+                    }
+                }
+                event["changeKey"] = version;
+                let event = event.clone();
+                if let Some(series) = event["seriesMasterId"].as_str() {
+                    let now = Some(event.clone());
+                    note_exception(world, series, &event["originalStart"], now);
                 }
                 (200, None, event.to_string())
             }
             ("DELETE", ["me", "events", id]) => {
-                world.items.remove(*id);
+                let Some(event) = world.items.remove(*id) else {
+                    return (404, None, String::new());
+                };
+                if let Some(series) = event["seriesMasterId"].as_str() {
+                    note_exception(world, series, &event["originalStart"], None);
+                    let day = &event["originalStart"].as_str().unwrap()[..10];
+                    let cancelled = json!(format!("OID.{series}.{day}"));
+                    if let Some(list) = world
+                        .items
+                        .get_mut(series)
+                        .and_then(|master| master["cancelledOccurrences"].as_array_mut())
+                    {
+                        list.push(cancelled);
+                    }
+                } else {
+                    world.items.retain(|_, item| item["seriesMasterId"] != **id);
+                }
                 (204, None, String::new())
             }
             _ => (500, None, String::new()),
         }
+    }
+
+    fn time(at: &str) -> Value {
+        json!({ "dateTime": at, "timeZone": "UTC" })
+    }
+
+    /// The occurrence of `series` on `date`, 09:00 Berlin summer time.
+    fn instance(id: &str, series: &str, date: &str, subject: &str) -> Value {
+        json!({
+            "id": id, "changeKey": "o1", "seriesMasterId": series, "type": "occurrence",
+            "subject": subject,
+            "originalStart": format!("{date}T07:00:00Z"),
+            "start": time(&format!("{date}T07:00:00.0000000")),
+            "end": time(&format!("{date}T07:30:00.0000000")),
+        })
     }
 
     async fn setup() -> (Server, SqlitePool) {
@@ -532,7 +911,8 @@ mod outlook {
         }})
         .to_string();
         let pool = database("outlook", &config).await;
-        let time = |at: &str| json!({ "dateTime": at, "timeZone": "UTC" });
+        // A title of its own, after the split.
+        let renamed = instance("master_0403", "master", "2026-04-03", "Demo");
         server.put(
             "master",
             json!({
@@ -548,18 +928,26 @@ mod outlook {
                         "numberOfOccurrences": 10, "recurrenceTimeZone": "Europe/Berlin" }
                 },
                 "cancelledOccurrences": ["OID.master.2026-04-02"],
-                "exceptionOccurrences": [],
+                "exceptionOccurrences": [renamed.clone()],
             }),
         );
         server.put(
-            "occurrence",
+            "master_0331",
+            instance("master_0331", "master", "2026-03-31", "Standup"),
+        );
+        server.put("master_0403", renamed);
+        // Another split series in the same calendar.
+        server.put(
+            "decoy",
             json!({
-                "id": "occurrence", "changeKey": "o1", "seriesMasterId": "master",
-                "originalStart": "2026-03-31T07:00:00Z",
-                "start": time("2026-03-31T07:00:00.0000000"),
+                "id": "decoy", "type": "seriesMaster", "subject": "Decoy",
+                "singleValueExtendedProperties": [{
+                    "id": "String {8f1e2c7a-5b0d-4a2e-9c3f-1d6a7b4e9f10} Name SatchelSeriesSplit",
+                    "value": "another",
+                }],
             }),
         );
-        occurrence_row(&pool, "outlook", "occurrence", "o1").await;
+        occurrence_row(&pool, "outlook", "master_0331", "o1").await;
         (server, pool)
     }
 
@@ -580,8 +968,10 @@ mod outlook {
         assert_eq!(created["start"]["dateTime"], "2026-03-31T09:00:00");
         assert!(created["attendees"][0].get("status").is_none());
         assert_cut(&server);
-        // The cancelled date after the split is cancelled in the new series too.
+        // The cancelled date and the renamed one carry over to their own days.
         assert!(server.item("new_0402").is_none());
+        assert_eq!(server.item("new_0403").unwrap()["subject"], "Demo");
+        assert_eq!(server.item("new_0404").unwrap()["subject"], "Renamed");
         assert!(journal(&pool).await.is_empty());
     }
 
@@ -603,6 +993,8 @@ mod outlook {
         assert_eq!(resume(&pool).await, 1);
         assert_eq!(server.sent("POST", "/events").len(), 1);
         assert_cut(&server);
+        assert_eq!(server.item("new_0403").unwrap()["subject"], "Demo");
+        assert!(server.sent("PATCH", "/events/decoy").is_empty());
     }
 
     #[tokio::test]
@@ -615,6 +1007,122 @@ mod outlook {
         );
         assert!(server.item("new").is_none());
         assert!(journal(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_rollback_is_not_reported_as_done() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/master", 403, false);
+        server.fail("DELETE", "/events/new", 403, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(ATTENTION));
+        assert_eq!(journal(&pool).await, ["reverting"]);
+        assert!(server.item("new").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_lost_earlier_exception_is_not_reported_as_done() {
+        let (server, pool) = setup().await;
+        let early = instance("master_0328", "master", "2026-03-28", "Early");
+        server.put("master_0328", early.clone());
+        let mut master = server.item("master").unwrap();
+        master["exceptionOccurrences"]
+            .as_array_mut()
+            .unwrap()
+            .push(early);
+        server.put("master", master);
+        server.put("resets", json!({}));
+        server.fail("PATCH", "/events/master_0328", 400, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(ATTENTION));
+        assert_eq!(journal(&pool).await, ["truncated"]);
+        let attention = SeriesSplitProgress::Attention;
+        assert_eq!(splits(&pool).await, [status(attention, "cut", "present")]);
+        let plan: String = sqlx::query_scalar("SELECT plan_json FROM calendar_series_splits")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(plan.contains("Early"), "the recovery data is kept: {plan}");
+    }
+
+    #[tokio::test]
+    async fn exceptions_that_cannot_be_read_stop_the_split_before_it_writes() {
+        let (server, pool) = setup().await;
+        let mut master = server.item("master").unwrap();
+        master
+            .as_object_mut()
+            .unwrap()
+            .remove("exceptionOccurrences");
+        server.put("master", master);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(UNSUPPORTED));
+        assert!(server.sent("POST", "/events").is_empty());
+        assert!(server.sent("PATCH", "").is_empty());
+        assert!(journal(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_moved_occurrence_ends_at_the_time_it_was_given() {
+        let (server, pool) = setup().await;
+        let mut moved = server.item("master_0331").unwrap();
+        moved["start"] = time("2026-03-31T09:00:00.0000000");
+        moved["end"] = time("2026-03-31T09:30:00.0000000");
+        server.put("master_0331", moved.clone());
+        let mut master = server.item("master").unwrap();
+        master["exceptionOccurrences"]
+            .as_array_mut()
+            .unwrap()
+            .push(moved);
+        server.put("master", master);
+        let shown = ("2026-03-31T09:00:00Z", "2026-03-31T09:30:00Z");
+        occurrence_at(&pool, "outlook", "master_0331", "o1", shown).await;
+        let input = EventInput {
+            starts_at: "2026-03-31T10:00:00Z".into(),
+            ends_at: "2026-03-31T10:30:00Z".into(),
+            ..following("Standup")
+        };
+        assert_eq!(save(&pool, input).await, None);
+        let first = server.item("new_0331").unwrap();
+        assert_eq!(first["start"]["dateTime"], "2026-03-31T12:00:00");
+        assert_eq!(first["end"]["dateTime"], "2026-03-31T12:30:00");
+    }
+
+    #[tokio::test]
+    async fn an_all_day_series_east_of_utc_plus_twelve_keeps_its_first_day() {
+        let (server, pool) = setup().await;
+        let mut master = server.item("master").unwrap();
+        master["isAllDay"] = json!(true);
+        // Local midnight of the 27th in Tongatapu.
+        master["start"] = time("2026-03-26T11:00:00.0000000");
+        master["end"] = time("2026-03-27T11:00:00.0000000");
+        master["recurrence"]["range"]["recurrenceTimeZone"] = json!("Pacific/Tongatapu");
+        server.put("master", master);
+        let mut second = server.item("master_0331").unwrap();
+        second["originalStart"] = json!("2026-03-27T11:00:00Z");
+        second["start"] = time("2026-03-27T11:00:00.0000000");
+        server.put("master_0331", second);
+        delete_event(
+            &pool,
+            &SyncQueue::new(),
+            "row",
+            Some(RecurrenceScope::Following),
+        )
+        .await
+        .unwrap();
+        let range = server.item("master").unwrap()["recurrence"]["range"].clone();
+        assert_eq!(range["endDate"], "2026-03-27");
+        assert!(server.sent("DELETE", "/events/master").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_new_series_is_locked_while_the_old_one_is_not_cut() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/master", 500, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        server.fail("PATCH", "/events/master", 500, false);
+        sqlx::query("UPDATE calendar_events SET remote_href = 'new_0404', uid = 'new-uid'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(save(&pool, following("Again")).await, Some(LOCKED));
+        assert_eq!(server.sent("POST", "/events").len(), 1);
     }
 
     #[tokio::test]
@@ -677,6 +1185,9 @@ mod caldav {
                 (201, Some(etag), String::new())
             }
             "DELETE" => {
+                if current.is_some() && !request.matches(&json!(current)) {
+                    return (412, None, String::new());
+                }
                 world.items.remove(&name);
                 (204, None, String::new())
             }
@@ -688,6 +1199,11 @@ mod caldav {
 
     /// A series with one later exception, saved locally and then served.
     async fn setup(rrule: &str, all_day: bool) -> (Server, SqlitePool) {
+        setup_with(rrule, all_day, &[]).await
+    }
+
+    /// `extra` lines precede the events.
+    async fn setup_with(rrule: &str, all_day: bool, extra: &[&str]) -> (Server, SqlitePool) {
         let server = Server::start(handler).await;
         let pool = database("imap", "{}").await;
         let (start, end) = if all_day {
@@ -714,7 +1230,7 @@ mod caldav {
                 "TZID=Europe/Berlin:20260402T093000",
             )
         };
-        let ics = [
+        let mut lines = vec![
             "BEGIN:VCALENDAR".to_string(),
             "VERSION:2.0".into(),
             "BEGIN:VEVENT".into(),
@@ -736,8 +1252,9 @@ mod caldav {
             "END:VEVENT".into(),
             "END:VCALENDAR".into(),
             String::new(),
-        ]
-        .join("\r\n");
+        ];
+        lines.splice(2..2, extra.iter().map(|line| (*line).to_string()));
+        let ics = lines.join("\r\n");
         server.put(ORIGINAL, json!({ "etag": "\"v0\"", "ics": ics }));
         let config = json!({"caldav": {
             "server": format!("{}/", server.base), "username": "me", "password": "secret"
@@ -858,6 +1375,90 @@ mod caldav {
         );
         assert!(continuation(&server).is_none());
         assert!(text(&server, ORIGINAL).contains("Retro"));
+        let removed = server.sent("DELETE", ".ics");
+        assert!(removed[0].headers.contains("if-match:"));
+    }
+
+    #[tokio::test]
+    async fn somebody_elses_resource_under_the_new_name_is_left_alone() {
+        let (server, pool) = setup("FREQ=DAILY;COUNT=10", false).await;
+        server.fail("PUT", "series.ics", 500, false);
+        let input = edit("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z", false);
+        assert_eq!(save(&pool, input).await, Some(PENDING));
+        let name = continuation(&server).unwrap();
+        let foreign = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:foreign\r\nDTSTART:20260401T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        server.put(&name, json!({ "etag": "\"f1\"", "ics": foreign }));
+        assert_eq!(resume(&pool).await, 1);
+        assert_eq!(text(&server, &name), foreign);
+        assert!(server.sent("DELETE", ".ics").is_empty());
+        assert!(text(&server, ORIGINAL).contains("Retro"));
+    }
+
+    #[tokio::test]
+    async fn a_cut_by_somebody_else_keeps_both_resources() {
+        let (server, pool) = setup("FREQ=DAILY;COUNT=10", false).await;
+        server.fail("PUT", "series.ics", 500, false);
+        let input = edit("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z", false);
+        assert_eq!(save(&pool, input).await, Some(PENDING));
+        let cut = text(&server, ORIGINAL).replace("COUNT=10", "UNTIL=20260331T065959Z");
+        server.put(ORIGINAL, json!({ "etag": "\"other\"", "ics": cut }));
+        assert_eq!(resume(&pool).await, 1);
+        assert!(continuation(&server).is_some());
+        assert!(server.sent("DELETE", ".ics").is_empty());
+        let attention = SeriesSplitProgress::Attention;
+        assert_eq!(
+            splits(&pool).await,
+            [status(attention, "cut_elsewhere", "present")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sync_after_the_split_finds_the_row_of_the_new_resource() {
+        let (server, pool) = setup("FREQ=DAILY;COUNT=10", false).await;
+        let input = edit("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z", false);
+        assert_eq!(save(&pool, input).await, None);
+        let name = continuation(&server).unwrap();
+        let href = format!("{}{name}", server.base);
+        let own = crate::db::calendar::caldav_event_id("a", &href);
+        // The sync names the row after the href; the split must have too.
+        for id in [own.as_str(), "dav-event-other"] {
+            CalendarRepository::new(&pool)
+                .upsert_caldav_resource(
+                    id,
+                    "a",
+                    &format!("{}/work/", server.base),
+                    &href,
+                    Some("\"v9\""),
+                    &text(&server, &name),
+                )
+                .await
+                .unwrap();
+        }
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM calendar_events WHERE remote_href = ?")
+                .bind(&href)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, [own]);
+    }
+
+    #[tokio::test]
+    async fn a_zone_redefined_by_the_resource_is_refused_before_creating() {
+        let zone = [
+            "BEGIN:VTIMEZONE",
+            "TZID:Europe/Berlin",
+            "BEGIN:STANDARD",
+            "DTSTART:19700101T000000",
+            "TZOFFSETFROM:+0500",
+            "TZOFFSETTO:+0500",
+            "END:STANDARD",
+            "END:VTIMEZONE",
+        ];
+        let (server, pool) = setup_with("FREQ=DAILY;COUNT=10", false, &zone).await;
+        let input = edit("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z", false);
+        assert!(save(&pool, input).await.is_some());
+        assert!(server.sent("PUT", "").is_empty());
     }
 
     #[tokio::test]

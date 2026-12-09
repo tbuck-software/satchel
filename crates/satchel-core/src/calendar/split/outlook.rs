@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use super::times::{local_day, Moved, Shift};
-use super::{Failure, Original, READ_ONLY, RICH_DESCRIPTION, WRITE_FAILED};
+use super::times::{local_day, Moved, Selected, Shift};
+use super::{Continuation, Failure, Original, READ_ONLY, RICH_DESCRIPTION, WRITE_FAILED};
 use crate::calendar::{carried, reminders, SaveError, Shown, Values};
 use crate::db::calendar::CalendarEventEditState;
+use crate::db::calendar_splits::SeriesSplitRow;
 use crate::providers::outlook::calendar::{self as graph, Events, WriteError};
 
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
@@ -17,6 +18,13 @@ const TIME_ZONE: &str = "backend.errors.calendarTimeZoneInvalid";
 const CHANGED: &str = "backend.errors.outlookEventChangedRemotely";
 /// Extended property naming the split that made a series.
 const MARKER: &str = "String {8f1e2c7a-5b0d-4a2e-9c3f-1d6a7b4e9f10} Name SatchelSeriesSplit";
+/// Extended property naming the split that cut a series.
+const CUT_MARKER: &str = "String {8f1e2c7a-5b0d-4a2e-9c3f-1d6a7b4e9f10} Name SatchelSeriesCut";
+/// A series with its exceptions. Graph returns them only when both selected
+/// and expanded.
+const SERIES: &str = "id,changeKey,type,recurrence,start,end,isAllDay,subject,body,location,\
+isReminderOn,reminderMinutesBeforeStart,showAs,sensitivity,categories,importance,attendees,\
+cancelledOccurrences,exceptionOccurrences";
 /// What the new series takes over from the old one as it is.
 const COPIED: [&str; 14] = [
     "subject",
@@ -68,7 +76,10 @@ pub(crate) struct Plan {
     pub all_day: bool,
     /// `recurrence` of the original once cut.
     pub cut: Value,
+    /// Operation id: marks the new series and, with the cut, the original.
     pub marker: String,
+    /// The original's `recurrence` then: unchanged, it still covers the tail.
+    pub shape: Value,
     pub next: Option<Next>,
     /// The original's exceptions before the split, noted before the cut.
     #[serde(default)]
@@ -82,6 +93,10 @@ pub(crate) struct Next {
     pub shift: Shift,
     /// What the user changed on the opened occurrence.
     pub edited: Vec<String>,
+    pub selected: Option<Selected>,
+    /// The new series as this operation left it.
+    #[serde(default)]
+    pub owned: Option<String>,
 }
 
 /// A series' exceptions by their original date.
@@ -126,15 +141,20 @@ fn instant(value: &Value) -> Option<DateTime<Utc>> {
         .map(|at| at.and_utc())
 }
 
-/// The series date an occurrence stands for. All-day starts may arrive as the
-/// zone's midnight in UTC, so they round to the nearest date.
-fn date_of(event: &Value, all_day: bool, zone: Tz) -> Option<NaiveDate> {
-    let at = instant(&event["originalStart"]).or_else(|| instant(&event["start"]))?;
-    Some(if all_day {
-        (at + Duration::hours(12)).date_naive()
+/// The series date of the instant `at`. An all-day date may arrive as UTC
+/// midnight or as the zone's midnight.
+fn day_of(at: DateTime<Utc>, all_day: bool, zone: Tz) -> NaiveDate {
+    if all_day && at.time() == chrono::NaiveTime::MIN {
+        at.date_naive()
     } else {
         local_day(at, false, zone)
-    })
+    }
+}
+
+/// The series date an occurrence stands for.
+fn date_of(event: &Value, all_day: bool, zone: Tz) -> Option<NaiveDate> {
+    let at = instant(&event["originalStart"]).or_else(|| instant(&event["start"]))?;
+    Some(day_of(at, all_day, zone))
 }
 
 fn number(value: &Value, or: i64) -> i64 {
@@ -324,6 +344,7 @@ fn exception_patch(
     exception: &Value,
     master: &Value,
     all_day: bool,
+    zone: Tz,
     skip: &[String],
 ) -> Map<String, Value> {
     let skipped = |key: &str| skip.iter().any(|own| own == key);
@@ -349,7 +370,8 @@ fn exception_patch(
     ) {
         (Some(start), Some(original)) => {
             if all_day {
-                (start - original).num_hours().abs() > 12 || span(exception) != span(master)
+                day_of(start, true, zone) != day_of(original, true, zone)
+                    || span(exception) != span(master)
             } else {
                 start != original || span(exception) != span(master)
             }
@@ -363,49 +385,90 @@ fn exception_patch(
     patch
 }
 
-/// The exceptions and cancelled dates of the series `master`.
-async fn changes(
-    events: &Events,
-    master_id: &str,
-    all_day: bool,
-    zone: Tz,
-) -> Result<(Changes, Value), WriteError> {
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    Remote(WriteError),
+    /// Graph left out what a cut could destroy.
+    Incomplete,
+}
+
+impl From<WriteError> for ReadError {
+    fn from(error: WriteError) -> Self {
+        Self::Remote(error)
+    }
+}
+
+/// The series `master_id` with its exceptions and cancelled dates.
+async fn series(events: &Events, master_id: &str) -> Result<Value, ReadError> {
     let master = events
         .get(
             &["events", master_id],
-            &[("$expand", "exceptionOccurrences")],
+            &[("$select", SERIES), ("$expand", "exceptionOccurrences")],
         )
         .await?;
-    let cancelled = events
-        .get(
-            &["events", master_id],
-            &[("$select", "id,cancelledOccurrences")],
-        )
-        .await?;
-    let cancelled = cancelled["cancelledOccurrences"]
+    let complete = |exception: &Value| {
+        instant(&exception["originalStart"]).is_some()
+            && instant(&exception["start"]).is_some()
+            && instant(&exception["end"]).is_some()
+            && exception["subject"].is_string()
+    };
+    let whole = master["cancelledOccurrences"].is_array()
+        && master["exceptionOccurrences@odata.nextLink"].is_null()
+        && master["exceptionOccurrences"]
+            .as_array()
+            .is_some_and(|exceptions| exceptions.iter().all(complete));
+    if !whole {
+        return Err(ReadError::Incomplete);
+    }
+    Ok(master)
+}
+
+fn cancelled_dates(master: &Value) -> Vec<NaiveDate> {
+    master["cancelledOccurrences"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|id| parse_day(&json!(id.as_str()?.rsplit('.').next()?)))
-        .collect();
-    let exceptions = master["exceptionOccurrences"]
+        .collect()
+}
+
+fn exceptions_of(master: &Value) -> impl Iterator<Item = &Value> {
+    master["exceptionOccurrences"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|exception| {
-            Some((
-                date_of(exception, all_day, zone)?,
-                exception_patch(exception, &master, all_day, &[]),
-            ))
+}
+
+fn changes(master: &Value, all_day: bool, zone: Tz) -> Changes {
+    Changes {
+        exceptions: exceptions_of(master)
+            .filter_map(|exception| {
+                Some((
+                    date_of(exception, all_day, zone)?,
+                    exception_patch(exception, master, all_day, zone, &[]),
+                ))
+            })
+            .collect(),
+        cancelled: cancelled_dates(master),
+    }
+}
+
+/// The whole state of a series, for telling whether it was touched.
+fn state(master: &Value) -> String {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let mut parts: Vec<String> = exceptions_of(master)
+        .map(|exception| {
+            format!(
+                "{} {}",
+                text(&exception["originalStart"]),
+                text(&exception["changeKey"])
+            )
         })
+        .chain(cancelled_dates(master).into_iter().map(day_text))
         .collect();
-    Ok((
-        Changes {
-            exceptions,
-            cancelled,
-        },
-        master,
-    ))
+    parts.sort();
+    parts.insert(0, text(&master["changeKey"]));
+    parts.join("\n")
 }
 
 /// Delete or patch the occurrence of `series_id` standing for `date`.
@@ -520,6 +583,13 @@ pub(crate) async fn plan(
                 .unwrap_or(zone.name()),
         },
     });
+    // A series whose exceptions cannot be read is not touched at all.
+    series(events, &master_id)
+        .await
+        .map_err(|error| match error {
+            ReadError::Remote(error) => PlanError::Remote(error),
+            ReadError::Incomplete => invalid(UNSUPPORTED),
+        })?;
     let marker = uuid::Uuid::new_v4().to_string();
     let next = match edit {
         None => None,
@@ -651,11 +721,18 @@ pub(crate) async fn plan(
                 (edit.starts_at, edit.ends_at) != shown || edit.input.all_day != day,
                 &["time"],
             );
+            let selected = edited
+                .iter()
+                .any(|key| key == "time")
+                .then(|| Selected::of((edit.starts_at, edit.ends_at), edit.input.all_day, &shift))
+                .flatten();
             Some(Next {
                 body: Value::Object(body),
                 id: None,
                 shift,
                 edited,
+                selected,
+                owned: None,
             })
         }
     };
@@ -671,6 +748,7 @@ pub(crate) async fn plan(
         all_day: mapped.all_day,
         cut,
         marker,
+        shape: recurrence.clone(),
         next,
         head: None,
     }))
@@ -689,6 +767,91 @@ fn failure(error: WriteError) -> Failure {
     }
 }
 
+fn read_failure(error: ReadError) -> Failure {
+    match error {
+        ReadError::Remote(error) => failure(error),
+        ReadError::Incomplete => Failure::Refused(WRITE_FAILED),
+    }
+}
+
+fn marked(event: &Value, value: &str) -> bool {
+    event["singleValueExtendedProperties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|property| property["value"].as_str() == Some(value))
+}
+
+fn expanded(property: &str) -> String {
+    format!("singleValueExtendedProperties($filter=id eq '{property}')")
+}
+
+/// Whether `event` still says what was sent: proof for an unanswered create.
+fn same_content(event: &Value, body: &Value) -> bool {
+    let range = |value: &Value, key: &str| value["recurrence"]["range"][key].clone();
+    let pattern = |value: &Value, key: &str| value["recurrence"]["pattern"][key].clone();
+    event["subject"] == body["subject"]
+        && event["isAllDay"] == body["isAllDay"]
+        && ["type", "startDate", "endDate", "numberOfOccurrences"]
+            .iter()
+            .all(|key| {
+                body["recurrence"]["range"][key].is_null() || range(event, key) == range(body, key)
+            })
+        && ["type", "interval", "daysOfWeek", "dayOfMonth", "month"]
+            .iter()
+            .all(|key| {
+                body["recurrence"]["pattern"][key].is_null()
+                    || pattern(event, key) == pattern(body, key)
+            })
+}
+
+/// The split owning the series `remote_id` belongs to, among `rows`.
+pub(super) async fn locking_split(
+    pool: &SqlitePool,
+    account_id: &str,
+    remote_id: &str,
+    rows: &[SeriesSplitRow],
+) -> Result<Option<String>, WriteError> {
+    let events = Events::connect(pool, account_id).await?;
+    let event = match events
+        .get(
+            &["events", remote_id],
+            &[("$select", "id,type,seriesMasterId")],
+        )
+        .await
+    {
+        Ok(event) => event,
+        // The write that follows says so itself.
+        Err(WriteError::Gone) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let master = event["seriesMasterId"].as_str().unwrap_or(remote_id);
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.master_ref == master || row.next_ref.as_deref() == Some(master))
+    {
+        return Ok(Some(row.id.clone()));
+    }
+    // A new series whose id was never answered is known by its mark.
+    let unnamed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.next_ref.is_none() && row.next_seen != "none")
+        .collect();
+    if unnamed.is_empty() {
+        return Ok(None);
+    }
+    let series = events
+        .get(
+            &["events", master],
+            &[("$select", "id"), ("$expand", &expanded(MARKER))],
+        )
+        .await?;
+    Ok(unnamed
+        .iter()
+        .find(|row| marked(&series, &row.id))
+        .map(|row| row.id.clone()))
+}
+
 pub(crate) struct Remote {
     events: Events,
     pub plan: Plan,
@@ -704,16 +867,9 @@ impl Remote {
         self.plan.zone.parse().unwrap_or(chrono_tz::UTC)
     }
 
-    /// The event's version and recurrence, `None` once it is deleted.
-    async fn find(&self, id: &str) -> Result<Option<Value>, Failure> {
-        match self
-            .events
-            .get(
-                &["events", id],
-                &[("$select", "id,changeKey,type,recurrence")],
-            )
-            .await
-        {
+    /// The event, `None` once it is deleted.
+    async fn find(&self, id: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Failure> {
+        match self.events.get(&["events", id], query).await {
             Ok(event) => Ok(Some(event)),
             Err(WriteError::Gone) => Ok(None),
             Err(error) => Err(failure(error)),
@@ -723,7 +879,8 @@ impl Remote {
     /// The new series, by its id or else by the marker it was created with.
     async fn new_series(&mut self) -> Result<Option<String>, Failure> {
         if let Some(id) = self.plan.next.as_ref().and_then(|next| next.id.clone()) {
-            return Ok(self.find(&id).await?.map(|_| id));
+            let found = self.find(&id, &[("$select", "id")]).await?;
+            return Ok(found.map(|_| id));
         }
         let filter = format!(
             "singleValueExtendedProperties/Any(ep: ep/id eq '{MARKER}' and ep/value eq '{}')",
@@ -748,21 +905,51 @@ impl Remote {
     }
 
     pub async fn original(&mut self) -> Result<Original, Failure> {
-        let Some(master) = self.find(&self.plan.master_id).await? else {
+        let query = [
+            ("$select", "id,changeKey,type,recurrence"),
+            ("$expand", &expanded(CUT_MARKER)),
+        ];
+        let Some(master) = self.find(&self.plan.master_id, &query).await? else {
             return Ok(Original::Gone);
         };
-        let cut = ended_before(&master["recurrence"], self.plan.boundary_day);
-        Ok(if cut {
-            Original::Cut
-        } else if master["changeKey"].as_str() == self.plan.version.as_deref() {
-            Original::Intact
-        } else {
-            Original::Changed
-        })
+        if ended_before(&master["recurrence"], self.plan.boundary_day) {
+            return Ok(if marked(&master, &self.plan.marker) {
+                Original::Cut
+            } else {
+                Original::CutElsewhere
+            });
+        }
+        Ok(
+            if master["changeKey"].as_str() == self.plan.version.as_deref() {
+                Original::Intact
+            } else {
+                Original::Changed {
+                    covers: master["recurrence"] == self.plan.shape,
+                }
+            },
+        )
     }
 
-    pub async fn created(&mut self) -> Result<bool, Failure> {
-        Ok(self.new_series().await?.is_some())
+    async fn snapshot(&self, id: &str) -> Result<String, Failure> {
+        series(&self.events, id)
+            .await
+            .map(|master| state(&master))
+            .map_err(read_failure)
+    }
+
+    pub async fn continuation(&mut self) -> Result<Continuation, Failure> {
+        let Some(id) = self.new_series().await? else {
+            return Ok(Continuation::Absent);
+        };
+        let owned = self.plan.next.as_ref().and_then(|next| next.owned.clone());
+        let Some(owned) = owned else {
+            return Ok(Continuation::Changed);
+        };
+        Ok(if self.snapshot(&id).await? == owned {
+            Continuation::Ours
+        } else {
+            Continuation::Changed
+        })
     }
 
     pub async fn create(&mut self) -> Result<(), Failure> {
@@ -770,7 +957,19 @@ impl Remote {
             return Ok(());
         };
         let id = match self.new_series().await? {
-            Some(id) => id,
+            Some(id) => {
+                let known = match &next.owned {
+                    Some(owned) => self.snapshot(&id).await? == *owned,
+                    None => self
+                        .find(&id, &[("$select", SERIES)])
+                        .await?
+                        .is_some_and(|event| same_content(&event, &next.body)),
+                };
+                if !known {
+                    return Err(Failure::Unproven("the new series was changed"));
+                }
+                id
+            }
             // Ours, and deleted since: it is not brought back.
             None if next.id.is_some() => return Err(Failure::Refused(CHANGED)),
             None => {
@@ -789,29 +988,58 @@ impl Remote {
                 id
             }
         };
-        self.carry_exceptions(&id, &next).await.map_err(failure)
+        if let Some(next) = self.plan.next.as_mut() {
+            next.owned = None;
+        }
+        let carried = self.carry_exceptions(&id, &next).await;
+        let owned = self.snapshot(&id).await.map(|state| {
+            if let Some(next) = self.plan.next.as_mut() {
+                next.owned = Some(state);
+            }
+        });
+        carried.and(owned)
     }
 
-    async fn carry_exceptions(&self, id: &str, next: &Next) -> Result<(), WriteError> {
+    async fn carry_exceptions(&self, id: &str, next: &Next) -> Result<(), Failure> {
         let zone = self.zone();
         let all_day = self.plan.all_day;
-        let (changes, master) = changes(&self.events, &self.plan.master_id, all_day, zone).await?;
+        let master = series(&self.events, &self.plan.master_id)
+            .await
+            .map_err(read_failure)?;
         let from = self.plan.boundary_day;
         let target = |date: NaiveDate| date + Duration::days(next.shift.days());
         let new_all_day = next.shift.all_day;
-        for date in changes.cancelled.iter().filter(|date| **date >= from) {
-            apply(&self.events, id, target(*date), None, new_all_day, zone).await?;
-        }
-        for exception in master["exceptionOccurrences"]
-            .as_array()
+        for date in cancelled_dates(&master)
             .into_iter()
-            .flatten()
+            .filter(|date| *date >= from)
         {
-            let Some(date) = date_of(exception, all_day, zone).filter(|date| *date >= from) else {
-                continue;
-            };
-            let skip: &[String] = if date == from { &next.edited } else { &[] };
-            let patch = exception_patch(exception, &master, all_day, skip);
+            apply(&self.events, id, target(date), None, new_all_day, zone)
+                .await
+                .map_err(failure)?;
+        }
+        let mut patches: Vec<(NaiveDate, Map<String, Value>)> = exceptions_of(&master)
+            .filter_map(|exception| {
+                let date = date_of(exception, all_day, zone).filter(|date| *date >= from)?;
+                let skip: &[String] = if date == from { &next.edited } else { &[] };
+                Some((
+                    date,
+                    exception_patch(exception, &master, all_day, zone, skip),
+                ))
+            })
+            .collect();
+        if let Some(selected) = &next.selected {
+            if !patches.iter().any(|(date, _)| *date == from) {
+                patches.push((from, Map::new()));
+            }
+            for (date, patch) in &mut patches {
+                if *date == from {
+                    let at = |at| graph::time_json(at, selected.all_day, Some(zone));
+                    patch.insert("start".into(), at(selected.start));
+                    patch.insert("end".into(), at(selected.end));
+                }
+            }
+        }
+        for (date, patch) in patches {
             apply(
                 &self.events,
                 id,
@@ -820,21 +1048,18 @@ impl Remote {
                 new_all_day,
                 zone,
             )
-            .await?;
+            .await
+            .map_err(failure)?;
         }
         Ok(())
     }
 
     /// Exchange may reset a series' exceptions when its range changes.
     pub async fn before_cut(&mut self) -> Result<(), Failure> {
-        let (mut head, _) = changes(
-            &self.events,
-            &self.plan.master_id,
-            self.plan.all_day,
-            self.zone(),
-        )
-        .await
-        .map_err(failure)?;
+        let master = series(&self.events, &self.plan.master_id)
+            .await
+            .map_err(read_failure)?;
+        let mut head = changes(&master, self.plan.all_day, self.zone());
         let until = self.plan.boundary_day;
         head.cancelled.retain(|date| *date < until);
         head.exceptions.retain(|(date, _)| *date < until);
@@ -849,10 +1074,22 @@ impl Remote {
         self.events
             .patch(
                 &self.plan.master_id,
-                &json!({ "recurrence": self.plan.cut }),
+                &json!({
+                    "recurrence": self.plan.cut,
+                    "singleValueExtendedProperties": [
+                        { "id": CUT_MARKER, "value": self.plan.marker },
+                    ],
+                }),
             )
             .await
             .map_err(failure)
+    }
+
+    async fn head_now(&self) -> Result<Changes, Failure> {
+        series(&self.events, &self.plan.master_id)
+            .await
+            .map(|master| changes(&master, self.plan.all_day, self.zone()))
+            .map_err(read_failure)
     }
 
     /// Put back what the cut took from the dates before the split.
@@ -861,9 +1098,11 @@ impl Remote {
             return Ok(());
         };
         let (zone, all_day, master_id) = (self.zone(), self.plan.all_day, &self.plan.master_id);
-        let (now, _) = changes(&self.events, master_id, all_day, zone)
-            .await
-            .map_err(failure)?;
+        // Deleted elsewhere after the cut: nothing left to put back.
+        if self.find(master_id, &[("$select", "id")]).await?.is_none() {
+            return Ok(());
+        }
+        let now = self.head_now().await?;
         for date in &head.cancelled {
             if !now.cancelled.contains(date) {
                 apply(&self.events, master_id, *date, None, all_day, zone)
@@ -871,20 +1110,39 @@ impl Remote {
                     .map_err(failure)?;
             }
         }
+        let present = |changes: &Changes, date: &NaiveDate| {
+            changes.exceptions.iter().any(|(own, _)| own == date)
+        };
         for (date, patch) in &head.exceptions {
-            if !now.exceptions.iter().any(|(present, _)| present == date) {
+            if !present(&now, date) {
                 apply(&self.events, master_id, *date, Some(patch), all_day, zone)
                     .await
                     .map_err(failure)?;
             }
         }
+        let after = self.head_now().await?;
+        let restored = head
+            .cancelled
+            .iter()
+            .all(|date| after.cancelled.contains(date))
+            && head
+                .exceptions
+                .iter()
+                .all(|(date, patch)| patch.is_empty() || present(&after, date));
+        if !restored {
+            return Err(Failure::Unproven("earlier exceptions were not restored"));
+        }
         Ok(())
     }
 
     pub async fn discard(&mut self) -> Result<(), Failure> {
-        match self.new_series().await? {
-            Some(id) => self.events.delete(&id).await.map_err(failure),
-            None => Ok(()),
+        match self.continuation().await? {
+            Continuation::Absent => Ok(()),
+            Continuation::Changed => Err(Failure::Unproven("the new series was changed")),
+            Continuation::Ours => match self.new_series().await? {
+                Some(id) => self.events.delete(&id).await.map_err(failure),
+                None => Ok(()),
+            },
         }
     }
 

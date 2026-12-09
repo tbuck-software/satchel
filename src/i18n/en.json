@@ -300,6 +300,8 @@
       "calendarResponseInvalid": "Choose a valid invitation response.",
       "calendarRichDescriptionReadOnly": "This description is formatted in your calendar and would lose its links and layout here. Edit it in your calendar app.",
       "calendarScopeRequired": "Choose whether to change this event, the following events or the whole series.",
+      "calendarSeriesLocked": "An earlier change to this series is unfinished, so this one was not saved.",
+      "calendarSplitAttention": "Satchel could not confirm the change on the server and stopped. The calendar shows what it found.",
       "calendarSplitPending": "The calendar server has not confirmed the whole change yet. Satchel finishes or undoes it on its own.",
       "calendarTimeInvalid": "Enter a valid event time.",
       "calendarTimeZoneInvalid": "The time zone is not known.",
@@ -831,6 +833,30 @@
       "local": "Local",
       "outlook": "Outlook calendar",
       "show": "Show"
+    },
+    "split": {
+      "attention": "“{name}” needs your attention",
+      "continuation": {
+        "absent": "New series: not on the server.",
+        "changed": "New series: on the server, but not as Satchel wrote it.",
+        "none": "No new series: this was a deletion.",
+        "present": "New series: on the server.",
+        "unknown": "New series: unknown."
+      },
+      "dismiss": "Dismiss",
+      "locked": "The series is locked. Check it before unlocking.",
+      "original": {
+        "changed": "Old series: changed elsewhere.",
+        "cut": "Old series: shortened.",
+        "cutElsewhere": "Old series: shortened by another change.",
+        "gone": "Old series: deleted.",
+        "uncut": "Old series: not shortened.",
+        "unknown": "Old series: unknown."
+      },
+      "pending": "Still changing “{name}” and the following events",
+      "stop": "Stop retrying",
+      "stopped": "Stopped changing “{name}”",
+      "unlock": "Unlock series"
     },
     "status": {
       "accepted": "Accepted",

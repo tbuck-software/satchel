@@ -886,12 +886,14 @@ impl CalendarObjects {
         Ok(Some((response.text().await.map_err(failed)?, etag)))
     }
 
-    /// PUT with `If-None-Match: *`.
-    pub(crate) async fn create(&self, href: &str, ics: &str) -> Result<(), DavWriteError> {
+    /// PUT with `If-None-Match: *`; the new ETag, when the server names it.
+    pub(crate) async fn create(
+        &self,
+        href: &str,
+        ics: &str,
+    ) -> Result<Option<String>, DavWriteError> {
         let url = self.url(href)?;
-        dav_put(&self.client, &self.config, &url, ics, true, None)
-            .await
-            .map(|_| ())
+        dav_put(&self.client, &self.config, &url, ics, true, None).await
     }
 
     /// PUT with `If-Match`.
@@ -907,9 +909,10 @@ impl CalendarObjects {
             .map(|_| ())
     }
 
-    pub(crate) async fn delete(&self, href: &str) -> Result<(), DavWriteError> {
+    /// DELETE with `If-Match`.
+    pub(crate) async fn delete(&self, href: &str, etag: &str) -> Result<(), DavWriteError> {
         let url = self.url(href)?;
-        dav_delete(&self.client, &self.config, &url, None).await
+        dav_delete(&self.client, &self.config, &url, Some(etag)).await
     }
 }
 

@@ -43,8 +43,13 @@ type CalendarUiHarness = {
   isSourceHidden: ReturnType<typeof vi.fn>;
 };
 
-const takeSplitNotices = vi.hoisted(() => vi.fn());
-vi.mock('@/services/backend/calendarSplits', () => ({ backendTakeCalendarSplitNotices: takeSplitNotices }));
+const splitBackend = vi.hoisted(() => ({
+  backendTakeCalendarSplitNotices: vi.fn(),
+  backendListCalendarSeriesSplits: vi.fn(),
+  backendStopCalendarSeriesSplit: vi.fn(),
+  backendDismissCalendarSeriesSplit: vi.fn(),
+}));
+vi.mock('@/services/backend/calendarSplits', () => splitBackend);
 
 const harness = vi.hoisted(() => ({
   invites: null as InvitesHarness | null,
@@ -287,7 +292,10 @@ function setupHarness() {
     importIcs: vi.fn().mockResolvedValue(makeInvite({ summary: 'Imported meeting' })),
   }) as InvitesHarness;
 
-  takeSplitNotices.mockReset().mockResolvedValue([]);
+  splitBackend.backendTakeCalendarSplitNotices.mockReset().mockResolvedValue([]);
+  splitBackend.backendListCalendarSeriesSplits.mockReset().mockResolvedValue([]);
+  splitBackend.backendStopCalendarSeriesSplit.mockReset().mockResolvedValue(undefined);
+  splitBackend.backendDismissCalendarSeriesSplit.mockReset().mockResolvedValue(undefined);
 
   harness.accounts = reactive({
     emailAccounts: [{ id: 'account-1', email: 'one@example.com' }],
@@ -657,12 +665,42 @@ describe('CalendarView', () => {
     });
 
     it('names a change that was undone in the background', async () => {
-      takeSplitNotices.mockResolvedValueOnce(['Standup']);
+      splitBackend.backendTakeCalendarSplitNotices.mockResolvedValueOnce(['Standup']);
       render();
       await flushPromises();
       expect(harness.toast.error).toHaveBeenCalledWith(
         'The change to “Standup” and the following events was undone.',
       );
+    });
+
+    it('shows both halves of an unconfirmed change and releases the series on request', async () => {
+      const attention = {
+        id: 'op-1',
+        title: 'Standup',
+        progress: 'attention',
+        original: 'cut_elsewhere',
+        continuation: 'present',
+      };
+      splitBackend.backendListCalendarSeriesSplits
+        .mockResolvedValueOnce([attention])
+        .mockResolvedValue([{ ...attention, progress: 'stopped' }]);
+      const wrapper = render();
+      await flushPromises();
+      expect(wrapper.text()).toContain('“Standup” needs your attention');
+      expect(wrapper.text()).toContain('Old series: shortened by another change.');
+      expect(wrapper.text()).toContain('New series: on the server.');
+
+      const button = (label: string) => wrapper.findAll('button').find((own) => own.text() === label)!;
+      await button('Unlock series').trigger('click');
+      await flushPromises();
+      expect(splitBackend.backendStopCalendarSeriesSplit).toHaveBeenCalledWith('op-1');
+      expect(wrapper.text()).toContain('Stopped changing “Standup”');
+
+      splitBackend.backendListCalendarSeriesSplits.mockResolvedValue([]);
+      await button('Dismiss').trigger('click');
+      await flushPromises();
+      expect(splitBackend.backendDismissCalendarSeriesSplit).toHaveBeenCalledWith('op-1');
+      expect(wrapper.text()).not.toContain('Standup”');
     });
   });
 
@@ -688,6 +726,17 @@ describe('CalendarView', () => {
     );
     expect(harness.toast.success).toHaveBeenCalledWith('Event created.');
     expect(wrapper.find('[data-test="event-editor"]').exists()).toBe(false);
+  });
+
+  it('keeps the draft when an unfinished series change blocks the write', async () => {
+    harness.invites!.createEvent.mockRejectedValueOnce(new Error('backend.errors.calendarSeriesLocked'));
+    const wrapper = render();
+    await wrapper.findAll('.app-button').find((button) => button.text() === 'New event')!.trigger('click');
+    await wrapper.get('[data-test="editor-save"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="event-editor"]').exists()).toBe(true);
+    expect(harness.toast.info).not.toHaveBeenCalled();
+    expect(harness.toast.error).toHaveBeenCalledOnce();
   });
 
   it('saves only once while an event write is pending', async () => {

@@ -300,6 +300,8 @@
       "calendarResponseInvalid": "Wähle eine gültige Antwort auf die Einladung.",
       "calendarRichDescriptionReadOnly": "Diese Beschreibung ist in deinem Kalender formatiert und verlöre hier Links und Layout. Bearbeite sie in deiner Kalender-App.",
       "calendarScopeRequired": "Wähle, ob nur dieser Termin, die folgenden Termine oder die ganze Serie geändert werden soll.",
+      "calendarSeriesLocked": "Eine frühere Änderung an dieser Serie ist noch offen, deshalb wurde diese nicht gespeichert.",
+      "calendarSplitAttention": "Satchel konnte die Änderung auf dem Server nicht bestätigen und hat angehalten. Der Kalender zeigt, was dort gefunden wurde.",
       "calendarSplitPending": "Der Kalenderserver hat die Änderung noch nicht vollständig bestätigt. Satchel schließt sie selbst ab oder nimmt sie zurück.",
       "calendarTimeInvalid": "Gib eine gültige Terminzeit ein.",
       "calendarTimeZoneInvalid": "Die Zeitzone ist nicht bekannt.",
@@ -831,6 +833,30 @@
       "local": "Lokal",
       "outlook": "Outlook-Kalender",
       "show": "Einblenden"
+    },
+    "split": {
+      "attention": "„{name}“ braucht deine Aufmerksamkeit",
+      "continuation": {
+        "absent": "Neue Serie: nicht auf dem Server.",
+        "changed": "Neue Serie: auf dem Server, aber nicht so, wie Satchel sie geschrieben hat.",
+        "none": "Keine neue Serie: es war eine Löschung.",
+        "present": "Neue Serie: auf dem Server.",
+        "unknown": "Neue Serie: unbekannt."
+      },
+      "dismiss": "Ausblenden",
+      "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+      "original": {
+        "changed": "Alte Serie: anderswo geändert.",
+        "cut": "Alte Serie: gekürzt.",
+        "cutElsewhere": "Alte Serie: durch eine andere Änderung gekürzt.",
+        "gone": "Alte Serie: gelöscht.",
+        "uncut": "Alte Serie: nicht gekürzt.",
+        "unknown": "Alte Serie: unbekannt."
+      },
+      "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+      "stop": "Nicht weiter versuchen",
+      "stopped": "Änderung an „{name}“ abgebrochen",
+      "unlock": "Serie entsperren"
     },
     "status": {
       "accepted": "Zugesagt",
