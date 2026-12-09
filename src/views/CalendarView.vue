@@ -15,7 +15,7 @@ import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
-import { listenToBackend } from '@/services/appEvents';
+import { useCalendarSplitNotices } from '@/composables/useCalendarSplitNotices';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
 import { inviteAcceptsResponse, isWholeInviteSeries } from '@/utils/inviteMethods';
 import { focusedItem } from '@/utils/calendarFocus';
@@ -344,28 +344,7 @@ async function splitStillRunning(err: unknown): Promise<boolean> {
   return true;
 }
 
-async function reportUndoneSplits() {
-  const names = await invites.takeSplitNotices().catch(() => []);
-  for (const name of names) toast.error(t('calendar.toast.splitReverted', { name }));
-}
-
-let stopSplitListener: (() => void) | null = null;
-let unmounted = false;
-
-onMounted(async () => {
-  void reportUndoneSplits();
-  const stop = await listenToBackend('calendar:split-settled', () => {
-    void invites.load();
-    void reportUndoneSplits();
-  });
-  if (unmounted) stop();
-  else stopSplitListener = stop;
-});
-
-onUnmounted(() => {
-  unmounted = true;
-  stopSplitListener?.();
-});
+useCalendarSplitNotices(() => void invites.load());
 
 const WRITE_ACCESS_MISSING = 'backend.errors.googleCalendarWriteAccessMissing';
 

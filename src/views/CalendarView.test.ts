@@ -26,7 +26,6 @@ type InvitesHarness = {
   deleteEvent: ReturnType<typeof vi.fn>;
   respond: ReturnType<typeof vi.fn>;
   importIcs: ReturnType<typeof vi.fn>;
-  takeSplitNotices: ReturnType<typeof vi.fn>;
 };
 
 type AccountsHarness = {
@@ -43,6 +42,9 @@ type CalendarUiHarness = {
   setViewMode: ReturnType<typeof vi.fn<(mode: CalendarUiHarness['viewMode']) => void>>;
   isSourceHidden: ReturnType<typeof vi.fn>;
 };
+
+const takeSplitNotices = vi.hoisted(() => vi.fn());
+vi.mock('@/services/backend/calendarSplits', () => ({ backendTakeCalendarSplitNotices: takeSplitNotices }));
 
 const harness = vi.hoisted(() => ({
   invites: null as InvitesHarness | null,
@@ -283,8 +285,9 @@ function setupHarness() {
     deleteEvent: vi.fn().mockResolvedValue(undefined),
     respond: vi.fn().mockResolvedValue(undefined),
     importIcs: vi.fn().mockResolvedValue(makeInvite({ summary: 'Imported meeting' })),
-    takeSplitNotices: vi.fn().mockResolvedValue([]),
   }) as InvitesHarness;
+
+  takeSplitNotices.mockReset().mockResolvedValue([]);
 
   harness.accounts = reactive({
     emailAccounts: [{ id: 'account-1', email: 'one@example.com' }],
@@ -654,7 +657,7 @@ describe('CalendarView', () => {
     });
 
     it('names a change that was undone in the background', async () => {
-      harness.invites!.takeSplitNotices.mockResolvedValueOnce(['Standup']);
+      takeSplitNotices.mockResolvedValueOnce(['Standup']);
       render();
       await flushPromises();
       expect(harness.toast.error).toHaveBeenCalledWith(

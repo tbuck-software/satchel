@@ -7,7 +7,6 @@ import {
   backendListCalendarSources,
   backendCreateCalendarEvent,
   backendDeleteCalendarEvent,
-  backendTakeCalendarSplitNotices,
   backendRespondToCalendarEvent,
   backendImportIcs,
   backendCommandsAvailable,
@@ -93,11 +92,6 @@ export const useInvitesStore = defineStore('invites', () => {
     });
   }
 
-  /** Names of series changes undone in the background, each once. */
-  async function takeSplitNotices(): Promise<string[]> {
-    return backendCommandsAvailable() ? backendTakeCalendarSplitNotices() : [];
-  }
-
   async function deleteEvent(id: string, scope?: RecurrenceScope) {
     return loader.mutate(async () => {
       await backendDeleteCalendarEvent(id, scope);
@@ -149,7 +143,6 @@ export const useInvitesStore = defineStore('invites', () => {
     respond,
     createEvent,
     deleteEvent,
-    takeSplitNotices,
     respondToEvent,
     importIcs,
     syncRemote,
