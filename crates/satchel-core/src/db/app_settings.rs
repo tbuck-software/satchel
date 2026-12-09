@@ -45,3 +45,20 @@ where
             == 1,
     )
 }
+
+/// Write the value, replacing any earlier one.
+pub async fn set<'e, E>(executor: E, key: &str, value: &str, now: &str) -> Result<(), sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(now)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
