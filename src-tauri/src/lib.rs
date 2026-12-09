@@ -1103,9 +1103,8 @@ pub fn run() {
             // of typing — the autosave interval — went with it, without a word.
             #[cfg(desktop)]
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
-                // A system shutdown is being prepared and ends the app itself.
-                #[cfg(target_os = "macos")]
-                if utils::mac_terminate::pending() && *code != Some(tauri::RESTART_EXIT_CODE) {
+                // A system shutdown ends the app itself.
+                if system_shutting_down() && *code != Some(tauri::RESTART_EXIT_CODE) {
                     api.prevent_exit();
                     return;
                 }
@@ -1161,6 +1160,27 @@ fn log_out_before_exit(app: &tauri::AppHandle, code: i32) -> bool {
             });
             true
         }
+    }
+}
+
+/// A macOS logout or shutdown is under way; it alone ends the app.
+#[cfg(desktop)]
+pub(crate) fn system_shutting_down() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        utils::mac_terminate::shutting_down()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// An interactive quit was refused: bring back what its logout stopped.
+#[cfg(desktop)]
+pub(crate) fn resume_after_refused_quit(app: &tauri::AppHandle) {
+    if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+        idle.resume_after_quit();
     }
 }
 

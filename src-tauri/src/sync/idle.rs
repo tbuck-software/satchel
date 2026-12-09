@@ -178,11 +178,15 @@ struct AccountRow {
 pub enum IdleCommand {
     AddAccount(String),
     RemoveAccount(String),
+    /// Replace the supervisors a refused quit stopped.
+    Resume,
 }
 
 #[derive(Clone)]
 pub struct IdleControl {
     quit: Arc<std::sync::atomic::AtomicU8>,
+    /// Supervisors were asked to stop for a quit.
+    logged_out: Arc<std::sync::atomic::AtomicBool>,
     sender: mpsc::UnboundedSender<IdleCommand>,
     active: ActiveAccounts,
     connections: IdleGauge,
@@ -197,6 +201,7 @@ impl IdleControl {
         (
             Self {
                 quit: Default::default(),
+                logged_out: Default::default(),
                 sender,
                 active,
                 connections,
@@ -214,6 +219,7 @@ impl IdleControl {
         for entry in active.values() {
             let _ = entry.shutdown.send(true);
         }
+        self.logged_out.store(true, Ordering::SeqCst);
         true
     }
 
@@ -246,6 +252,18 @@ impl IdleControl {
         self.quit.store(2, Ordering::SeqCst);
     }
 
+    /// The quit was refused after the logout: start over, so mail and push
+    /// resume and the next quit logs out again.
+    pub fn resume_after_quit(&self) {
+        // A logout still running would stop the new supervisors too; it is
+        // followed by its own last look.
+        if self.quit.load(Ordering::SeqCst) == 1 || !self.logged_out.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.quit.store(0, Ordering::SeqCst);
+        let _ = self.sender.send(IdleCommand::Resume);
+    }
+
     pub fn add_account(&self, id: impl Into<String>) {
         let _ = self.sender.send(IdleCommand::AddAccount(id.into()));
     }
@@ -268,6 +286,7 @@ pub fn spawn_idle_supervisors(
         active: active.clone(),
         connections: connections.clone(),
         quit: Default::default(),
+        logged_out: Default::default(),
     };
 
     let pool_root = pool.clone();
@@ -278,27 +297,18 @@ pub fn spawn_idle_supervisors(
     tauri::async_runtime::spawn(async move {
         // A transient database/key-store failure during bootstrap must not
         // leave the process alive but permanently without any pollers.
-        loop {
-            match load_accounts(&pool_root).await {
-                Ok(accounts) => {
-                    for account in accounts {
-                        spawn_account_task(
-                            &active_root,
-                            pool_root.clone(),
-                            app_root.clone(),
-                            events_root.clone(),
-                            account,
-                            connections.clone(),
-                        )
-                        .await;
-                    }
-                    break;
-                }
-                Err(err) => {
-                    tracing::error!(%err, "idle: bootstrap account load failed; retrying");
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                }
-            }
+        let spawn = |account| {
+            spawn_account_task(
+                &active_root,
+                pool_root.clone(),
+                app_root.clone(),
+                events_root.clone(),
+                account,
+                connections.clone(),
+            )
+        };
+        for account in load_accounts_retrying(&pool_root).await {
+            spawn(account).await;
         }
 
         // Listen for hot-reload commands.
@@ -312,15 +322,7 @@ pub fn spawn_idle_supervisors(
                             if let Some(previous) = previous {
                                 stop_account(previous).await;
                             }
-                            spawn_account_task(
-                                &active_root,
-                                pool_root.clone(),
-                                app_root.clone(),
-                                events_root.clone(),
-                                account,
-                                connections.clone(),
-                            )
-                            .await;
+                            spawn(account).await;
                         }
                         Ok(None) => {
                             tracing::warn!(%account_id, "idle: add command for unknown account");
@@ -336,11 +338,42 @@ pub fn spawn_idle_supervisors(
                         stop_account(previous).await;
                     }
                 }
+                IdleCommand::Resume => {
+                    let accounts = load_accounts_retrying(&pool_root).await;
+                    restart_accounts(&active_root, accounts, spawn).await;
+                }
             }
         }
     });
 
     control
+}
+
+/// A transient database or key-store failure must not leave the process alive
+/// but permanently without any pollers.
+async fn load_accounts_retrying(pool: &SqlitePool) -> Vec<AccountRow> {
+    loop {
+        match load_accounts(pool).await {
+            Ok(accounts) => return accounts,
+            Err(err) => {
+                tracing::error!(%err, "idle: account load failed; retrying");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+}
+
+/// Wait for the supervisors a quit stopped, then start one per account.
+async fn restart_accounts<S: std::future::Future<Output = ()>>(
+    active: &ActiveAccounts,
+    accounts: Vec<AccountRow>,
+    mut spawn: impl FnMut(AccountRow) -> S,
+) {
+    let stopped: Vec<_> = active.lock().await.drain().map(|(_, e)| e).collect();
+    futures::future::join_all(stopped.into_iter().map(stop_account)).await;
+    for account in accounts {
+        spawn(account).await;
+    }
 }
 
 async fn load_accounts(pool: &SqlitePool) -> Result<Vec<AccountRow>, String> {
@@ -1002,5 +1035,63 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!control.log_out_within(Duration::from_millis(100)).await);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_refused_quit_asks_for_the_supervisors_again() {
+        let (control, mut commands) = IdleControl::test_channel();
+        // Nothing was logged out: nothing to bring back.
+        control.resume_after_quit();
+        assert!(commands.try_recv().is_err());
+
+        assert_eq!(control.quit_logout(), QuitLogout::Start);
+        assert!(control.log_out_within(Duration::from_secs(1)).await);
+        // Still logging out, so the new ones would be stopped as well.
+        control.resume_after_quit();
+        assert!(commands.try_recv().is_err());
+
+        control.quit_logout_finished();
+        control.resume_after_quit();
+        assert!(matches!(commands.try_recv(), Ok(IdleCommand::Resume)));
+        // The next quit logs out again.
+        assert_eq!(control.quit_logout(), QuitLogout::Start);
+        control.quit_logout_finished();
+        control.resume_after_quit();
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn resuming_starts_a_supervisor_per_account_after_the_old_ones() {
+        let (shutdown, mut stop) = watch::channel(false);
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = tauri::async_runtime::spawn({
+            let stopped = stopped.clone();
+            async move {
+                let _ = stop.wait_for(|stop| *stop).await;
+                stopped.store(true, Ordering::SeqCst);
+            }
+        });
+        let active: ActiveAccounts = Default::default();
+        active
+            .lock()
+            .await
+            .insert("old".into(), ActiveAccount { handle, shutdown });
+        let account = |id: &str| AccountRow {
+            id: id.into(),
+            email: String::new(),
+            provider: "imap".into(),
+            config: String::new(),
+        };
+
+        let mut started = Vec::new();
+        restart_accounts(&active, vec![account("old"), account("other")], |row| {
+            assert!(stopped.load(Ordering::SeqCst), "the old one still runs");
+            started.push(row.id);
+            std::future::ready(())
+        })
+        .await;
+
+        assert_eq!(started, ["old", "other"]);
+        assert!(active.lock().await.is_empty());
     }
 }

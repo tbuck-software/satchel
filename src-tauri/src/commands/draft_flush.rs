@@ -108,10 +108,78 @@ mod desktop {
         }
     }
 
+    #[derive(Debug, PartialEq, Eq)]
     enum Decision {
         KeepWaiting,
         Cancel,
         QuitAnyway,
+    }
+
+    impl Decision {
+        /// The dialog's buttons in order. AppKit presses the first one when it
+        /// ends the sheet to terminate, so that one must stay harmless.
+        #[cfg(any(target_os = "macos", test))]
+        fn from_button(index: isize) -> Self {
+            match index {
+                0 => Self::KeepWaiting,
+                1 => Self::QuitAnyway,
+                _ => Self::Cancel,
+            }
+        }
+    }
+
+    /// What a step does to the app.
+    trait Host {
+        fn flush_again(&self);
+        fn confirm(&self, id: &str, window: &str);
+        fn exit(&self);
+        /// `false` when there is no update to install.
+        fn install_on_exit(&self) -> bool;
+        /// The quit is off and the app stays.
+        fn hand_back(&self, window: Option<&str>);
+    }
+
+    fn perform(step: Step, id: &str, host: &impl Host) {
+        match step {
+            Step::Wait => {}
+            Step::StayOpen(window) => host.hand_back(window.as_deref()),
+            Step::FlushAgain => host.flush_again(),
+            Step::Confirm(window) => host.confirm(id, &window),
+            Step::Exit if host.install_on_exit() => {
+                // The updater owns this exit. A failed install leaves Quit available.
+                *QUIT.lock().expect("draft flush lock") = QuitState::Idle;
+            }
+            Step::Exit | Step::QuitAnyway => host.exit(),
+        }
+    }
+
+    impl Host for AppHandle {
+        fn flush_again(&self) {
+            if !request_exit(self) {
+                *QUIT.lock().expect("draft flush lock") = QuitState::ExitAuthorized;
+                crate::exit_now(self);
+            }
+        }
+
+        fn confirm(&self, id: &str, window: &str) {
+            confirm_quit(self, id, window);
+        }
+
+        fn exit(&self) {
+            crate::exit_now(self);
+        }
+
+        fn install_on_exit(&self) -> bool {
+            app_update::install_on_exit(self)
+        }
+
+        fn hand_back(&self, window: Option<&str>) {
+            // The logout before the last look stopped the account supervisors.
+            crate::resume_after_refused_quit(self);
+            if let Some(window) = window {
+                draft_editors::focus_window(self, window);
+            }
+        }
     }
 
     enum QuitState {
@@ -163,9 +231,8 @@ mod desktop {
     }
 
     pub(crate) fn request_exit(app: &AppHandle) -> bool {
-        // AppKit is waiting for the shutdown's own answer.
-        #[cfg(target_os = "macos")]
-        if crate::utils::mac_terminate::pending() {
+        // A shutdown ends the app itself.
+        if crate::system_shutting_down() {
             return true;
         }
         let retry = match &*QUIT.lock().expect("draft flush lock") {
@@ -219,27 +286,35 @@ mod desktop {
 
     fn advance(app: &AppHandle, id: &str, update: impl FnOnce(&mut Round) -> Step) {
         let step = QUIT.lock().expect("draft flush lock").advance(id, update);
-        match step {
-            Step::Wait | Step::StayOpen(None) => {}
-            Step::FlushAgain => {
-                if !request_exit(app) {
-                    *QUIT.lock().expect("draft flush lock") = QuitState::ExitAuthorized;
-                    crate::exit_now(app);
-                }
-            }
-            Step::Confirm(window) => confirm_quit(app, id, &window),
-            Step::Exit if app_update::install_on_exit(app) => {
-                // The updater owns this exit. A failed install leaves Quit available.
-                *QUIT.lock().expect("draft flush lock") = QuitState::Idle;
-            }
-            Step::Exit | Step::QuitAnyway => crate::exit_now(app),
-            Step::StayOpen(Some(window)) => draft_editors::focus_window(app, &window),
-        }
+        perform(step, id, app);
     }
 
     fn confirm_quit(app: &AppHandle, id: &str, window: &str) {
         draft_editors::focus_window(app, window);
         let strings = ui_strings::current();
+        // Answered at once, so the choice AppKit makes while terminating is
+        // taken before the delegate decides.
+        #[cfg(target_os = "macos")]
+        if let Some(parent) = app.get_webview_window(window) {
+            let (app, id) = (app.clone(), id.to_owned());
+            if crate::utils::mac_terminate::quit_sheet(
+                &parent,
+                &strings.tray_quit,
+                &strings.draft_quit_message,
+                [
+                    &strings.draft_quit_wait,
+                    &strings.draft_quit_anyway,
+                    &strings.draft_quit_cancel,
+                ],
+                move |button| {
+                    advance(&app, &id, |round| {
+                        round.decide(Decision::from_button(button))
+                    })
+                },
+            ) {
+                return;
+            }
+        }
         // Use native UI so a stalled webview cannot make the decision unreachable.
         let dialog = app
             .dialog()
@@ -279,6 +354,45 @@ mod desktop {
 
         fn round() -> Round {
             Round::new(BTreeSet::from(["main".into(), "compose-1".into()]))
+        }
+
+        #[derive(Default)]
+        struct Recorded(std::cell::RefCell<Vec<String>>);
+
+        impl Host for Recorded {
+            fn flush_again(&self) {}
+            fn confirm(&self, _: &str, _: &str) {}
+            fn exit(&self) {
+                self.0.borrow_mut().push("exit".into());
+            }
+            fn install_on_exit(&self) -> bool {
+                false
+            }
+            fn hand_back(&self, window: Option<&str>) {
+                self.0
+                    .borrow_mut()
+                    .push(format!("hand back {}", window.unwrap_or("-")));
+            }
+        }
+
+        #[test]
+        fn every_refusal_hands_the_app_back() {
+            let host = Recorded::default();
+            // A composer that cannot save, and Cancel in the dialog.
+            perform(Step::StayOpen(Some("compose-1".into())), "id", &host);
+            perform(Step::StayOpen(None), "id", &host);
+            perform(Step::Exit, "id", &host);
+            assert_eq!(
+                *host.0.borrow(),
+                ["hand back compose-1", "hand back -", "exit"]
+            );
+        }
+
+        #[test]
+        fn the_button_appkit_presses_keeps_the_app_waiting() {
+            assert_eq!(Decision::from_button(0), Decision::KeepWaiting);
+            assert_eq!(Decision::from_button(1), Decision::QuitAnyway);
+            assert_eq!(Decision::from_button(2), Decision::Cancel);
         }
 
         #[test]

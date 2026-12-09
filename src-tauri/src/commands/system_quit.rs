@@ -1,10 +1,11 @@
 //! What a macOS logout, restart or shutdown waits for before Satchel leaves.
-//! The AppKit side is `utils::mac_terminate`.
+//! It is never refused. The AppKit side is `utils::mac_terminate`.
 
 use std::{
     collections::BTreeSet,
     future::Future,
-    time::{Duration, Instant},
+    sync::atomic::{AtomicBool, Ordering::SeqCst},
+    time::Duration,
 };
 
 use tokio::time::timeout;
@@ -13,19 +14,50 @@ use crate::sync::idle::QUIT_LOGOUT_BUDGET;
 
 /// Everything together. macOS reports an app that stalls a logout.
 pub const BUDGET: Duration = Duration::from_secs(4);
-/// A shutdown asked for again this soon after a refusal goes through.
-const REFUSAL_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+/// Kept for the second look, whatever the first save and the logout take.
+const RECHECK_BUDGET: Duration = Duration::from_secs(1);
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Leave,
-    /// Refuse the shutdown: this window cannot save its draft.
-    Stay(String),
+/// The `kAEQuitReason` codes of a session ending; anything else is interactive.
+pub fn is_system_quit_reason(code: u32) -> bool {
+    matches!(
+        &code.to_be_bytes(),
+        // Quit all, shut down, restart, log out (confirmed and not), and both dialogs.
+        b"quia" | b"shut" | b"rest" | b"rlgo" | b"logo" | b"rrst" | b"rsdn"
+    )
 }
 
-/// One unsaveable draft must not block every later shutdown.
-pub fn may_refuse(last_refusal: Option<Instant>, now: Instant) -> bool {
-    last_refusal.is_none_or(|last| now.saturating_duration_since(last) >= REFUSAL_COOLDOWN)
+/// A system shutdown is final: one preparation, one reply.
+#[derive(Default)]
+pub struct Shutdown {
+    started: AtomicBool,
+    replied: AtomicBool,
+}
+
+impl Shutdown {
+    pub const fn new() -> Self {
+        Self {
+            started: AtomicBool::new(false),
+            replied: AtomicBool::new(false),
+        }
+    }
+
+    /// `false` when one is already under way.
+    pub fn begin(&self) -> bool {
+        !self.started.swap(true, SeqCst)
+    }
+
+    pub fn started(&self) -> bool {
+        self.started.load(SeqCst)
+    }
+
+    pub fn replied(&self) -> bool {
+        self.replied.load(SeqCst)
+    }
+
+    /// `true` for exactly one of the preparation and the backstop.
+    pub fn claim_reply(&self) -> bool {
+        self.started() && !self.replied.swap(true, SeqCst)
+    }
 }
 
 /// The composers' answers to one flush.
@@ -65,35 +97,34 @@ pub trait Steps {
     fn flush(&self) -> impl Future<Output = ()> + Send;
     /// A window that answered the latest flush with "cannot save".
     fn unsaved(&self) -> Option<String>;
-    /// Log IDLE out and let a running update install finish.
-    fn wind_down(&self) -> impl Future<Output = ()> + Send;
+    /// Log IDLE out.
+    fn log_out(&self) -> impl Future<Output = ()> + Send;
+    /// Wait for an update that is replacing the bundle.
+    fn finish_install(&self) -> impl Future<Output = ()> + Send;
 }
 
-/// The Cmd-Q preparation without its dialog, and never longer than `budget`.
-pub async fn prepare(steps: &(impl Steps + Sync), may_refuse: bool, budget: Duration) -> Verdict {
-    let refusal = || steps.unsaved().filter(|_| may_refuse).map(Verdict::Stay);
+/// Save drafts, log out and save again, for at most `budget`. Returns a window
+/// that reported it cannot save, for the log; the shutdown goes on regardless.
+pub async fn prepare(steps: &(impl Steps + Sync), budget: Duration) -> Option<String> {
+    let mut unsaved = None;
     let run = async {
-        // A composer that never answers must not eat the logout's share.
-        let share = budget.saturating_sub(QUIT_LOGOUT_BUDGET);
-        let answered = timeout(share, steps.flush()).await.is_ok();
-        if let Some(stay) = refusal() {
-            return stay;
-        }
-        steps.wind_down().await;
-        // The composers took edits during the wait: look once more.
-        if answered {
-            steps.flush().await;
-        }
-        refusal().unwrap_or(Verdict::Leave)
+        let first = budget.saturating_sub(QUIT_LOGOUT_BUDGET + RECHECK_BUDGET);
+        let _ = timeout(first, steps.flush()).await;
+        unsaved = steps.unsaved();
+        let _ = timeout(QUIT_LOGOUT_BUDGET, steps.log_out()).await;
+        // Edits came in meanwhile. Ask again even if one window never answers.
+        steps.flush().await;
+        steps.finish_install().await;
     };
-    let verdict = timeout(budget, run).await;
-    // A window may have failed while another one stalled past the budget.
-    verdict.unwrap_or_else(|_| refusal().unwrap_or(Verdict::Leave))
+    let _ = timeout(budget, run).await;
+    unsaved.or_else(|| steps.unsaved())
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+
+    use tokio::time::Instant;
 
     use super::*;
 
@@ -104,8 +135,9 @@ mod tests {
     struct Fake {
         flushes: Mutex<Vec<Flush>>,
         unsaved: Mutex<Option<&'static str>>,
-        log: Mutex<Vec<&'static str>>,
-        wind_down: Duration,
+        log: Mutex<Vec<(&'static str, Instant)>>,
+        log_out: Duration,
+        install: Duration,
     }
 
     impl Fake {
@@ -116,14 +148,18 @@ mod tests {
             }
         }
 
-        fn log(&self) -> Vec<&'static str> {
-            self.log.lock().unwrap().clone()
+        fn record(&self, step: &'static str) {
+            self.log.lock().unwrap().push((step, Instant::now()));
+        }
+
+        fn steps(&self) -> Vec<&'static str> {
+            self.log.lock().unwrap().iter().map(|(s, _)| *s).collect()
         }
     }
 
     impl Steps for Fake {
         async fn flush(&self) {
-            self.log.lock().unwrap().push("flush");
+            self.record("flush");
             let (takes, failed) = self.flushes.lock().unwrap().remove(0);
             *self.unsaved.lock().unwrap() = failed;
             match takes {
@@ -136,9 +172,14 @@ mod tests {
             self.unsaved.lock().unwrap().map(Into::into)
         }
 
-        async fn wind_down(&self) {
-            self.log.lock().unwrap().push("wind_down");
-            tokio::time::sleep(self.wind_down).await;
+        async fn log_out(&self) {
+            self.record("log_out");
+            tokio::time::sleep(self.log_out).await;
+        }
+
+        async fn finish_install(&self) {
+            tokio::time::sleep(self.install).await;
+            self.record("installed");
         }
     }
 
@@ -146,67 +187,99 @@ mod tests {
     const STUCK: Flush = (None, None);
     const FAILS: Flush = (Some(Duration::from_millis(50)), Some("compose-1"));
 
-    async fn run(fake: &Fake, may_refuse: bool) -> (Verdict, Duration) {
-        let started = tokio::time::Instant::now();
-        let verdict = prepare(fake, may_refuse, BUDGET).await;
-        (verdict, started.elapsed())
+    async fn run(fake: &Fake) -> (Option<String>, Duration) {
+        let started = Instant::now();
+        let unsaved = prepare(fake, BUDGET).await;
+        (unsaved, started.elapsed())
     }
 
     #[tokio::test(start_paused = true)]
     async fn saved_drafts_are_checked_again_after_the_logout() {
         let fake = Fake::new(&[QUICK, QUICK]);
-        assert_eq!(run(&fake, true).await.0, Verdict::Leave);
-        assert_eq!(fake.log(), ["flush", "wind_down", "flush"]);
+        let (unsaved, took) = run(&fake).await;
+        assert_eq!(unsaved, None);
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(fake.steps(), ["flush", "log_out", "flush", "installed"]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stuck_composer_cannot_hold_the_shutdown() {
-        let fake = Fake::new(&[STUCK]);
-        let (verdict, took) = run(&fake, true).await;
-        assert_eq!(verdict, Verdict::Leave);
-        assert!(took <= BUDGET, "{took:?}");
-        // The logout still had its turn.
-        assert_eq!(fake.log(), ["flush", "wind_down"]);
+    async fn a_stalled_composer_does_not_cost_the_others_their_second_save() {
+        let fake = Fake::new(&[STUCK, STUCK]);
+        let (_, took) = run(&fake).await;
+        assert!(took <= BUDGET + Duration::from_millis(10), "{took:?}");
+        assert_eq!(fake.steps(), ["flush", "log_out", "flush"]);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stuck_logout_or_second_look_cannot_hold_the_shutdown() {
-        let mut logout = Fake::new(&[QUICK, QUICK]);
-        logout.wind_down = Duration::from_secs(600);
-        for fake in [logout, Fake::new(&[QUICK, STUCK])] {
-            let (verdict, took) = run(&fake, true).await;
-            assert_eq!(verdict, Verdict::Leave);
-            assert!(took >= BUDGET && took < BUDGET + Duration::from_millis(10));
+    async fn the_second_save_keeps_its_time_when_everything_before_it_stalls() {
+        let mut fake = Fake::new(&[STUCK, STUCK]);
+        fake.log_out = Duration::from_secs(600);
+        let started = Instant::now();
+        let (_, took) = run(&fake).await;
+        assert!(took <= BUDGET + Duration::from_millis(10), "{took:?}");
+        let second = fake.log.lock().unwrap()[2];
+        assert_eq!(second.0, "flush");
+        assert!(second.1 - started <= BUDGET - RECHECK_BUDGET);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_save_is_reported_even_if_the_second_look_is_clean_or_stalls() {
+        for flushes in [[FAILS, QUICK], [FAILS, STUCK], [QUICK, FAILS]] {
+            let fake = Fake::new(&flushes);
+            assert_eq!(run(&fake).await.0.as_deref(), Some("compose-1"));
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_draft_that_cannot_be_saved_refuses_the_shutdown() {
-        let fake = Fake::new(&[FAILS]);
-        assert_eq!(run(&fake, true).await.0, Verdict::Stay("compose-1".into()));
-        assert_eq!(fake.log(), ["flush"]);
-
-        let later = Fake::new(&[QUICK, FAILS]);
-        assert_eq!(run(&later, true).await.0, Verdict::Stay("compose-1".into()));
-
         // Known although another window never answers.
-        let partial = Fake::new(&[(None, Some("compose-1"))]);
-        assert_eq!(
-            run(&partial, true).await.0,
-            Verdict::Stay("compose-1".into())
-        );
+        let partial = Fake::new(&[(None, Some("compose-1")), STUCK]);
+        assert_eq!(run(&partial).await.0.as_deref(), Some("compose-1"));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_repeated_shutdown_goes_through_with_an_unsaved_draft() {
-        let fake = Fake::new(&[FAILS, FAILS]);
-        assert_eq!(run(&fake, false).await.0, Verdict::Leave);
-        assert_eq!(fake.log(), ["flush", "wind_down", "flush"]);
+    async fn an_update_install_is_waited_for_within_the_budget() {
+        let mut quick = Fake::new(&[QUICK, QUICK]);
+        quick.install = Duration::from_secs(2);
+        assert!(run(&quick).await.1 >= quick.install);
+        assert_eq!(quick.steps().last(), Some(&"installed"));
 
-        let now = Instant::now();
-        assert!(may_refuse(None, now));
-        assert!(!may_refuse(Some(now), now + Duration::from_secs(30)));
-        assert!(may_refuse(Some(now), now + REFUSAL_COOLDOWN));
+        let mut stuck = Fake::new(&[QUICK, QUICK]);
+        stuck.install = Duration::from_secs(600);
+        let took = run(&stuck).await.1;
+        assert!(took <= BUDGET + Duration::from_millis(10), "{took:?}");
+    }
+
+    #[test]
+    fn only_documented_reasons_make_a_quit_the_systems() {
+        let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+        for reason in [
+            b"quia", b"shut", b"rest", b"rlgo", b"logo", b"rrst", b"rsdn",
+        ] {
+            assert!(is_system_quit_reason(code(reason)));
+        }
+        for other in [b"quit", b"why?", b"LOGO", b"abcd"] {
+            assert!(!is_system_quit_reason(code(other)));
+        }
+        assert!(!is_system_quit_reason(0));
+    }
+
+    #[test]
+    fn a_shutdown_is_prepared_once_and_answered_once() {
+        let shutdown = Shutdown::new();
+        assert!(!shutdown.claim_reply(), "nothing to answer yet");
+        assert!(shutdown.begin());
+        // A second terminate request while the first is pending.
+        assert!(!shutdown.begin());
+        assert!(shutdown.started() && !shutdown.replied());
+        // The preparation and the backstop race: one of them replies.
+        let replies = std::thread::scope(|scope| {
+            let racers: Vec<_> = (0..2)
+                .map(|_| scope.spawn(|| shutdown.claim_reply()))
+                .collect();
+            racers
+                .into_iter()
+                .filter_map(|r| r.join().unwrap().then_some(()))
+                .count()
+        });
+        assert_eq!(replies, 1);
+        assert!(shutdown.replied() && !shutdown.claim_reply());
     }
 
     #[test]

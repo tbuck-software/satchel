@@ -4,27 +4,27 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
-        Mutex, OnceLock,
-    },
-    time::{Duration, Instant},
+    sync::{Mutex, OnceLock},
+    time::Duration,
 };
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{msg_send, sel, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSApplicationTerminateReply};
-use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSRunLoop, NSRunLoopCommonModes, NSTimer,
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSModalResponse, NSWindow,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tokio::sync::oneshot;
 
 use crate::commands::{
-    app_update, draft_editors, draft_flush,
-    system_quit::{self, Acks, Steps, Verdict, BUDGET},
+    app_update, draft_flush,
+    system_quit::{self, Acks, Shutdown, Steps, BUDGET},
 };
 use crate::sync::idle::{IdleControl, QUIT_LOGOUT_BUDGET};
 
@@ -32,24 +32,21 @@ use crate::sync::idle::{IdleControl, QUIT_LOGOUT_BUDGET};
 const BACKSTOP: Duration = BUDGET.saturating_add(Duration::from_secs(1));
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
-/// AppKit is waiting for our reply; every other quit request is held.
-static PENDING: AtomicBool = AtomicBool::new(false);
-/// Tells a backstop timer from an earlier, refused shutdown apart.
-static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+static SHUTDOWN: Shutdown = Shutdown::new();
 static ROUND: Mutex<Option<(Acks, Option<oneshot::Sender<()>>)>> = Mutex::new(None);
-static REFUSED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Add `applicationShouldTerminate:` to Tao's delegate. Main thread only.
 pub fn init(app: AppHandle) {
     let Some(mtm) = MainThreadMarker::new() else {
-        tracing::warn!("quit hook must be installed on the main thread");
+        tracing::error!("quit hook must be installed on the main thread");
         return;
     };
     if APP.set(app).is_err() {
         return;
     }
     let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() else {
-        tracing::warn!("macOS application delegate unavailable; Dock Quit saves no drafts");
+        tracing::error!("no application delegate; Dock Quit and logout save no drafts");
+        debug_assert!(false, "no application delegate for the quit hook");
         return;
     };
     let delegate: &ProtocolObject<dyn NSApplicationDelegate> = &delegate;
@@ -70,12 +67,17 @@ pub fn init(app: AppHandle) {
         )
     };
     if !added.as_bool() {
-        tracing::warn!("macOS application delegate already decides termination");
+        tracing::error!("the delegate already decides termination; logout saves no drafts");
     }
+    debug_assert!(
+        added.as_bool(),
+        "Tao implements applicationShouldTerminate:"
+    );
 }
 
-pub(crate) fn pending() -> bool {
-    PENDING.load(SeqCst)
+/// A logout or shutdown has started. It alone ends the app from here on.
+pub(crate) fn shutting_down() -> bool {
+    SHUTDOWN.started()
 }
 
 /// A composer's answer; ids of other rounds are ignored.
@@ -98,7 +100,12 @@ unsafe extern "C-unwind" fn application_should_terminate(
     let Some(app) = APP.get() else {
         return NSApplicationTerminateReply::TerminateNow;
     };
-    if pending() {
+    if SHUTDOWN.replied() {
+        return NSApplicationTerminateReply::TerminateNow;
+    }
+    // Before the updater's shortcut: this claim stops its restart.
+    if SHUTDOWN.started() || system_is_ending() {
+        prepare_for_shutdown(app);
         return NSApplicationTerminateReply::TerminateLater;
     }
     // The updater saved every draft and is leaving.
@@ -106,13 +113,9 @@ unsafe extern "C-unwind" fn application_should_terminate(
         return NSApplicationTerminateReply::TerminateNow;
     }
     // Dock, App Switcher, AppleScript: cancel and do exactly what Cmd-Q does.
-    if !system_is_ending() {
-        tracing::info!("terminate without a quit reason: quitting like Cmd-Q");
-        app.exit(0);
-        return NSApplicationTerminateReply::TerminateCancel;
-    }
-    prepare_for_shutdown(app);
-    NSApplicationTerminateReply::TerminateLater
+    tracing::info!("terminate without a quit reason: quitting like Cmd-Q");
+    app.exit(0);
+    NSApplicationTerminateReply::TerminateCancel
 }
 
 /// loginwindow's quit event carries a reason (`kAEQuitReason`); others do not.
@@ -121,34 +124,45 @@ fn system_is_ending() -> bool {
     let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
         return false;
     };
-    // SAFETY: `AEKeyword` is a four byte code; the typed binding needs CoreServices.
+    // SAFETY: both are four byte codes; the typed bindings need CoreServices.
     let reason: Option<Retained<NSAppleEventDescriptor>> =
         unsafe { msg_send![&event, attributeDescriptorForKeyword: QUIT_REASON] };
-    reason.is_some()
+    reason.is_some_and(|reason| {
+        let code: u32 = unsafe { msg_send![&reason, enumCodeValue] };
+        system_quit::is_system_quit_reason(code)
+    })
 }
 
 fn prepare_for_shutdown(app: &AppHandle) {
+    if !SHUTDOWN.begin() {
+        return;
+    }
     tracing::info!("preparing for logout or shutdown");
-    PENDING.store(true, SeqCst);
     draft_flush::abandon_round();
-    let attempt = ATTEMPT.fetch_add(1, SeqCst) + 1;
-    arm_backstop(app.clone(), attempt);
+    arm_backstop();
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let refused = *REFUSED_AT.lock().expect("system quit lock");
-        let may_refuse = system_quit::may_refuse(refused, Instant::now());
-        let verdict = system_quit::prepare(&AppSteps(app.clone()), may_refuse, BUDGET).await;
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || answer(&handle, attempt, verdict));
+        if let Some(window) = system_quit::prepare(&AppSteps(app.clone()), BUDGET).await {
+            tracing::warn!(%window, "draft not saved before shutdown; its local copy stays");
+        }
+        if composer_silent() {
+            tracing::warn!("a composer did not answer before shutdown");
+        }
+        let _ = app.run_on_main_thread(answer);
     });
 }
 
+fn composer_silent() -> bool {
+    let round = ROUND.lock().expect("system quit lock");
+    round.as_ref().is_some_and(|(acks, _)| !acks.complete())
+}
+
 /// A run loop timer, because it fires while AppKit waits whatever else stalls.
-fn arm_backstop(app: AppHandle, attempt: u64) {
-    let block = RcBlock::new(move |_| {
+fn arm_backstop() {
+    let block = RcBlock::new(|_| {
         tracing::warn!("shutdown preparation did not finish");
-        answer(&app, attempt, Verdict::Leave);
+        answer();
     });
     // SAFETY: the block only runs on the main run loop it is scheduled on.
     unsafe {
@@ -158,23 +172,52 @@ fn arm_backstop(app: AppHandle, attempt: u64) {
     }
 }
 
-/// Reply to AppKit once per attempt. Main thread only.
-fn answer(app: &AppHandle, attempt: u64, verdict: Verdict) {
+/// Let AppKit terminate. Main thread only.
+fn answer() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    if ATTEMPT.load(SeqCst) != attempt || !PENDING.swap(false, SeqCst) {
-        return;
+    if SHUTDOWN.claim_reply() {
+        NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
     }
-    let leave = match verdict {
-        Verdict::Leave => true,
-        Verdict::Stay(window) => {
-            *REFUSED_AT.lock().expect("system quit lock") = Some(Instant::now());
-            draft_editors::focus_window(app, &window);
-            false
-        }
+}
+
+/// The quit warning as a sheet a logout gets past; the dialog plugin's cannot be
+/// configured. `answered` gets the button's index, and 0 (the first) when AppKit
+/// ends the sheet to terminate. `false` when there is no window to attach to.
+pub(crate) fn quit_sheet(
+    window: &WebviewWindow,
+    title: &str,
+    message: &str,
+    buttons: [&str; 3],
+    answered: impl Fn(isize) + 'static,
+) -> bool {
+    let (Some(mtm), Ok(parent)) = (MainThreadMarker::new(), window.ns_window()) else {
+        return false;
     };
-    NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(leave);
+    // SAFETY: Tauri's pointer to the live window, used on the main thread.
+    let Some(parent) = (unsafe { parent.cast::<NSWindow>().as_ref() }) else {
+        return false;
+    };
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    for button in buttons {
+        alert.addButtonWithTitle(&NSString::from_str(button));
+    }
+    // The buttons' target is the alert, so the handler keeps it alive.
+    let alive = alert.clone();
+    let handler = RcBlock::new(move |response: NSModalResponse| {
+        let _ = &alive;
+        answered(response - NSAlertFirstButtonReturn);
+    });
+    alert.beginSheetModalForWindow_completionHandler(parent, Some(&handler));
+    // Otherwise AppKit may refuse `terminate:` without asking the delegate.
+    alert
+        .window()
+        .setPreventsApplicationTerminationWhenModal(false);
+    true
 }
 
 struct AppSteps(AppHandle);
@@ -202,13 +245,15 @@ impl Steps for AppSteps {
             .map(Into::into)
     }
 
-    async fn wind_down(&self) {
+    async fn log_out(&self) {
         if let Some(idle) = self.0.try_state::<IdleControl>() {
             if !idle.log_out_within(QUIT_LOGOUT_BUDGET).await {
                 tracing::debug!("shutdown before every IDLE connection logged out");
             }
         }
-        // Replacing the bundle must not be cut short. No update starts here.
+    }
+
+    async fn finish_install(&self) {
         while app_update::installation_in_progress(&self.0) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

@@ -532,14 +532,22 @@ pub async fn install_app_update(app: tauri::AppHandle) -> CommandResult<()> {
     {
         use std::sync::atomic::Ordering::Relaxed;
         let state = app.state::<UpdateState>();
-        if state.installing.swap(true, Relaxed) {
+        if crate::system_shutting_down() || state.installing.swap(true, Relaxed) {
             return Err("backend.errors.updateUnavailable".into());
         }
         let result = install_pending_update(&app, false).await;
         state.installing.store(false, Relaxed);
-        result?;
-        app.request_restart();
-        Ok(())
+        let installed = result.is_ok();
+        let handle = app.clone();
+        // Decided on the main thread, where a shutdown starts.
+        let _ = app.run_on_main_thread(move || {
+            match after_install(installed, crate::system_shutting_down()) {
+                AfterInstall::Finish => handle.request_restart(),
+                AfterInstall::StayOpen => crate::resume_after_refused_quit(&handle),
+                AfterInstall::LeaveToSystem => {}
+            }
+        });
+        result
     }
     #[cfg(mobile)]
     {
@@ -562,6 +570,26 @@ pub(crate) fn installation_in_progress(app: &tauri::AppHandle) -> bool {
         .load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What follows an install.
+#[cfg(desktop)]
+#[derive(Debug, PartialEq, Eq)]
+enum AfterInstall {
+    /// Restart or quit, as the install was asked for.
+    Finish,
+    StayOpen,
+    /// A logout or shutdown ends the app; a restart would relaunch into it.
+    LeaveToSystem,
+}
+
+#[cfg(desktop)]
+fn after_install(installed: bool, system_shutting_down: bool) -> AfterInstall {
+    match (system_shutting_down, installed) {
+        (true, _) => AfterInstall::LeaveToSystem,
+        (false, true) => AfterInstall::Finish,
+        (false, false) => AfterInstall::StayOpen,
+    }
+}
+
 /// The regular quit has already flushed drafts. Install only a complete,
 /// signature-verified download and leave the app open if installation fails.
 #[cfg(desktop)]
@@ -581,13 +609,19 @@ pub(crate) fn install_on_exit(app: &tauri::AppHandle) -> bool {
     tauri::async_runtime::spawn(async move {
         let result = install_pending_update(&app, true).await;
         app.state::<UpdateState>().installing.store(false, Relaxed);
-        match result {
-            Ok(()) => crate::exit_now(&app),
-            Err(error) => {
-                tracing::warn!(%error, "update on quit was stopped");
-                let _ = app.emit("app-update:failed", error.encoded());
-            }
+        let installed = result.is_ok();
+        if let Err(error) = result {
+            tracing::warn!(%error, "update on quit was stopped");
+            let _ = app.emit("app-update:failed", error.encoded());
         }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            match after_install(installed, crate::system_shutting_down()) {
+                AfterInstall::Finish => handle.exit(0),
+                AfterInstall::StayOpen => crate::resume_after_refused_quit(&handle),
+                AfterInstall::LeaveToSystem => {}
+            }
+        });
     });
     true
 }
@@ -621,6 +655,15 @@ mod tests {
             |version| version.parse().unwrap(),
         )
         .await
+    }
+
+    #[test]
+    fn an_install_never_restarts_into_a_shutdown() {
+        assert_eq!(after_install(true, false), AfterInstall::Finish);
+        assert_eq!(after_install(false, false), AfterInstall::StayOpen);
+        for installed in [true, false] {
+            assert_eq!(after_install(installed, true), AfterInstall::LeaveToSystem);
+        }
     }
 
     #[tokio::test]
