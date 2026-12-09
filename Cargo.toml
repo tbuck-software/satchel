@@ -6,8 +6,7 @@ members = [
   "plugin-sdk",
   "plugins/github-integration",
   "plugins/calendar-sync",
-  "plugins/auto-unsubscribe",
-  "plugins/pgp-support"
+  "plugins/auto-unsubscribe"
 ]
 exclude = ["fuzz"]
 resolver = "2"

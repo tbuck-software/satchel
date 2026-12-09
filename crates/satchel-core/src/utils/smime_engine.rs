@@ -614,6 +614,21 @@ pub fn certificate_rfc822_identities(pem_certificate: &str) -> Vec<String> {
     identities
 }
 
+/// [`certificate_rfc822_identities`] in the normal form recipients and senders
+/// are compared in.
+pub fn certificate_mailboxes(pem_certificate: &str) -> Vec<String> {
+    let mut mailboxes: Vec<String> = Vec::new();
+    for mailbox in certificate_rfc822_identities(pem_certificate)
+        .iter()
+        .filter_map(|name| crate::utils::mailbox::bare_mailbox(name))
+    {
+        if !mailboxes.contains(&mailbox) {
+            mailboxes.push(mailbox);
+        }
+    }
+    mailboxes
+}
+
 /// RFC 2253 prints RDNs in reverse, so its first `CN=` is the last one in the
 /// DN. Keep that pick so metadata written by the CLI engine still matches.
 fn common_name(name: &X509NameRef) -> Option<String> {
@@ -2456,6 +2471,76 @@ mod tests {
             !result.valid && !result.chain_verified,
             "the production verifier must reject tampering before checking trust"
         );
+    }
+
+    #[tokio::test]
+    async fn recipients_match_any_certificate_address_in_normal_form() {
+        use crate::db::smime::{
+            SmimeCertificateInsert, SmimeCertificateRepository, SmimeRepositoryError,
+            SmimeTrustOrigin,
+        };
+
+        let ca = issue_ca();
+        let leaf = issue_leaf_with_alt_emails(
+            &ca,
+            "Board",
+            "Board@Firma.test",
+            &[
+                "chair@xn--bcher-kva.example",
+                "x <victim@bank.test>",
+                "victim@bank.test is not mine",
+                "victim@bank.test ",
+            ],
+        );
+        assert_eq!(
+            certificate_mailboxes(&leaf.cert_pem),
+            ["board@firma.test", "chair@xn--bcher-kva.example"]
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        let repository = SmimeCertificateRepository::new(&pool);
+        let stored = repository
+            .insert(SmimeCertificateInsert {
+                label: None,
+                trust_origin: SmimeTrustOrigin::Manual,
+                fingerprint: "AA".into(),
+                // Display text only: it never makes the certificate match.
+                subject_email: Some("victim@bank.test".into()),
+                subject_cn: None,
+                issuer_cn: None,
+                not_before: None,
+                not_after: None,
+                pem_certificate: leaf.cert_pem.clone(),
+                pem_private_key_encrypted: None,
+                has_passphrase: false,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.mailboxes.len(), 2);
+
+        let found = repository
+            .resolve_recipient_certificates(&[
+                "board@firma.test".into(),
+                "Chair <CHAIR@Bücher.example>".into(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 2);
+
+        match repository
+            .resolve_recipient_certificates(&["victim@bank.test".into(), "not an address".into()])
+            .await
+        {
+            Err(SmimeRepositoryError::MissingRecipients { recipients }) => {
+                assert_eq!(recipients, ["victim@bank.test", "not an address"])
+            }
+            _ => panic!("neither address is covered"),
+        }
     }
 
     #[test]

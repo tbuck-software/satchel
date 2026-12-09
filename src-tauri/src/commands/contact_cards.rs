@@ -3,12 +3,14 @@
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use satchel_core::contact_cards::groups;
 use satchel_core::contact_cards::vcard::{
     csv_header, csv_rows, parse_vcards_bytes, without_uid, write_vcard, VcardVersion,
 };
 use satchel_core::contact_cards::writeback::{self, SaveBase, SaveCard};
 use satchel_core::contact_cards::{CardEmail, CardFields};
 use satchel_core::db::contact_cards::{self as store, CardError, ContactCard};
+use satchel_core::db::contact_groups::{self as group_store, ContactGroup};
 
 use super::error::{CommandError, CommandResult};
 
@@ -26,6 +28,8 @@ pub struct ContactCardDto {
     /// What an edit opened on: sent back with the save so a card that moved on
     /// meanwhile becomes a conflict instead of being overwritten.
     pub revision: i64,
+    /// The server's version of the card; sent back with the save like `revision`.
+    pub etag: Option<String>,
     /// local | synced | pending | conflict | failed
     pub sync_state: String,
     pub sync_error: Option<String>,
@@ -47,6 +51,7 @@ impl From<ContactCard> for ContactCardDto {
             provider: card.provider,
             fields: card.fields,
             revision: card.revision,
+            etag: card.etag,
             sync_state: card.sync_state,
             sync_error: card.sync_error,
             conflict: card.conflict,
@@ -78,6 +83,9 @@ pub struct SaveContactCardInput {
     /// An edit: the revision the editor opened on.
     #[serde(default)]
     pub base_revision: Option<i64>,
+    /// An edit: the etag the editor opened on.
+    #[serde(default)]
+    pub base_etag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,6 +166,7 @@ impl From<CardError> for CommandError {
             CardError::ConflictUnresolved => Self::new("backend.errors.contactConflictUnresolved"),
             CardError::Stale => Self::new("backend.errors.contactChangedMeanwhile"),
             CardError::ProviderLimit(key) => Self::new(&key),
+            CardError::Group(key) => Self::new(key),
             CardError::Queue(error) => {
                 tracing::error!(%error, "contact write could not be queued");
                 Self::new("backend.errors.contactPersistenceFailed")
@@ -234,7 +243,10 @@ pub async fn save_contact_card(
             account_id: input.account_id,
             fields: input.fields,
             changed: input.changed,
-            base: input.base_revision.map(|revision| SaveBase { revision }),
+            base: input.base_revision.map(|revision| SaveBase {
+                revision,
+                etag: input.base_etag,
+            }),
             ..Default::default()
         },
     )
@@ -275,6 +287,106 @@ pub async fn retry_contact_card(
     Ok(writeback::retry_card(pool.inner(), &state.queue, &id)
         .await?
         .into())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/contact_cards/")
+)]
+pub struct ContactGroupDto {
+    pub account_id: String,
+    pub resource_name: String,
+    pub name: String,
+    /// Google's own group: shown, never changed.
+    pub system: bool,
+    /// The version shown, which a rename names.
+    pub etag: Option<String>,
+}
+
+impl From<ContactGroup> for ContactGroupDto {
+    fn from(group: ContactGroup) -> Self {
+        Self {
+            account_id: group.account_id,
+            resource_name: group.resource_name,
+            name: group.name,
+            system: group.system,
+            etag: group.etag,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_contact_groups(
+    pool: tauri::State<'_, crate::db::ReadPool>,
+) -> CommandResult<Vec<ContactGroupDto>> {
+    Ok(group_store::list(pool.inner().as_ref())
+        .await
+        .map_err(CardError::from)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+/// The signed-in route for a group change, after the write grant is confirmed.
+async fn group_session(pool: &SqlitePool, account_id: &str) -> CommandResult<writeback::Session> {
+    writeback::require_write(pool, account_id).await?;
+    writeback::Session::open(pool, account_id, &writeback::Endpoints::default())
+        .await
+        .map_err(|error| {
+            tracing::warn!(error = %error.encoded(), "contact group sign-in failed");
+            CommandError::new("backend.errors.contactGroupFailed")
+        })
+}
+
+#[tauri::command]
+pub async fn create_contact_group(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    name: String,
+) -> CommandResult<ContactGroupDto> {
+    let session = group_session(pool.inner(), &account_id).await?;
+    let client = satchel_core::utils::http::client();
+    Ok(
+        groups::create_group(pool.inner(), &session, &client, &account_id, &name)
+            .await?
+            .into(),
+    )
+}
+
+#[tauri::command]
+pub async fn rename_contact_group(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    resource_name: String,
+    name: String,
+    base_etag: Option<String>,
+) -> CommandResult<ContactGroupDto> {
+    let session = group_session(pool.inner(), &account_id).await?;
+    let client = satchel_core::utils::http::client();
+    Ok(groups::rename_group(
+        pool.inner(),
+        &session,
+        &client,
+        &account_id,
+        &resource_name,
+        &name,
+        base_etag.as_deref(),
+    )
+    .await?
+    .into())
+}
+
+#[tauri::command]
+pub async fn delete_contact_group(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+    resource_name: String,
+) -> CommandResult<()> {
+    let session = group_session(pool.inner(), &account_id).await?;
+    let client = satchel_core::utils::http::client();
+    Ok(groups::delete_group(pool.inner(), &session, &client, &account_id, &resource_name).await?)
 }
 
 /// Import every card of a `.vcf` file the user picked. Cards whose address is
@@ -344,7 +456,6 @@ fn export_uid(card: &ContactCard) -> String {
 }
 
 /// Write the address book to a file the user chose: vCard 3.0 or 4.0, or CSV.
-/// Cards and plain correspondents are read a page at a time.
 #[tauri::command]
 pub async fn export_contacts(
     app: tauri::AppHandle,
@@ -352,6 +463,7 @@ pub async fn export_contacts(
     pool: tauri::State<'_, SqlitePool>,
     path: String,
     format: String,
+    include_correspondents: Option<bool>,
 ) -> CommandResult<ContactExportResult> {
     use tokio::io::AsyncWriteExt;
     let version = match format.as_str() {
@@ -369,13 +481,36 @@ pub async fn export_contacts(
         .await
         .map_err(io)?;
     let mut out = tokio::io::BufWriter::new(file);
+    let count = write_export(
+        pool.inner(),
+        &mut out,
+        version,
+        include_correspondents.unwrap_or(false),
+    )
+    .await?;
+    out.flush().await.map_err(io)?;
+    drop(out);
+    destination.publish(&app).await?;
+    Ok(ContactExportResult { count })
+}
+
+/// The saved cards and, on request, a minimal one for every correspondent
+/// without a card. Both are read a page at a time. Returns how many went out.
+async fn write_export<W: tokio::io::AsyncWrite + Unpin>(
+    pool: &SqlitePool,
+    out: &mut W,
+    version: Option<VcardVersion>,
+    include_correspondents: bool,
+) -> CommandResult<i64> {
+    use tokio::io::AsyncWriteExt;
+    let io = |error: std::io::Error| CommandError::unexpected(format!("write export: {error}"));
     if version.is_none() {
         out.write_all(csv_header().as_bytes()).await.map_err(io)?;
     }
     let mut count = 0i64;
     let mut after: Option<String> = None;
     loop {
-        let cards = store::page(pool.inner(), after.as_deref(), store::CARD_PAGE).await?;
+        let cards = store::page(pool, after.as_deref(), store::CARD_PAGE).await?;
         let Some(last) = cards.last() else { break };
         after = Some(last.id.clone());
         let chunk = match version {
@@ -392,10 +527,12 @@ pub async fn export_contacts(
         count += cards.len() as i64;
         out.write_all(chunk.as_bytes()).await.map_err(io)?;
     }
+    if !include_correspondents {
+        return Ok(count);
+    }
     let mut after: Option<String> = None;
     loop {
-        let rows =
-            store::plain_contacts_page(pool.inner(), after.as_deref(), store::CARD_PAGE).await?;
+        let rows = store::plain_contacts_page(pool, after.as_deref(), store::CARD_PAGE).await?;
         let Some((last, _)) = rows.last() else { break };
         after = Some(last.clone());
         let fields: Vec<CardFields> = rows
@@ -426,8 +563,43 @@ pub async fn export_contacts(
         count += fields.len() as i64;
         out.write_all(chunk.as_bytes()).await.map_err(io)?;
     }
-    out.flush().await.map_err(io)?;
-    drop(out);
-    destination.publish(&app).await?;
-    Ok(ContactExportResult { count })
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_export_holds_saved_contacts_and_correspondents_only_on_request() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        crate::db::init(&pool).await.unwrap();
+        writeback::save_card(
+            &pool,
+            &satchel_core::sync::queue::SyncQueue::new(),
+            SaveCard {
+                fields: CardFields {
+                    display_name: Some("Saved Person".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        satchel_core::db::contacts::ContactRepository::new(&pool)
+            .touch("wrote@example.test", Some("Only Wrote"))
+            .await
+            .unwrap();
+        for (include, expected) in [(false, 1), (true, 2)] {
+            let mut out = Vec::new();
+            let count = write_export(&pool, &mut out, Some(VcardVersion::V3), include)
+                .await
+                .unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(count, expected);
+            assert!(text.contains("Saved Person"));
+            assert_eq!(text.contains("wrote@example.test"), include);
+        }
+    }
 }

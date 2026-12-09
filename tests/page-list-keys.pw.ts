@@ -51,7 +51,8 @@ test('Outbox: j and k move the selection, Delete cancels a queued item', async (
 
   // The row that took the focus is gone: another Delete has no row of its own to act on.
   await page.keyboard.press('Delete');
-  await page.keyboard.press('Backspace');
+  // Dispatched, not typed: WebKit on macOS treats a real Backspace on a bare page as History Back.
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })));
   await page.waitForTimeout(400);
   await expect(rows).toHaveCount(before - 1);
 });

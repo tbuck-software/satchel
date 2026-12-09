@@ -34,7 +34,7 @@ ci-local:
 	cargo fmt --all --check
 	cargo clippy -p satchel -p satchel-core -p satchel-ipc-manifest --all-targets -- -D warnings
 	cargo clippy -p satchel --features plugins --all-targets -- -D warnings
-	cargo clippy -p satchel-plugin-sdk -p satchel-plugin-pgp -p satchel-plugin-auto-unsubscribe -p satchel-plugin-calendar-sync -p satchel-plugin-github-integration --target wasm32-wasip2 -- -D warnings
+	cargo clippy -p satchel-plugin-sdk -p satchel-plugin-auto-unsubscribe -p satchel-plugin-calendar-sync -p satchel-plugin-github-integration --target wasm32-wasip2 -- -D warnings
 	node scripts/check-release-features.mjs
 	node scripts/check-migrations.mjs origin/main
 	SATCHEL_REQUIRE_GPG=1 $(MAKE) check

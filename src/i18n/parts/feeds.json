@@ -22,6 +22,16 @@
       "paused": "paused",
       "notify": "Notify about new articles",
       "notifyTag": "notifies",
+      "local": {
+        "title": "Read from your local network?",
+        "body": "{origin} is on your local network or this device. Satchel will connect there to fetch this feed. Over http the connection is not encrypted.",
+        "confirm": "Allow for this feed",
+        "toggle": "Allow reading from the local network",
+        "hint": "Only for this server and port. Public feeds can never redirect into your network.",
+        "preview": "This feed is read from your local network.",
+        "changed": "The feed’s address changed in the meantime. Nothing was allowed; check it and allow it again.",
+        "tag": "local network"
+      },
       "pause": "Pause this feed",
       "subscribe": "Subscribe",
       "subscribed": "Subscribed to {name}.",
@@ -88,7 +98,6 @@
       "new": "New webhook",
       "add": "Add webhook",
       "delete": "Delete webhook",
-      "name": "Name",
       "namePlaceholder": "Home server, chat bridge…",
       "url": "Address",
       "urlPlaceholder": "https://example.com/satchel",
@@ -110,7 +119,7 @@
       "sendersLabel": "Only for these senders",
       "sendersPlaceholder": "boss{'@'}example.com\n{'@'}example.org",
       "sendersHint": "One address or {'@'}domain per line. Empty means every sender.",
-      "senderFilterThreads": "With a sender filter, thread changes are not sent: they do not say who wrote.",
+      "senderFilterThreads": "A thread change is sent when one of the thread’s messages is from a listed sender.",
       "secretLabel": "Signing secret",
       "secretOnce": "Copy it now. It is shown only this once and cannot be read back.",
       "secretStored": "A secret is stored. Requests are signed.",
@@ -189,6 +198,16 @@
       "paused": "pausiert",
       "notify": "Bei neuen Artikeln benachrichtigen",
       "notifyTag": "benachrichtigt",
+      "local": {
+        "title": "Aus deinem lokalen Netzwerk lesen?",
+        "body": "{origin} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
+        "confirm": "Für diesen Feed erlauben",
+        "toggle": "Lesen aus dem lokalen Netzwerk erlauben",
+        "hint": "Gilt nur für diesen Server und Port. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
+        "preview": "Dieser Feed wird aus deinem lokalen Netzwerk gelesen.",
+        "changed": "Die Adresse des Feeds hat sich inzwischen geändert. Es wurde nichts erlaubt; prüfe sie und erlaube sie erneut.",
+        "tag": "lokales Netzwerk"
+      },
       "pause": "Diesen Feed pausieren",
       "subscribe": "Abonnieren",
       "subscribed": "{name} abonniert.",
@@ -209,7 +228,7 @@
         "feedOnly": "Nur Feeds",
         "feedAndInbox": "Feeds und Inbox",
         "inboxTag": "auch in der Inbox",
-        "hint": "Nur Feeds hält den Posteingang für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen."
+        "hint": "Nur Feeds hält die Inbox für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen."
       },
       "opml": {
         "import": "OPML importieren",
@@ -246,7 +265,7 @@
       "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
       "sent": {
         "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-        "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, erledigt, zurückgestellt …): die IDs der Threads und ihr neuer Zustand, etwa erledigt oder zurückgestellt bis zu einem Zeitpunkt. Kein Betreff, kein Text."
+        "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, erledigt, auf Wiedervorlage …): die IDs der Unterhaltungen und ihr neuer Zustand, etwa erledigt oder auf Wiedervorlage bis zu einem Zeitpunkt. Kein Betreff, kein Text."
       },
       "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",
       "sentSignature": "Mit Secret trägt jede Anfrage x-satchel-webhook-signature: sha256=HMAC-SHA256 über \"<Zeitstempel>.<Body>\" sowie x-satchel-webhook-timestamp. Prüfe die Signatur und lehne alte Zeitstempel ab.",
@@ -254,7 +273,6 @@
       "new": "Neuer Webhook",
       "add": "Webhook hinzufügen",
       "delete": "Webhook löschen",
-      "name": "Name",
       "namePlaceholder": "Heimserver, Chat-Brücke…",
       "url": "Adresse",
       "urlPlaceholder": "https://example.com/satchel",
@@ -267,7 +285,7 @@
       },
       "events": {
         "messageReceived": "In einem Konto trifft eine Nachricht ein.",
-        "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
+        "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, auf Wiedervorlage gelegt oder ändert sich anders."
       },
       "includePreview": "Textvorschau neuer Nachrichten mitsenden",
       "includePreviewHint": "Für neue Webhooks standardmäßig aus: Der Webhook erfährt dann, wer geschrieben hat und den Betreff, aber nicht, was drinsteht. Webhooks aus der Zeit vor dieser Einstellung senden weiter eine kurze Vorschau, bis du sie ausschaltest.",
@@ -276,7 +294,7 @@
       "sendersLabel": "Nur für diese Absender",
       "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
       "sendersHint": "Eine Adresse oder {'@'}Domain pro Zeile. Leer heißt: jeder Absender.",
-      "senderFilterThreads": "Mit Absenderfilter werden Änderungen an Unterhaltungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
+      "senderFilterThreads": "Eine Änderung an einer Unterhaltung wird gesendet, wenn eine ihrer Nachrichten von einem aufgeführten Absender stammt.",
       "secretLabel": "Signatur-Secret",
       "secretOnce": "Kopiere es jetzt. Es wird nur dieses eine Mal angezeigt und lässt sich nicht wieder auslesen.",
       "secretStored": "Ein Secret ist gespeichert. Anfragen werden signiert.",

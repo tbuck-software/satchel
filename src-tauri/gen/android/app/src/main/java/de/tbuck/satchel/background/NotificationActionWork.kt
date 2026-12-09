@@ -77,6 +77,12 @@ object NotificationActionNative {
     actionId: String,
     threadId: String,
   ): String?
+
+  external fun deliverNotificationReply(
+    context: Context,
+    databasePath: String,
+    requestJson: String,
+  ): String?
 }
 
 class NotificationActionWorker(context: Context, private val params: WorkerParameters) :
@@ -321,6 +327,8 @@ internal fun runBackgroundMailSync(
           notification.getString("subject"),
           notification.getString("preview"),
           notification.optBoolean("sound", true),
+          notification.optString("reply", SatchelNotifications.REPLY_COMPOSER),
+          notification.optString("replyTarget", "").takeIf { !notification.isNull("replyTarget") && it.isNotEmpty() },
         )
         acknowledgements.put(
           JSONObject()

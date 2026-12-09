@@ -52,6 +52,9 @@ const UNKNOWN_FLAG_RESOLUTIONS_PER_RUN: usize = 50;
 /// Resolved messages stored together; a timeout keeps the groups already done.
 const UNKNOWN_FLAG_GROUP: usize = 10;
 
+/// Held-back flag changes looked up again per account run.
+const FLAG_RECHECKS_PER_RUN: i64 = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AccountSelection<'a> {
     AllActive,
@@ -278,11 +281,6 @@ struct ImapSyncState {
     flag_baselines: HashMap<String, FlagBaselineState>,
 }
 
-/// How long incremental snapshots may follow one another before a full one
-/// re-reads every flag, as a safety net against a server that misreports
-/// modseqs.
-const FULL_FLAG_SYNC_HOURS: i64 = 24;
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct FlagBaselineState {
     uidvalidity: u32,
@@ -293,19 +291,21 @@ struct FlagBaselineState {
 
 impl ImapSyncState {
     /// The baseline an incremental snapshot of `folder` may start from; none
-    /// once the last full read is older than [`FULL_FLAG_SYNC_HOURS`].
+    /// once the last full read is `full_every` old.
     fn flag_baseline(
         &self,
         folder: &str,
+        full_every: chrono::Duration,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<crate::providers::traits::FlagBaseline> {
         let known = self.flag_baselines.get(folder)?;
         let full_at = chrono::DateTime::parse_from_rfc3339(&known.full_at).ok()?;
-        (now.signed_duration_since(full_at) < chrono::Duration::hours(FULL_FLAG_SYNC_HOURS))
-            .then_some(crate::providers::traits::FlagBaseline {
+        (now.signed_duration_since(full_at) < full_every).then_some(
+            crate::providers::traits::FlagBaseline {
                 uidvalidity: known.uidvalidity,
                 modseq: known.modseq,
-            })
+            },
+        )
     }
 
     /// Record a completed snapshot. Without a modseq (server lacks CONDSTORE)
@@ -530,12 +530,26 @@ async fn reconcile_folder_snapshot(
     // UIDs a failed flag write left unconfirmed; read before the snapshot so
     // a failure recorded meanwhile is kept for the next one.
     let owed = satchel_core::sync::flag_reads::owed(pool, account_id, remote_folder_id).await?;
+    let (folder_type, folder_name) =
+        sqlx::query_as::<_, (String, String)>("SELECT folder_type, name FROM folders WHERE id = ?")
+            .bind(context.folder_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+    let full_every =
+        satchel_core::sync::folder_reconcile::full_flag_read_interval(&folder_type, &folder_name);
+    // The marker baseline needs one full INBOX read made after the download:
+    // an incremental one never looks at the older mail the backfill brought.
+    let inbox = remote_folder_id.eq_ignore_ascii_case("INBOX");
+    let awaits_marker_baseline = inbox
+        && inbox_download_complete(state, context.folder_id)
+        && !satchel_core::sync::workflow_markers::has_snapshot_baseline(pool, account_id).await?;
+    let since = (!awaits_marker_baseline)
+        .then(|| state.flag_baseline(remote_folder_id, full_every, now))
+        .flatten();
     let Some(flag_snapshot) = provider
-        .sync_message_state_snapshot_since(
-            remote_folder_id,
-            state.flag_baseline(remote_folder_id, now),
-            &owed,
-        )
+        .sync_message_state_snapshot_since(remote_folder_id, since, &owed)
         .await
         .map_err(|error| error.to_string())?
     else {
@@ -557,7 +571,6 @@ async fn reconcile_folder_snapshot(
             )
         } else {
             // INBOX speaks for the account: every Done and Snooze starts there.
-            let inbox = remote_folder_id.eq_ignore_ascii_case("INBOX");
             if let Some(support) = snapshot.custom_keywords.filter(|_| inbox) {
                 satchel_core::sync::workflow_markers::record_inbox_keyword_support(
                     pool, account_id, support,
@@ -596,14 +609,10 @@ async fn reconcile_folder_snapshot(
                     &changes.marker_threads,
                 )
                 .await?;
-            // From the first complete INBOX snapshot on, IMAP snoozes set on
-            // other devices are adopted; the ones it found were only seen.
-            // Complete means the initial download too: older INBOX mail the
-            // backfill still has to bring can carry a keyword years old.
-            if inbox
-                && !changes.skipped_stale_generation
-                && inbox_download_complete(state, context.folder_id)
-            {
+            // From this snapshot on, IMAP snoozes set on other devices are
+            // adopted; the ones it found were only seen. It waits for the
+            // initial download: older mail can carry a keyword years old.
+            if awaits_marker_baseline && !incremental && !changes.skipped_stale_generation {
                 satchel_core::sync::workflow_markers::mark_snapshot_baseline(pool, account_id)
                     .await?;
             }
@@ -1261,26 +1270,35 @@ async fn resolve_unknown_flag_messages(
     Ok(resolution)
 }
 
-/// Of two resume cursors the one that comes first in the run's records;
-/// `None` (the folder's stored cursor) precedes everything.
-fn earlier_resume(
-    updates: &[satchel_core::providers::traits::RemoteFlagUpdate],
-    a: Option<String>,
-    b: Option<String>,
-) -> Option<String> {
-    let position = |cursor: &Option<String>| {
-        cursor.as_ref().map_or(0, |cursor| {
-            updates
-                .iter()
-                .position(|update| update.resume_cursor.as_ref() == Some(cursor))
-                .unwrap_or(usize::MAX)
-        })
-    };
-    if position(&b) < position(&a) {
-        b
-    } else {
-        a
+/// Look up again the messages whose flags a concurrent local change held
+/// back, and apply what the server says now. Returns the changed threads.
+async fn recheck_held_flags(
+    pool: &SqlitePool,
+    provider: &dyn crate::providers::traits::MailProvider,
+    account_id: &str,
+) -> Result<HashSet<String>, String> {
+    use satchel_core::sync::flag_rechecks;
+    let ids =
+        flag_rechecks::due(pool, account_id, chrono::Utc::now(), FLAG_RECHECKS_PER_RUN).await?;
+    if ids.is_empty() {
+        return Ok(HashSet::new());
     }
+    let fetched_at = chrono::Utc::now().to_rfc3339();
+    let states = provider
+        .fetch_flag_states_by_id(&ids)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut tx = begin_sync_write(pool, account_id).await?;
+    let applied = satchel_core::sync::folder_reconcile::apply_remote_flag_updates_in_transaction(
+        &mut tx,
+        account_id,
+        &states,
+        &fetched_at,
+    )
+    .await?;
+    flag_rechecks::settle_in_transaction(&mut tx, account_id, &ids, &applied.stale).await?;
+    tx.commit().await.map_err(|err| err.to_string())?;
+    Ok(applied.changed_threads.into_iter().collect())
 }
 
 /// Ingest one group; `false` when a message of it failed and must be retried.
@@ -2130,6 +2148,14 @@ async fn sync_one_account(
                             &fetch_started_at,
                         )
                         .await?;
+                    // Flags a concurrent local change kept from applying are
+                    // looked up on their own; the cursor does not wait.
+                    satchel_core::sync::flag_rechecks::hold_in_transaction(
+                        &mut tx,
+                        &account.id,
+                        &applied.stale,
+                    )
+                    .await?;
                     tx.commit().await.map_err(|err| err.to_string())?;
                     // Only a flag change; the thread keeps the place the user gave it.
                     flag_changed_threads.extend(applied.changed_threads);
@@ -2154,21 +2180,9 @@ async fn sync_one_account(
                     )
                     .await?;
                     messages_synced += resolution.ingested;
-                    let unsettled = resolution.unsettled;
-                    // The earliest record that is not settled: a lookup that
-                    // did not finish, or flags a concurrent local change kept
-                    // from applying.
-                    let stale = applied.stale.first().map(|update| update.resume_cursor.clone());
-                    let (resume, failure) = match (unsettled, stale) {
-                        (Some((resume, failure)), Some(stale)) => (
-                            Some(earlier_resume(&batch.flag_updates, resume, stale)),
-                            failure,
-                        ),
-                        (Some((resume, failure)), None) => (Some(resume), failure),
-                        (None, Some(stale)) => (Some(stale), None),
-                        (None, None) => (None, None),
-                    };
-                    if let Some(resume) = resume {
+                    // A lookup that did not finish leaves the cursor before
+                    // its record.
+                    if let Some((resume, failure)) = resolution.unsettled {
                         batch.next.cursor =
                             resume.or_else(|| state.cursors.get(&folder.id).cloned());
                         if let Some(failure) = failure {
@@ -2311,6 +2325,15 @@ async fn sync_one_account(
                         Err(err) => summary.failures.push(encoded_folder_sync_failure(
                             &account.email, &folder_name, err,
                         )),
+                    }
+                }
+            }
+            if account.provider.eq_ignore_ascii_case("gmail") && rejected().is_none() {
+                match recheck_held_flags(pool, provider.as_ref(), &account.id).await {
+                    Ok(changed) => flag_changed_threads.extend(changed),
+                    // They stay held for the next run.
+                    Err(err) => {
+                        tracing::warn!(account_id = %account.id, %err, "flag recheck deferred")
                     }
                 }
             }
@@ -3681,6 +3704,7 @@ mod tests {
                 "host": "127.0.0.1",
                 "port": port,
                 "tls": false,
+                "plaintext_test_server": true,
                 "username": "me@example.test",
                 "password": "secret",
                 "leave_on_server": leave_on_server,

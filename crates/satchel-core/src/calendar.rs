@@ -21,7 +21,9 @@ mod ics;
 mod ics_series;
 mod outlook;
 pub mod reminders;
+pub mod schedule;
 pub mod series;
+pub mod split;
 pub(crate) mod vtimezone;
 pub(crate) mod zones;
 
@@ -68,6 +70,45 @@ pub struct EventInput {
     pub recurrence: Option<RecurrenceInput>,
     /// IANA zone the editor works in; recurring events are written in it.
     pub time_zone: Option<String>,
+}
+
+/// Where a new event of an account is written.
+enum NewEventTarget {
+    Outlook,
+    Google,
+    GoogleReadOnly,
+    Local,
+}
+
+async fn new_event_target(pool: &SqlitePool, account_id: &str, config: &str) -> NewEventTarget {
+    use crate::providers::google_calendar::write;
+    if crate::providers::outlook::calendar::calendar_granted(config) {
+        NewEventTarget::Outlook
+    } else if write::write_granted(config) {
+        NewEventTarget::Google
+    } else if write::calendar_connected(config)
+        || write::legacy_mirror(pool, account_id, config).await
+    {
+        NewEventTarget::GoogleReadOnly
+    } else {
+        NewEventTarget::Local
+    }
+}
+
+/// Reminders a new event of this account can carry, by where it will be saved.
+pub async fn new_event_reminder_limit(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> Result<u32, SaveError> {
+    let account = AccountRepository::new(pool)
+        .calendar_connection(account_id)
+        .await?;
+    Ok(
+        match new_event_target(pool, account_id, &account.config).await {
+            NewEventTarget::Outlook => 1,
+            _ => reminders::MAX_REMINDERS as u32,
+        },
+    )
 }
 
 /// An input checked once, for every provider alike.
@@ -227,11 +268,7 @@ pub async fn save_event(
         {
             return Err(CalendarError::EventChanged.into());
         }
-        if input.scope == RecurrenceScope::Following && existing.event.source != "local" {
-            return Err(SaveError::Validation(
-                "backend.errors.calendarFollowingRemoteUnsupported",
-            ));
-        }
+        split::settle_before_write(pool, existing).await?;
         match existing.event.source.as_str() {
             "outlook" => return outlook::save_edit(pool, &plan, existing).await,
             "google" => return google::save_edit(pool, &plan, existing).await,
@@ -242,23 +279,19 @@ pub async fn save_event(
                 ))
             }
         }
-    } else if crate::providers::outlook::calendar::calendar_granted(&account.config) {
-        return outlook::save_new(pool, &plan).await;
-    } else if crate::providers::google_calendar::write::write_granted(&account.config) {
-        return google::save_new(pool, &plan).await;
-    } else if crate::providers::google_calendar::write::calendar_connected(&account.config)
-        || crate::providers::google_calendar::write::legacy_mirror(
-            pool,
-            &input.account_id,
-            &account.config,
-        )
-        .await
-    {
-        // Saving to the local calendar instead would hide the event from the
-        // user's Google calendar without a word.
-        return Err(SaveError::Validation(
-            "backend.errors.googleCalendarWriteAccessMissing",
-        ));
+    } else {
+        match new_event_target(pool, &input.account_id, &account.config).await {
+            NewEventTarget::Outlook => return outlook::save_new(pool, &plan).await,
+            NewEventTarget::Google => return google::save_new(pool, &plan).await,
+            // Saving to the local calendar instead would hide the event from
+            // the user's Google calendar without a word.
+            NewEventTarget::GoogleReadOnly => {
+                return Err(SaveError::Validation(
+                    "backend.errors.googleCalendarWriteAccessMissing",
+                ))
+            }
+            NewEventTarget::Local => {}
+        }
     }
 
     let id = plan.row_id.clone();
@@ -540,11 +573,7 @@ pub async fn delete_event(
         .event_edit_state(&remote.account_id, row_id)
         .await?
         .ok_or(CalendarError::EventNotFound)?;
-    if scope == Some(RecurrenceScope::Following) && remote.source != "local" {
-        return Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported",
-        ));
-    }
+    split::settle_before_write(pool, &edit).await?;
     match remote.source.as_str() {
         // An omitted scope stays on one occurrence; a series master needs an explicit All.
         "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,
@@ -642,13 +671,17 @@ pub async fn list_events(
     }
     let after = Utc::now() - Duration::days(EXPAND_PAST_DAYS);
     let mut listed = Vec::with_capacity(events.len());
-    for event in events {
-        match series
-            .get(&event.id)
-            .and_then(|raw| expand_series(&event, raw, after))
-        {
+    for mut event in events {
+        let raw = series.get(&event.id);
+        match raw.and_then(|raw| expand_series(&event, raw, after)) {
             Some(occurrences) => listed.extend(occurrences),
-            None => listed.push(event),
+            None => {
+                // A series that cannot be expanded is only changed as a whole.
+                if raw.is_some_and(|raw| ics_series::is_series(raw, &event.uid).unwrap_or(false)) {
+                    event.recurrence_instance = 2;
+                }
+                listed.push(event);
+            }
         }
     }
     listed.sort_by(|a, b| a.starts_at.cmp(&b.starts_at));
@@ -1099,7 +1132,11 @@ pub(crate) fn build_request_ics(
             attendee
         ));
     }
-    for line in reminders::valarm_lines(series.reminders, title) {
+    for line in reminders::valarm_lines(
+        series.reminders,
+        title,
+        all_day.then(|| starts_at.date_naive()),
+    ) {
         ics.push_str(&line);
         ics.push_str("\r\n");
     }

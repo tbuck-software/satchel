@@ -10,7 +10,7 @@ use crate::{
         traits::{
             FetchedAttachment, FlagUpdate, MailProvider, MessageEnvelope, MessageRef,
             OutgoingMessage, RemoteAttachment, RemoteFolder, RemoteIdTranslation,
-            RemoteMessageRemoval, SyncBatch, SyncCheckpoint,
+            RemoteMessageRemoval, SyncBatch, SyncCheckpoint, UploadedDraft,
         },
     },
     utils::oauth::{OAuthCredentials, OAuthProvider},
@@ -95,6 +95,10 @@ struct GraphMailFolder {
 #[derive(Debug, Deserialize)]
 struct GraphMessage {
     id: String,
+    #[serde(rename = "@odata.etag")]
+    etag: Option<String>,
+    #[serde(rename = "changeKey")]
+    change_key: Option<String>,
     #[serde(rename = "parentFolderId")]
     parent_folder_id: Option<String>,
     #[serde(rename = "conversationId")]
@@ -157,6 +161,84 @@ struct GraphEmailAddress {
 struct GraphInternetHeader {
     name: String,
     value: String,
+}
+
+/// What a notification's inline Reply needs to know about a message.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AnnouncementHeaders {
+    /// `None` when the From header cannot be counted.
+    pub from_mailbox_count: Option<i64>,
+    pub chat: Option<crate::chat::ChatHeaders>,
+    pub list_id: Option<String>,
+    pub list_unsubscribe: Option<String>,
+    /// `PidTagMessageSize`; Graph has no size property of its own.
+    pub size: Option<i64>,
+    /// What an Autocrypt update needs, read as sync reads it.
+    pub autocrypt_headers: Vec<String>,
+    pub autocrypt_eligible: bool,
+    pub auth_dmarc: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphListHeaderMessage {
+    #[serde(rename = "internetMessageHeaders")]
+    headers: Option<Vec<GraphInternetHeader>>,
+    #[serde(rename = "singleValueExtendedProperties")]
+    properties: Option<Vec<GraphExtendedProperty>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphExtendedProperty {
+    value: String,
+}
+
+/// The From mailboxes; a second From field makes them uncountable. Graph's
+/// `from` property names one sender whatever the header says.
+fn from_header_count(headers: &[GraphInternetHeader]) -> Option<i64> {
+    let mut fields = headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("From"));
+    let first = fields.next()?;
+    match fields.next() {
+        Some(_) => None,
+        None => crate::providers::traits::from_mailbox_count(&first.value),
+    }
+}
+
+/// `None` when Graph returned no headers: their absence proves nothing.
+fn announcement_headers_from(message: GraphListHeaderMessage) -> Option<AnnouncementHeaders> {
+    let headers = message.headers.filter(|headers| !headers.is_empty())?;
+    let value = |name: &str| {
+        headers
+            .iter()
+            .find(|header| header.name.eq_ignore_ascii_case(name))
+            .map(|header| header.value.clone())
+    };
+    Some(AnnouncementHeaders {
+        from_mailbox_count: from_header_count(&headers),
+        chat: crate::chat::chat_headers_from(value),
+        list_id: value("List-Id")
+            .as_deref()
+            .and_then(crate::providers::traits::normalize_list_id),
+        list_unsubscribe: value("List-Unsubscribe"),
+        size: message
+            .properties
+            .unwrap_or_default()
+            .first()
+            .and_then(|property| property.value.parse().ok()),
+        autocrypt_headers: headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case("Autocrypt"))
+            .map(|header| header.value.trim().to_string())
+            .collect(),
+        autocrypt_eligible: crate::chat::autocrypt_eligible(
+            value("From").as_deref(),
+            value("Content-Type").as_deref(),
+        ),
+        auth_dmarc: value("Authentication-Results").and_then(|value| {
+            crate::providers::traits::trusted_authentication_results(&value, "outlook").2
+        }),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,6 +326,56 @@ impl OutlookProvider {
         self.credentials.access_token(OAuthProvider::Outlook).await
     }
 
+    /// The headers of one message, for when delta left them out. One request,
+    /// never retried: the lookup is optional and its caller counts requests.
+    pub async fn fetch_announcement_headers(
+        &self,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<AnnouncementHeaders>> {
+        let token = self.access_token().await?;
+        self.announcement_headers_at(&graph_api_base(), &token, remote_id)
+            .await
+    }
+
+    async fn announcement_headers_at(
+        &self,
+        base: &str,
+        token: &str,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<AnnouncementHeaders>> {
+        let mut url = Url::parse(&format!("{base}/me/messages/{remote_id}"))
+            .map_err(|err| format!("invalid outlook message URL: {err}"))?;
+        url.query_pairs_mut()
+            .append_pair("$select", "internetMessageHeaders")
+            .append_pair(
+                "$expand",
+                "singleValueExtendedProperties($filter=id eq 'Integer 0x0E08')",
+            );
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(token)
+            .header("Prefer", "IdType=\"ImmutableId\"")
+            .send()
+            .await
+            .map_err(|err| format!("outlook list headers failed: {err}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(crate::sync::errors::http_failure(
+                "outlook",
+                "list headers",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        let message: GraphListHeaderMessage = response
+            .json()
+            .await
+            .map_err(|err| format!("outlook list headers parse failed: {err}"))?;
+        Ok(announcement_headers_from(message))
+    }
+
     /// Fetches a single message by its Graph id and maps it to an envelope,
     /// together with its parent folder's remote id (Graph messages do not carry
     /// mailbox ids in their envelope). Used by the targeted download behind
@@ -270,7 +402,7 @@ impl OutlookProvider {
             let mut query = url.query_pairs_mut();
             query.append_pair(
                 "$select",
-                "id,conversationId,parentFolderId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body",
+                "id,conversationId,parentFolderId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body,changeKey",
             );
             query.append_pair(
                 "$expand",
@@ -387,7 +519,7 @@ impl OutlookProvider {
                 query.append_pair("$top", "100");
                 query.append_pair(
                     "$select",
-                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body",
+                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body,changeKey",
                 );
                 query.append_pair(
                     "$expand",
@@ -476,7 +608,7 @@ impl OutlookProvider {
         token: &str,
         draft_id: &str,
         attachments: &[crate::providers::traits::OutgoingAttachment],
-    ) -> crate::sync::errors::SyncResult<()> {
+    ) -> crate::sync::errors::SyncResult<bool> {
         let mut next = Some(format!(
             "{}/me/messages/{draft_id}/attachments?$select=id,name,contentType,size,isInline,contentId,contentBytes&$top=100",
             graph_api_base()
@@ -563,13 +695,15 @@ impl OutlookProvider {
             created_ids.push(created.id);
         }
 
+        let mut wrote = !created_ids.is_empty();
         for attachment in existing {
             if retained_ids.contains(&attachment.id) {
                 continue;
             }
             Self::delete_draft_attachment(client, token, draft_id, &attachment.id).await?;
+            wrote = true;
         }
-        Ok(())
+        Ok(wrote)
     }
 
     async fn find_draft_by_client_id(
@@ -688,7 +822,7 @@ impl OutlookProvider {
                 query.append_pair("$top", "100");
                 query.append_pair(
                     "$select",
-                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body",
+                    "id,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,internetMessageId,internetMessageHeaders,isDraft,bodyPreview,isRead,flag,body,changeKey",
                 );
                 query.append_pair(
                     "$expand",
@@ -1409,10 +1543,13 @@ impl MailProvider for OutlookProvider {
     async fn create_server_rule(
         &self,
         body: &serde_json::Value,
-    ) -> crate::sync::errors::SyncResult<String> {
-        let token = self.access_token().await?;
-        let response = self
-            .client
+    ) -> Result<String, crate::providers::traits::RuleCreateError> {
+        use crate::providers::traits::RuleCreateError;
+        let token = self
+            .access_token()
+            .await
+            .map_err(RuleCreateError::not_created)?;
+        let response = crate::server_rules::remote::create_client()
             .post(format!(
                 "{}/me/mailFolders/inbox/messageRules",
                 graph_api_base()
@@ -1421,21 +1558,31 @@ impl MailProvider for OutlookProvider {
             .json(body)
             .send()
             .await
-            .map_err(|err| format!("outlook rule create failed: {err}"))?;
+            .map_err(|err| {
+                RuleCreateError::transport(&err, format!("outlook rule create failed: {err}"))
+            })?;
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let text = response.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(crate::server_rules::remote::failure(
+            return Err(crate::server_rules::remote::create_answer(
                 "outlook",
                 "rule create",
                 status.as_u16(),
+                retry_after.as_deref(),
                 &text,
             ));
         }
         serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|value| value["id"].as_str().map(str::to_string))
-            .ok_or_else(|| "outlook rule create returned no id".into())
+            .ok_or_else(|| {
+                RuleCreateError::maybe_created("outlook rule create returned no id".into())
+            })
     }
 
     async fn get_server_rule(
@@ -1562,7 +1709,7 @@ impl MailProvider for OutlookProvider {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         _folder_hint: Option<&str>,
-    ) -> crate::sync::errors::SyncResult<Option<String>> {
+    ) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
         let token = self.access_token().await?;
         let client = self.client.clone();
         let create_payload = build_graph_message_object(&message);
@@ -1595,9 +1742,20 @@ impl MailProvider for OutlookProvider {
                 .await
                 .map_err(|err| format!("outlook draft update failed: {err}"))?;
             if response.status().is_success() {
-                Self::replace_draft_attachments(&client, &token, existing, &message.attachments)
-                    .await?;
-                return Ok(Some(existing.to_string()));
+                let version = response_version(response).await;
+                let wrote_attachments = Self::replace_draft_attachments(
+                    &client,
+                    &token,
+                    existing,
+                    &message.attachments,
+                )
+                .await?;
+                // An attachment write moves the draft past the PATCH's version
+                // and does not say to which one.
+                return Ok(Some(UploadedDraft {
+                    id: existing.to_string(),
+                    version: version.filter(|_| !wrote_attachments),
+                }));
             }
             if response.status().as_u16() != 404 {
                 let status = response.status();
@@ -1633,35 +1791,96 @@ impl MailProvider for OutlookProvider {
             .json()
             .await
             .map_err(|err| format!("outlook draft parse failed: {err}"))?;
-        Ok(parsed
-            .get("id")
-            .and_then(|value| value.as_str())
-            .map(str::to_string))
+        let text = |key: &str| parsed[key].as_str().map(str::to_string);
+        Ok(text("id").map(|id| UploadedDraft {
+            id,
+            version: graph_version(text("@odata.etag"), text("changeKey")),
+        }))
     }
 
-    async fn delete_draft(&self, remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
+    /// Never deletes: without the version Satchel saw, the draft may hold an
+    /// edit made elsewhere.
+    async fn delete_draft(&self, _remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
+        Ok(())
+    }
+
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        version: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let Some(version) = version.filter(|version| !version.is_empty()) else {
+            return Ok(());
+        };
         let token = self.access_token().await?;
-        let client = self.client.clone();
-        let response = client
+        // Graph's support for If-Match on this DELETE is unconfirmed.
+        let response = self
+            .client
             .delete(format!(
                 "{}/me/messages/{remote_draft_id}",
                 graph_api_base()
             ))
             .bearer_auth(token)
+            .header("Prefer", "IdType=\"ImmutableId\"")
+            .header(reqwest::header::IF_MATCH, version)
             .send()
             .await
             .map_err(|err| format!("outlook draft delete failed: {err}"))?;
-        if !response.status().is_success() && response.status().as_u16() != 404 {
-            let status = response.status();
+        let status = response.status();
+        // 412: edited since Satchel saw it, so it stays.
+        if status.is_success()
+            || status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::PRECONDITION_FAILED
+        {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(crate::sync::errors::http_failure(
+            "outlook",
+            "draft delete",
+            status.as_u16(),
+            &body,
+        ))
+    }
+
+    async fn remote_draft_version(
+        &self,
+        remote_draft_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<String>> {
+        let token = self.access_token().await?;
+        let response = self
+            .client
+            .get(format!(
+                "{}/me/messages/{remote_draft_id}?$select=id,isDraft,changeKey",
+                graph_api_base()
+            ))
+            .bearer_auth(token)
+            .header("Prefer", "IdType=\"ImmutableId\"")
+            .send()
+            .await
+            .map_err(|err| format!("outlook draft lookup failed: {err}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Some(String::new()));
+        }
+        if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             return Err(crate::sync::errors::http_failure(
                 "outlook",
-                "draft delete",
+                "draft lookup",
                 status.as_u16(),
                 &body,
             ));
         }
-        Ok(())
+        let message: GraphMessage = response
+            .json()
+            .await
+            .map_err(|err| format!("outlook draft lookup parse failed: {err}"))?;
+        // Sent elsewhere: the immutable id now names the delivered mail.
+        if message.is_draft == Some(false) {
+            return Ok(Some(String::new()));
+        }
+        Ok(graph_version(message.etag, message.change_key))
     }
 
     async fn resolve_draft_id(
@@ -1844,6 +2063,22 @@ fn outlook_message_needs_raw_crypto(message: &GraphMessage) -> bool {
         })
 }
 
+/// The version a message write answered with.
+async fn response_version(response: reqwest::Response) -> Option<String> {
+    let body: serde_json::Value = response.json().await.ok()?;
+    let text = |key: &str| body[key].as_str().map(str::to_string);
+    graph_version(text("@odata.etag"), text("changeKey"))
+}
+
+/// The `If-Match` value of a message.
+fn graph_version(etag: Option<String>, change_key: Option<String>) -> Option<String> {
+    etag.filter(|value| !value.is_empty()).or_else(|| {
+        change_key
+            .filter(|value| !value.is_empty())
+            .map(|key| format!("W/\"{key}\""))
+    })
+}
+
 fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
     let raw_body = message
         .raw_mime
@@ -1894,6 +2129,10 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
             .find(|header| header.name.eq_ignore_ascii_case(name))
             .map(|header| header.value.clone())
     };
+    let headers_complete = message
+        .internet_message_headers
+        .as_ref()
+        .is_some_and(|headers| !headers.is_empty());
     let in_reply_to = header_value("In-Reply-To");
     let references = header_value("References")
         .map(|value| value.split_whitespace().map(str::to_string).collect())
@@ -1904,6 +2143,10 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         .as_deref()
         .and_then(crate::providers::traits::normalize_list_id);
     let chat = crate::chat::chat_headers_from(header_value);
+    let from_mailbox_count = message
+        .internet_message_headers
+        .as_deref()
+        .and_then(from_header_count);
     let autocrypt_headers = message
         .internet_message_headers
         .as_deref()
@@ -2014,6 +2257,9 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         bcc_addresses,
         reply_to,
         remote_draft_id: is_draft.then_some(remote_id),
+        remote_draft_version: is_draft
+            .then(|| graph_version(message.etag, message.change_key))
+            .flatten(),
         received_at_rfc3339: message.received_date_time.clone(),
         date_rfc3339: message
             .received_date_time
@@ -2039,12 +2285,12 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         list_id,
         // Graph has no cheap size property; search falls back on attachments.
         provider_size: None,
-        // Graph names a single `from`.
-        from_mailbox_count: Some(1),
+        from_mailbox_count,
         auth_spf,
         auth_dkim,
         auth_dmarc,
         spam_hint_headers: None,
+        headers_complete,
         satchel_marks: Vec::new(),
         chat,
         autocrypt_headers,
@@ -2257,6 +2503,109 @@ mod tests {
         GraphAttachment, GraphIdTranslation, GraphMessage,
     };
     use crate::providers::traits::{OutgoingAttachment, OutgoingMessage};
+
+    #[test]
+    fn only_returned_headers_prove_anything_about_a_list() {
+        let envelope = |headers: serde_json::Value| {
+            let mut value = serde_json::json!({ "id": "m" });
+            if !headers.is_null() {
+                value["internetMessageHeaders"] = headers;
+            }
+            map_graph_message(serde_json::from_value(value).unwrap())
+        };
+        let plain = envelope(serde_json::json!([{ "name": "Subject", "value": "s" }]));
+        assert!(plain.headers_complete && plain.list_id.is_none());
+        let list =
+            envelope(serde_json::json!([{ "name": "List-ID", "value": "Dev <Dev.x.test>" }]));
+        assert_eq!(list.list_id.as_deref(), Some("dev.x.test"));
+        for absent in [serde_json::Value::Null, serde_json::json!([])] {
+            assert!(!envelope(absent).headers_complete);
+        }
+
+        let looked_up = |value: serde_json::Value| {
+            super::announcement_headers_from(serde_json::from_value(value).unwrap())
+        };
+        assert_eq!(looked_up(serde_json::json!({})), None);
+        let found = looked_up(serde_json::json!({
+            "internetMessageHeaders": [{ "name": "List-Unsubscribe", "value": "<mailto:u@x.test>" }],
+            "singleValueExtendedProperties": [{ "id": "Integer 0xe08", "value": "2048" }]
+        }))
+        .unwrap();
+        assert_eq!(found.list_id, None);
+        assert_eq!(found.list_unsubscribe.as_deref(), Some("<mailto:u@x.test>"));
+        assert_eq!(found.size, Some(2048));
+        assert_eq!((found.from_mailbox_count, found.chat), (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_optional_header_lookup_never_retries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let provider =
+            super::OutlookProvider::from_account_config(&crate::accounts::AccountConfig::default());
+        assert!(provider
+            .announcement_headers_at(&base, "token", "m-1")
+            .await
+            .is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    /// Graph's `from` property names one sender; only the header can prove it,
+    /// and only the headers say whether this is a chat.
+    #[test]
+    fn sender_count_and_chat_come_from_the_headers() {
+        let from = |value: &str| serde_json::json!({ "name": "From", "value": value });
+        let chat = serde_json::json!({ "name": "Chat-Version", "value": "1.0" });
+        for (headers, count, is_chat) in [
+            (serde_json::json!([from("Ann <a@x.test>")]), Some(1), false),
+            (
+                serde_json::json!([from("a@x.test, b@x.test"), chat]),
+                Some(2),
+                true,
+            ),
+            (
+                serde_json::json!([from("a@x.test"), from("b@x.test")]),
+                None,
+                false,
+            ),
+            (serde_json::json!([chat]), None, true),
+        ] {
+            let value = serde_json::json!({
+                "id": "m",
+                "from": { "emailAddress": { "address": "a@x.test" } },
+                "internetMessageHeaders": headers,
+            });
+            let envelope = map_graph_message(serde_json::from_value(value.clone()).unwrap());
+            let looked_up =
+                super::announcement_headers_from(serde_json::from_value(value).unwrap()).unwrap();
+            for (found, chat) in [
+                (envelope.from_mailbox_count, envelope.chat),
+                (looked_up.from_mailbox_count, looked_up.chat),
+            ] {
+                assert_eq!((found, chat.is_some()), (count, is_chat), "{headers}");
+            }
+        }
+        let headerless = serde_json::json!({
+            "id": "m", "from": { "emailAddress": { "address": "a@x.test" } }
+        });
+        let envelope = map_graph_message(serde_json::from_value(headerless).unwrap());
+        assert_eq!(envelope.from_mailbox_count, None);
+    }
 
     #[test]
     fn rejects_markup_in_attachment_mime_types() {

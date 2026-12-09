@@ -206,6 +206,7 @@ describe('database backup section', () => {
     await vi.waitFor(() =>
       expect(backend.backendRestoreBackup).toHaveBeenCalledWith(entry.path, ''),
     );
+    await flushPromises();
     expect(wrapper.text()).toContain('next time Satchel starts');
     // Asked in the app, not through window.confirm, and styled as destructive.
     expect(confirms.asked).toHaveBeenCalledOnce();
@@ -225,6 +226,28 @@ describe('database backup section', () => {
 
     await vi.waitFor(() => expect(confirms.asked).toHaveBeenCalledOnce());
     expect(backend.backendRestoreBackup).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('asks before a locked profile takes over the backup key (%s)', async (agrees) => {
+    backend.backendRestoreBackup.mockRejectedValueOnce({ key: 'backend.errors.restoreAdoptKeyRequired' });
+    const wrapper = await mountBackup();
+    await button(wrapper, 'Show backups').trigger('click');
+    await vi.waitFor(() => expect(wrapper.text()).toContain('satchel-20260828-101500'));
+    confirms.asked.mockImplementation((request) => {
+      confirms.reply(request.title !== 'Use the key from this backup?' || agrees);
+    });
+
+    await button(wrapper, 'Restore').trigger('click');
+    await flushPromises();
+
+    expect(confirms.asked).toHaveBeenCalledTimes(2);
+    if (agrees) {
+      expect(backend.backendRestoreBackup).toHaveBeenLastCalledWith(entry.path, '', false, true);
+      expect(wrapper.text()).toContain('next time Satchel starts');
+    } else {
+      expect(backend.backendRestoreBackup).toHaveBeenCalledOnce();
+      expect(wrapper.text()).not.toContain('next time Satchel starts');
+    }
   });
 
   it('will not back up without a passphrase or an explicit acknowledgement', async () => {

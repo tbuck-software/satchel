@@ -10,7 +10,7 @@ import type {
   BackendMessageSearchResponse,
   BackendOpenedThread,
   BackendSearchListScope,
-  BackendServerSearchHit,
+  BackendServerSearchResult,
   BackendUnsubscribeMail,
   BackendUnsubscribeResult,
 } from '@/types/messages';
@@ -29,6 +29,7 @@ export type {
   BackendSearchListScope,
   BackendSearchWarning,
   BackendServerSearchHit,
+  BackendServerSearchResult,
   BackendUnsubscribeMail,
   BackendUnsubscribeResult,
 } from '@/types/messages';
@@ -114,6 +115,17 @@ export async function backendDownloadAttachment(
   });
 }
 
+/** `null` when the file would have to be downloaded and is larger than `maxRemoteBytes` or of unknown size. */
+export async function backendDownloadAttachmentWithin(
+  attachmentId: string,
+  maxRemoteBytes: number,
+): Promise<BackendDownloadAttachmentResult | null> {
+  return invoke<BackendDownloadAttachmentResult | null>('download_attachment_within', {
+    input: { attachment_id: attachmentId },
+    maxRemoteBytes,
+  });
+}
+
 /**
  * Open a prepared attachment with the operating system's registered app.
  *
@@ -165,10 +177,16 @@ export async function backendFetchServerSearchHit(input: {
 export async function backendServerSearch(input: {
   accountId: string;
   query: string;
-}): Promise<BackendServerSearchHit[]> {
-  return invoke<BackendServerSearchHit[]>('server_search', {
-    input: { account_id: input.accountId, query: input.query },
+  /** Names the search for `backendCancelServerSearch`. */
+  searchId: string;
+}): Promise<BackendServerSearchResult> {
+  return invoke<BackendServerSearchResult>('server_search', {
+    input: { account_id: input.accountId, query: input.query, search_id: input.searchId },
   });
+}
+
+export async function backendCancelServerSearch(searchId: string): Promise<void> {
+  return invoke<void>('cancel_server_search', { searchId });
 }
 
 

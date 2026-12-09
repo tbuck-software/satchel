@@ -11,6 +11,7 @@ import type {
 import type { CalendarItem } from '@/utils/calendarGrid';
 import type { ConfirmRequest } from '@/composables/useConfirm';
 import { answerConfirms, type DialogStub } from '@/test/dialogs';
+import { useRecurrenceScope } from '@/composables/useRecurrenceScope';
 
 type InvitesHarness = {
   items: BackendCalendarInvite[];
@@ -42,6 +43,14 @@ type CalendarUiHarness = {
   isSourceHidden: ReturnType<typeof vi.fn>;
 };
 
+const splitBackend = vi.hoisted(() => ({
+  backendTakeCalendarSplitNotices: vi.fn(),
+  backendListCalendarSeriesSplits: vi.fn(),
+  backendStopCalendarSeriesSplit: vi.fn(),
+  backendDismissCalendarSeriesSplit: vi.fn(),
+}));
+vi.mock('@/services/backend/calendarSplits', () => splitBackend);
+
 const harness = vi.hoisted(() => ({
   invites: null as InvitesHarness | null,
   accounts: null as AccountsHarness | null,
@@ -52,6 +61,7 @@ const harness = vi.hoisted(() => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
+    info: vi.fn(),
   },
 }));
 
@@ -282,6 +292,11 @@ function setupHarness() {
     importIcs: vi.fn().mockResolvedValue(makeInvite({ summary: 'Imported meeting' })),
   }) as InvitesHarness;
 
+  splitBackend.backendTakeCalendarSplitNotices.mockReset().mockResolvedValue([]);
+  splitBackend.backendListCalendarSeriesSplits.mockReset().mockResolvedValue([]);
+  splitBackend.backendStopCalendarSeriesSplit.mockReset().mockResolvedValue(undefined);
+  splitBackend.backendDismissCalendarSeriesSplit.mockReset().mockResolvedValue(undefined);
+
   harness.accounts = reactive({
     emailAccounts: [{ id: 'account-1', email: 'one@example.com' }],
     activeAccountId: 'account-1',
@@ -309,6 +324,7 @@ function setupHarness() {
 
   harness.toast.success.mockReset();
   harness.toast.error.mockReset();
+  harness.toast.info.mockReset();
   harness.ui.modalOpen = false;
   harness.ui.keySequenceHint = '';
   harness.settings.singleKeyShortcuts = true;
@@ -619,6 +635,94 @@ describe('CalendarView', () => {
     });
   });
 
+  describe('a series change across two server writes', () => {
+    async function deleteSeries(instance: number) {
+      harness.invites!.events = [{ ...makeEvent(), recurrence_instance: instance }];
+      const wrapper = render();
+      await wrapper.get('[data-test="select-item"]').trigger('click');
+      await nextTick();
+      await wrapper.get('[data-test="remove"]').trigger('click');
+      await flushPromises();
+    }
+
+    afterEach(() => useRecurrenceScope().answer(null));
+
+    it('asks about a series master as the whole series only', async () => {
+      await deleteSeries(2);
+      expect(useRecurrenceScope().state.pending?.seriesMaster).toBe(true);
+    });
+
+    it('reports a split that is still running as information and reloads', async () => {
+      harness.invites!.deleteEvent.mockRejectedValueOnce(new Error('backend.errors.calendarSplitPending'));
+      await deleteSeries(1);
+      harness.invites!.load.mockClear();
+      useRecurrenceScope().answer('following');
+      await flushPromises();
+      expect(harness.invites!.deleteEvent).toHaveBeenCalledWith(expect.any(String), 'following');
+      expect(harness.toast.info).toHaveBeenCalledOnce();
+      expect(harness.toast.error).not.toHaveBeenCalled();
+      expect(harness.invites!.load).toHaveBeenCalled();
+    });
+
+    it('names a change that was undone in the background', async () => {
+      splitBackend.backendTakeCalendarSplitNotices.mockResolvedValueOnce(['Standup']);
+      render();
+      await flushPromises();
+      expect(harness.toast.error).toHaveBeenCalledWith(
+        'The change to “Standup” and the following events was undone.',
+      );
+    });
+
+    const attention = {
+      id: 'op-1',
+      title: 'Standup',
+      progress: 'attention',
+      original: 'cut_elsewhere',
+      continuation: 'present',
+      original_seen_at: '2026-04-02T10:15:00Z',
+      continuation_seen_at: null,
+      calendar: 'Work',
+      split_at: '2026-03-31T07:00:00Z',
+    };
+
+    it('shows both halves of an unconfirmed change and releases the series on request', async () => {
+      splitBackend.backendListCalendarSeriesSplits
+        .mockResolvedValueOnce([attention])
+        .mockResolvedValue([{ ...attention, progress: 'stopped' }]);
+      const wrapper = render();
+      await flushPromises();
+      expect(wrapper.text()).toContain('“Standup” needs your attention');
+      expect(wrapper.text()).toMatch(/Old series in “Work”, before .*: shortened by another change\. Last verified /);
+      expect(wrapper.text()).toMatch(/New series in “Work”, from .*: on the server\. Not verified yet\./);
+
+      const button = (label: string) => wrapper.findAll('button').find((own) => own.text() === label)!;
+      await button('Unlock series').trigger('click');
+      await flushPromises();
+      expect(splitBackend.backendStopCalendarSeriesSplit).toHaveBeenCalledWith('op-1');
+      expect(wrapper.text()).toContain('Stopped changing “Standup”');
+
+      splitBackend.backendListCalendarSeriesSplits.mockResolvedValue([]);
+      await button('Dismiss').trigger('click');
+      await flushPromises();
+      expect(splitBackend.backendDismissCalendarSeriesSplit).toHaveBeenCalledWith('op-1');
+      expect(wrapper.text()).not.toContain('Standup”');
+    });
+
+    it('keeps dismissed changes retrievable behind a toggle', async () => {
+      splitBackend.backendListCalendarSeriesSplits.mockResolvedValue([{ ...attention, progress: 'dismissed' }]);
+      const wrapper = render();
+      await flushPromises();
+      expect(splitBackend.backendListCalendarSeriesSplits).toHaveBeenCalledWith(true);
+      expect(wrapper.text()).not.toContain('Dismissed: the change to “Standup”');
+      const toggle = () => wrapper.findAll('button').find((own) => own.text().includes('dismissed'))!;
+      expect(toggle().text()).toBe('Show dismissed (1)');
+      await toggle().trigger('click');
+      expect(wrapper.text()).toContain('Dismissed: the change to “Standup”');
+      expect(wrapper.text()).toContain('Old series in “Work”');
+      expect(toggle().text()).toBe('Hide dismissed');
+    });
+  });
+
   it('saves a new event for the active email account', async () => {
     const wrapper = render();
 
@@ -641,6 +745,17 @@ describe('CalendarView', () => {
     );
     expect(harness.toast.success).toHaveBeenCalledWith('Event created.');
     expect(wrapper.find('[data-test="event-editor"]').exists()).toBe(false);
+  });
+
+  it('keeps the draft when an unfinished series change blocks the write', async () => {
+    harness.invites!.createEvent.mockRejectedValueOnce(new Error('backend.errors.calendarSeriesLocked'));
+    const wrapper = render();
+    await wrapper.findAll('.app-button').find((button) => button.text() === 'New event')!.trigger('click');
+    await wrapper.get('[data-test="editor-save"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="event-editor"]').exists()).toBe(true);
+    expect(harness.toast.info).not.toHaveBeenCalled();
+    expect(harness.toast.error).toHaveBeenCalledOnce();
   });
 
   it('saves only once while an event write is pending', async () => {

@@ -10,7 +10,12 @@ import {
   backendMobileNotificationResponseHandled,
   backendDismissMobileNotifications,
   backendListAccounts,
+  backendPendingPermissionStep,
+  backendListOpenOauthFlows,
+  backendFinishPermissionStep,
   backendTakePendingNotificationThread,
+  backendConsumePendingMobileNotification,
+  backendNotificationReplyTarget,
   backendListContacts,
   backendImportIcsPath,
   backendTakePendingOpenWith,
@@ -30,6 +35,8 @@ import { useAppBootstrap, useComposeWindowBootstrap } from '@/bootstrap';
 import { NOTIFICATION_RETRY_DELAY_MS } from '@/mobile/iosNotificationResponses';
 import ComposerHost from '@/components/mail/ComposerHost.vue';
 import type { Thread } from '@/types/mail';
+import { useSettingsStore } from '@/stores/settings';
+import { useUiStore } from '@/stores/ui';
 import { useToast } from '@/composables/useToast';
 import { BackendError } from '@/utils/backendErrors';
 import { useThreadsStore } from '@/stores/threads';
@@ -144,9 +151,13 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetNotificationPreferences: resolving({ enabled: false }),
     backendSetBackgroundSync: resolving(undefined),
     backendConsumePendingMobileNotification: resolving({ threadId: null, actionId: null }),
+    backendNotificationReplyTarget: resolving({ thread_id: 't', message_id: null as string | null, action: 'reply' }),
     backendMobileNotificationsFrontendReady: vi.fn(async (id: number | null) => id ?? 1),
     backendMobileNotificationResponseHandled: resolving(undefined),
     backendPendingCrashReports: resolving([]),
+    backendPendingPermissionStep: resolving(null),
+    backendListOpenOauthFlows: resolving([]),
+    backendFinishPermissionStep: resolving(undefined),
     backendRuntimeCapabilities: resolving({ platform: 'ios', mobile: true }),
     backendTakePendingOpenWith: resolving([]),
     backendTakePendingNotificationThread: resolving(null),
@@ -176,7 +187,6 @@ function inboxThread(id: string): Thread {
     isStarred: false,
     hasInvite: false,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 
@@ -308,6 +318,73 @@ describe('bootstrap entries', () => {
     wrapper.unmount();
   });
 
+  describe('the setup wizard after a restart', () => {
+    const account = { id: 'account', email: 'a@example.test', display_name: 'A', provider: 'gmail', dismissed_permissions: [] } as never;
+    const step = { state: 'flow', account_id: 'account', selected: [], offered: [] };
+    const openFlow = { state: 'first', account_id: 'account', provider: 'gmail', permission_step: false };
+
+    async function start(onboardingComplete: boolean) {
+      const pinia = createPinia();
+      const settings = useSettingsStore(pinia);
+      if (onboardingComplete) settings.completeOnboarding();
+      else settings.resetOnboarding();
+      boot(useAppBootstrap, pinia);
+      await vi.waitFor(() => expect(backendRunImapSync).toHaveBeenCalled());
+      await flushPromises();
+      return { settings, ui: useUiStore(pinia) };
+    }
+
+    beforeEach(() => {
+      vi.mocked(backendListAccounts).mockResolvedValue([account]);
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(null);
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([]);
+    });
+    afterEach(() => {
+      vi.mocked(backendListAccounts).mockResolvedValue([]);
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(null);
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([]);
+    });
+
+    it('leaves first-run onboarding open while an optional consent waits to be shown', async () => {
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(step);
+      expect((await start(false)).settings.onboardingComplete).toBe(false);
+    });
+
+    it('leaves first-run onboarding open while the first sign-in is still open', async () => {
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([openFlow as never]);
+      expect((await start(false)).settings.onboardingComplete).toBe(false);
+    });
+
+    it('completes onboarding for an account with nothing left to show', async () => {
+      vi.mocked(backendListOpenOauthFlows).mockResolvedValue([{ ...openFlow, permission_step: true } as never]);
+      expect((await start(false)).settings.onboardingComplete).toBe(true);
+    });
+
+    it('does not take a failed lookup for an empty one', async () => {
+      vi.mocked(backendPendingPermissionStep).mockRejectedValue(new Error('locked'));
+      expect((await start(false)).settings.onboardingComplete).toBe(false);
+    });
+
+    it('reopens the wizard for a consent that outlived a completed onboarding', async () => {
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue(step);
+      const { ui } = await start(true);
+      expect(ui.accountSetupOpen).toBe(true);
+      expect(backendListOpenOauthFlows).not.toHaveBeenCalled();
+    });
+
+    it('stays out of the way once nothing is waiting', async () => {
+      expect((await start(true)).ui.accountSetupOpen).toBe(false);
+    });
+
+    it('clears a record whose account is gone instead of opening the wizard', async () => {
+      vi.mocked(backendPendingPermissionStep).mockResolvedValue({ ...step, account_id: 'gone' });
+      const { settings, ui } = await start(false);
+      expect(settings.onboardingComplete).toBe(true);
+      expect(ui.accountSetupOpen).toBe(false);
+      expect(backendFinishPermissionStep).toHaveBeenCalledExactlyOnceWith('gone', 'flow');
+    });
+  });
+
   it('retries a failed mail sync from the connection banner by syncing', async () => {
     const folderFailure = '{"key":"backend.errors.folderSyncFailed","params":{"account":"me@example.com","folder":"SPAM","message":"gone"}}';
     const clean = await backendRunImapSync();
@@ -414,6 +491,41 @@ describe('bootstrap entries', () => {
     expect(router.currentRoute.value.query.thread).toBe('chat-1');
     callback({ payload: { thread_id: 'plain-1', message_id: null, action: 'open' } } as never);
     await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('plain-1'));
+    expect(useComposerStore().request).toBeNull();
+    wrapper.unmount();
+  });
+
+  // Android's Reply button (any version) after a cold start.
+  it.each([
+    { chat: true, action: 'chat' as const },
+    { chat: false, action: 'reply' as const },
+  ])('carries an Android Reply through a cold start (chat: $chat)', async ({ chat, action }) => {
+    vi.mocked(backendConsumePendingMobileNotification).mockResolvedValueOnce({
+      threadId: 'cold-chat', actionId: 'satchel.reply', messageId: 'm-1', chat,
+    });
+    vi.mocked(backendNotificationReplyTarget).mockResolvedValueOnce({
+      thread_id: 'cold-chat', message_id: chat ? null : 'm-1', action,
+    });
+    const wrapper = boot(useAppBootstrap);
+    await vi.waitFor(() => expect(backendNotificationReplyTarget).toHaveBeenCalledWith('cold-chat', 'm-1', chat, ''));
+    if (chat) {
+      await vi.waitFor(() => expect(['chats', 'thread']).toContain(router.currentRoute.value.name));
+      await flushPromises();
+      expect(useComposerStore().request).toBeNull();
+    } else {
+      await vi.waitFor(() => expect(useComposerStore().request).toMatchObject({ mode: 'reply', replyToMessageId: 'm-1' }));
+    }
+    wrapper.unmount();
+  });
+
+  it('opens no mail composer while a Reply may be a chat', async () => {
+    vi.mocked(backendConsumePendingMobileNotification).mockResolvedValueOnce({
+      threadId: 'unsure', actionId: 'satchel.reply',
+    });
+    vi.mocked(backendNotificationReplyTarget).mockRejectedValueOnce(new Error('database is locked'));
+    const wrapper = boot(useAppBootstrap);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('unsure'));
+    await flushPromises();
     expect(useComposerStore().request).toBeNull();
     wrapper.unmount();
   });
@@ -1540,15 +1652,13 @@ describe('bootstrap entries', () => {
 
   it('delivers the native UI strings from both entries', async () => {
     const app = boot(useAppBootstrap);
-    await flushPromises();
-    expect(backendSetUiStrings).toHaveBeenCalled();
+    await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     app.unmount();
 
     vi.mocked(backendSetUiStrings).mockClear();
 
     const popout = boot(useComposeWindowBootstrap);
-    await flushPromises();
-    expect(backendSetUiStrings).toHaveBeenCalled();
+    await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     popout.unmount();
   });
 });

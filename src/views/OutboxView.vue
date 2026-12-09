@@ -40,6 +40,8 @@ import SkeletonRow from '@/components/ui/SkeletonRow.vue';
 import Avatar from '@/components/common/Avatar.vue';
 import TimeAgo from '@/components/common/TimeAgo.vue';
 import type { BackendOutboxItem } from '@/types/outbox';
+import { useCertificateTrustStore } from '@/stores/certificateTrust';
+import { certificateRejection, type CertificateRejection } from '@/utils/certificateRejection';
 
 // Phone only: sync and account status on the subtitle line.
 const ShellStatusChip = defineAsyncComponent(() => import('@/components/layout/ShellStatusChip.vue'));
@@ -47,6 +49,7 @@ const ShellStatusChip = defineAsyncComponent(() => import('@/components/layout/S
 const { locale, t } = useI18n();
 const ui = useUiStore();
 const outbox = useOutboxStore();
+const certificates = useCertificateTrustStore();
 const composer = useComposerStore();
 const toast = useToast();
 const { ask } = useConfirm();
@@ -134,7 +137,7 @@ function isDeliveryWarning(item: BackendOutboxItem): boolean {
 
 /** Failures and delivery warnings wait for a decision; the rest runs on its own. */
 function needsAttention(item: BackendOutboxItem): boolean {
-  return item.status === 'failed' || isDeliveryWarning(item);
+  return item.status === 'failed' || isDeliveryWarning(item) || refusedCertificate(item) !== null;
 }
 
 /** The status colour, with a scheduled send that missed its time turned amber. */
@@ -185,6 +188,27 @@ function metaParts(item: BackendOutboxItem): string[] {
   }
   if (item.retry_count > 0) parts.push(outboxAttemptsLabel(item.retry_count));
   return parts;
+}
+
+/** A queued send stopped by the certificate of a server on this computer. */
+function refusedCertificate(item: BackendOutboxItem): CertificateRejection | null {
+  const rejection = certificateRejection(item.last_error);
+  return rejection?.pinAllowed ? rejection : null;
+}
+
+function reasonLabel(item: BackendOutboxItem): string {
+  const rejection = refusedCertificate(item);
+  if (!rejection) return outboxErrorLabel(item.last_error);
+  const server = { server: `${rejection.host}:${rejection.port}` };
+  return rejection.reason === 'pinChanged'
+    ? t('certificates.outbox.changed', server)
+    : t('certificates.outbox.untrusted', server);
+}
+
+function reviewCertificate(item: BackendOutboxItem) {
+  const rejection = refusedCertificate(item);
+  if (!rejection) return;
+  certificates.openDetails(item.account_id, { rejection, trusted: () => retry(item) });
 }
 
 async function retry(item: BackendOutboxItem) {
@@ -432,7 +456,7 @@ usePageListKeys({
                 <span v-if="headline(item) !== who(item)" class="row__subject">{{ headline(item) }}</span>
 
                 <p v-if="item.last_error" class="row__reason">
-                  {{ outboxErrorLabel(item.last_error) }}
+                  {{ reasonLabel(item) }}
                 </p>
                 <p v-else-if="metaParts(item).length > 0" class="row__meta">
                   {{ metaParts(item).join(' · ') }}
@@ -441,6 +465,15 @@ usePageListKeys({
                 <!-- What needs a decision says so in words, right where the
                      reason is, instead of behind a hover. -->
                 <div v-if="needsAttention(item)" class="row__fix">
+                  <AppButton
+                    v-if="refusedCertificate(item)"
+                    size="sm"
+                    variant="soft"
+                    data-test="outbox-review-certificate"
+                    @click.stop="reviewCertificate(item)"
+                  >
+                    {{ $t('certificates.outbox.review') }}
+                  </AppButton>
                   <AppButton
                     v-if="canRetry(item)"
                     size="sm"
@@ -488,6 +521,14 @@ usePageListKeys({
             </p>
           </div>
           <div class="detail__actions">
+            <AppButton
+              v-if="refusedCertificate(selectedItem)"
+              size="sm"
+              variant="primary"
+              @click="reviewCertificate(selectedItem)"
+            >
+              {{ $t('certificates.outbox.review') }}
+            </AppButton>
             <AppButton
               v-if="canRetry(selectedItem)"
               size="sm"
@@ -548,8 +589,8 @@ usePageListKeys({
 
         <div v-if="selectedItem.last_error" class="detail__error">
           <h3>{{ $t('outbox.error.heading') }}</h3>
-          <p>{{ outboxErrorLabel(selectedItem.last_error) }}</p>
-          <details v-if="outboxErrorLabel(selectedItem.last_error) !== selectedItem.last_error">
+          <p>{{ reasonLabel(selectedItem) }}</p>
+          <details v-if="reasonLabel(selectedItem) !== selectedItem.last_error">
             <summary>{{ $t('outbox.error.technical') }}</summary>
             <pre>{{ selectedItem.last_error }}</pre>
           </details>

@@ -13,6 +13,11 @@ export async function backendGetChatMeta(threadId: string): Promise<BackendChatM
   return invoke<BackendChatMeta>('get_chat_meta', { threadId });
 }
 
+/** The composer sent or cleared these unsent notification replies. */
+export async function backendDiscardChatReplyDrafts(ids: string[]): Promise<void> {
+  await invoke<void>('discard_chat_reply_drafts', { ids });
+}
+
 /** What the sender confirmed for one chat reply (see `SendChatMessageInput`). */
 export type BackendChatSendConfirmation = Omit<SendChatMessageInput, 'thread_id' | 'text'>;
 

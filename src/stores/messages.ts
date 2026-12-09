@@ -621,7 +621,7 @@ export const useMessagesStore = defineStore('messages', () => {
     }
   }
 
-  /** Reprocess loaded PGP bodies after key or plugin settings change. */
+  /** Reprocess loaded PGP bodies after the keys change. */
   async function reloadPgpMessages(onlyThreadId?: string): Promise<void> {
     const threadIds = onlyThreadId ? [onlyThreadId] : [...retained.keys()];
     await Promise.all(threadIds.map(async (threadId) => {
@@ -1284,6 +1284,27 @@ export const useMessagesStore = defineStore('messages', () => {
     return result as Message[];
   }
 
+  /**
+   * The same messages with their attachment lists, folded ones included, for
+   * Find. Metadata only; the reader's own state is left alone.
+   */
+  async function withListedAttachments(messages: readonly Message[]): Promise<readonly Message[]> {
+    const ids = messages.filter((message) => !message.contentError).map((message) => message.id);
+    if (ids.length === 0) return messages;
+    let rows: BackendAttachmentDto[];
+    try {
+      rows = await backendListAttachmentsForMessages(ids);
+    } catch {
+      return messages;
+    }
+    return messages.map((message) => (message.contentError ? message : {
+      ...message,
+      attachments: rows
+        .filter((row) => row.message_id === message.id && shownWithItsDecryption(row.id, message.bodyProvenance))
+        .map(mapAttachment),
+    }));
+  }
+
   /** Bodies and inline images for messages the reader is about to show. */
   async function loadAttachmentsForMessages(threadId: string, messageIds: string[]): Promise<void> {
     const version = threadLoadVersions.get(threadId);
@@ -1331,6 +1352,7 @@ export const useMessagesStore = defineStore('messages', () => {
     reloadPgpMessages,
     loadAttachmentsForMessages,
     messagesForExport,
+    withListedAttachments,
     retryInlineImages,
   };
 });

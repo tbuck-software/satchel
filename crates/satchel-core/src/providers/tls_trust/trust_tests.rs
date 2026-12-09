@@ -15,7 +15,8 @@ use sqlx::sqlite::SqlitePoolOptions;
 use super::*;
 
 /// The trust state is process-wide; tests that touch it take turns.
-static SERIAL: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+pub(super) static SERIAL: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 struct Ca {
     key: PKey<Private>,
@@ -104,7 +105,16 @@ fn verifier(ca: &Ca) -> MailCertVerifier {
 }
 
 fn verifier_for(ca: &Ca, login: &str) -> MailCertVerifier {
-    MailCertVerifier::new(webpki(ca), login)
+    MailCertVerifier::new(webpki(ca), target(login), None)
+}
+
+fn target(login: &str) -> TlsTarget {
+    TlsTarget {
+        protocol: MailProtocol::Imap,
+        port: 993,
+        login: login.into(),
+        owner: None,
+    }
 }
 
 #[allow(deprecated)] // ring provider, see `mail_tls_client_config`
@@ -518,7 +528,7 @@ impl ServerCertVerifier for UntypedExpiry {
 async fn an_untyped_platform_error_is_read_from_the_certificate_dates() {
     let _turn = SERIAL.lock().await;
     let ca = ca();
-    let apple = MailCertVerifier::new(Arc::new(UntypedExpiry(webpki(&ca))), LOGIN);
+    let apple = MailCertVerifier::new(Arc::new(UntypedExpiry(webpki(&ca))), target(LOGIN), None);
     let expired_host = "apple-expired.example.test";
     let early_host = "apple-early.example.test";
     let expired = leaf(&ca, expired_host, now() - 365 * DAY, now() - DAY);
@@ -577,8 +587,11 @@ async fn a_rejected_handshake_becomes_a_keyed_error_with_the_certificate_facts()
     let error = verify(&verifier(&ca), &certificate, host).expect_err("expired");
     let io_error = std::io::Error::new(std::io::ErrorKind::InvalidData, error);
 
-    let encoded: serde_json::Value =
-        serde_json::from_str(&handshake_error("imap", host, 993, &io_error)).unwrap();
+    let encoded: serde_json::Value = serde_json::from_str(&handshake_error(
+        &Endpoint::new(None, MailProtocol::Imap, host, 993),
+        &io_error,
+    ))
+    .unwrap();
 
     assert_eq!(encoded["key"], REJECTION_KEY);
     let params = &encoded["params"];
@@ -598,7 +611,10 @@ fn other_handshake_failures_keep_their_wording() {
     let error = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset by peer");
 
     assert_eq!(
-        handshake_error("imap", "plain.example.test", 993, &error),
+        handshake_error(
+            &Endpoint::new(None, MailProtocol::Imap, "plain.example.test", 993),
+            &error
+        ),
         "imap tls handshake failed: reset by peer"
     );
 }

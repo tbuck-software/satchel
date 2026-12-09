@@ -26,7 +26,6 @@ function thread(id: string) {
     workflowState: 'inbox' as const,
     priority: 1 as const,
     mailboxNames: ['INBOX'],
-    tags: [],
   };
 }
 

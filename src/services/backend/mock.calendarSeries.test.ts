@@ -160,24 +160,21 @@ describe('mock Google calendar write access', () => {
       .rejects.toThrow('calendarEventReadOnly');
   });
 
-  it('keeps Google instances as rows: this changes one, all changes the series, following is refused', async () => {
+  it('keeps Google instances as rows: this changes one, following the rest, all the series', async () => {
     await sync();
     await grantWrite();
     const [first, second, third] = await series('Design review');
-    await expect(sendCommand('delete_calendar_event', { id: second!.id, scope: 'following' }))
-      .rejects.toThrow('calendarFollowingRemoteUnsupported');
-    await expect(save({ id: second!.id, account_id: 'acc-google', title: 'Renamed', starts_at: second!.starts_at,
-      ends_at: second!.ends_at, scope: 'following', attendees: ['lena@example.com'] }))
-      .rejects.toThrow('calendarFollowingRemoteUnsupported');
-    expect((await series('Design review'))).toHaveLength(3);
-    // An omitted scope stays on the one instance, as in the backend.
-    await sendCommand('delete_calendar_event', { id: second!.id });
-    expect((await series('Design review')).map((row) => row.id)).toEqual([first!.id, third!.id]);
+    await save({ id: second!.id, account_id: 'acc-google', title: 'Renamed', starts_at: second!.starts_at,
+      ends_at: second!.ends_at, scope: 'following', attendees: ['lena@example.com'] });
+    expect((await series('Renamed')).map((row) => row.id)).toEqual([second!.id, third!.id]);
+    expect((await series('Design review')).map((row) => row.id)).toEqual([first!.id]);
+    await sendCommand('delete_calendar_event', { id: second!.id, scope: 'following' });
+    expect(await series('Renamed')).toHaveLength(0);
     await sendCommand('delete_calendar_event', { id: first!.id, scope: 'all' });
     expect(await series('Design review')).toHaveLength(0);
   });
 
-  it('still splits a local series: this and following exists for local calendars only', async () => {
+  it('splits a local series at the chosen occurrence', async () => {
     await save({ recurrence: { frequency: 'daily', interval: 1, weekdays: [], until: null, count: 3 } });
     const rows = await series('Standup');
     await sendCommand('delete_calendar_event', { id: rows[1]!.id, scope: 'following' });

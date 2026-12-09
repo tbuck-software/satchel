@@ -21,4 +21,9 @@ export type SharedContent = {
      * Queued shares evicted before this one arrived.
      */
     droppedShares: number;
+    /**
+     * Every share waiting, this one included: a new token means another arrived.
+     * Android names only this one and announces new shares itself.
+     */
+    queued: Array<string>;
 };

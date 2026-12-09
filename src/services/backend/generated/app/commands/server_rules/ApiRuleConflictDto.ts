@@ -6,7 +6,8 @@ export type ApiRuleConflictDto = {
      */
     rule_name: string | null;
     /**
-     * `drifted` or `unresolved`.
+     * `drifted`, `unresolved`, or `unresolvedForward` (it may forward, so
+     * it cannot be retried).
      */
     kind: string;
 };

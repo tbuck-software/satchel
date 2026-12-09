@@ -42,7 +42,7 @@ describe('mobile OAuth callback parsing', () => {
       parseOAuthCallbackUrl(
         'de.tbuck.satchel://oauth/callback?state=st-123&error=access_denied&error_description=Cancelled',
       ),
-    ).toEqual({ kind: 'refused', state: 'st-123', reason: 'Cancelled' });
+    ).toEqual({ kind: 'refused', state: 'st-123', error: 'access_denied', reason: 'Cancelled' });
   });
 
 
@@ -130,7 +130,7 @@ describe('mobile OAuth callback bridge', () => {
 
     expect(backendCompleteOauthFlow).not.toHaveBeenCalled();
     // Without this the caller watches a spinner until the flow times out.
-    expect(backendAbortOauthFlow).toHaveBeenCalledWith('st-1');
+    expect(backendAbortOauthFlow).toHaveBeenCalledWith('st-1', 'access_denied');
   });
 });
 

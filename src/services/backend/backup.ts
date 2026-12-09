@@ -138,16 +138,21 @@ export async function backendListBackups(dir: string): Promise<BackendBackupEntr
 }
 
 
-/** Stages the backup; it replaces the database on the next start. */
+/**
+ * Stages the backup; it replaces the database on the next start. A profile
+ * whose key is lost needs `adoptBackupKey` to take over the backup's key.
+ */
 export async function backendRestoreBackup(
   path: string,
   passphrase?: string,
   document = false,
+  adoptBackupKey = false,
 ): Promise<BackendRestoreStaged> {
   return invoke<BackendRestoreStaged>('restore_backup', {
     path,
     passphrase: passphrase || null,
     ...(document ? { document: true } : {}),
+    ...(adoptBackupKey ? { adoptBackupKey: true } : {}),
   });
 }
 

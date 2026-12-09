@@ -8,7 +8,7 @@ import type {
 // Subscription and webhook management. A module of its own, so the startup
 // bundle (which only lists feeds) does not carry the calls only Settings makes.
 
-export async function backendCreateSource(input:{name:string;kind:'webhook'|'script'|'rss';identity:string;color?:string;config?:Record<string,unknown>}):Promise<BackendSource>{return invoke('create_source',{input:{...input,config:input.config??{}}})}
+export async function backendCreateSource({localNetworkOrigin,...input}:{name:string;kind:'webhook'|'script'|'rss';identity:string;color?:string;config?:Record<string,unknown>;localNetworkOrigin?:string}):Promise<BackendSource>{return invoke('create_source',{input:{...input,config:input.config??{},local_network_origin:localNetworkOrigin??null}})}
 
 export async function backendDeleteSource(sourceId:string):Promise<void>{return invoke('delete_source',{sourceId})}
 
@@ -29,6 +29,9 @@ export async function backendUpdateSource(input: {
   notify?: boolean;
   deliverToInbox?: boolean;
   paused?: boolean;
+  allowLocalNetwork?: boolean;
+  /** With `allowLocalNetwork: true`: the origin the person confirmed. */
+  localNetworkOrigin?: string;
 }): Promise<BackendSource> {
   return invoke<BackendSource>('update_source', {
     input: {
@@ -39,12 +42,14 @@ export async function backendUpdateSource(input: {
       notify: input.notify ?? null,
       deliver_to_inbox: input.deliverToInbox ?? null,
       paused: input.paused ?? null,
+      allow_local_network: input.allowLocalNetwork ?? null,
+      local_network_origin: input.localNetworkOrigin ?? null,
     },
   });
 }
 
 /** What an address is, without subscribing: finds the feed a page links to. */
-export async function backendPreviewFeed(url: string): Promise<BackendFeedPreview> {
-  return invoke<BackendFeedPreview>('preview_feed', { url });
+export async function backendPreviewFeed(url: string, localNetworkOrigin?: string): Promise<BackendFeedPreview> {
+  return invoke<BackendFeedPreview>('preview_feed', { url, localNetworkOrigin: localNetworkOrigin ?? null });
 }
 

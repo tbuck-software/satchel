@@ -473,23 +473,60 @@ fn old_sync_state_decodes_without_a_snapshot_obligation() {
     assert_eq!(state.cursors["INBOX"], "old");
 }
 
+const DAY: chrono::Duration = chrono::Duration::hours(24);
+
+/// A folder read once a day used to find its baseline expired every time, so
+/// CONDSTORE and QRESYNC never applied beyond the five-minute folders.
+#[test]
+fn a_daily_folder_still_reads_incrementally_between_weekly_full_reads() {
+    use satchel_core::sync::folder_reconcile::{folder_snapshot_due, full_flag_read_interval};
+
+    let now = chrono::Utc::now();
+    for (folder_type, name) in [("sent", "Sent"), ("custom", "Projects"), ("trash", "Trash")] {
+        let next_day = now + chrono::Duration::hours(24);
+        assert!(folder_snapshot_due(
+            "imap",
+            folder_type,
+            name,
+            Some(&now.to_rfc3339()),
+            next_day
+        ));
+        let full_every = full_flag_read_interval(folder_type, name);
+        let mut state = ImapSyncState::default();
+        state.record_flag_baseline(name, Some(7), Some(100), false, false, now);
+        assert!(
+            state.flag_baseline(name, full_every, next_day).is_some(),
+            "{name}"
+        );
+        let next_week = now + chrono::Duration::days(7);
+        assert!(
+            state.flag_baseline(name, full_every, next_week).is_none(),
+            "{name}"
+        );
+    }
+    assert_eq!(full_flag_read_interval("inbox", "INBOX"), DAY);
+}
+
 #[test]
 fn incremental_flag_baselines_expire_after_a_day_and_never_outlive_a_reset() {
     let now = chrono::Utc::now();
     let mut state = ImapSyncState::default();
-    assert!(state.flag_baseline("INBOX", now).is_none());
+    assert!(state.flag_baseline("INBOX", DAY, now).is_none());
 
     state.record_flag_baseline("INBOX", Some(7), Some(100), false, false, now);
-    let baseline = state.flag_baseline("INBOX", now).expect("baseline");
+    let baseline = state.flag_baseline("INBOX", DAY, now).expect("baseline");
     assert_eq!((baseline.uidvalidity, baseline.modseq), (7, 100));
 
     // An incremental snapshot moves the modseq but keeps the last full read.
     let later = now + chrono::Duration::hours(23);
     state.record_flag_baseline("INBOX", Some(7), Some(140), true, false, later);
-    assert_eq!(state.flag_baseline("INBOX", later).unwrap().modseq, 140);
+    assert_eq!(
+        state.flag_baseline("INBOX", DAY, later).unwrap().modseq,
+        140
+    );
     let after_a_day = now + chrono::Duration::hours(25);
     assert!(
-        state.flag_baseline("INBOX", after_a_day).is_none(),
+        state.flag_baseline("INBOX", DAY, after_a_day).is_none(),
         "a full flag read is due again"
     );
 
@@ -505,7 +542,7 @@ fn a_skipped_row_voids_the_incremental_baseline() {
     let now = chrono::Utc::now();
     let mut state = ImapSyncState::default();
     state.record_flag_baseline("INBOX", Some(7), Some(100), false, false, now);
-    assert!(state.flag_baseline("INBOX", now).is_some());
+    assert!(state.flag_baseline("INBOX", DAY, now).is_some());
 
     // A UID skipped for its own queued mutation is never revisited by an
     // incremental read, so no baseline may be kept past it.
@@ -2457,6 +2494,65 @@ async fn gmail_held_snapshot_id_is_retried_by_an_ordinary_poll_once_released() {
     task.abort();
 }
 
+/// A local change that races a flag-only update used to rewind the history
+/// cursor to that record on every run. The id now waits on its own.
+#[tokio::test]
+async fn gmail_held_back_flags_are_rechecked_without_rewinding_history() {
+    let _guard = PROVIDER_HTTP_FIXTURES.lock().await;
+    let (base, requests, task) = server(|line, _| {
+        if line.contains("/history") && line.contains("startHistoryId=100") {
+            return (
+                "200 OK",
+                json!({"historyId":"200","history":[{"id":"150","labelsAdded":[
+                    {"message":{"id":"A"},"labelIds":["STARRED"]}]}]})
+                .to_string(),
+            );
+        }
+        quiet_gmail(line).unwrap_or_else(|| {
+            (
+                "200 OK",
+                labelled_response(requested_id(line), &["INBOX", "STARRED"]),
+            )
+        })
+    })
+    .await;
+    std::env::set_var("SATCHEL_GMAIL_API_BASE", &base);
+    let pool = pool().await;
+    gmail_account(&pool).await;
+    assert_eq!(ingest(&pool, delivery("A")).await.ingested, 1);
+    let touch = |at: &'static str| {
+        sqlx::query("UPDATE messages SET updated_at = ? WHERE remote_id = 'A'")
+            .bind(at)
+            .execute(&pool)
+    };
+    let starred = || {
+        sqlx::query_scalar::<_, i64>("SELECT is_starred FROM messages WHERE remote_id = 'A'")
+            .fetch_one(&pool)
+    };
+    let waiting = || {
+        sqlx::query_scalar::<_, String>("SELECT remote_id FROM gmail_flag_rechecks")
+            .fetch_all(&pool)
+    };
+
+    // Changed locally after the fetch began.
+    touch("2999-01-01T00:00:00+00:00").await.unwrap();
+    poll(&pool, FolderSelection::Inbox).await;
+    let cursor: serde_json::Value =
+        serde_json::from_str(&persisted_state(&pool).await.cursors["INBOX"]).unwrap();
+    assert_eq!(cursor["history_id"], "200");
+    assert_eq!(starred().await.unwrap(), 0);
+    assert_eq!(waiting().await.unwrap(), ["A"]);
+
+    touch("2026-01-01T00:00:00+00:00").await.unwrap();
+    requests.lock().unwrap().clear();
+    poll(&pool, FolderSelection::Inbox).await;
+    assert_eq!(fetched_ids(&requests), ["A"]);
+    assert_eq!(starred().await.unwrap(), 1);
+    assert!(waiting().await.unwrap().is_empty());
+    std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+    task.abort();
+}
+
 /// Move every recorded failure of an owed ID back by `by`.
 async fn age_snapshot_failures(pool: &SqlitePool, by: chrono::Duration) {
     let mut state = persisted_state(pool).await;
@@ -3210,4 +3306,118 @@ async fn a_failed_store_moves_the_cursor_back_before_the_earliest_unstored_messa
     assert_eq!(stored_count(&pool).await, 0);
     task.abort();
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
+}
+
+/// Answers a snapshot as asked for, or incrementally whatever was asked.
+struct FlagReads {
+    always_incremental: bool,
+    asked_since: std::sync::Mutex<Vec<bool>>,
+}
+
+#[async_trait::async_trait]
+impl MailProvider for FlagReads {
+    async fn sync_folders(&self) -> SyncResult<Vec<crate::providers::traits::RemoteFolder>> {
+        unreachable!()
+    }
+    async fn sync_messages(
+        &self,
+        _: &str,
+        _: crate::providers::traits::SyncCheckpoint,
+    ) -> SyncResult<crate::providers::traits::SyncBatch> {
+        unreachable!()
+    }
+    async fn sync_message_state_snapshot_since(
+        &self,
+        _: &str,
+        since: Option<crate::providers::traits::FlagBaseline>,
+        _: &[u32],
+    ) -> SyncResult<Option<crate::providers::traits::FlagSnapshot>> {
+        self.asked_since.lock().unwrap().push(since.is_some());
+        Ok(Some(crate::providers::traits::FlagSnapshot {
+            snapshot: crate::providers::traits::RemoteMessageStateSnapshot {
+                states: Vec::new(),
+                remote_uidvalidity: Some(7),
+                custom_keywords: None,
+            },
+            highest_modseq: Some(100),
+            incremental: self.always_incremental || since.is_some(),
+            vanished: None,
+        }))
+    }
+    async fn send(&self, _: crate::providers::traits::OutgoingMessage) -> SyncResult<()> {
+        unreachable!()
+    }
+    async fn set_flags(
+        &self,
+        _: &[crate::providers::traits::MessageRef],
+        _: crate::providers::traits::FlagUpdate,
+    ) -> SyncResult<()> {
+        unreachable!()
+    }
+    async fn move_messages(
+        &self,
+        _: &[crate::providers::traits::MessageRef],
+        _: &str,
+    ) -> SyncResult<()> {
+        unreachable!()
+    }
+    async fn delete_messages(&self, _: &[crate::providers::traits::MessageRef]) -> SyncResult<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn only_a_full_inbox_read_after_the_download_sets_the_marker_baseline() {
+    use satchel_core::sync::workflow_markers::has_snapshot_baseline;
+    let pool = pool().await;
+    sqlx::raw_sql(
+        "UPDATE accounts SET provider = 'imap';
+         UPDATE folders SET uidvalidity = 7 WHERE id = 'inbox';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut account = test_account("account", "INBOX");
+    account.provider = "imap".into();
+    let config = config();
+    let context = FolderIngestContext {
+        app: None,
+        events: None,
+        account: &account,
+        config: &config,
+        folder_id: "inbox",
+        folder_remote_id: "INBOX",
+        folder_type: "inbox",
+    };
+    let queue = SyncQueue::new();
+    let mut state = ImapSyncState::default();
+    // A fresh incremental starting point, left over from during the backfill.
+    state.record_flag_baseline("INBOX", Some(7), Some(90), false, false, chrono::Utc::now());
+    state.cursors.insert(
+        "inbox".into(),
+        r#"{"high_uid":900,"backfill_next_seq":0,"backfill_total_seq":900}"#.into(),
+    );
+
+    let partial = FlagReads {
+        always_incremental: true,
+        asked_since: Default::default(),
+    };
+    reconcile_folder_snapshot(&pool, &partial, &context, &mut state, &queue)
+        .await
+        .unwrap();
+    assert!(!has_snapshot_baseline(&pool, "account").await.unwrap());
+
+    let full = FlagReads {
+        always_incremental: false,
+        asked_since: Default::default(),
+    };
+    reconcile_folder_snapshot(&pool, &full, &context, &mut state, &queue)
+        .await
+        .unwrap();
+    assert!(has_snapshot_baseline(&pool, "account").await.unwrap());
+    // With the baseline set, snapshots are incremental again.
+    reconcile_folder_snapshot(&pool, &full, &context, &mut state, &queue)
+        .await
+        .unwrap();
+    assert_eq!(*full.asked_since.lock().unwrap(), [false, true]);
 }

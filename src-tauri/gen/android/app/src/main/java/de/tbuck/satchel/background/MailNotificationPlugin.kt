@@ -2,6 +2,9 @@ package de.tbuck.satchel.background
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -27,6 +30,24 @@ class DismissMailEventsArgs {
 }
 
 @InvokeArg
+class CalendarReminderArgs {
+  lateinit var id: String
+  lateinit var title: String
+  lateinit var body: String
+  lateinit var eventId: String
+  lateinit var startsAt: String
+  var fireAtMs: Long = 0
+
+  fun reminder() = CalendarReminder(id, fireAtMs, title, body, eventId, startsAt)
+}
+
+@InvokeArg
+class CalendarReminderPlanArgs {
+  var reminders: Array<CalendarReminderArgs> = emptyArray()
+  var keep: Array<String> = emptyArray()
+}
+
+@InvokeArg
 class ShowMailNotificationArgs {
   lateinit var eventId: String
   lateinit var accountId: String
@@ -36,6 +57,8 @@ class ShowMailNotificationArgs {
   var threadId: String = ""
   var preview: String = ""
   var sound: Boolean = true
+  var reply: String = SatchelNotifications.REPLY_COMPOSER
+  var replyTarget: String? = null
 }
 
 /**
@@ -65,11 +88,12 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
    * afterwards, so the payload is still readable here.
    */
   override fun onNewIntent(intent: Intent) {
-    val threadId = intent.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)
+    val target = (intent.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)
+      ?: intent.getStringExtra(CalendarReminders.EXTRA_EVENT_ID))
       ?.trim()
       ?.takeIf { it.isNotEmpty() && it.length <= 512 }
       ?: return
-    navigationEventHandler?.send(JSObject().put("threadId", threadId))
+    navigationEventHandler?.send(JSObject().put("threadId", target))
   }
 
   /** Takes the cold-start navigation exactly once. */
@@ -77,7 +101,15 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
   fun consumePendingNotification(invoke: Invoke) {
     try {
       val pending = PendingNavigation.consume(activity)
-      invoke.resolve(JSObject().put("threadId", pending.threadId).put("actionId", pending.actionId))
+      invoke.resolve(
+        JSObject()
+          .put("threadId", pending.threadId)
+          .put("actionId", pending.actionId)
+          .put("messageId", pending.messageId)
+          .put("chat", pending.chat)
+          .put("calendarEventId", pending.calendarEventId)
+          .put("startsAt", pending.startsAt),
+      )
     } catch (error: Exception) {
       invoke.reject("Unable to consume notification navigation")
     }
@@ -116,6 +148,59 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
   }
 
   @Command
+  fun showCalendarReminder(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(CalendarReminderArgs::class.java)
+      val reason = CalendarReminders.showNow(activity, args.reminder())
+      invoke.resolve(
+        JSObject().apply {
+          put("shown", reason == null)
+          if (reason != null) put("reason", reason)
+        },
+      )
+    } catch (error: Exception) {
+      invoke.reject(error.message ?: "Unable to show calendar reminder")
+    }
+  }
+
+  @Command
+  fun scheduleCalendarReminders(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(CalendarReminderPlanArgs::class.java)
+      val held = CalendarReminders.replace(activity, args.reminders.map { it.reminder() }, args.keep.toSet())
+      invoke.resolve(
+        JSObject()
+          .put("accepted", JSONArray(held.accepted))
+          .put("refused", JSONArray(held.refused)),
+      )
+    } catch (error: Exception) {
+      invoke.reject(error.message ?: "Unable to schedule calendar reminders")
+    }
+  }
+
+  @Command
+  fun notificationPermission(invoke: Invoke) {
+    invoke.resolve(JSObject().put("state", CalendarReminders.permission(activity)))
+  }
+
+  @Command
+  fun openNotificationSettings(invoke: Invoke) {
+    try {
+      val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+          .setData(Uri.fromParts("package", activity.packageName, null))
+      }
+      activity.startActivity(intent)
+      invoke.resolve()
+    } catch (error: Exception) {
+      invoke.reject("Unable to open notification settings")
+    }
+  }
+
+  @Command
   fun showMailNotification(invoke: Invoke) {
     try {
       val args = invoke.parseArgs(ShowMailNotificationArgs::class.java)
@@ -131,6 +216,8 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
         args.subject,
         args.preview,
         args.sound,
+        args.reply,
+        args.replyTarget,
       )
       // A notification Android dropped resolves as well, carrying why. Only a
       // real handover failure rejects, so Rust can tell "not shown" from

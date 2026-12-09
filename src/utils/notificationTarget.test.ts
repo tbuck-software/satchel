@@ -5,6 +5,8 @@ vi.mock('@/stores/labs', () => ({
   useLabsStore: () => ({ loadOnce: async () => {}, isEnabled: () => labs.enabled }),
 }));
 vi.mock('@/labs/activation', () => ({ whenLabsActivated: () => labs.activated }));
+const chatMeta = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock('@/stores/chats', () => ({ useChatsStore: () => ({ meta: chatMeta }) }));
 
 import { openNotificationTarget } from './notificationTarget';
 
@@ -33,6 +35,7 @@ describe('notification target', () => {
     release();
     await open;
     expect(r.push).toHaveBeenCalledWith({ name: 'chats', query: { thread: 't1' } });
+    expect(chatMeta).toHaveBeenCalledWith('t1');
   });
 
   it('opens the thread when Chats is off', async () => {

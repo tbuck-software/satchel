@@ -60,7 +60,6 @@ const thread = {
   workflowState: 'inbox' as const,
   priority: 1 as const,
   mailboxNames: ['INBOX'],
-  tags: [],
   isStarred: false,
 };
 

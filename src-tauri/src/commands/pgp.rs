@@ -1877,6 +1877,16 @@ pub async fn own_private_key_for(
     address: &str,
 ) -> Result<Option<(String, String)>, String> {
     prepare_pgp_key_storage(pool, app).await?;
+    own_private_key_in(pool, &crate::utils::profile_dir(app)?, address).await
+}
+
+/// [`own_private_key_for`] without an app (Android's background worker); rows
+/// still in a legacy format are skipped.
+pub async fn own_private_key_in(
+    pool: &SqlitePool,
+    profile: &std::path::Path,
+    address: &str,
+) -> Result<Option<(String, String)>, String> {
     let rows = sqlx::query_as::<_, PgpKeySecretRow>(
         "SELECT id, key_type, armored_key, passphrase
          FROM pgp_keys WHERE key_type = 'private' ORDER BY id",
@@ -1893,9 +1903,9 @@ pub async fn own_private_key_for(
     let mut rows = rows;
     rows.sort_by_key(|row| preferred.as_deref() != Some(row.id.as_str()));
     for row in rows {
-        let Ok(armored) = decrypt_secret(
+        let Ok(armored) = crypto::decrypt_aead(
             &row.armored_key,
-            app,
+            profile,
             crypto::SecretContext::pgp_armored_key(),
         ) else {
             continue;

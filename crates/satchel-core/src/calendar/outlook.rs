@@ -6,6 +6,7 @@
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
+use super::split::{self, SplitPlan};
 use super::{
     carried, normalize_attendees, parse_calendar_time, provider_scope, reminders,
     rescheduled_master, Plan, RecurrenceScope, SaveError, Shown, Values,
@@ -15,7 +16,7 @@ use crate::db::calendar::{
     CalendarEventSyncState, CalendarRepository,
 };
 use crate::providers::outlook::calendar::{
-    self as graph, EventFields, MirroredEventView, SeriesMaster, WriteError, WrittenEvent,
+    self as graph, EventFields, Events, MirroredEventView, SeriesMaster, WriteError, WrittenEvent,
 };
 
 /// Message key for a write refused because the event moved on in Outlook.
@@ -23,6 +24,15 @@ const CHANGED_REMOTELY: &str = "backend.errors.outlookEventChangedRemotely";
 const READ_ONLY: &str = "backend.errors.calendarEventReadOnly";
 const UNSUPPORTED: &str = "backend.errors.calendarEditUnsupported";
 const UNAVAILABLE: &str = "backend.errors.calendarRemoteUnavailable";
+const ONE_REMINDER: &str = "backend.errors.calendarReminderOutlookLimit";
+
+/// Graph keeps one reminder; refuse more before anything is sent.
+fn require_one_reminder(plan: &Plan<'_>) -> Result<(), SaveError> {
+    match &plan.reminders {
+        Some(list) if list.len() > 1 => Err(SaveError::Validation(ONE_REMINDER)),
+        _ => Ok(()),
+    }
+}
 async fn resync(pool: &SqlitePool, account_id: &str) {
     if let Err(error) = graph::sync_account(pool, account_id).await {
         tracing::warn!(%error, account_id, "Outlook calendar resync after a write failed");
@@ -62,12 +72,12 @@ fn fields<'a>(
         starts_at,
         ends_at,
         all_day: plan.input.all_day,
-        // Graph keeps one reminder; the editor offers one.
         reminder: plan
             .reminders
             .as_ref()
             .map(|minutes| minutes.first().copied()),
-        zone: recurrence.is_some().then_some(plan.zone),
+        // An all-day event begins at midnight where its author is.
+        zone: (recurrence.is_some() || plan.input.all_day).then_some(plan.zone),
         recurrence,
     }
 }
@@ -98,6 +108,7 @@ pub(super) async fn save_new(
     pool: &SqlitePool,
     plan: &Plan<'_>,
 ) -> Result<CalendarEventRecord, SaveError> {
+    require_one_reminder(plan)?;
     let account_id = &plan.input.account_id;
     let invite = if plan.input.send_invites {
         &plan.attendees[..]
@@ -155,6 +166,7 @@ pub(super) async fn save_edit(
     plan: &Plan<'_>,
     existing: &CalendarEventEditState,
 ) -> Result<CalendarEventRecord, SaveError> {
+    require_one_reminder(plan)?;
     let event = &existing.event;
     let account_id = &plan.input.account_id;
     if event.read_only == 1 {
@@ -167,6 +179,15 @@ pub(super) async fn save_edit(
     }
     let (remote_id, calendar_id) = remote_ids(existing)?;
     let scope = provider_scope(event.recurrence_instance, Some(plan.input.scope))?;
+    if scope == RecurrenceScope::Following {
+        if let Some(split) = split_plan(pool, existing, remote_id, Some(plan)).await? {
+            split::run(pool, event, None, SplitPlan::Outlook(split)).await?;
+            return Ok(CalendarRepository::new(pool)
+                .get_event(account_id, &event.id)
+                .await
+                .unwrap_or_else(|_| event.clone()));
+        }
+    }
     if event.recurrence_instance >= 1 && scope != RecurrenceScope::This {
         if let Some(master) = master_of(pool, account_id, remote_id).await? {
             return save_series(pool, plan, existing, &master, calendar_id).await;
@@ -227,6 +248,27 @@ async fn master_of(
     match graph::series_master(pool, account_id, remote_id).await {
         Ok(master) => Ok(master),
         Err(error) => Err(remote_error(pool, account_id, error).await),
+    }
+}
+
+/// `None`: the split is at the first occurrence, so the whole series is meant.
+async fn split_plan(
+    pool: &SqlitePool,
+    existing: &CalendarEventEditState,
+    remote_id: &str,
+    edit: Option<&Plan<'_>>,
+) -> Result<Option<split::outlook::Plan>, SaveError> {
+    let account_id = &existing.event.account_id;
+    let events = match Events::connect(pool, account_id).await {
+        Ok(events) => events,
+        Err(error) => return Err(remote_error(pool, account_id, error).await),
+    };
+    match split::outlook::plan(&events, existing, remote_id, edit).await {
+        Ok(plan) => Ok(plan),
+        Err(split::outlook::PlanError::Save(error)) => Err(error),
+        Err(split::outlook::PlanError::Remote(error)) => {
+            Err(remote_error(pool, account_id, error).await)
+        }
     }
 }
 
@@ -402,6 +444,11 @@ pub(super) async fn delete(
     let account_id = &remote.account_id;
     let scope = provider_scope(edit.event.recurrence_instance, scope)?;
     let (remote_id, _) = remote_ids(edit)?;
+    if scope == RecurrenceScope::Following {
+        if let Some(split) = split_plan(pool, edit, remote_id, None).await? {
+            return split::run(pool, &edit.event, None, SplitPlan::Outlook(split)).await;
+        }
+    }
     let result = if scope == RecurrenceScope::This {
         graph::delete_event(pool, account_id, remote_id, remote.remote_etag.as_deref()).await
     } else {

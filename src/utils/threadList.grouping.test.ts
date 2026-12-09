@@ -11,7 +11,7 @@ function mail(id: string, subject: string, name = 'CODE.EXAMPLE'): Thread {
     participants: [{ name, email: 'notifications@code.example' }],
     snippet: '', lastMessageAt: date, lastMessageAtMs: Date.parse(date),
     messageCount: 1, unreadCount: 0, hasAttachments: false,
-    workflowState: 'inbox', priority: 0, mailboxNames: ['INBOX'], tags: [],
+    workflowState: 'inbox', priority: 0, mailboxNames: ['INBOX'],
   };
 }
 

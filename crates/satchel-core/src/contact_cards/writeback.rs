@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::remote::{
-    GoogleClient, GraphClient, RemoteCard, RemoteError, Written, GOOGLE_PEOPLE_BASE, GRAPH_BASE,
+    google_person_to_card, GoogleClient, GraphClient, RemoteCard, RemoteError, Written,
+    GOOGLE_PEOPLE_BASE, GRAPH_BASE,
 };
 use super::{validate_for_provider, CardFields, CardProvider};
 use crate::db::contact_cards::{self as store, CardError, ContactCard, NewCard};
@@ -71,7 +72,7 @@ pub struct SaveCard {
     pub uid: Option<String>,
     /// Import only: properties the model does not carry, kept for export.
     pub extra: Vec<String>,
-    /// An edit: the revision the editor opened on.
+    /// An edit: what the editor opened on.
     pub base: Option<SaveBase>,
     /// An edit: the groups the user changed. The others keep what the card
     /// holds now, so a stale form cannot overwrite what it never touched.
@@ -80,9 +81,10 @@ pub struct SaveCard {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveBase {
-    /// A pull that changed the card, or any other write, moves the revision;
-    /// our own write settling does not, so it never counts as a change under the editor.
+    /// Moves with a pull or a local edit, but not when a queued write settles.
     pub revision: i64,
+    /// Moves when a write settles, ours included.
+    pub etag: Option<String>,
 }
 
 /// `current` with the named groups taken from `edited`.
@@ -101,10 +103,84 @@ fn apply_changes(current: &CardFields, edited: &CardFields, changed: &[String]) 
             "phones" => out.phones = edited.phones.clone(),
             "addresses" => out.addresses = edited.addresses.clone(),
             "categories" => out.categories = edited.categories.clone(),
+            "groups" => out.groups = edited.groups.clone(),
             _ => {}
         }
     }
     out.normalized()
+}
+
+/// A display name that only joined the name parts follows them when they are
+/// renamed; one chosen on its own stays.
+fn follow_name_parts(before: &CardFields, after: &mut CardFields) {
+    let parts = |fields: &CardFields| (fields.given_name.clone(), fields.family_name.clone());
+    if before.display_name != after.display_name || parts(before) == parts(after) {
+        return;
+    }
+    let joined = |fields: &CardFields| {
+        CardFields {
+            display_name: None,
+            ..fields.clone()
+        }
+        .label()
+    };
+    if before.display_name.is_some() && before.display_name == joined(before) {
+        after.display_name = joined(after);
+    }
+}
+
+/// Only Google cards have groups. The user chooses among the account's own
+/// groups; Google's (and any not listed yet) stay as the card holds them. A
+/// group deleted while the form was open is dropped.
+async fn keep_known_groups(
+    conn: &mut sqlx::SqliteConnection,
+    google_account: Option<&str>,
+    current: Option<&ContactCard>,
+    fields: &mut CardFields,
+) -> Result<(), CardError> {
+    let Some(account) = google_account else {
+        fields.groups.clear();
+        return Ok(());
+    };
+    let known = known_groups(conn, account).await?;
+    let held = current.map(|card| card.fields.groups.clone());
+    let held = held.unwrap_or_default();
+    let adds_system = fields
+        .groups
+        .iter()
+        .any(|group| !held.contains(group) && known.get(group).is_some_and(|system| *system));
+    if adds_system {
+        return Err(CardError::Group(super::groups::READ_ONLY_KEY));
+    }
+    fields.groups = groups_of(&known, &fields.groups, &held);
+    Ok(())
+}
+
+/// The account's groups and whether each is Google's own.
+async fn known_groups(
+    conn: &mut sqlx::SqliteConnection,
+    account: &str,
+) -> Result<std::collections::HashMap<String, bool>, CardError> {
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT resource_name, is_system FROM contact_groups WHERE account_id = ?")
+            .bind(account)
+            .fetch_all(conn)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The user's own groups as `chosen` has them, every other one as `held` has.
+fn groups_of(
+    known: &std::collections::HashMap<String, bool>,
+    chosen: &[String],
+    held: &[String],
+) -> Vec<String> {
+    let own = |group: &&String| known.get(*group) == Some(&false);
+    let mut out: Vec<String> = chosen.iter().filter(own).cloned().collect();
+    out.extend(held.iter().filter(|group| !own(group)).cloned());
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Fails with the consent error when the account's sign-in may not write contacts.
@@ -187,7 +263,7 @@ async fn retire_failed_rows(
 
 /// Create or edit a card. A provider-backed card is queued for write-back in
 /// the same transaction; a local one stays on the device. An edit made on a
-/// base the card has moved on from (a pull, a settled write) is not merged: it
+/// base the card has moved on from (a pull, a settled write) is not sent: it
 /// parks the card as "changed on the server" and the user picks a side.
 pub async fn save_card(
     pool: &SqlitePool,
@@ -233,17 +309,29 @@ pub async fn save_card(
             return Err(CardError::NotFound);
         }
     }
-    let fields = match (&current, &input.changed) {
+    let mut fields = match (&current, &input.changed) {
         (Some(card), Some(changed)) => apply_changes(&card.fields, &incoming, changed),
         _ => incoming,
     };
+    if let Some(card) = &current {
+        follow_name_parts(&card.fields, &mut fields);
+    }
+    keep_known_groups(
+        &mut tx,
+        (provider == CardProvider::Google)
+            .then_some(account_id.as_deref())
+            .flatten(),
+        current.as_ref(),
+        &mut fields,
+    )
+    .await?;
     if fields.label().is_none() && fields.emails.is_empty() {
         return Err(CardError::Empty);
     }
     validate_for_provider(provider, &fields).map_err(CardError::ProviderLimit)?;
 
     let stale = match (&current, &input.base) {
-        (Some(card), Some(base)) => base.revision != card.revision,
+        (Some(card), Some(base)) => base.revision != card.revision || base.etag != card.etag,
         _ => false,
     };
     let id = match current {
@@ -375,7 +463,13 @@ pub async fn resolve_conflict(
         (true, true) if deleting => store::delete(&mut tx, id).await?,
         (true, true) => {
             store::detach_remote(&mut tx, id).await?;
-            store::set_pending(&mut tx, id).await?;
+            // A new contact takes the user's own groups only.
+            if let Some(account) = &card.account_id {
+                let known = known_groups(&mut tx, account).await?;
+                let groups = groups_of(&known, &card.fields.groups, &[]);
+                store::set_groups(&mut tx, id, &groups).await?;
+            }
+            store::set_pending(&mut tx, id, "conflict").await?;
             enqueue_for(
                 queue,
                 &mut tx,
@@ -393,8 +487,13 @@ pub async fn resolve_conflict(
                 }
             } else {
                 store::rebase_on_conflict(&mut tx, id).await?;
+                if let (Some(account), Some(server)) = (&card.account_id, &card.conflict) {
+                    let known = known_groups(&mut tx, account).await?;
+                    let groups = groups_of(&known, &card.fields.groups, &server.groups);
+                    store::set_groups(&mut tx, id, &groups).await?;
+                }
             }
-            store::set_pending(&mut tx, id).await?;
+            store::set_pending(&mut tx, id, "conflict").await?;
             let payload = if deleting {
                 ContactWritePayload::Delete { card_id: id.into() }
             } else {
@@ -455,6 +554,16 @@ pub async fn retry_card(
     id: &str,
 ) -> Result<ContactCard, CardError> {
     let card = get_card(pool, id).await?;
+    retry_inspected(pool, queue, card).await
+}
+
+/// `retry_card` for the failure in `card`, and nothing the card became since.
+pub(super) async fn retry_inspected(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    card: ContactCard,
+) -> Result<ContactCard, CardError> {
+    let id = card.id.as_str();
     let Some(account) = card
         .account_id
         .clone()
@@ -466,8 +575,14 @@ pub async fn retry_card(
         return Err(CardError::WritePermissionRequired);
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if !store::set_pending(&mut tx, id).await? {
+    let unchanged = store::get(&mut tx, id).await?.is_some_and(|now| {
+        now.sync_state == "failed"
+            && now.revision == card.revision
+            && now.pending_op == card.pending_op
+    });
+    if !unchanged || !store::set_pending(&mut tx, id, "failed").await? {
         // Settled by something else meanwhile.
+        drop(tx);
         return get_card(pool, id).await;
     }
     // The user chose to send again, knowing an earlier attempt may have arrived.
@@ -844,13 +959,26 @@ pub async fn execute_contact_write(
     run_write(pool, &session, &client, &action.account_id, payload).await
 }
 
+/// The queue runs one action per account, so a long pull must not keep a write,
+/// and the mail behind it, waiting: past this the write is retried later.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub async fn run_write(
     pool: &SqlitePool,
     session: &Session,
     client: &reqwest::Client,
-    _account_id: &str,
+    account_id: &str,
     payload: ContactWritePayload,
 ) -> SyncResult<()> {
+    // A group delete waits for a write that may name the group, and the reverse.
+    let _turn = match session {
+        Session::Google { .. } => Some(
+            tokio::time::timeout(TURN_WAIT, super::groups::turn(account_id))
+                .await
+                .map_err(|_| SyncError::Transient("contacts are being synced".into()))?,
+        ),
+        _ => None,
+    };
     match payload {
         ContactWritePayload::Upsert { card_id } => {
             run_upsert(pool, session, client, &card_id).await
@@ -970,22 +1098,13 @@ async fn create_step(
     if !claimed {
         return Ok(Step::Again);
     }
+    drop(conn);
     match session
         .create(client, &card.fields, &key, href.as_deref())
         .await
     {
         Ok(written) => {
-            store::mark_synced(
-                &mut conn,
-                &card.id,
-                card.revision,
-                &written.remote_id,
-                written.etag.as_deref(),
-                &card.fields,
-                written.raw.as_deref(),
-            )
-            .await
-            .map_err(card_error)?;
+            record_written(pool, session, card, &written).await?;
             Ok(Step::Done)
         }
         // The resource name is taken: the earlier attempt did arrive.
@@ -995,16 +1114,53 @@ async fn create_step(
             .map_err(sync_error)?
         {
             Some(found) => adopt(pool, card, &found).await,
-            None => Err(sync_error(RemoteError::Conflict)),
+            // Something else sits there: the create stays unresolved.
+            None => Err(SyncError::Permanent(CREATE_UNCERTAIN_KEY.into())),
         },
         // A timeout or a lost answer: the server may have made the card.
         Err(RemoteError::Transient(_)) => Err(SyncError::Permanent(CREATE_UNCERTAIN_KEY.into())),
         // Refused outright: nothing was created, so a later send is a first one.
         Err(error) => {
-            let _ = store::release_create(&mut conn, &card.id).await;
+            if let Ok(mut conn) = pool.acquire().await {
+                let _ = store::release_create(&mut conn, &card.id).await;
+            }
             Err(sync_error(error))
         }
     }
+}
+
+/// The write reached the server: record it, with the name Google made of it.
+async fn record_written(
+    pool: &SqlitePool,
+    session: &Session,
+    card: &ContactCard,
+    written: &Written,
+) -> SyncResult<()> {
+    // One write transaction: no edit can land between these steps.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+    let matched = store::mark_synced(
+        &mut tx,
+        card,
+        &written.remote_id,
+        written.etag.as_deref(),
+        written.raw.as_deref(),
+    )
+    .await
+    .map_err(card_error)?;
+    let composed = match (session, &written.raw) {
+        (Session::Google { .. }, Some(raw)) => serde_json::from_str(raw)
+            .ok()
+            .and_then(|person| google_person_to_card(&person))
+            .map(|remote| remote.fields)
+            .filter(|fields| fields.display_name.is_some()),
+        _ => None,
+    };
+    if let (true, Some(names)) = (matched, composed) {
+        store::set_server_names(&mut tx, &card.id, card.revision, &names)
+            .await
+            .map_err(card_error)?;
+    }
+    tx.commit().await.map_err(db_error)
 }
 
 /// The server holds this card already; continue as an edit of what it holds,
@@ -1040,8 +1196,8 @@ async fn update_step(
 ) -> SyncResult<Step> {
     let etag = card.etag.clone().filter(|etag| !etag.trim().is_empty());
     let (Some(etag), Some(raw)) = (etag, card.remote_raw.clone()) else {
-        // Nothing to precondition on: read the server's copy before writing.
-        return refetch(pool, session, client, card, remote_id).await;
+        // No etag or no copy to patch: read the server's before writing.
+        return refetch(pool, session, client, card, remote_id, Refetch::Unsendable).await;
     };
     let base = card.base.clone().unwrap_or_default();
     match session
@@ -1049,21 +1205,12 @@ async fn update_step(
         .await
     {
         Ok(written) => {
-            let mut conn = pool.acquire().await.map_err(db_error)?;
-            store::mark_synced(
-                &mut conn,
-                &card.id,
-                card.revision,
-                &written.remote_id,
-                written.etag.as_deref(),
-                &card.fields,
-                written.raw.as_deref(),
-            )
-            .await
-            .map_err(card_error)?;
+            record_written(pool, session, card, &written).await?;
             Ok(Step::Done)
         }
-        Err(RemoteError::Conflict) => refetch(pool, session, client, card, remote_id).await,
+        Err(RemoteError::Conflict) => {
+            refetch(pool, session, client, card, remote_id, Refetch::Refused).await
+        }
         // Gone on the server: whether to bring it back is the user's decision.
         Err(RemoteError::NotFound) => settle(pool, card, Settled::ServerGone).await,
         Err(error) => Err(sync_error(error)),
@@ -1093,9 +1240,7 @@ async fn settle(pool: &SqlitePool, card: &ContactCard, outcome: Settled<'_>) -> 
     let id = card.id.as_str();
     match &outcome {
         Settled::ServerGone => store::set_conflict(&mut tx, id, "deleted", None).await,
-        Settled::Changed(remote) => {
-            store::set_conflict(&mut tx, id, "changed", Some(remote_parts(remote))).await
-        }
+        Settled::Changed(remote) => store::set_conflict(&mut tx, id, "changed", Some(remote)).await,
         Settled::Rebased(remote) => {
             store::set_remote_state(
                 &mut tx,
@@ -1113,31 +1258,46 @@ async fn settle(pool: &SqlitePool, card: &ContactCard, outcome: Settled<'_>) -> 
     Ok(Step::Done)
 }
 
-fn remote_parts(remote: &RemoteCard) -> (&CardFields, Option<&str>, Option<&str>) {
-    (
-        &remote.fields,
-        remote.etag.as_deref(),
-        remote.raw.as_deref(),
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refetch {
+    /// No etag or no representation is stored, so nothing can be sent yet.
+    Unsendable,
+    /// The server refused the stored etag: its copy has changed.
+    Refused,
 }
 
-/// The server refused the etag (or there was none): read its copy. If it is
-/// what the edit was made on, only the etag moved and the edit is sent against
-/// the new one; anything else is a conflict. Nothing is merged.
+/// Read the server's copy. A refused etag is always a conflict, and so is a copy
+/// under another etag than the stored one. With no etag stored, a copy that is
+/// what the edit was made on lets the edit be sent. Nothing is merged.
 async fn refetch(
     pool: &SqlitePool,
     session: &Session,
     client: &reqwest::Client,
     card: &ContactCard,
     remote_id: &str,
+    why: Refetch,
 ) -> SyncResult<Step> {
     let remote = match session.get(client, remote_id).await {
         Ok(remote) => remote,
         Err(RemoteError::NotFound) => return settle(pool, card, Settled::ServerGone).await,
         Err(error) => return Err(sync_error(error)),
     };
-    let base = card.base.as_ref().unwrap_or(&card.fields);
-    if *base == remote.fields {
+    let mut base = card.base.clone().unwrap_or_else(|| card.fields.clone());
+    // A copy stored before memberships were read says nothing about them.
+    let unread_groups = card
+        .remote_raw
+        .as_deref()
+        .is_some_and(|raw| !raw.contains("\"memberships\""));
+    if card.provider == "google" && unread_groups && base.groups == card.fields.groups {
+        base.groups = remote.fields.groups.clone();
+    }
+    let stored = card.etag.as_deref().filter(|etag| !etag.trim().is_empty());
+    let unmoved = match (why, stored) {
+        (Refetch::Refused, _) => false,
+        (Refetch::Unsendable, Some(stored)) => remote.etag.as_deref() == Some(stored),
+        (Refetch::Unsendable, None) => base == remote.fields,
+    };
+    if unmoved {
         return match settle(pool, card, Settled::Rebased(&remote)).await? {
             Step::Done => Ok(Step::Again),
             step => Ok(step),

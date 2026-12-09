@@ -3,6 +3,7 @@ import type {
   BackendContactCard,
   BackendContactCardDetail,
   BackendContactDestination,
+  BackendContactGroup,
   BackendContactImportResult,
   CardFields,
 } from '@/types/contacts';
@@ -10,6 +11,7 @@ import type {
 export type {
   BackendContactCard,
   BackendContactDestination,
+  BackendContactGroup,
   BackendContactImportResult,
   CardAddress,
   CardEmail,
@@ -40,6 +42,8 @@ export async function backendSaveContactCard(input: {
   changed?: string[] | null;
   /** An edit: the revision the editor opened on, so a card that moved on becomes a conflict. */
   baseRevision?: number | null;
+  /** An edit: the server version the editor opened on; a settled write moves only this. */
+  baseEtag?: string | null;
 }): Promise<BackendContactCard> {
   return invoke<BackendContactCard>('save_contact_card', {
     input: {
@@ -48,6 +52,7 @@ export async function backendSaveContactCard(input: {
       fields: input.fields,
       changed: input.changed ?? null,
       base_revision: input.baseRevision ?? null,
+      base_etag: input.baseEtag ?? null,
     },
   });
 }
@@ -69,12 +74,34 @@ export async function backendRetryContactCard(id: string): Promise<BackendContac
   return invoke<BackendContactCard>('retry_contact_card', { id });
 }
 
+export async function backendListContactGroups(): Promise<BackendContactGroup[]> {
+  return invoke<BackendContactGroup[]>('list_contact_groups');
+}
+
+export async function backendCreateContactGroup(accountId: string, name: string): Promise<BackendContactGroup> {
+  return invoke<BackendContactGroup>('create_contact_group', { accountId, name });
+}
+
+export async function backendRenameContactGroup(accountId: string, resourceName: string, name: string, baseEtag: string | null): Promise<BackendContactGroup> {
+  return invoke<BackendContactGroup>('rename_contact_group', { accountId, resourceName, name, baseEtag });
+}
+
+/** The group's contacts stay. */
+export async function backendDeleteContactGroup(accountId: string, resourceName: string): Promise<void> {
+  return invoke<void>('delete_contact_group', { accountId, resourceName });
+}
+
 export async function backendImportContactsVcard(path: string, accountId?: string | null): Promise<BackendContactImportResult> {
   return invoke<BackendContactImportResult>('import_contacts_vcard', { path, accountId: accountId ?? null });
 }
 
 export type ContactExportFormat = 'vcard3' | 'vcard4' | 'csv';
 
-export async function backendExportContacts(path: string, format: ContactExportFormat): Promise<{ count: number }> {
-  return invoke<{ count: number }>('export_contacts', { path, format });
+/** `includeCorrespondents` adds a minimal card for every address that was never saved as a contact. */
+export async function backendExportContacts(
+  path: string,
+  format: ContactExportFormat,
+  includeCorrespondents = false,
+): Promise<{ count: number }> {
+  return invoke<{ count: number }>('export_contacts', { path, format, includeCorrespondents });
 }

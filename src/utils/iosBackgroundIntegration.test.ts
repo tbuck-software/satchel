@@ -198,6 +198,35 @@ printf "%s\\n" "$@" > "$SATCHEL_XCODEGEN_ARGS"
     expect(swiftTemplate).toContain("SatchelMobileIntegration.shared.install()");
   });
 
+  it("adds the Share Extension to the regenerated project, once", () => {
+    const root = generatedAppleFixture();
+    const projectPath = join(root, "src-tauri/gen/apple/project.yml");
+    apply(root, { APPLE_DEVELOPMENT_TEAM: "TEAM123456" });
+    const project = readFileSync(projectPath, "utf8");
+
+    expect(project).toContain("\n  satchel_ShareExtension:\n    type: app-extension\n");
+    expect(project).toContain("PRODUCT_BUNDLE_IDENTIFIER: de.tbuck.satchel.share\n");
+    expect(project).toContain("DEVELOPMENT_TEAM: TEAM123456\n");
+    expect(project).toContain("- framework: libapp.a\n        embed: false\n      - target: satchel_ShareExtension\n        embed: true\n");
+    // Both sides of the hand-over sit in the same App Group.
+    for (const entitlements of ["satchel_iOS/satchel_iOS", "satchel_ShareExtension/satchel_ShareExtension"]) {
+      expect(project).toContain(`path: ${entitlements}.entitlements\n      properties:\n        com.apple.security.application-groups:\n          - group.de.tbuck.satchel\n`);
+    }
+    // The URL schemes belong to the app, not to the extension listed before it.
+    expect(project.indexOf("CFBundleURLTypes")).toBeGreaterThan(project.indexOf("path: satchel_iOS/Info.plist"));
+    apply(root);
+    expect(readFileSync(projectPath, "utf8")).toBe(project);
+    const workflow = readFileSync(new URL("../../.github/workflows/ios.yml", import.meta.url), "utf8");
+    expect(workflow).toContain("tests/ios-share-staging/main.swift");
+  });
+
+  it("fails closed when the app target cannot embed the extension", () => {
+    const root = generatedAppleFixture();
+    const projectPath = join(root, "src-tauri/gen/apple/project.yml");
+    writeFileSync(projectPath, readFileSync(projectPath, "utf8").replace("- framework: libapp.a", "- framework: other.a"));
+    expect(() => apply(root)).toThrow();
+  });
+
   it("fails closed instead of patching an unexpected bundle identifier", () => {
     const root = generatedAppleFixture();
     const projectPath = join(root, "src-tauri/gen/apple/project.yml");
@@ -243,5 +272,16 @@ printf "%s\\n" "$@" > "$SATCHEL_XCODEGEN_ARGS"
     // The export check finds the built image through xcodebuild's settings.
     expect(workflow).toContain("node scripts/verify-ios-hook-exports.mjs");
     expect(workflow).toContain("-scheme satchel_iOS -sdk iphonesimulator -configuration debug");
+  });
+});
+
+describe("iOS swipe back", () => {
+  it("lets an edge swipe step through the web history, where sheets and screens live", () => {
+    const swift = readFileSync(
+      new URL("../../src-tauri/ios/Sources/SatchelIOS/SatchelMobileIntegration.swift", import.meta.url),
+      "utf8",
+    );
+    expect(swift).toContain("override func load(webview: WKWebView)");
+    expect(swift).toContain("webview.allowsBackForwardNavigationGestures = true");
   });
 });

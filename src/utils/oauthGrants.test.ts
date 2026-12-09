@@ -17,6 +17,10 @@ describe('hasOptionalGrant', () => {
     expect(hasOptionalGrant('gmail', 'calendar_write', null)).toBe(false);
   });
 
+  it('reads the Google calendar with the events grant alone, as the backend does', () => {
+    expect(hasOptionalGrant('gmail', 'calendar', ['https://www.googleapis.com/auth/calendar.events'])).toBe(true);
+  });
+
   it('matches Outlook calendar access with or without the Graph prefix', () => {
     expect(hasOptionalGrant('outlook', 'calendar', ['https://graph.microsoft.com/Calendars.ReadWrite'])).toBe(true);
     expect(hasOptionalGrant('outlook', 'calendar', ['calendars.readwrite'])).toBe(true);

@@ -13,6 +13,10 @@ export type SourceDto = {
      */
     deliver_to_inbox: boolean;
     paused: boolean;
+    /**
+     * Whether the feed may be read from the local network.
+     */
+    allow_local_network: boolean;
     last_sync_at: string | null;
     /**
      * A message key (encoded with its parameters when it has any).

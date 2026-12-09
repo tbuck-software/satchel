@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use thiserror::Error;
 
+use crate::contact_cards::remote::RemoteCard;
 use crate::contact_cards::{CardAddress, CardEmail, CardFields, CardPhone};
 
 /// Rows read per query when a whole address book is walked.
@@ -38,6 +39,9 @@ pub enum CardError {
     /// A limit the account's provider has that this edit would break; a message key.
     #[error("contact exceeds a provider limit")]
     ProviderLimit(String),
+    /// A contact group request that was refused; a message key.
+    #[error("contact group request was refused")]
+    Group(&'static str),
     #[error("contact write could not be queued")]
     Queue(String),
     #[error("contact card persistence failed")]
@@ -97,6 +101,7 @@ struct CardRow {
     birthday: Option<String>,
     notes: Option<String>,
     categories: String,
+    contact_groups: String,
     sync_state: String,
     revision: i64,
     base_json: Option<String>,
@@ -115,7 +120,7 @@ struct CardRow {
     updated_at: String,
 }
 
-const CARD_COLUMNS: &str = "id, account_id, provider, remote_id, etag, display_name, given_name, family_name, organization, job_title, birthday, notes, categories, sync_state, revision, base_json, conflict_json, sync_error, vcard_extra, remote_raw, pending_op, conflict_kind, create_key, create_sent_at, create_payload, create_href, synced_at, created_at, updated_at";
+const CARD_COLUMNS: &str = "id, account_id, provider, remote_id, etag, display_name, given_name, family_name, organization, job_title, birthday, notes, categories, contact_groups, sync_state, revision, base_json, conflict_json, sync_error, vcard_extra, remote_raw, pending_op, conflict_kind, create_key, create_sent_at, create_payload, create_href, synced_at, created_at, updated_at";
 
 #[derive(Default)]
 struct Children {
@@ -145,6 +150,7 @@ impl CardRow {
                 phones: children.phones,
                 addresses: children.addresses,
                 categories,
+                groups: serde_json::from_str(&self.contact_groups).unwrap_or_default(),
             },
             sync_state: self.sync_state,
             revision: self.revision,
@@ -421,6 +427,7 @@ pub struct Indexed {
     pub pending_op: String,
     pub revision: i64,
     pub synced_at: Option<String>,
+    pub groups: Vec<String>,
 }
 
 pub async fn remote_index(
@@ -435,8 +442,9 @@ pub async fn remote_index(
         String,
         i64,
         Option<String>,
+        String,
     )> = sqlx::query_as(
-        "SELECT remote_id, id, etag, sync_state, pending_op, revision, synced_at FROM contact_cards
+        "SELECT remote_id, id, etag, sync_state, pending_op, revision, synced_at, contact_groups FROM contact_cards
          WHERE account_id = ? AND remote_id IS NOT NULL",
     )
     .bind(account_id)
@@ -445,7 +453,7 @@ pub async fn remote_index(
     Ok(rows
         .into_iter()
         .map(
-            |(remote_id, id, etag, sync_state, pending_op, revision, synced_at)| {
+            |(remote_id, id, etag, sync_state, pending_op, revision, synced_at, groups)| {
                 (
                     remote_id,
                     Indexed {
@@ -455,6 +463,7 @@ pub async fn remote_index(
                         pending_op,
                         revision,
                         synced_at,
+                        groups: serde_json::from_str(&groups).unwrap_or_default(),
                     },
                 )
             },
@@ -530,7 +539,8 @@ async fn replace_children(
 /// Mirror the card's addresses into `contacts`. An address owned by another
 /// card is left alone; `strict` turns that into an error (a local edit)
 /// instead of a skip (a pull, where two accounts may hold the same person).
-/// `known` are the addresses the card held before this write.
+/// `known` are the addresses the card held before this write, `named` its name
+/// then: a row still carrying it loses it with the card.
 /// The row's personal note is the user's and is never written from a card.
 async fn link_contacts(
     conn: &mut SqliteConnection,
@@ -538,6 +548,7 @@ async fn link_contacts(
     fields: &CardFields,
     strict: bool,
     known: &[String],
+    named: Option<&str>,
 ) -> Result<(), CardError> {
     let now = chrono::Utc::now().to_rfc3339();
     let label = fields.label();
@@ -556,7 +567,11 @@ async fn link_contacts(
             "INSERT INTO contacts (id, email, display_name, frequency, created_at, updated_at, card_id)
              VALUES (?, ?, ?, 0, ?, ?, ?)
              ON CONFLICT(email) DO UPDATE SET
-                display_name = COALESCE(excluded.display_name, contacts.display_name),
+                display_name = CASE
+                    WHEN excluded.display_name IS NOT NULL THEN excluded.display_name
+                    WHEN contacts.card_id = excluded.card_id AND contacts.display_name = ? THEN NULL
+                    ELSE contacts.display_name
+                END,
                 card_id = excluded.card_id,
                 updated_at = excluded.updated_at",
         )
@@ -566,6 +581,7 @@ async fn link_contacts(
         .bind(&now)
         .bind(&now)
         .bind(card_id)
+        .bind(named)
         .execute(&mut *conn)
         .await?;
         linked.push(email.value.clone());
@@ -638,8 +654,8 @@ pub async fn insert(conn: &mut SqliteConnection, card: NewCard<'_>) -> Result<()
         "INSERT INTO contact_cards
             (id, account_id, provider, remote_id, etag, display_name, given_name, family_name, organization,
              job_title, birthday, notes, categories, sync_state, revision, base_json, vcard_extra, remote_raw,
-             create_key, synced_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
+             create_key, synced_at, created_at, updated_at, contact_groups)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(card.id)
     .bind(card.account_id)
@@ -662,10 +678,55 @@ pub async fn insert(conn: &mut SqliteConnection, card: NewCard<'_>) -> Result<()
     .bind(synced.then(|| now.clone()))
     .bind(&now)
     .bind(&now)
+    .bind(json_or_null(&fields.groups))
     .execute(&mut *conn)
     .await?;
     replace_children(conn, card.id, fields).await?;
-    link_contacts(conn, card.id, fields, card.strict, &[]).await
+    link_contacts(conn, card.id, fields, card.strict, &[], None).await
+}
+
+async fn label_of(conn: &mut SqliteConnection, id: &str) -> Result<Option<String>, CardError> {
+    Ok(get(conn, id).await?.and_then(|card| card.fields.label()))
+}
+
+/// The name the server gave what was just written (Google composes it). Only
+/// on the revision that was sent, and without moving it: an open editor does
+/// not take our own write for a change.
+pub async fn set_server_names(
+    conn: &mut SqliteConnection,
+    id: &str,
+    sent_revision: i64,
+    names: &CardFields,
+) -> Result<(), CardError> {
+    let Some(card) = get(conn, id).await? else {
+        return Ok(());
+    };
+    if card.revision != sent_revision || card.sync_state != "synced" {
+        return Ok(());
+    }
+    let named = card.fields.label();
+    let mut fields = card.fields;
+    fields.display_name = names.display_name.clone();
+    fields.given_name = names.given_name.clone();
+    fields.family_name = names.family_name.clone();
+    let updated = sqlx::query(
+        "UPDATE contact_cards SET display_name = ?, given_name = ?, family_name = ?, base_json = ?
+         WHERE id = ? AND revision = ? AND sync_state = 'synced'",
+    )
+    .bind(fields.display_name.as_deref())
+    .bind(fields.given_name.as_deref())
+    .bind(fields.family_name.as_deref())
+    .bind(json_or_null(&fields))
+    .bind(id)
+    .bind(sent_revision)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    // A card that moved on keeps its own addresses and names.
+    if updated == 0 {
+        return Ok(());
+    }
+    link_contacts(conn, id, &fields, false, &[], named.as_deref()).await
 }
 
 /// A local edit: new fields, `revision + 1`, and the given sync state. An edit
@@ -678,6 +739,7 @@ pub async fn update_fields(
     strict: bool,
 ) -> Result<i64, CardError> {
     let now = chrono::Utc::now().to_rfc3339();
+    let named = label_of(conn, id).await?;
     let known: Vec<String> =
         sqlx::query_scalar("SELECT email FROM contact_card_emails WHERE card_id = ?")
             .bind(id)
@@ -686,7 +748,8 @@ pub async fn update_fields(
     let revision: Option<i64> = sqlx::query_scalar(
         "UPDATE contact_cards SET display_name = ?, given_name = ?, family_name = ?, organization = ?,
              job_title = ?, birthday = ?, notes = ?, categories = ?, sync_state = ?, sync_error = NULL,
-             pending_op = 'upsert', conflict_kind = NULL, revision = revision + 1, updated_at = ?
+             pending_op = 'upsert', conflict_kind = NULL, revision = revision + 1, updated_at = ?,
+             contact_groups = ?
          WHERE id = ? RETURNING revision",
     )
     .bind(fields.display_name.as_deref())
@@ -699,12 +762,13 @@ pub async fn update_fields(
     .bind(json_or_null(&fields.categories))
     .bind(sync_state)
     .bind(&now)
+    .bind(json_or_null(&fields.groups))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
     let revision = revision.ok_or(CardError::NotFound)?;
     replace_children(conn, id, fields).await?;
-    link_contacts(conn, id, fields, strict, &known).await?;
+    link_contacts(conn, id, fields, strict, &known, named.as_deref()).await?;
     Ok(revision)
 }
 
@@ -739,6 +803,7 @@ pub async fn apply_remote_where(
     guard: Option<PullGuard<'_>>,
 ) -> Result<bool, CardError> {
     let now = chrono::Utc::now().to_rfc3339();
+    let named = label_of(conn, id).await?;
     let (revision, listed_after) = match &guard {
         Some(guard) => (Some(guard.revision), Some(guard.listed_after)),
         None => (None, None),
@@ -748,7 +813,7 @@ pub async fn apply_remote_where(
              job_title = ?, birthday = ?, notes = ?, categories = ?, etag = ?, sync_state = 'synced',
              sync_error = NULL, conflict_json = NULL, conflict_kind = NULL, pending_op = 'upsert',
              base_json = ?, vcard_extra = ?, remote_raw = ?, synced_at = ?, updated_at = ?,
-             revision = revision + 1
+             revision = revision + 1, contact_groups = ?
          WHERE id = ?
            AND (? IS NULL OR (sync_state = 'synced' AND pending_op = 'upsert' AND revision = ?
                 AND (synced_at IS NULL OR synced_at < ?)))",
@@ -767,6 +832,7 @@ pub async fn apply_remote_where(
     .bind(raw)
     .bind(&now)
     .bind(&now)
+    .bind(json_or_null(&fields.groups))
     .bind(id)
     .bind(revision)
     .bind(revision)
@@ -782,19 +848,18 @@ pub async fn apply_remote_where(
         };
     }
     replace_children(conn, id, fields).await?;
-    link_contacts(conn, id, fields, false, &[]).await?;
+    link_contacts(conn, id, fields, false, &[], named.as_deref()).await?;
     Ok(true)
 }
 
 /// The write reached the server. Only the revision that was sent becomes
-/// synced; a newer local edit stays pending. Returns whether it matched.
+/// synced; a newer local edit stays pending. `started` is the card the request
+/// was built from. Returns whether its revision matched.
 pub async fn mark_synced(
     conn: &mut SqliteConnection,
-    id: &str,
-    sent_revision: i64,
+    started: &ContactCard,
     remote_id: &str,
     etag: Option<&str>,
-    sent: &CardFields,
     raw: Option<&str>,
 ) -> Result<bool, CardError> {
     let now = chrono::Utc::now().to_rfc3339();
@@ -806,56 +871,66 @@ pub async fn mark_synced(
     )
     .bind(remote_id)
     .bind(etag)
-    .bind(json_or_null(sent))
+    .bind(json_or_null(&started.fields))
     .bind(raw)
     .bind(&now)
-    .bind(id)
-    .bind(sent_revision)
+    .bind(&started.id)
+    .bind(started.revision)
     .execute(&mut *conn)
     .await?
     .rows_affected()
         == 1;
-    if !matched {
-        // Keep the new identity and etag so the next write is an update.
+    if matched {
+        return Ok(true);
+    }
+    // Keep the new identity and etag so the next write is an update, unless a
+    // pull or a settled conflict has since given the card another baseline.
+    let untouched = get(conn, &started.id).await?.is_some_and(|card| {
+        card.remote_id == started.remote_id
+            && card.etag == started.etag
+            && card.base == started.base
+            && (started.create_key.is_none() || card.create_key == started.create_key)
+    });
+    if untouched {
         sqlx::query(
             "UPDATE contact_cards SET remote_id = ?, etag = ?, base_json = ?, remote_raw = COALESCE(?, remote_raw),
                  synced_at = ? WHERE id = ?",
         )
         .bind(remote_id)
         .bind(etag)
-        .bind(json_or_null(sent))
+        .bind(json_or_null(&started.fields))
         .bind(raw)
         .bind(&now)
-        .bind(id)
+        .bind(&started.id)
         .execute(&mut *conn)
         .await?;
     }
-    Ok(matched)
+    Ok(false)
 }
 
 /// Park the card until the user chooses. `remote` is the server's version
-/// (none when the server's copy is gone). Its etag and representation become
-/// what a kept local edit is sent against; the base stays what the edit was
-/// made on, so only the fields the user changed are sent.
+/// (none when the server's copy is gone). Its etag, representation and extras
+/// become what the choice works with; the base stays what the edit was made
+/// on, so only the fields the user changed are sent.
 pub async fn set_conflict(
     conn: &mut SqliteConnection,
     id: &str,
     kind: &str,
-    remote: Option<(&CardFields, Option<&str>, Option<&str>)>,
+    remote: Option<&RemoteCard>,
 ) -> Result<(), CardError> {
-    let (fields, etag, raw) = match remote {
-        Some((fields, etag, raw)) => (Some(json_or_null(fields)), etag, raw),
-        None => (None, None, None),
-    };
+    let extra = remote.filter(|card| !card.extra.is_empty());
     sqlx::query(
         "UPDATE contact_cards SET sync_state = 'conflict', conflict_kind = ?, conflict_json = ?,
              etag = COALESCE(?, etag), remote_raw = COALESCE(?, remote_raw),
+             vcard_extra = CASE WHEN ? THEN ? ELSE vcard_extra END,
              sync_error = NULL WHERE id = ?",
     )
     .bind(kind)
-    .bind(&fields)
-    .bind(etag)
-    .bind(raw)
+    .bind(remote.map(|card| json_or_null(&card.fields)))
+    .bind(remote.and_then(|card| card.etag.as_deref()))
+    .bind(remote.and_then(|card| card.raw.as_deref()))
+    .bind(remote.is_some())
+    .bind(extra.map(|card| json_or_null(&card.extra)))
     .bind(id)
     .execute(&mut *conn)
     .await?;
@@ -1035,6 +1110,20 @@ pub async fn rebase_on_conflict(conn: &mut SqliteConnection, id: &str) -> Result
     Ok(())
 }
 
+/// Replace a card's memberships without it counting as an edit of its own.
+pub async fn set_groups(
+    conn: &mut SqliteConnection,
+    id: &str,
+    groups: &[String],
+) -> Result<(), CardError> {
+    sqlx::query("UPDATE contact_cards SET contact_groups = ? WHERE id = ?")
+        .bind(json_or_null(&groups))
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// The server refused the create outright, or the user asked for another try:
 /// the next attempt may send. The payload stays, so an earlier attempt is
 /// still looked for first.
@@ -1055,7 +1144,7 @@ pub async fn release_create(conn: &mut SqliteConnection, id: &str) -> Result<(),
 pub async fn adopt_found(
     conn: &mut SqliteConnection,
     card: &ContactCard,
-    found: &crate::contact_cards::remote::RemoteCard,
+    found: &RemoteCard,
 ) -> Result<Adopted, CardError> {
     let sent = card
         .create_payload
@@ -1076,13 +1165,7 @@ pub async fn adopt_found(
     if !crate::contact_cards::payload_matches(&sent, &found.fields) {
         // Someone edited the copy our create left: nothing is deleted or
         // overwritten on a guess, whatever this card was about to do.
-        set_conflict(
-            conn,
-            &card.id,
-            "changed",
-            Some((&found.fields, found.etag.as_deref(), found.raw.as_deref())),
-        )
-        .await?;
+        set_conflict(conn, &card.id, "changed", Some(found)).await?;
         // A create still in flight must not mark the card synced over the conflict.
         sqlx::query("UPDATE contact_cards SET revision = revision + 1 WHERE id = ?")
             .bind(&card.id)
@@ -1124,11 +1207,16 @@ pub async fn has_tombstone(
     .is_some())
 }
 
-/// Back to waiting for the queue (a retry, or "keep mine" after a conflict).
-/// Returns whether the card was still failed or in conflict.
-pub async fn set_pending(conn: &mut SqliteConnection, id: &str) -> Result<bool, CardError> {
-    Ok(sqlx::query("UPDATE contact_cards SET sync_state = 'pending', sync_error = NULL, conflict_json = NULL, conflict_kind = NULL, revision = revision + 1 WHERE id = ? AND sync_state IN ('failed', 'conflict')")
+/// Back to waiting for the queue, from `failed` (a retry) or from `conflict`
+/// ("keep mine" only). Returns whether the card was still in that state.
+pub async fn set_pending(
+    conn: &mut SqliteConnection,
+    id: &str,
+    from: &str,
+) -> Result<bool, CardError> {
+    Ok(sqlx::query("UPDATE contact_cards SET sync_state = 'pending', sync_error = NULL, conflict_json = NULL, conflict_kind = NULL, revision = revision + 1 WHERE id = ? AND sync_state = ?")
         .bind(id)
+        .bind(from)
         .execute(&mut *conn)
         .await?
         .rows_affected()
@@ -1153,8 +1241,8 @@ pub async fn park_changed(
     Ok(())
 }
 
-/// The server's copy equals the base an edit was made on and only its etag
-/// moved: the edit is sent against the new etag and representation.
+/// The server's copy is the one an edit was made on: the edit is sent against
+/// the etag, representation and extras just read.
 pub async fn set_remote_state(
     conn: &mut SqliteConnection,
     id: &str,
@@ -1162,7 +1250,7 @@ pub async fn set_remote_state(
     extra: &[String],
     raw: Option<&str>,
 ) -> Result<(), CardError> {
-    sqlx::query("UPDATE contact_cards SET etag = ?, vcard_extra = COALESCE(?, vcard_extra), remote_raw = COALESCE(?, remote_raw) WHERE id = ?")
+    sqlx::query("UPDATE contact_cards SET etag = ?, vcard_extra = ?, remote_raw = COALESCE(?, remote_raw) WHERE id = ?")
         .bind(etag)
         .bind((!extra.is_empty()).then(|| json_or_null(&extra)))
         .bind(raw)

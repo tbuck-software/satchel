@@ -29,7 +29,9 @@ const harness = vi.hoisted(() => ({
   push: vi.fn(),
   templatesLoad: vi.fn(),
   cryptoLoad: vi.fn(),
-  signingUnreadable: { value: false },
+  signingBlocked: { value: false },
+  cryptoMethod: 'none',
+  cryptoSign: false,
   templatesLoadFailed: false,
   startAutosave: vi.fn(),
   captureBaseline: vi.fn(),
@@ -135,14 +137,14 @@ vi.mock('@/composables/useComposerCrypto', () => ({
     smimeEncrypt: ref(false),
     pgpSignKeyId: ref<string | null>(null),
     pgpEncrypt: ref(false),
-    cryptoMethod: ref('none'),
+    cryptoMethod: ref(harness.cryptoMethod),
     cryptoOptions: ref([]),
     canSignSelected: ref(false),
     canEncryptSelected: ref(false),
-    cryptoSign: ref(false),
+    cryptoSign: ref(harness.cryptoSign),
     cryptoEncrypt: ref(false),
     cryptoHint: ref(''),
-    signingUnreadable: harness.signingUnreadable,
+    signingBlocked: harness.signingBlocked,
   }),
 }));
 vi.mock('@/composables/useComposerInlineAttachments', () => ({
@@ -252,7 +254,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   harness.templatesLoad.mockResolvedValue(undefined);
   harness.cryptoLoad.mockResolvedValue(undefined);
-  harness.signingUnreadable.value = false;
+  harness.signingBlocked.value = false;
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
   harness.discardDraft.mockResolvedValue(undefined);
@@ -485,6 +487,22 @@ describe('composer fields and actions', () => {
     }
     expect(sendButton(wrapper).attributes('title')).toMatch(/^Send · /);
     expect(sendButton(wrapper).attributes('aria-keyshortcuts')).toMatch(/^(Control|Meta)\+Enter$/);
+  });
+
+  it('lets a signature be dropped while its signer is still pending', async () => {
+    harness.cryptoMethod = 'smime';
+    harness.cryptoSign = true;
+    const wrapper = render();
+    await flushPromises();
+    await wrapper.get('[title="More options"]').trigger('click');
+
+    const sign = wrapper.findAll('label.panel-check').find((label) => label.text() === 'Sign')!.get('input');
+    expect(sign.attributes('disabled')).toBeUndefined();
+    await sign.setValue(false);
+    expect(sign.attributes('disabled')).toBeDefined();
+    wrapper.unmount();
+    harness.cryptoMethod = 'none';
+    harness.cryptoSign = false;
   });
 
   it('keeps the page header to the title and puts Save beside Send', async () => {
@@ -796,7 +814,7 @@ describe('composer setup', () => {
 
   it('keeps the signing choice of a restored draft but blocks Send while the keys are unreadable', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    harness.signingUnreadable.value = true;
+    harness.signingBlocked.value = true;
     harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
     harness.fetchDraft.mockResolvedValue({
       id: 'draft-1', account_id: 'account-1', to: ['boss@example.com'], cc: [], bcc: [], subject: 'S',
@@ -811,7 +829,7 @@ describe('composer setup', () => {
       // The existing retry notice is up until a refresh succeeds.
       expect(wrapper.get('.compose-notices').text()).toContain('certificates and keys');
 
-      harness.signingUnreadable.value = false;
+      harness.signingBlocked.value = false;
       await wrapper.get('.compose-notices button').trigger('click');
       await flushPromises();
       expect(wrapper.find('.compose-notices').exists()).toBe(false);
@@ -822,7 +840,7 @@ describe('composer setup', () => {
 
   it('keeps the signing choice of a restored local backup but blocks Send while the keys are unreadable', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    harness.signingUnreadable.value = true;
+    harness.signingBlocked.value = true;
     harness.cryptoLoad.mockRejectedValueOnce(new Error('keys unreadable'));
     composerBackupPersistence.write({
       key: 'signed-backup', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,

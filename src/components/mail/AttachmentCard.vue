@@ -108,7 +108,7 @@ watch(
     group read as two sizes that happened to share a line. The full picture
     is one click away in the preview.
   -->
-  <div ref="rootRef" class="attachment-card group">
+  <div ref="rootRef" class="attachment-card group" :data-reader-attachment-card="props.attachment.id">
     <CardButton
       class="attachment-card__open"
       :title="open.primaryTitle.value"
@@ -127,7 +127,7 @@ watch(
         <AppIcon v-else :icon="FileIcon" />
       </span>
       <span class="attachment-card__meta">
-        <span class="attachment-card__name">{{ props.attachment.filename }}</span>
+        <span class="attachment-card__name" :data-reader-attachment="props.attachment.id">{{ props.attachment.filename }}</span>
         <span class="attachment-card__size">{{ formatBytes(props.attachment.size) }}</span>
       </span>
     </CardButton>
@@ -179,6 +179,12 @@ watch(
 
 .attachment-card:hover {
   background: var(--bg-raised);
+}
+
+/* Set by Find in conversation: the current match is in this file. */
+.attachment-card[data-find-current] {
+  outline: var(--border-focus);
+  outline-offset: -2px;
 }
 
 .attachment-card__open {

@@ -279,6 +279,9 @@ fn native_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
 /// Rebuild native menu items after the frontend changes locale. IDs stay
 /// stable, so the tray handler installed at startup needs no replacement.
 pub fn refresh_native_ui(app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    app.set_menu(crate::utils::mac_app_menu::build(app).map_err(err_str)?)
+        .map_err(err_str)?;
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         tray.set_menu(Some(native_menu(app)?)).map_err(err_str)?;
     }

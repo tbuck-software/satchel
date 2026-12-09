@@ -1,14 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { BackendSharedContent } from '@/services/backend';
 import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
 
 const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendAckPendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
-const events = vi.hoisted(() => ({ handler: null as null | (() => void), unlisten: vi.fn() }));
+const events = vi.hoisted(() => ({
+  handler: null as null | (() => void),
+  resumed: null as null | (() => void),
+  unlisten: vi.fn(),
+}));
 vi.mock('@/services/backend', () => backend);
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn(async (_name: string, handler: () => void) => {
-    events.handler = handler;
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    if (name === 'mobile:share-ready') events.handler = handler;
+    if (name === 'mobile:resumed') events.resumed = handler;
     return events.unlisten;
   }),
 }));
@@ -18,6 +24,14 @@ vi.mock('@/i18n/runtime', () => ({
 }));
 
 import { installShareTarget, rejectedShareMessage, shareToComposerRequest } from './shareTarget';
+
+/** Window and document listeners outlive a test unless they are taken down. */
+const disposers: Array<() => void> = [];
+const adoptDisposer = (dispose: () => void) => void disposers.push(dispose);
+const disposeAll = () => {
+  for (const dispose of disposers.splice(0)) dispose();
+};
+afterEach(disposeAll);
 
 let tokens = 0;
 const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedContent => ({
@@ -31,6 +45,7 @@ const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedCont
   rejected: [],
   omittedFiles: 0,
   droppedShares: 0,
+  queued: [],
   ...overrides,
 });
 
@@ -51,7 +66,7 @@ function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome
     composer,
     afterStartup: (task) => void task(),
     warn,
-    adoptDisposer: vi.fn(),
+    adoptDisposer,
   });
   return { composer, opened, warn, install };
 }
@@ -89,7 +104,8 @@ describe('share to composer draft', () => {
 /** The native queue: peek returns the head, ack removes it, nothing else does. */
 function nativeQueue(...shares: BackendSharedContent[]) {
   const queue = [...shares];
-  backend.backendTakePendingShare.mockImplementation(async () => queue[0] ?? null);
+  backend.backendTakePendingShare.mockImplementation(async () =>
+    queue[0] ? { ...queue[0], queued: queue.map((entry) => entry.token) } : null);
   backend.backendAckPendingShare.mockImplementation(async (token: string) => {
     const index = queue.findIndex((entry) => entry.token === token);
     if (index >= 0) queue.splice(index, 1);
@@ -114,6 +130,101 @@ describe('installShareTarget', () => {
     expect(queue).toHaveLength(0);
   });
 
+  it.each([
+    ['the resumed event', () => events.resumed!()],
+    ['window focus', () => window.dispatchEvent(new Event('focus'))],
+    ['the page becoming visible', () => document.dispatchEvent(new Event('visibilitychange'))],
+  ])('looks again on %s', async (_name, trigger) => {
+    const queue = nativeQueue();
+    const { opened, install } = setup();
+    await install();
+    queue.push(share({ text: 'from the extension' }));
+    trigger();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+  });
+
+  it('ignores a hidden page, and every trigger once disposed', async () => {
+    nativeQueue();
+    const { install } = setup();
+    await install();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
+
+    visibility.mockReturnValue('visible');
+    disposeAll();
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    expect(backend.backendTakePendingShare).toHaveBeenCalledTimes(1);
+    visibility.mockRestore();
+  });
+
+  it('does not ask about a held share again on resume or focus', async () => {
+    const queue = nativeQueue(share({ text: 'shared', omittedFiles: 1 }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('interrupted');
+    const { composer, warn, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+
+    events.resumed!();
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(backend.backendTakePendingShare.mock.calls.length).toBeGreaterThan(1));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(queue).toHaveLength(1);
+
+    events.handler!();
+    await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    ['resume', () => events.resumed!()],
+    ['focus', () => window.dispatchEvent(new Event('focus'))],
+  ])('asks about a held share again on %s once another is queued, only once', async (_name, trigger) => {
+    const queue = nativeQueue(share({ text: 'a' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('unsaved');
+    const { composer, opened, install } = setup(guard);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+
+    // No share-ready: iOS has no way to send it.
+    queue.push(share({ text: 'b' }));
+    trigger();
+    await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
+    const peeks = backend.backendTakePendingShare.mock.calls.length;
+    trigger();
+    await vi.waitFor(() => expect(backend.backendTakePendingShare.mock.calls.length).toBeGreaterThan(peeks));
+    expect(guard).toHaveBeenCalledTimes(2);
+
+    guard.mockResolvedValue('replaced');
+    queue.push(share({ text: 'c' }));
+    trigger();
+    await vi.waitFor(() => expect(opened.map((request) => request.body)).toContain('a'));
+    expect(queue.map((entry) => entry.text)).not.toContain('a');
+  });
+
+  it('retries a failed acknowledgement on focus after a held share was placed', async () => {
+    const queue = nativeQueue(share({ text: 'shared' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>()
+      .mockResolvedValueOnce('interrupted')
+      .mockResolvedValue('replaced');
+    const { composer, opened, install } = setup(guard);
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await composer.open({ mode: 'new', body: 'existing draft' });
+    await install();
+
+    events.handler!();
+    await vi.waitFor(() => expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(1));
+    expect(queue).toHaveLength(1);
+
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+    expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveLength(1);
+  });
+
   it('opens a share that arrives while running, and each queued one in turn', async () => {
     const queue = nativeQueue();
     const { composer, opened, install } = setup();
@@ -134,7 +245,7 @@ describe('installShareTarget', () => {
     nativeQueue(share({ text: 'hi' }));
     const { composer } = setup();
     const queued: Array<() => Promise<void>> = [];
-    const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer: vi.fn() });
+    const installed = installShareTarget({ composer, afterStartup: (task) => void queued.push(task), warn: vi.fn(), adoptDisposer });
     await vi.waitFor(() => expect(queued).toHaveLength(1));
     expect(composer.isOpen).toBe(false);
     await queued[0]!();

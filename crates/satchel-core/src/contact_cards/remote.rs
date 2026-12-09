@@ -27,10 +27,16 @@ pub const GOOGLE_PEOPLE_BASE: &str = "https://people.googleapis.com/v1";
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 
 /// What a read asks for. `metadata` carries the source etag an update needs,
-/// `userDefined` the marker a create leaves for finding it again.
+/// `memberships` the contact groups, `clientData` the marker a create leaves for finding it again (`userDefined`
+/// only for the one earlier versions left there).
 const GOOGLE_READ_FIELDS: &str =
-    "metadata,names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,userDefined";
-const GOOGLE_MARKER_KEY: &str = "Satchel ID";
+    "metadata,names,emailAddresses,phoneNumbers,organizations,birthdays,addresses,biographies,userDefined,clientData,memberships";
+/// In `clientData`, which Google Contacts does not show.
+const GOOGLE_MARKER_KEY: &str = "satchelId";
+/// A custom field the contact's page showed; moved on the next write.
+const GOOGLE_SHOWN_MARKER_KEY: &str = "Satchel ID";
+/// Memberships every contact has; they are not groups anyone picked.
+const GOOGLE_ALL_CONTACTS: [&str; 2] = ["contactGroups/myContacts", "contactGroups/all"];
 /// A named property of our own, so a create can be found again by its key.
 const GRAPH_MARKER_ID: &str = "String {00020329-0000-0000-C000-000000000046} Name SatchelCreateKey";
 /// Expanded on every read so the create marker comes back with the contact.
@@ -178,12 +184,64 @@ fn google_etag(person: &Value) -> Option<String> {
         .or_else(|| text(person, "etag"))
 }
 
-fn google_marker(person: &Value) -> Option<String> {
-    person["userDefined"]
+fn keyed_value(person: &Value, list: &str, key: &str) -> Option<String> {
+    person[list]
         .as_array()?
         .iter()
-        .find(|item| item["key"] == GOOGLE_MARKER_KEY)
+        .find(|item| item["key"] == key)
         .and_then(|item| text(item, "value"))
+}
+
+fn google_shown_marker(person: &Value) -> Option<String> {
+    keyed_value(person, "userDefined", GOOGLE_SHOWN_MARKER_KEY)
+}
+
+fn google_marker(person: &Value) -> Option<String> {
+    keyed_value(person, "clientData", GOOGLE_MARKER_KEY).or_else(|| google_shown_marker(person))
+}
+
+/// A group of the account's address book.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteGroup {
+    pub resource_name: String,
+    pub name: String,
+    pub system: bool,
+    pub etag: Option<String>,
+}
+
+fn google_group(group: &Value) -> Option<RemoteGroup> {
+    let resource_name = text(group, "resourceName")?;
+    Some(RemoteGroup {
+        name: text(group, "formattedName").or_else(|| text(group, "name"))?,
+        system: group["groupType"] == "SYSTEM_CONTACT_GROUP",
+        etag: text(group, "etag"),
+        resource_name,
+    })
+}
+
+fn google_memberships(person: &Value) -> Vec<String> {
+    person["memberships"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| text(&item["contactGroupMembership"], "contactGroupResourceName"))
+        .collect()
+}
+
+/// The groups of a person as a card holds them.
+fn google_groups(person: &Value) -> Vec<String> {
+    let mut groups = google_memberships(person);
+    groups.retain(|group| !GOOGLE_ALL_CONTACTS.contains(&group.as_str()));
+    groups.sort();
+    groups.dedup();
+    groups
+}
+
+fn google_membership_items(groups: &[String]) -> Value {
+    groups
+        .iter()
+        .map(|group| json!({ "contactGroupMembership": { "contactGroupResourceName": group } }))
+        .collect()
 }
 
 pub fn google_person_to_card(person: &Value) -> Option<RemoteCard> {
@@ -245,6 +303,7 @@ pub fn google_person_to_card(person: &Value) -> Option<RemoteCard> {
             })
             .collect(),
         categories: Vec::new(),
+        groups: google_groups(person),
     }
     .normalized();
     Some(RemoteCard {
@@ -416,8 +475,13 @@ pub fn google_create_body(fields: &CardFields, create_key: &str) -> Value {
             json!([{ "value": notes, "contentType": "TEXT_PLAIN" }]),
         );
     }
+    if !fields.groups.is_empty() {
+        let mut groups = vec![GOOGLE_ALL_CONTACTS[0].to_owned()];
+        groups.extend(fields.groups.iter().cloned());
+        body.insert("memberships".into(), google_membership_items(&groups));
+    }
     body.insert(
-        "userDefined".into(),
+        "clientData".into(),
         json!([{ "key": GOOGLE_MARKER_KEY, "value": create_key }]),
     );
     Value::Object(body)
@@ -441,22 +505,40 @@ pub fn google_update_body(
         let mut name = primary_first(&names)
             .map(writable)
             .unwrap_or_else(|| json!({}));
-        if fields.given_name.is_some() || fields.family_name.is_some() {
-            set_or_remove(&mut name, "givenName", fields.given_name.as_deref());
-            set_or_remove(&mut name, "familyName", fields.family_name.as_deref());
-            if let Some(map) = name.as_object_mut() {
-                map.remove("displayName");
-                map.remove("unstructuredName");
-            }
-        } else if let Some(display) = &fields.display_name {
-            for key in ["givenName", "familyName", "displayName"] {
+        // Google composes the display name from the parts, so a rename of the
+        // display name alone is sent as the whole name, for Google to split.
+        let parts = fields.given_name.is_some() || fields.family_name.is_some();
+        let renamed_whole =
+            base.given_name == fields.given_name && base.family_name == fields.family_name;
+        let names = match &fields.display_name {
+            Some(display) if renamed_whole || !parts => {
                 if let Some(map) = name.as_object_mut() {
-                    map.remove(key);
+                    for key in [
+                        "givenName",
+                        "middleName",
+                        "familyName",
+                        "honorificPrefix",
+                        "honorificSuffix",
+                        "displayName",
+                    ] {
+                        map.remove(key);
+                    }
                 }
+                name["unstructuredName"] = json!(display);
+                json!([name])
             }
-            name["unstructuredName"] = json!(display);
-        }
-        body.insert("names".into(), json!([name]));
+            _ if parts => {
+                set_or_remove(&mut name, "givenName", fields.given_name.as_deref());
+                set_or_remove(&mut name, "familyName", fields.family_name.as_deref());
+                if let Some(map) = name.as_object_mut() {
+                    map.remove("displayName");
+                    map.remove("unstructuredName");
+                }
+                json!([name])
+            }
+            _ => json!([]),
+        };
+        body.insert("names".into(), names);
         mask.push("names");
     }
     if changes.emails {
@@ -628,8 +710,37 @@ pub fn google_update_body(
         );
         mask.push("biographies");
     }
+    if changes.groups {
+        let mut groups = google_memberships(raw);
+        groups.retain(|group| GOOGLE_ALL_CONTACTS.contains(&group.as_str()));
+        groups.extend(fields.groups.iter().cloned());
+        // Google refuses a contact that is in no group at all.
+        if groups.is_empty() {
+            groups.push(GOOGLE_ALL_CONTACTS[0].to_owned());
+        }
+        body.insert("memberships".into(), google_membership_items(&groups));
+        mask.push("memberships");
+    }
     if mask.is_empty() {
         return None;
+    }
+    // Moves the shown field into hidden data; a hidden value already there wins.
+    if let (Some(_), Some(marker)) = (google_shown_marker(raw), google_marker(raw)) {
+        let others = |list: &str, key: &str| -> Vec<Value> {
+            existing(list)
+                .iter()
+                .filter(|item| item["key"] != key)
+                .map(writable)
+                .collect()
+        };
+        let mut data = others("clientData", GOOGLE_MARKER_KEY);
+        data.push(json!({ "key": GOOGLE_MARKER_KEY, "value": marker }));
+        body.insert("clientData".into(), Value::Array(data));
+        body.insert(
+            "userDefined".into(),
+            Value::Array(others("userDefined", GOOGLE_SHOWN_MARKER_KEY)),
+        );
+        mask.extend(["clientData", "userDefined"]);
     }
     // Google compares this with the contact's current source etag.
     let source = google_source(raw)?;
@@ -734,13 +845,17 @@ impl GoogleClient<'_> {
         let mut person: Value = serde_json::from_str(raw)
             .map_err(|_| RemoteError::Permanent("stored contact was unreadable".into()))?;
         // A listing stops at 100 emails or phones: a person at that count may
-        // have more, so read the whole person before rewriting such a list.
+        // have more, so read the whole person before rewriting such a list. A
+        // copy with the shown marker was read without `clientData`, and an
+        // older one without the memberships a change of groups starts from.
+        let regrouped = base.groups != fields.groups;
+        let unread_groups = regrouped && person["memberships"].is_null();
         let at_cap = ["emailAddresses", "phoneNumbers"].iter().any(|key| {
             person[*key]
                 .as_array()
                 .is_some_and(|l| l.len() >= GOOGLE_LISTING_CAP)
         });
-        if at_cap {
+        if at_cap || unread_groups || google_shown_marker(&person).is_some() {
             let full = self.get(remote_id).await?;
             let full: Value = full
                 .raw
@@ -752,6 +867,10 @@ impl GoogleClient<'_> {
                 return Err(RemoteError::Conflict);
             }
             person = full;
+        }
+        // Groups are replaced as a whole: only on top of the ones the edit saw.
+        if regrouped && google_groups(&person) != base.groups {
+            return Err(RemoteError::Conflict);
         }
         let Some((body, mask)) = google_update_body(&person, base, fields) else {
             return Ok(Written {
@@ -777,6 +896,72 @@ impl GoogleClient<'_> {
             etag: google_etag(&updated),
             raw: Some(updated.to_string()),
         })
+    }
+
+    pub async fn list_groups(&self) -> Result<Vec<RemoteGroup>, RemoteError> {
+        let mut groups = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut request = self
+                .request(Method::GET, format!("{}/contactGroups", self.base))
+                .query(&[("groupFields", "name,groupType"), ("pageSize", "1000")]);
+            if let Some(token) = &page_token {
+                request = request.query(&[("pageToken", token.as_str())]);
+            }
+            let page = send(request).await?;
+            groups.extend(
+                page["contactGroups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(google_group)
+                    .filter(|group| !GOOGLE_ALL_CONTACTS.contains(&group.resource_name.as_str())),
+            );
+            page_token = text(&page, "nextPageToken");
+            if page_token.is_none() {
+                return Ok(groups);
+            }
+        }
+    }
+
+    async fn write_group(&self, request: RequestBuilder) -> Result<RemoteGroup, RemoteError> {
+        google_group(&send(request).await?)
+            .ok_or_else(|| RemoteError::Permanent("contact group response was incomplete".into()))
+    }
+
+    pub async fn create_group(&self, name: &str) -> Result<RemoteGroup, RemoteError> {
+        let request = self
+            .request(Method::POST, format!("{}/contactGroups", self.base))
+            .json(&json!({
+                "contactGroup": { "name": name },
+                "readGroupFields": "name,groupType",
+            }));
+        self.write_group(request).await
+    }
+
+    pub async fn rename_group(
+        &self,
+        resource_name: &str,
+        name: &str,
+        etag: Option<&str>,
+    ) -> Result<RemoteGroup, RemoteError> {
+        let request = self
+            .request(Method::PUT, format!("{}/{resource_name}", self.base))
+            .json(&json!({
+                "contactGroup": { "resourceName": resource_name, "name": name, "etag": etag },
+                "updateGroupFields": "name",
+                "readGroupFields": "name,groupType",
+            }));
+        self.write_group(request).await
+    }
+
+    pub async fn delete_group(&self, resource_name: &str) -> Result<(), RemoteError> {
+        send(
+            self.request(Method::DELETE, format!("{}/{resource_name}", self.base))
+                .query(&[("deleteContacts", "false")]),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub async fn delete(&self, remote_id: &str) -> Result<(), RemoteError> {
@@ -872,6 +1057,7 @@ pub fn graph_contact_to_card(contact: &Value) -> Option<RemoteCard> {
         .filter_map(|(key, kind)| graph_address(&contact[*key], kind))
         .collect(),
         categories: strings("categories"),
+        groups: Vec::new(),
     }
     .normalized();
     Some(RemoteCard {

@@ -1,13 +1,17 @@
 pub mod attachment_fetch;
 pub mod calendar_backfill;
+#[cfg(test)]
+mod draft_delete_cases;
 pub mod errors;
 pub mod flag_intents;
 pub mod flag_reads;
+pub mod flag_rechecks;
 pub mod folder_reconcile;
 pub mod provider_identity;
 pub mod queue;
 pub mod rate_limit_state;
 pub mod remote_mutations;
+pub mod sent_copy_jobs;
 pub mod thread_resolution;
 pub mod threading;
 pub mod worker;

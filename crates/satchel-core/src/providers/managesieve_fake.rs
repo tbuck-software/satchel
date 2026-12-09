@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
-use super::managesieve::{BoxStream, ManageSieveClient};
+use super::managesieve::{BoxStream, ManageSieveClient, SieveEndpoint, SieveError};
 
 #[derive(Debug, Clone)]
 pub struct FakeState {
@@ -23,6 +23,12 @@ pub struct FakeState {
     pub quota: usize,
     /// Hang up without answering the n-th (1-based) command with this verb.
     pub drop_on: Option<(&'static str, usize)>,
+    /// After answering this verb, another client (webmail) activates the script.
+    pub webmail_activates: Option<(&'static str, &'static str)>,
+    /// After answering this verb, another client stores (name, content).
+    pub webmail_writes: Option<(&'static str, &'static str, String)>,
+    /// GETSCRIPT refuses this script.
+    pub unreadable: Option<&'static str>,
 }
 
 impl Default for FakeState {
@@ -45,6 +51,9 @@ impl Default for FakeState {
             log: Vec::new(),
             quota: 64 * 1024,
             drop_on: None,
+            webmail_activates: None,
+            webmail_writes: None,
+            unreadable: None,
         }
     }
 }
@@ -153,7 +162,20 @@ async fn serve(stream: DuplexStream, state: Shared) {
             {
                 None
             } else {
-                Some(handle(&mut state, &verb, &args[1..]))
+                let reply = handle(&mut state, &verb, &args[1..]);
+                if let Some((after, name)) = state.webmail_activates {
+                    if after == verb {
+                        state.active = Some(name.to_string());
+                        state.webmail_activates = None;
+                    }
+                }
+                if let Some((after, name, content)) = state.webmail_writes.clone() {
+                    if after == verb {
+                        state.scripts.insert(name.to_string(), content);
+                        state.webmail_writes = None;
+                    }
+                }
+                Some(reply)
             }
         };
         let Some(reply) = reply else {
@@ -196,6 +218,9 @@ fn handle(state: &mut FakeState, verb: &str, args: &[String]) -> String {
             }
             out.push_str("OK\r\n");
             out
+        }
+        "GETSCRIPT" if state.unreadable == Some(arg(0).as_str()) => {
+            "NO \"not readable\"\r\n".into()
         }
         "GETSCRIPT" => match state.scripts.get(&arg(0)) {
             Some(content) => format!("{}\r\nOK\r\n", literal(content)),
@@ -246,15 +271,20 @@ fn handle(state: &mut FakeState, verb: &str, args: &[String]) -> String {
     }
 }
 
-/// A logged-in client talking to a fresh fake server over `state`.
-pub async fn connected(state: Shared) -> ManageSieveClient {
+/// A client that has read the greeting of a fresh fake server over `state`.
+async fn greeted(state: Shared) -> ManageSieveClient {
     let (client_end, server_end) = tokio::io::duplex(1 << 20);
-    tokio::spawn(serve(server_end, state.clone()));
+    tokio::spawn(serve(server_end, state));
     let stream: BoxStream = Box::new(client_end);
     // The pipe stands in for an encrypted stream.
-    let mut client = ManageSieveClient::from_stream(stream, true)
+    ManageSieveClient::from_stream(stream, true)
         .await
-        .expect("greeting");
+        .expect("greeting")
+}
+
+/// A logged-in client talking to a fresh fake server over `state`.
+pub async fn connected(state: Shared) -> ManageSieveClient {
+    let mut client = greeted(state.clone()).await;
     let (username, password) = {
         let state = state.lock().unwrap();
         (state.username.clone(), state.password.clone())
@@ -264,6 +294,23 @@ pub async fn connected(state: Shared) -> ManageSieveClient {
         .await
         .expect("login");
     client
+}
+
+/// Fake servers by host name, for the service's own connections in tests.
+static LISTENING: Mutex<BTreeMap<String, Shared>> = Mutex::new(BTreeMap::new());
+
+/// Put a server at `host`; use a host name no other test uses.
+pub fn listen(host: &str, state: Shared) {
+    LISTENING.lock().unwrap().insert(host.to_string(), state);
+}
+
+/// Stands in for [`super::managesieve::connect`].
+pub async fn dial(endpoint: &SieveEndpoint, _login: &str) -> Result<ManageSieveClient, SieveError> {
+    let server = LISTENING.lock().unwrap().get(&endpoint.host).cloned();
+    match server {
+        Some(state) => Ok(greeted(state).await),
+        None => Err(SieveError::Connect("nothing listens there".into())),
+    }
 }
 
 pub fn shared(state: FakeState) -> Shared {

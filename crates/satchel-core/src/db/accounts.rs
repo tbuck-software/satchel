@@ -4,8 +4,8 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
 use crate::{
-    accounts::{decrypt_account_config, encrypt_account_config, AccountConfig},
-    providers::security::MailSecurity,
+    accounts::{decrypt_account_config, encrypt_account_config, AccountConfig, ProviderConfig},
+    providers::{imap::ImapProvider, pop3::Pop3Provider, security::MailSecurity},
     utils::oauth::{self, OAuthIdentity, OAuthProvider, OAuthTokenPayload},
 };
 
@@ -61,6 +61,10 @@ pub struct AccountSummary {
     pub last_sync_error_at: Option<String>,
     pub sync_progress_json: Option<String>,
     pub avatar: Option<String>,
+    /// Space-separated, as the provider reported them; `None` until a sign-in or refresh.
+    pub oauth_granted_scopes: Option<String>,
+    /// Space-separated purposes whose hint was dismissed.
+    pub permission_hint_dismissed: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +92,13 @@ pub struct PasswordChange {
 pub struct ConnectionSecurity {
     pub incoming: Option<MailSecurity>,
     pub smtp: Option<MailSecurity>,
+}
+
+/// Which servers of an account are still stored with `tls: false`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountPlaintext {
+    pub incoming: bool,
+    pub smtp: bool,
 }
 
 /// A password account's config with new connection security in place, checked
@@ -229,6 +240,10 @@ pub enum AccountError {
     OAuthIdentityMissing,
     #[error("oauth identity does not match the selected account")]
     OAuthIdentityMismatch,
+    #[error("the provider returned no refresh token for this consent")]
+    OAuthRefreshTokenMissing,
+    #[error("a later authorization for this account replaced this one")]
+    OAuthFlowSuperseded,
     #[error("an IMAP account cannot be replaced by OAuth")]
     OAuthImapConflict,
     #[error("oauth account configuration is invalid")]
@@ -241,12 +256,20 @@ pub enum AccountError {
     NameInvalid,
     #[error("account persistence failed")]
     Persistence(#[source] sqlx::Error),
+    #[error("the pinned certificates could not be stored with the account")]
+    PinsNotStored { detail: String },
 }
 
 impl From<sqlx::Error> for AccountError {
     fn from(error: sqlx::Error) -> Self {
         Self::Persistence(error)
     }
+}
+
+/// The certificates a setup confirmed, for the servers of the account it creates.
+pub struct PinAdoption<'a> {
+    pub setup_id: &'a str,
+    pub endpoints: &'a [(crate::providers::tls_trust::MailProtocol, String, u16)],
 }
 
 /// Owns the durable account lifecycle and the credential-at-rest policy.
@@ -519,7 +542,8 @@ impl<'a> AccountRepository<'a> {
             "SELECT id, display_name, label, email, provider, kind, color,
                     last_oauth_error, last_oauth_error_at, last_sync_at,
                     sync_status, last_sync_error, last_sync_error_at,
-                    sync_progress_json, avatar
+                    sync_progress_json, avatar,
+                    oauth_granted_scopes, permission_hint_dismissed
              FROM accounts
              WHERE is_active = 1
              ORDER BY created_at ASC",
@@ -536,6 +560,40 @@ impl<'a> AccountRepository<'a> {
         wait_for_credentials().await?;
         let mut connection = self.pool.acquire().await?;
         Self::insert_email(&mut connection, input).await
+    }
+
+    /// [`Self::create_email`], with the certificates confirmed during setup stored
+    /// in the same transaction. If they cannot be stored nothing is written:
+    /// not the new account, and not the reactivation of an existing one, whose
+    /// mail stays untouched.
+    pub async fn create_email_adopting_pins(
+        &self,
+        input: CreateEmailAccount,
+        adoption: Option<PinAdoption<'_>>,
+    ) -> Result<AccountSummary, AccountError> {
+        wait_for_credentials().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let account = Self::insert_email(&mut tx, input).await?;
+        let adopted = match adoption {
+            Some(adoption) => Some(
+                crate::providers::tls_trust::store_adopted_pins(
+                    &mut tx,
+                    adoption.setup_id,
+                    &account.id,
+                    adoption.endpoints,
+                )
+                .await
+                .map_err(|error| AccountError::PinsNotStored {
+                    detail: format!("{error:?}"),
+                })?,
+            ),
+            None => None,
+        };
+        tx.commit().await?;
+        if let Some(adopted) = adopted {
+            adopted.publish();
+        }
+        Ok(account)
     }
 
     /// Import once, even if two setup windows claim the same mailbox.
@@ -607,7 +665,8 @@ impl<'a> AccountRepository<'a> {
                  RETURNING id, display_name, label, email, provider, kind, color,
                            last_oauth_error, last_oauth_error_at, last_sync_at,
                            sync_status, last_sync_error, last_sync_error_at,
-                           sync_progress_json, avatar",
+                           sync_progress_json, avatar,
+                           oauth_granted_scopes, permission_hint_dismissed",
             )
             .bind(stored_config)
             .bind(&now)
@@ -638,7 +697,8 @@ impl<'a> AccountRepository<'a> {
              RETURNING id, display_name, label, email, provider, kind, color,
                        last_oauth_error, last_oauth_error_at, last_sync_at,
                        sync_status, last_sync_error, last_sync_error_at,
-                       sync_progress_json, avatar",
+                       sync_progress_json, avatar,
+                       oauth_granted_scopes, permission_hint_dismissed",
         )
         .bind(&id)
         .bind(display_name)
@@ -678,6 +738,20 @@ impl<'a> AccountRepository<'a> {
         let color = color.to_ascii_lowercase();
         self.update_appearance(account_id, "color", Some(&color))
             .await
+    }
+
+    /// Remember that the permission hint for these purposes was turned down.
+    pub async fn dismiss_permission_hint(
+        &self,
+        account_id: &str,
+        purposes: &[oauth::OAuthPurpose],
+    ) -> Result<(), AccountError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if !add_dismissed_permissions(&mut transaction, account_id, purposes).await? {
+            return Err(AccountError::NotFound);
+        }
+        transaction.commit().await?;
+        Ok(())
     }
 
     /// Set or clear the account's picture. The frontend scales it down to
@@ -793,6 +867,7 @@ impl<'a> AccountRepository<'a> {
             "DELETE FROM workflow_events
              WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)",
             "DELETE FROM imap_flag_reads_owed WHERE account_id = ?",
+            "DELETE FROM gmail_flag_rechecks WHERE account_id = ?",
             // Rebuild markers are keyed by the local folder id.
             "DELETE FROM app_settings WHERE key IN (
                SELECT 'imap_target_rebuild.' || id FROM folders WHERE account_id = ?)",
@@ -874,19 +949,23 @@ impl<'a> AccountRepository<'a> {
             account_id: stored.id,
             email: stored.email,
             provider: stored.provider,
-            config: AccountConfig::from_plaintext(replaced),
+            config: AccountConfig::from_plaintext(replaced).owned_by(config.pin_owner()),
         })
     }
 
-    /// The connection security an account's config states.
+    /// The connection security an account's config states, and where it still
+    /// says `tls: false`.
     pub async fn connection_security(
         &self,
         account_id: &str,
-    ) -> Result<(String, ConnectionSecurity), AccountError> {
+    ) -> Result<(ConnectionSecurity, AccountPlaintext), AccountError> {
         let (provider, config) = self.mail_config(account_id).await?;
         let value: serde_json::Value =
             serde_json::from_str(&config).map_err(|_| AccountError::ConfigurationInvalid)?;
-        Ok((provider.clone(), stated_security(&provider, &value)))
+        Ok((
+            stated_security(&provider, &value),
+            stored_plaintext(&provider, &config),
+        ))
     }
 
     /// The account's config with `security` in place of the stored choice.
@@ -915,7 +994,7 @@ impl<'a> AccountRepository<'a> {
             email: stored.email,
             provider: stored.provider,
             security,
-            config: AccountConfig::from_plaintext(replaced),
+            config: AccountConfig::from_plaintext(replaced).owned_by(config.pin_owner()),
         })
     }
 
@@ -1104,8 +1183,16 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
     ) -> Result<OAuthAccountConnection, AccountError> {
-        self.connect_oauth_inner(session_account_id, client, token, identity, now, None)
-            .await
+        self.connect_oauth_inner(
+            session_account_id,
+            client,
+            token,
+            identity,
+            now,
+            None,
+            false,
+        )
+        .await
     }
 
     pub async fn connect_oauth_for_flow(
@@ -1116,6 +1203,7 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
         state: &str,
+        adds_access: bool,
     ) -> Result<OAuthAccountConnection, AccountError> {
         self.connect_oauth_inner(
             session_account_id,
@@ -1124,6 +1212,7 @@ impl<'a> AccountRepository<'a> {
             identity,
             now,
             Some(state),
+            adds_access,
         )
         .await
     }
@@ -1136,6 +1225,7 @@ impl<'a> AccountRepository<'a> {
         identity: &OAuthIdentity,
         now: &str,
         state: Option<&str>,
+        adds_access: bool,
     ) -> Result<OAuthAccountConnection, AccountError> {
         let provider = client.provider;
         let normalized_email = identity.email.trim().to_lowercase();
@@ -1145,6 +1235,12 @@ impl<'a> AccountRepository<'a> {
 
         wait_for_credentials().await?;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // A later attempt for this account may have replaced this one meanwhile.
+        if let Some(state) = state {
+            if !super::oauth::flow_is_open(&mut transaction, state, session_account_id).await? {
+                return Err(AccountError::OAuthFlowSuperseded);
+            }
+        }
         let session_account =
             load_stored_oauth_account_in_transaction(&mut transaction, session_account_id)
                 .await?
@@ -1222,6 +1318,10 @@ impl<'a> AccountRepository<'a> {
             connection
         };
 
+        // Returning here drops the transaction, so working credentials stay.
+        if adds_access && !result.has_refresh_token {
+            return Err(AccountError::OAuthRefreshTokenMissing);
+        }
         if let Some(state) = state {
             super::oauth::complete_exchange(&mut transaction, state, session_account_id, &result)
                 .await?;
@@ -1317,6 +1417,7 @@ async fn update_oauth_account(
     .bind(&account.id)
     .execute(&mut **transaction)
     .await?;
+    record_granted_scopes(transaction, &account.id, &config).await?;
 
     oauth_connection(&account.id, provider, &config)
 }
@@ -1356,8 +1457,60 @@ async fn insert_oauth_account(
     .bind(now)
     .execute(&mut **transaction)
     .await?;
+    record_granted_scopes(transaction, &id, &config).await?;
 
     oauth_connection(&id, provider, &config)
+}
+
+/// `false`: no such account.
+pub(super) async fn add_dismissed_permissions(
+    transaction: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    purposes: &[oauth::OAuthPurpose],
+) -> Result<bool, sqlx::Error> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT permission_hint_dismissed FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let mut dismissed: Vec<&str> = stored.split_whitespace().collect();
+    for purpose in purposes {
+        if !dismissed.contains(&purpose.name()) {
+            dismissed.push(purpose.name());
+        }
+    }
+    sqlx::query("UPDATE accounts SET permission_hint_dismissed = ? WHERE id = ?")
+        .bind(dismissed.join(" "))
+        .bind(account_id)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(true)
+}
+
+/// Scopes are not secret. A plain copy lets the account list say which optional
+/// permissions are missing without unsealing the credentials.
+///
+/// `true`: the recorded list changed.
+pub(crate) async fn record_granted_scopes(
+    transaction: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    config: &str,
+) -> Result<bool, sqlx::Error> {
+    let scope = oauth::load_stored_oauth(config)
+        .ok()
+        .and_then(|stored| stored.scope);
+    let updated = sqlx::query(
+        "UPDATE accounts SET oauth_granted_scopes = ?1
+         WHERE id = ?2 AND oauth_granted_scopes IS NOT ?1",
+    )
+    .bind(scope)
+    .bind(account_id)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(updated.rows_affected() > 0)
 }
 
 /// The first palette colour no active account wears yet, so a second account
@@ -1567,6 +1720,29 @@ fn stated_security(provider: &str, config: &serde_json::Value) -> ConnectionSecu
         incoming: read_security(incoming_block, "security"),
         smtp: smtp_security,
     }
+}
+
+/// Read off the provider's own parse, so it cannot disagree with what the
+/// next connection does. An unreadable config has nothing to report.
+fn stored_plaintext(provider: &str, config: &str) -> AccountPlaintext {
+    if provider == POP3_PROVIDER {
+        Pop3Provider::from_account_config(config, "")
+            .ok()
+            .and_then(|parsed| parsed.config)
+            .map(|cfg| AccountPlaintext {
+                incoming: !cfg.tls,
+                smtp: !cfg.smtp.tls,
+            })
+    } else {
+        ImapProvider::from_account_config(config, "")
+            .ok()
+            .and_then(|parsed| parsed.config)
+            .map(|cfg| AccountPlaintext {
+                incoming: !cfg.tls,
+                smtp: !cfg.smtp.tls,
+            })
+    }
+    .unwrap_or_default()
 }
 
 /// Set (or clear, for `None`) the stated security of both servers. Naming a
@@ -2030,6 +2206,113 @@ mod tests {
             AccountRepository::new(&pool).delete("acc-nope").await,
             Err(AccountError::NotFound)
         ));
+    }
+
+    /// A recovered account is an existing one with mail attached. Storing its
+    /// confirmed certificate must not be able to cost it that mail.
+    #[tokio::test]
+    async fn a_failed_pin_write_leaves_a_recovered_account_and_its_mail_alone() {
+        use crate::providers::tls_trust::{
+            self, record_refusal_for_tests, Endpoint, MailProtocol, PinOwner,
+        };
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        let repository = AccountRepository::new(&pool);
+        let input = |host: &str| CreateEmailAccount {
+            display_name: "Personal".into(),
+            label: None,
+            email: "bridge@example.test".into(),
+            provider: "imap".into(),
+            config: Some(
+                serde_json::json!({ "imap": { "host": host, "port": 1143, "password": "pw" } }),
+            ),
+        };
+        let old = repository
+            .create_email(input("old.example.test"))
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "UPDATE accounts SET last_oauth_error = '{reset}' WHERE id = '{id}';
+             INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('f', '{id}', 'Inbox', 'INBOX', 'inbox', 'INBOX', '', '');
+             INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, board_column, created_at, updated_at)
+             VALUES ('t', '{id}', 'Kept', '2026-01-01', 'inbox', 'inbox', '', '');
+             INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, remote_id, created_at, updated_at)
+             VALUES ('m', '{id}', 'f', 't', 'a@example.test', '[]', '2026-01-01', '1', '', '');",
+            reset = crate::credentials_reset::CREDENTIALS_RESET_ERROR,
+            id = old.id,
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The person confirmed the local certificate while setting up again.
+        let endpoint = Endpoint::new(
+            Some(PinOwner::Setup("recovery".into())),
+            MailProtocol::Imap,
+            "127.0.0.1",
+            1143,
+        );
+        let refusal = record_refusal_for_tests(endpoint.clone(), "AB:CD");
+        tls_trust::pin(&pool, &endpoint, "AB:CD", &refusal)
+            .await
+            .unwrap();
+        let endpoints = [(MailProtocol::Imap, "127.0.0.1".to_string(), 1143)];
+        let adoption = || PinAdoption {
+            setup_id: "recovery",
+            endpoints: &endpoints,
+        };
+
+        sqlx::raw_sql(
+            "CREATE TRIGGER no_pins BEFORE INSERT ON tls_certificate_pins
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let failed = repository
+            .create_email_adopting_pins(input("127.0.0.1"), Some(adoption()))
+            .await;
+        assert!(matches!(failed, Err(AccountError::PinsNotStored { .. })));
+        let (accounts, mail, marker, config): (i64, i64, Option<String>, String) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM accounts),
+                    (SELECT COUNT(*) FROM messages WHERE account_id = ?1),
+                    (SELECT last_oauth_error FROM accounts WHERE id = ?1),
+                    (SELECT config FROM accounts WHERE id = ?1)",
+        )
+        .bind(&old.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((accounts, mail), (1, 1), "the account and its mail stay");
+        assert_eq!(
+            marker.as_deref(),
+            Some(crate::credentials_reset::CREDENTIALS_RESET_ERROR),
+            "not reactivated"
+        );
+        assert!(decrypt_account_config(&old.id, &config)
+            .unwrap()
+            .contains("old.example.test"));
+
+        // The confirmation is still pending: adding the account again works.
+        sqlx::raw_sql("DROP TRIGGER no_pins")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = repository
+            .create_email_adopting_pins(input("127.0.0.1"), Some(adoption()))
+            .await
+            .unwrap();
+        assert_eq!(again.id, old.id);
+        let (mail, pins): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM messages WHERE account_id = ?1),
+                    (SELECT COUNT(*) FROM tls_certificate_pins WHERE account_id = ?1)",
+        )
+        .bind(&old.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((mail, pins), (1, 1));
     }
 
     #[tokio::test]
@@ -2754,6 +3037,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_account_list_carries_granted_scopes_and_dismissed_permissions() {
+        use crate::utils::oauth::OAuthPurpose;
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        insert_oauth_fixture(
+            &pool,
+            "existing",
+            "person@gmail.com",
+            &oauth_config("old-refresh", "old-access"),
+        )
+        .await;
+        let repository = AccountRepository::new(&pool);
+        let listed = repository.list_active().await.unwrap();
+        assert_eq!(listed[0].oauth_granted_scopes, None);
+        assert_eq!(listed[0].permission_hint_dismissed, "");
+
+        let mut token = oauth_token(None);
+        token.scope = Some("mail calendar".into());
+        repository
+            .connect_oauth(
+                "existing",
+                &oauth_client("client"),
+                &token,
+                &oauth_identity("person@gmail.com"),
+                "2026-02-01",
+            )
+            .await
+            .unwrap();
+        repository
+            .dismiss_permission_hint("existing", &[OAuthPurpose::Rules])
+            .await
+            .unwrap();
+        repository
+            .dismiss_permission_hint(
+                "existing",
+                &[OAuthPurpose::Rules, OAuthPurpose::ContactsWrite],
+            )
+            .await
+            .unwrap();
+
+        let listed = repository.list_active().await.unwrap();
+        assert_eq!(
+            listed[0].oauth_granted_scopes.as_deref(),
+            Some("mail calendar")
+        );
+        assert_eq!(listed[0].permission_hint_dismissed, "rules contacts_write");
+        assert!(matches!(
+            repository.dismiss_permission_hint("missing", &[]).await,
+            Err(AccountError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
     async fn oauth_matching_reuses_account_and_retires_empty_placeholder_atomically() {
         crate::utils::crypto::seed_master_key_for_tests();
         let pool = pool().await;
@@ -2958,6 +3294,43 @@ mod tests {
         assert_eq!(name("existing").await.unwrap(), "Existing");
         // The first connection still names the account after the profile.
         assert_eq!(name("fresh").await.unwrap(), "OAuth User");
+    }
+
+    #[test]
+    fn a_stored_tls_false_is_reported_until_a_security_replaces_it() {
+        use super::{config_with_security, stored_plaintext, AccountPlaintext, ConnectionSecurity};
+        use crate::providers::security::MailSecurity;
+
+        let imap = r#"{"imap":{"host":"127.0.0.1","password":"p","tls":false},
+                       "smtp":{"host":"127.0.0.1","tls":false}}"#;
+        // Refused on this machine too.
+        assert_eq!(
+            stored_plaintext("imap", imap),
+            AccountPlaintext {
+                incoming: true,
+                smtp: true
+            }
+        );
+        let pop3 = r#"{"pop3":{"host":"pop.example.test","password":"p","tls":false}}"#;
+        assert!(stored_plaintext("pop3", pop3).incoming);
+        assert!(!stored_plaintext("pop3", pop3).smtp);
+
+        let chosen = config_with_security(
+            "imap",
+            imap,
+            ConnectionSecurity {
+                incoming: Some(MailSecurity::Starttls),
+                smtp: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored_plaintext("imap", &chosen),
+            AccountPlaintext {
+                incoming: false,
+                smtp: true
+            }
+        );
     }
 
     #[test]

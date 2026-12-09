@@ -30,7 +30,7 @@ let accountOf: Record<string, string>;
 beforeEach(async () => {
   vi.useFakeTimers();
   vi.resetModules();
-  window.history.replaceState({}, '', '/?mockOutlookCalendar&mockServerSearch&mockApiRuleFolders');
+  window.history.replaceState({}, '', '/?mockOutlookCalendar&mockServerSearch&mockApiRuleFolders&mockForwardingVerified=me@home.test');
   send = (await import('./mock')).sendCommand as Send;
   const overview = await send<Overview>('get_server_rules_overview');
   accountOf = {
@@ -79,12 +79,19 @@ async function save(provider: string, rule: {
   } });
 }
 
+/** The person confirmed that the rule's forward may run at the provider. */
+async function confirmForward(ruleId: string, actions: string[]) {
+  const forward = actions.find((action) => action.startsWith('forward'));
+  if (forward) await send('confirm_server_forward', { ruleId, forward });
+}
+
 it('maps like the backend does', async () => {
   for (const entry of cases.mapping) {
     await reset(entry.provider);
     await save(entry.provider, {
       id: 'r1', config: entry.config, actions: entry.actions, opted: true, trigger: entry.trigger_type, priority: 1,
     });
+    await confirmForward('r1', entry.actions);
     await settle();
     const placement = (await overview()).rules.find((rule) => rule.rule_id === 'r1')!;
     if (entry.expect.kind === 'server') {
@@ -271,4 +278,72 @@ it('keeps a release through a change of the rule\'s scope and offers retry only 
   expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')).toMatchObject({
     server_account_ids: [], local_reason: { kind: 'condition', detail: 'released' },
   });
+});
+
+it('uploads a forward only once the person confirmed that one', async () => {
+  const id = accountOf.outlook!;
+  await send('enable_api_server_rules', { accountId: id });
+  const rule = { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['forward:me@home.test'], opted: true, priority: 1 };
+  await save('outlook', rule);
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')).toMatchObject({
+    server_account_ids: [], local_reason: { kind: 'condition', detail: 'forwardUnconfirmed' },
+  });
+  await confirmForward('r1', rule.actions);
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')?.server_account_ids).toEqual([id]);
+
+  const changed = { ...rule, actions: ['forward:else@home.test'] };
+  await save('outlook', changed);
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')?.server_account_ids).toEqual([]);
+  await expect(confirmForward('r1', rule.actions)).rejects.toThrow('backend.errors.serverRules.forwardChanged');
+});
+
+it('lists the provider rules read-only', async () => {
+  const id = accountOf.outlook!;
+  await send('enable_api_server_rules', { accountId: id });
+  await settle();
+  const account = (await overview()).api_accounts.find((entry) => entry.account_id === id) as unknown as {
+    foreign_rules: Array<Record<string, unknown>>;
+  };
+  expect(account.foreign_rules.map((rule) => rule.remote_id)).toEqual(['rule-1', 'rule-2']);
+  expect(account.foreign_rules.every((rule) => !('importable' in rule) && !('fingerprint' in rule))).toBe(true);
+  await expect(send('import_api_server_rule', { accountId: id, remoteId: 'rule-2', fingerprint: 'x' })).rejects.toThrow();
+});
+
+it('keeps the forward of a rule for all accounts in Satchel', async () => {
+  const id = accountOf.outlook!;
+  await send('enable_api_server_rules', { accountId: id });
+  await send('upsert_rule', { input: {
+    id: 'r1', name: 'r1', description: null, trigger_type: 'on_receive', trigger_config: { from_contains: 'a@x.test' },
+    actions: ['forward:me@home.test'], is_active: true, priority: 1, account_id: null, run_on_server: true,
+  } });
+  await confirmForward('r1', ['forward:me@home.test']);
+  await settle();
+  expect((await overview()).rules.find((entry) => entry.rule_id === 'r1')).toMatchObject({
+    server_account_ids: [], local_reason: { kind: 'condition', detail: 'forwardAllAccounts' },
+  });
+});
+
+it('adds no second forward while a rule it let go of may still run', async () => {
+  await freshWithoutConsent('&mockServerRulesDrift');
+  const id = accountOf.outlook!;
+  const rule = { id: 'r1', config: { from_contains: 'a@x.test' }, actions: ['forward:me@home.test'], opted: true, priority: 1 };
+  await save('outlook', rule);
+  await confirmForward('r1', rule.actions);
+  await send('enable_api_server_rules', { accountId: id });
+  await settle();
+  await send('resolve_api_server_rule', { accountId: id, ruleId: 'r1', resolution: 'release' });
+  await settle();
+  await save('outlook', { ...rule, opted: false });
+  await save('outlook', rule);
+  await confirmForward('r1', rule.actions);
+  await settle();
+  const after = await overview();
+  expect(after.rules.find((entry) => entry.rule_id === 'r1')).toMatchObject({
+    server_account_ids: [], forward_held: 'me@home.test',
+  });
+  expect(after.api_accounts.find((account) => account.account_id === id)?.last_error)
+    .toBe('backend.errors.serverRules.forwardHeld');
 });

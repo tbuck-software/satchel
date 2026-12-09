@@ -19,6 +19,7 @@ const toast = useToast();
 
 const importTo = ref('');
 const format = ref<ContactExportFormat>('vcard3');
+const scope = ref<'saved' | 'all'>('saved');
 const busy = ref(false);
 const result = ref<string[]>([]);
 const allowing = ref(false);
@@ -66,7 +67,7 @@ async function exportFile() {
   result.value = [];
   try {
     const name = format.value === 'csv' ? t('contacts.transfer.csvType') : t('contacts.transfer.vcardType');
-    const outcome = await cards.exportFile(format.value, name);
+    const outcome = await cards.exportFile(format.value, name, scope.value === 'all');
     if (outcome) result.value = [t('contacts.transfer.exported', { count: outcome.count }, outcome.count)];
   } catch (cause) {
     toast.error(t('contacts.transfer.exportFailed', { error: backendErrorLabel(cause) }));
@@ -103,6 +104,13 @@ async function exportFile() {
 
       <SectionHeading :label="t('contacts.transfer.export')" />
       <p>{{ t('contacts.transfer.exportHint') }}</p>
+      <label>
+        {{ t('contacts.transfer.scope') }}
+        <select v-model="scope" data-testid="export-scope" :disabled="busy">
+          <option value="saved">{{ t('contacts.transfer.scopeSaved') }}</option>
+          <option value="all">{{ t('contacts.transfer.scopeAll') }}</option>
+        </select>
+      </label>
       <label>
         {{ t('contacts.transfer.format') }}
         <select v-model="format" :disabled="busy">

@@ -57,7 +57,7 @@
           "title": "No email account yet",
           "description": "Add an account to read and send mail with Satchel."
         },
-        "status": { "signInNeeded": "Sign-in needed", "upToDate": "Up to date" },
+        "status": { "signInNeeded": "Sign-in needed" },
         "detail": {
           "general": "General",
           "connection": "Connection",
@@ -68,8 +68,7 @@
           "signInHint": "Signed in with {provider}. Renew the sign-in when Satchel asks for new permissions.",
           "passwordTitle": "Password",
           "calendarsHint": "Connect CalDAV calendars and CardDAV contacts from the same provider.",
-          "labelsTitle": "Labels and categories",
-          "server": "On the server"
+          "labelsTitle": "Labels and categories"
         },
         "security": {
           "incoming": "Incoming server security",
@@ -82,7 +81,8 @@
           "checkNote": "Both servers are tested before the change is saved.",
           "checking": "Testing...",
           "saved": "Connection security saved.",
-          "failed": "The connection security could not be saved: {error}"
+          "failed": "The connection security could not be saved: {error}",
+          "plaintextRefused": "Stored without encryption, which Satchel refuses. Choose SSL/TLS or STARTTLS to connect."
         },
         "names": {
           "label": "Account name",
@@ -94,7 +94,6 @@
           "saveFailed": "The names could not be saved."
         },
         "removeTitle": "Remove account",
-        "removed": "Account deleted: {email}",
         "removeConfirmTitle": "Delete this account for good?",
         "removeConfirmBody": "Every message, thread and folder of this account is deleted from this device, together with its stored credentials. There is no undo, and a backup made earlier is the only way back.",
         "removeConfirmAction": "Delete permanently",
@@ -106,7 +105,6 @@
           "action": "Update password",
           "formTitle": "New password for {email}",
           "formCopy": "Satchel signs in with it first and keeps it only once the server accepts it.",
-          "label": "Password",
           "placeholder": "New password",
           "save": "Save password",
           "checking": "Signing in…",
@@ -130,18 +128,13 @@
           "progressComplete": "Completed",
           "requiresApp": "Mail sync requires the desktop app.",
           "syncing": "Syncing…",
-          "syncImapNow": "Sync IMAP now",
           "messagesCount": "{count} message | {count} messages",
           "accountsCount": "{count} account | {count} accounts",
           "threadsCount": "{count} local thread | {count} local threads",
-          "backfillProgress": "{done}/{total} ({percent}%)",
-          "backfillProgressPlain": "{done} done",
           "unknownFailure": "unknown account failure",
           "partial": "Mail sync partial: {messages}, {failed} failed ({error}), {threads}",
-          "backfillStatus": "Mail backfill: {progress}, {remaining} remaining ({accounts}), {threads}",
           "finishedEmpty": "Mail sync finished: no new messages, {threads}",
           "finished": "Mail sync finished: {messages} ({accounts}), {threads}",
-          "finishedWithBackfill": "Mail sync: {messages} ({accounts}), backfill {progress}, {remaining} remaining for {pending}, {threads}",
           "failed": "Sync failed: {error}"
         },
         "credentialLock": {
@@ -150,7 +143,7 @@
           "unreadableTitle": "{count} account is locked | {count} accounts are locked",
           "unreadableDetail": "Their stored sign-in was not written by Satchel and will not be used. Remove the account and add it again.",
           "lostTitle": "The key for stored sign-ins is missing",
-          "lostDetail": "The system keychain no longer has the key that protects this profile's passwords and keys, so Satchel will not create a new one on its own. Restore the keychain entry if you can. If not, reset the stored credentials first (your mail stays, the sign-ins are lost), then restore a backup to get them back.",
+          "lostDetail": "The system keychain no longer has the key that protects this profile's passwords and keys, so Satchel will not create a new one on its own. Restore the keychain entry if you can, or restore a backup that includes the master key (Backup & export). If you have neither, reset the stored credentials: your mail stays, the sign-ins are lost.",
           "reset": "Reset stored credentials…",
           "resetConfirmTitle": "Reset stored credentials?",
           "resetConfirmBody": "Satchel creates a new key. Your mail, folders and accounts stay, but these can no longer be read and will be removed:",
@@ -178,10 +171,7 @@
           "buttonTitle": "Renew sign-in – opens the browser. Needed for new permissions such as the calendar.",
           "browserOpened": "Browser opened – please confirm the sign-in for {email}…",
           "timeout": "The sign-in took too long. Please try again.",
-          "cancelled": "The sign-in was cancelled.",
           "done": "Reconnected: {email}.",
-          "doneCalendar": "Reconnected: {email}. {count} Google events synced.",
-          "doneCalendarError": "Reconnected: {email}. Calendar: {error}",
           "failed": "Reconnect failed: {error}"
         },
         "groupware": {
@@ -201,7 +191,6 @@
           "synced": "CalDAV / CardDAV sync: {events} events, {contacts} contacts{suffix}",
           "syncFailed": "CalDAV / CardDAV sync failed: {error}",
           "username": "Username",
-          "badge": "CalDAV / CardDAV",
           "usernamePlaceholder": "CalDAV / CardDAV username",
           "password": "Password",
           "passwordPlaceholder": "CalDAV / CardDAV password",
@@ -215,7 +204,6 @@
         }
       },
       "aliases": {
-        "title": "Sender addresses",
         "hint": "Other addresses you own and send from, like Gmail’s “Send mail as”.",
         "account": "Account",
         "empty": "No aliases yet.",
@@ -227,27 +215,6 @@
         "useAsDefault": "Use as the default for this account",
         "invalidEmail": "Please enter a valid email address.",
         "saved": "Saved."
-      },
-      "api": {
-        "title": "API & LLM access",
-        "descriptionBefore": "Tokens for the local API at",
-        "descriptionAfter": ". LLM profiles may not send email; ingest tokens for webhooks are created directly at the source under “Feeds & sources”.",
-        "defaultTokenName": "Local access",
-        "profile": "Profile",
-        "profiles": {
-          "readonly": "LLM: read only",
-          "organizer": "LLM: read & organise",
-          "full": "Full access"
-        },
-        "fullAccessConfirm": "Full access allows every local API action. Really create this token?",
-        "createToken": "Create token",
-        "copyNow": "Copy it now – this token is shown only once.",
-        "copyToken": "Copy token",
-        "copiedToClipboard": "Copied to the clipboard.",
-        "copyFailed": "Copying failed: {error}",
-        "revoke": "Revoke",
-        "empty": "No tokens created yet.",
-        "recentAccess": "Recent API access"
       },
       "backup": {
         "description": "Take your mail and settings elsewhere, or keep a copy to restore.",
@@ -267,8 +234,6 @@
         "exporting": "Exporting…",
         "exportMailbox": "Export mailbox…",
         "importMbox": "Import mbox…",
-        "exportPlatform": "Export platform data…",
-        "importPlatform": "Import platform data…",
         "desktopOnlyBackup": "Backup is only available in the desktop app.",
         "desktopOnlyExport": "Export is only available in the desktop app.",
         "desktopOnlyImport": "Import is only available in the desktop app.",
@@ -299,6 +264,8 @@
         "noBackups": "No backups in this folder.",
         "restoreConfirm": "Restore backup “{name}” on the next start? The current database will be replaced but kept as a copy.",
         "restoreConfirmTitle": "Restore this backup?",
+        "adoptKeyTitle": "Use the key from this backup?",
+        "adoptKeyAction": "Use backup key and restore",
         "restoreConfirmAction": "Restore on next start",
         "restoreStaged": "Staged: {messages} messages, {accounts} accounts. The restore will be applied the next time Satchel starts.",
         "restoreCancelled": "The staged restore was discarded.",
@@ -350,9 +317,6 @@
       },
       "blocked": {
         "purpose": "Mail from these addresses or domains is archived on arrival.",
-        "hintBefore": "Email address or domain pattern, for example",
-        "exampleDomain": "spam.example.com",
-        "hintAfter": ". Matches are archived automatically on arrival.",
         "placeholder": "Address or domain",
         "add": "Add",
         "unblock": "Unblock",
@@ -372,7 +336,11 @@
         "syncPartial": "Not all calendars could be synced: {error}",
         "syncFailed": "Sync failed: {error}",
         "defaultReminder": "Default reminder",
-        "defaultReminderHint": "Applied to new events. You can change it per event."
+        "defaultReminderHint": "Applied to new events. You can change it per event.",
+        "notificationsOff": "Notifications are off",
+        "notificationsOffHint": "Reminders only appear in Satchel, and only while it is running.",
+        "openNotificationSettings": "Open system settings",
+        "allowNotifications": "Allow notifications"
       },
       "contacts": {
         "priorityHint": "Your own choice comes first, then contacts, sender logos and initials.",
@@ -651,7 +619,7 @@
           "title": "Noch kein E-Mail-Konto",
           "description": "Füge ein Konto hinzu, um mit Satchel Mails zu lesen und zu schreiben."
         },
-        "status": { "signInNeeded": "Anmeldung nötig", "upToDate": "Aktuell" },
+        "status": { "signInNeeded": "Anmeldung nötig" },
         "detail": {
           "general": "Allgemein",
           "connection": "Verbindung",
@@ -662,8 +630,7 @@
           "signInHint": "Angemeldet über {provider}. Erneuere die Anmeldung, wenn Satchel neue Berechtigungen braucht.",
           "passwordTitle": "Passwort",
           "calendarsHint": "CalDAV-Kalender und CardDAV-Kontakte desselben Anbieters verbinden.",
-          "labelsTitle": "Labels und Kategorien",
-          "server": "Auf dem Server"
+          "labelsTitle": "Labels und Kategorien"
         },
         "security": {
           "incoming": "Sicherheit des Eingangsservers",
@@ -676,7 +643,8 @@
           "checkNote": "Beide Server werden getestet, bevor die Änderung gespeichert wird.",
           "checking": "Teste...",
           "saved": "Verbindungssicherheit gespeichert.",
-          "failed": "Die Verbindungssicherheit konnte nicht gespeichert werden: {error}"
+          "failed": "Die Verbindungssicherheit konnte nicht gespeichert werden: {error}",
+          "plaintextRefused": "Ohne Verschlüsselung gespeichert, das lehnt Satchel ab. Wähle SSL/TLS oder STARTTLS, damit sich das Konto verbindet."
         },
         "names": {
           "label": "Kontoname",
@@ -688,7 +656,6 @@
           "saveFailed": "Die Namen konnten nicht gespeichert werden."
         },
         "removeTitle": "Konto entfernen",
-        "removed": "Konto gelöscht: {email}",
         "removeConfirmTitle": "Dieses Konto endgültig löschen?",
         "removeConfirmBody": "Alle Nachrichten, Unterhaltungen und Ordner dieses Kontos werden von diesem Gerät gelöscht, zusammen mit den gespeicherten Zugangsdaten. Das lässt sich nicht rückgängig machen — nur eine vorher angelegte Sicherung bringt sie zurück.",
         "removeConfirmAction": "Endgültig löschen",
@@ -700,7 +667,6 @@
           "action": "Passwort ändern",
           "formTitle": "Neues Passwort für {email}",
           "formCopy": "Satchel meldet sich zuerst damit an und speichert es erst, wenn der Server es annimmt.",
-          "label": "Passwort",
           "placeholder": "Neues Passwort",
           "save": "Passwort speichern",
           "checking": "Anmeldung läuft …",
@@ -724,18 +690,13 @@
           "progressComplete": "Abgeschlossen",
           "requiresApp": "Mail-Sync ist nur in der Desktop-App möglich.",
           "syncing": "Synchronisiere…",
-          "syncImapNow": "IMAP jetzt synchronisieren",
           "messagesCount": "{count} Nachricht | {count} Nachrichten",
           "accountsCount": "{count} Konto | {count} Konten",
           "threadsCount": "{count} lokale Unterhaltung | {count} lokale Unterhaltungen",
-          "backfillProgress": "{done}/{total} ({percent}%)",
-          "backfillProgressPlain": "{done} erledigt",
           "unknownFailure": "unbekannter Kontofehler",
           "partial": "Mail-Sync teilweise: {messages}, {failed} fehlgeschlagen ({error}), {threads}",
-          "backfillStatus": "Mail-Nachladen: {progress}, {remaining} verbleibend ({accounts}), {threads}",
           "finishedEmpty": "Mail-Sync abgeschlossen: keine neuen Nachrichten, {threads}",
           "finished": "Mail-Sync abgeschlossen: {messages} ({accounts}), {threads}",
-          "finishedWithBackfill": "Mail-Sync: {messages} ({accounts}), Nachladen {progress}, {remaining} verbleibend für {pending}, {threads}",
           "failed": "Sync fehlgeschlagen: {error}"
         },
         "credentialLock": {
@@ -744,7 +705,7 @@
           "unreadableTitle": "{count} Konto ist gesperrt | {count} Konten sind gesperrt",
           "unreadableDetail": "Die gespeicherte Anmeldung stammt nicht von Satchel und wird nicht verwendet. Konto entfernen und neu hinzufügen.",
           "lostTitle": "Der Schlüssel für gespeicherte Anmeldungen fehlt",
-          "lostDetail": "Der Schlüsselbund des Systems hat den Schlüssel nicht mehr, der die Passwörter und Schlüssel dieses Profils schützt, und Satchel legt von sich aus keinen neuen an. Stelle den Schlüsselbund-Eintrag wieder her, wenn du kannst. Sonst setze zuerst die gespeicherten Zugangsdaten zurück (deine Mails bleiben, die Anmeldungen gehen verloren) und stelle danach eine Sicherung wieder her, um sie zurückzuholen.",
+          "lostDetail": "Der Schlüsselbund des Systems hat den Schlüssel nicht mehr, der die Passwörter und Schlüssel dieses Profils schützt, und Satchel legt von sich aus keinen neuen an. Stelle den Schlüsselbund-Eintrag wieder her, wenn du kannst, oder eine Sicherung mit Master-Key (Backup & Export). Hast du beides nicht, setze die gespeicherten Zugangsdaten zurück: Deine Mails bleiben, die Anmeldungen gehen verloren.",
           "reset": "Gespeicherte Zugangsdaten zurücksetzen …",
           "resetConfirmTitle": "Gespeicherte Zugangsdaten zurücksetzen?",
           "resetConfirmBody": "Satchel legt einen neuen Schlüssel an. Deine Mails, Ordner und Konten bleiben erhalten, aber diese Daten sind nicht mehr lesbar und werden entfernt:",
@@ -772,10 +733,7 @@
           "buttonTitle": "Anmeldung erneuern – öffnet den Browser. Nötig für neue Freigaben wie den Kalender.",
           "browserOpened": "Browser geöffnet – bitte die Anmeldung für {email} bestätigen …",
           "timeout": "Die Anmeldung hat zu lange gedauert. Bitte erneut versuchen.",
-          "cancelled": "Die Anmeldung wurde abgebrochen.",
           "done": "Neu verbunden: {email}.",
-          "doneCalendar": "Neu verbunden: {email}. {count} Google-Termine synchronisiert.",
-          "doneCalendarError": "Neu verbunden: {email}. Kalender: {error}",
           "failed": "Neu verbinden fehlgeschlagen: {error}"
         },
         "groupware": {
@@ -795,7 +753,6 @@
           "synced": "CalDAV-/CardDAV-Sync: {events} Termine, {contacts} Kontakte{suffix}",
           "syncFailed": "CalDAV-/CardDAV-Sync fehlgeschlagen: {error}",
           "username": "Benutzername",
-          "badge": "CalDAV / CardDAV",
           "usernamePlaceholder": "CalDAV-/CardDAV-Benutzername",
           "password": "Passwort",
           "passwordPlaceholder": "CalDAV-/CardDAV-Passwort",
@@ -809,7 +766,6 @@
         }
       },
       "aliases": {
-        "title": "Absenderadressen",
         "hint": "Weitere eigene Adressen zum Versenden, etwa Gmails „Senden als“.",
         "account": "Account",
         "empty": "Noch keine Aliases.",
@@ -821,27 +777,6 @@
         "useAsDefault": "Als Standard für diesen Account verwenden",
         "invalidEmail": "Bitte gültige E-Mail-Adresse angeben.",
         "saved": "Gespeichert."
-      },
-      "api": {
-        "title": "API- & LLM-Zugriff",
-        "descriptionBefore": "Tokens für die lokale API unter",
-        "descriptionAfter": ". LLM-Profile besitzen keine Berechtigung zum Versenden von E-Mails; Ingest-Tokens für Webhooks erzeugst du direkt an der Quelle unter „Feeds & Quellen“.",
-        "defaultTokenName": "Lokaler Zugriff",
-        "profile": "Profil",
-        "profiles": {
-          "readonly": "LLM: nur lesen",
-          "organizer": "LLM: lesen & organisieren",
-          "full": "Vollzugriff"
-        },
-        "fullAccessConfirm": "Vollzugriff erlaubt alle lokalen API-Aktionen. Token wirklich erzeugen?",
-        "createToken": "Token erzeugen",
-        "copyNow": "Jetzt kopieren – dieser Token wird nur einmal angezeigt.",
-        "copyToken": "Token kopieren",
-        "copiedToClipboard": "In die Zwischenablage kopiert.",
-        "copyFailed": "Kopieren fehlgeschlagen: {error}",
-        "revoke": "Widerrufen",
-        "empty": "Noch keine Tokens erzeugt.",
-        "recentAccess": "Letzte API-Zugriffe"
       },
       "backup": {
         "description": "Mails und Einstellungen mitnehmen oder eine Kopie zum Wiederherstellen anlegen.",
@@ -861,8 +796,6 @@
         "exporting": "Exportiere…",
         "exportMailbox": "Mailbox exportieren…",
         "importMbox": "Mbox importieren…",
-        "exportPlatform": "Plattformdaten exportieren…",
-        "importPlatform": "Plattformdaten importieren…",
         "desktopOnlyBackup": "Backup nur in der Desktop-App verfügbar.",
         "desktopOnlyExport": "Export nur in der Desktop-App verfügbar.",
         "desktopOnlyImport": "Import nur in der Desktop-App verfügbar.",
@@ -893,6 +826,8 @@
         "noBackups": "Keine Sicherungen in diesem Ordner.",
         "restoreConfirm": "Sicherung „{name}“ beim nächsten Start einspielen? Die aktuelle Datenbank wird ersetzt, bleibt aber als Kopie erhalten.",
         "restoreConfirmTitle": "Diese Sicherung einspielen?",
+        "adoptKeyTitle": "Schlüssel aus der Sicherung übernehmen?",
+        "adoptKeyAction": "Schlüssel übernehmen und wiederherstellen",
         "restoreConfirmAction": "Beim nächsten Start einspielen",
         "restoreStaged": "Vorgemerkt: {messages} Nachrichten, {accounts} Konten. Die Wiederherstellung greift beim nächsten Start von Satchel.",
         "restoreCancelled": "Vorgemerkte Wiederherstellung verworfen.",
@@ -944,9 +879,6 @@
       },
       "blocked": {
         "purpose": "Mail von diesen Adressen oder Domains wird beim Eintreffen archiviert.",
-        "hintBefore": "E-Mail-Adresse oder Domain-Pattern, zum Beispiel",
-        "exampleDomain": "spam.example.com",
-        "hintAfter": ". Treffer landen automatisch im Archiv beim Eingang.",
         "placeholder": "Adresse oder Domain",
         "add": "Hinzufügen",
         "unblock": "Entsperren",
@@ -966,7 +898,11 @@
         "syncPartial": "Nicht alle Kalender konnten synchronisiert werden: {error}",
         "syncFailed": "Synchronisierung fehlgeschlagen: {error}",
         "defaultReminder": "Standard-Erinnerung",
-        "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern."
+        "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern.",
+        "notificationsOff": "Mitteilungen sind ausgeschaltet",
+        "notificationsOffHint": "Erinnerungen erscheinen nur in Satchel und nur, solange es läuft.",
+        "openNotificationSettings": "Systemeinstellungen öffnen",
+        "allowNotifications": "Mitteilungen erlauben"
       },
       "contacts": {
         "priorityHint": "Deine eigene Wahl zuerst, dann Kontakte, Absender-Logos und Initialen.",
@@ -983,7 +919,7 @@
         "searchPlaceholder": "Kontakt suchen",
         "importing": "Importiere…",
         "refreshImport": "Import aktualisieren",
-        "pinned": "Fixiert",
+        "pinned": "Angeheftet",
         "imageUrlPlaceholder": "Bild-URL",
         "set": "Setzen",
         "file": "Datei",

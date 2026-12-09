@@ -1,7 +1,8 @@
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use sqlx::SqlitePool;
+use tauri::{AppHandle, Manager};
 
 use crate::commands::error::CommandResult;
 
@@ -40,6 +41,7 @@ pub struct UiStrings {
     pub notification_no_subject: String,
     pub notification_channel_name: String,
     pub notification_channel_description: String,
+    pub notification_calendar_channel_name: String,
     pub notification_new_message: String,
     pub notification_syncing: String,
     pub notification_reply: String,
@@ -48,8 +50,13 @@ pub struct UiStrings {
     pub notification_reply_placeholder: String,
     pub notification_reply_draft_title: String,
     pub notification_reply_draft_message: String,
+    pub notification_reply_chat_draft_message: String,
+    pub notification_reply_undo: String,
+    pub notification_reply_undone_message: String,
     pub notification_reply_outbox_title: String,
     pub notification_reply_outbox_message: String,
+    pub notification_reply_unknown_title: String,
+    pub notification_reply_unknown_message: String,
     pub notification_summary: String,
     pub notification_background_sync_channel: String,
     pub notification_background_sync_description: String,
@@ -182,7 +189,69 @@ pub fn set_ui_strings(_app: AppHandle, mut strings: UiStrings) -> CommandResult<
         return Err(error);
     }
 
+    if let Some(pool) = _app.try_state::<SqlitePool>() {
+        let pool = pool.inner().clone();
+        tauri::async_runtime::spawn(async move {
+            // Whatever is current by then, so a late write cannot put an
+            // earlier language back.
+            if let Err(error) = persist(&pool, &current()).await {
+                tracing::warn!(%error, "native UI strings not kept");
+            }
+        });
+    }
     Ok(())
+}
+
+/// `app_settings` key of the strings last applied.
+const STORED_KEY: &str = "native_ui_strings";
+
+async fn persist(pool: &SqlitePool, strings: &UiStrings) -> Result<(), String> {
+    let value = serde_json::to_string(strings).map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(STORED_KEY)
+    .bind(value)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// The stored strings, unless the app follows a system language that changed
+/// since. Keys a newer build added come from that language's defaults.
+fn stored_strings(value: &str, system: &str) -> Option<UiStrings> {
+    let stored: serde_json::Map<String, serde_json::Value> = serde_json::from_str(value).ok()?;
+    let lang = stored.get("lang")?.as_str()?;
+    let follows = stored.get("follow_system_locale")?.as_bool()?;
+    if follows && native_ui_defaults::for_language(system).lang != lang {
+        return None;
+    }
+    let mut merged = serde_json::to_value(native_ui_defaults::for_language(lang)).ok()?;
+    merged.as_object_mut()?.extend(stored);
+    serde_json::from_value(merged).ok()
+}
+
+/// Draw native UI in the last applied language until the frontend sends its own.
+pub async fn restore(pool: &SqlitePool) {
+    let value: Result<Option<String>, _> =
+        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+            .bind(STORED_KEY)
+            .fetch_optional(pool)
+            .await;
+    match value {
+        Ok(Some(value)) => {
+            if let Some(strings) = stored_strings(&value, &system_language()) {
+                *shared()
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = strings;
+            }
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "native UI strings not restored"),
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -262,5 +331,45 @@ mod tests {
         assert_eq!(german.lang, "de");
         assert_eq!(german.tray_hide, "Ausblenden");
         assert!(german.follow_system_locale);
+    }
+
+    #[tokio::test]
+    async fn the_applied_language_is_there_at_the_next_start() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        let mut picked = native_ui_defaults::for_language("de");
+        picked.follow_system_locale = false;
+        picked.tray_hide = "Weg".into();
+        super::persist(&pool, &picked).await.unwrap();
+        super::persist(&pool, &picked).await.unwrap();
+        let value: String =
+            sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'native_ui_strings'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let restored = super::stored_strings(&value, "en-US").expect("an explicit choice");
+        assert_eq!(
+            (restored.lang.as_str(), restored.tray_hide.as_str()),
+            ("de", "Weg")
+        );
+
+        // Following the system, which is English now: its defaults apply.
+        picked.follow_system_locale = true;
+        let followed = serde_json::to_string(&picked).unwrap();
+        assert!(super::stored_strings(&followed, "en-US").is_none());
+        assert!(super::stored_strings(&followed, "de-AT").is_some());
+
+        // An older build's strings lack newer keys.
+        let older = r#"{"lang":"de","follow_system_locale":false,"tray_hide":"Weg"}"#;
+        let merged = super::stored_strings(older, "en").unwrap();
+        assert_eq!(
+            merged.tray_show,
+            native_ui_defaults::for_language("de").tray_show
+        );
+        assert!(super::stored_strings("not json", "en").is_none());
     }
 }

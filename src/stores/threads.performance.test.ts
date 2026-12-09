@@ -44,7 +44,7 @@ const rows = Array.from({ length: 2000 }, (_, i) => ({
   sent_participants: i % 3 === 0 ? `[{"name":"Sender ${i % 300}","email":"sender${i % 300}@example.com"}]` : undefined,
   last_message_date: new Date(Date.UTC(2026, 8, 1) - i * 60000).toISOString(),
   message_count: 1, unread_count: 1, has_attachments: false,
-  workflow_state: 'inbox' as const, priority: 1, mailbox_names: '["INBOX"]', tags: [],
+  workflow_state: 'inbox' as const, priority: 1, mailbox_names: '["INBOX"]',
 }));
 
 it('measures a no-change refresh over 2,000 loaded threads', async () => {

@@ -134,7 +134,7 @@ describe('mock search language', () => {
   it('plans provider search like the backend', () => {
     const gmail: MockRemoteAccount = { accountText: 'me@corp.test work', provider: 'gmail', workflowLabels: false };
     const graph: MockRemoteAccount = { ...gmail, provider: 'outlook' };
-    const remote = (q: string, account = gmail) => planMockRemoteSearch(planMockSearch(q), account);
+    const remote = (q: string, account = gmail) => planMockRemoteSearch(planMockSearch(q), account).plan;
     expect(remote('a -(account:work OR (is:read from:ann))')).toBeNull();
     expect(remote('a (is:read OR is:unread)', graph)).toBeNull();
     expect(remote('a is:read OR b', graph)!.branches).toHaveLength(1);
@@ -145,5 +145,10 @@ describe('mock search language', () => {
     expect(remote('a after:2026-03-01T10:00:00Z', graph)).toBeNull();
     expect(remote('a after:2026-03-01T10:00:00Z')).not.toBeNull();
     expect(remote('a after:2026-03-01', graph)).not.toBeNull();
+    expect(remote('-is:read')).not.toBeNull();
+    const refused = (q: string, account = graph) => planMockRemoteSearch(planMockSearch(q), account).unsupported;
+    expect(refused('is:flagged list:dev in:inbox a')).toEqual(['is:starred', 'list:', 'in:inbox']);
+    expect(refused('is:read account:elsewhere')).toEqual([]);
+    expect(refused('a is:done', gmail)).toEqual(['is:done']);
   });
 });

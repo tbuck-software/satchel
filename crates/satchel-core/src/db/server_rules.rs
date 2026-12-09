@@ -28,6 +28,8 @@ pub struct ServerRulesState {
     pub previous_active_script: Option<String>,
     /// The foreign active script a push stopped at, waiting for a choice.
     pub consent_script: Option<String>,
+    /// Scripts Satchel did not write, as last listed. For display only.
+    pub foreign_scripts: Vec<ServerScript>,
     /// Rule id -> fingerprint of the version in the script last verified
     /// active. Kept through a failed or unfinished push: the old script may
     /// still run. Cleared only when Satchel knows it no longer does.
@@ -52,6 +54,20 @@ pub struct ServerRulesState {
     pub last_push_at: Option<String>,
     /// A message key.
     pub last_error: Option<String>,
+}
+
+/// A script on the server that is not Satchel's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ServerScript {
+    pub name: String,
+    pub active: bool,
+    /// `None` when it could not be read.
+    pub content: Option<String>,
+    /// `content` is only the start of the script.
+    pub truncated: bool,
+    /// Satchel's wrapper was active and included it when it was listed.
+    #[serde(default)]
+    pub after_satchel: bool,
 }
 
 /// One version of a rule a push may have put on the server.
@@ -200,6 +216,7 @@ struct Row {
     activation_mode: Option<String>,
     previous_active_script: Option<String>,
     consent_script: Option<String>,
+    foreign_scripts: String,
     pushed_rules: String,
     pushed_rules_since: String,
     possibly_live_rules: String,
@@ -258,6 +275,7 @@ impl From<Row> for ServerRulesState {
             activation_mode: row.activation_mode,
             previous_active_script: row.previous_active_script,
             consent_script: row.consent_script,
+            foreign_scripts: serde_json::from_str(&row.foreign_scripts).unwrap_or_default(),
             pushed_rules: serde_json::from_str(&row.pushed_rules).unwrap_or_default(),
             pushed_rules_since: serde_json::from_str(&row.pushed_rules_since).unwrap_or_default(),
             possibly_live: serde_json::from_str(&row.possibly_live_rules).unwrap_or_default(),
@@ -275,7 +293,7 @@ const COLUMNS: &str = "account_id, host_override, port_override, tls_override, d
     detected_port, detected_tls, detected_source, suggested_host, suggested_port, suggested_tls, availability, implementation, extensions, \
     checked_at, enabled, server_active, activation_mode, previous_active_script, consent_script, \
     pushed_rules, pushed_rules_since, possibly_live_rules, pushed_forwards, script_hash, verified_at, \
-    pushed_vacation, last_push_at, last_error";
+    pushed_vacation, last_push_at, last_error, foreign_scripts";
 
 pub struct ServerRulesRepository<'a> {
     pool: &'a SqlitePool,
@@ -312,6 +330,20 @@ impl<'a> ServerRulesRepository<'a> {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// Write only the script list: it is for display, apart from the rest.
+    pub async fn save_foreign_scripts(
+        &self,
+        account_id: &str,
+        scripts: &[ServerScript],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE managesieve_accounts SET foreign_scripts = ? WHERE account_id = ?")
+            .bind(serde_json::to_string(scripts).unwrap_or_else(|_| "[]".into()))
+            .bind(account_id)
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Write the whole row. Callers read, change and save under the push lock.
     pub async fn save(&self, state: &ServerRulesState) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().to_rfc3339();
@@ -321,8 +353,8 @@ impl<'a> ServerRulesRepository<'a> {
                  suggested_tls, availability, implementation,
                  extensions, checked_at, enabled, server_active, activation_mode, previous_active_script,
                  consent_script, pushed_rules, pushed_rules_since, possibly_live_rules, pushed_forwards,
-                 script_hash, verified_at, pushed_vacation, last_push_at, last_error, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 script_hash, verified_at, pushed_vacation, last_push_at, last_error, foreign_scripts, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account_id) DO UPDATE SET
                  host_override = excluded.host_override,
                  port_override = excluded.port_override,
@@ -352,6 +384,7 @@ impl<'a> ServerRulesRepository<'a> {
                  pushed_vacation = excluded.pushed_vacation,
                  last_push_at = excluded.last_push_at,
                  last_error = excluded.last_error,
+                 foreign_scripts = excluded.foreign_scripts,
                  updated_at = excluded.updated_at",
         )
         .bind(&state.account_id)
@@ -383,6 +416,7 @@ impl<'a> ServerRulesRepository<'a> {
         .bind(i64::from(state.pushed_vacation))
         .bind(&state.last_push_at)
         .bind(&state.last_error)
+        .bind(serde_json::to_string(&state.foreign_scripts).unwrap_or_else(|_| "[]".into()))
         .bind(&now)
         .execute(self.pool)
         .await?;
@@ -424,6 +458,13 @@ mod tests {
         state.enabled = true;
         state.activation_mode = Some("wrapper".into());
         state.previous_active_script = Some("roundcube".into());
+        state.foreign_scripts = vec![ServerScript {
+            name: "roundcube".into(),
+            active: true,
+            content: Some("keep;".into()),
+            truncated: false,
+            after_satchel: true,
+        }];
         state.pushed_rules.insert("rule-1".into(), "abc".into());
         state
             .pushed_rules_since

@@ -19,6 +19,7 @@ import type {
   BackendContactCard,
   BackendContactCardDetail,
   BackendContactDestination,
+  BackendContactGroup,
   CardFields,
 } from '@/types/contacts';
 import { isContactEmail } from '@/utils/contactIdentity';
@@ -75,6 +76,7 @@ export function normalizeCardFields(raw: CardFields): CardFields {
       }))
       .filter((address) => address.street || address.city || address.region || address.postal_code || address.country),
     categories,
+    groups: [...new Set((raw.groups ?? []).filter(Boolean))].sort(),
   };
 }
 
@@ -90,8 +92,47 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
   let sequence = 0;
   /** Writes the fake queue has not answered yet, with the list reads they wait for. */
   const waiting = new Map<string, { op: 'upsert' | 'delete'; ticks: number }>();
+  /** Settled writes, each of which gives its card a new etag. */
+  let writes = 0;
   /** Cards whose one-off server answer (see the header) has been given. */
   const spent = new Set<string>();
+  /** Each Google account's groups, made on first use. */
+  const groupsByAccount = new Map<string, BackendContactGroup[]>();
+
+  function groupsOf(accountId: string): BackendContactGroup[] {
+    let list = groupsByAccount.get(accountId);
+    if (!list) {
+      list = [['book-club', 'Book club'], ['team', 'Team'], ['starred', 'Starred']].map(([id, name]) => ({
+        account_id: accountId, resource_name: `contactGroups/${id}`, name: name!, system: id === 'starred', etag: `${id}-1`,
+      }));
+      groupsByAccount.set(accountId, list);
+    }
+    return list;
+  }
+
+  /** The account a group change goes to, with the checks the backend makes first. */
+  function groupAccount(accountId: unknown): BackendContactGroup[] {
+    const destination = target(String(accountId));
+    if (destination?.provider !== 'google') throw new Error('backend.errors.contactAccountUnsupported');
+    if (!destination.canWrite) throw new Error(WRITE_KEY);
+    return groupsOf(String(accountId));
+  }
+
+  function groupName(list: BackendContactGroup[], name: unknown, own?: string): string {
+    const value = String(name ?? '').trim();
+    if (!value) throw new Error('backend.errors.contactGroupName');
+    if (list.some((group) => group.resource_name !== own && group.name.toLowerCase() === value.toLowerCase())) {
+      throw new Error('backend.errors.contactGroupConflict');
+    }
+    return value;
+  }
+
+  function userGroup(list: BackendContactGroup[], resourceName: unknown): BackendContactGroup {
+    const group = list.find((item) => item.resource_name === resourceName);
+    if (!group) throw new Error('backend.errors.contactGroupMissing');
+    if (group.system) throw new Error('backend.errors.contactGroupReadOnly');
+    return group;
+  }
 
   /** Something happened to the card on the "server": the next edit opened earlier is stale. */
   function touch(card: BackendContactCard) {
@@ -123,7 +164,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       const row = env.contacts.find((contact) => contact.email === email.value);
       if (row?.card_id && row.card_id !== card.id) continue;
       if (row) {
-        row.display_name = label(card.fields) ?? row.display_name;
+        row.display_name = label(card.fields) ?? (row.card_id === card.id ? null : row.display_name);
         row.card_id = card.id;
         row.updated_at = now;
       } else {
@@ -189,6 +230,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       card.conflict = serverCopy(card);
     } else {
       card.sync_state = 'synced';
+      card.etag = `mock-${++writes}`;
     }
   }
 
@@ -227,7 +269,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
 
   const CHANGE_KEYS = [
     'display_name', 'given_name', 'family_name', 'organization', 'job_title', 'birthday', 'notes',
-    'emails', 'phones', 'addresses', 'categories',
+    'emails', 'phones', 'addresses', 'categories', 'groups',
   ] as const;
 
   function save(input: {
@@ -236,6 +278,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     fields: CardFields;
     changed?: string[] | null;
     base_revision?: number | null;
+    base_etag?: string | null;
   }): BackendContactCard {
     const existing = input.id ? find(input.id) : null;
     if (existing?.sync_state === 'conflict') throw new Error('backend.errors.contactConflictUnresolved');
@@ -248,6 +291,13 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       }
       fields = normalizeCardFields(merged as unknown as CardFields);
     }
+    // A display name that only joined the name parts follows them.
+    if (existing && fields.display_name && fields.display_name === existing.fields.display_name) {
+      const joined = (value: CardFields) => label({ ...value, display_name: null });
+      if (existing.fields.display_name === joined(existing.fields) && joined(fields) !== joined(existing.fields)) {
+        fields.display_name = joined(fields);
+      }
+    }
     if (!label(fields) && !fields.emails.length) throw new Error('backend.errors.contactEmpty');
     const now = new Date().toISOString();
     const accountId = existing ? existing.account_id ?? null : input.account_id ?? null;
@@ -258,11 +308,24 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
       if (!destination.canWrite) throw new Error(WRITE_KEY);
       provider = destination.provider;
     }
+    // The user chooses among their own groups; Google's stay as the card holds them.
+    if (accountId && provider === 'google') {
+      const list = groupsOf(accountId);
+      const held = existing?.fields.groups ?? [];
+      const own = (name: string) => list.some((group) => group.resource_name === name && !group.system);
+      if (fields.groups.some((name) => !held.includes(name) && list.some((group) => group.resource_name === name && group.system))) {
+        throw new Error('backend.errors.contactGroupReadOnly');
+      }
+      fields.groups = [...new Set([...fields.groups.filter(own), ...held.filter((name) => !own(name))])].sort();
+    } else {
+      fields.groups = [];
+    }
     const card: BackendContactCard = existing ?? {
       id: `card-${++sequence}`, account_id: accountId, provider, fields, revision: 1, sync_state: 'local',
       sync_error: null, conflict: null, conflict_kind: null, deleting: false, created_at: now, updated_at: now,
     };
-    const stale = !!existing && !!accountId && input.base_revision != null && input.base_revision !== existing.revision;
+    const stale = !!existing && !!accountId && input.base_revision != null
+      && (input.base_revision !== existing.revision || (input.base_etag ?? null) !== (existing.etag ?? null));
     const before = structuredClone(card);
     const server = structuredClone(card.fields);
     card.fields = fields;
@@ -352,6 +415,35 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
         if (card.sync_state === 'failed') { touch(card); queue(card, card.deleting ? 'delete' : 'upsert'); }
         return structuredClone(card);
       },
+      list_contact_groups: (): BackendContactGroup[] => structuredClone(env.accounts()
+        .filter((account) => account.provider === 'gmail')
+        .flatMap((account) => groupsOf(account.id))),
+      create_contact_group: ({ accountId, name }: { accountId?: unknown; name?: unknown }) => {
+        const list = groupAccount(accountId);
+        const group = {
+          account_id: String(accountId), resource_name: `contactGroups/${++sequence}`,
+          name: groupName(list, name), system: false, etag: `mock-${++writes}`,
+        };
+        list.push(group);
+        return structuredClone(group);
+      },
+      rename_contact_group: ({ accountId, resourceName, name, baseEtag }: { accountId?: unknown; resourceName?: unknown; name?: unknown; baseEtag?: unknown }) => {
+        const list = groupAccount(accountId);
+        const group = userGroup(list, resourceName);
+        if ((group.etag ?? null) !== (baseEtag ?? null)) throw new Error('backend.errors.contactGroupConflict');
+        group.name = groupName(list, name, group.resource_name);
+        group.etag = `mock-${++writes}`;
+        return structuredClone(group);
+      },
+      delete_contact_group: ({ accountId, resourceName }: { accountId?: unknown; resourceName?: unknown }) => {
+        const list = groupAccount(accountId);
+        list.splice(list.indexOf(userGroup(list, resourceName)), 1);
+        for (const card of cards.filter((item) => item.account_id === accountId)) {
+          for (const state of [card.fields, card.conflict]) {
+            if (state) state.groups = state.groups.filter((item) => item !== resourceName);
+          }
+        }
+      },
       choose_open_file: () => '/mock/contacts.vcf',
       choose_save_path: ({ suggestedName }: { suggestedName?: unknown }) => `/mock/${String(suggestedName ?? 'export')}`,
       // The mock has no file system: an import brings two fixed cards.
@@ -363,7 +455,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
               account_id: accountId ? String(accountId) : null,
               fields: {
                 display_name: name, emails: [{ value: email!, kind: 'work', primary: true }],
-                phones: [], addresses: [], categories: [],
+                phones: [], addresses: [], categories: [], groups: [],
               },
             });
             result.imported += 1;
@@ -374,10 +466,10 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
         }
         return result;
       },
-      // Visible cards and the correspondents that belong to no card.
-      export_contacts: () => ({
+      // Visible cards and, on request, the correspondents that belong to no card.
+      export_contacts: ({ includeCorrespondents }: { includeCorrespondents?: unknown } = {}) => ({
         count: cards.filter((card) => !(card.deleting && card.sync_state === 'pending')).length
-          + env.contacts.filter((contact) => !contact.card_id).length,
+          + (includeCorrespondents === true ? env.contacts.filter((contact) => !contact.card_id).length : 0),
       }),
     },
   };

@@ -173,10 +173,10 @@ fn the_exemption_list_stays_small() {
     // Every exemption is a place where credentials could leak back into
     // plaintext. Keep it deliberate.
     let exempt = source_files().iter().filter(|p| is_exempt(p)).count();
-    // 9 = accounts.rs + db/mod.rs + credentials_reset.rs + six `_tests.rs` fixture modules
-    // (blocked_senders, followups, search, smime, topics, …).
+    // 10 = accounts.rs + db/mod.rs + credentials_reset.rs + commands/accounts.rs + six
+    // `_tests.rs` fixture modules (the TLS pin tests seed accounts to hang pins on).
     assert!(
-        exempt <= 9,
+        exempt <= 10,
         "credential accessor exemption list has grown to {exempt} files"
     );
 }

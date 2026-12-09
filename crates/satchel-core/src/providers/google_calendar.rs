@@ -61,6 +61,9 @@ struct CalendarListEntry {
     /// What an event without reminders of its own follows.
     #[serde(rename = "defaultReminders", default)]
     default_reminders: Vec<GoogleReminder>,
+    /// Where the calendar's all-day events begin at midnight.
+    #[serde(rename = "timeZone")]
+    time_zone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +73,10 @@ struct GoogleReminder {
 }
 
 impl CalendarListEntry {
+    fn zone(&self) -> Option<chrono_tz::Tz> {
+        self.time_zone.as_deref().and_then(|zone| zone.parse().ok())
+    }
+
     fn writable(&self) -> bool {
         matches!(self.access_role.as_deref(), Some("owner" | "writer"))
     }
@@ -204,6 +211,8 @@ pub(crate) struct CalendarMeta {
     pub writable: bool,
     /// Reminders of the calendar, for events that follow them.
     pub default_reminders: Vec<i64>,
+    /// The calendar's time zone; the viewer's when Google did not say.
+    pub zone: Option<chrono_tz::Tz>,
     /// The account's own addresses (address and aliases). Google's `self` flag
     /// names the calendar's owner, who is somebody else on a delegated calendar.
     pub own: Vec<String>,
@@ -215,6 +224,7 @@ impl CalendarMeta {
             id: entry.id.clone(),
             writable: entry.writable(),
             default_reminders: entry.default_minutes(),
+            zone: entry.zone(),
             own: own.to_vec(),
         }
     }
@@ -478,6 +488,7 @@ fn select_calendars(entries: Vec<CalendarListEntry>) -> Vec<CalendarListEntry> {
             selected: true,
             access_role: None,
             default_reminders: Vec::new(),
+            time_zone: None,
         });
     }
     picked
@@ -598,6 +609,44 @@ fn extract_console_url(body: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// All-day reminders between Google's count (elapsed minutes before midnight
+/// in the calendar's zone) and the editor's (the viewer's wall clock).
+pub(crate) fn all_day_leads(
+    leads: &[i64],
+    date: &str,
+    calendar_zone: Option<chrono_tz::Tz>,
+    to_google: bool,
+) -> Vec<i64> {
+    use crate::calendar::reminders;
+    // A mirrored all-day start reads `2026-12-09T00:00:00Z`.
+    let Some(date) = date
+        .get(..10)
+        .and_then(|day| day.parse::<chrono::NaiveDate>().ok())
+    else {
+        return leads.to_vec();
+    };
+    let start = match calendar_zone {
+        Some(zone) => reminders::midnight(date, &zone),
+        None => reminders::midnight(date, &reminders::Wall),
+    };
+    let Some(start) = start else {
+        return leads.to_vec();
+    };
+    let mut converted: Vec<i64> = leads
+        .iter()
+        .map(|lead| {
+            if to_google {
+                reminders::all_day_to_provider(date, *lead, start, &reminders::Wall)
+            } else {
+                reminders::all_day_from_provider(date, *lead, start, &reminders::Wall)
+            }
+        })
+        .collect();
+    converted.sort_unstable();
+    converted.dedup();
+    converted
+}
+
 /// An event for the mirror; `None` for a cancelled one or one without a start.
 pub(crate) fn map_event(
     account_id: &str,
@@ -651,10 +700,13 @@ pub(crate) fn map_event(
             calendar.owns(organizer.email.as_deref())
         }
     });
-    let reminders = crate::calendar::reminders::from_google(
+    let mut reminders = crate::calendar::reminders::from_google(
         event.reminders.as_ref(),
         &calendar.default_reminders,
     );
+    if all_day {
+        reminders = all_day_leads(&reminders, &starts_at, calendar.zone, false);
+    }
     let calendar_id = calendar.id.as_str();
 
     Some(MappedEvent {
@@ -1054,6 +1106,7 @@ mod tests {
 
     fn entry(id: &str, primary: bool, selected: bool) -> CalendarListEntry {
         CalendarListEntry {
+            time_zone: None,
             id: id.into(),
             summary: None,
             summary_override: None,
@@ -1066,6 +1119,7 @@ mod tests {
 
     fn meta(id: &str) -> CalendarMeta {
         CalendarMeta {
+            zone: None,
             id: id.into(),
             writable: true,
             default_reminders: vec![10],

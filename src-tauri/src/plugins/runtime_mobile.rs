@@ -1,10 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::plugins::registry::{PluginCapability, PluginDisabledReason, RegisteredPlugin};
-pub use crate::plugins::wire::{
-    MessageTransformInput, MessageTransformOutput, PluginAuditRecord, PluginMetrics,
-    PluginRuntimeLimits,
-};
+pub use crate::plugins::wire::{PluginAuditRecord, PluginMetrics, PluginRuntimeLimits};
 
 /// Without the `plugins` feature (and on mobile) nothing executes, so no
 /// command capabilities apply.
@@ -48,18 +45,6 @@ impl PluginRuntime {
         Ok(())
     }
 
-    pub fn record_transform_outcome(&self, _plugin_id: &str, _error: Option<&str>) -> bool {
-        false
-    }
-
-    pub fn enabled_message_transform_plugins(&self) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    pub fn prewarm_message_transform_plugins(&self) -> Result<(), String> {
-        Ok(())
-    }
-
     pub fn dispatch_event(
         &self,
         _event_name: &str,
@@ -76,13 +61,5 @@ impl PluginRuntime {
         _payload: &str,
     ) -> Result<String, String> {
         Err("backend.errors.pluginsUnavailable".to_string())
-    }
-
-    pub fn transform_message(
-        &self,
-        _plugin_id: &str,
-        _input: &MessageTransformInput,
-    ) -> Result<MessageTransformOutput, String> {
-        Ok(MessageTransformOutput::default())
     }
 }

@@ -52,6 +52,9 @@ export async function openNotificationTarget(
   }
   if (target.action === 'chat' && await chatsRouteReady(router)) {
     await router.push({ name: 'chats', query: { thread: id } });
+    // An already open chat would not read a line just kept for it.
+    const { useChatsStore } = await import('@/stores/chats');
+    await useChatsStore().meta(id).catch(() => {});
     return;
   }
   await router.push({ name: 'thread', params: { id } });

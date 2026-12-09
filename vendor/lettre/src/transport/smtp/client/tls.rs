@@ -196,7 +196,14 @@ pub struct TlsParameters {
     pub(crate) connector: InnerTlsParameters,
     /// The domain name which is expected in the TLS certificate from the server
     pub(super) domain: String,
+    /// Satchel: picks the rustls config once the socket is connected.
+    #[cfg(feature = "rustls")]
+    pub(super) peer_config: Option<PeerConfig>,
 }
+
+/// Satchel: the rustls config for a connection to this peer address.
+#[cfg(feature = "rustls")]
+pub(super) type PeerConfig = Arc<dyn Fn(std::net::SocketAddr) -> Arc<ClientConfig> + Send + Sync>;
 
 /// Builder for `TlsParameters`
 #[derive(Debug, Clone)]
@@ -378,6 +385,8 @@ impl TlsParametersBuilder {
         Ok(TlsParameters {
             connector: InnerTlsParameters::NativeTls { connector },
             domain: self.domain,
+            #[cfg(feature = "rustls")]
+            peer_config: None,
         })
     }
 
@@ -440,6 +449,8 @@ impl TlsParametersBuilder {
                 accept_invalid_hostnames: self.accept_invalid_hostnames,
             },
             domain: self.domain,
+            #[cfg(feature = "rustls")]
+            peer_config: None,
         })
     }
 
@@ -584,6 +595,8 @@ impl TlsParametersBuilder {
                 config: Arc::new(tls),
             },
             domain: self.domain,
+            #[cfg(feature = "rustls")]
+            peer_config: None,
         })
     }
 }
@@ -638,6 +651,28 @@ impl TlsParameters {
     #[cfg_attr(docsrs, doc(cfg(feature = "boring-tls")))]
     pub fn new_boring(domain: String) -> Result<Self, Error> {
         TlsParametersBuilder::new(domain).build_boring()
+    }
+
+    /// Satchel: use a ready rustls config, so SMTP can verify certificates
+    /// with the same verifier as IMAP and POP3.
+    #[cfg(feature = "rustls")]
+    pub fn from_rustls_config(domain: String, config: Arc<ClientConfig>) -> Self {
+        Self {
+            connector: InnerTlsParameters::Rustls { config },
+            domain,
+            peer_config: None,
+        }
+    }
+
+    /// Satchel: let the peer address of the Tokio socket decide the config; the
+    /// one given to `from_rustls_config` stays in use everywhere else.
+    #[cfg(feature = "rustls")]
+    pub fn with_peer_config(
+        mut self,
+        peer_config: Arc<dyn Fn(std::net::SocketAddr) -> Arc<ClientConfig> + Send + Sync>,
+    ) -> Self {
+        self.peer_config = Some(peer_config);
+        self
     }
 
     pub fn domain(&self) -> &str {

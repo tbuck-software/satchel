@@ -1046,6 +1046,22 @@ impl<'a> CalendarRepository<'a> {
         etag: Option<&str>,
         raw_ics: &str,
     ) -> Result<bool, CalendarError> {
+        let id = caldav_event_id(account_id, remote_href);
+        self.upsert_caldav_resource(&id, account_id, collection_href, remote_href, etag, raw_ics)
+            .await
+    }
+
+    /// [`Self::upsert_caldav_event`] into the row `id`. A row already holding
+    /// the resource keeps its id: an href has one row.
+    pub async fn upsert_caldav_resource(
+        &self,
+        id: &str,
+        account_id: &str,
+        collection_href: &str,
+        remote_href: &str,
+        etag: Option<&str>,
+        raw_ics: &str,
+    ) -> Result<bool, CalendarError> {
         let Some(event) = crate::email::calendar::parse_invite(raw_ics) else {
             return Ok(false);
         };
@@ -1053,7 +1069,6 @@ impl<'a> CalendarRepository<'a> {
             return Ok(false);
         };
         let ends_at = event.ends_at.as_deref().unwrap_or(starts_at);
-        let id = stable_id("dav-event", &format!("{account_id}|{remote_href}"));
         let attendees_json = serde_json::to_string(&parse_ics_attendees(raw_ics))
             .unwrap_or_else(|_| "[]".to_string());
         // A meeting this account declined stays on the calendar but takes no time.
@@ -1063,8 +1078,16 @@ impl<'a> CalendarRepository<'a> {
         let reminders = crate::calendar::reminders::to_json(
             &crate::calendar::reminders::parse_valarms(raw_ics),
         );
+        let held: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM calendar_events
+             WHERE account_id = ? AND source = 'caldav' AND remote_href = ?",
+        )
+        .bind(account_id)
+        .bind(remote_href)
+        .fetch_optional(self.pool)
+        .await?;
         self.upsert_event(CalendarEventWrite {
-            id: &id,
+            id: held.as_deref().unwrap_or(id),
             account_id,
             uid: &event.uid,
             // An empty title is the frontend's to name in the viewer's language.
@@ -1266,6 +1289,11 @@ pub fn outlook_event_write<'a>(
         reminders_json: event.reminders_json,
         response_status: event.response_status,
     }
+}
+
+/// The row id a sync gives the CalDAV resource at `href`.
+pub(crate) fn caldav_event_id(account_id: &str, href: &str) -> String {
+    stable_id("dav-event", &format!("{account_id}|{href}"))
 }
 
 fn stable_id(prefix: &str, value: &str) -> String {

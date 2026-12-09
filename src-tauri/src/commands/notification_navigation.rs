@@ -3,7 +3,10 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
+use sqlx::SqlitePool;
 use tauri::Emitter;
+
+use crate::commands::error::{CommandError, CommandResult};
 
 /// What a click on a banner asks the main window to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -100,6 +103,83 @@ pub fn focus_calendar_event(app: &tauri::AppHandle, event_id: String, starts_at:
             action: NotificationAction::Calendar,
         },
     );
+}
+
+/// Where a mobile Reply tap goes.
+#[tauri::command]
+pub async fn notification_reply_target(
+    pool: tauri::State<'_, SqlitePool>,
+    thread_id: String,
+    message_id: Option<String>,
+    chat: bool,
+    text: String,
+) -> CommandResult<NotificationTarget> {
+    mobile_reply_target(pool.inner(), &thread_id, message_id.as_deref(), chat, &text)
+        .await
+        .map_err(CommandError::unexpected)
+}
+
+/// A chat's Reply, by the banner or by the thread, never reaches the mail
+/// composer; text typed into the notification is kept for the chat.
+pub(crate) async fn mobile_reply_target(
+    pool: &SqlitePool,
+    thread_id: &str,
+    message_id: Option<&str>,
+    chat: bool,
+    text: &str,
+) -> Result<NotificationTarget, String> {
+    let failed = |error: sqlx::Error| format!("notification reply target: {error}");
+    let mut conn = pool.acquire().await.map_err(failed)?;
+    let chat = chat
+        || satchel_core::db::chats::holds_chat(&mut conn, thread_id)
+            .await
+            .map_err(failed)?;
+    if !chat {
+        let verified: Option<String> =
+            sqlx::query_scalar("SELECT id FROM messages WHERE id = ? AND thread_id = ?")
+                .bind(message_id)
+                .bind(thread_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(failed)?;
+        return Ok(NotificationTarget {
+            thread_id: thread_id.into(),
+            message_id: verified,
+            action: NotificationAction::Reply,
+        });
+    }
+    let text = text.trim();
+    // An unacknowledged response is delivered again: keep the text once.
+    let kept: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_reply_drafts WHERE thread_id = ? AND body = ?)",
+    )
+    .bind(thread_id)
+    .bind(text)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(failed)?;
+    if !text.is_empty() && !kept {
+        let account_id: String = sqlx::query_scalar("SELECT account_id FROM threads WHERE id = ?")
+            .bind(thread_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(failed)?;
+        satchel_core::db::chats::keep_reply_draft(
+            &mut conn,
+            &uuid::Uuid::new_v4().to_string(),
+            &account_id,
+            thread_id,
+            "",
+            text,
+        )
+        .await
+        .map_err(failed)?;
+    }
+    Ok(NotificationTarget {
+        thread_id: thread_id.into(),
+        message_id: None,
+        action: NotificationAction::Chat,
+    })
 }
 
 /// Consume a cold-start click and switch subsequent clicks to the live event feed.

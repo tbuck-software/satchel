@@ -8,17 +8,22 @@ import {
 } from '@/services/backend';
 // The submodule, not the barrel: the card calls load with the lazy contacts code, not at startup.
 import {
+  backendCreateContactGroup,
   backendDeleteContactCard,
+  backendDeleteContactGroup,
   backendExportContacts,
   backendGetContactCard,
   backendImportContactsVcard,
   backendListContactCards,
   backendListContactDestinations,
+  backendListContactGroups,
+  backendRenameContactGroup,
   backendResolveContactCardConflict,
   backendRetryContactCard,
   backendSaveContactCard,
   type BackendContactCard,
   type BackendContactDestination,
+  type BackendContactGroup,
   type BackendContactImportResult,
   type CardFields,
   type ContactExportFormat,
@@ -32,13 +37,14 @@ export type { ContactExportFormat };
 export function emptyCardFields(): CardFields {
   return {
     display_name: null, given_name: null, family_name: null, organization: null, job_title: null,
-    birthday: null, notes: null, emails: [], phones: [], addresses: [], categories: [],
+    birthday: null, notes: null, emails: [], phones: [], addresses: [], categories: [], groups: [],
   };
 }
 
 export const useContactCardsStore = defineStore('contactCards', () => {
   const cards = ref<BackendContactCard[]>([]);
   const destinations = ref<BackendContactDestination[]>([]);
+  const groups = ref<BackendContactGroup[]>([]);
   const loaded = ref(false);
   const loading = ref(false);
   const error = ref<unknown>(null);
@@ -57,9 +63,12 @@ export const useContactCardsStore = defineStore('contactCards', () => {
     }
     loading.value = true;
     try {
-      const [list, accounts] = await Promise.all([backendListContactCards(), backendListContactDestinations()]);
+      const [list, accounts, named] = await Promise.all([
+        backendListContactCards(), backendListContactDestinations(), backendListContactGroups(),
+      ]);
       cards.value = list;
       destinations.value = accounts;
+      groups.value = named;
       loaded.value = true;
       error.value = null;
       useConnectionStore().clearBackendError('contactCards');
@@ -136,6 +145,32 @@ export const useContactCardsStore = defineStore('contactCards', () => {
     settleTimer = setTimeout(() => { settleTimer = null; void load(); }, 2000);
   }
 
+  /** Group names, for a card opened without the whole list. */
+  async function loadGroups() {
+    if (!backendCommandsAvailable()) return;
+    try {
+      groups.value = await backendListContactGroups();
+    } catch (cause) {
+      useConnectionStore().reportBackendError('contactCards', cause);
+    }
+  }
+
+  /** A refused change may have re-read the groups, so the list reloads either way. */
+  async function changeGroups(change: () => Promise<unknown>) {
+    try {
+      await change();
+    } finally {
+      await load();
+    }
+  }
+  const createGroup = (accountId: string, name: string) =>
+    changeGroups(() => backendCreateContactGroup(accountId, name));
+  /** `baseEtag` is the group as it was when the user began to rename it. */
+  const renameGroup = (group: BackendContactGroup, name: string, baseEtag: string | null) =>
+    changeGroups(() => backendRenameContactGroup(group.account_id, group.resource_name, name, baseEtag));
+  const deleteGroup = (group: BackendContactGroup) =>
+    changeGroups(() => backendDeleteContactGroup(group.account_id, group.resource_name));
+
   async function refreshDestinations() {
     if (backendCommandsAvailable()) destinations.value = await backendListContactDestinations();
   }
@@ -192,6 +227,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   async function exportFile(
     format: ContactExportFormat,
     filterName: string,
+    includeCorrespondents = false,
   ): Promise<{ count: number } | null> {
     const csv = format === 'csv';
     const path = await backendChooseSavePath({
@@ -199,7 +235,7 @@ export const useContactCardsStore = defineStore('contactCards', () => {
       filterName,
       extensions: csv ? ['csv'] : ['vcf'],
     });
-    return path ? backendExportContacts(path, format) : null;
+    return path ? backendExportContacts(path, format, includeCorrespondents) : null;
   }
 
   // The queue settles a write after the fact, so a card's state can change
@@ -227,7 +263,8 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   }
 
   return {
-    cards, destinations, loaded, loading, error, byId, lookups, deleting,
+    cards, destinations, groups, loaded, loading, error, byId, lookups, deleting,
+    loadGroups, createGroup, renameGroup, deleteGroup,
     load, loadCard, reload, refreshDestinations, save, remove, resolveConflict, retry, allowWriting,
     importFile, exportFile, start, stop,
   };

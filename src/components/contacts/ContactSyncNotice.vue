@@ -31,6 +31,7 @@ const differing = computed(() => {
     [t('contacts.editor.sectionPhones'), 'phones'],
     [t('contacts.editor.sectionAddresses'), 'addresses'],
     [t('contacts.editor.groups'), 'categories'],
+    [t('contacts.editor.groups'), 'groups'],
   ];
   for (const [label, key] of lists) {
     if (JSON.stringify(mine[key]) !== JSON.stringify(theirs[key])) names.push(label);

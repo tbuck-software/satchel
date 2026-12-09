@@ -52,26 +52,54 @@ export const STARTUP = {
   /*
    * Command errors arrive from Rust as `{ key, params }`, and any command,
    * including one a lazy view sends, reports through the startup toast stack.
-   * The namespace ships at startup by default. A command with a single
-   * lazy caller can register its key with that view.
+   * The namespace ships at startup by default. A command with only lazy
+   * callers can register its key with them (`LAZY_COMMAND_KEYS`).
    */
   prefixes: ['backend'],
   /** Rust trees whose key literals (`"mail.foo"`, `"errors.x.{}"`) ship at startup. */
   rustSources: ['src-tauri/src', 'crates/satchel-core/src'],
 };
 
-/** Command errors whose callers load their view's catalogue before invoking them.
- * The view owns the key even when the shared error decoder mentions its prefix.
- * @type {Record<string, string>}
+const settings = (/** @type {string[]} */ ...names) => names.map((name) => `src/components/settings/${name}.vue`);
+const ONBOARDING = 'src/components/onboarding/OnboardingFlow.vue';
+const ACCOUNT_SETUP = [ONBOARDING, ...settings('AccountDetail')];
+const CONNECTION_FORMS = settings('AccountDetail', 'AccountSecuritySettings');
+const SERVER_RULES = settings('ServerRulesSettings', 'ApiServerRules', 'VacationSettings', 'RuleBuilder');
+/** The queue's own server-rule sync reports into these lists. */
+const SERVER_RULES_QUEUE = [...SERVER_RULES, 'src/components/layout/SyncFailures.vue', 'src/views/OutboxView.vue'];
+const BACKUP = settings('BackupExport');
+const PGP_KEYS = settings('PgpKeysSettings');
+const PGP_UNLOCK = [...PGP_KEYS, 'src/composables/useMessageSecurityActions.ts'];
+const SIGNATURE_FORMS = [ONBOARDING, ...settings('SignaturesEditor')];
+const TASK_WRITES = [
+  'src/components/tasks/TaskEditorDialog.vue',
+  'src/components/tasks/TasksSidebar.vue',
+  'src/components/tasks/taskActions.ts',
+  'src/views/TasksView.vue',
+];
+
+/** @param {string | string[]} owners @param {string[]} names */
+const owned = (owners, ...names) => Object.fromEntries(names.map((name) => [`backend.errors.${name}`, owners]));
+
+/** Command errors whose callers load their own catalogue before invoking them.
+ * An owner is a module that sends such a command or shows its stored failure;
+ * list every one, since the key ships only with them. A key any startup or
+ * background path can report stays out of this table.
+ * @type {Record<string, string | string[]>}
  */
 export const LAZY_COMMAND_KEYS = {
   'backend.errors.outboxMailCannotBeRequeued': 'src/views/OutboxView.vue',
   // Only the calendar's own writes can fail with these.
   'backend.errors.calendarOccurrenceInvalid': 'src/views/CalendarView.vue',
   'backend.errors.calendarScopeRequired': 'src/views/CalendarView.vue',
-  'backend.errors.calendarFollowingRemoteUnsupported': 'src/views/CalendarView.vue',
+  'backend.errors.calendarSplitPending': 'src/views/CalendarView.vue',
+  'backend.errors.calendarSplitAttention': 'src/views/CalendarView.vue',
+  'backend.errors.calendarSeriesLocked': 'src/views/CalendarView.vue',
   'backend.errors.calendarRecurrenceInvalid': 'src/views/CalendarView.vue',
   'backend.errors.calendarReminderInvalid': 'src/views/CalendarView.vue',
+  'backend.errors.calendarReminderOutlookLimit': 'src/views/CalendarView.vue',
+  'backend.errors.calendarReminderGoogleLimit': 'src/views/CalendarView.vue',
+  'backend.errors.notificationSettingsUnavailable': 'src/components/settings/CalendarSettings.vue',
   'backend.errors.calendarTimeZoneInvalid': 'src/views/CalendarView.vue',
   'backend.errors.googleCalendarWriteAccessMissing': 'src/views/CalendarView.vue',
   'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',
@@ -86,13 +114,54 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
   'backend.errors.contactCreateUncertain': 'src/views/ContactsView.vue',
   'backend.errors.contactChangedMeanwhile': 'src/components/contacts/ContactEditorDialog.vue',
+  'backend.errors.contactGroupName': 'src/components/contacts/ContactGroupsDialog.vue',
+  'backend.errors.contactGroupMissing': 'src/components/contacts/ContactGroupsDialog.vue',
+  'backend.errors.contactGroupReadOnly': ['src/components/contacts/ContactGroupsDialog.vue', 'src/components/contacts/ContactEditorDialog.vue'],
+  'backend.errors.contactGroupConflict': 'src/components/contacts/ContactGroupsDialog.vue',
+  'backend.errors.contactGroupFailed': 'src/components/contacts/ContactGroupsDialog.vue',
   // Provider rules: only the account's server-rules section asks for them.
-  'backend.errors.oauthRulesPermissionRequired': 'src/components/settings/ApiServerRules.vue',
-  'backend.errors.serverRules.noConflict': 'src/components/settings/ApiServerRules.vue',
-  'backend.errors.serverRules.remoteRejected': 'src/components/settings/ApiServerRules.vue',
-  'backend.errors.serverRules.scopeMissing': 'src/components/settings/ApiServerRules.vue',
-  'backend.errors.serverRules.syncFailed': 'src/components/settings/ApiServerRules.vue',
-  'backend.errors.serverRules.unsupported': 'src/components/settings/ApiServerRules.vue',
+  ...owned(settings('ApiServerRules'), 'oauthRulesPermissionRequired', 'serverRules.noConflict',
+    'serverRules.forwardHeld', 'serverRules.forwardRefused'),
+  ...owned(settings('RuleBuilder'), 'serverRules.forwardChanged'),
+  ...owned(SERVER_RULES_QUEUE, 'serverRules.changed', 'serverRules.remoteRejected', 'serverRules.scopeMissing',
+    'serverRules.syncFailed', 'serverRules.unsupported'),
+  ...owned(SERVER_RULES, 'serverRules.authFailed', 'serverRules.consentNeeded', 'serverRules.gmailMatchingUnconfirmed',
+    'serverRules.hostUnconfirmed', 'serverRules.includeUnavailable', 'serverRules.invalidChoice', 'serverRules.invalidHost', 'serverRules.invalidPort',
+    'serverRules.invalidTls', 'serverRules.nameTaken', 'serverRules.noMechanism', 'serverRules.notConfigured',
+    'serverRules.persistence', 'serverRules.protocol', 'serverRules.quota', 'serverRules.refused', 'serverRules.scriptChanged', 'serverRules.tls',
+    'serverRules.turnOffFirst', 'serverRules.unreachable', 'serverRules.unverified', 'serverRules.vacationUnsupported'),
+  ...owned(settings('VacationSettings'), 'vacationPersistenceFailed', 'vacationRemoteUpdateFailed'),
+  ...owned(ACCOUNT_SETUP, 'accountPasswordRequired', 'accountPasswordUnavailable', 'groupwareCredentialsRejected',
+    'imapConnectionFailed', 'imapCredentialsRejected', 'imapPresetLoginRejected', 'serverHostAndPortRequired'),
+  ...owned(CONNECTION_FORMS, 'connectionSecurityCheckFailed', 'passwordCheckFailed'),
+  ...owned([...CONNECTION_FORMS, ...SERVER_RULES], 'accountHasNoPassword', 'accountNotImap'),
+  ...owned(BACKUP, 'backupPassphraseOrAcknowledgementRequired', 'backupPassphraseRejected', 'backupPassphraseRequired',
+    'backupPassphraseTooShort', 'backupPublicationFailed', 'exportMailboxChanged', 'importCancelled',
+    'restoreActiveKeyChanged', 'restoreAdoptKeyRequired',
+    'restoreAdoptPlainKeyRequired', 'restoreDatabaseInvalid', 'restoreKeyMismatch', 'restoreKeyUnavailable',
+    'restoreSchemaTooNew', 'restoreSearchIndexInvalid', 'restoreStagingChanged'),
+  ...owned(PGP_KEYS, 'pgpEmailInvalid', 'pgpKeyBlockInvalid', 'pgpKeyNotForAddress', 'pgpNameRequired',
+    'pgpNoKeyBlocks', 'pgpPassphraseRequired'),
+  ...owned(PGP_UNLOCK, 'pgpKeyNotFound', 'pgpNoPrivateKeys', 'pgpPrivateKeyRequired', 'pgpStoredPassphraseRejected'),
+  ...owned([...PGP_UNLOCK, 'src/components/chats/ChatConversation.vue'], 'pgpPassphraseMismatch'),
+  ...owned(SIGNATURE_FORMS, 'signatureAssetContentIdDuplicate', 'signatureAssetContentInvalid',
+    'signatureAssetIdentityInvalid', 'signatureAssetMimeInvalid', 'signatureAssetTooLarge', 'signatureAssetsTooLarge',
+    'signatureIdentityEmailInvalid', 'signatureIdentityNotOwned'),
+  // Reading tasks happens on every start; only writes can fail with these.
+  ...owned(TASK_WRITES, 'taskChanged', 'taskCompletedInvalid', 'taskDueInvalid', 'taskListNameRequired',
+    'taskListNotLocal', 'taskListReadOnly', 'taskNotFound', 'taskPriorityInvalid', 'taskReminderInvalid',
+    'taskTitleRequired'),
+  ...owned('src/composables/useAvailability.ts', 'availabilityDurationInvalid', 'availabilityRangeInvalid',
+    'availabilityTimeZoneInvalid', 'availabilityWorkingHoursInvalid'),
+  ...owned('src/stores/sweepRules.ts', 'senderSweepActionInvalid', 'senderSweepFolderInvalid',
+    'senderSweepRuleNotFound', 'senderSweepTrashNeedsAge'),
+  // A consent that adds access; the plain sign-in (banner, transfer) never raises it.
+  ...owned([...settings('PermissionHint', 'ApiServerRules', 'GoogleConnections'), 'src/components/onboarding/AlsoConnectStep.vue',
+    'src/views/CalendarView.vue', 'src/stores/contactCards.ts'], 'oauthRefreshTokenMissing'),
+  ...owned(settings('AccountTransfer'), 'accountTransfer', 'transferSignIn'),
+  ...owned(settings('DiagnosticsPane'), 'logsFolderUnavailable'),
+  ...owned(settings('InlineImageBackfill'), 'inlineBackfillAlreadyRunning'),
+  ...owned(settings('PluginManager'), 'pluginPermissionPersistenceFailed', 'pluginsFolderUnavailable'),
   'backend.errors.webhookEventInvalid': 'src/components/settings/WebhooksEditor.vue',
   'backend.errors.webhookFilterInvalid': 'src/components/settings/WebhooksEditor.vue',
   'backend.errors.webhookNameInvalid': 'src/components/settings/WebhooksEditor.vue',
@@ -103,6 +172,12 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.webhookTestTimeout': 'src/components/settings/WebhooksEditor.vue',
   'backend.errors.webhookUrlInvalid': 'src/components/settings/WebhooksEditor.vue',
 };
+
+/** @type {Map<string, string[]>} */
+const KEYS_BY_OWNER = new Map();
+for (const [key, owners] of Object.entries(LAZY_COMMAND_KEYS)) {
+  for (const owner of [owners].flat()) KEYS_BY_OWNER.set(owner, [...(KEYS_BY_OWNER.get(owner) ?? []), key]);
+}
 
 /**
  * Call sites whose key has no literal head. Each needs an explicit home:
@@ -171,9 +246,7 @@ export function moduleKeys(file, index) {
     ? [...messageKeys([file])].flatMap((key) => index.expand(key, false))
     : keyMentions(file, index);
   const keys = [...mentioned].filter((key) => !(key in LAZY_COMMAND_KEYS));
-  for (const [key, owner] of Object.entries(LAZY_COMMAND_KEYS)) {
-    if (relative === owner && index.has(key)) keys.push(key);
-  }
+  for (const key of KEYS_BY_OWNER.get(relative) ?? []) if (index.has(key)) keys.push(key);
   return keys;
 }
 

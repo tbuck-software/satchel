@@ -3,7 +3,7 @@
 /// Marks a definition derived from the tz database, so a later edit may trust it.
 pub(crate) const GENERATED_MARK: &str = "X-SATCHEL-GENERATED";
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::{OffsetComponents, OffsetName, Tz};
 
 const DAY_NAMES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
@@ -204,6 +204,175 @@ pub(crate) fn vtimezone_lines(
     lines
 }
 
+/// One STANDARD or DAYLIGHT part of a resource's VTIMEZONE.
+#[derive(Default)]
+struct Part {
+    start: Option<NaiveDateTime>,
+    from: Option<i32>,
+    to: Option<i32>,
+    rule: Option<String>,
+    dates: Vec<NaiveDateTime>,
+}
+
+fn wall(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text.trim().trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()
+}
+
+fn offset_seconds(text: &str) -> Option<i32> {
+    let text = text.trim();
+    let sign = match text.chars().next()? {
+        '+' => 1,
+        '-' => -1,
+        _ => return None,
+    };
+    let digits = text.get(1..)?;
+    let at = |from: usize| digits.get(from..from + 2)?.parse::<i32>().ok();
+    Some(sign * (at(0)? * 3600 + at(2)? * 60 + at(4).unwrap_or(0)))
+}
+
+impl Part {
+    /// The onset a yearly rule gives `year`; `None` for a rule not followed.
+    fn onset_in(&self, year: i32) -> Option<Option<NaiveDateTime>> {
+        let start = self.start?;
+        let rule = self.rule.as_deref()?;
+        let value = |name: &str| {
+            rule.split(';')
+                .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+        };
+        if value("FREQ")? != "YEARLY" {
+            return None;
+        }
+        let month: u32 = value("BYMONTH")?.parse().ok()?;
+        let day = value("BYDAY")?;
+        // Two letters of weekday; anything else (non-ASCII included) is no rule.
+        let cut = day
+            .len()
+            .checked_sub(2)
+            .filter(|at| day.is_char_boundary(*at))?;
+        let (ordinal, weekday) = day.split_at(cut);
+        let ordinal: i32 = ordinal.parse().ok()?;
+        let weekday = DAY_NAMES.iter().position(|name| *name == weekday)?;
+        let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+        let matching: Vec<NaiveDate> = (0..i64::from(days_in_month(first)))
+            .map(|offset| first + Duration::days(offset))
+            .filter(|date| date.weekday().num_days_from_monday() as usize == weekday)
+            .collect();
+        let date = if ordinal > 0 {
+            matching.get(ordinal as usize - 1)
+        } else {
+            matching
+                .len()
+                .checked_sub(ordinal.unsigned_abs() as usize)
+                .and_then(|at| matching.get(at))
+        }?;
+        let onset = date.and_time(start.time());
+        let until = value("UNTIL").and_then(wall);
+        Some((onset >= start && until.is_none_or(|until| onset <= until)).then_some(onset))
+    }
+}
+
+/// The parts of the VTIMEZONE named `tzid` and whether Satchel wrote it;
+/// `None` when the resource has none. `lines` are unfolded.
+fn definition(lines: &[String], tzid: &str) -> Option<(bool, Vec<Part>)> {
+    let mut inside = false;
+    let (mut named, mut generated) = (false, false);
+    let mut parts: Vec<Part> = Vec::new();
+    for line in lines {
+        let line = line.trim_end();
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
+        let name = name.to_ascii_uppercase();
+        match (name.as_str(), value) {
+            ("BEGIN", "VTIMEZONE") => {
+                (inside, named, generated) = (true, false, false);
+                parts.clear();
+            }
+            ("END", "VTIMEZONE") if named => return Some((generated, parts)),
+            ("END", "VTIMEZONE") => inside = false,
+            ("TZID", own) if inside => named = own == tzid,
+            (GENERATED_MARK, _) if inside => generated = true,
+            ("BEGIN", "STANDARD" | "DAYLIGHT") if inside => parts.push(Part::default()),
+            _ if inside => {
+                let Some(part) = parts.last_mut() else {
+                    continue;
+                };
+                match name.split(';').next().unwrap_or_default() {
+                    "DTSTART" => part.start = wall(value),
+                    "TZOFFSETFROM" => part.from = offset_seconds(value),
+                    "TZOFFSETTO" => part.to = offset_seconds(value),
+                    "RRULE" => part.rule = Some(value.to_string()),
+                    "RDATE" => part.dates.extend(value.split(',').filter_map(wall)),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The offset the parts give the wall clock time `at`.
+fn defined_offset(parts: &[Part], at: NaiveDateTime) -> Option<i32> {
+    let mut latest: Option<(NaiveDateTime, i32)> = None;
+    for part in parts {
+        let mut onsets: Vec<NaiveDateTime> = part.dates.clone();
+        onsets.push(part.start?);
+        if part.rule.is_some() {
+            for year in [at.year() - 1, at.year()] {
+                onsets.extend(part.onset_in(year)?);
+            }
+        }
+        for onset in onsets.into_iter().filter(|onset| *onset <= at) {
+            if latest.is_none_or(|(own, _)| onset > own) {
+                latest = Some((onset, part.to?));
+            }
+        }
+    }
+    match latest {
+        Some((_, offset)) => Some(offset),
+        None => parts.iter().min_by_key(|part| part.start)?.from,
+    }
+}
+
+/// Days a definition is checked over, at most: a longer window is not verified.
+const MAX_CHECKED_DAYS: i64 = 20_000;
+
+/// Whether the resource's own definition of `tzid` gives every occurrence in
+/// `from`..`to` the offset the tz database's `zone` gives it. A split computes
+/// with the latter. `times` are the wall clock times the series and its
+/// exceptions use; each is tried on each day, so a transition that moves an
+/// occurrence is never stepped over. A definition that cannot be followed, or a
+/// window too long to check, does not agree.
+pub(crate) fn agrees(
+    lines: &[String],
+    tzid: &str,
+    zone: Tz,
+    window: (DateTime<Utc>, DateTime<Utc>),
+    times: &[chrono::NaiveTime],
+) -> bool {
+    let Some((generated, parts)) = definition(lines, tzid) else {
+        return true;
+    };
+    if generated {
+        return true;
+    }
+    let first = window.0.with_timezone(&zone).date_naive() - Duration::days(1);
+    let last = window.1.with_timezone(&zone).date_naive() + Duration::days(1);
+    if last.signed_duration_since(first).num_days() > MAX_CHECKED_DAYS {
+        return false;
+    }
+    first.iter_days().take_while(|day| *day <= last).all(|day| {
+        times.iter().all(|time| {
+            let local = day.and_time(*time);
+            // A wall time that does not exist that day has no occurrence.
+            let Some(there) = zone.from_local_datetime(&local).earliest() else {
+                return true;
+            };
+            let known = (local - there.naive_utc()).num_seconds() as i32;
+            defined_offset(&parts, local) == Some(known)
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +451,118 @@ mod tests {
         let dates: Vec<&String> = parts.iter().skip(1).map(|part| &part.3).collect();
         assert!(dates.iter().any(|date| date.starts_with("2026")));
         assert!(dates.iter().any(|date| date.starts_with("2027")));
+    }
+
+    /// Berlin as a client other than Satchel writes it; the hour of the
+    /// change back to winter time is a parameter.
+    fn foreign_berlin(winter_hour: &str) -> Vec<String> {
+        [
+            "BEGIN:VTIMEZONE".to_string(),
+            "TZID:Europe/Berlin".into(),
+            "BEGIN:DAYLIGHT".into(),
+            "DTSTART:19700329T020000".into(),
+            "TZOFFSETFROM:+0100".into(),
+            "TZOFFSETTO:+0200".into(),
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU".into(),
+            "END:DAYLIGHT".into(),
+            "BEGIN:STANDARD".into(),
+            format!("DTSTART:19701025T{winter_hour}0000"),
+            "TZOFFSETFROM:+0200".into(),
+            "TZOFFSETTO:+0100".into(),
+            "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU".into(),
+            "END:STANDARD".into(),
+            "END:VTIMEZONE".into(),
+        ]
+        .to_vec()
+    }
+
+    fn window(from: &str, to: &str) -> (DateTime<Utc>, DateTime<Utc>) {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        (at(from), at(to))
+    }
+
+    fn at_time(hour: u32, minute: u32) -> chrono::NaiveTime {
+        chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
+    }
+
+    #[test]
+    fn a_foreign_definition_that_matches_the_database_agrees() {
+        let lines = foreign_berlin("03");
+        let window = window("2026-03-01T00:00:00Z", "2028-03-01T00:00:00Z");
+        let times = [at_time(9, 0), at_time(2, 30), at_time(3, 30)];
+        assert!(agrees(
+            &lines,
+            "Europe/Berlin",
+            chrono_tz::Europe::Berlin,
+            window,
+            &times
+        ));
+    }
+
+    #[test]
+    fn a_definition_is_judged_by_the_times_the_series_uses() {
+        // The change back is a hour early: only a time on that night shows it.
+        let lines = foreign_berlin("02");
+        let window = window("2026-03-01T00:00:00Z", "2028-03-01T00:00:00Z");
+        let berlin = chrono_tz::Europe::Berlin;
+        assert!(agrees(
+            &lines,
+            "Europe/Berlin",
+            berlin,
+            window,
+            &[at_time(9, 0)]
+        ));
+        assert!(!agrees(
+            &lines,
+            "Europe/Berlin",
+            berlin,
+            window,
+            &[at_time(2, 30)]
+        ));
+    }
+
+    #[test]
+    fn a_definition_that_cannot_be_followed_or_checked_does_not_agree() {
+        let window_short = window("2026-03-01T00:00:00Z", "2027-03-01T00:00:00Z");
+        let berlin = chrono_tz::Europe::Berlin;
+        let monthly: Vec<String> = foreign_berlin("03")
+            .into_iter()
+            .map(|line| line.replace("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "FREQ=MONTHLY"))
+            .collect();
+        assert!(!agrees(
+            &monthly,
+            "Europe/Berlin",
+            berlin,
+            window_short,
+            &[at_time(9, 0)]
+        ));
+        let long = window("1950-01-01T00:00:00Z", "2026-03-01T00:00:00Z");
+        assert!(!agrees(
+            &foreign_berlin("03"),
+            "Europe/Berlin",
+            berlin,
+            long,
+            &[at_time(9, 0)]
+        ));
+    }
+
+    #[test]
+    fn a_malformed_day_rule_is_no_rule_and_no_panic() {
+        let odd: Vec<String> = foreign_berlin("03")
+            .into_iter()
+            .map(|line| line.replace("BYDAY=-1SU", "BYDAY=1ÄÄ"))
+            .collect();
+        let window = window("2026-03-01T00:00:00Z", "2027-03-01T00:00:00Z");
+        assert!(!agrees(
+            &odd,
+            "Europe/Berlin",
+            chrono_tz::Europe::Berlin,
+            window,
+            &[at_time(9, 0)]
+        ));
     }
 }

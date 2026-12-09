@@ -19,7 +19,6 @@
         "unavailable": "Not available"
       },
       "attachment": {
-        "attachment": "Attachment",
         "chooseFile": "Choose a file",
         "dropHere": "Drop attachments here or",
         "executableTitle": "Run this attachment?",
@@ -169,9 +168,7 @@
         "rateLimited": "Your mail provider is throttling requests right now.",
         "rateLimitedRetry": "Your mail provider is throttling requests — try again in about a minute. | Your mail provider is throttling requests — try again in about {count} minutes.",
         "reloadImages": "Load again",
-        "showSource": "Show source",
-        "source": "Source",
-        "sourceTitle": "Show the headers and raw data of this message"
+        "showSource": "Show source"
       },
       "pgp": {
         "decryptFailed": "The encrypted message could not be processed.",
@@ -185,7 +182,6 @@
         "noKey": "Protected message",
         "noKeyDescription": "No matching private key found. Import the key this message was encrypted for in Settings → OpenPGP. A newly generated key cannot decrypt this message.",
         "passphraseLabel": "PGP passphrase",
-        "passphrasePrompt": "PGP passphrase for this key (optional):",
         "passphraseWrong": "That passphrase does not unlock this key.",
         "recheck": "Check again",
         "shortSignatureIdentityMismatch": "Signed by {signer} ({fingerprint}), not by {from}",
@@ -265,7 +261,6 @@
         "importCert": "Import certificate",
         "messageFailed": "The S/MIME message could not be processed.",
         "passphraseLabel": "S/MIME passphrase",
-        "passphrasePrompt": "S/MIME certificate passphrase (optional):",
         "shortDecrypted": "S/MIME encrypted",
         "shortSignature": "Signature valid",
         "shortSignatureDetected": "S/MIME signature detected",
@@ -282,7 +277,6 @@
         "signatureValid": "S/MIME signature valid",
         "signatureValidDescription": "The signature of this message is valid.",
         "signedBy": "Signed by {name}.",
-        "signerLabel": "Signed by",
         "unknownSigner": "an unknown signer",
         "unlock": "Unlock",
         "unlockFailed": "S/MIME unlock failed. Check the passphrase and try again.",
@@ -298,7 +292,6 @@
         "desktopOnly": "The source is only available in the desktop app.",
         "dialogLabel": "Message source",
         "empty": "No source data is available for this message.",
-        "loadFailed": "The source could not be loaded.",
         "providerUnsupported": "This provider cannot supply the original message. Stored headers and decoded bodies are shown when available.",
         "remoteUnavailable": "The original message could not be fetched from the provider. Stored headers and decoded bodies are shown instead.",
         "tabHeaders": "Headers",
@@ -398,7 +391,6 @@
         "unavailable": "Nicht verfügbar"
       },
       "attachment": {
-        "attachment": "Anhang",
         "chooseFile": "Datei wählen",
         "dropHere": "Anhänge hier ablegen oder",
         "executableTitle": "Diesen Anhang ausführen?",
@@ -548,9 +540,7 @@
         "rateLimited": "Der Mailanbieter drosselt gerade die Abrufe.",
         "rateLimitedRetry": "Der Mailanbieter drosselt gerade die Abrufe — frühestens in einer Minute wieder möglich. | Der Mailanbieter drosselt gerade die Abrufe — frühestens in {count} Minuten wieder möglich.",
         "reloadImages": "Erneut laden",
-        "showSource": "Quelltext anzeigen",
-        "source": "Quelltext",
-        "sourceTitle": "Kopfzeilen und Rohdaten dieser Nachricht anzeigen"
+        "showSource": "Quelltext anzeigen"
       },
       "pgp": {
         "decryptFailed": "Die verschlüsselte Nachricht konnte nicht verarbeitet werden.",
@@ -564,7 +554,6 @@
         "noKey": "Geschützte Nachricht",
         "noKeyDescription": "Kein passender privater Schlüssel gefunden. Importiere unter Einstellungen → OpenPGP den Schlüssel, für den diese Nachricht verschlüsselt wurde. Ein neu erzeugter Schlüssel kann diese Nachricht nicht entschlüsseln.",
         "passphraseLabel": "PGP-Passphrase",
-        "passphrasePrompt": "Passphrase für diesen PGP-Schlüssel (optional):",
         "passphraseWrong": "Diese Passphrase entsperrt den Schlüssel nicht.",
         "recheck": "Erneut prüfen",
         "shortSignatureIdentityMismatch": "Signiert von {signer} ({fingerprint}), nicht von {from}",
@@ -644,7 +633,6 @@
         "importCert": "Zertifikat importieren",
         "messageFailed": "Die S/MIME Nachricht konnte nicht verarbeitet werden.",
         "passphraseLabel": "S/MIME-Passphrase",
-        "passphrasePrompt": "Passphrase für das S/MIME-Zertifikat (optional):",
         "shortDecrypted": "S/MIME-verschlüsselt",
         "shortSignature": "Signatur gültig",
         "shortSignatureDetected": "S/MIME-Signatur erkannt",
@@ -661,7 +649,6 @@
         "signatureValid": "S/MIME Signatur gültig",
         "signatureValidDescription": "Die Signatur dieser Nachricht ist gültig.",
         "signedBy": "Signiert von {name}.",
-        "signerLabel": "Signiert von",
         "unknownSigner": "einem unbekannten Unterzeichner",
         "unlock": "Entsperren",
         "unlockFailed": "S/MIME-Entsperren fehlgeschlagen. Passphrase prüfen und erneut versuchen.",
@@ -677,7 +664,6 @@
         "desktopOnly": "Der Quelltext ist nur in der Desktop-App verfügbar.",
         "dialogLabel": "Quelltext der Nachricht",
         "empty": "Für diese Nachricht sind keine Quelldaten verfügbar.",
-        "loadFailed": "Quelltext konnte nicht geladen werden.",
         "providerUnsupported": "Dieser Provider kann die ursprüngliche Nachricht nicht liefern. Gespeicherte Kopfzeilen und dekodierte Inhalte werden angezeigt, soweit vorhanden.",
         "remoteUnavailable": "Die ursprüngliche Nachricht konnte nicht vom Provider geladen werden. Stattdessen werden gespeicherte Kopfzeilen und dekodierte Inhalte angezeigt.",
         "tabHeaders": "Kopfzeilen",

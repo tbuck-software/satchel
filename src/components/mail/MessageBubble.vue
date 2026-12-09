@@ -45,7 +45,7 @@ import { isKnownInviteBoilerplate } from '@/utils/inviteText';
 import { detectSenderSpoofing } from '@/utils/senderSpoofing';
 import { formatMessageTimestamp } from '@/utils/listTime';
 import { formatMessageHeaderTime } from '@/utils/messageHeaderTime';
-import { isSmimeSignatureAttachment, listedAttachments } from '@/utils/messageAttachments';
+import { isSmimeSignatureAttachment, shownAttachments } from '@/utils/messageAttachments';
 import { summarizeAuthentication } from '@/utils/messageAuthentication';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { useMessageSecurityActions } from '@/composables/useMessageSecurityActions';
@@ -240,22 +240,7 @@ const visibleBodyText = computed(() => {
   return props.message.bodyText;
 });
 
-const visibleAttachments = computed(() => {
-  const seen = new Set<string>();
-  return listedAttachments(props.message).filter((attachment) => {
-    const key = [
-      attachment.filename.trim().toLowerCase(),
-      attachment.contentType.trim().toLowerCase(),
-      attachment.size ?? 0,
-      attachment.contentId ?? '',
-    ].join('\u0000');
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
-});
+const visibleAttachments = computed(() => shownAttachments(props.message));
 
 /*
  * One rhythm on the desktop: the same step above and below a message, so the

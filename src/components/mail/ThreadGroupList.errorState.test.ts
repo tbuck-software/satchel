@@ -19,7 +19,6 @@ function thread(): Thread {
     workflowState: 'inbox',
     priority: 1,
     mailboxNames: ['INBOX'],
-    tags: [],
   } as Thread;
 }
 

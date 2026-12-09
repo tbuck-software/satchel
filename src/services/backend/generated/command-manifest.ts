@@ -211,6 +211,17 @@ export default {
                 }
             }
         },
+        "calendar_reminder_limit": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "cancel_follow_up": {
             "kind": "object",
             "fields": {
@@ -240,6 +251,17 @@ export default {
         "cancel_pending_restore": {
             "kind": "object",
             "fields": {}
+        },
+        "cancel_server_search": {
+            "kind": "object",
+            "fields": {
+                "searchId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
         },
         "check_app_update": {
             "kind": "object",
@@ -351,6 +373,38 @@ export default {
                 }
             }
         },
+        "confirm_calendar_reminder_shown": {
+            "kind": "object",
+            "fields": {
+                "reminders": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "app::commands::calendar_reminders::ShownReminder"
+                        }
+                    }
+                }
+            }
+        },
+        "confirm_server_forward": {
+            "kind": "object",
+            "fields": {
+                "forward": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "ruleId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "consume_pending_mobile_notification": {
             "kind": "object",
             "fields": {}
@@ -401,6 +455,23 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::calendar::CalendarEventInput"
+                    }
+                }
+            }
+        },
+        "create_contact_group": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "name": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -540,6 +611,23 @@ export default {
             "kind": "object",
             "fields": {
                 "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "delete_contact_group": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "resourceName": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -785,6 +873,31 @@ export default {
                 }
             }
         },
+        "discard_certificate_setup": {
+            "kind": "object",
+            "fields": {
+                "setupId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "discard_chat_reply_drafts": {
+            "kind": "object",
+            "fields": {
+                "ids": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "discard_failed_sync_action": {
             "kind": "object",
             "fields": {
@@ -825,10 +938,41 @@ export default {
                 }
             }
         },
+        "dismiss_calendar_series_split": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "dismiss_mobile_notifications": {
             "kind": "object",
             "fields": {
                 "threadIds": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
+        "dismiss_permission_hint": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "purposes": {
                     "required": true,
                     "shape": {
                         "kind": "array",
@@ -851,6 +995,24 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::attachments::DownloadAttachmentInput"
+                    }
+                }
+            }
+        },
+        "download_attachment_within": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::attachments::DownloadAttachmentInput"
+                    }
+                },
+                "maxRemoteBytes": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -908,6 +1070,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "includeCorrespondents": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "path": {
@@ -1026,6 +1197,23 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::availability::FreeSlotsInput"
+                    }
+                }
+            }
+        },
+        "finish_permission_step": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "state": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -1401,6 +1589,17 @@ export default {
                 }
             }
         },
+        "list_calendar_series_splits": {
+            "kind": "object",
+            "fields": {
+                "includeDismissed": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "list_calendar_sources": {
             "kind": "object",
             "fields": {
@@ -1416,6 +1615,10 @@ export default {
             }
         },
         "list_certificate_exceptions": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_certificate_pins": {
             "kind": "object",
             "fields": {}
         },
@@ -1436,6 +1639,10 @@ export default {
             "fields": {}
         },
         "list_contact_destinations": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_contact_groups": {
             "kind": "object",
             "fields": {}
         },
@@ -1886,6 +2093,42 @@ export default {
                 }
             }
         },
+        "notification_permission_status": {
+            "kind": "object",
+            "fields": {}
+        },
+        "notification_reply_target": {
+            "kind": "object",
+            "fields": {
+                "chat": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "messageId": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "text": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "threadId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "oauth_status": {
             "kind": "object",
             "fields": {
@@ -1964,6 +2207,10 @@ export default {
                 }
             }
         },
+        "open_notification_settings": {
+            "kind": "object",
+            "fields": {}
+        },
         "open_plugins_folder": {
             "kind": "object",
             "fields": {}
@@ -1991,6 +2238,10 @@ export default {
             }
         },
         "pending_crash_reports": {
+            "kind": "object",
+            "fields": {}
+        },
+        "pending_permission_step": {
             "kind": "object",
             "fields": {}
         },
@@ -2024,6 +2275,15 @@ export default {
         "preview_feed": {
             "kind": "object",
             "fields": {
+                "localNetworkOrigin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "url": {
                     "required": true,
                     "shape": {
@@ -2152,6 +2412,35 @@ export default {
                 }
             }
         },
+        "remove_certificate_pin": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "port": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "protocol": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "remove_topic_item": {
             "kind": "object",
             "fields": {
@@ -2160,6 +2449,38 @@ export default {
                     "shape": {
                         "kind": "ref",
                         "name": "app::commands::topics::RemoveTopicItemInput"
+                    }
+                }
+            }
+        },
+        "rename_contact_group": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "baseEtag": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "name": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "resourceName": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -2327,6 +2648,15 @@ export default {
         "restore_backup": {
             "kind": "object",
             "fields": {
+                "adoptBackupKey": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "document": {
                     "required": false,
                     "shape": {
@@ -3029,6 +3359,17 @@ export default {
                 }
             }
         },
+        "stop_calendar_series_split": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "stop_inline_image_backfill": {
             "kind": "object",
             "fields": {}
@@ -3126,6 +3467,10 @@ export default {
                     }
                 }
             }
+        },
+        "take_calendar_split_notices": {
+            "kind": "object",
+            "fields": {}
         },
         "take_pending_notification_thread": {
             "kind": "object",
@@ -3254,6 +3599,18 @@ export default {
                 }
             }
         },
+        "trust_local_certificate": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::tls_exceptions::LocalCertificateInput"
+                    }
+                }
+            }
+        },
         "unblock_sender": {
             "kind": "object",
             "fields": {
@@ -3261,6 +3618,18 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "undo_certificate_pin": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::tls_exceptions::LocalCertificateInput"
                     }
                 }
             }
@@ -3635,6 +4004,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -4094,6 +4472,29 @@ export default {
                 }
             }
         },
+        "app::commands::calendar_reminders::ShownReminder": {
+            "kind": "object",
+            "fields": {
+                "log_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "minutes": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "occurrence_at": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "app::commands::categories::SetSenderPreferenceInput": {
             "kind": "object",
             "fields": {
@@ -4191,6 +4592,15 @@ export default {
             "kind": "object",
             "fields": {
                 "account_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "base_etag": {
                     "required": false,
                     "shape": {
                         "kind": "optional",
@@ -4668,6 +5078,15 @@ export default {
         "app::commands::oauth::AbortOAuthInput": {
             "kind": "object",
             "fields": {
+                "error": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "state": {
                     "required": true,
                     "shape": {
@@ -4722,6 +5141,18 @@ export default {
                         }
                     }
                 },
+                "offered": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
+                        }
+                    }
+                },
                 "provider": {
                     "required": true,
                     "shape": {
@@ -4729,6 +5160,27 @@ export default {
                     }
                 },
                 "purpose": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "purposes": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "value"
+                            }
+                        }
+                    }
+                },
+                "wizard_step": {
                     "required": false,
                     "shape": {
                         "kind": "optional",
@@ -4775,6 +5227,15 @@ export default {
                     }
                 },
                 "protocol": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "setup_id": {
                     "required": false,
                     "shape": {
                         "kind": "optional",
@@ -5338,6 +5799,12 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "search_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
                 }
             }
         },
@@ -5702,6 +6169,15 @@ export default {
                         "kind": "value"
                     }
                 },
+                "local_network_origin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "name": {
                     "required": true,
                     "shape": {
@@ -5742,6 +6218,15 @@ export default {
         "app::commands::sources::UpdateSourceInput": {
             "kind": "object",
             "fields": {
+                "allow_local_network": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "color": {
                     "required": false,
                     "shape": {
@@ -5764,6 +6249,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "local_network_origin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "name": {
@@ -5837,6 +6331,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -6288,6 +6791,59 @@ export default {
                 }
             }
         },
+        "app::commands::tls_exceptions::LocalCertificateInput": {
+            "kind": "object",
+            "fields": {
+                "account_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "fingerprint": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "port": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "protocol": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "refusal_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "app::commands::tls_exceptions::TrustExpiredCertificateInput": {
             "kind": "object",
             "fields": {
@@ -6696,6 +7252,12 @@ export default {
                         "kind": "value"
                     }
                 },
+                "notification_calendar_channel_name": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notification_channel_description": {
                     "required": false,
                     "shape": {
@@ -6738,6 +7300,12 @@ export default {
                         "kind": "value"
                     }
                 },
+                "notification_reply_chat_draft_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notification_reply_draft_message": {
                     "required": false,
                     "shape": {
@@ -6775,6 +7343,30 @@ export default {
                     }
                 },
                 "notification_reply_subject_fallback": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_undo": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_undone_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_unknown_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_unknown_title": {
                     "required": false,
                     "shape": {
                         "kind": "value"
@@ -7319,6 +7911,15 @@ export default {
                     "required": false,
                     "shape": {
                         "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "groups": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
                         "item": {
                             "kind": "value"
                         }

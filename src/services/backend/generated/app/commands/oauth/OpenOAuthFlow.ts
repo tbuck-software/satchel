@@ -9,4 +9,8 @@ export type OpenOAuthFlow = {
     created_at: string;
     expires_at: string;
     created_account: boolean;
+    /**
+     * An optional consent, not a sign-in the wizard could resume.
+     */
+    permission_step: boolean;
 };

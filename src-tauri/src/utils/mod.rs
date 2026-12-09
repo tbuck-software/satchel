@@ -5,6 +5,8 @@ pub use satchel_core::utils::*;
 pub mod build_info;
 
 #[cfg(target_os = "macos")]
+pub mod mac_app_menu;
+#[cfg(target_os = "macos")]
 pub mod mac_dock_menu;
 #[cfg(target_os = "macos")]
 pub mod mac_notify;

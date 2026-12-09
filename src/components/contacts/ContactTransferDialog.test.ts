@@ -32,6 +32,19 @@ describe('ContactTransferDialog', () => {
     expect(store.allowWriting).toHaveBeenCalledWith('g1');
   });
 
+  it('exports saved contacts unless correspondents are asked for', async () => {
+    const { store, wrapper } = render();
+    store.exportFile = vi.fn().mockResolvedValue({ count: 1 });
+    const button = wrapper.findAll('button').find((b) => b.text() === 'Export…')!;
+    await button.trigger('click');
+    await flushPromises();
+    expect(store.exportFile).toHaveBeenLastCalledWith('vcard3', 'vCard files', false);
+    await wrapper.get('[data-testid=export-scope]').setValue('all');
+    await button.trigger('click');
+    await flushPromises();
+    expect(store.exportFile).toHaveBeenLastCalledWith('vcard3', 'vCard files', true);
+  });
+
   it('reports skipped, oversized and truncated cards instead of a bare success', async () => {
     const { store, wrapper } = render();
     store.importFile = vi.fn().mockResolvedValue({ imported: 3, skipped: 1, failed: 0, oversized: 2, truncated: true });

@@ -5,6 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const backend = vi.hoisted(() => ({
   backendChooseOpenFile: vi.fn(),
   backendChooseSavePath: vi.fn(),
+  backendCreateContactGroup: vi.fn(),
+  backendDeleteContactGroup: vi.fn(),
+  backendListContactGroups: vi.fn(),
+  backendRenameContactGroup: vi.fn(),
   backendCommandsAvailable: vi.fn(() => true),
   backendSupportsNativeCommands: vi.fn(() => false),
   backendDeleteContactCard: vi.fn(),
@@ -45,6 +49,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   backend.backendListContactCards.mockResolvedValue([]);
   backend.backendListContactDestinations.mockResolvedValue([]);
+  backend.backendListContactGroups.mockResolvedValue([]);
 });
 
 describe('contact cards store', () => {
@@ -164,6 +169,6 @@ describe('contact cards store', () => {
     expect(backend.backendImportContactsVcard).toHaveBeenCalledWith('/tmp/a.vcf', 'a1');
     await store.exportFile('csv', 'CSV');
     expect(backend.backendChooseSavePath).toHaveBeenCalledWith(expect.objectContaining({ extensions: ['csv'] }));
-    expect(backend.backendExportContacts).toHaveBeenCalledWith('/tmp/out.csv', 'csv');
+    expect(backend.backendExportContacts).toHaveBeenCalledWith('/tmp/out.csv', 'csv', false);
   });
 });

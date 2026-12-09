@@ -50,11 +50,7 @@
       "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
     },
     "outbox": {
-      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit.",
-      "sendFailed": "{count} E-Mail konnte nicht gesendet werden. | {count} E-Mails konnten nicht gesendet werden."
-    },
-    "plugins": {
-      "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
+      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
     },
     "signatures": {
       "discovered": "{count} Signatur in gesendeten Nachrichten gefunden. | {count} Signaturen in gesendeten Nachrichten gefunden."
@@ -66,6 +62,7 @@
       "importing": "Ältere E-Mails {percent}",
       "more": "+{count}",
       "offline": "Offline",
+      "permissions": "Neue Rechte",
       "review": "{count} zu prüfen",
       "signIn": "Anmeldung nötig",
       "syncFailed": "Abgleich gestört",
@@ -110,15 +107,10 @@
       "accountConfigNotEncrypted": "Die gespeicherte Anmeldung dieses Kontos stammt nicht von Satchel und wird nicht verwendet. Konto entfernen und neu hinzufügen.",
       "accountConfigurationInvalid": "Die Kontokonfiguration ist ungültig.",
       "accountCredentialAccessFailed": "Auf die gespeicherten Zugangsdaten des Kontos konnte nicht zugegriffen werden. Bitte versuche es erneut.",
-      "accountHasNoPassword": "Dieses Konto meldet sich über seinen Anbieter an und hat kein Passwort, das sich ändern ließe.",
       "accountNameInvalid": "Verwende einen Namen ohne Zeilenumbrüche mit höchstens 120 Zeichen.",
       "accountNotFound": "Das Konto wurde nicht gefunden.",
-      "accountNotImap": "Dieses Konto verwendet kein IMAP.",
-      "accountPasswordRequired": "Gib das Kontopasswort ein.",
-      "accountPasswordUnavailable": "Für dieses Konto ist kein wiederverwendbares Passwort gespeichert.",
       "accountPersistenceFailed": "Kontodaten sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "accountSyncFailed": "Die Synchronisierung für {account} ist fehlgeschlagen: {message}",
-      "accountTransfer": "Die Übertragung ist fehlgeschlagen. Prüfe die Netzwerkverbindung und starte auf beiden Geräten mit einem neuen Code.",
       "accountVisibilityInvalid": "Wähle gültige Wochentage und ein Zeitfenster, das am selben Tag später endet.",
       "aliasPersistenceFailed": "Aliase sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "asideFolderCreatedRefreshFailed": "Der Ordner „Beiseitegelegt“ für {account} wurde angelegt, aber die Ordnerliste konnte noch nicht aktualisiert werden: {message}",
@@ -130,15 +122,6 @@
       "attachmentNotBase64": "\"{filename}\" ließ sich nicht anhängen: Die Daten sind beschädigt. Den Anhang entfernen und die Datei erneut hinzufügen.",
       "attachmentPayloadMissing": "Der Anhang ließ sich nicht lesen: Satchel hat weder seinen Inhalt noch einen Pfad dorthin bekommen.",
       "attachmentTypeNotConfirmed": "Satchel weiß nicht, womit \"{filename}\" geöffnet wird, und übergibt es ohne deine Bestätigung nicht an das Betriebssystem.",
-      "availabilityDurationInvalid": "Wähle eine Termindauer zwischen 5 Minuten und 24 Stunden.",
-      "availabilityRangeInvalid": "Dieser Zeitraum lässt sich nicht auf freie Zeit prüfen.",
-      "availabilityTimeZoneInvalid": "Die Zeitzone dieses Geräts kennt Satchel nicht.",
-      "availabilityWorkingHoursInvalid": "Arbeitszeiten brauchen einen Beginn vor dem Ende und mindestens einen Arbeitstag.",
-      "backupPassphraseOrAcknowledgementRequired": "Setze eine Passphrase für den Master-Key oder bestätige, dass der Sicherungsordner ihn ungeschützt enthalten darf.",
-      "backupPassphraseRejected": "Diese Passphrase öffnet den Master-Key dieser Sicherung nicht.",
-      "backupPassphraseRequired": "Der Master-Key dieser Sicherung ist umschlossen. Gib die Passphrase ein, mit der sie erstellt wurde.",
-      "backupPassphraseTooShort": "Verwende mindestens 12 Zeichen für die Sicherungs-Passphrase.",
-      "backupPublicationFailed": "Die Sicherung konnte nicht abgeschlossen werden. Vorhandene Sicherungen wurden beibehalten.",
       "blockedSenderOwnAddress": "Die eigene Adresse oder Domain lässt sich nicht blockieren.",
       "blockedSenderPatternEmpty": "Gib eine E-Mail-Adresse oder Domain zum Blockieren ein.",
       "blockedSenderPersistenceFailed": "Blockierte Absender sind momentan nicht verfügbar. Bitte versuche es erneut.",
@@ -165,7 +148,6 @@
       "chatConfirmationNeeded": "Chat geändert. Erneut senden.",
       "chatEncryptionLost": "Diese Antwort sollte verschlüsselt rausgehen und kann es nicht mehr. Bis das wieder geht, bleibt die Antwort im Postausgang.",
       "composeWindowUnsupported": "Ein eigenes Schreibfenster gibt es nur auf dem Desktop.",
-      "connectionSecurityCheckFailed": "Der Server hat diese Verbindungssicherheit nicht akzeptiert. Es wurde nichts geändert.",
       "contactAccountUnsupported": "Dieses Konto hat kein Adressbuch, in das Satchel schreiben kann.",
       "contactAddressBookReadOnly": "Dieses Adressbuch ist schreibgeschützt.",
       "contactAvatarFallbackSyncFailed": "Ersatz-Kontaktbilder konnten nicht synchronisiert werden.",
@@ -195,15 +177,15 @@
       "exportAttachmentListUnavailable": "Für eine Nachricht fehlen lokale Angaben zu ihren Anhängen. Gleiche die Nachricht ab und versuche den Export erneut.",
       "exportAttachmentMetadataInvalid": "Die Anhangsdaten eines gespeicherten Entwurfs sind beschädigt. Öffne den Entwurf erneut und hänge die Dateien noch einmal an.",
       "exportAttachmentUnavailable": "\"{filename}\" kann nicht exportiert werden, weil die lokale Kopie fehlt oder nicht verifiziert werden kann. Lade den Anhang herunter und versuche es erneut.",
-      "exportMailboxChanged": "Während des Exports wurden Nachrichten entfernt oder ersetzt, deshalb wurde nichts gespeichert. Starte den Export erneut.",
       "exportOriginalUnavailable": "\"{subject}\" kann nicht exportiert werden, weil die vollständige Originalnachricht nicht verfügbar ist. Verbinde das Konto und versuche es erneut. Es wird keine unvollständige Nachricht exportiert.",
       "feedFetchFailed": "Der Feed konnte nicht abgerufen werden.",
       "feedHttpStatus": "Der Feed-Server antwortete mit HTTP {status}.",
+      "feedLocalNetworkRequired": "Erlaube erst das lokale Netzwerk für diesen Feed.",
       "feedLookupFailed": "Der Hostname des Feeds ließ sich nicht auflösen.",
       "feedNotAFeed": "Diese Adresse liefert keinen RSS- oder Atom-Feed.",
       "feedRedirectRejected": "Der Feed leitete auf eine nicht erlaubte Adresse oder zu oft weiter.",
       "feedStorageFailed": "Artikel konnten nicht gespeichert werden. Satchel versucht es bei der nächsten Prüfung erneut.",
-      "feedTargetRejected": "Diese Feed-Adresse ist nicht erlaubt. Verwende eine öffentliche http- oder https-Adresse.",
+      "feedTargetRejected": "Diese Feed-Adresse ist nicht erlaubt.",
       "feedTimedOut": "Der Feed hat zu lange nicht geantwortet.",
       "feedTooLarge": "Der Feed ist zu groß.",
       "folderAccountMismatch": "Wähle einen Ordner desselben Kontos.",
@@ -223,11 +205,9 @@
       "googleCalendarSyncFailed": "Google Calendar für {account} konnte nicht synchronisiert werden.",
       "groupwareCalendarSyncFailed": "Kalender für {account} konnten nicht synchronisiert werden.",
       "groupwareContactSyncFailed": "Kontakte für {account} konnten nicht synchronisiert werden.",
-      "groupwareCredentialsRejected": "Kein CalDAV- oder CardDAV-Dienst hat die gespeicherten Zugangsdaten akzeptiert.",
+      "groupwareLocalMailServer": "Der Mailserver dieses Kontos läuft auf diesem Computer. Satchel rät deshalb keinen Kalender- oder Kontakte-Server und sendet das Passwort nirgendwo anders hin. Trage die CalDAV- oder CardDAV-Adresse selbst ein.",
       "groupwareSyncFailed": "Groupware für {account} konnte nicht synchronisiert werden.",
       "groupwareTaskSyncFailed": "Aufgaben für {account} konnten nicht synchronisiert werden.",
-      "imapConnectionFailed": "Es konnte keine sichere IMAP-Verbindung hergestellt werden. Letzter Versuch: {reason}. Du kannst den Server unter \"Erweitert\" von Hand eintragen.",
-      "imapCredentialsRejected": "Keine sichere IMAP-Konfiguration hat diese Zugangsdaten akzeptiert. Prüfe den Benutzernamen oder trage den Server von Hand ein.",
       "imapDeleteRefused": "Der Server hat das Löschen dieser Nachrichten abgelehnt. Prüfe den Ordner vor einem erneuten Versuch in Webmail.",
       "imapDraftDeleteUnverified": "Satchel konnte den Entwurf auf dem Server nicht zuordnen. Prüfe die Entwürfe in Webmail.",
       "imapDraftSyncNeedsReview": "Dein Entwurf ist auf diesem Gerät gespeichert. Prüfe die Entwürfe in Webmail und lösche ältere Kopien vor einem erneuten Versuch.",
@@ -240,21 +220,18 @@
       "imapMoveCopyNeedsReview": "Der Server hat die Nachrichten eventuell kopiert. Prüfe vor dem nächsten Verschieben beide Ordner.",
       "imapMoveCopyRefused": "Der Server hat das Kopieren dieser Nachrichten abgelehnt. Prüfe den Zielordner in Webmail und versuche es erneut.",
       "imapMutationInvalidRef": "Die Nachrichtenkennung ist unvollständig. Synchronisiere den Ordner vor dem nächsten Versuch.",
-      "imapPresetLoginRejected": "{provider} wurde erkannt, hat die Anmeldung aber abgelehnt. Prüfe, ob IMAP freigeschaltet ist oder ein App-Passwort benötigt wird.",
       "imapSourceGenerationChanged": "Der Quellordner hat sich auf dem Server geändert, seit dieses Verschieben eingereiht wurde. Es wurde nicht ausgeführt. Synchronisiere den Ordner und verschiebe die Nachrichten erneut.",
       "imapUidExpungeUnsupported": "Dieser Server kann ausgewählte Nachrichten nicht sicher löschen. Nutze Webmail oder frage deinen Anbieter nach UIDPLUS oder IMAP4rev2.",
       "imapUidValidityChanged": "Ordner „{folder}“ wurde auf dem Server geändert. Synchronisiere ihn vor dem nächsten Versuch.",
       "imapUidValidityMissing": "Die Kennung von „{folder}“ ist unbestätigt. Synchronisiere den Ordner vor dem nächsten Versuch.",
-      "importCancelled": "Der Import wurde abgebrochen. Es wurde nichts geschrieben.",
       "importFileTooLarge": "Diese Datei ist {megabytes} MB groß. Satchel liest eine Datei dieser Art am Stück und hört bei {limit} MB auf.",
-      "inlineBackfillAlreadyRunning": "Der Abgleich der Inline-Bilder läuft bereits.",
-      "logsFolderUnavailable": "Der Log-Ordner konnte nicht geöffnet werden.",
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
       "mailMergeHeld": "Angehalten: Serienmail wurde entfernt. Verwirf diese Nachricht.",
       "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
-      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt an einen Server im Netz senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
+      "mailPinsNotLoaded": "Satchel konnte deine gepinnten Zertifikate noch nicht lesen und hat deshalb keine Verbindung zum Server auf diesem Computer aufgebaut. Es versucht es erneut.",
+      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
       "mailSecurityContradiction": "Die Verbindungseinstellungen dieses Kontos widersprechen sich (Verschlüsselung aus, aber eine Verbindungssicherheit gewählt). Öffne die Verbindungseinstellungen des Kontos und wähle eines von beiden.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
       "messageBodyProviderUnsupported": "Das Nachladen von Nachrichten wird für {provider}-Konten nicht unterstützt.",
@@ -282,9 +259,10 @@
       "oauthCredentialAccessFailed": "Auf den geschützten Anmeldestatus konnte nicht zugegriffen werden. Bitte starte erneut.",
       "oauthFlowInvalid": "Der gespeicherte Anmeldestatus ist ungültig. Bitte starte erneut.",
       "oauthFlowNotFound": "Die Anmeldung ist abgelaufen oder wurde bereits abgeschlossen. Bitte starte erneut.",
+      "oauthFlowSuperseded": "Eine neuere Anmeldung für dieses Konto hat diese ersetzt, daher wurde nichts geändert. Nutze das neueste Browserfenster.",
       "oauthIdentityMismatch": "Die angemeldete Adresse stimmt nicht mit dem ausgewählten Konto überein.",
       "oauthIdentityMissing": "Der Anbieter hat keine E-Mail-Adresse für dieses Konto zurückgegeben.",
-      "oauthMailPermissionRequired": "Der Gmail-Zugriff wurde nicht freigegeben. Bitte verbinde das Konto erneut und erlaube den Mail-Zugriff. Dein bestehendes Konto wurde nicht verändert.",
+      "oauthMailPermissionRequired": "Der Mail-Zugriff wurde nicht vollständig freigegeben. Bitte verbinde das Konto erneut und erlaube das Lesen und Senden von Mails. Dein bestehendes Konto wurde nicht verändert.",
       "oauthPersistenceFailed": "Der Anmeldestatus konnte nicht gespeichert werden. Bitte versuche es erneut.",
       "oauthProviderRequestFailed": "Der Anbieter konnte die Anmeldung nicht abschließen. Bitte versuche es erneut.",
       "oauthReloadRequired": "Die Anmeldung des Kontos hat sich währenddessen geändert. Bitte versuche es erneut.",
@@ -294,24 +272,13 @@
       "outlookCalendarAccessMissing": "Der Kalender-Zugriff für dieses Outlook-Konto ist nicht verbunden. Verbinde ihn unter Einstellungen → Kalender.",
       "outlookCalendarSyncFailed": "Der Outlook-Kalender für {account} konnte nicht synchronisiert werden.",
       "outlookEventChangedRemotely": "Dieser Termin wurde in Outlook geändert. Der Kalender wurde aktualisiert; öffne den Termin erneut und versuche es noch einmal.",
-      "passwordCheckFailed": "Die Anmeldung mit dem neuen Passwort ist fehlgeschlagen: {reason}",
       "pgpDecodeFailed": "Der entschlüsselte OpenPGP-Inhalt konnte nicht gelesen werden.",
       "pgpDecryptFailed": "Die OpenPGP-Nachricht konnte mit den entsperrten Schlüsseln nicht entschlüsselt werden.",
-      "pgpEmailInvalid": "Gib eine gültige E-Mail-Adresse für den OpenPGP-Schlüssel ein.",
       "pgpEncryptFailed": "Die Nachricht konnte nicht mit OpenPGP verschlüsselt werden.",
-      "pgpKeyBlockInvalid": "Gib einen gültigen ASCII-kodierten OpenPGP-Schlüssel ein.",
-      "pgpKeyNotForAddress": "Dieser Schlüssel kann für die Adresse nicht signieren. Er braucht eine User-ID dafür und muss signieren und verschlüsseln können.",
-      "pgpKeyNotFound": "Dieser OpenPGP-Schlüssel ist nicht mehr vorhanden.",
       "pgpMalformedMime": "Der entschlüsselte OpenPGP-Inhalt hat eine unvollständige oder fehlerhafte MIME-Struktur.",
       "pgpMalformedSigned": "Die Signaturstruktur im entschlüsselten OpenPGP-Inhalt ist unvollständig oder fehlerhaft.",
-      "pgpNameRequired": "Gib einen Namen für den OpenPGP-Schlüssel ein.",
       "pgpNestingLimit": "Der entschlüsselte OpenPGP-Inhalt enthält zu viele verschachtelte Ebenen.",
-      "pgpNoKeyBlocks": "In den importierten Daten wurden keine OpenPGP-Schlüssel gefunden.",
-      "pgpNoPrivateKeys": "Es sind keine privaten OpenPGP-Schlüssel zum Entsperren vorhanden.",
       "pgpOwnKeyMissing": "Der eigene OpenPGP-Schlüssel fehlt. Importiere oder erzeuge einen Schlüssel für dieses Konto, sonst lässt sich die Kopie im Gesendet-Ordner nicht für dich verschlüsseln.",
-      "pgpPassphraseMismatch": "Die Passphrase entsperrt den ausgewählten privaten OpenPGP-Schlüssel nicht.",
-      "pgpPassphraseRequired": "Gib die OpenPGP-Passphrase ein.",
-      "pgpPrivateKeyRequired": "Nur private OpenPGP-Schlüssel können entsperrt werden.",
       "pgpRecipientKeyMissing": "Für mindestens einen Empfänger fehlt ein aktueller OpenPGP-Verschlüsselungsschlüssel.",
       "pgpRemainingEncryption": "Der entschlüsselte OpenPGP-Inhalt enthält eine weitere verschlüsselte Ebene, die nicht geöffnet werden konnte.",
       "pgpSeveralEncryptedBlocks": "Die Nachricht enthält mehrere OpenPGP-Blöcke. Satchel entschlüsselt nur Nachrichten mit einem einzigen verschlüsselten Block.",
@@ -319,7 +286,6 @@
       "pgpSigningKeyNotForSender": "Der OpenPGP-Signaturschlüssel passt nicht mehr zur Absenderadresse. Wähle einen anderen Schlüssel und sende erneut.",
       "pgpSigningKeyUnavailable": "Der gewählte OpenPGP-Signaturschlüssel ist nicht verfügbar oder gesperrt.",
       "pgpSmimeConflict": "PGP und S/MIME können nicht in derselben Nachricht verwendet werden.",
-      "pgpStoredPassphraseRejected": "Die gespeicherte OpenPGP-Passphrase wurde abgelehnt.",
       "pgpUndecodedPart": "Der entschlüsselte OpenPGP-Inhalt enthält einen Teil, den Satchel nicht anzeigen kann.",
       "pgpVerificationFailed": "Die OpenPGP-Signatur konnte nicht geprüft werden.",
       "pluginCapabilityMissing": "Dieses Plugin führt die Funktion \"{capability}\" nicht auf, die sein Kommando braucht.",
@@ -327,11 +293,9 @@
       "pluginCommandUnknown": "Das Plugin-Kommando \"{command}\" wird von dieser App nicht vergeben.",
       "pluginDisabled": "Das Plugin \"{plugin}\" ist deaktiviert: {reason}",
       "pluginNotRegistered": "Das Plugin \"{plugin}\" ist nicht registriert.",
-      "pluginPermissionPersistenceFailed": "Plugin-Berechtigungen sind momentan nicht verfügbar. Bitte versuche es erneut.",
-      "pluginsFolderUnavailable": "Der Plugin-Ordner konnte nicht geöffnet werden.",
       "pluginsUnavailable": "Diese Satchel-Version führt keine Plugins aus.",
       "pop3CredentialsRejected": "Keine POP3-Konfiguration hat diese Zugangsdaten akzeptiert. Prüfe den Benutzernamen oder trage den Server von Hand ein.",
-      "pop3PlaintextRejected": "Dieses POP3-Konto steht auf Port 110 ohne Verschlüsselung. Satchel sendet das Passwort nicht im Klartext: stelle das Konto auf Port 995 mit TLS um.",
+      "pop3PlaintextRejected": "Dieses POP3-Konto soll sich ohne Verschlüsselung anmelden. Satchel sendet das Passwort nicht im Klartext: wähle in den Kontoeinstellungen unter Verbindungssicherheit SSL/TLS oder STARTTLS.",
       "queueActionFailed": "Die vorgemerkte Aktion ist fehlgeschlagen: {message}",
       "queueAuthentication": "Der Server akzeptiert deine Anmeldung nicht mehr. Verbinde das Konto in den Einstellungen erneut.",
       "queueFolderChanged": "Der Ordner hat sich geändert oder existiert nicht mehr. Synchronisiere die Ordner und wähle das Ziel erneut.",
@@ -345,15 +309,7 @@
       "recipientAddressInvalid": "Das ist keine gültige Empfängeradresse: {value}",
       "replyContextLoadFailed": "Der Antwortkontext konnte nicht geladen werden. Die Nachricht wurde noch nicht gesendet.",
       "replyThreadNotFound": "Die Unterhaltung für diese Antwort ist nicht mehr verfügbar.",
-      "restoreActiveKeyChanged": "Der aktive Schlüssel wurde geändert. Merke die Sicherung erneut vor.",
-      "restoreDatabaseInvalid": "Die Datenbank der Sicherung hat die Integritätsprüfung nicht bestanden.",
-      "restoreKeyMismatch": "Die Zugangsdaten der Sicherung lassen sich mit den mitgelieferten Schlüsseln nicht entschlüsseln.",
-      "restoreKeyUnavailable": "Schlüssel nicht verfügbar. Entsperre den Systemschlüsselbund und versuche es erneut.",
-      "restoreProfileLocked": "Dieses Profil ist gesperrt, weil der Schlüssel für die Zugangsdaten fehlt. Setze zuerst die gespeicherten Zugangsdaten zurück (siehe Hinweis in der Seitenleiste) und stelle dann die Sicherung wieder her.",
       "restoreRecoveryInProgress": "Die Wiederherstellung läuft. Starte die App neu, um sie abzuschließen.",
-      "restoreSchemaTooNew": "Sicherung mit Schema {backupSchema}, Satchel unterstützt {appSchema}. Aktualisiere Satchel vor der Wiederherstellung.",
-      "restoreSearchIndexInvalid": "Der Suchindex passt nicht zu den gesicherten Nachrichten. Erstelle eine neue Sicherung.",
-      "restoreStagingChanged": "Die vorgemerkte Sicherung ist unvollständig oder wurde verändert. Merke die Sicherung erneut vor.",
       "revealTargetBlocked": "Dieses Ziel kann nicht im Dateimanager geöffnet werden.",
       "rules": {
         "actionsInvalid": "Ordner oder Weiterleitungsadresse dieser Regel sind nicht erlaubt."
@@ -366,52 +322,16 @@
       "senderPreferenceEmailInvalid": "Gib eine gültige Absender-E-Mail-Adresse ein.",
       "senderPreferencePersistenceFailed": "Absenderpräferenzen sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "senderSweepAccountInvalid": "Dieses Konto lässt sich nicht aufräumen.",
-      "senderSweepActionInvalid": "Unbekannte Aufräum-Aktion.",
       "senderSweepDaysInvalid": "Wähle zwischen 0 und 3650 Tagen.",
-      "senderSweepFolderInvalid": "Wähle einen Ordner dieses Kontos.",
       "senderSweepOwnAddress": "Die eigene Adresse lässt sich nicht aufräumen.",
       "senderSweepPersistenceFailed": "Die Aufräum-Regel konnte nicht gespeichert werden.",
-      "senderSweepRuleNotFound": "Diese Regel gibt es nicht mehr.",
       "senderSweepSenderInvalid": "Das ist keine Absenderadresse.",
-      "senderSweepTrashNeedsAge": "Eine Regel, die Mails in den Papierkorb verschiebt, braucht ein Alter von mindestens einem Tag.",
       "sentCopyHeldAfterRestore": "Kopie nach Wiederherstellung oder Import angehalten. Prüfe vor dem nächsten Versuch den Ordner „Gesendet“.",
       "sentCopyUnverified": "Die Nachricht wurde gesendet, aber Satchel konnte nicht feststellen, ob ihre Kopie schon im Ordner Gesendet liegt. Satchel prüft mehrmals und hält den Eintrag dann im Postausgang zur Entscheidung an. Sende sie nicht erneut.",
       "sentMessagePersistenceFailed": "Die Nachricht wurde gesendet, aber der lokale Gesendet-Eintrag konnte nicht gespeichert werden. Sende sie nicht erneut.",
       "sentMessagePostProcessingFailed": "Die Nachricht wurde gesendet, aber die lokale Nachbereitung konnte nicht abgeschlossen werden. Sende sie nicht erneut.",
-      "serverHostAndPortRequired": "Gib Serveradresse und Port ein.",
-      "serverRules": {
-        "authFailed": "Der Filter-Server hat das Passwort des Kontos abgelehnt.",
-        "changed": "Diese Regel wurde beim Anbieter geändert, deshalb hat Satchel sie unverändert gelassen.",
-        "consentNeeded": "Ein anderes Filterskript ist aktiv. Entscheide unter Einstellungen → Konten → Server-Regeln.",
-        "gmailMatchingUnconfirmed": "Bestätige zuerst, wie Gmail Absender für dieses Konto abgleicht, bevor du Server-Regeln einschaltest.",
-        "includeUnavailable": "Dieser Server kann keine zwei Skripte nebeneinander ausführen.",
-        "invalidChoice": "Unbekannte Wahl.",
-        "invalidHost": "Gib einen gültigen Hostnamen ein.",
-        "invalidPort": "Gib einen gültigen Port ein.",
-        "invalidTls": "Wähle STARTTLS oder TLS.",
-        "nameTaken": "Ein eigenes Skript trägt schon Satchels Namen. Benenne es zuerst um.",
-        "noMechanism": "Der Filter-Server bietet kein unterstütztes Anmeldeverfahren.",
-        "notConfigured": "Prüfe zuerst den Server oder trage ihn ein.",
-        "persistence": "Die Einstellungen für Server-Regeln ließen sich nicht speichern.",
-        "protocol": "Der Filter-Server hat unerwartet geantwortet.",
-        "quota": "Das Filterskript überschreitet den Platz auf dem Server.",
-        "refused": "Der Filter-Server hat das Skript abgelehnt.",
-        "tls": "Der Filter-Server bietet keine sichere Verbindung.",
-        "turnOffFirst": "Schalte die Server-Regeln aus, bevor du den Server änderst.",
-        "unreachable": "Der Filter-Server war nicht erreichbar.",
-        "unverified": "Der Server hat Satchels Skript nicht als aktiv bestätigt.",
-        "vacationUnsupported": "Dieser Server kann die Antwort so nicht senden."
-      },
       "signatureAccountMismatch": "Diese Signatur gehört zu einem anderen Konto.",
-      "signatureAssetContentIdDuplicate": "Jedes Signaturbild benötigt eine eindeutige Content-ID.",
-      "signatureAssetContentInvalid": "Ein Signaturbild konnte nicht dekodiert werden.",
-      "signatureAssetIdentityInvalid": "Jedes Signaturbild benötigt einen sicheren Dateinamen und eine Content-ID.",
-      "signatureAssetMimeInvalid": "Signaturanhänge müssen Bilder sein.",
-      "signatureAssetTooLarge": "Ein Signaturbild darf höchstens {max} Bytes groß sein.",
-      "signatureAssetsTooLarge": "Die Signaturbilder dürfen zusammen höchstens {max} Bytes groß sein.",
       "signatureFirstContactModeInvalid": "Wähle einen gültigen Signaturmodus für Erstkontakte.",
-      "signatureIdentityEmailInvalid": "Gib eine gültige E-Mail-Adresse für die Signaturidentität ein.",
-      "signatureIdentityNotOwned": "Diese Identität gehört nicht zum ausgewählten Konto.",
       "signatureNameRequired": "Gib einen Namen für die Signatur ein.",
       "signatureNotFound": "Die Signatur wurde für dieses Konto nicht gefunden.",
       "signaturePersistenceFailed": "Signaturen sind momentan nicht verfügbar. Bitte versuche es erneut.",
@@ -432,23 +352,14 @@
       "smimeRecipientCertificateAmbiguous": "Für folgende Adresse liegen mehrere gleichrangige S/MIME-Zertifikate vor: {recipients}. Lösche das veraltete und sende erneut.",
       "smimeRecipientCertificateMissing": "Für folgende Adresse wurde kein S/MIME-Zertifikat gefunden: {recipients}",
       "smimeRemainingEncryption": "Die S/MIME-Nachricht enthält eine weitere verschlüsselte Ebene, die nicht geöffnet werden konnte.",
+      "smimeSigningCertNotForSender": "Das S/MIME-Signaturzertifikat nennt die Absenderadresse nicht. Wähle ein anderes Zertifikat oder sende unsigniert.",
       "smimeUndecodedPart": "Der entschlüsselte S/MIME-Inhalt enthält einen Teil, den Satchel nicht anzeigen kann.",
       "smimeVerificationFailed": "Die S/MIME-Signatur konnte nicht überprüft werden.",
       "snapshotMessagesHeld": "{count} Nachrichten in {folder} konnten für {account} nicht vom Server aktualisiert werden und bleiben vorerst, wo sie sind. Satchel versucht es in einem Tag erneut.",
       "spamFilterUnavailable": "Die Einstellungen des Spamfilters ließen sich nicht lesen oder speichern.",
       "systemFolderImmutable": "\"{name}\" ist ein Systemordner und kann nicht geändert werden.",
-      "taskChanged": "Diese Aufgabe wurde inzwischen geändert.",
-      "taskCompletedInvalid": "Der Erledigt-Zeitpunkt ist nicht lesbar.",
-      "taskDueInvalid": "Das Fälligkeitsdatum ist nicht lesbar.",
-      "taskListNameRequired": "Eine Liste braucht einen Namen.",
       "taskListNotFound": "Diese Aufgabenliste gibt es nicht mehr.",
-      "taskListNotLocal": "Listen eines Kontos werden auf dessen Server umbenannt und gelöscht.",
-      "taskListReadOnly": "Diese Aufgabenliste ist schreibgeschützt.",
-      "taskNotFound": "Diese Aufgabe gibt es nicht mehr.",
       "taskPersistenceFailed": "Die Aufgabe konnte nicht gespeichert werden.",
-      "taskPriorityInvalid": "Diese Priorität kennt Satchel nicht.",
-      "taskReminderInvalid": "Die Erinnerungszeit ist nicht lesbar.",
-      "taskTitleRequired": "Eine Aufgabe braucht einen Titel.",
       "templateNotFound": "Die Vorlage wurde nicht gefunden.",
       "templatePersistenceFailed": "Vorlagen sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "threadMetadataInvalid": "Die Organisationsangaben der Unterhaltung sind ungültig.",
@@ -457,7 +368,7 @@
       "threadSmartBucketInvalid": "Der Smart-Inbox-Bucket ist ungültig.",
       "tlsCertificateRejected": "Das Zertifikat von {host} wurde nicht akzeptiert.",
       "tlsExceptionCertificateChanged": "Der Server zeigt inzwischen ein anderes Zertifikat. Sieh dir die Details erneut an, bevor du ihm vertraust.",
-      "tlsExceptionNoRejection": "Satchel hat den Server nicht erreicht, um das Zertifikat erneut zu prüfen. Versuch es gleich noch einmal.",
+      "tlsExceptionNoRejection": "Das Zertifikat, nach dem gefragt wurde, ist nicht mehr aktuell. Satchel verbindet sich erneut; sieh dir das Zertifikat an, das es dann zeigt, bevor du ihm vertraust.",
       "tlsExceptionNotAllowed": "Dieses Zertifikat hat ein Problem über das Ablaufdatum hinaus, deshalb bietet Satchel keine Ausnahme an.",
       "tlsExceptionPersistenceFailed": "Die Zertifikatsausnahme ließ sich nicht speichern.",
       "topicAddedByInvalid": "Die Themenzuordnung ist ungültig.",
@@ -469,7 +380,6 @@
       "topicNoteContentEmpty": "Gib einen Notizinhalt ein.",
       "topicPersistenceFailed": "Das Thema konnte nicht gespeichert werden. Bitte versuche es erneut.",
       "topicStatusInvalid": "Der Themenstatus ist ungültig.",
-      "transferSignIn": "Melde dich auf diesem Gerät bei diesem Konto an.",
       "trayDestinationInvalid": "Dieses Tray-Ziel ist nicht verfügbar.",
       "trayMessageNotFound": "Diese E-Mail ist nicht mehr verfügbar.",
       "trayThreadInvalid": "Diese Tray-E-Mail-Referenz ist ungültig.",
@@ -489,8 +399,6 @@
       "updateInstallLocationRequired": "Öffne Satchel aus dem Programme-Ordner, bevor du ein Update installierst.",
       "updateRestartPreparationFailed": "Das geprüfte Update ist installiert, aber macOS konnte den Neustart nicht vorbereiten. Versuche es erneut.",
       "updateUnavailable": "Für diesen Build ist kein Update verfügbar.",
-      "vacationPersistenceFailed": "Die Abwesenheitseinstellungen konnten nicht gespeichert werden. Bitte versuche es erneut.",
-      "vacationRemoteUpdateFailed": "Die Abwesenheitseinstellungen konnten beim Anbieter nicht aktualisiert werden. Bitte versuche es erneut.",
       "workflowInvalidTransition": "Diese Unterhaltung lässt sich aus ihrem aktuellen Zustand nicht dorthin verschieben.",
       "workflowStateChanged": "Anderswo geändert.",
       "writeDestinationNotChosen": "Satchel schreibt nur an einen Ort, der im eigenen Speicherdialog gewählt wurde. Bitte den Speicherort für {path} erneut wählen."
@@ -506,7 +414,6 @@
       "deleteConfirmRemote": "Der Termin wird auch im Kalender auf dem Server gelöscht. Das lässt sich nicht rückgängig machen.",
       "untitled": "(ohne Titel)"
     },
-    "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
     "range": {
       "allDayMulti": "{start} – {end}, ganztägig",
       "allDaySingle": "{day}, ganztägig",
@@ -546,6 +453,7 @@
         "nameMismatch": "{account}: Das Zertifikat gehört zu einem anderen Server",
         "notYetValid": "{account}: Das Zertifikat des Mailservers ist noch nicht gültig",
         "other": "{account}: Das Zertifikat des Mailservers wurde abgelehnt",
+        "pinChanged": "{account}: Zertifikat geändert",
         "unknownIssuer": "{account}: Dem Zertifikat des Mailservers wird nicht vertraut"
       }
     },
@@ -559,6 +467,7 @@
       "nameMismatch": "Zertifikat für einen anderen Server",
       "notYetValid": "Zertifikat noch nicht gültig",
       "other": "Zertifikat abgelehnt",
+      "pinChanged": "Zertifikat geändert",
       "unknownIssuer": "Zertifikat nicht vertrauenswürdig"
     },
     "sidebar": {
@@ -573,48 +482,27 @@
     "syncMail": "E-Mails synchronisieren"
   },
   "common": {
-    "add": "Hinzufügen",
     "all": "Alle",
     "back": "Zurück",
     "block": "Blockieren",
     "cancel": "Abbrechen",
-    "confirm": "Bestätigen",
     "delete": "Löschen",
-    "disabled": "Inaktiv",
     "done": "Erledigt",
-    "download": "Herunterladen",
     "forward": "Weiterleiten",
-    "hide": "Ausblenden",
     "loading": "Wird geladen…",
     "more": "Mehr",
-    "no": "Nein",
-    "off": "Aus",
-    "ok": "OK",
-    "on": "An",
-    "previous": "Zurück",
     "reply": "Antworten",
     "retry": "Erneut versuchen",
     "search": "Suchen",
-    "select": "Auswählen",
     "settings": "Einstellungen",
     "show": "Anzeigen",
     "today": "Heute",
     "todayAt": "heute, {time}",
     "unknown": "Unbekannt",
-    "yes": "Ja",
     "yesterday": "Gestern",
     "you": "Du"
   },
   "compose": {
-    "status": {
-      "saveFailed": "Speichern fehlgeschlagen: {error}"
-    },
-    "subject": {
-      "replyFallback": "Antwort"
-    },
-    "templates": {
-      "button": "Vorlage…"
-    },
     "title": {
       "new": "Neue Nachricht",
       "resend": "Erneut senden"
@@ -706,7 +594,6 @@
     "spam": "Spam",
     "todo": "Todo",
     "trash": "Papierkorb",
-    "waiting": "Wartet",
     "waitingForReply": "Warten auf Antwort"
   },
   "inbox": {
@@ -772,94 +659,16 @@
     "viewList": "Liste"
   },
   "mail": {
-    "attachment": {
-      "attachment": "Anhang"
-    },
-    "message": {
-      "source": "Quelltext",
-      "sourceTitle": "Kopfzeilen und Rohdaten dieser Nachricht anzeigen"
-    },
-    "pgp": {
-      "passphrasePrompt": "Passphrase für diesen PGP-Schlüssel (optional):"
-    },
-    "smime": {
-      "passphrasePrompt": "Passphrase für das S/MIME-Zertifikat (optional):",
-      "signerLabel": "Signiert von"
-    },
     "source": {
       "defaultFilename": "Nachricht",
       "desktopOnly": "Der Quelltext ist nur in der Desktop-App verfügbar.",
-      "fileType": "E-Mail-Nachricht",
-      "loadFailed": "Quelltext konnte nicht geladen werden."
+      "fileType": "E-Mail-Nachricht"
     },
     "spoofing": {
       "auth": "Absenderauthentifizierung fehlgeschlagen ({mechanisms}). Vorsicht bei Links und Anhängen.",
       "brand": "Der Name nennt „{brand}“, die Adresse gehört aber zu {domain}. Möglicher Phishing-Versuch.",
       "domain": "Die Absender-Domain ähnelt {brand}, aber {domain} ist keine offizielle Domain. Möglicher Phishing-Versuch.",
       "mechanismJoin": " und "
-    }
-  },
-  "nativeUi": {
-    "composeWindowTitle": "Neue Nachricht — Satchel",
-    "dock": {
-      "calendar": "Kalender öffnen",
-      "closeOtherWindows": "Alle weiteren Fenster schließen",
-      "compose": "Neue E-Mail",
-      "settings": "Einstellungen…",
-      "sync": "E-Mails synchronisieren"
-    },
-    "draftQuit": {
-      "anyway": "Trotzdem beenden",
-      "message": "Änderungen und Anhänge können verloren gehen.",
-      "wait": "Weiter warten"
-    },
-    "notifications": {
-      "actionFailedMessage": "{action} wurde lokal gespeichert. Der Serverabgleich wird weiter versucht.",
-      "actionFailedTitle": "Aktion konnte nicht ausgeführt werden",
-      "actionNotAppliedMessage": "{action} wurde nicht ausgeführt. Bitte Satchel öffnen und erneut versuchen.",
-      "archive": "Erledigt",
-      "backgroundSyncChannel": "Hintergrund-Synchronisierung",
-      "backgroundSyncDescription": "Hält die Verbindung für neue E-Mails offen",
-      "backgroundSyncText": "Neue E-Mails werden im Hintergrund abgerufen",
-      "channelDescription": "Benachrichtigungen über neue E-Mails",
-      "channelName": "Neue E-Mails",
-      "followUpDue": "Nachfassen fällig",
-      "newMessage": "Neue Nachricht",
-      "noSubject": "(ohne Betreff)",
-      "read": "Gelesen",
-      "reply": "Antworten",
-      "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
-      "replyDraftTitle": "Antwort als Entwurf gespeichert",
-      "replyOutboxMessage": "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.",
-      "replyOutboxTitle": "Antwort nicht gesendet",
-      "replyPlaceholder": "Deine Antwort",
-      "replySend": "Senden",
-      "sendFailed": "Mail konnte nicht gesendet werden",
-      "summary": "{count} neue E-Mails",
-      "syncFailed": "Remote-Abgleich fehlgeschlagen",
-      "syncing": "Inhalte werden synchronisiert",
-      "taskDue": "Aufgabe fällig",
-      "trash": "Löschen"
-    },
-    "oauth": {
-      "cancelledMessage": "Die Anmeldung wurde vom Anbieter nicht abgeschlossen.",
-      "cancelledTitle": "OAuth abgebrochen",
-      "closeHint": "Du kannst dieses Fenster jetzt schließen.",
-      "connectedMessage": "{provider} ist jetzt mit Satchel verbunden.",
-      "connectedTitle": "Satchel verbunden",
-      "failedMessage": "Satchel konnte die Anmeldung nicht abschließen. Details findest du in der App.",
-      "failedTitle": "OAuth fehlgeschlagen",
-      "invalidCallback": "Satchel konnte die Rückleitung nicht verarbeiten.",
-      "invalidState": "Satchel hat einen ungültigen Statuswert erhalten.",
-      "invalidTitle": "OAuth-Rückruf ungültig",
-      "missingCode": "Der Anbieter hat keinen Autorisierungscode geliefert.",
-      "providerFallback": "Das Konto"
-    },
-    "tray": {
-      "briefing": "Satchel Briefing",
-      "hide": "Ausblenden",
-      "quit": "Beenden",
-      "show": "Satchel öffnen"
     }
   },
   "nav": {
@@ -917,26 +726,7 @@
     "domainAllowedToast": "Alle Absender von {'@'}{domain} zugelassen",
     "title": "Neue Absender"
   },
-  "notifications": {
-    "actions": {
-      "archive": "Erledigt",
-      "markRead": "Gelesen",
-      "trash": "Löschen"
-    },
-    "newMail": {
-      "body": "{from}: {subject}",
-      "title": "Neue E-Mail"
-    },
-    "newMailMany": {
-      "body": "in {account}",
-      "title": "{count} neue E-Mail | {count} neue E-Mails"
-    }
-  },
   "onboarding": {
-    "preferences": {
-      "keyboardNav": "Tastatur-Navigation",
-      "keyboardNavHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren."
-    },
     "services": {
       "calendar": "Kalender",
       "contacts": "Kontakte",
@@ -946,120 +736,18 @@
   },
   "settings": {
     "accounts": {
-      "detail": {
-        "server": "Auf dem Server"
-      },
-      "groupware": {
-        "badge": "CalDAV / CardDAV"
-      },
       "names": {
         "saveFailed": "Die Namen konnten nicht gespeichert werden."
-      },
-      "password": {
-        "label": "Passwort"
       },
       "reauth": {
         "failed": "Anmeldung fehlgeschlagen: {error}"
       },
       "reconnect": {
-        "cancelled": "Die Anmeldung wurde abgebrochen.",
-        "doneCalendar": "Neu verbunden: {email}. {count} Google-Termine synchronisiert.",
-        "doneCalendarError": "Neu verbunden: {email}. Kalender: {error}",
         "timeout": "Die Anmeldung hat zu lange gedauert. Bitte erneut versuchen."
-      },
-      "removed": "Konto gelöscht: {email}",
-      "status": {
-        "upToDate": "Aktuell"
-      },
-      "sync": {
-        "backfillProgress": "{done}/{total} ({percent}%)",
-        "backfillProgressPlain": "{done} erledigt",
-        "backfillStatus": "Mail-Nachladen: {progress}, {remaining} verbleibend ({accounts}), {threads}",
-        "finishedWithBackfill": "Mail-Sync: {messages} ({accounts}), Nachladen {progress}, {remaining} verbleibend für {pending}, {threads}",
-        "syncImapNow": "IMAP jetzt synchronisieren"
       }
     },
-    "aliases": {
-      "title": "Absenderadressen"
-    },
-    "api": {
-      "copiedToClipboard": "In die Zwischenablage kopiert.",
-      "copyFailed": "Kopieren fehlgeschlagen: {error}",
-      "copyNow": "Jetzt kopieren – dieser Token wird nur einmal angezeigt.",
-      "copyToken": "Token kopieren",
-      "createToken": "Token erzeugen",
-      "defaultTokenName": "Lokaler Zugriff",
-      "descriptionAfter": ". LLM-Profile besitzen keine Berechtigung zum Versenden von E-Mails; Ingest-Tokens für Webhooks erzeugst du direkt an der Quelle unter „Feeds & Quellen“.",
-      "descriptionBefore": "Tokens für die lokale API unter",
-      "empty": "Noch keine Tokens erzeugt.",
-      "fullAccessConfirm": "Vollzugriff erlaubt alle lokalen API-Aktionen. Token wirklich erzeugen?",
-      "profile": "Profil",
-      "profiles": {
-        "full": "Vollzugriff",
-        "organizer": "LLM: lesen & organisieren",
-        "readonly": "LLM: nur lesen"
-      },
-      "recentAccess": "Letzte API-Zugriffe",
-      "revoke": "Widerrufen",
-      "title": "API- & LLM-Zugriff"
-    },
-    "backup": {
-      "exportPlatform": "Plattformdaten exportieren…",
-      "importPlatform": "Plattformdaten importieren…"
-    },
-    "blocked": {
-      "exampleDomain": "spam.example.com",
-      "hintAfter": ". Treffer landen automatisch im Archiv beim Eingang.",
-      "hintBefore": "E-Mail-Adresse oder Domain-Pattern, zum Beispiel"
-    },
-    "images": {
-      "title": "Externe Bilder"
-    },
-    "mobileSync": {
-      "apnsEnvironment": "APNs-Umgebung",
-      "apnsProduction": "Produktion",
-      "apnsSandbox": "Entwicklung / Sandbox",
-      "clearConfiguration": "Konfiguration entfernen",
-      "deviceRegistered": "Relay-Gerät registriert",
-      "keychainIos": "iOS-Keychain",
-      "keystoreAndroid": "Android-Keystore",
-      "reconcileNow": "Jetzt abgleichen",
-      "relayAccountId": "Relay-Konto-ID",
-      "relayAccountIdPlaceholder": "UUID aus der Relay-Konfiguration",
-      "relayDescription": "Verbindet Satchel mit deinem selbst gehosteten Relay für Push-Hinweise und Hintergrundabgleich.",
-      "relayTitle": "Mobiler Hintergrundabgleich",
-      "relayUrl": "Relay-URL",
-      "relayUrlPlaceholder": "https://relay.example.de",
-      "setupRelay": "Relay einrichten",
-      "setupToken": "Einrichtungstoken",
-      "setupTokenPlaceholder": "Mindestens 32 Zeichen",
-      "statusCleared": "Relay-Konfiguration und lokale Zugangsdaten wurden entfernt.",
-      "statusConfigured": "Mobiler Hintergrundabgleich wurde eingerichtet.",
-      "statusConfiguredNoPush": "Hintergrundabgleich wurde eingerichtet. Für Push fehlt noch die FCM-Projektkonfiguration.",
-      "statusConfiguredPush": "Hintergrundabgleich und Push wurden eingerichtet.",
-      "statusReconciled": "Abgleich mit dem Relay abgeschlossen.",
-      "tokenStorageNote": "Wird nach der Übergabe aus dem Formular entfernt und im geschützten {store} gespeichert."
-    },
-    "notifications": {
-      "days": "Tage",
-      "scopeAll": "Alle neuen Mails",
-      "scopeInbox": "Nur persönliche Inbox",
-      "seconds": "Sek.",
-      "sendingTitle": "Senden"
-    },
-    "pgp": {
-      "keysTitle": "OpenPGP-Schlüssel",
-      "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
-      "title": "OpenPGP"
-    },
     "plugins": {
-      "bearerToken": "Bearer {token}",
-      "localApiTitle": "Local API / MCP",
-      "noContent": "Kein Inhalt.",
-      "title": "Integrationen"
-    },
-    "providerFeatures": {
-      "title": "Provider-Features"
+      "noContent": "Kein Inhalt."
     },
     "pushDevices": {
       "failed": "Verbindung fehlgeschlagen. Prüfe das Netzwerk und die Meldung auf dem Rechner und versuche es erneut."
@@ -1068,36 +756,8 @@
       "failed": "Verbindung fehlgeschlagen. Prüfe deine Netzwerkverbindung und versuche es erneut.",
       "unavailable": "Der gemeinsame Push-Dienst ist in dieser Version noch nicht verfügbar."
     },
-    "rules": {
-      "empty": "Noch keine Regeln angelegt.",
-      "title": "Automatische Regeln"
-    },
-    "signatures": {
-      "title": "Signaturen"
-    },
     "smartFolders": {
-      "loadFailed": "Intelligente Ordner konnten nicht geladen werden. Bitte erneut versuchen.",
-      "title": "Smart Folders (gespeicherte Suchen)"
-    },
-    "smime": {
-      "title": "S/MIME-Zertifikate"
-    },
-    "swipes": {
-      "title": "Wischgesten"
-    },
-    "templates": {
-      "title": "Vorlagen",
-      "variablesHint": "Variablen {recipient}, {myName} und {date} werden beim Einfügen ersetzt."
-    },
-    "theme": {
-      "vim": "Vim-Navigation",
-      "vimHint": "Mit j/k navigieren und Nachrichten per Tastatur bearbeiten."
-    },
-    "tray": {
-      "title": "Hintergrundbetrieb"
-    },
-    "vacation": {
-      "title": "Out of Office / Abwesenheit"
+      "loadFailed": "Intelligente Ordner konnten nicht geladen werden. Bitte erneut versuchen."
     }
   },
   "shortcuts": {
@@ -1270,11 +930,7 @@
       "mailbox": "Mailbox fokussiert",
       "navigation": "Navigation"
     },
-    "goTo": "{view} öffnen",
-    "groups": {
-      "navigation": "Navigation",
-      "triage": "Triage"
-    }
+    "goTo": "{view} öffnen"
   },
   "sweep": {
     "noSender": "In dieser Unterhaltung schreibst nur du; es gibt keinen Absender zum Aufräumen.",
@@ -1470,17 +1126,10 @@
       "new": "Neues Thema",
       "unread": "{name} — {count} ungelesen"
     },
-    "picker": {
-      "title": "Zu Thema hinzufügen"
-    },
     "title": "Themen"
   },
   "ui": {
     "resizeSidebar": "Seitenleistenbreite ändern",
-    "send": "Senden",
-    "undoKeyHint": "{key} macht rückgängig"
-  },
-  "webhooks": {
-    "name": "Name"
+    "send": "Senden"
   }
 }

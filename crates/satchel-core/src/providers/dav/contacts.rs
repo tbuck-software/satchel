@@ -42,9 +42,23 @@ pub(super) fn extract_entries(xml: &str, base: &Url) -> Vec<CardEntry> {
 /// The UID travels in `extra` so a write-back keeps the card's identity.
 const UID_PREFIX: &str = "UID:";
 
+/// Carries the create key, so a lost create is only ever taken for its own card.
+const MARKER_PROPERTY: &str = "X-SATCHEL-ID";
+
+fn marker_of(extra: &[String]) -> Option<String> {
+    extra.iter().find_map(|line| {
+        let (head, value) = line.split_once(':')?;
+        let name = head.split(';').next()?.rsplit('.').next()?;
+        name.trim()
+            .eq_ignore_ascii_case(MARKER_PROPERTY)
+            .then(|| value.trim().to_owned())
+    })
+}
+
 fn remote_card(href: String, etag: Option<String>, parsed: ParsedCard, raw: String) -> RemoteCard {
     let mut extra = parsed.extra;
-    let create_key = parsed.uid.clone();
+    // Cards created before the marker carried the key as their UID only.
+    let create_key = marker_of(&extra).or_else(|| parsed.uid.clone());
     if let Some(uid) = parsed.uid {
         extra.insert(0, format!("{UID_PREFIX}{uid}"));
     }
@@ -223,7 +237,8 @@ impl CardDavClient<'_> {
             .map_err(|error| RemoteError::Permanent(error.to_string()))
     }
 
-    /// The card an earlier, unanswered create left behind, if it arrived.
+    /// The card an earlier, unanswered create left behind, if it arrived. Another
+    /// card at that address is not ours.
     pub async fn find_created(
         &self,
         collection: &Url,
@@ -231,7 +246,9 @@ impl CardDavClient<'_> {
     ) -> Result<Option<RemoteCard>, RemoteError> {
         let url = Self::resource(collection, create_key)?;
         match self.get(url.as_str()).await {
-            Ok(card) => Ok(Some(card)),
+            Ok(card) => {
+                Ok(Some(card).filter(|card| card.create_key.as_deref() == Some(create_key)))
+            }
             Err(RemoteError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
@@ -246,7 +263,8 @@ impl CardDavClient<'_> {
         create_key: &str,
     ) -> Result<Written, RemoteError> {
         let url = Self::resource(collection, create_key)?;
-        let body = write_vcard(fields, create_key, &[], VcardVersion::V3);
+        let marker = format!("{MARKER_PROPERTY}:{create_key}");
+        let body = write_vcard(fields, create_key, &[marker], VcardVersion::V3);
         let etag = self.put(&url, body.clone(), true, None).await?;
         Ok(Written {
             remote_id: url.to_string(),

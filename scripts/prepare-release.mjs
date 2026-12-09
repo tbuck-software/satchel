@@ -23,7 +23,8 @@ function readRelease(path) {
 const source = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const stable = readRelease('latest');
 const previous = channel === 'nightly' ? readRelease('tags/nightly') : stable;
-const previousSource = /<!-- satchel-source:([a-f0-9]{40}) -->/.exec(previous?.body ?? '')?.[1];
+// Only the footer the publisher writes counts: the notes above it quote commit text.
+const previousSource = /(?:^|\n)<!-- satchel-source:([a-f0-9]{40}) -->\s*$/.exec(previous?.body ?? '')?.[1];
 const build = process.env.RELEASE_FORCE === 'true' || previousSource !== source;
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `build=${build}\n`);
 if (!build) {
@@ -32,7 +33,8 @@ if (!build) {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const version = releaseVersion(pkg.version, stable?.tag_name ?? null, channel, Number(process.env.GITHUB_RUN_NUMBER));
   const reserved = reserveReleaseTags({ channel, version, source });
-  const plan = { channel, ...reserved, source, published: new Date().toISOString() };
+  // `previous` is the source of the last published release, where the release notes start.
+  const plan = { channel, ...reserved, source, previous: previousSource ?? null, published: new Date().toISOString() };
   mkdirSync('output', { recursive: true });
   writeFileSync('output/release-plan.json', JSON.stringify(plan, null, 2) + '\n');
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${plan.version}\n`);

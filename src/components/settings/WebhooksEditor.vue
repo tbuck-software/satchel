@@ -289,8 +289,8 @@ const testNeedsSave = computed(() => {
     || form.value.includePreview !== (stored.include_preview !== 0);
 });
 
-/** A sender filter never matches a thread change, so say so before saving it. */
-const senderFilterHidesThreads = computed(() =>
+/** A thread has several senders, so say which one counts. */
+const senderFilterOnThreads = computed(() =>
   senderList().length > 0 && form.value.events.includes('thread.updated'));
 
 async function save() {
@@ -520,7 +520,7 @@ onMounted(() => {
             <textarea v-model="form.senders" rows="2" :placeholder="$t('webhooks.sendersPlaceholder')" />
             <span class="setting-hint">{{ $t('webhooks.sendersHint') }}</span>
           </label>
-          <p v-if="senderFilterHidesThreads" class="setting-hint webhooks__warn" role="status">
+          <p v-if="senderFilterOnThreads" class="setting-hint" role="status">
             {{ $t('webhooks.senderFilterThreads') }}
           </p>
 
@@ -687,11 +687,6 @@ onMounted(() => {
 
 .webhooks__group {
   gap: var(--space-sm);
-}
-
-.webhooks__warn {
-  margin: 0;
-  color: var(--accent-amber);
 }
 
 .webhooks__unreadable {

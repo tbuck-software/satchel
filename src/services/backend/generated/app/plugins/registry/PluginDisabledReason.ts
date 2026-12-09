@@ -1,2 +1,2 @@
 // Generated from Rust. Run pnpm ipc:generate.
-export type PluginDisabledReason = "user" | "timeouts";
+export type PluginDisabledReason = "user";

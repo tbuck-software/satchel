@@ -68,6 +68,7 @@ const {
   serverLoading,
   serverError,
   serverQueried,
+  serverNotes,
   fetchingHitId,
   canSearchServer,
   searchServer,
@@ -419,6 +420,7 @@ function goBack() {
           </div>
 
           <p v-if="serverError" class="state state--error" role="alert">{{ serverError }}</p>
+          <p v-for="note in serverNotes" :key="note" class="warning" role="status">{{ note }}</p>
 
           <template v-if="serverHits.length > 0">
             <p class="result-count" role="status">{{ $t('search.server.hitCount', serverHits.length) }}</p>
@@ -458,7 +460,7 @@ function goBack() {
             </ul>
           </template>
 
-          <p v-else-if="serverQueried && !serverLoading && !serverError" class="state">
+          <p v-else-if="serverQueried && !serverLoading && !serverError && !serverNotes.length" class="state">
             {{ $t('search.server.noMore') }}
           </p>
         </template>

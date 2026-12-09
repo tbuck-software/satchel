@@ -7,9 +7,11 @@ pub mod autocrypt_peers;
 pub mod blocked_senders;
 pub mod body_window;
 pub mod calendar;
+pub mod calendar_splits;
 pub mod chats;
 pub mod connection_state;
 pub mod contact_cards;
+pub mod contact_groups;
 pub mod contacts;
 pub mod content_eviction;
 pub mod data_repairs;
@@ -27,6 +29,7 @@ pub mod plugin_permissions;
 pub mod profile_lock;
 pub mod queries;
 pub mod remote_content;
+pub mod reply_headers;
 mod search_index;
 pub mod sender_preferences;
 pub mod sender_sweep;
@@ -48,6 +51,8 @@ pub mod vacation;
 pub mod webhooks;
 
 use std::{path::PathBuf, time::Duration};
+
+use crate::utils::crypto::LiveKey;
 
 use sqlx::{
     migrate::Migrator,
@@ -116,17 +121,28 @@ async fn main_database_file(pool: &SqlitePool) -> Result<Option<PathBuf>, sqlx::
 
 /// Apply only a completely published restore before opening the profile pool.
 pub async fn apply_pending_restore(profile_dir: &std::path::Path) -> Result<bool, String> {
-    if !crate::backup::restore_pending(profile_dir) {
+    // Before the key loads: this may be what puts it back.
+    crate::backup::confirm_adopted_key(profile_dir, &crate::utils::crypto::OsKeyEntries).await;
+    if !crate::backup::restore_staged(profile_dir) {
         return Ok(false);
     }
-    let key = crate::utils::crypto::load_or_create_master_key(profile_dir).ok();
-    match crate::backup::apply_pending_restore(profile_dir, key.as_ref()).await {
+    let live = LiveKey::from_load(crate::utils::crypto::load_or_create_master_key(profile_dir));
+    apply_pending_restore_with(profile_dir, live, &crate::utils::crypto::OsKeyEntries).await
+}
+
+/// The startup step with the key store injected.
+pub(crate) async fn apply_pending_restore_with(
+    profile_dir: &std::path::Path,
+    live: LiveKey,
+    entries: &dyn crate::utils::crypto::KeyEntries,
+) -> Result<bool, String> {
+    match crate::backup::apply_pending_restore_with(profile_dir, live, entries).await {
         Err(error)
-            if !crate::backup::recovery_in_progress(profile_dir)
+            if !crate::backup::blocks_open(profile_dir)
                 && profile_dir.join("satchel.db").is_file() =>
         {
-            // Preparation failed before touching the live database. Keep the
-            // app available so the user can cancel or stage another restore.
+            // The live database is the old, complete one. Keep the app
+            // available so the user can cancel or stage another restore.
             tracing::error!(%error, "staged restore skipped; live database retained");
             Ok(false)
         }

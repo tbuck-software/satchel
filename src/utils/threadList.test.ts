@@ -38,7 +38,6 @@ function thread(input: Partial<Thread> & Pick<Thread, 'id' | 'participants'>): T
     isStarred: input.isStarred ?? false,
     hasInvite: input.hasInvite ?? false,
     mailboxNames: input.mailboxNames ?? ['INBOX'],
-    tags: input.tags ?? [],
     category: input.category,
     senderKnown: input.senderKnown ?? false,
   };

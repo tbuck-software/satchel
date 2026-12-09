@@ -84,6 +84,7 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetNotificationPreferences: resolving({ enabled: false }),
     backendSetBackgroundSync: resolving(undefined),
     backendConsumePendingMobileNotification: resolving({ threadId: null, actionId: null }),
+    backendNotificationReplyTarget: resolving({ thread_id: 't', message_id: null, action: 'reply' }),
     backendMobileNotificationsFrontendReady: resolving(undefined),
     backendPendingCrashReports: resolving([]),
     backendRuntimeCapabilities: resolving({ platform: 'macos', mobile: false }),
@@ -195,7 +196,7 @@ describe('mail event coalescing', () => {
     const row = {
       id: 't1', account_id: 'acc', subject: 'Meeting', snippet: '', participants: [],
       last_message_date: '2026-11-18T00:00:00Z', message_count: 1, unread_count: 1,
-      is_starred: false, workflow_state: 'inbox', tags: [], mailbox_names: '["INBOX"]',
+      is_starred: false, workflow_state: 'inbox', mailbox_names: '["INBOX"]',
     };
     vi.mocked(backendListThreads).mockResolvedValueOnce({ threads: [row], next_cursor: null, has_more: false } as never);
     await threads.load();

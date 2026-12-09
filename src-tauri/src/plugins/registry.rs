@@ -38,14 +38,10 @@ pub struct RegisteredPlugin {
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/plugins/registry/"))]
 pub enum PluginDisabledReason {
+    // Profiles may still store the former automatic stop; it stays switched off.
+    #[serde(alias = "timeouts")]
     User,
-    /// Stopped after [`AUTO_DISABLE_AFTER_TIMEOUTS`] timeouts in a row.
-    Timeouts,
 }
-
-/// Timeouts in a row after which a plugin is switched off. Each one holds the
-/// global execution lock for the full deadline, for every message it touches.
-pub const AUTO_DISABLE_AFTER_TIMEOUTS: u32 = 3;
 
 impl RegisteredPlugin {
     /// Applies the user's switch on top of what the manifest allows.
@@ -53,33 +49,6 @@ impl RegisteredPlugin {
         self.disabled_by = disabled_by;
         self.enabled = self.manifest_errors.is_empty() && disabled_by.is_none();
         self
-    }
-}
-
-/// Consecutive timeouts per plugin; any other outcome resets the count.
-#[derive(Debug, Default)]
-pub struct TimeoutStrikes {
-    counts: HashMap<String, u32>,
-}
-
-impl TimeoutStrikes {
-    /// `true` when this timeout is the one that should switch the plugin off.
-    pub fn record(&mut self, plugin_id: &str, timed_out: bool) -> bool {
-        if !timed_out {
-            self.counts.remove(plugin_id);
-            return false;
-        }
-        let count = self.counts.entry(plugin_id.to_string()).or_default();
-        *count += 1;
-        if *count >= AUTO_DISABLE_AFTER_TIMEOUTS {
-            self.counts.remove(plugin_id);
-            return true;
-        }
-        false
-    }
-
-    pub fn reset(&mut self, plugin_id: &str) {
-        self.counts.remove(plugin_id);
     }
 }
 
@@ -202,40 +171,12 @@ impl PluginRegistry {
     }
 
     pub fn discover_from_dir(root: &Path) -> Result<Self, String> {
-        Self::discover_from_dir_with(root, allow_unsigned_plugins(), false)
-    }
-
-    /// Release packaging gate. This never waives signatures, even in a debug build.
-    /// Check the shipped resource directory, rather than a developer's source tree.
-    pub fn verify_release_packages(root: &Path) -> Result<Vec<String>, String> {
-        let plugins = Self::discover_from_dir_with(root, false, true)?.list();
-        // Keep in step with scripts/release-plugins.mjs.
-        let expected = ["satchel-plugin-pgp"];
-        for id in expected {
-            let plugin = plugins
-                .iter()
-                .find(|plugin| plugin.id == id)
-                .ok_or_else(|| format!("Missing bundled plugin: {id}"))?;
-            if !plugin.enabled || !plugin.signature_verified {
-                return Err(format!(
-                    "Bundled plugin {id} failed release policy: {:?}",
-                    plugin.manifest_errors
-                ));
-            }
-        }
-        if plugins.len() != expected.len() {
-            return Err("Unexpected plugin in release package".to_string());
-        }
-        Ok(plugins.into_iter().map(|plugin| plugin.id).collect())
+        Self::discover_from_dir_with(root, allow_unsigned_plugins())
     }
 
     /// `allow_unsigned` is a parameter so a debug test build can drive the
     /// release decision without touching the process environment.
-    fn discover_from_dir_with(
-        root: &Path,
-        allow_unsigned: bool,
-        strict: bool,
-    ) -> Result<Self, String> {
+    fn discover_from_dir_with(root: &Path, allow_unsigned: bool) -> Result<Self, String> {
         let mut registry = PluginRegistry::default();
         if !root.exists() {
             return Ok(registry);
@@ -244,7 +185,6 @@ impl PluginRegistry {
         for entry in fs::read_dir(root).map_err(|err| err.to_string())? {
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(error) if strict => return Err(error.to_string()),
                 Err(error) => {
                     tracing::warn!(path = %root.display(), %error, "could not read plugin directory entry");
                     continue;
@@ -266,9 +206,6 @@ impl PluginRegistry {
                     toml::from_str(&manifest).map_err(|error| error.message().to_string())
                 }) {
                 Ok(parsed) => parsed,
-                Err(error) if strict => {
-                    return Err(format!("{}: {error}", manifest_path.display()))
-                }
                 Err(error) => {
                     tracing::warn!(path = %manifest_path.display(), %error, "could not load plugin manifest");
                     continue;
@@ -331,8 +268,7 @@ impl PluginRegistry {
     }
 
     /// Merges the configured plugin directories. The first directory that
-    /// carries an id wins, so the bundle's own copy outranks a plugin dropped
-    /// into the writable app-data directory under the same name.
+    /// carries an id wins.
     pub fn discover_from_dirs(roots: &[PathBuf]) -> Result<Self, String> {
         let mut merged = PluginRegistry::default();
         for root in roots {
@@ -477,7 +413,14 @@ fn decode_hex_64(value: &str) -> Option<[u8; 64]> {
 
 /// Only debug builds accept unsigned plugins or runtime trust overrides.
 fn allow_unsigned_plugins() -> bool {
-    match crate::utils::environment::debug_env("SATCHEL_ALLOW_UNSIGNED_PLUGINS") {
+    // `debug_env` reads nothing in a release build.
+    unsigned_allowed(
+        crate::utils::environment::debug_env("SATCHEL_ALLOW_UNSIGNED_PLUGINS").as_deref(),
+    )
+}
+
+fn unsigned_allowed(value: Option<&str>) -> bool {
+    match value {
         Some(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -645,17 +588,11 @@ mod tests {
     }
 
     #[test]
-    fn timeouts_in_a_row_switch_a_plugin_off_and_a_success_resets_them() {
-        let mut strikes = TimeoutStrikes::default();
-        for _ in 1..AUTO_DISABLE_AFTER_TIMEOUTS {
-            assert!(!strikes.record("slow", true));
-        }
-        assert!(!strikes.record("slow", false), "a success in between");
-        for _ in 1..AUTO_DISABLE_AFTER_TIMEOUTS {
-            assert!(!strikes.record("slow", true));
-        }
-        assert!(strikes.record("slow", true));
-        assert!(!strikes.record("other", true), "counted per plugin");
+    fn a_stored_timeout_stop_stays_switched_off() {
+        let stored: HashMap<String, PluginDisabledReason> =
+            serde_json::from_str(r#"{"slow":"timeouts","off":"user"}"#).expect("stored switches");
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored["slow"], PluginDisabledReason::User);
     }
 
     #[test]
@@ -868,15 +805,15 @@ mod tests {
             .expect("write artifact");
         std::fs::write(
             plugin_dir.join("Cargo.toml"),
-            "[package]\nname = \"satchel-plugin-pgp\"\nversion = \"0.1.0\"\n\n\
+            "[package]\nname = \"satchel-plugin-impostor\"\nversion = \"0.1.0\"\n\n\
              [package.metadata.satchel]\napi_version = \"1.0\"\ntrust = \"community\"\n",
         )
         .expect("write manifest");
 
-        let registry = PluginRegistry::discover_from_dir_with(root.path(), false, true)
+        let registry = PluginRegistry::discover_from_dir_with(root.path(), false)
             .expect("discovery should succeed");
         let plugin = registry
-            .get("satchel-plugin-pgp")
+            .get("satchel-plugin-impostor")
             .expect("the manifest is still registered, just not enabled");
 
         assert_eq!(plugin.trust, PluginTrustLevel::Community);
@@ -888,24 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn release_packaging_rejects_unsigned_builtin_plugins_even_in_debug_builds() {
-        let root = tempfile::tempdir().expect("plugin packages");
-        let folder = root.path().join("pgp");
-        fs::create_dir_all(folder.join("dist")).expect("plugin folder");
-        fs::write(folder.join("dist/component.wasm"), b"component").expect("component");
-        fs::write(
-            folder.join("Cargo.toml"),
-            "[package]\nname = \"satchel-plugin-pgp\"\nversion = \"0.1.0\"\n\n\
-             [package.metadata.satchel]\ntrust = \"local_unsigned\"\n",
-        )
-        .expect("manifest");
-        let error =
-            PluginRegistry::verify_release_packages(root.path()).expect_err("unsigned release");
-        assert!(error.contains("is unsigned"), "{error}");
-    }
-
-    #[test]
-    fn release_packaging_rejects_an_extra_plugin_beside_a_valid_pgp_package() {
+    fn a_manifest_signed_with_a_trusted_key_is_verified_and_enabled() {
         // Trusted keys from the environment apply to debug builds only.
         if !cfg!(debug_assertions) {
             return;
@@ -915,58 +835,35 @@ mod tests {
         let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("generate key");
         let key_pair =
             ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key pair");
-        let root = tempfile::tempdir().expect("plugin packages");
+        let root = tempfile::tempdir().expect("plugins");
         let component = b"component";
         let signature = hex_encode(key_pair.sign(component).as_ref());
-        for (folder, package) in [
-            ("pgp", "satchel-plugin-pgp"),
-            ("github-integration", "satchel-plugin-github-integration"),
-        ] {
-            let dir = root.path().join(folder);
-            fs::create_dir_all(dir.join("dist")).expect("plugin folder");
-            fs::write(dir.join("dist/component.wasm"), component).expect("component");
-            fs::write(
-                dir.join("Cargo.toml"),
-                format!(
-                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n\n\
-                     [package.metadata.satchel]\ntrust = \"verified\"\n\
-                     signature = \"ed25519:{signature}\"\n"
-                ),
-            )
-            .expect("manifest");
-        }
+        let folder = root.path().join("signed");
+        fs::create_dir_all(folder.join("dist")).expect("plugin folder");
+        fs::write(folder.join("dist/component.wasm"), component).expect("component");
+        fs::write(
+            folder.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"satchel-plugin-signed\"\nversion = \"0.1.0\"\n\n\
+                 [package.metadata.satchel]\ntrust = \"verified\"\n\
+                 signature = \"ed25519:{signature}\"\n"
+            ),
+        )
+        .expect("manifest");
 
         std::env::set_var(
             "SATCHEL_PLUGIN_TRUSTED_KEYS",
             hex_encode(key_pair.public_key().as_ref()),
         );
-        let result = PluginRegistry::verify_release_packages(root.path());
+        let registry = PluginRegistry::discover_from_dir_with(root.path(), false);
         std::env::remove_var("SATCHEL_PLUGIN_TRUSTED_KEYS");
 
-        assert_eq!(
-            result.expect_err("an example plugin must not ship"),
-            "Unexpected plugin in release package"
-        );
-        // The same fixture without the extra plugin passes: the error is about the extra one.
-        fs::remove_dir_all(root.path().join("github-integration")).expect("remove extra");
-        std::env::set_var(
-            "SATCHEL_PLUGIN_TRUSTED_KEYS",
-            hex_encode(key_pair.public_key().as_ref()),
-        );
-        let result = PluginRegistry::verify_release_packages(root.path());
-        std::env::remove_var("SATCHEL_PLUGIN_TRUSTED_KEYS");
-        assert_eq!(
-            result.expect("pgp alone is valid"),
-            vec!["satchel-plugin-pgp"]
-        );
-    }
-
-    #[test]
-    fn release_packaging_rejects_missing_plugins() {
-        let root = tempfile::tempdir().expect("plugin packages");
-        assert!(PluginRegistry::verify_release_packages(root.path())
-            .expect_err("incomplete release")
-            .contains("Missing bundled plugin"));
+        let plugin = registry
+            .expect("discovery")
+            .get("satchel-plugin-signed")
+            .expect("registered");
+        assert!(plugin.enabled, "{:?}", plugin.manifest_errors);
+        assert!(plugin.signature_verified);
     }
 
     #[test]
@@ -1005,9 +902,6 @@ mod tests {
                 .enabled,
             calendar_enabled
         );
-        assert!(PluginRegistry::verify_release_packages(root.path())
-            .unwrap_err()
-            .contains("Cargo.toml"));
     }
 
     #[test]
@@ -1021,48 +915,40 @@ mod tests {
 
     #[test]
     fn the_first_configured_directory_owns_an_id() {
-        let bundled = tempfile::tempdir().expect("temp dir");
+        let first = tempfile::tempdir().expect("temp dir");
         let writable = tempfile::tempdir().expect("temp dir");
-        for (root, version) in [(bundled.path(), "1.0.0"), (writable.path(), "9.9.9")] {
-            let plugin_dir = root.join("pgp");
+        for (root, version) in [(first.path(), "1.0.0"), (writable.path(), "9.9.9")] {
+            let plugin_dir = root.join("example");
             std::fs::create_dir_all(&plugin_dir).expect("plugin dir");
             std::fs::write(
                 plugin_dir.join("Cargo.toml"),
-                format!("[package]\nname = \"satchel-plugin-pgp\"\nversion = \"{version}\"\n"),
+                format!("[package]\nname = \"satchel-plugin-example\"\nversion = \"{version}\"\n"),
             )
             .expect("write manifest");
         }
 
         let registry = PluginRegistry::discover_from_dirs(&[
-            bundled.path().to_path_buf(),
+            first.path().to_path_buf(),
             writable.path().to_path_buf(),
         ])
         .expect("discovery");
 
         assert_eq!(
-            registry.get("satchel-plugin-pgp").map(|p| p.version),
+            registry.get("satchel-plugin-example").map(|p| p.version),
             Some("1.0.0".to_string())
         );
     }
 
+    // Takes the value instead of setting the variable: tests run in parallel.
     #[test]
-    fn unsigned_plugin_overrides_are_debug_only() {
+    fn the_unsigned_override_can_deny_and_allow() {
         for denied in ["0", "false", "no", "off"] {
-            std::env::set_var("SATCHEL_ALLOW_UNSIGNED_PLUGINS", denied);
-            assert!(
-                !allow_unsigned_plugins(),
-                "{denied} must deny unsigned plugins"
-            );
+            assert!(!unsigned_allowed(Some(denied)), "{denied}");
         }
         for allowed in ["1", "true", "yes", "on"] {
-            std::env::set_var("SATCHEL_ALLOW_UNSIGNED_PLUGINS", allowed);
-            assert_eq!(
-                allow_unsigned_plugins(),
-                cfg!(debug_assertions),
-                "{allowed} may allow unsigned plugins only in debug builds"
-            );
+            assert!(unsigned_allowed(Some(allowed)), "{allowed}");
         }
-        std::env::remove_var("SATCHEL_ALLOW_UNSIGNED_PLUGINS");
+        assert_eq!(unsigned_allowed(None), cfg!(debug_assertions));
     }
 
     fn hex_encode(bytes: &[u8]) -> String {

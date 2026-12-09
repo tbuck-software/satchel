@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::{
-    commands::error::CommandResult,
+    commands::{error::CommandResult, onboarding::first_working_security},
     providers::{imap::ImapProvider, pop3::Pop3Provider, traits::MailProvider},
 };
+use satchel_core::{accounts::AccountConfig, providers::security::securities_to_try};
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -26,8 +27,11 @@ pub struct SyncSummaryDto {
 pub struct TestImapConnectionInput {
     pub email: String,
     pub config: serde_json::Value,
+    /// Names the setup this test belongs to; see `DiscoverAccountInput`.
+    #[serde(default)]
+    pub setup_id: Option<String>,
 }
-satchel_core::impl_redacted_debug!(TestImapConnectionInput { email; secret: config });
+satchel_core::impl_redacted_debug!(TestImapConnectionInput { email, setup_id; secret: config });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -77,22 +81,48 @@ pub async fn test_imap_connection(
     let mut input = input;
     // Keep the existing wire command stable; a nested POP3 config explicitly
     // selects a direct POP3 probe rather than an IMAP probe or discovery.
+    let pop3 = input.config.get("pop3").is_some();
     if let Some(config) = input.config.get_mut("pop3") {
         let config = config
             .as_object_mut()
             .ok_or("backend.errors.pop3CredentialsRejected")?;
         config.insert("tls".into(), serde_json::Value::Bool(true));
-        let provider = Pop3Provider::from_account_config(&input.config.to_string(), &input.email)?;
-        provider.verify_credentials().await?;
-        return Ok(TestImapConnectionDto {
-            ok: true,
-            folders: 0,
-            folder_sample: Vec::new(),
-        });
     }
+    let block = ["/pop3", "/imap"]
+        .into_iter()
+        .find(|pointer| input.config.pointer(pointer).is_some())
+        .unwrap_or("");
+    let server = input.config.pointer(block);
+    let field = |name: &str| server.and_then(|server| server.get(name));
+    let host = field("host").and_then(|value| value.as_str()).unwrap_or("");
+    let port = field("port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or(if pop3 { 995 } else { 993 });
+    let stated = field("security").and_then(|value| serde_json::from_value(value.clone()).ok());
 
-    let provider = ImapProvider::from_account_config(&input.config.to_string(), &input.email)?;
-    let folders = provider.sync_folders().await?;
+    let (input, setup) = (&input, input.setup_id.as_deref());
+    let (_, folders) = first_working_security(
+        securities_to_try(host, port, stated),
+        |security| async move {
+            let mut config = input.config.clone();
+            if let (Some(security), Some(server)) = (security, config.pointer_mut(block)) {
+                server["security"] = serde_json::json!(security);
+            }
+            let config = AccountConfig::for_setup(config.to_string(), setup);
+            if pop3 {
+                let provider = Pop3Provider::from_account_config(&config, &input.email)?;
+                provider.verify_credentials().await?;
+                return Ok(Vec::new());
+            }
+            let provider = ImapProvider::from_account_config(&config, &input.email)?;
+            provider
+                .sync_folders()
+                .await
+                .map_err(|error| error.to_string())
+        },
+    )
+    .await?;
     let folder_sample = folders
         .iter()
         .take(5)
@@ -116,13 +146,14 @@ mod tests {
             email: "fixture@example.test".into(),
             config: serde_json::json!({
                 "pop3": {
-                    "host": "127.0.0.1",
+                    "host": "pop.example.test",
                     "port": 110,
                     "tls": false,
                     "username": "fixture",
                     "password": "unused-fixture-secret",
                 }
             }),
+            setup_id: None,
         };
         let error = test_imap_connection(input).await.unwrap_err();
         assert_eq!(error.key, "backend.errors.pop3PlaintextRejected");

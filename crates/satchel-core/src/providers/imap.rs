@@ -1,6 +1,6 @@
 use super::security::MailSecurity;
 pub use super::smtp::{send_via_smtp, send_via_smtp_returning_wire_copy, SmtpRuntimeConfig};
-use super::traits::{CopiedUid, FlagBaseline, FlagSnapshot, MoveReceipt};
+use super::traits::{CopiedUid, FlagBaseline, FlagSnapshot, MoveReceipt, UploadedDraft};
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
     types::{
@@ -23,7 +23,9 @@ use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio_rustls::{client::TlsStream, TlsConnector};
 
+use crate::accounts::ProviderConfig;
 use crate::email::signed_mime::{self, SignedProtocol};
+use crate::providers::tls_trust::{Endpoint, MailProtocol, PinOwner, TlsTarget};
 use crate::providers::{
     cursor,
     imap_sessions::{read_with_pool, SessionOutcome, SessionPool, IDLE_SESSION_TTL},
@@ -244,6 +246,71 @@ where
 /// rejects, or a tagged OK with no SEARCH data.
 fn is_unreadable_search(error: &str) -> bool {
     error.ends_with("returned no SEARCH data") || error.to_ascii_uppercase().contains("\"* ESEARCH")
+}
+
+/// APPEND that returns the server's `APPENDUID` (generation and UID), which
+/// async-imap's `append` discards.
+async fn append_with_uid<T>(
+    session: &mut async_imap::Session<T>,
+    folder: &str,
+    flags: &str,
+    raw: &[u8],
+) -> async_imap::error::Result<Option<(u32, u32)>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::error::{Error, ParseError, ValidateError};
+    use async_imap::imap_proto::types::UidSetMember;
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(character) = folder.chars().find(|c| matches!(c, '\r' | '\n')) {
+        return Err(ValidateError(character).into());
+    }
+    let command = format!(
+        "APPEND {} {flags} {{{}}}",
+        quoted_mailbox(folder),
+        raw.len()
+    );
+    let expected = session.run_command(command).await?;
+    let mut sent = false;
+    while let Some(response) = session.read_response().await? {
+        match response.parsed() {
+            Response::Continue { .. } if !sent => {
+                let stream = session.get_mut();
+                stream.write_all(raw).await?;
+                stream.write_all(b"\r\n").await?;
+                stream.flush().await?;
+                sent = true;
+            }
+            Response::Done {
+                tag,
+                status,
+                code,
+                information,
+            } if tag == &expected => {
+                return match status {
+                    Status::Ok if sent => Ok(match code {
+                        Some(ResponseCode::AppendUid(validity, uids)) => match uids.as_slice() {
+                            [UidSetMember::Uid(uid)] => Some((*validity, *uid)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }),
+                    Status::No => Err(Error::No(format!("code: {code:?}, info: {information:?}"))),
+                    Status::Bad => {
+                        Err(Error::Bad(format!("code: {code:?}, info: {information:?}")))
+                    }
+                    other => Err(ParseError::Unexpected(format!("{other:?}")).into()),
+                };
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => return Err(Error::ConnectionLost),
+            _ => {}
+        }
+    }
+    Err(Error::ConnectionLost)
 }
 
 /// `COPYUID` answers collected from the responses of one MOVE or COPY of at
@@ -922,8 +989,9 @@ struct FlatSmtpConfig {
     from: Option<String>,
     from_address: Option<String>,
     sent_copy: Option<SentCopyMode>,
+    plaintext_test_server: Option<bool>,
 }
-crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address, sent_copy; secret: password });
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address, sent_copy, plaintext_test_server; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 struct NestedImapConfig {
@@ -942,6 +1010,7 @@ pub struct ImapRuntimeConfig {
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
     pub sent_copy: SentCopyMode,
+    pub pin_owner: Option<PinOwner>,
 }
 
 /// Who files the Sent copy of a mail submitted over SMTP.
@@ -960,7 +1029,7 @@ pub enum SentCopyMode {
     /// Never: the server files it.
     Skip,
 }
-crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp, sent_copy; secret: password });
+crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp, sent_copy, pin_owner; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct ImapProvider {
@@ -968,6 +1037,31 @@ pub struct ImapProvider {
     /// How far back history is kept with its body, in days. `None` keeps all.
     pub body_window_days: Option<u32>,
     rejection: super::traits::CredentialRejection,
+    idle_gauge: Option<IdleGauge>,
+}
+
+/// Counts the IDLE connections that still owe their server a LOGOUT.
+#[derive(Debug, Clone, Default)]
+pub struct IdleGauge(Arc<std::sync::atomic::AtomicUsize>);
+
+impl IdleGauge {
+    pub fn is_idle(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == 0
+    }
+
+    /// One connection counts until the returned guard drops.
+    pub fn open(&self) -> IdleConnection {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        IdleConnection(self.clone())
+    }
+}
+
+pub struct IdleConnection(IdleGauge);
+
+impl Drop for IdleConnection {
+    fn drop(&mut self) {
+        (self.0).0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// How much history a fresh account keeps in full.
@@ -1283,11 +1377,23 @@ impl ImapProvider {
         .await
     }
 
-    /// Which pooled sessions may serve this provider: same server, same login.
+    /// Which pooled sessions may serve this provider: same server, same login,
+    /// and the same owner of the pinned certificates. Two accounts that share a
+    /// login on a local server each have to be trusted on their own.
     fn session_key(&self) -> String {
         self.config
             .as_ref()
-            .map(|config| format!("{}:{}/{}", config.host, config.port, config.username))
+            .map(|config| {
+                let owner = match &config.pin_owner {
+                    Some(PinOwner::Account(id)) => format!("account:{id}"),
+                    Some(PinOwner::Setup(id)) => format!("setup:{id}"),
+                    None => String::new(),
+                };
+                format!(
+                    "{}:{}/{}#{owner}",
+                    config.host, config.port, config.username
+                )
+            })
             .unwrap_or_default()
     }
 
@@ -1339,13 +1445,8 @@ impl ImapProvider {
     /// Each attachment used to build its own provider, so the cache has to live
     /// outside them; the account fields keep two accounts' UID 42 apart.
     fn attachment_cache_key(&self, folder: &str, message: &MessageRef) -> AttachmentCacheKey {
-        let account = self
-            .config
-            .as_ref()
-            .map(|config| format!("{}:{}/{}", config.host, config.port, config.username))
-            .unwrap_or_default();
         AttachmentCacheKey {
-            account,
+            account: self.session_key(),
             folder: folder.to_string(),
             // A UID identifies a message only within one UIDVALIDITY.
             uidvalidity: message.source_uidvalidity,
@@ -1441,7 +1542,11 @@ impl ImapProvider {
         }
     }
 
-    pub fn from_account_config(config_json: &str, fallback_username: &str) -> Result<Self, String> {
+    pub fn from_account_config<C: ProviderConfig + ?Sized>(
+        config: &C,
+        fallback_username: &str,
+    ) -> Result<Self, String> {
+        let (config_json, pin_owner) = (config.json(), config.pin_owner());
         let nested = serde_json::from_str::<NestedImapConfig>(config_json).ok();
         let flat = nested
             .as_ref()
@@ -1482,6 +1587,12 @@ impl ImapProvider {
             .or_else(|| inline_smtp.as_ref().and_then(|value| value.security))
             .or(flat.smtp_security);
         super::security::reject_contradiction("smtp", Some(smtp_tls), smtp_security)?;
+        let smtp_test_server = super::security::plaintext_test_server(
+            nested_smtp
+                .as_ref()
+                .or(inline_smtp.as_ref())
+                .and_then(|value| value.plaintext_test_server),
+        );
         let smtp_host = nested_smtp
             .as_ref()
             .and_then(|value| value.host.as_ref())
@@ -1554,12 +1665,21 @@ impl ImapProvider {
                     username: smtp_username,
                     password: smtp_password,
                     from_address: smtp_from_address,
+                    pin_owner: pin_owner.clone(),
+                    plaintext_test_server: smtp_test_server,
                 },
                 sent_copy: nested_sent_copy,
+                pin_owner,
             }),
             body_window_days: configured_body_window_days(config_json),
             rejection: Default::default(),
+            idle_gauge: None,
         })
+    }
+
+    /// Report this provider's IDLE connections to `gauge`.
+    pub fn track_idle(&mut self, gauge: IdleGauge) {
+        self.idle_gauge = Some(gauge);
     }
 
     pub async fn test_smtp_connection(&self) -> Result<(), String> {
@@ -1568,17 +1688,7 @@ impl ImapProvider {
             .as_ref()
             .ok_or_else(|| "IMAP provider config missing".to_string())?
             .smtp;
-        let transport = super::smtp::smtp_transport(smtp, &smtp.from_address)?;
-
-        let connected = timeout(Self::op_timeout(), transport.test_connection())
-            .await
-            .map_err(|_| "smtp connection test timed out".to_string())?
-            .map_err(|err| format!("smtp connection test failed: {err}"))?;
-        if connected {
-            Ok(())
-        } else {
-            Err("SMTP server rejected the connection test".to_string())
-        }
+        super::smtp::test_connection(smtp, Self::op_timeout()).await
     }
 
     /// The folder's state snapshot. With a matching `baseline` and CONDSTORE,
@@ -1721,7 +1831,7 @@ impl ImapProvider {
             .ok_or_else(|| "IMAP provider config missing".to_string())?;
 
         if !cfg.tls {
-            return Err("IMAP MVP currently requires tls=true".into());
+            return Err(super::security::PLAINTEXT_REFUSED_KEY.into());
         }
 
         let tcp_stream = timeout(
@@ -1731,10 +1841,18 @@ impl ImapProvider {
         .await
         .map_err(|_| "imap tcp connect timed out".to_string())?
         .map_err(|err| format!("imap tcp connect failed: {err}"))?;
+        let peer = tcp_stream.peer_addr().ok().map(|address| address.ip());
+        let target = TlsTarget {
+            protocol: MailProtocol::Imap,
+            port: cfg.port,
+            login: cfg.username.clone(),
+            owner: cfg.pin_owner.clone(),
+        };
+        let endpoint = Endpoint::new(target.owner.clone(), target.protocol, &cfg.host, cfg.port);
 
         crate::utils::network::enable_mail_keepalive(&tcp_stream)
             .map_err(|error| format!("imap keepalive setup failed: {error}"))?;
-        let tls = TlsConnector::from(Arc::new(mail_tls_client_config(&cfg.username)?));
+        let tls = TlsConnector::from(Arc::new(mail_tls_client_config(&target, peer)?));
         let server_name = rustls_pki_types::ServerName::try_from(cfg.host.clone())
             .map_err(|err| format!("invalid IMAP TLS server name: {err}"))?;
         let client = if cfg.security == MailSecurity::Starttls {
@@ -1756,15 +1874,13 @@ impl ImapProvider {
             )
             .await
             .map_err(|_| "imap tls handshake timed out".to_string())?
-            .map_err(|err| super::tls_trust::handshake_error("imap", &cfg.host, cfg.port, &err))?;
+            .map_err(|err| super::tls_trust::handshake_error(&endpoint, &err))?;
             async_imap::Client::new(tls_stream)
         } else {
             let tls_stream = timeout(Self::op_timeout(), tls.connect(server_name, tcp_stream))
                 .await
                 .map_err(|_| "imap tls handshake timed out".to_string())?
-                .map_err(|err| {
-                    super::tls_trust::handshake_error("imap", &cfg.host, cfg.port, &err)
-                })?;
+                .map_err(|err| super::tls_trust::handshake_error(&endpoint, &err))?;
             let mut client = async_imap::Client::new(tls_stream);
             let _ = timeout(Self::op_timeout(), client.read_response())
                 .await
@@ -2045,7 +2161,7 @@ impl ImapProvider {
         raw: &[u8],
         message_id: &str,
         previous_identifier: Option<&str>,
-    ) -> SyncResult<String>
+    ) -> SyncResult<UploadedDraft>
     where
         T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
     {
@@ -2076,13 +2192,13 @@ impl ImapProvider {
         }
 
         let append_timeout = crate::utils::http::upload_timeout(Self::op_timeout(), raw.len());
-        match timeout(
+        let appended = match timeout(
             append_timeout,
-            session.append(folder, Some("(\\Draft)"), None, raw),
+            append_with_uid(session, folder, "(\\Draft)", raw),
         )
         .await
         {
-            Ok(Ok(())) => {}
+            Ok(Ok(appended)) => appended,
             Ok(Err(error))
                 if is_server_rejection(&error)
                     || matches!(error, async_imap::error::Error::Validate(_)) =>
@@ -2093,7 +2209,7 @@ impl ImapProvider {
                 tracing::warn!(?result, %folder, "IMAP draft APPEND outcome unknown");
                 return Err(needs_review());
             }
-        }
+        };
 
         if let Some(uid) = old_uids.first() {
             if let Err(error) = Self::delete_uids(session, &[*uid]).await {
@@ -2102,7 +2218,29 @@ impl ImapProvider {
             }
         }
 
-        Ok(encode_imap_draft_ref(folder, message_id))
+        Ok(UploadedDraft {
+            id: encode_imap_draft_ref(folder, message_id),
+            version: appended.map(|(validity, uid)| format!("{validity}:{uid}")),
+        })
+    }
+
+    /// Remove exactly the revision `uid` of `validity`, in the session that
+    /// checked the generation. Another generation keeps whatever holds it.
+    async fn delete_draft_revision<T>(
+        session: &mut async_imap::Session<T>,
+        folder: &str,
+        validity: u32,
+        uid: u32,
+    ) -> SyncResult<()>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let mailbox = Self::select_for_mutation(session, folder).await?;
+        if mailbox.uid_validity != Some(validity) {
+            return Ok(());
+        }
+        Self::require_uid_expunge(Self::uid_expunge_supported(session).await?)?;
+        Self::delete_uids(session, &[uid]).await
     }
 
     async fn move_messages_on_session<T>(
@@ -3339,7 +3477,7 @@ impl MailProvider for ImapProvider {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         folder_hint: Option<&str>,
-    ) -> crate::sync::errors::SyncResult<Option<String>> {
+    ) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
         let decoded_remote = remote_draft_id.and_then(decode_imap_draft_ref);
         let folder = decoded_remote
             .as_ref()
@@ -3361,7 +3499,7 @@ impl MailProvider for ImapProvider {
             .or(remote_draft_id)
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let remote_id = Self::append_replacement_draft(
+        let uploaded = Self::append_replacement_draft(
             &mut session,
             &folder,
             raw.as_bytes(),
@@ -3370,7 +3508,7 @@ impl MailProvider for ImapProvider {
         )
         .await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
-        Ok(Some(remote_id))
+        Ok(Some(uploaded))
     }
 
     async fn delete_draft(&self, remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
@@ -3393,6 +3531,29 @@ impl MailProvider for ImapProvider {
         let mut session = self.login_session().await?;
         let _folder = Self::select_draft_folder(&mut session, folder).await?;
         Self::delete_selected_draft(&mut session, identifier).await?;
+        let _ = timeout(Self::op_timeout(), session.logout()).await;
+        Ok(())
+    }
+
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        version: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let Some(version) = version else {
+            return self.delete_draft(remote_draft_id).await;
+        };
+        let revision = version
+            .split_once(':')
+            .and_then(|(validity, uid)| Some((validity.parse().ok()?, uid.parse().ok()?)));
+        let (Some((validity, uid)), Some(decoded)) =
+            (revision, decode_imap_draft_ref(remote_draft_id))
+        else {
+            return Ok(());
+        };
+        let mut session = self.login_session().await?;
+        let folder = Self::select_draft_folder(&mut session, &decoded.folder).await?;
+        Self::delete_draft_revision(&mut session, &folder, validity, uid).await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
         Ok(())
     }
@@ -3488,6 +3649,8 @@ impl MailProvider for ImapProvider {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> crate::sync::errors::SyncResult<()> {
         let mut reconnect = IdleReconnectBackoff::default();
+        // Held while a connection is up, so quit knows whom to wait for.
+        let mut _open = None;
         // One connection serves every round: IDLE is ended with DONE and
         // issued again on the same session. Only a failed round drops it.
         let mut live: Option<async_imap::Session<TlsStream<TcpStream>>> = None;
@@ -3514,6 +3677,7 @@ impl MailProvider for ImapProvider {
                         let _ = timeout(Self::op_timeout(), session.logout()).await;
                         return Err("imap IDLE unavailable: server does not advertise IDLE".into());
                     }
+                    _open = self.idle_gauge.as_ref().map(IdleGauge::open);
                     session
                 }
             };
@@ -3560,6 +3724,10 @@ impl MailProvider for ImapProvider {
                 return Ok(());
             }
 
+            if live.is_none() {
+                _open = None;
+            }
+
             // Fire the callback after every round, not only on a server event:
             // mail that arrived while the connection was down (laptop standby, Wi-Fi
             // change) would otherwise stay invisible until the next push.
@@ -3569,7 +3737,11 @@ impl MailProvider for ImapProvider {
             // Only a round the connection did not survive backs off; mail
             // arriving seconds into a round is a healthy round.
             let delay = reconnect.after_round(healthy);
-            tokio::time::sleep(delay).await;
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                // The loop top logs the kept session out.
+                Ok(_) = shutdown.wait_for(|stop| *stop) => continue,
+            }
             if delay > IDLE_RECONNECT_BASE {
                 // Mail delivered during the wait raises no IDLE event on
                 // the next connection; only a sync sees it.
@@ -3687,7 +3859,8 @@ fn login_rejects_credentials(err: &async_imap::error::Error) -> bool {
 }
 
 /// TLS settings shared by every mail transport (IMAP here, POP3 next door).
-/// `login` is the account's sign-in name, which scopes certificate exceptions.
+/// `target` scopes certificate exceptions and pins, and `peer` is the address
+/// the socket is connected to.
 ///
 /// The crypto provider is named explicitly rather than left to `rustls`'
 /// process-wide default: several dependencies install one, and whichever
@@ -3699,7 +3872,10 @@ fn login_rejects_credentials(err: &async_imap::error::Error) -> bool {
 /// user and an MDM profile install CAs, and mail servers behind a corporate
 /// proxy depend on exactly that. Both are wrapped in `MailCertVerifier`, which
 /// adds nothing but the record of a rejection and the one pinned exception.
-pub fn mail_tls_client_config(login: &str) -> Result<rustls::ClientConfig, String> {
+pub fn mail_tls_client_config(
+    target: &TlsTarget,
+    peer: Option<std::net::IpAddr>,
+) -> Result<rustls::ClientConfig, String> {
     // rustls 0.23.48 deprecates the ring provider (no post-quantum groups);
     // we stay on ring on purpose, see above.
     #[allow(deprecated)]
@@ -3723,9 +3899,13 @@ pub fn mail_tls_client_config(login: &str) -> Result<rustls::ClientConfig, Strin
         .build()
         .map_err(|err| format!("failed to configure the mail TLS verifier: {err}"))?;
 
-    // Records why a certificate was rejected and applies the expired-
-    // certificate exceptions a person granted; see `tls_trust`.
-    let verifier = Arc::new(super::tls_trust::MailCertVerifier::new(platform, login));
+    // Records why a certificate was rejected and applies the exceptions and
+    // local pins a person granted; see `tls_trust`.
+    let verifier = Arc::new(super::tls_trust::MailCertVerifier::new(
+        platform,
+        target.clone(),
+        peer,
+    ));
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|err| format!("failed to configure mail TLS protocol versions: {err}"))?
@@ -6715,6 +6895,7 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
         bcc_addresses,
         reply_to,
         remote_draft_id,
+        remote_draft_version: None,
         received_at_rfc3339: entry.internal_date.map(|date| date.to_rfc3339()),
         date_rfc3339,
         body_text: parsed_body.text,
@@ -6741,6 +6922,7 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
         auth_dkim,
         auth_dmarc,
         spam_hint_headers: crate::spam::tokenizer::extract_hint_headers(&header),
+        headers_complete: false,
         satchel_marks,
         chat: crate::chat::parse_chat_headers(&header),
         autocrypt_headers: crate::chat::header_values(&header, "Autocrypt"),
@@ -7142,6 +7324,34 @@ mod tests {
         let (_, fresh) = super::attachment_parts_on_session(session, &key).await;
         assert_eq!(fresh.unwrap()[0].bytes, b"new payload");
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pooled_sessions_and_cached_parts_are_keyed_by_the_pin_owner() {
+        use crate::accounts::AccountConfig;
+        use crate::providers::tls_trust::PinOwner;
+        let json = serde_json::json!({
+            "imap": {"host": "127.0.0.1", "port": 1143, "username": "u", "password": "p"},
+        })
+        .to_string();
+        let provider = |owner| {
+            let config = AccountConfig::from_plaintext(json.clone()).owned_by(owner);
+            ImapProvider::from_account_config(&config, "u").unwrap()
+        };
+        let first = provider(Some(PinOwner::Account("a".into())));
+        let second = provider(Some(PinOwner::Account("b".into())));
+        let setup = provider(Some(PinOwner::Setup("a".into())));
+        let message = crate::providers::traits::MessageRef {
+            remote_id: "42".into(),
+            source_folder: Some("INBOX".into()),
+            source_uidvalidity: Some(1),
+        };
+        let keys = [&first, &second, &setup].map(|p| p.session_key());
+        assert!(keys[0] != keys[1] && keys[0] != keys[2] && keys[1] != keys[2]);
+        assert_ne!(
+            first.attachment_cache_key("INBOX", &message),
+            second.attachment_cache_key("INBOX", &message)
+        );
     }
 
     #[tokio::test]
@@ -9148,6 +9358,7 @@ Content-Type: text/html\r\n\r\n\
         for select in [
             "* OK [UIDVALIDITY 8] new\r\n* OK [HIGHESTMODSEQ 140] ok\r\n",
             "* OK [UIDVALIDITY 7] same\r\n* OK [HIGHESTMODSEQ 3] counter reset\r\n",
+            "* OK [UIDVALIDITY 7] same\r\n* OK [NOMODSEQ] no tracking here\r\n",
         ] {
             let (mut session, server) = scripted_mailbox(vec![
                 (
@@ -9498,7 +9709,9 @@ Content-Type: text/html\r\n\r\n\
             )
             .await;
             if verdict.starts_with("OK") {
-                assert_eq!(result.unwrap(), encode_imap_draft_ref("Drafts", message_id));
+                let uploaded = result.unwrap();
+                assert_eq!(uploaded.id, encode_imap_draft_ref("Drafts", message_id));
+                assert_eq!(uploaded.version.as_deref(), Some("42:9"));
             } else {
                 let error = result.unwrap_err();
                 assert!(error.is_permanent());
@@ -9562,6 +9775,39 @@ Content-Type: text/html\r\n\r\n\
             drop(session);
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_draft_revision_is_removed_only_in_the_generation_that_names_it() {
+        let selected = |validity: u32| {
+            (
+                "SELECT \"Drafts\"".to_string(),
+                format!("* 2 EXISTS\r\n* OK [UIDVALIDITY {validity}] generation\r\n"),
+                "OK selected",
+            )
+        };
+        // Only the named UID goes; there is no search that could catch a
+        // replacement carrying the same Message-ID.
+        let (mut session, server) = scripted_mailbox(vec![
+            selected(42),
+            capabilities("IMAP4rev1 UIDPLUS"),
+            mark_deleted("7", "OK marked"),
+            ("UID EXPUNGE 7".into(), String::new(), "OK expunged"),
+        ])
+        .await;
+        ImapProvider::delete_draft_revision(&mut session, "Drafts", 42, 7)
+            .await
+            .unwrap();
+        drop(session);
+        server.await.unwrap();
+
+        // A new generation may have reused the UID.
+        let (mut session, server) = scripted_mailbox(vec![selected(43)]).await;
+        ImapProvider::delete_draft_revision(&mut session, "Drafts", 42, 7)
+            .await
+            .unwrap();
+        drop(session);
+        server.await.unwrap();
     }
 
     #[tokio::test]

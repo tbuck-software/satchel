@@ -47,7 +47,7 @@ function thread(id: string, workflowState: Thread['workflowState'] = 'inbox'): T
   return {
     id, accountId: 'acc-work', subject: id, participants: [], snippet: '', lastMessageAt: '2026-10-01T10:00:00Z',
     lastMessageAtMs: Date.parse('2026-10-01T10:00:00Z'), messageCount: 1, unreadCount: 0, hasAttachments: false,
-    workflowState, priority: 0, isStarred: false, hasInvite: false, mailboxNames: ['INBOX'], tags: [],
+    workflowState, priority: 0, isStarred: false, hasInvite: false, mailboxNames: ['INBOX'],
   };
 }
 

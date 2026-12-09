@@ -44,7 +44,7 @@ vi.mock('@/stores/threads', () => ({
     closeReader: vi.fn(),
     threads: [{
       id: 'thread-1', accountId: 'account-1', subject: 'Navigation', mailboxNames: ['Inbox'],
-      unreadCount: 0, isStarred: false, isMuted: false, tags: [], workflowState: 'inbox',
+      unreadCount: 0, isStarred: false, isMuted: false, workflowState: 'inbox',
     }],
     find(this: { threads: Array<{ id: string }> }, id: string) {
       return this.threads.find((thread) => thread.id === id);
@@ -62,7 +62,7 @@ vi.mock('@/stores/topics', () => ({
   }),
 }));
 vi.mock('@/stores/ui', () => ({
-  useUiStore: () => ({ isMobile: false, openOmni: vi.fn() }),
+  useUiStore: () => ({ isMobile: false, openOmni: vi.fn(), registerBackNavigation: () => () => {} }),
 }));
 vi.mock('@/stores/composer', () => ({
   useComposerStore: () => ({

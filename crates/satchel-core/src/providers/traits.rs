@@ -16,6 +16,48 @@ pub struct RemoteRule {
     pub etag: Option<String>,
 }
 
+/// Why a create was not confirmed.
+#[derive(Debug)]
+pub struct RuleCreateError {
+    pub error: SyncError,
+    /// The request may have reached the provider, so the rule may exist.
+    pub maybe_created: bool,
+}
+
+impl RuleCreateError {
+    /// Nothing left the machine, or the provider refused it.
+    pub fn not_created(error: SyncError) -> Self {
+        Self {
+            error,
+            maybe_created: false,
+        }
+    }
+
+    pub fn maybe_created(error: SyncError) -> Self {
+        Self {
+            error,
+            maybe_created: true,
+        }
+    }
+
+    /// An error status: a client error is a refusal, a timeout or a server
+    /// error says nothing about what happened.
+    pub fn answered(status: u16, error: SyncError) -> Self {
+        Self {
+            error,
+            maybe_created: status == 408 || !(400..500).contains(&status),
+        }
+    }
+
+    /// The request failed on the way.
+    pub fn transport(error: &reqwest::Error, message: String) -> Self {
+        Self {
+            error: message.into(),
+            maybe_created: !(error.is_connect() || error.is_builder()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteFolder {
     pub id: String,
@@ -239,6 +281,10 @@ pub struct MessageEnvelope {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub remote_draft_id: Option<String>,
+    /// The version of a server draft, where the ids alone do not tell one
+    /// edit from another (Outlook's etag).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_draft_version: Option<String>,
     pub date_rfc3339: String,
     /// Provider receive time, independent of the sender's Date header.
     #[serde(default)]
@@ -286,6 +332,10 @@ pub struct MessageEnvelope {
     /// when it could not be counted. Providers store only the first address.
     #[serde(default)]
     pub from_mailbox_count: Option<i64>,
+    /// The provider showed the full header block, so a missing `list_id` is
+    /// proof there is no List-Id. Providers that report `provider_size` leave it.
+    #[serde(default)]
+    pub headers_complete: bool,
     /// The size the provider reports for the whole message, when it does so
     /// without an extra request. Search sizes fall back on it.
     #[serde(default)]
@@ -687,6 +737,15 @@ impl CredentialRejection {
     }
 }
 
+/// What a draft upload wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedDraft {
+    pub id: String,
+    /// The version of exactly this write, never one read afterwards: that
+    /// could hold an edit from elsewhere. `None` when the write did not say.
+    pub version: Option<String>,
+}
+
 #[async_trait]
 pub trait MailProvider: Send + Sync {
     /// Set once the server answered a login with a rejection of the
@@ -764,6 +823,14 @@ pub trait MailProvider: Send + Sync {
         _remote_id: &str,
     ) -> SyncResult<Option<MessageEnvelope>> {
         Err("provider does not support global snapshot resolution".into())
+    }
+    /// Current read and star state of account-wide ids; one that is gone is
+    /// left out.
+    async fn fetch_flag_states_by_id(
+        &self,
+        _remote_ids: &[String],
+    ) -> SyncResult<Vec<RemoteFlagUpdate>> {
+        Err("provider does not support global flag lookup".into())
     }
     /// Exactly these messages of `folder`, with the folder's generation in
     /// `remote_uidvalidity`. `None`: the provider cannot address single
@@ -882,10 +949,11 @@ pub trait MailProvider: Send + Sync {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         folder_hint: Option<&str>,
-    ) -> SyncResult<Option<String>> {
+    ) -> SyncResult<Option<UploadedDraft>> {
         let raw = crate::email::build::build_rfc822(&message, None, None)?;
         let _ = remote_draft_id;
-        self.save_draft(raw.as_bytes(), folder_hint).await
+        let saved = self.save_draft(raw.as_bytes(), folder_hint).await?;
+        Ok(saved.map(|id| UploadedDraft { id, version: None }))
     }
 
     async fn resolve_draft_id(
@@ -900,9 +968,20 @@ pub trait MailProvider: Send + Sync {
         Ok(())
     }
 
+    /// `delete_draft`, made atomic where the server can refuse a changed
+    /// draft itself. A refusal keeps the draft and is not an error.
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        _version: Option<&str>,
+    ) -> SyncResult<()> {
+        self.delete_draft(remote_draft_id).await
+    }
+
     /// A token that changes whenever the server's copy of the draft is edited
-    /// (Gmail: its message id; IMAP: `uidvalidity:uid`). `None` when the
-    /// provider cannot tell; an empty string when the draft is gone.
+    /// (Gmail: its message id; IMAP: `uidvalidity:uid`; Outlook: its etag).
+    /// `None` when the provider cannot tell; an empty string when the draft is
+    /// gone.
     async fn remote_draft_version(&self, _remote_draft_id: &str) -> SyncResult<Option<String>> {
         Ok(None)
     }
@@ -923,11 +1002,22 @@ pub trait MailProvider: Send + Sync {
         ))
     }
 
-    /// Create one rule from the provider's own JSON; returns its id.
-    async fn create_server_rule(&self, _body: &serde_json::Value) -> SyncResult<String> {
+    /// The addresses the provider lets a rule forward to, lower-cased (Gmail's
+    /// verified forwarding addresses). Only asked of providers that have them.
+    async fn list_forwarding_addresses(&self) -> SyncResult<Vec<String>> {
         Err(SyncError::Permanent(
             "backend.errors.serverRules.unsupported".into(),
         ))
+    }
+
+    /// Create one rule from the provider's own JSON; returns its id.
+    async fn create_server_rule(
+        &self,
+        _body: &serde_json::Value,
+    ) -> Result<String, RuleCreateError> {
+        Err(RuleCreateError::not_created(SyncError::Permanent(
+            "backend.errors.serverRules.unsupported".into(),
+        )))
     }
 
     /// One rule by id; `None` when it is gone.

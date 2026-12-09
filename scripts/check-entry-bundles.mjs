@@ -136,7 +136,12 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * Main 225 KiB since 2026-12-08: the December feature batch (calendar
  * reminders, contacts, feeds, notifications, PGP identities, server rules)
  * adds its command manifest entries, startup listeners and backend.* error
- * keys; management UIs stay lazy. 221.8 → 224.4 KiB. */
+ * keys; management UIs stay lazy. 221.8 → 224.4 KiB.
+ * 2026-12-09, budgets unchanged: main 225.0 → 220.4 KiB (230,359 → 225,683 B,
+ * German first-paint catalogue 24.0 → 19.4 KiB, entry 60.3 unchanged), about
+ * half from dropping 122 strings no code used and half from moving command
+ * errors that only lazy UI can raise to their callers' chunks
+ * (LAZY_COMMAND_KEYS). */
 const budgets = {
   'index.html': { entryGzip: 108 * 1024, initialGzip: 225 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },

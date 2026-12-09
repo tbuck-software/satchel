@@ -4,6 +4,8 @@
 //! bound-parameter SQL term; user text never reaches the SQL string.
 use sqlx::{QueryBuilder, Sqlite};
 
+use crate::workflow::remote_marker::{GMAIL_LABEL_DONE, GMAIL_LABEL_SNOOZED};
+
 use super::{build_fts_exclusion, build_fts_query, tokenize_query, unquote, SearchWarningDto};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -568,43 +570,84 @@ impl RemoteAccount<'_> {
     }
 }
 
-/// The provider query for one account, or `None` when nothing may be sent.
-/// Alternatives that name another account, or use a condition the provider
-/// cannot check, are dropped: a looser query would return mail the local
-/// filter never saw.
-pub fn remote_search_query(
+/// One request to a provider.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RemoteRequest {
+    /// Provider query text; empty when only labels select.
+    pub query: String,
+    /// Gmail label names a hit must carry (`messages.list` `labelIds`).
+    pub labels: Vec<&'static str>,
+    /// Gmail label names a hit must not carry.
+    pub excluded_labels: Vec<&'static str>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RemoteSearch {
+    /// Hits are the union; empty when nothing may be sent.
+    pub requests: Vec<RemoteRequest>,
+    /// Operators this provider cannot check (`is:read`). Alternatives using
+    /// one are left to the local search.
+    pub unsupported: Vec<String>,
+}
+
+/// What to ask one account's provider. Alternatives that name another
+/// account, or use a condition the provider cannot check, are dropped: a
+/// looser query would return mail the local filter never saw.
+pub fn plan_remote_search(
     raw: &str,
     dialect: RemoteDialect,
     account: &RemoteAccount<'_>,
-) -> Option<String> {
+) -> RemoteSearch {
     let expansion = super::search_expr::expand_search_query(raw);
     // A dropped group or fallback may have lost a condition (`-account:work`),
     // so nothing is sent rather than a wider query.
     if !expansion.warnings.is_empty() {
-        return None;
+        return RemoteSearch::default();
     }
-    let mut branches = Vec::new();
-    'branch: for branch in expansion.branches {
+    let mut plan = RemoteSearch::default();
+    // Alternatives without a label condition share one `OR` query.
+    let mut plain: Vec<Vec<String>> = Vec::new();
+    for branch in expansion.branches {
         let parsed = parse_search_query(&branch);
         if !parsed.warnings.is_empty() {
-            return None;
+            return RemoteSearch::default();
         }
+        if parsed
+            .constraints
+            .iter()
+            .any(|c| matches!(&c.pred, Pred::Account(value) if account.matches(value) == c.negated))
+        {
+            continue;
+        }
+        let mut request = RemoteRequest::default();
         let mut atoms: Vec<String> = Vec::new();
         let mut positive = false;
+        let mut checkable = true;
         for constraint in &parsed.constraints {
-            if let Pred::Account(value) = &constraint.pred {
-                if account.matches(value) == constraint.negated {
-                    continue 'branch;
-                }
+            if matches!(constraint.pred, Pred::Account(_)) {
                 continue;
             }
-            match render_remote(&constraint.pred, dialect, account) {
-                Some(atom) => {
-                    positive = true;
-                    atoms.push(negate_remote(atom, constraint.negated, dialect));
+            if let Some(label) = workflow_label(&constraint.pred, dialect, account) {
+                positive = true;
+                if constraint.negated {
+                    request.excluded_labels.push(label);
+                } else {
+                    request.labels.push(label);
                 }
-                None => continue 'branch,
+            } else if let Some(atom) = render_remote(&constraint.pred, dialect) {
+                positive = true;
+                atoms.push(negate_remote(atom, constraint.negated, dialect));
+            } else {
+                checkable = false;
+                if let Some(operator) = operator_name(&constraint.pred) {
+                    if !plan.unsupported.contains(&operator) {
+                        plan.unsupported.push(operator);
+                    }
+                }
             }
+        }
+        if !checkable {
+            continue;
         }
         for term in &parsed.text_terms {
             if term.chars().any(char::is_alphanumeric) {
@@ -621,19 +664,65 @@ pub fn remote_search_query(
         if !positive {
             continue;
         }
-        branches.push(atoms);
+        if request.labels.is_empty() && request.excluded_labels.is_empty() {
+            plain.push(atoms);
+        } else {
+            request.query = atoms.join(" ");
+            plan.requests.push(request);
+        }
     }
-    match branches.len() {
-        0 => None,
-        1 => Some(branches.remove(0).join(" ")),
-        _ => Some(
-            branches
-                .into_iter()
-                .map(|atoms| format!("({})", atoms.join(" ")))
-                .collect::<Vec<_>>()
-                .join(" OR "),
-        ),
+    let query = match plain.as_slice() {
+        [] => return plan,
+        [atoms] => atoms.join(" "),
+        _ => plain
+            .iter()
+            .map(|atoms| format!("({})", atoms.join(" ")))
+            .collect::<Vec<_>>()
+            .join(" OR "),
+    };
+    plan.requests.insert(
+        0,
+        RemoteRequest {
+            query,
+            ..Default::default()
+        },
+    );
+    plan
+}
+
+/// Satchel's Done/Snoozed label for a workflow condition. Selected by label id,
+/// because Google does not document how `q` spells a nested label.
+fn workflow_label(
+    pred: &Pred,
+    dialect: RemoteDialect,
+    account: &RemoteAccount<'_>,
+) -> Option<&'static str> {
+    if dialect != RemoteDialect::Gmail || !account.workflow_labels {
+        return None;
     }
+    let (Pred::In(state) | Pred::State(state)) = pred else {
+        return None;
+    };
+    match state.as_str() {
+        "done" => Some(GMAIL_LABEL_DONE),
+        "snoozed" => Some(GMAIL_LABEL_SNOOZED),
+        _ => None,
+    }
+}
+
+/// How the user wrote a condition a provider may not support.
+fn operator_name(pred: &Pred) -> Option<String> {
+    Some(match pred {
+        Pred::Unread => "is:unread".into(),
+        Pred::Read => "is:read".into(),
+        Pred::Starred => "is:starred".into(),
+        Pred::State(state) => format!("is:{state}"),
+        Pred::In(state) => format!("in:{state}"),
+        Pred::List(_) => "list:".into(),
+        Pred::Before(_) => "before:".into(),
+        Pred::After(_) => "after:".into(),
+        _ => return None,
+    })
 }
 
 fn negate_remote(atom: String, negated: bool, dialect: RemoteDialect) -> String {
@@ -653,11 +742,7 @@ fn quoted(value: &str) -> String {
     }
 }
 
-fn render_remote(
-    pred: &Pred,
-    dialect: RemoteDialect,
-    account: &RemoteAccount<'_>,
-) -> Option<String> {
+fn render_remote(pred: &Pred, dialect: RemoteDialect) -> Option<String> {
     // Gmail takes exact seconds; Graph only whole days, so a bound with a
     // time of day cannot be stated there.
     let secs = |date: &str| {
@@ -677,10 +762,10 @@ fn render_remote(
             Pred::Subject(v) => Some(format!("subject:{}", quoted(v))),
             Pred::In(state) => match state.as_str() {
                 "inbox" | "sent" | "drafts" | "trash" | "spam" => Some(format!("in:{state}")),
-                "done" | "snoozed" => gmail_workflow_label(state, account),
                 _ => None,
             },
-            Pred::State(state) => gmail_workflow_label(state, account),
+            // `workflow_label` covers the states Satchel's labels hold.
+            Pred::State(_) => None,
             Pred::HasAttachment => Some("has:attachment".into()),
             Pred::Unread => Some("is:unread".into()),
             Pred::Read => Some("is:read".into()),
@@ -708,14 +793,6 @@ fn render_remote(
             _ => None,
         },
     }
-}
-
-/// Gmail searches nested labels with a hyphen: `Satchel/Done` is
-/// `label:satchel-done`.
-fn gmail_workflow_label(state: &str, account: &RemoteAccount<'_>) -> Option<String> {
-    account
-        .workflow_labels
-        .then(|| format!("label:satchel-{state}"))
 }
 
 /// Turns `account:` values into account ids. Matching happens here, in Rust, so

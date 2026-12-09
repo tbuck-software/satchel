@@ -1,0 +1,9 @@
+{
+  "token": "00000000-0000-4000-8000-000000000000",
+  "createdAt": 1000,
+  "subject": "Page",
+  "text": "https://example.org/a",
+  "files": [{ "path": "0", "name": "a.png", "mimeType": "image/png" }],
+  "rejected": [{ "name": "folder", "reason": "readFailed", "usedBytes": 3 }],
+  "omitted": 0
+}

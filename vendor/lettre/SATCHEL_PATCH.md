@@ -36,6 +36,8 @@ callers to 0.7 together requires checking both Android processes on a device.
 | File | Change |
 |---|---|
 | `Cargo.toml` | Accept platform verifier 0.6.2 and allow dead code in disabled feature combinations. |
+| `src/transport/smtp/client/tls.rs` | Add `TlsParameters::from_rustls_config` and `with_peer_config`, so SMTP to a loopback server uses Satchel's verifier, and its pinned certificates only when the connected peer is this machine (ADR 0032). |
+| `src/transport/smtp/client/async_net.rs` | Ask `with_peer_config` for the rustls config once the Tokio socket is connected. |
 | `src/transport/smtp/error.rs` | Expose `is_connection` and `is_network` so Satchel can distinguish a failed connection from a potentially delivered message. |
 | `src/transport/smtp/client/net.rs` and `src/transport/smtp/client/async_net.rs` | Set TCP keepalive before TLS, with a 60-second idle delay and 15-second probe interval. |
 
@@ -46,4 +48,5 @@ both readers over TCP.
 
 To remove the vendor override, move the verifier and its Android integration
 to upstream's supported version and find upstream equivalents for the SMTP
-error classification and keepalive settings.
+error classification, keepalive settings and a way to pass in a rustls
+config.

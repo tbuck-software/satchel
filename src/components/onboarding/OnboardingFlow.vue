@@ -15,9 +15,11 @@ import {
   backendDetectMailProvider,
   backendDiscoverAccount,
   backendListOpenOauthFlows,
+  backendPendingPermissionStep,
+  backendFinishPermissionStep,
   backendPollOauthFlow,
   backendStartOauthFlow,
-  backendSupportsNativeCommands,
+  backendCommandsAvailable,
   backendSyncGroupware,
   backendTestImapConnection,
   backendTestPop3Connection,
@@ -26,13 +28,19 @@ import {
   type BackendAccountDiscovery,
   type BackendDiscoveredService,
   type BackendOpenOauthFlow,
+  type BackendPendingPermissionStep,
 } from '@/services/backend';
+import { discardCertificateSetup, isStaleRefusal, trustRejectedCertificate } from '@/composables/useCertificatePin';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { openOAuthAuthorizationUrl } from '@/utils/mobileOAuth';
+import { missingOffers } from '@/utils/permissionOffers';
 import { transportErrorLabel, transportErrorText } from '@/utils/transportLabels';
+import type { CertificateRejection } from '@/utils/certificateRejection';
+import { commandCertificateRejection } from '@/utils/commandCertificate';
 import { useI18n } from 'vue-i18n';
+import { useDismissable } from '@/composables/useDismissable';
 
 type Provider = 'gmail' | 'outlook' | 'imap' | 'pop3';
 type LocalService = Omit<BackendDiscoveredService, 'status' | 'security'> & {
@@ -49,8 +57,14 @@ const { t } = useI18n();
 // First run and account setup alike cover the whole app; Tab stays inside.
 const frameRef = ref<HTMLElement | null>(null);
 const trap = useFocusTrap(frameRef);
-const hasTauri = backendSupportsNativeCommands();
+const commandsAvailable = backendCommandsAvailable();
 const AccountTransfer = defineAsyncComponent(() => import('@/components/settings/AccountTransfer.vue'));
+const AlsoConnectStep = defineAsyncComponent(() => import('./AlsoConnectStep.vue'));
+/** The signed-in account that still has optional permissions to offer. */
+const permissionAccountId = ref('');
+const recoveredStep = ref<BackendPendingPermissionStep | null>(null);
+/** The consent the permission step stands for, until the step acknowledges it. */
+let permissionFlow: { accountId: string; state: string } | null = null;
 const receiving = ref(false);
 function finishTransfer() {
   receiving.value = false;
@@ -70,6 +84,14 @@ const busy = ref(false);
 const errorMessage = ref('');
 /** The untranslated chain behind `errorMessage`, empty when it says the same. */
 const errorDetail = ref('');
+/** A local server's certificate waiting for a yes, and what to repeat then. */
+const localCertificate = ref<CertificateRejection | null>(null);
+let retryAfterTrust: () => void = () => {};
+/** Certificates confirmed while setting up belong to this attempt alone. */
+let setupId: string = crypto.randomUUID();
+let setupMetCertificate = false;
+const trusting = ref(false);
+const LocalCertificateOffer = defineAsyncComponent(() => import('@/components/common/LocalCertificateOffer.vue'));
 const services = ref<LocalService[]>([]);
 const showAdvanced = ref(false);
 const incomingHost = ref('');
@@ -100,18 +122,14 @@ const resuming = computed(() => resumedFlow.value !== null);
 
 const isAccountSetup = computed(() => settings.onboardingComplete && ui.accountSetupOpen);
 const wizardVisible = computed(() => !settings.onboardingComplete || ui.accountSetupOpen);
-const flowSteps = computed<FlowStep[]>(() => isAccountSetup.value
-  ? [
-      { step: 1, label: t('onboarding.steps.account') },
-      { step: 2, label: t('onboarding.steps.connection') },
-      { step: 4, label: t('onboarding.steps.done') },
-    ]
-  : [
-      { step: 1, label: t('onboarding.steps.account') },
-      { step: 2, label: t('onboarding.steps.connection') },
-      { step: 3, label: t('onboarding.steps.preferences') },
-      { step: 4, label: t('onboarding.steps.done') },
-    ]);
+/** Step 5 sits after the connection, but only for a sign-in that has something to offer. */
+const flowSteps = computed<FlowStep[]>(() => [
+  { step: 1, label: t('onboarding.steps.account') },
+  { step: 2, label: t('onboarding.steps.connection') },
+  ...(permissionAccountId.value ? [{ step: 5, label: t('onboarding.steps.permissions') }] : []),
+  ...(isAccountSetup.value ? [] : [{ step: 3, label: t('onboarding.steps.preferences') }]),
+  { step: 4, label: t('onboarding.steps.done') },
+]);
 const currentFlowIndex = computed(() => Math.max(
   flowSteps.value.findIndex((item) => item.step === step.value),
   0,
@@ -220,6 +238,42 @@ function chooseProvider(value: Provider) {
 function clearError() {
   errorMessage.value = '';
   errorDetail.value = '';
+  localCertificate.value = null;
+}
+
+function endCertificateSetup() {
+  if (setupMetCertificate) discardCertificateSetup(setupId);
+  setupMetCertificate = false;
+  setupId = crypto.randomUUID();
+}
+onBeforeUnmount(endCertificateSetup);
+
+/** Offers to pin the certificate behind `raw`, if it is a local server's. */
+function offerLocalCertificate(failure: unknown, retry: () => void): boolean {
+  const rejection = commandCertificateRejection(failure);
+  if (!rejection?.pinAllowed) return false;
+  clearError();
+  localCertificate.value = rejection;
+  setupMetCertificate = true;
+  retryAfterTrust = retry;
+  return true;
+}
+
+async function trustLocalCertificate() {
+  const rejection = localCertificate.value;
+  if (!rejection || trusting.value || busy.value || testBusy.value) return;
+  trusting.value = true;
+  try {
+    await trustRejectedCertificate(rejection, { setupId });
+    clearError();
+    retryAfterTrust();
+  } catch (error) {
+    showError(error);
+    // A spent refusal granted nothing; trying again shows the current one.
+    if (isStaleRefusal(error)) retryAfterTrust();
+  } finally {
+    trusting.value = false;
+  }
 }
 
 /**
@@ -259,6 +313,7 @@ async function testConnection() {
     const port = parsePort(incomingPort.value, defaultIncomingPort.value);
     if (provider.value === 'pop3') {
       const result = await backendTestPop3Connection({
+        setupId,
         email: normalizedEmail.value,
         config: {
           host,
@@ -277,6 +332,7 @@ async function testConnection() {
       return;
     }
     const result = await backendTestImapConnection({
+      setupId,
       email: normalizedEmail.value,
       config: {
         host,
@@ -291,7 +347,9 @@ async function testConnection() {
       testStatus.value = t('onboarding.connection.testSucceeded', { count: result.folders });
     }
   } catch (error) {
-    if (revision === testInputRevision) showError(error);
+    if (revision === testInputRevision && !offerLocalCertificate(error, () => void testConnection())) {
+      showError(error);
+    }
   } finally {
     testBusy.value = false;
   }
@@ -308,6 +366,7 @@ function next() {
 }
 
 function resetWizard(startStep: number) {
+  endCertificateSetup();
   receiving.value = false;
   pendingReceiveOnly.value = null;
   receiveOnly.value = false;
@@ -335,10 +394,103 @@ function resetWizard(startStep: number) {
   connectedEmail.value = '';
   connectedProvider.value = null;
   contactImportStatus.value = '';
+  permissionAccountId.value = '';
 }
 
 function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
+}
+
+function trackPermissionFlow(state: string) {
+  permissionFlow = { accountId: permissionAccountId.value, state };
+}
+
+function permissionStepDone() {
+  permissionFlow = null;
+  recoveredStep.value = null;
+  completeConnectionStep();
+}
+
+/** The step was left some other way than its own buttons: acknowledge, best effort. */
+function abandonPermissionStep() {
+  const flow = permissionFlow;
+  permissionFlow = null;
+  recoveredStep.value = null;
+  if (flow && commandsAvailable) {
+    void Promise.resolve(backendFinishPermissionStep(flow.accountId, flow.state)).catch(() => undefined);
+  }
+}
+onBeforeUnmount(abandonPermissionStep);
+
+/** The optional consent outlived the process: return to it, not to the start. */
+async function recoverPermissionStep(): Promise<boolean> {
+  const pending = await backendPendingPermissionStep();
+  if (!pending) return false;
+  await accounts.load();
+  const account = accounts.accounts.find((entry) => entry.id === pending.account_id);
+  if (!account) {
+    // Its account is gone; the record would otherwise reopen the wizard at every start.
+    await backendFinishPermissionStep(pending.account_id, pending.state).catch(() => undefined);
+    return false;
+  }
+  permissionFlow = { accountId: pending.account_id, state: pending.state };
+  accounts.setActiveAccount(account.id);
+  email.value = account.email;
+  providerOverride.value = account.provider === 'outlook' ? 'outlook' : 'gmail';
+  connectedEmail.value = normalizedEmail.value;
+  connectedProvider.value = provider.value;
+  services.value = [
+    { kind: 'mail', label: t('onboarding.services.secureSignIn'), status: 'connected' },
+    { kind: 'smtp', label: t('onboarding.services.mailAndCalendar'), status: 'connected' },
+  ];
+  recoveredStep.value = pending;
+  permissionAccountId.value = account.id;
+  step.value = 5;
+  return true;
+}
+
+function offerPermissions(accountId: string) {
+  const account = accounts.accounts.find((entry) => entry.id === accountId);
+  if (!account || missingOffers(account.provider, account.oauthScopes).length === 0) {
+    completeConnectionStep();
+    return;
+  }
+  permissionAccountId.value = accountId;
+  step.value = 5;
+}
+
+// Back goes to the previous wizard screen. On first run it never leaves the app
+// from a later step.
+useDismissable(
+  () => wizardVisible.value && step.value === 1 && receiving.value,
+  () => { receiving.value = false; },
+);
+useDismissable(
+  () => (settings.onboardingComplete
+    ? ui.accountSetupOpen && step.value === 2 && !busy.value
+    : step.value > 1),
+  stepBack,
+);
+
+function stepBack() {
+  if (busy.value) return;
+  if (manualOauth.value) {
+    void abandonManualOauth();
+    return;
+  }
+  if (step.value === 4) {
+    step.value = 3;
+    return;
+  }
+  // A connected account stays; its filled-in form would only add it again.
+  if ((step.value === 3 || step.value === 5) && connectedEmail.value) {
+    email.value = '';
+    password.value = '';
+  }
+  pendingReceiveOnly.value = null;
+  abandonPermissionStep();
+  permissionAccountId.value = '';
+  step.value = 1;
 }
 
 /** A step swap would drop focus onto the dialog; put it on the new step instead. */
@@ -350,6 +502,7 @@ function focusStep(panel: Element) {
 function cancelAccountSetup() {
   if (!isAccountSetup.value || busy.value) return;
   password.value = '';
+  endCertificateSetup();
   ui.returnToAccountSettings();
 }
 
@@ -422,6 +575,7 @@ async function addConnectedAccount(result: BackendAccountDiscovery) {
     email: normalizedEmail.value,
     provider: provider.value,
     config: result.config,
+    setupId,
   });
   connectedEmail.value = normalizedEmail.value;
   connectedProvider.value = provider.value;
@@ -520,7 +674,7 @@ async function finishOAuthAccount(accountId: string, seed: boolean) {
     { kind: 'smtp', label: t('onboarding.services.mailAndCalendar'), status: 'connected' },
   ];
   await new Promise<void>((resolve) => window.setTimeout(resolve, 650));
-  completeConnectionStep();
+  offerPermissions(accountId);
 }
 
 /**
@@ -599,7 +753,7 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
       { kind: 'mail', label: t('onboarding.services.secureSignIn'), status: 'connected' },
       { kind: 'smtp', label: t('onboarding.services.mailAndCalendar'), status: 'connected' },
     ];
-    completeConnectionStep();
+    offerPermissions(connectedAccountId ?? flow.account_id);
   } catch (error) {
     if (error instanceof OAuthCallbackTimeout) {
       offerManualOauth(flow.account_id, flow.state, false, created);
@@ -619,9 +773,16 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
 }
 
 onMounted(async () => {
-  if (!hasTauri || !wizardVisible.value) return;
+  if (!commandsAvailable || !wizardVisible.value) return;
+  // Also in account setup: a consent outlives the first run.
   try {
-    const [flow] = await backendListOpenOauthFlows();
+    if (await recoverPermissionStep()) return;
+  } catch {
+    // Nothing recoverable; an open sign-in may still be.
+  }
+  try {
+    // An optional consent is no sign-in to resume.
+    const flow = (await backendListOpenOauthFlows()).find((entry) => !entry.permission_step);
     if (flow) await resumeOAuthFlow(flow);
   } catch {
     // No resumable flow, or a shell that predates the command: start fresh.
@@ -659,6 +820,7 @@ async function runDiscovery(useManualValues = false) {
   busy.value = true;
   try {
     const result = await backendDiscoverAccount({
+      setupId,
       email: normalizedEmail.value,
       password: password.value,
       username: username.value.trim() || null,
@@ -678,10 +840,14 @@ async function runDiscovery(useManualValues = false) {
       label: discoveredServiceLabel(service),
     }));
     applyDiscoveredServers(result);
+    const smtpOffered = !!result.smtp_certificate
+      && offerLocalCertificate(result.smtp_certificate, () => void runDiscovery(useManualValues));
     if (!result.ready) {
       showAdvanced.value = true;
-      errorMessage.value = t('onboarding.errors.smtpNeedsHelp');
-      errorDetail.value = '';
+      if (!smtpOffered) {
+        errorMessage.value = t('onboarding.errors.smtpNeedsHelp');
+        errorDetail.value = '';
+      }
       return;
     }
     if (provider.value === 'pop3' && !result.services.some((service) =>
@@ -701,10 +867,25 @@ async function runDiscovery(useManualValues = false) {
     incomingHost.value ||= defaultIncomingHost.value;
     incomingPort.value ||= String(defaultIncomingPort.value);
     smtpHost.value ||= `smtp.${emailDomain.value}`;
-    showError(error);
+    if (!offerLocalCertificate(error, () => void runDiscovery(useManualValues))) {
+      showError(error);
+    }
   } finally {
     busy.value = false;
   }
+}
+
+/** The manual card before any lookup: the password goes only where the person points it. */
+function enterServersFirst() {
+  if (busy.value) return;
+  clearError();
+  pendingReceiveOnly.value = null;
+  services.value = defaultServices().map((service) => ({ ...service, status: 'needs_input' as const }));
+  incomingHost.value ||= defaultIncomingHost.value;
+  incomingPort.value ||= String(defaultIncomingPort.value);
+  smtpHost.value ||= `smtp.${emailDomain.value}`;
+  showAdvanced.value = true;
+  step.value = 2;
 }
 
 async function startConnection() {
@@ -717,7 +898,7 @@ async function startConnection() {
       window.clearTimeout(mxTimer);
       await lookUpMailProvider(emailDomain.value);
     }
-    if (!hasTauri) {
+    if (!commandsAvailable) {
       accounts.addAccount({
         displayName: displayName.value.trim(),
         label: accountLabel.value,
@@ -742,7 +923,6 @@ async function startConnection() {
 }
 
 function skipAccount() {
-  connectedEmail.value = '';
   step.value = 3;
 }
 
@@ -871,6 +1051,16 @@ function finish() {
                   <pre>{{ errorDetail }}</pre>
                 </details>
                 <div class="actions-row">
+                  <AppButton
+                    v-if="usesPassword && validEmail"
+                    class="text-action"
+                    :disabled="busy"
+                    :title="$t('onboarding.account.enterServerManuallyHint')"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="onboarding-enter-servers"
+                    @click="enterServersFirst"
+                  >{{ $t('onboarding.account.enterServerManually') }}</AppButton>
                   <AppButton v-if="isAccountSetup" class="text-action" @click="cancelAccountSetup" variant="ghost" size="sm">{{ $t('common.cancel') }}</AppButton>
                   <AppButton v-if="!isAccountSetup" class="text-action" @click="skipAccount" variant="ghost" size="sm">{{ $t('onboarding.account.later') }}</AppButton>
                   <AppButton type="submit" class="primary-action" :disabled="!canStart || busy" variant="primary" size="sm">
@@ -967,6 +1157,13 @@ function finish() {
                   <summary>{{ $t('errors.technicalDetails') }}</summary>
                   <pre>{{ errorDetail }}</pre>
                 </details>
+                <LocalCertificateOffer
+                  v-if="localCertificate"
+                  class="manual-certificate"
+                  :rejection="localCertificate"
+                  :busy="trusting || busy || testBusy"
+                  @trust="trustLocalCertificate()"
+                />
                 <p v-if="testStatus" class="inline-success">{{ testStatus }}</p>
                 <p v-if="pendingReceiveOnly" class="panel-copy" role="status">{{ $t('onboarding.connection.pop3SmtpUnverified') }}</p>
                 <div class="manual-actions">
@@ -988,6 +1185,11 @@ function finish() {
                 </AppButton>
               </div>
               <AppButton v-else-if="!busy && failedRequiredServices.length" class="secondary-action" @click="showAdvanced = true" variant="secondary" size="sm">{{ $t('onboarding.connection.enterServerData') }}</AppButton>
+            </div>
+
+            <div v-else-if="step === 5" key="permissions" class="panel">
+              <h2 tabindex="-1">{{ $t('onboarding.steps.permissions') }}</h2>
+              <AlsoConnectStep :account-id="permissionAccountId" :recovered="recoveredStep" @flow="trackPermissionFlow" @done="permissionStepDone" />
             </div>
 
             <div v-else-if="step === 3" key="preferences" class="panel preferences-panel">
@@ -1029,7 +1231,7 @@ function finish() {
 
               <div class="ready-actions">
                 <AppButton class="primary-action launch" @click="finish" variant="primary" size="sm">{{ isAccountSetup ? $t('onboarding.ready.toAccounts') : $t('onboarding.ready.openSatchel') }} <AppIcon size="sm" :icon="ArrowRight" /></AppButton>
-                <AppButton v-if="hasTauri && !isAccountSetup" class="text-action" :disabled="contacts.avatarSyncRunning" @click="importContactPhotos" variant="ghost" size="sm">
+                <AppButton v-if="commandsAvailable && !isAccountSetup" class="text-action" :disabled="contacts.avatarSyncRunning" @click="importContactPhotos" variant="ghost" size="sm">
                   {{ contacts.avatarSyncRunning ? $t('onboarding.ready.importingPhotos') : $t('onboarding.ready.importPhotos') }}
                 </AppButton>
                 <small v-if="contactImportStatus">{{ contactImportStatus }}</small>
@@ -1209,6 +1411,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .manual-buttons { display: flex; align-items: center; gap: 8px; }
 .inline-success { margin-top: 11px; color: var(--accent-green); font-size: var(--font-size-2xs); }
 .manual-card .inline-error { margin-top: 11px; }
+.manual-certificate { margin-top: var(--space-md); }
 
 .preference-section { margin-top: 32px; }
 .section-label { display: block; margin-bottom: 9px; }

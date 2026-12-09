@@ -10,7 +10,7 @@ function notification(id: string, subject: string, sender = 'testflight_no_reply
     participants: [{ name: sender, email: sender }],
     snippet: '', lastMessageAt: date, lastMessageAtMs: Date.parse(date),
     messageCount: 1, unreadCount: 1, hasAttachments: false,
-    workflowState: 'inbox', priority: 0, mailboxNames: ['INBOX'], tags: [],
+    workflowState: 'inbox', priority: 0, mailboxNames: ['INBOX'],
   };
 }
 

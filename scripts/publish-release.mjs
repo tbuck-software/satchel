@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PLATFORMS, RELEASE_REPOSITORY } from './release-model.mjs';
+import { commitsBetween, formatReleaseNotes } from './release-notes.mjs';
 import { requireReleaseTag } from './release-tags.mjs';
 
 if (process.env.GITHUB_REPOSITORY !== RELEASE_REPOSITORY || process.env.GITHUB_REF !== 'refs/heads/main') {
@@ -29,7 +30,17 @@ const manifest = { version: plan.version, source: plan.source, pub_date: plan.pu
 writeFileSync(join(folder, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
 copyFileSync('output/installer/install-satchel.mjs', join(folder, 'install-satchel.mjs'));
 for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) copyFileSync(name, join(folder, name));
-const notes = `Satchel ${plan.channel} ${plan.version}\n\nBuilt from main at ${plan.source}.\n\n${plan.channel === 'nightly' ? 'Nightly builds may contain unfinished changes. Select Nightly updates in Settings → About Satchel to follow this channel with your existing app and profile.' : 'Stable desktop release.'}\n\n<!-- satchel-source:${plan.source} -->\n`;
+// Notes are extra: a history that cannot be read must not stop a verified release.
+let changes = '';
+if (plan.previous) {
+  try {
+    changes = formatReleaseNotes(commitsBetween(plan.previous, plan.source));
+    if (changes) changes = `\n## Changes since the previous ${plan.channel} release\n\n${changes}`;
+  } catch {
+    console.warn('::warning::Could not read the commits for the release notes.');
+  }
+}
+const notes = `Satchel ${plan.channel} ${plan.version}\n\nBuilt from main at ${plan.source}.\n\n${plan.channel === 'nightly' ? 'Nightly builds may contain unfinished changes. Select Nightly updates in Settings → About Satchel to follow this channel with your existing app and profile.' : 'Stable desktop release.'}\n${changes}\n<!-- satchel-source:${plan.source} -->\n`;
 writeFileSync('output/release-notes.md', notes);
 /** @param {string[]} args @returns {string} */
 function gh(args) {

@@ -5,12 +5,26 @@
 //! same verifier even though the database row was consumed atomically.
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, FromRow, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
-use crate::utils::{crypto, oauth::OAuthGrantRequest};
+use crate::utils::{
+    crypto,
+    oauth::{OAuthGrantRequest, OAuthProvider, OAuthPurpose},
+};
 
-use super::accounts::OAuthAccountConnection;
+use super::accounts::{add_dismissed_permissions, OAuthAccountConnection};
+
+/// An optional consent: what was put to the user and what they ticked. It rides
+/// with the flow so the decision survives the process.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionStep {
+    pub offered: Vec<OAuthPurpose>,
+    pub selected: Vec<OAuthPurpose>,
+    /// The setup wizard asked and has not shown the outcome yet.
+    pub wizard: bool,
+}
 
 #[derive(Clone)]
 pub struct NewOAuthFlowSession {
@@ -24,6 +38,7 @@ pub struct NewOAuthFlowSession {
     pub authorization_context: Option<OAuthGrantRequest>,
     /// The setup created `account_id` for this flow, so cleanup may deactivate it.
     pub created_account: bool,
+    pub permission_step: Option<PermissionStep>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -57,12 +72,18 @@ pub struct OAuthFlowStatus {
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub created_account: bool,
+    pub permission_step: Option<PermissionStep>,
     pub progress: OAuthFlowProgress,
 }
 
 /// Outcome rows are kept this long past their session expiry so a poll after a
-/// restart still finds an answer instead of "unknown flow".
+/// restart still finds an answer instead of "unknown flow". A wizard step is
+/// kept until it is finished, however long that takes.
 const OUTCOME_RETENTION_HOURS: i64 = 24;
+/// An exchange that was in flight when its flow expired gets this long to land.
+const EXCHANGE_GRACE_MINUTES: i64 = 5;
+const SUPERSEDED: &str = "backend.errors.oauthFlowSuperseded";
+const TIMED_OUT: &str = "backend.errors.oauthCallbackTimedOut";
 
 #[derive(FromRow)]
 struct StoredOAuthFlowSession {
@@ -74,6 +95,7 @@ struct StoredOAuthFlowSession {
     redirect_uri: Option<String>,
     authorization_context: Option<String>,
     created_account: bool,
+    permission_step: Option<Json<PermissionStep>>,
 }
 
 #[derive(FromRow)]
@@ -87,6 +109,7 @@ struct StoredOAuthFlowStatus {
     completed_connection: Option<Json<OAuthAccountConnection>>,
     authorizing: bool,
     created_account: bool,
+    permission_step: Option<Json<PermissionStep>>,
 }
 
 #[derive(Debug, Error)]
@@ -133,22 +156,20 @@ impl<'a> OAuthFlowRepository<'a> {
         )
         .map_err(|detail| OAuthFlowError::CredentialAccess { detail })?;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        sqlx::query("DELETE FROM oauth_flow_sessions WHERE expires_at <= ?")
-            .bind(session.created_at.to_rfc3339())
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query("DELETE FROM oauth_flow_outcomes WHERE expires_at <= ?")
-            .bind(
-                (session.created_at - chrono::Duration::hours(OUTCOME_RETENTION_HOURS))
-                    .to_rfc3339(),
-            )
-            .execute(&mut *transaction)
-            .await?;
+        settle_expired(&mut transaction, session.created_at).await?;
+        sqlx::query(
+            "DELETE FROM oauth_flow_outcomes
+             WHERE expires_at <= ? AND NOT COALESCE(json_extract(permission_step, '$.wizard'), 0)",
+        )
+        .bind((session.created_at - chrono::Duration::hours(OUTCOME_RETENTION_HOURS)).to_rfc3339())
+        .execute(&mut *transaction)
+        .await?;
+        supersede_open_flows(&mut transaction, &session.account_id).await?;
         sqlx::query(
             "INSERT INTO oauth_flow_sessions
              (state, account_id, provider, encrypted_code_verifier, created_at, expires_at,
-              redirect_uri, authorization_context, created_account)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              redirect_uri, authorization_context, created_account, permission_step)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(session.state)
         .bind(session.account_id)
@@ -159,6 +180,7 @@ impl<'a> OAuthFlowRepository<'a> {
         .bind(session.redirect_uri)
         .bind(authorization_context)
         .bind(session.created_account)
+        .bind(session.permission_step.map(Json))
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -181,7 +203,7 @@ impl<'a> OAuthFlowRepository<'a> {
             "DELETE FROM oauth_flow_sessions
              WHERE state = ? AND expires_at > ?
              RETURNING account_id, provider, encrypted_code_verifier, created_at, expires_at,
-                       redirect_uri, authorization_context, created_account",
+                       redirect_uri, authorization_context, created_account, permission_step",
         )
         .bind(state)
         .bind(now.to_rfc3339())
@@ -190,8 +212,9 @@ impl<'a> OAuthFlowRepository<'a> {
         .ok_or(OAuthFlowError::NotFoundOrExpired)?;
         sqlx::query(
             "INSERT INTO oauth_flow_outcomes
-             (state, account_id, provider, created_at, expires_at, error_key, created_account)
-             VALUES (?, ?, ?, ?, ?, NULL, ?)
+             (state, account_id, provider, created_at, expires_at, error_key, created_account,
+              permission_step)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
              ON CONFLICT(state) DO NOTHING",
         )
         .bind(state)
@@ -200,6 +223,7 @@ impl<'a> OAuthFlowRepository<'a> {
         .bind(&stored.created_at)
         .bind(&stored.expires_at)
         .bind(stored.created_account)
+        .bind(&stored.permission_step)
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
@@ -238,34 +262,48 @@ impl<'a> OAuthFlowRepository<'a> {
     }
 
     /// End an authorization that has not yet handed its verifier to an exchange.
+    /// `refused`: the user said no, so what was offered counts as turned down.
+    ///
+    /// Like a successful callback, an answer after the flow expired changes
+    /// nothing: the expiry already ended it as a timeout.
     pub async fn cancel_authorization(
         &self,
         state: &str,
         error_key: &str,
+        refused: bool,
+        now: DateTime<Utc>,
     ) -> Result<(), OAuthFlowError> {
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let removed = sqlx::query_as::<_, (String, String, String, String, bool)>(
-            "DELETE FROM oauth_flow_sessions WHERE state = ?
-             RETURNING account_id, provider, created_at, expires_at, created_account",
+        let removed = sqlx::query_as::<_, StoredOAuthFlowSession>(
+            "DELETE FROM oauth_flow_sessions WHERE state = ? AND expires_at > ?
+             RETURNING account_id, provider, encrypted_code_verifier, created_at, expires_at,
+                       redirect_uri, authorization_context, created_account, permission_step",
         )
         .bind(state)
+        .bind(now.to_rfc3339())
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((account_id, provider, created_at, expires_at, created_account)) = removed {
+        if let Some(removed) = removed {
             sqlx::query(
                 "INSERT INTO oauth_flow_outcomes
-                 (state, account_id, provider, created_at, expires_at, error_key, created_account)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (state, account_id, provider, created_at, expires_at, error_key, created_account,
+                  permission_step)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(state)
-            .bind(account_id)
-            .bind(provider)
-            .bind(created_at)
-            .bind(expires_at)
+            .bind(&removed.account_id)
+            .bind(&removed.provider)
+            .bind(&removed.created_at)
+            .bind(&removed.expires_at)
             .bind(error_key)
-            .bind(created_account)
+            .bind(removed.created_account)
+            .bind(&removed.permission_step)
             .execute(&mut *transaction)
             .await?;
+            if let Some(Json(step)) = removed.permission_step.filter(|_| refused) {
+                add_dismissed_permissions(&mut transaction, &removed.account_id, &step.offered)
+                    .await?;
+            }
         }
         transaction.commit().await?;
         Ok(())
@@ -290,21 +328,46 @@ impl<'a> OAuthFlowRepository<'a> {
         state: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<OAuthFlowStatus>, OAuthFlowError> {
-        let row = sqlx::query_as::<_, StoredOAuthFlowStatus>(
-            "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
-                    NULL AS completed_connection, 1 AS authorizing, created_account
-             FROM oauth_flow_sessions WHERE state = ? AND expires_at > ?
-             UNION ALL
-             SELECT state, account_id, provider, created_at, expires_at, error_key,
-                    completed_connection, 0, created_account
-             FROM oauth_flow_outcomes WHERE state = ?",
-        )
-        .bind(state)
-        .bind(now.to_rfc3339())
-        .bind(state)
-        .fetch_optional(self.pool)
-        .await?;
+        let read = || {
+            sqlx::query_as::<_, StoredOAuthFlowStatus>(
+                "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
+                        NULL AS completed_connection, 1 AS authorizing, created_account,
+                        permission_step
+                 FROM oauth_flow_sessions WHERE state = ? AND expires_at > ?
+                 UNION ALL
+                 SELECT state, account_id, provider, created_at, expires_at, error_key,
+                        completed_connection, 0, created_account, permission_step
+                 FROM oauth_flow_outcomes WHERE state = ?",
+            )
+            .bind(state)
+            .bind(now.to_rfc3339())
+            .bind(state)
+            .fetch_optional(self.pool)
+        };
+        let mut row = read().await?;
+        if row.is_none() && self.settle_expired(now).await? {
+            row = read().await?;
+        }
         row.map(decode_status).transpose()
+    }
+
+    /// Turn what expired into outcomes. Returns whether anything was due, so a
+    /// poll for an unknown state costs one read.
+    async fn settle_expired(&self, now: DateTime<Utc>) -> Result<bool, OAuthFlowError> {
+        let due: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM oauth_flow_sessions WHERE expires_at <= ?1)
+                 OR EXISTS ({UNFINISHED_WIZARD_EXCHANGE})"
+        ))
+        .bind(now.to_rfc3339())
+        .bind(exchange_cutoff(now))
+        .fetch_one(self.pool)
+        .await?;
+        if due {
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            settle_expired(&mut transaction, now).await?;
+            transaction.commit().await?;
+        }
+        Ok(due)
     }
 
     /// Every flow a restarted app could still finish, newest first.
@@ -315,11 +378,11 @@ impl<'a> OAuthFlowRepository<'a> {
         let now = now.to_rfc3339();
         sqlx::query_as::<_, StoredOAuthFlowStatus>(
             "SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
-                    NULL AS completed_connection, 1 AS authorizing, created_account
+                    NULL AS completed_connection, 1 AS authorizing, created_account, permission_step
              FROM oauth_flow_sessions WHERE expires_at > ?
              UNION ALL
              SELECT state, account_id, provider, created_at, expires_at, error_key,
-                    completed_connection, 0, created_account
+                    completed_connection, 0, created_account, permission_step
              FROM oauth_flow_outcomes
              WHERE error_key IS NULL AND completed_connection IS NULL AND expires_at > ?
              ORDER BY created_at DESC",
@@ -332,6 +395,155 @@ impl<'a> OAuthFlowRepository<'a> {
         .map(decode_status)
         .collect()
     }
+
+    /// The newest optional consent of the setup wizard whose outcome it has not
+    /// shown: still at the provider, or finished while the app was gone. It stays
+    /// until `finish_permission_step`; only the verifier expires, and an expired
+    /// attempt comes back as a retryable timeout.
+    pub async fn pending_permission_step(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<OAuthFlowStatus>, OAuthFlowError> {
+        self.settle_expired(now).await?;
+        sqlx::query_as::<_, StoredOAuthFlowStatus>(
+            "SELECT flow.* FROM (
+               SELECT state, account_id, provider, created_at, expires_at, NULL AS error_key,
+                      NULL AS completed_connection, 1 AS authorizing, created_account,
+                      permission_step
+               FROM oauth_flow_sessions WHERE expires_at > ?
+               UNION ALL
+               SELECT state, account_id, provider, created_at, expires_at, error_key,
+                      completed_connection, 0, created_account, permission_step
+               FROM oauth_flow_outcomes
+             ) AS flow
+             JOIN accounts ON accounts.id = flow.account_id AND accounts.is_active = 1
+             WHERE json_extract(flow.permission_step, '$.wizard')
+             ORDER BY flow.created_at DESC LIMIT 1",
+        )
+        .bind(now.to_rfc3339())
+        .fetch_optional(self.pool)
+        .await?
+        .map(decode_status)
+        .transpose()
+    }
+
+    /// The wizard has shown this step's outcome; it is not recovered again.
+    pub async fn finish_permission_step(
+        &self,
+        account_id: &str,
+        state: &str,
+    ) -> Result<(), OAuthFlowError> {
+        let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        for table in ["oauth_flow_sessions", "oauth_flow_outcomes"] {
+            sqlx::query(&format!(
+                "UPDATE {table} SET permission_step =
+                   json_set(permission_step, '$.wizard', json('false'))
+                 WHERE state = ? AND account_id = ? AND permission_step IS NOT NULL"
+            ))
+            .bind(state)
+            .bind(account_id)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+}
+
+/// Exchanges that never finished, for a wizard step: the process died after the
+/// verifier was spent.
+const UNFINISHED_WIZARD_EXCHANGE: &str = "SELECT 1 FROM oauth_flow_outcomes
+     WHERE error_key IS NULL AND completed_connection IS NULL AND expires_at <= ?2
+       AND json_extract(permission_step, '$.wizard')";
+
+fn exchange_cutoff(now: DateTime<Utc>) -> String {
+    (now - chrono::Duration::minutes(EXCHANGE_GRACE_MINUTES)).to_rfc3339()
+}
+
+/// The verifier of an expired flow is gone for good. A wizard step keeps its
+/// decision: it becomes a failed outcome the user can retry.
+async fn settle_expired(
+    transaction: &mut Transaction<'_, Sqlite>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let now_text = now.to_rfc3339();
+    sqlx::query(
+        "INSERT INTO oauth_flow_outcomes
+         (state, account_id, provider, created_at, expires_at, error_key, created_account,
+          permission_step)
+         SELECT state, account_id, provider, created_at, expires_at, ?, created_account,
+                permission_step
+         FROM oauth_flow_sessions
+         WHERE expires_at <= ? AND json_extract(permission_step, '$.wizard')
+         ON CONFLICT(state) DO NOTHING",
+    )
+    .bind(TIMED_OUT)
+    .bind(&now_text)
+    .execute(&mut **transaction)
+    .await?;
+    sqlx::query("DELETE FROM oauth_flow_sessions WHERE expires_at <= ?")
+        .bind(&now_text)
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query(
+        "UPDATE oauth_flow_outcomes SET error_key = ?
+         WHERE error_key IS NULL AND completed_connection IS NULL AND expires_at <= ?
+           AND json_extract(permission_step, '$.wizard')",
+    )
+    .bind(TIMED_OUT)
+    .bind(exchange_cutoff(now))
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+/// A newer attempt for an account replaces the open ones: their verifiers go,
+/// and one already spent can no longer commit (`flow_is_open`).
+async fn supersede_open_flows(
+    transaction: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO oauth_flow_outcomes
+         (state, account_id, provider, created_at, expires_at, error_key, created_account)
+         SELECT state, account_id, provider, created_at, expires_at, ?, created_account
+         FROM oauth_flow_sessions WHERE account_id = ?
+         ON CONFLICT(state) DO NOTHING",
+    )
+    .bind(SUPERSEDED)
+    .bind(account_id)
+    .execute(&mut **transaction)
+    .await?;
+    sqlx::query("DELETE FROM oauth_flow_sessions WHERE account_id = ?")
+        .bind(account_id)
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query(
+        "UPDATE oauth_flow_outcomes SET error_key = ?, permission_step = NULL
+         WHERE account_id = ? AND error_key IS NULL AND completed_connection IS NULL",
+    )
+    .bind(SUPERSEDED)
+    .bind(account_id)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+/// Whether this exchange is still the account's current attempt. A flow that
+/// was superseded or timed out has an error on record and may change nothing.
+pub(super) async fn flow_is_open(
+    transaction: &mut Transaction<'_, Sqlite>,
+    state: &str,
+    account_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM oauth_flow_outcomes
+         WHERE state = ? AND account_id = ? AND error_key IS NULL AND completed_connection IS NULL)",
+    )
+    .bind(state)
+    .bind(account_id)
+    .fetch_one(&mut **transaction)
+    .await
 }
 
 pub(super) async fn complete_exchange(
@@ -351,6 +563,21 @@ pub(super) async fn complete_exchange(
     .await?;
     if updated.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
+    }
+    let step: Option<Json<PermissionStep>> =
+        sqlx::query_scalar("SELECT permission_step FROM oauth_flow_outcomes WHERE state = ?")
+            .bind(state)
+            .fetch_one(&mut **transaction)
+            .await?;
+    if let (Some(Json(step)), Ok(provider)) = (step, OAuthProvider::parse(&connection.provider)) {
+        // Whatever was offered and not granted was turned down.
+        let granted = connection.granted_scopes.as_deref().unwrap_or_default();
+        let declined: Vec<OAuthPurpose> = step
+            .offered
+            .into_iter()
+            .filter(|purpose| !purpose.granted_by(provider, granted))
+            .collect();
+        add_dismissed_permissions(transaction, &connection.account_id, &declined).await?;
     }
     Ok(())
 }
@@ -373,6 +600,7 @@ fn decode_status(stored: StoredOAuthFlowStatus) -> Result<OAuthFlowStatus, OAuth
         created_at: parse_timestamp(&stored.created_at)?,
         expires_at: parse_timestamp(&stored.expires_at)?,
         created_account: stored.created_account,
+        permission_step: stored.permission_step.map(|Json(step)| step),
         progress,
     })
 }
@@ -401,12 +629,17 @@ mod tests {
     }
 
     async fn account(pool: &SqlitePool) {
+        account_named(pool, "account").await;
+    }
+
+    async fn account_named(pool: &SqlitePool, id: &str) {
         sqlx::query(
             "INSERT INTO accounts
              (id, display_name, email, provider, config, credentials_ref, sync_state,
               color, is_active, created_at, updated_at)
-             VALUES ('account', 'Account', '', 'gmail', '{}', '', '{}', '#000000', 1, ?, ?)",
+             VALUES (?, 'Account', '', 'gmail', '{}', '', '{}', '#000000', 1, ?, ?)",
         )
+        .bind(id)
         .bind(Utc::now().to_rfc3339())
         .bind(Utc::now().to_rfc3339())
         .execute(pool)
@@ -424,8 +657,10 @@ mod tests {
             expires_at: now + chrono::Duration::minutes(15),
             redirect_uri: "http://127.0.0.1:1234/oauth/callback".into(),
             created_account: false,
+            permission_step: None,
             authorization_context: Some(OAuthGrantRequest {
                 purpose: crate::utils::oauth::OAuthPurpose::Calendar,
+                optional: Vec::new(),
                 scopes: vec![
                     crate::utils::oauth::GOOGLE_MAIL_SCOPE.into(),
                     crate::utils::oauth::GOOGLE_CALENDAR_SCOPE.into(),
@@ -663,7 +898,7 @@ mod tests {
 
         repository.create(new_session(now)).await.unwrap();
         repository
-            .cancel_authorization("state", "backend.errors.a")
+            .cancel_authorization("state", "backend.errors.a", false, now)
             .await
             .unwrap();
         assert_eq!(
@@ -742,16 +977,20 @@ mod tests {
         let now = Utc::now();
         let repository = OAuthFlowRepository::new(&pool);
 
+        account_named(&pool, "second").await;
+        account_named(&pool, "third").await;
         repository.create(new_session(now)).await.unwrap();
         let mut exchanging = new_session(now + chrono::Duration::seconds(1));
         exchanging.state = "exchanging".into();
+        exchanging.account_id = "second".into();
         repository.create(exchanging).await.unwrap();
         repository.consume("exchanging", now).await.unwrap();
         let mut failed = new_session(now + chrono::Duration::seconds(2));
         failed.state = "failed".into();
+        failed.account_id = "third".into();
         repository.create(failed).await.unwrap();
         repository
-            .cancel_authorization("failed", "backend.errors.a")
+            .cancel_authorization("failed", "backend.errors.a", false, now)
             .await
             .unwrap();
 
@@ -804,5 +1043,229 @@ mod tests {
             .await
             .unwrap()
             .is_some_and(|status| status.created_account));
+    }
+
+    fn wizard_session(state: &str, now: DateTime<Utc>) -> NewOAuthFlowSession {
+        NewOAuthFlowSession {
+            state: state.into(),
+            permission_step: Some(PermissionStep {
+                offered: vec![OAuthPurpose::Calendar, OAuthPurpose::Rules],
+                selected: vec![OAuthPurpose::Calendar],
+                wizard: true,
+            }),
+            ..new_session(now)
+        }
+    }
+
+    async fn dismissed(pool: &SqlitePool) -> String {
+        sqlx::query_scalar("SELECT permission_hint_dismissed FROM accounts WHERE id = 'account'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_retry_supersedes_an_open_attempt_in_both_of_its_states() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool(1).await;
+        account(&pool).await;
+        let now = Utc::now();
+        let repository = OAuthFlowRepository::new(&pool);
+        repository
+            .create(wizard_session("waiting", now))
+            .await
+            .unwrap();
+        repository
+            .create(wizard_session("exchanging", now))
+            .await
+            .unwrap();
+        // Creating the second one already replaced the first.
+        repository.consume("exchanging", now).await.unwrap();
+        repository
+            .create(wizard_session("retry", now))
+            .await
+            .unwrap();
+
+        for state in ["waiting", "exchanging"] {
+            assert!(matches!(
+                repository.consume(state, now).await,
+                Err(OAuthFlowError::NotFoundOrExpired)
+            ));
+            let status = repository.status(state, now).await.unwrap().unwrap();
+            assert_eq!(
+                status.progress,
+                OAuthFlowProgress::Failed(SUPERSEDED.into())
+            );
+            // Only the current attempt is the wizard's step.
+            assert_eq!(status.permission_step, None);
+        }
+        let mut transaction = pool.begin().await.unwrap();
+        assert!(!flow_is_open(&mut transaction, "exchanging", "account")
+            .await
+            .unwrap());
+        drop(transaction);
+        assert_eq!(
+            repository
+                .pending_permission_step(now)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "retry"
+        );
+        // Another account's attempts are not touched.
+        account_named(&pool, "other").await;
+        let mut other = wizard_session("other-flow", now);
+        other.account_id = "other".into();
+        repository.create(other).await.unwrap();
+        assert!(repository
+            .status("retry", now)
+            .await
+            .unwrap()
+            .is_some_and(|status| status.progress == OAuthFlowProgress::Authorizing));
+    }
+
+    #[tokio::test]
+    async fn a_wizard_step_outlives_its_verifier_until_it_is_finished() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool(1).await;
+        account(&pool).await;
+        let now = Utc::now();
+        let repository = OAuthFlowRepository::new(&pool);
+        repository
+            .create(wizard_session("step", now))
+            .await
+            .unwrap();
+        let mut plain = new_session(now);
+        plain.state = "plain".into();
+        plain.account_id = "plain-account".into();
+        account_named(&pool, "plain-account").await;
+        repository.create(plain).await.unwrap();
+
+        let later = now + chrono::Duration::days(3);
+        // The verifier expired on schedule.
+        assert!(matches!(
+            repository.consume("step", later).await,
+            Err(OAuthFlowError::NotFoundOrExpired)
+        ));
+        let step = repository
+            .pending_permission_step(later)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.progress, OAuthFlowProgress::Failed(TIMED_OUT.into()));
+        assert_eq!(
+            step.permission_step.map(|step| step.selected),
+            Some(vec![OAuthPurpose::Calendar])
+        );
+        // A flow without a step leaves nothing behind.
+        assert!(repository.status("plain", later).await.unwrap().is_none());
+
+        // Neither a later start nor the retention sweeps it.
+        account_named(&pool, "next").await;
+        let mut next = new_session(later);
+        next.state = "next".into();
+        next.account_id = "next".into();
+        repository.create(next).await.unwrap();
+        assert!(repository
+            .pending_permission_step(later)
+            .await
+            .unwrap()
+            .is_some());
+
+        // Finishing names the flow: another state does not clear it.
+        repository
+            .finish_permission_step("account", "other-state")
+            .await
+            .unwrap();
+        assert!(repository
+            .pending_permission_step(later)
+            .await
+            .unwrap()
+            .is_some());
+        repository
+            .finish_permission_step("account", "step")
+            .await
+            .unwrap();
+        assert!(repository
+            .pending_permission_step(later)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_exchange_that_never_finished_is_a_timeout_the_wizard_can_retry() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool(1).await;
+        account(&pool).await;
+        let now = Utc::now();
+        let repository = OAuthFlowRepository::new(&pool);
+        repository
+            .create(wizard_session("step", now))
+            .await
+            .unwrap();
+        repository.consume("step", now).await.unwrap();
+
+        // Still inside the exchange grace period right after expiry.
+        let just_after = now + chrono::Duration::minutes(16);
+        let step = repository
+            .pending_permission_step(just_after)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.progress, OAuthFlowProgress::Exchanging);
+        let later = now + chrono::Duration::hours(1);
+        let step = repository
+            .pending_permission_step(later)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.progress, OAuthFlowProgress::Failed(TIMED_OUT.into()));
+    }
+
+    #[tokio::test]
+    async fn a_denial_after_the_flow_expired_turns_nothing_down() {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool(1).await;
+        account(&pool).await;
+        let now = Utc::now();
+        let repository = OAuthFlowRepository::new(&pool);
+        repository
+            .create(wizard_session("late", now))
+            .await
+            .unwrap();
+        let after = now + chrono::Duration::minutes(20);
+        repository
+            .cancel_authorization(
+                "late",
+                "backend.errors.oauthAuthorizationCancelled",
+                true,
+                after,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dismissed(&pool).await, "");
+        let step = repository
+            .pending_permission_step(after)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.progress, OAuthFlowProgress::Failed(TIMED_OUT.into()));
+
+        repository
+            .create(wizard_session("in-time", after))
+            .await
+            .unwrap();
+        repository
+            .cancel_authorization(
+                "in-time",
+                "backend.errors.oauthAuthorizationCancelled",
+                true,
+                after,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dismissed(&pool).await, "calendar rules");
     }
 }

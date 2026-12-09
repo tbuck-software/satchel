@@ -112,11 +112,7 @@
       "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
     },
     "outbox": {
-      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit.",
-      "sendFailed": "{count} E-Mail konnte nicht gesendet werden. | {count} E-Mails konnten nicht gesendet werden."
-    },
-    "plugins": {
-      "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
+      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
     },
     "signatures": {
       "discovered": "{count} Signatur in gesendeten Nachrichten gefunden. | {count} Signaturen in gesendeten Nachrichten gefunden."
@@ -128,6 +124,7 @@
       "importing": "Ältere E-Mails {percent}",
       "more": "+{count}",
       "offline": "Offline",
+      "permissions": "Neue Rechte",
       "review": "{count} zu prüfen",
       "signIn": "Anmeldung nötig",
       "syncFailed": "Abgleich gestört",
@@ -288,7 +285,6 @@
       "calendarEventOwnership": "Dieser Kalendertermin gehört zu einem anderen Konto.",
       "calendarEventReadOnly": "Der Kalenderanbieter erlaubt diesem Konto keine Änderung am Termin: Du nimmst nur teil, oder der Kalender ist schreibgeschützt.",
       "calendarFileReadFailed": "Die Kalenderdatei konnte nicht gelesen werden.",
-      "calendarFollowingRemoteUnsupported": "Dieser und die folgenden Termine lassen sich nur in einem lokalen Kalender ändern. Ändere diesen Termin oder alle Termine.",
       "calendarInviteCancelled": "Eine abgesagte Einladung kann nicht beantwortet werden.",
       "calendarInviteInvalid": "Die gespeicherte Einladung ist ungültig.",
       "calendarInviteNotFound": "Die Kalendereinladung wurde nicht gefunden.",
@@ -297,13 +293,18 @@
       "calendarPayloadInvalid": "Die Kalenderdaten sind ungültig.",
       "calendarPersistenceFailed": "Kalenderdaten sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "calendarRecurrenceInvalid": "Diese Wiederholungsregel ist ungültig. Prüfe Intervall, Wochentage und Ende.",
+      "calendarReminderGoogleLimit": "Google speichert höchstens fünf Erinnerungen pro Termin, E-Mail-Erinnerungen eingeschlossen. Entferne eine und speichere erneut.",
       "calendarReminderInvalid": "Wähle eine Erinnerung zwischen 0 Minuten und 4 Wochen vor dem Termin.",
+      "calendarReminderOutlookLimit": "Outlook speichert eine Erinnerung pro Termin. Entferne die übrigen und speichere erneut.",
       "calendarRemoteSavedSyncRequired": "Der Termin wurde auf dem Kalenderserver gespeichert, aber die lokale Kopie konnte nicht aktualisiert werden. Synchronisiere den Kalender vor einem erneuten Versuch.",
       "calendarRemoteUnavailable": "Synchronisiere diesen Kalender vor dem Ändern. Die entfernte Version des Termins ist nicht verfügbar.",
       "calendarRemoteWriteFailed": "Der Kalenderserver konnte die Änderung nicht bestätigen. Synchronisiere den Kalender vor einem erneuten Versuch.",
       "calendarResponseInvalid": "Wähle eine gültige Antwort auf die Einladung.",
       "calendarRichDescriptionReadOnly": "Diese Beschreibung ist in deinem Kalender formatiert und verlöre hier Links und Layout. Bearbeite sie in deiner Kalender-App.",
       "calendarScopeRequired": "Wähle, ob nur dieser Termin, die folgenden Termine oder die ganze Serie geändert werden soll.",
+      "calendarSeriesLocked": "Eine frühere Änderung an dieser Serie ist noch offen, deshalb wurde diese nicht gespeichert.",
+      "calendarSplitAttention": "Satchel konnte die Änderung auf dem Server nicht bestätigen und hat angehalten. Der Kalender zeigt, was dort gefunden wurde.",
+      "calendarSplitPending": "Der Kalenderserver hat die Änderung noch nicht vollständig bestätigt. Satchel schließt sie selbst ab oder nimmt sie zurück.",
       "calendarTimeInvalid": "Gib eine gültige Terminzeit ein.",
       "calendarTimeZoneInvalid": "Die Zeitzone ist nicht bekannt.",
       "calendarTitleRequired": "Gib einen Termintitel ein.",
@@ -326,6 +327,11 @@
       "contactExportFormatInvalid": "Dieses Exportformat wird nicht unterstützt.",
       "contactGraphAddressLimit": "Outlook speichert pro Kontakt eine Adresse je Art (privat, geschäftlich, andere).",
       "contactGraphEmailLimit": "Outlook speichert höchstens drei E-Mail-Adressen pro Kontakt.",
+      "contactGroupConflict": "Der Name ist schon vergeben, oder die Gruppe wurde bei Google geändert. Prüfe das und versuche es erneut.",
+      "contactGroupFailed": "Google hat die Änderung an der Gruppe nicht angenommen.",
+      "contactGroupMissing": "Diese Gruppe gibt es nicht mehr.",
+      "contactGroupName": "Eine Gruppe braucht einen Namen.",
+      "contactGroupReadOnly": "Googles eigene Gruppen lassen sich nicht ändern.",
       "contactNotFound": "Dieser Kontakt existiert nicht mehr.",
       "contactPersistenceFailed": "Kontakte sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "contactTooLarge": "Dieser Kontakt ist zu groß für das Adressbuch.",
@@ -352,11 +358,12 @@
       "exportOriginalUnavailable": "\"{subject}\" kann nicht exportiert werden, weil die vollständige Originalnachricht nicht verfügbar ist. Verbinde das Konto und versuche es erneut. Es wird keine unvollständige Nachricht exportiert.",
       "feedFetchFailed": "Der Feed konnte nicht abgerufen werden.",
       "feedHttpStatus": "Der Feed-Server antwortete mit HTTP {status}.",
+      "feedLocalNetworkRequired": "Erlaube erst das lokale Netzwerk für diesen Feed.",
       "feedLookupFailed": "Der Hostname des Feeds ließ sich nicht auflösen.",
       "feedNotAFeed": "Diese Adresse liefert keinen RSS- oder Atom-Feed.",
       "feedRedirectRejected": "Der Feed leitete auf eine nicht erlaubte Adresse oder zu oft weiter.",
       "feedStorageFailed": "Artikel konnten nicht gespeichert werden. Satchel versucht es bei der nächsten Prüfung erneut.",
-      "feedTargetRejected": "Diese Feed-Adresse ist nicht erlaubt. Verwende eine öffentliche http- oder https-Adresse.",
+      "feedTargetRejected": "Diese Feed-Adresse ist nicht erlaubt.",
       "feedTimedOut": "Der Feed hat zu lange nicht geantwortet.",
       "feedTooLarge": "Der Feed ist zu groß.",
       "folderAccountMismatch": "Wähle einen Ordner desselben Kontos.",
@@ -379,6 +386,7 @@
       "groupwareCalendarSyncFailed": "Kalender für {account} konnten nicht synchronisiert werden.",
       "groupwareContactSyncFailed": "Kontakte für {account} konnten nicht synchronisiert werden.",
       "groupwareCredentialsRejected": "Kein CalDAV- oder CardDAV-Dienst hat die gespeicherten Zugangsdaten akzeptiert.",
+      "groupwareLocalMailServer": "Der Mailserver dieses Kontos läuft auf diesem Computer. Satchel rät deshalb keinen Kalender- oder Kontakte-Server und sendet das Passwort nirgendwo anders hin. Trage die CalDAV- oder CardDAV-Adresse selbst ein.",
       "groupwareSyncFailed": "Groupware für {account} konnte nicht synchronisiert werden.",
       "groupwareTaskSyncFailed": "Aufgaben für {account} konnten nicht synchronisiert werden.",
       "imapConnectionFailed": "Es konnte keine sichere IMAP-Verbindung hergestellt werden. Letzter Versuch: {reason}. Du kannst den Server unter \"Erweitert\" von Hand eintragen.",
@@ -409,7 +417,8 @@
       "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
-      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt an einen Server im Netz senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
+      "mailPinsNotLoaded": "Satchel konnte deine gepinnten Zertifikate noch nicht lesen und hat deshalb keine Verbindung zum Server auf diesem Computer aufgebaut. Es versucht es erneut.",
+      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
       "mailSecurityContradiction": "Die Verbindungseinstellungen dieses Kontos widersprechen sich (Verschlüsselung aus, aber eine Verbindungssicherheit gewählt). Öffne die Verbindungseinstellungen des Kontos und wähle eines von beiden.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
       "messageBodyProviderUnsupported": "Das Nachladen von Nachrichten wird für {provider}-Konten nicht unterstützt.",
@@ -423,6 +432,7 @@
       "noActiveAccount": "Richte zuerst ein aktives Konto ein.",
       "notAMessageFile": "So lassen sich nur .eml- und .msg-Dateien öffnen.",
       "notificationReplyWaiting": "Eine Antwort aus einer Benachrichtigung ließ sich nicht öffnen. Satchel behält sie, bis du es erneut versuchst.",
+      "notificationSettingsUnavailable": "Die Mitteilungseinstellungen konnten nicht geöffnet werden.",
       "oauthAccountConflict": "Diese Adresse gehört bereits zu einem IMAP-Konto und kann nicht durch OAuth ersetzt werden.",
       "oauthAccountMismatch": "Bitte wähle das Google-Konto aus, das du verbinden möchtest. Dein bestehendes Konto wurde nicht verändert.",
       "oauthAuthorizationCancelled": "Die Anmeldung wurde abgebrochen.",
@@ -437,11 +447,13 @@
       "oauthCredentialAccessFailed": "Auf den geschützten Anmeldestatus konnte nicht zugegriffen werden. Bitte starte erneut.",
       "oauthFlowInvalid": "Der gespeicherte Anmeldestatus ist ungültig. Bitte starte erneut.",
       "oauthFlowNotFound": "Die Anmeldung ist abgelaufen oder wurde bereits abgeschlossen. Bitte starte erneut.",
+      "oauthFlowSuperseded": "Eine neuere Anmeldung für dieses Konto hat diese ersetzt, daher wurde nichts geändert. Nutze das neueste Browserfenster.",
       "oauthIdentityMismatch": "Die angemeldete Adresse stimmt nicht mit dem ausgewählten Konto überein.",
       "oauthIdentityMissing": "Der Anbieter hat keine E-Mail-Adresse für dieses Konto zurückgegeben.",
-      "oauthMailPermissionRequired": "Der Gmail-Zugriff wurde nicht freigegeben. Bitte verbinde das Konto erneut und erlaube den Mail-Zugriff. Dein bestehendes Konto wurde nicht verändert.",
+      "oauthMailPermissionRequired": "Der Mail-Zugriff wurde nicht vollständig freigegeben. Bitte verbinde das Konto erneut und erlaube das Lesen und Senden von Mails. Dein bestehendes Konto wurde nicht verändert.",
       "oauthPersistenceFailed": "Der Anmeldestatus konnte nicht gespeichert werden. Bitte versuche es erneut.",
       "oauthProviderRequestFailed": "Der Anbieter konnte die Anmeldung nicht abschließen. Bitte versuche es erneut.",
+      "oauthRefreshTokenMissing": "Der Anbieter hat keine dauerhafte Anmeldung geliefert, daher wurde nichts geändert. Erneuere zuerst die Anmeldung dieses Kontos und versuche es dann erneut.",
       "oauthReloadRequired": "Die Anmeldung des Kontos hat sich währenddessen geändert. Bitte versuche es erneut.",
       "oauthRulesPermissionRequired": "Die Berechtigung für Serverregeln wurde nicht erteilt. Erlaube sie, damit Regeln beim Anbieter laufen.",
       "oauthUrlRejected": "Satchel hat eine unerwartete Anmeldeadresse abgelehnt.",
@@ -488,7 +500,7 @@
       "pluginsFolderUnavailable": "Der Plugin-Ordner konnte nicht geöffnet werden.",
       "pluginsUnavailable": "Diese Satchel-Version führt keine Plugins aus.",
       "pop3CredentialsRejected": "Keine POP3-Konfiguration hat diese Zugangsdaten akzeptiert. Prüfe den Benutzernamen oder trage den Server von Hand ein.",
-      "pop3PlaintextRejected": "Dieses POP3-Konto steht auf Port 110 ohne Verschlüsselung. Satchel sendet das Passwort nicht im Klartext: stelle das Konto auf Port 995 mit TLS um.",
+      "pop3PlaintextRejected": "Dieses POP3-Konto soll sich ohne Verschlüsselung anmelden. Satchel sendet das Passwort nicht im Klartext: wähle in den Kontoeinstellungen unter Verbindungssicherheit SSL/TLS oder STARTTLS.",
       "queueActionFailed": "Die vorgemerkte Aktion ist fehlgeschlagen: {message}",
       "queueAuthentication": "Der Server akzeptiert deine Anmeldung nicht mehr. Verbinde das Konto in den Einstellungen erneut.",
       "queueFolderChanged": "Der Ordner hat sich geändert oder existiert nicht mehr. Synchronisiere die Ordner und wähle das Ziel erneut.",
@@ -503,10 +515,11 @@
       "replyContextLoadFailed": "Der Antwortkontext konnte nicht geladen werden. Die Nachricht wurde noch nicht gesendet.",
       "replyThreadNotFound": "Die Unterhaltung für diese Antwort ist nicht mehr verfügbar.",
       "restoreActiveKeyChanged": "Der aktive Schlüssel wurde geändert. Merke die Sicherung erneut vor.",
+      "restoreAdoptKeyRequired": "Der Schlüssel für die Zugangsdaten dieses Profils fehlt. Satchel kann den Schlüssel aus dieser Sicherung übernehmen, damit ihre Anmeldungen und Mail-Schlüssel lesbar bleiben. Die bisherige Datenbank bleibt als Kopie erhalten.",
+      "restoreAdoptPlainKeyRequired": "Der Schlüssel für die Zugangsdaten dieses Profils fehlt. Satchel kann den Schlüssel aus dieser Sicherung übernehmen. Die Sicherung speichert ihn ohne Passphrase: Wer diese Kopie hatte, kann die gespeicherten Passwörter und Mail-Schlüssel lesen. Die bisherige Datenbank bleibt als Kopie erhalten.",
       "restoreDatabaseInvalid": "Die Datenbank der Sicherung hat die Integritätsprüfung nicht bestanden.",
       "restoreKeyMismatch": "Die Zugangsdaten der Sicherung lassen sich mit den mitgelieferten Schlüsseln nicht entschlüsseln.",
       "restoreKeyUnavailable": "Schlüssel nicht verfügbar. Entsperre den Systemschlüsselbund und versuche es erneut.",
-      "restoreProfileLocked": "Dieses Profil ist gesperrt, weil der Schlüssel für die Zugangsdaten fehlt. Setze zuerst die gespeicherten Zugangsdaten zurück (siehe Hinweis in der Seitenleiste) und stelle dann die Sicherung wieder her.",
       "restoreRecoveryInProgress": "Die Wiederherstellung läuft. Starte die App neu, um sie abzuschließen.",
       "restoreSchemaTooNew": "Sicherung mit Schema {backupSchema}, Satchel unterstützt {appSchema}. Aktualisiere Satchel vor der Wiederherstellung.",
       "restoreSearchIndexInvalid": "Der Suchindex passt nicht zu den gesicherten Nachrichten. Erstelle eine neue Sicherung.",
@@ -540,7 +553,11 @@
         "authFailed": "Der Filter-Server hat das Passwort des Kontos abgelehnt.",
         "changed": "Diese Regel wurde beim Anbieter geändert, deshalb hat Satchel sie unverändert gelassen.",
         "consentNeeded": "Ein anderes Filterskript ist aktiv. Entscheide unter Einstellungen → Konten → Server-Regeln.",
+        "forwardChanged": "Die Weiterleitung der Regel hat sich inzwischen geändert. Prüfe sie und bestätige erneut.",
+        "forwardHeld": "Eine Regel beim Anbieter leitet möglicherweise noch an diese Adresse weiter; Satchel hat deshalb keine zweite angelegt.",
+        "forwardRefused": "Gmail hat einen Filter mit Weiterleitung nicht angenommen. Die Regel leitet weiter in Satchel weiter.",
         "gmailMatchingUnconfirmed": "Bestätige zuerst, wie Gmail Absender für dieses Konto abgleicht, bevor du Server-Regeln einschaltest.",
+        "hostUnconfirmed": "Bestätige zuerst den Filterserver: Er ist nicht dein IMAP-Server.",
         "includeUnavailable": "Dieser Server kann keine zwei Skripte nebeneinander ausführen.",
         "invalidChoice": "Unbekannte Wahl.",
         "invalidHost": "Gib einen gültigen Hostnamen ein.",
@@ -556,6 +573,7 @@
         "refused": "Der Filter-Server hat das Skript abgelehnt.",
         "remoteRejected": "Der Anbieter hat diese Regel abgelehnt.",
         "scopeMissing": "Der Anbieter braucht deine Erlaubnis, Regeln zu verwalten. Erteile sie in der Anmeldung des Kontos.",
+        "scriptChanged": "Ein Skript auf dem Server wurde inzwischen geändert. Versuche es noch einmal.",
         "syncFailed": "Die Regeln konnten nicht an den Anbieter gesendet werden. Satchel versucht es erneut.",
         "tls": "Der Filter-Server bietet keine sichere Verbindung.",
         "turnOffFirst": "Schalte die Server-Regeln aus, bevor du den Server änderst.",
@@ -594,6 +612,7 @@
       "smimeRecipientCertificateAmbiguous": "Für folgende Adresse liegen mehrere gleichrangige S/MIME-Zertifikate vor: {recipients}. Lösche das veraltete und sende erneut.",
       "smimeRecipientCertificateMissing": "Für folgende Adresse wurde kein S/MIME-Zertifikat gefunden: {recipients}",
       "smimeRemainingEncryption": "Die S/MIME-Nachricht enthält eine weitere verschlüsselte Ebene, die nicht geöffnet werden konnte.",
+      "smimeSigningCertNotForSender": "Das S/MIME-Signaturzertifikat nennt die Absenderadresse nicht. Wähle ein anderes Zertifikat oder sende unsigniert.",
       "smimeUndecodedPart": "Der entschlüsselte S/MIME-Inhalt enthält einen Teil, den Satchel nicht anzeigen kann.",
       "smimeVerificationFailed": "Die S/MIME-Signatur konnte nicht überprüft werden.",
       "snapshotMessagesHeld": "{count} Nachrichten in {folder} konnten für {account} nicht vom Server aktualisiert werden und bleiben vorerst, wo sie sind. Satchel versucht es in einem Tag erneut.",
@@ -619,7 +638,7 @@
       "threadSmartBucketInvalid": "Der Smart-Inbox-Bucket ist ungültig.",
       "tlsCertificateRejected": "Das Zertifikat von {host} wurde nicht akzeptiert.",
       "tlsExceptionCertificateChanged": "Der Server zeigt inzwischen ein anderes Zertifikat. Sieh dir die Details erneut an, bevor du ihm vertraust.",
-      "tlsExceptionNoRejection": "Satchel hat den Server nicht erreicht, um das Zertifikat erneut zu prüfen. Versuch es gleich noch einmal.",
+      "tlsExceptionNoRejection": "Das Zertifikat, nach dem gefragt wurde, ist nicht mehr aktuell. Satchel verbindet sich erneut; sieh dir das Zertifikat an, das es dann zeigt, bevor du ihm vertraust.",
       "tlsExceptionNotAllowed": "Dieses Zertifikat hat ein Problem über das Ablaufdatum hinaus, deshalb bietet Satchel keine Ausnahme an.",
       "tlsExceptionPersistenceFailed": "Die Zertifikatsausnahme ließ sich nicht speichern.",
       "topicAddedByInvalid": "Die Themenzuordnung ist ungültig.",
@@ -713,7 +732,6 @@
       "title": "Titel",
       "untitled": "(ohne Titel)"
     },
-    "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
     "importIcs": "Kalender importieren…",
     "importIcsHint": "Eine .ics-Kalenderdatei importieren",
     "loadFailed": "Der Kalender konnte nicht geladen werden.",
@@ -771,6 +789,7 @@
       "tomorrowMorning": "Morgen früh"
     },
     "reminders": {
+      "add": "Erinnerung hinzufügen",
       "atStart": "Zum Beginn",
       "beforeDays": "{count} Tag vorher | {count} Tage vorher",
       "beforeHours": "{count} Stunde vorher | {count} Stunden vorher",
@@ -779,16 +798,23 @@
       "customAmount": "Anzahl",
       "customUnit": "Einheit",
       "day1": "1 Tag vorher",
+      "daysBefore": "Tag vorher | Tage vorher",
+      "daysBeforeAt": "{count} Tag vorher um {time} | {count} Tage vorher um {time}",
       "hour1": "1 Stunde vorher",
-      "invalid": "Gib eine Erinnerung zwischen 0 Minuten und 4 Wochen ein.",
+      "invalid": "Gib Erinnerungen zwischen 0 Minuten und 4 Wochen vor dem Termin ein.",
       "label": "Erinnerung",
+      "limit": "Ein Termin kann bis zu {max} Erinnerungen haben.",
       "min10": "10 Minuten vorher",
       "min15": "15 Minuten vorher",
       "min30": "30 Minuten vorher",
       "min5": "5 Minuten vorher",
       "none": "Keine Erinnerung",
+      "onTheDay": "Zu Beginn des Tages",
       "open": "Öffnen",
-      "several": "Dieser Termin hat mehrere Erinnerungen. Die bestehenden bleiben unverändert, solange du hier keine wählst.",
+      "outlookLimit": "Outlook speichert nur eine Erinnerung pro Termin.",
+      "remove": "Erinnerung entfernen",
+      "rowLabel": "Erinnerung {n}",
+      "time": "Uhrzeit",
       "toast": "Erinnerung: {title}",
       "toastTimed": "Erinnerung: {title} um {time}",
       "unitDays": "Tage",
@@ -821,6 +847,37 @@
       "outlook": "Outlook-Kalender",
       "show": "Einblenden"
     },
+    "split": {
+      "attention": "„{name}“ braucht deine Aufmerksamkeit",
+      "continuation": {
+        "absent": "nicht auf dem Server",
+        "changed": "auf dem Server, aber nicht so, wie Satchel sie geschrieben hat",
+        "present": "auf dem Server",
+        "unknown": "unbekannt"
+      },
+      "dismiss": "Ausblenden",
+      "dismissed": "Ausgeblendet: die Änderung an „{name}“",
+      "hideDismissed": "Ausgeblendete verbergen",
+      "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+      "newHalf": "Neue Serie in „{calendar}“, ab dem {date}: {state}.",
+      "noNewHalf": "Keine neue Serie: es war eine Löschung.",
+      "notVerified": "Noch nicht geprüft.",
+      "oldHalf": "Alte Serie in „{calendar}“, vor dem {date}: {state}.",
+      "original": {
+        "changed": "anderswo geändert",
+        "cut": "gekürzt",
+        "cutElsewhere": "durch eine andere Änderung gekürzt",
+        "gone": "gelöscht",
+        "uncut": "nicht gekürzt",
+        "unknown": "unbekannt"
+      },
+      "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+      "showDismissed": "Ausgeblendete zeigen ({count})",
+      "stop": "Nicht weiter versuchen",
+      "stopped": "Änderung an „{name}“ abgebrochen",
+      "unlock": "Serie entsperren",
+      "verified": "Zuletzt geprüft {time}."
+    },
     "status": {
       "accepted": "Zugesagt",
       "cancelled": "Vom Organisator abgesagt",
@@ -845,6 +902,7 @@
       "rsvpFailed": "RSVP fehlgeschlagen: {error}",
       "rsvpSent": "RSVP gesendet.",
       "saveFailed": "Speichern fehlgeschlagen: {error}",
+      "splitReverted": "Die Änderung an „{name}“ und den folgenden Terminen wurde zurückgenommen.",
       "tentative": "Antwort „Vielleicht“ gesendet."
     },
     "undated": {
@@ -887,6 +945,7 @@
         "nameMismatch": "{account}: Das Zertifikat gehört zu einem anderen Server",
         "notYetValid": "{account}: Das Zertifikat des Mailservers ist noch nicht gültig",
         "other": "{account}: Das Zertifikat des Mailservers wurde abgelehnt",
+        "pinChanged": "{account}: Zertifikat geändert",
         "unknownIssuer": "{account}: Dem Zertifikat des Mailservers wird nicht vertraut"
       }
     },
@@ -919,11 +978,33 @@
       "validUntil": "Gültig bis"
     },
     "exceptionShort": "Ausnahme bis {until}, Zertifikat abgelaufen",
+    "local": {
+      "changedDetail": "{host} zeigt ein anderes Zertifikat als das vertraute. Vergleiche den neuen Fingerabdruck, bevor du ihm vertraust.",
+      "changedTitle": "Das Zertifikat dieses Servers hat sich geändert",
+      "confirmBody": "{account} akzeptiert dann vom Server auf diesem Computer genau dieses Zertifikat (SHA-256 {fingerprint}) und lehnt jedes andere ab, bis du ihm vertraust.",
+      "confirmTitle": "Diesem Zertifikat vertrauen?",
+      "detail": "{host} läuft auf diesem Computer mit eigenem Zertifikat. Vergleiche den Fingerabdruck, dann vertraue ihm.",
+      "pinned": "{account} vertraut dem Zertifikat",
+      "pinnedLabel": "Vertrautes Zertifikat für {host}, Port {port}",
+      "port": "{host}, Port {port}",
+      "remove": "Entfernen",
+      "removeFailed": "Das Zertifikat ließ sich nicht entfernen: {error}",
+      "title": "Das Zertifikat dieses Servers lässt sich nicht prüfen",
+      "trust": "Diesem Zertifikat vertrauen…",
+      "trustFailed": "Das Zertifikat wurde nicht gespeichert: {error}",
+      "trustNow": "Diesem Zertifikat vertrauen"
+    },
+    "outbox": {
+      "changed": "Das Zertifikat des Ausgangsservers {server} hat sich geändert. Die Nachricht wurde nicht gesendet.",
+      "review": "Zertifikat prüfen",
+      "untrusted": "Der Ausgangsserver {server} hat ein Zertifikat gezeigt, dem dieser Rechner nicht vertraut. Die Nachricht wurde nicht gesendet."
+    },
     "short": {
       "expired": "Zertifikat abgelaufen seit {since}",
       "nameMismatch": "Zertifikat für einen anderen Server",
       "notYetValid": "Zertifikat noch nicht gültig",
       "other": "Zertifikat abgelehnt",
+      "pinChanged": "Zertifikat geändert",
       "unknownIssuer": "Zertifikat nicht vertrauenswürdig"
     },
     "sidebar": {
@@ -1098,7 +1179,6 @@
     "waiting": "Auf Antwort warten"
   },
   "common": {
-    "add": "Hinzufügen",
     "all": "Alle",
     "apply": "Übernehmen",
     "back": "Zurück",
@@ -1107,7 +1187,6 @@
     "cancel": "Abbrechen",
     "cc": "Cc",
     "close": "Schließen",
-    "confirm": "Bestätigen",
     "copied": "Kopiert",
     "copy": "Kopieren",
     "create": "Anlegen",
@@ -1115,29 +1194,21 @@
     "default": "Standard",
     "delete": "Löschen",
     "description": "Beschreibung",
-    "disabled": "Inaktiv",
     "discard": "Verwerfen",
     "done": "Erledigt",
-    "download": "Herunterladen",
     "edit": "Bearbeiten",
     "email": "E-Mail",
     "enabled": "Aktiv",
     "error": "Fehler",
     "forward": "Weiterleiten",
     "from": "Von",
-    "hide": "Ausblenden",
     "loading": "Wird geladen…",
     "more": "Mehr",
     "name": "Name",
     "next": "Weiter",
-    "no": "Nein",
     "none": "Keine",
-    "off": "Aus",
-    "ok": "OK",
-    "on": "An",
     "open": "Öffnen",
     "optional": "Optional",
-    "previous": "Zurück",
     "refresh": "Aktualisieren",
     "remove": "Entfernen",
     "rename": "Umbenennen",
@@ -1148,7 +1219,6 @@
     "save": "Speichern",
     "saving": "Speichern…",
     "search": "Suchen",
-    "select": "Auswählen",
     "settings": "Einstellungen",
     "show": "Anzeigen",
     "status": "Status",
@@ -1159,7 +1229,6 @@
     "tomorrow": "Morgen",
     "undo": "Rückgängig",
     "unknown": "Unbekannt",
-    "yes": "Ja",
     "yesterday": "Gestern",
     "you": "Du"
   },
@@ -1181,12 +1250,12 @@
       "plainAriaLabel": "Nachricht (Nur-Text)"
     },
     "context": {
-      "empty": "Keine Nachrichten im Verlauf.",
+      "empty": "Keine Nachrichten in dieser Unterhaltung.",
       "hide": "Unterhaltung ausblenden",
       "hideQuoted": "Zitierten Text ausblenden",
       "included": "Verlauf wird mitgesendet",
-      "loadFailed": "Der Verlauf konnte nicht geladen werden: {error}",
-      "loading": "Verlauf wird geladen…",
+      "loadFailed": "Die Unterhaltung konnte nicht geladen werden: {error}",
+      "loading": "Unterhaltung wird geladen…",
       "noTextContent": "(Kein Textinhalt)",
       "remove": "Zitierten Verlauf aus dieser Nachricht entfernen",
       "show": "Unterhaltung anzeigen | Unterhaltung anzeigen (1 Nachricht) | Unterhaltung anzeigen ({count} Nachrichten)",
@@ -1202,7 +1271,8 @@
       "pgpKeyLocked": "Der Signaturschlüssel für diese Absenderadresse ist gesperrt. Entsperre ihn unter Einstellungen → Verschlüsselung.",
       "pgpPreferenceUnknown": "Die PGP-Schlüssel oder die Wahl des Signaturschlüssels konnten nicht gelesen werden, daher wird nicht signiert. Wiederhole oben die Einrichtung der Sicherheit.",
       "pgpUnavailable": "Die ausgewählte PGP-Engine ist nicht verfügbar.",
-      "sign": "Signieren"
+      "sign": "Signieren",
+      "smimeSignerPending": "Senden wartet, bis das Signaturzertifikat für diesen Absender bestätigt ist."
     },
     "discardDraft": "Entwurf verwerfen",
     "draft": {
@@ -1392,7 +1462,6 @@
       "offline": "Du bist offline. Senden legt die Nachricht in den Postausgang; sie geht raus, sobald du wieder online bist.",
       "queued": "Im Hintergrund in den Postausgang eingereiht.",
       "queuedOffline": "Offline: wartet im Postausgang, bis du wieder online bist.",
-      "saveFailed": "Speichern fehlgeschlagen: {error}",
       "scheduledFor": "Eingeplant für {time}.",
       "sendFailed": "Senden fehlgeschlagen: {error}",
       "sentFrom": "Gesendet von {address}.",
@@ -1405,7 +1474,6 @@
       "replyFallback": "Antwort"
     },
     "templates": {
-      "button": "Vorlage…",
       "empty": "Keine Vorlagen vorhanden. Lege welche unter Settings > Vorlagen an.",
       "renderFailed": "Die Vorlage konnte nicht eingefügt werden: {error}",
       "searchPlaceholder": "Vorlage suchen…",
@@ -1500,6 +1568,24 @@
       "notes": "Notizen",
       "organization": "Organisation"
     },
+    "groups": {
+      "add": "Gruppe anlegen",
+      "delete": "{name} löschen",
+      "deleteConfirm": "Die Gruppe {name} wird bei Google gelöscht. Die Kontakte darin bleiben.",
+      "deleteTitle": "Diese Gruppe löschen?",
+      "empty": "Keine Kontakte in dieser Gruppe.",
+      "failed": "Die Gruppe konnte nicht geändert werden: {error}",
+      "hint": "Gruppen deiner Google-Kontakte. Änderungen gehen sofort an Google.",
+      "members": "{count} Kontakt | {count} Kontakte",
+      "nameField": "Gruppenname",
+      "newName": "Name der neuen Gruppe",
+      "none": "Noch keine Gruppen.",
+      "open": "Gruppen",
+      "rename": "{name} umbenennen",
+      "showAll": "Alle Kontakte zeigen",
+      "system": "Von Google verwaltet",
+      "title": "Kontaktgruppen"
+    },
     "kinds": {
       "fax": "Fax",
       "home": "Privat",
@@ -1527,7 +1613,6 @@
       "deleteCardLocal": "{name} mit allen Adressen, Telefonnummern und Angaben von diesem Gerät löschen? Die E-Mails bleiben.",
       "deleteConfirm": "Gespeicherten Kontakt für {email} löschen? Notizen und das festgelegte Bild verschwinden mit. Die Mail bleibt.",
       "deleteFailed": "Der Kontakt konnte nicht gelöscht werden: {error}",
-      "deleteGoogleCaveat": "Google kann einen Kontakt vor dem Löschen nicht prüfen. Eine Änderung von einem anderen Gerät aus den letzten Augenblicken kann deshalb verloren gehen.",
       "deleteNeedsPermission": "Satchel braucht zuerst deine Erlaubnis, die Kontakte von {email} zu ändern.",
       "deleteTitle": "Diesen Kontakt löschen?",
       "edit": "Details bearbeiten",
@@ -1613,6 +1698,9 @@
       "imported": "{imported} importiert, {skipped} übersprungen, {failed} fehlgeschlagen.",
       "open": "Import und Export",
       "oversized": "{count} Karte war zu groß und wurde ausgelassen. | {count} Karten waren zu groß und wurden ausgelassen.",
+      "scope": "Inhalt",
+      "scopeAll": "Mit Korrespondenten",
+      "scopeSaved": "Nur gespeicherte Kontakte",
       "title": "Kontakte importieren und exportieren",
       "truncated": "Die Datei enthält mehr Karten, als ein Import aufnimmt. Der Rest wurde nicht gelesen.",
       "vcard3": "vCard 3.0 (.vcf)",
@@ -1730,7 +1818,7 @@
     "delivery": {
       "feedAndInbox": "Feeds und Inbox",
       "feedOnly": "Nur Feeds",
-      "hint": "Nur Feeds hält den Posteingang für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen.",
+      "hint": "Nur Feeds hält die Inbox für Post frei. Beim Umschalten ziehen auch die vorhandenen Artikel um. Erledigte Artikel verschwinden aus beiden Listen.",
       "inboxTag": "auch in der Inbox",
       "label": "Wohin neue Artikel kommen"
     },
@@ -1753,6 +1841,16 @@
     "lastFetched": "Zuletzt abgerufen {when}",
     "latest": "Neueste Artikel",
     "loadFailed": "Die Feeds konnten nicht geladen werden.",
+    "local": {
+      "body": "{origin} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
+      "changed": "Die Adresse des Feeds hat sich inzwischen geändert. Es wurde nichts erlaubt; prüfe sie und erlaube sie erneut.",
+      "confirm": "Für diesen Feed erlauben",
+      "hint": "Gilt nur für diesen Server und Port. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
+      "preview": "Dieser Feed wird aus deinem lokalen Netzwerk gelesen.",
+      "tag": "lokales Netzwerk",
+      "title": "Aus deinem lokalen Netzwerk lesen?",
+      "toggle": "Lesen aus dem lokalen Netzwerk erlauben"
+    },
     "lookUp": "Suchen",
     "lookingUp": "Suche…",
     "lookupFailed": "Diese Adresse ließ sich nicht als Feed lesen.",
@@ -1809,7 +1907,6 @@
     "spam": "Spam",
     "todo": "Todo",
     "trash": "Papierkorb",
-    "waiting": "Wartet",
     "waitingForReply": "Warten auf Antwort"
   },
   "inbox": {
@@ -1876,7 +1973,6 @@
   },
   "mail": {
     "attachment": {
-      "attachment": "Anhang",
       "chooseFile": "Datei wählen",
       "dropHere": "Anhänge hier ablegen oder",
       "executableBody": "Das ist ein Programm (.{extension}), kein Dokument. Beim Öffnen übergibt Satchel es dem Betriebssystem, das es ausführt.",
@@ -2052,9 +2148,7 @@
       "rateLimited": "Der Mailanbieter drosselt gerade die Abrufe.",
       "rateLimitedRetry": "Der Mailanbieter drosselt gerade die Abrufe — frühestens in einer Minute wieder möglich. | Der Mailanbieter drosselt gerade die Abrufe — frühestens in {count} Minuten wieder möglich.",
       "reloadImages": "Erneut laden",
-      "showSource": "Quelltext anzeigen",
-      "source": "Quelltext",
-      "sourceTitle": "Kopfzeilen und Rohdaten dieser Nachricht anzeigen"
+      "showSource": "Quelltext anzeigen"
     },
     "pgp": {
       "decryptFailed": "Die verschlüsselte Nachricht konnte nicht verarbeitet werden.",
@@ -2068,7 +2162,6 @@
       "noKey": "Geschützte Nachricht",
       "noKeyDescription": "Kein passender privater Schlüssel gefunden. Importiere unter Einstellungen → OpenPGP den Schlüssel, für den diese Nachricht verschlüsselt wurde. Ein neu erzeugter Schlüssel kann diese Nachricht nicht entschlüsseln.",
       "passphraseLabel": "PGP-Passphrase",
-      "passphrasePrompt": "Passphrase für diesen PGP-Schlüssel (optional):",
       "passphraseWrong": "Diese Passphrase entsperrt den Schlüssel nicht.",
       "recheck": "Erneut prüfen",
       "shortSignatureIdentityMismatch": "Signiert von {signer} ({fingerprint}), nicht von {from}",
@@ -2148,7 +2241,6 @@
       "importCert": "Zertifikat importieren",
       "messageFailed": "Die S/MIME Nachricht konnte nicht verarbeitet werden.",
       "passphraseLabel": "S/MIME-Passphrase",
-      "passphrasePrompt": "Passphrase für das S/MIME-Zertifikat (optional):",
       "shortDecrypted": "S/MIME-verschlüsselt",
       "shortSignature": "Signatur gültig",
       "shortSignatureDetected": "S/MIME-Signatur erkannt",
@@ -2167,7 +2259,6 @@
       "signatureValid": "S/MIME Signatur gültig",
       "signatureValidDescription": "Die Signatur dieser Nachricht ist gültig.",
       "signedBy": "Signiert von {name}.",
-      "signerLabel": "Signiert von",
       "unknownSigner": "einem unbekannten Unterzeichner",
       "unlock": "Entsperren",
       "unlockFailed": "S/MIME-Entsperren fehlgeschlagen. Passphrase prüfen und erneut versuchen.",
@@ -2186,7 +2277,6 @@
       "exported": "Die vollständige Nachricht wurde exportiert.",
       "exporting": "Wird exportiert…",
       "fileType": "E-Mail-Nachricht",
-      "loadFailed": "Quelltext konnte nicht geladen werden.",
       "providerUnsupported": "Dieser Provider kann die ursprüngliche Nachricht nicht liefern. Gespeicherte Kopfzeilen und dekodierte Inhalte werden angezeigt, soweit vorhanden.",
       "remoteUnavailable": "Die ursprüngliche Nachricht konnte nicht vom Provider geladen werden. Stattdessen werden gespeicherte Kopfzeilen und dekodierte Inhalte angezeigt.",
       "tabHeaders": "Kopfzeilen",
@@ -2265,12 +2355,17 @@
       "noSubject": "(ohne Betreff)",
       "read": "Gelesen",
       "reply": "Antworten",
+      "replyChatDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text wartet im Chat.",
       "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
       "replyDraftTitle": "Antwort als Entwurf gespeichert",
       "replyOutboxMessage": "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.",
       "replyOutboxTitle": "Antwort nicht gesendet",
       "replyPlaceholder": "Deine Antwort",
       "replySend": "Senden",
+      "replyUndo": "Rückgängig",
+      "replyUndoneMessage": "Die Antwort wurde nicht gesendet. Der Text liegt in deinen Entwürfen.",
+      "replyUnknownMessage": "Ob die Antwort gesendet wurde, ist nicht bestätigt. Prüfe „Gesendet“, bevor du sie erneut sendest.",
+      "replyUnknownTitle": "Vor erneutem Senden prüfen",
       "sendFailed": "Mail konnte nicht gesendet werden",
       "summary": "{count} neue E-Mails",
       "syncFailed": "Remote-Abgleich fehlgeschlagen",
@@ -2417,27 +2512,14 @@
     "empty": "Alle neuen Absender wurden bearbeitet.",
     "title": "Neue Absender"
   },
-  "notifications": {
-    "actions": {
-      "archive": "Erledigt",
-      "markRead": "Gelesen",
-      "trash": "Löschen"
-    },
-    "newMail": {
-      "body": "{from}: {subject}",
-      "title": "Neue E-Mail"
-    },
-    "newMailMany": {
-      "body": "in {account}",
-      "title": "{count} neue E-Mail | {count} neue E-Mails"
-    }
-  },
   "onboarding": {
     "account": {
       "connectAuto": "Automatisch verbinden",
       "customDomain": "Eigene Domain · {domain}",
       "emailLabel": "E-Mail-Adresse",
       "emailPlaceholder": "name{'@'}unternehmen.de",
+      "enterServerManually": "Serverdaten zuerst eingeben",
+      "enterServerManuallyHint": "Es wird nichts an einen Server gesendet, bis du auf Verbindung testen oder Erneut prüfen drückst.",
       "googleDetected": "Google-Anmeldung erkannt",
       "heading": "Konto verbinden",
       "later": "Später",
@@ -2510,8 +2592,6 @@
       "copy": "Beides lässt sich später in den Einstellungen ändern.",
       "dark": "Dunkel",
       "heading": "Arbeitsweise",
-      "keyboardNav": "Tastatur-Navigation",
-      "keyboardNavHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren.",
       "light": "Hell",
       "singleKeyShortcuts": "Einzeltasten-Shortcuts",
       "singleKeyShortcutsHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren. Kommandopalette und Tastaturhilfe bleiben in jedem Fall aktiv."
@@ -2542,6 +2622,7 @@
       "account": "Konto",
       "connection": "Verbindung",
       "done": "Fertig",
+      "permissions": "Außerdem verbinden",
       "preferences": "Arbeitsweise"
     },
     "stepsLabel": "Einrichtungsschritte",
@@ -2644,6 +2725,43 @@
     "unverifiedSentCopyDiscardTitle": "Schon in „Gesendet“? Eintrag verwerfen",
     "unverifiedSentCopyHint": "Satchel konnte nicht bestätigen, dass diese gesendete E-Mail im Ordner „Gesendet“ deines Anbieters liegt. Prüfe den Ordner „Gesendet“ im Webmail: Liegt sie dort, verwirf diesen Eintrag. Sonst lege sie erneut ab. Erneutes Ablegen kann ein Duplikat erzeugen, falls die erste Kopie doch angekommen ist."
   },
+  "permissions": {
+    "hint": {
+      "declined": "Nicht erlaubt: {features}. Du kannst es später in den Einstellungen erlauben.",
+      "detail": "{email}: {features}",
+      "grant": "Erlauben",
+      "notNow": "Nicht jetzt",
+      "title": "Neue Funktionen brauchen weitere Berechtigungen",
+      "waiting": "Warte auf Anmeldung…"
+    },
+    "offer": {
+      "calendar": {
+        "editTitle": "Kalender bearbeiten",
+        "hint": "Termine sehen, anlegen und ändern und Einladungen beantworten.",
+        "title": "Kalender"
+      },
+      "contacts": {
+        "editTitle": "Kontakte bearbeiten",
+        "hint": "Kontaktdaten nutzen und in Satchel bearbeiten.",
+        "title": "Kontakte"
+      },
+      "rules": {
+        "editTitle": "Server-Regeln",
+        "hint": "Regeln laufen auf dem Server des Anbieters, auch wenn Satchel geschlossen ist. Du schaltest sie später je Konto ein.",
+        "title": "Server-Regeln"
+      }
+    },
+    "step": {
+      "connect": "Verbinden",
+      "continue": "Weiter",
+      "copy": "Optional. Mail funktioniert auch ohne, und du kannst alles später in den Einstellungen erlauben.",
+      "declined": "Nicht erlaubt",
+      "granted": "Verbunden",
+      "later": "Du kannst es später in den Einstellungen erlauben.",
+      "skip": "Überspringen",
+      "waiting": "Anmeldung im Browser abschließen…"
+    }
+  },
   "search": {
     "accountScope": "Konto: {account}",
     "clear": "Suche leeren",
@@ -2706,6 +2824,7 @@
       "fetching": "Wird geladen …",
       "hint": "Findet Mails, die in der lokalen Suche fehlen, auch wenn ihr Inhalt nur auf dem Server liegt.",
       "hitCount": "{count} Server-Treffer | {count} Server-Treffer",
+      "localOnly": "{account}: Der Server kann nicht nach {operators} suchen. Dieser Teil erfasst nur Mails auf diesem Gerät.",
       "noMore": "Keine weiteren Treffer auf dem Server.",
       "note": "Server-Treffer: Klicken, um die Nachricht zu laden und zu öffnen.",
       "partialFailed": "Einige Konten konnten nicht durchsucht werden: {accounts}. Erneut versuchen, um diese Konten zu durchsuchen.",
@@ -2759,7 +2878,7 @@
       "credentialLock": {
         "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und Satchel neu starten. Fehlt sein Eintrag, etwa nach einem Umzug des Profils, aus einer Sicherung mit dem Master-Key wiederherstellen.",
         "keyTitle": "Der Schlüsselbund des Systems ist nicht erreichbar",
-        "lostDetail": "Der Schlüsselbund des Systems hat den Schlüssel nicht mehr, der die Passwörter und Schlüssel dieses Profils schützt, und Satchel legt von sich aus keinen neuen an. Stelle den Schlüsselbund-Eintrag wieder her, wenn du kannst. Sonst setze zuerst die gespeicherten Zugangsdaten zurück (deine Mails bleiben, die Anmeldungen gehen verloren) und stelle danach eine Sicherung wieder her, um sie zurückzuholen.",
+        "lostDetail": "Der Schlüsselbund des Systems hat den Schlüssel nicht mehr, der die Passwörter und Schlüssel dieses Profils schützt, und Satchel legt von sich aus keinen neuen an. Stelle den Schlüsselbund-Eintrag wieder her, wenn du kannst, oder eine Sicherung mit Master-Key (Backup & Export). Hast du beides nicht, setze die gespeicherten Zugangsdaten zurück: Deine Mails bleiben, die Anmeldungen gehen verloren.",
         "lostTitle": "Der Schlüssel für gespeicherte Anmeldungen fehlt",
         "reset": "Gespeicherte Zugangsdaten zurücksetzen …",
         "resetConfirm": "Zugangsdaten zurücksetzen",
@@ -2786,7 +2905,6 @@
         "passwordTitle": "Passwort",
         "remove": "Konto entfernen",
         "removeHint": "Löscht Mails, Ordner und gespeicherte Anmeldung dieses Kontos von diesem Gerät.",
-        "server": "Auf dem Server",
         "signInHint": "Angemeldet über {provider}. Erneuere die Anmeldung, wenn Satchel neue Berechtigungen braucht.",
         "signInTitle": "Anmeldung",
         "syncTitle": "Synchronisierung"
@@ -2798,7 +2916,6 @@
       },
       "groupware": {
         "autoFailed": "Automatische Erkennung nicht möglich: {error}. Bitte ergänze die Zugangsdaten.",
-        "badge": "CalDAV / CardDAV",
         "caldavServer": "CalDAV-Server",
         "caldavServerPlaceholder": "caldav.example.com",
         "calendar": "Kalender",
@@ -2846,7 +2963,6 @@
         "failed": "Passwort nicht gespeichert: {error}",
         "formCopy": "Satchel meldet sich zuerst damit an und speichert es erst, wenn der Server es annimmt.",
         "formTitle": "Neues Passwort für {email}",
-        "label": "Passwort",
         "placeholder": "Neues Passwort",
         "save": "Passwort speichern",
         "saved": "Passwort für {email} geändert. Die Synchronisierung läuft wieder."
@@ -2863,10 +2979,7 @@
       "reconnect": {
         "browserOpened": "Browser geöffnet – bitte die Anmeldung für {email} bestätigen …",
         "buttonTitle": "Anmeldung erneuern – öffnet den Browser. Nötig für neue Freigaben wie den Kalender.",
-        "cancelled": "Die Anmeldung wurde abgebrochen.",
         "done": "Neu verbunden: {email}.",
-        "doneCalendar": "Neu verbunden: {email}. {count} Google-Termine synchronisiert.",
-        "doneCalendarError": "Neu verbunden: {email}. Kalender: {error}",
         "failed": "Neu verbinden fehlgeschlagen: {error}",
         "timeout": "Die Anmeldung hat zu lange gedauert. Bitte erneut versuchen."
       },
@@ -2876,7 +2989,6 @@
       "removeFailed": "Löschen fehlgeschlagen: {error}",
       "removeRequiresApp": "Konten löschen ist nur in der Desktop-App möglich.",
       "removeTitle": "Konto entfernen",
-      "removed": "Konto gelöscht: {email}",
       "security": {
         "auto": "Automatisch",
         "checkNote": "Beide Server werden getestet, bevor die Änderung gespeichert wird.",
@@ -2887,24 +2999,20 @@
         "incomingHint": "Wie Satchel sich mit dem Mailserver verbindet.",
         "outgoing": "Sicherheit des Ausgangsservers",
         "outgoingHint": "Wie Satchel sich mit dem SMTP-Server verbindet.",
+        "plaintextRefused": "Ohne Verschlüsselung gespeichert, das lehnt Satchel ab. Wähle SSL/TLS oder STARTTLS, damit sich das Konto verbindet.",
         "saved": "Verbindungssicherheit gespeichert.",
         "starttls": "STARTTLS"
       },
       "status": {
-        "signInNeeded": "Anmeldung nötig",
-        "upToDate": "Aktuell"
+        "signInNeeded": "Anmeldung nötig"
       },
       "statusUnavailable": "Status nicht verfügbar: {error}",
       "sync": {
         "accountsCount": "{count} Konto | {count} Konten",
-        "backfillProgress": "{done}/{total} ({percent}%)",
-        "backfillProgressPlain": "{done} erledigt",
-        "backfillStatus": "Mail-Nachladen: {progress}, {remaining} verbleibend ({accounts}), {threads}",
         "error": "Sync Fehler",
         "failed": "Sync fehlgeschlagen: {error}",
         "finished": "Mail-Sync abgeschlossen: {messages} ({accounts}), {threads}",
         "finishedEmpty": "Mail-Sync abgeschlossen: keine neuen Nachrichten, {threads}",
-        "finishedWithBackfill": "Mail-Sync: {messages} ({accounts}), Nachladen {progress}, {remaining} verbleibend für {pending}, {threads}",
         "lastAt": "Zuletzt {time}",
         "messagesCount": "{count} Nachricht | {count} Nachrichten",
         "never": "Noch nicht synchronisiert",
@@ -2912,7 +3020,6 @@
         "progressComplete": "Abgeschlossen",
         "requiresApp": "Mail-Sync ist nur in der Desktop-App möglich.",
         "running": "Sync läuft",
-        "syncImapNow": "IMAP jetzt synchronisieren",
         "syncing": "Synchronisiere…",
         "threadsCount": "{count} lokale Unterhaltung | {count} lokale Unterhaltungen",
         "unknownFailure": "unbekannter Kontofehler"
@@ -2931,41 +3038,21 @@
       "hint": "Weitere eigene Adressen zum Versenden, etwa Gmails „Senden als“.",
       "invalidEmail": "Bitte gültige E-Mail-Adresse angeben.",
       "saved": "Gespeichert.",
-      "title": "Absenderadressen",
       "useAsDefault": "Als Standard für diesen Account verwenden"
-    },
-    "api": {
-      "copiedToClipboard": "In die Zwischenablage kopiert.",
-      "copyFailed": "Kopieren fehlgeschlagen: {error}",
-      "copyNow": "Jetzt kopieren – dieser Token wird nur einmal angezeigt.",
-      "copyToken": "Token kopieren",
-      "createToken": "Token erzeugen",
-      "defaultTokenName": "Lokaler Zugriff",
-      "descriptionAfter": ". LLM-Profile besitzen keine Berechtigung zum Versenden von E-Mails; Ingest-Tokens für Webhooks erzeugst du direkt an der Quelle unter „Feeds & Quellen“.",
-      "descriptionBefore": "Tokens für die lokale API unter",
-      "empty": "Noch keine Tokens erzeugt.",
-      "fullAccessConfirm": "Vollzugriff erlaubt alle lokalen API-Aktionen. Token wirklich erzeugen?",
-      "profile": "Profil",
-      "profiles": {
-        "full": "Vollzugriff",
-        "organizer": "LLM: lesen & organisieren",
-        "readonly": "LLM: nur lesen"
-      },
-      "recentAccess": "Letzte API-Zugriffe",
-      "revoke": "Widerrufen",
-      "title": "API- & LLM-Zugriff"
     },
     "apiRules": {
       "chooseHint": "Beim Anbieter landet nichts, bis du bei einer Regel unter „Regeln“ „Auch beim Anbieter ausführen“ wählst.",
       "cleanupDetail": "Satchels Regeln werden beim Anbieter entfernt. Fertig ist es, wenn der Anbieter es bestätigt.",
       "conflictDrifted": "Beim Anbieter geändert: {rule}",
+      "conflictDriftedForward": "Beim Anbieter geändert oder ausgeschaltet: {rule}. Die Regel leitet möglicherweise noch weiter, deshalb leitet Satchel diese Mail nicht selbst weiter. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt sie, wie sie ist, und du löschst die weiterleitende Regel beim Anbieter.",
       "conflictUnresolved": "Satchel kann nicht erkennen, ob der Anbieter seine Kopie angelegt hat: {rule}",
-      "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist; „Neu anlegen“ vergisst den früheren Versuch und legt eine neue Kopie an, die Regel kann dann doppelt vorhanden sein, falls die erste Anfrage doch noch ankommt.",
+      "conflictUnresolvedForward": "Satchel kann nicht erkennen, ob der Anbieter eine weiterleitende Regel angelegt hat: {rule}. Damit nichts doppelt weitergeleitet wird, leitet Satchel diese Mails nicht selbst weiter und legt keine zweite Kopie an. Prüfe die Regeln beim Anbieter.",
+      "conflictsHint": "Satchel überschreibt keine Regel, die beim Anbieter geändert wurde. „Satchels Version wiederherstellen“ stellt sie zurück; „Nicht mehr verwalten“ lässt die Regel beim Anbieter, wie sie ist; „Neu anlegen“ vergisst den früheren Versuch und legt eine neue Kopie an, die Regel kann dann doppelt vorhanden sein, falls die erste Anfrage doch noch ankommt. Solange eine weiterleitende Regel beim Anbieter existiert, auch ausgeschaltet oder dort geändert, leitet Satchel diese Mails nicht selbst weiter.",
       "conflictsTitle": "Regeln, die eine Entscheidung brauchen",
       "deletedRule": "eine hier entfernte Regel",
       "disabled": "Aus",
       "fact": {
-        "archive": "Posteingang überspringen",
+        "archive": "Inbox überspringen",
         "body": "Text",
         "category": "Kategorie",
         "delete": "Löschen",
@@ -2984,6 +3071,7 @@
         "notImportant": "Nie wichtig",
         "other": "{name}",
         "query": "Suche",
+        "redirect": "Umleiten an",
         "removeLabel": "Label entfernen",
         "size": "Größe",
         "spam": "Als Spam markieren",
@@ -2992,15 +3080,16 @@
         "subject": "Betreff",
         "to": "An"
       },
-      "foreignHint": "Anderswo angelegt. Satchel zeigt sie an und lässt sie unverändert.",
+      "foreignHint": "Anderswo angelegt. Satchel lässt sie unverändert, solange du keine importierst.",
       "foreignTitle": "Andere Regeln beim Anbieter",
-      "gmailHint": "Gmail trifft auf ganze Wörter und wendet jeden passenden Filter an. Satchel führt dort deshalb nur Regeln aus, die auf eine vollständige Absenderadresse zielen; jede andere Bedingung und jede Regel mit Weiterleitung bleibt in Satchel.",
+      "gmailHint": "Gmail trifft auf ganze Wörter und wendet jeden passenden Filter an. Satchel führt dort deshalb nur Regeln aus, die auf eine vollständige Absenderadresse zielen; jede andere Bedingung bleibt in Satchel. Gmail leitet nur an Adressen weiter, die du in den Gmail-Einstellungen bestätigt hast, und behält die Nachricht immer.",
       "grant": "Erlaubnis erteilen",
       "hint": "Führe deine Regeln beim Anbieter aus, damit sie auch bei geschlossenem Satchel greifen.",
       "lastSync": "Abgeglichen {time}",
+      "notExactNote": "Satchel kann diese Regel nicht genau übernehmen; sie bleibt, wie sie ist.",
       "notInSatchel": "Das können Satchel-Regeln nicht ausdrücken",
       "notInSatchelNote": "Farbig markierte Teile können keine Satchel-Regel sein.",
-      "outlookHint": "Outlook-Regeln verlangen, dass alle Bedingungen zutreffen, und vergleichen auch Namen, nicht nur Adressen. Dort läuft eine Regel nur mit Absender- oder Empfängeradressen, einem Betreff und diesen Aktionen: als gelesen markieren und verschieben. Weiterleiten, Sternen und alles andere bleibt in Satchel.",
+      "outlookHint": "Outlook-Regeln verlangen, dass alle Bedingungen zutreffen, und vergleichen auch Namen, nicht nur Adressen. Dort läuft eine Regel nur mit Absender- oder Empfängeradressen, einem Betreff und diesen Aktionen: als gelesen markieren, verschieben und weiterleiten. Sternen, Weiterleiten ohne Kopie und alles andere bleibt in Satchel. Deine Organisation kann Weiterleitungen nach außen sperren.",
       "permissionDetail": "Melde dich neu an und erlaube die Regelverwaltung. Sonst ändert sich nichts am Konto.",
       "permissionTitle": "Satchel braucht die Erlaubnis, deine Regeln zu verwalten",
       "release": "Nicht mehr verwalten",
@@ -3026,6 +3115,8 @@
       "accountLabel": "Konto",
       "acknowledgeUnprotectedKey": "Schlüssel ungeschützt schreiben",
       "acknowledgeUnprotectedKeyHint": "Behandle diesen Ordner wie eine Passwortdatei. Wer ihn kopiert, liest alle Zugangsdaten, ohne nach irgendetwas gefragt zu werden.",
+      "adoptKeyAction": "Schlüssel übernehmen und wiederherstellen",
+      "adoptKeyTitle": "Schlüssel aus der Sicherung übernehmen?",
       "allAccounts": "Alle Accounts",
       "backUpNow": "Jetzt sichern",
       "backupDocument": "Satchel-Sicherungsdatei",
@@ -3045,7 +3136,6 @@
       "durationMinutes": "{count} Minute | {count} Minuten",
       "durationSeconds": "{count} Sekunde | {count} Sekunden",
       "exportMailbox": "Mailbox exportieren…",
-      "exportPlatform": "Plattformdaten exportieren…",
       "exportShort": "Exportieren …",
       "exported": "Exportiert: {count} Mails ({size}) → {path}",
       "exporting": "Exportiere…",
@@ -3054,7 +3144,6 @@
       "importCancelled": "Abgebrochen: {count} Mails importiert, {skipped} übersprungen.",
       "importEta": "noch ca. {duration}",
       "importMbox": "Mbox importieren…",
-      "importPlatform": "Plattformdaten importieren…",
       "importProgressLabel": "Import-Fortschritt",
       "importShort": "Importieren …",
       "imported": "Importiert: {count} Mails, {skipped} übersprungen.",
@@ -3102,20 +3191,21 @@
       "add": "Hinzufügen",
       "added": "Hinzugefügt.",
       "empty": "Keine blockierten Absender.",
-      "exampleDomain": "spam.example.com",
-      "hintAfter": ". Treffer landen automatisch im Archiv beim Eingang.",
-      "hintBefore": "E-Mail-Adresse oder Domain-Pattern, zum Beispiel",
       "placeholder": "Adresse oder Domain",
       "purpose": "Mail von diesen Adressen oder Domains wird beim Eintreffen archiviert.",
       "unblock": "Entsperren"
     },
     "calendar": {
+      "allowNotifications": "Mitteilungen erlauben",
       "defaultReminder": "Standard-Erinnerung",
       "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern.",
       "description": "Kalenderquellen auswählen und die verbundenen Kalender aktualisieren.",
       "eventCount": "keine Termine | ein Termin | {count} Termine",
       "manageAccounts": "Kalenderkonten verwalten",
       "noSources": "Noch keine Kalenderquelle gefunden.",
+      "notificationsOff": "Mitteilungen sind ausgeschaltet",
+      "notificationsOffHint": "Erinnerungen erscheinen nur in Satchel und nur, solange es läuft.",
+      "openNotificationSettings": "Systemeinstellungen öffnen",
       "sourceCount": "keine Quellen | eine Quelle | {count} Quellen",
       "syncFailed": "Synchronisierung fehlgeschlagen: {error}",
       "syncNow": "Jetzt synchronisieren",
@@ -3145,7 +3235,7 @@
       "noAutoImportBody": "Der Import startet erst nach deinem Klick. macOS kann beim ersten Mal einen normalen Kontakte-Systemdialog anzeigen.",
       "noAutoImportTitle": "Kein Import beim App-Start",
       "ofTotal": "von {count}",
-      "pinned": "Fixiert",
+      "pinned": "Angeheftet",
       "priorityHint": "Deine eigene Wahl zuerst, dann Kontakte, Absender-Logos und Initialen.",
       "refreshImport": "Import aktualisieren",
       "searchPlaceholder": "Kontakt suchen",
@@ -3342,7 +3432,6 @@
       "modeAria": "Wann externe Bilder geladen werden",
       "modeLabel": "Externe Bilder laden",
       "sender": "Absender",
-      "title": "Externe Bilder",
       "wholeDomain": "ganze Domain · nur als echt bestätigte Mails",
       "wholeDomainUnverified": "ganze Domain · auch nicht bestätigte Mails"
     },
@@ -3395,41 +3484,18 @@
     "mobileSync": {
       "androidDescription": "Satchel ruft neue E-Mails lokal auf diesem Gerät ab. Dafür muss der Hintergrunddienst laufen und Android darf die App nicht einschränken.",
       "androidTitle": "Hintergrund-Synchronisierung",
-      "apnsEnvironment": "APNs-Umgebung",
-      "apnsProduction": "Produktion",
-      "apnsSandbox": "Entwicklung / Sandbox",
       "battery": "Android-Akkuverwaltung",
       "batteryNote": "Für möglichst zuverlässige Benachrichtigungen öffne die App-Einstellungen, wähle „App-Akkunutzung“ und stelle Satchel auf „Uneingeschränkt“.",
       "batteryOptimized": "Optimiert",
       "batteryUnrestricted": "Uneingeschränkt",
-      "clearConfiguration": "Konfiguration entfernen",
-      "deviceRegistered": "Relay-Gerät registriert",
-      "keychainIos": "iOS-Keychain",
-      "keystoreAndroid": "Android-Keystore",
       "lastSync": "Letzter erfolgreicher Abruf",
       "neverSynced": "Noch kein erfolgreicher Abruf",
       "openAndroidSettings": "Android-App-Einstellungen öffnen",
-      "reconcileNow": "Jetzt abgleichen",
       "refreshStatus": "Status aktualisieren",
-      "relayAccountId": "Relay-Konto-ID",
-      "relayAccountIdPlaceholder": "UUID aus der Relay-Konfiguration",
-      "relayDescription": "Verbindet Satchel mit deinem selbst gehosteten Relay für Push-Hinweise und Hintergrundabgleich.",
-      "relayTitle": "Mobiler Hintergrundabgleich",
-      "relayUrl": "Relay-URL",
-      "relayUrlPlaceholder": "https://relay.example.de",
       "service": "Dienst",
       "serviceActive": "Aktiv",
       "serviceDownNote": "Der Hintergrunddienst läuft nicht. Öffne Satchel erneut oder aktiviere Benachrichtigungen, damit er wieder gestartet wird.",
       "serviceInactive": "Nicht aktiv",
-      "setupRelay": "Relay einrichten",
-      "setupToken": "Einrichtungstoken",
-      "setupTokenPlaceholder": "Mindestens 32 Zeichen",
-      "statusCleared": "Relay-Konfiguration und lokale Zugangsdaten wurden entfernt.",
-      "statusConfigured": "Mobiler Hintergrundabgleich wurde eingerichtet.",
-      "statusConfiguredNoPush": "Hintergrundabgleich wurde eingerichtet. Für Push fehlt noch die FCM-Projektkonfiguration.",
-      "statusConfiguredPush": "Hintergrundabgleich und Push wurden eingerichtet.",
-      "statusReconciled": "Abgleich mit dem Relay abgeschlossen.",
-      "tokenStorageNote": "Wird nach der Übergabe aus dem Formular entfernt und im geschützten {store} gespeichert.",
       "unknownTime": "Zeitpunkt unbekannt"
     },
     "notifications": {
@@ -3445,7 +3511,6 @@
       "bodyWindowLabel": "Mail-Inhalte behalten",
       "dataDescription": "Aufbewahrung und lokale Datenpflege.",
       "dataTitle": "Daten & Speicher",
-      "days": "Tage",
       "daysShort": "{n} Tage",
       "description": "Lege fest, wann Satchel dich über neue Nachrichten informiert.",
       "enabledHint": "Hinweise über die Mitteilungszentrale des Systems.",
@@ -3456,17 +3521,13 @@
       "receiptsHint": "Empfänger können sehen, dass eine Bestätigung angefordert wurde.",
       "receiptsLabel": "Lesebestätigung anfordern",
       "saved": "Gespeichert.",
-      "scopeAll": "Alle neuen Mails",
       "scopeAllShort": "Alle Mails",
       "scopeHint": "Welche neuen Mails einen Hinweis auslösen.",
-      "scopeInbox": "Nur persönliche Inbox",
       "scopeInboxShort": "Nur Inbox",
       "scopeLabel": "Umfang",
       "scopeVipShort": "Nur VIPs",
-      "seconds": "Sek.",
       "secondsShort": "{n} s",
       "sendingDescription": "Wie neue Nachrichten geschrieben und versendet werden.",
-      "sendingTitle": "Senden",
       "soundHint": "Bei einem neuen Hinweis einen Ton abspielen.",
       "soundLabel": "Ton",
       "title": "Benachrichtigungen",
@@ -3541,7 +3602,6 @@
       "keysEmpty": "Noch keine Schlüssel importiert.",
       "keysLoadFailed": "Schlüssel konnten nicht geladen werden: {error}",
       "keysLoading": "Schlüssel werden geladen …",
-      "keysTitle": "OpenPGP-Schlüssel",
       "labelOptional": "Bezeichnung (optional)",
       "labelPrefix": "Label-Präfix (optional)",
       "labelPrefixPlaceholder": "z. B. Schlüsselbund",
@@ -3549,7 +3609,6 @@
       "noKeyMaterial": "Keine Schlüsseldaten in der Eingabe gefunden.",
       "noPassphraseSet": "Keine Passphrase gesetzt. Für öffentliche oder ungeschützte private Schlüssel ist das in Ordnung.",
       "noPassphraseStored": "Keine Passphrase gespeichert",
-      "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
       "noPrivateKeysInBundle": "Keine privaten Schlüssel in diesem Bundle gefunden. Eine Passphrase ist nicht nötig.",
       "passphraseCheckFailed": "Passphrase-Prüfung fehlgeschlagen: {error}",
       "passphraseMismatch": "Passphrase passt nicht: 0/{total} private Schlüssel stimmen überein.",
@@ -3567,7 +3626,6 @@
       "savePublicKey": "Öffentlichen Schlüssel speichern",
       "storedKeysTitle": "Gespeicherte Schlüssel",
       "storedPassphraseFailed": "Gespeicherte Passphrase abgelehnt. Passphrase unten eingeben und erneut versuchen.",
-      "title": "OpenPGP",
       "unlock": "Entsperren",
       "unlockFailed": "Entsperren fehlgeschlagen: {error}",
       "unlockInProgress": "Privater Schlüssel wird entsperrt. Das kann einige Sekunden dauern …",
@@ -3584,18 +3642,15 @@
       "addHint": "Lege ein Plugin in den Plugin-Ordner deines Profils und starte Satchel neu.",
       "addTitle": "Integrationen hinzufügen",
       "auditTitle": "Plugin-Audit",
-      "bearerToken": "Bearer {token}",
       "capabilities": "Funktionen: {list}",
       "capabilitiesNotEnforced": "Noch nicht wirksam: {list}. Für diese Funktionen hat die Plugin-Laufzeit keine Host-Schnittstelle; der Schalter wird gespeichert, ändert aber nichts.",
       "description": "Satchel mit Plugins und Diensten von Drittanbietern erweitern.",
       "disabledByManifest": "Lässt sich nicht einschalten, solange das Manifest Fehler hat.",
-      "disabledByTimeouts": "Nach wiederholten Zeitüberschreitungen abgeschaltet. Zum erneuten Versuch wieder einschalten.",
       "enableFailed": "Plugin konnte nicht umgeschaltet werden: {error}",
       "enabledSwitch": "Plugin aktiv",
       "events": "Ereignisse: {list}",
       "installedPluginDescription": "Installiertes Plugin aus dem lokalen Plugin-Verzeichnis.",
       "loading": "Plugins werden geladen …",
-      "localApiTitle": "Local API / MCP",
       "metrics": "Aufrufe: {calls}, abgelehnt: {denied}, Fehler: {errors}",
       "noCapabilities": "keine Funktionen",
       "noContent": "Kein Inhalt.",
@@ -3603,11 +3658,9 @@
       "noneFoundHint": "Integrationen erweitern Satchel, etwa um Kalenderabgleich oder einen Issue-Tracker.",
       "openFolder": "Plugin-Ordner öffnen",
       "permissionUpdateFailed": "Plugin-Berechtigung konnte nicht aktualisiert werden: {error}",
-      "pgpPluginDescription": "Erkennt und normalisiert OpenPGP-signierte und -verschlüsselte Nachrichteninhalte.",
       "signature": "Signatur: {status}",
       "signatureUnverified": "nicht verifiziert",
       "signatureVerified": "verifiziert",
-      "title": "Integrationen",
       "uiSlots": "UI-Slots: {list}"
     },
     "providerFeatures": {
@@ -3617,8 +3670,7 @@
       "hint": "Gmail-Labels, Outlook-Kategorien und IMAP-Ordner werden lokal sichtbar gemacht. Neue Gmail-Labels und Outlook-Kategorien werden direkt beim Provider angelegt.",
       "namePlaceholder": "Neues Label / Kategorie",
       "provider": "Provider: {provider}",
-      "refreshed": "{count} Labels/Kategorien aktualisiert.",
-      "title": "Provider-Features"
+      "refreshed": "{count} Labels/Kategorien aktualisiert."
     },
     "pushDevices": {
       "add": "Gerät hinzufügen",
@@ -3740,7 +3792,6 @@
       "description": "Eingehende Mails anhand von Absender, Empfänger, Betreff oder Inhalt einordnen.",
       "duplicateCondition": "Jedes Bedingungsfeld darf nur einmal verwendet werden.",
       "editTitle": "Regel bearbeiten",
-      "empty": "Noch keine Regeln angelegt.",
       "emptyHint": "Regeln bearbeiten neue Mails beim Eintreffen: Kategorie zuordnen, Priorität festlegen oder als gelesen markieren.",
       "emptyTitle": "Noch keine Regeln",
       "gmailMatching": {
@@ -3764,7 +3815,11 @@
       "paused": "Pausiert",
       "placement": {
         "conflictDrifted": "{account}: Diese Regel wurde beim Anbieter geändert. Entscheide in den Serverregeln des Kontos.",
+        "conflictDriftedForward": "{account}: Die weiterleitende Regel wurde beim Anbieter geändert oder ausgeschaltet und leitet möglicherweise noch weiter. Satchel hält die eigene Weiterleitung zurück, bis du in den Serverregeln des Kontos entscheidest.",
         "conflictUnresolved": "{account}: Satchel kann nicht erkennen, welche neue Regel beim Anbieter seine Kopie ist. Entscheide in den Serverregeln des Kontos.",
+        "conflictUnresolvedForward": "{account}: Satchel kann nicht erkennen, ob beim Anbieter eine weiterleitende Regel angelegt wurde. Siehe die Serverregeln des Kontos.",
+        "forwardHeldBadge": "Weiterleitung zurückgehalten",
+        "forwardHeldTitle": "Eine Regel beim Anbieter leitet die Mail dieser Regel möglicherweise noch weiter, deshalb tut Satchel es nicht.",
         "local": "Nur lokal",
         "pending": "Noch nicht auf dem Server; geht mit dem nächsten Senden mit.",
         "reasonAction": "„{action}“ gibt es nur in Satchel.",
@@ -3773,7 +3828,11 @@
         "reasonCharacters": "Anführungszeichen und Backslashes lassen sich nicht an den Anbieter senden; die Regel läuft nur in Satchel.",
         "reasonCondition": "Diese Bedingung läuft nur in Satchel.",
         "reasonExtension": "Dem Server fehlt die Sieve-Erweiterung „{extension}“.",
-        "reasonForwardLocal": "Weiterleiten läuft nur in Satchel, nie beim Anbieter.",
+        "reasonForwardAllAccounts": "Eine Regel für alle Konten leitet nur in Satchel weiter. Beschränke sie auf ein Konto, um beim Anbieter weiterzuleiten.",
+        "reasonForwardLoop": "Die Regel leitet an die Adresse weiter, auf die sie zutrifft; sie läuft deshalb nur in Satchel.",
+        "reasonForwardNoCopy": "Gmail und Outlook behalten die Nachricht im Postfach; Weiterleiten ohne Kopie läuft deshalb nur in Satchel.",
+        "reasonForwardUnconfirmed": "Weiterleiten beim Anbieter ist nicht bestätigt; die Regel läuft nur in Satchel.",
+        "reasonForwardUnverified": "Gmail leitet nur an Adressen weiter, die in den Gmail-Einstellungen bestätigt sind. Füge die Adresse dort hinzu, bestätige sie und prüfe dann erneut. Bis dahin läuft die Regel nur in Satchel.",
         "reasonOther": "Diese Regel läuft nur in Satchel.",
         "reasonOverlap": "Eine andere Regel, die dieselbe Mail verschiebt, kommt zuerst, und der Anbieter kann diese Reihenfolge hier nicht halten; die Regel läuft deshalb nur in Satchel.",
         "reasonRecipient": "Gmails „An“ umfasst auch Bcc; die Regel läuft deshalb nur in Satchel.",
@@ -3781,6 +3840,7 @@
         "reasonSubstring": "Der Anbieter vergleicht das anders (ganze Wörter, Anzeigenamen); die Regel läuft deshalb nur in Satchel.",
         "refused": "{account} hat diese Regel nicht angenommen: {reason}",
         "refusedByProvider": "Der Anbieter hat sie abgelehnt.",
+        "refusedForward": "Der Anbieter hat das Weiterleiten nicht zugelassen.",
         "refusedRetry": "Satchel versucht es erneut.",
         "server": "Auch auf dem Server",
         "serverOn": "Läuft zusätzlich auf dem Server für {accounts}, also auch bei geschlossenem Satchel. Der Server markiert nur die eintreffende Nachricht als gelesen (Satchel die ganze Unterhaltung) und vergleicht Adressen ohne Namen."
@@ -3796,8 +3856,19 @@
       "runFailed": "Regeln konnten nicht ausgeführt werden: {error}",
       "runOnServer": "Auch beim Anbieter ausführen",
       "runOnServerHint": "Die Regel läuft weiterhin auch in Satchel und greift bei geschlossenem Satchel.",
+      "runOnServerPendingHint": "Solange der Anbieter diese Regel nicht hat, läuft sie nur bei geöffnetem Satchel.",
       "saveFailed": "Regel konnte nicht gespeichert werden: {error}",
       "saved": "Regel gespeichert.",
+      "serverForward": {
+        "body": "Der Anbieter leitet passende Mail dann selbst an {address} weiter, auch bei geschlossenem Satchel.",
+        "checkAgain": "Erneut prüfen",
+        "confirm": "Beim Anbieter weiterleiten",
+        "confirmAction": "Weiterleiten bestätigen",
+        "detail": "Die Nachricht bleibt in deinem Postfach. Satchels Stundenlimit gilt dort nicht, und der Schleifenschutz des Anbieters ist nicht derselbe wie Satchels.",
+        "held": "Eine Regel beim Anbieter leitet diese Mail möglicherweise noch an {address} weiter, deshalb tut Satchel es nicht. Lösche die Regel beim Anbieter. Hat Satchel nie erfahren, welche es ist, lösche zusätzlich diese Regel und lege sie neu an.",
+        "openGmail": "Gmail-Weiterleitung öffnen",
+        "title": "Auch beim Anbieter weiterleiten?"
+      },
       "states": {
         "aside": "Beiseitegelegt",
         "done": "Erledigt",
@@ -3809,7 +3880,6 @@
       "summaryCondition": "{label} „{value}“",
       "summaryOr": " oder ",
       "then": "Dann",
-      "title": "Automatische Regeln",
       "valuePlaceholder": "Suchwert",
       "when": "Wenn"
     },
@@ -3980,8 +4050,8 @@
     "serverRules": {
       "alongside": "nach Satchels: „{script}“",
       "check": "Server prüfen",
-      "consentDetailInclude": "Nichts wurde geändert. Beide ausführen oder stattdessen Satchels verwenden.",
-      "consentDetailNoInclude": "Nichts wurde geändert. Dieser Server führt nur ein Skript aus.",
+      "consentDetailInclude": "Dein Skript läuft weiter. Beide ausführen oder stattdessen Satchels verwenden.",
+      "consentDetailNoInclude": "Dein Skript läuft weiter. Dieser Server führt nur ein Skript aus.",
       "consentTitle": "Dein Skript „{script}“ ist aktiv",
       "editServer": "Server manuell eintragen",
       "endpoint": "{host}:{port} · {tls}",
@@ -4001,6 +4071,14 @@
       "replaceConfirmBody": "„{script}“ bleibt auf dem Server, läuft aber erst wieder, wenn du die Server-Regeln ausschaltest.",
       "replaceConfirmTitle": "„{script}“ nicht mehr ausführen?",
       "runBoth": "Beide ausführen",
+      "scriptActive": "Aktiv",
+      "scriptAlongside": "Läuft nach Satchels",
+      "scriptInactive": "Nicht aktiv",
+      "scriptShow": "Skript anzeigen",
+      "scriptTruncated": "Nur der Anfang wird angezeigt.",
+      "scriptUnreadable": "Der Inhalt wurde nicht gelesen.",
+      "scriptsHint": "Satchel liest sie nur. Bearbeite sie im Webmail oder Filtereditor deines Anbieters.",
+      "scriptsTitle": "Weitere Skripte auf dem Server",
       "security": "Verbindungssicherheit",
       "status": {
         "active": "Auf dem Server aktiv",
@@ -4009,8 +4087,8 @@
         "unknown": "Nicht geprüft",
         "waiting": "Wartet auf deine Wahl"
       },
-      "suggestedDetail": "Der Server liegt nicht auf der Domain deines Mail-Servers. Satchel meldet sich dort nur an, wenn du zustimmst.",
-      "suggestedTitle": "Autoconfig nennt {host}:{port}",
+      "suggestedDetail": "Das ist nicht dein IMAP-Server. Satchel schickt dein Passwort nur dorthin, wenn du zustimmst.",
+      "suggestedTitle": "Bei {host}:{port} anmelden?",
       "title": "Server-Regeln",
       "tlsImplicit": "TLS",
       "tlsStarttls": "STARTTLS",
@@ -4071,7 +4149,6 @@
       "suggestionsHint": "Wiederkehrende Abschlüsse aus gesendeten Nachrichten – bitte vor dem Speichern prüfen.",
       "suggestionsTitle": "Signaturen aus gesendeten Nachrichten",
       "textOnly": "als Text erkannt, ohne Formatierung",
-      "title": "Signaturen",
       "undo": "Rückgängig",
       "usageInThread": "Verwendung innerhalb einer Unterhaltung",
       "useAsDefault": "Als Standard für diesen Account verwenden"
@@ -4093,7 +4170,6 @@
       "syntaxFrom": "from:",
       "syntaxHasAttachment": "has:attachment",
       "syntaxIn": "in:",
-      "title": "Smart Folders (gespeicherte Suchen)",
       "validation": "Name und Suchanfrage sind Pflicht."
     },
     "smime": {
@@ -4122,7 +4198,6 @@
       "selfSignedCreated": "Self-signed Zertifikat erzeugt.",
       "selfSignedHint": "Für Tests und internen Gebrauch — von fremden Clients nicht automatisch als vertrauenswürdig eingestuft.",
       "selfSignedTitle": "Self-signed erzeugen",
-      "title": "S/MIME-Zertifikate",
       "typePrivate": "Privat",
       "typePublic": "Öffentlich",
       "unlock": "Entsperren",
@@ -4179,8 +4254,7 @@
       "previewPin": "Anheften",
       "previewRead": "Gelesen",
       "short": "Kurz",
-      "shortHint": "ab etwa einem Fünftel",
-      "title": "Wischgesten"
+      "shortHint": "ab etwa einem Fünftel"
     },
     "templates": {
       "bccAuto": "Bcc automatisch einfügen (optional)",
@@ -4199,8 +4273,6 @@
       "shortcutOptional": "Shortcut (optional)",
       "shortcutPlaceholder": "z. B. /thx",
       "subjectOptional": "Betreff (optional)",
-      "title": "Vorlagen",
-      "variablesHint": "Variablen {recipient}, {myName} und {date} werden beim Einfügen ersetzt.",
       "variablesLead": "Beim Einfügen ersetzt:"
     },
     "theme": {
@@ -4226,16 +4298,13 @@
       "singleKeyShortcuts": "Einzeltasten-Shortcuts",
       "singleKeyShortcutsHint": "Mit einzelnen Tasten durch Mails navigieren und Aktionen ausführen, ohne Cmd, Strg oder Alt zu drücken.",
       "system": "System",
-      "title": "Allgemein",
-      "vim": "Vim-Navigation",
-      "vimHint": "Mit j/k navigieren und Nachrichten per Tastatur bearbeiten."
+      "title": "Allgemein"
     },
     "tray": {
       "autostart": "Satchel beim Login automatisch starten",
       "hint": "Wenn Satchel im Hintergrund läuft, kann es per IMAP-IDLE neue Mails sofort empfangen und Benachrichtigungen anzeigen — selbst wenn das Fenster geschlossen ist.",
       "minimizeToTray": "Beim Schließen ins Tray minimieren (statt beenden)",
       "startMinimized": "Beim Login-Start in der Menüleiste bleiben",
-      "title": "Hintergrundbetrieb",
       "updated": "Aktualisiert."
     },
     "vacation": {
@@ -4252,7 +4321,6 @@
       "onlyContacts": "Nur an bekannte Kontakte antworten",
       "openWebmail": "Webmail öffnen",
       "saved": "Gespeichert.",
-      "title": "Out of Office / Abwesenheit",
       "until": "Bis"
     }
   },
@@ -4434,9 +4502,7 @@
       "calendar": "Kalender",
       "compose": "Verfassen",
       "more": "Feste Kombinationen",
-      "navigation": "Navigation",
-      "search": "Suche & Befehle",
-      "triage": "Triage"
+      "search": "Suche & Befehle"
     },
     "helper": {
       "calendarStep": "Voriger / nächster Zeitraum",
@@ -4720,13 +4786,16 @@
     },
     "find": {
       "close": "Suche schließen",
+      "inAttachment": "Im Anhang {name}",
       "label": "In dieser Unterhaltung suchen",
       "next": "Nächster Treffer",
       "none": "Keine Treffer",
       "placeholder": "In Unterhaltung suchen",
       "position": "{current} von {total}",
       "positionCapped": "{current} von {total}+",
-      "previous": "Vorheriger Treffer"
+      "previous": "Vorheriger Treffer",
+      "searchLarger": "Auch {count} größeren Anhang durchsuchen | Auch {count} größere Anhänge durchsuchen",
+      "searchingLarger": "{count} größerer Anhang wird durchsucht… | {count} größere Anhänge werden durchsucht…"
     },
     "followUp": {
       "change": "Nachfassen ändern …",
@@ -4829,6 +4898,7 @@
       "removedFromTopicPartially": "{count} aus Thema „{topic}“ entfernt; {failed} konnten nicht entfernt werden.",
       "restoreEmpty": "Keine Unterhaltung konnte wiederhergestellt werden.",
       "restoreFailed": "Wiederherstellen fehlgeschlagen.",
+      "restoreNotShown": "Wiederhergestellt, aber die Liste ließ sich noch nicht aktualisieren.",
       "snoozed": "E-Mail auf Wiedervorlage | {count} E-Mails auf Wiedervorlage",
       "spamFailed": "Als Spam markieren fehlgeschlagen.",
       "spammed": "Unterhaltung als Spam markiert | {count} Unterhaltungen als Spam markiert",
@@ -5016,7 +5086,6 @@
       "messageRemoved": "Nachricht aus Thema „{name}“ entfernt",
       "searchLabel": "Thema suchen",
       "searchPlaceholder": "Thema suchen oder neu anlegen …",
-      "title": "Zu Thema hinzufügen",
       "titleMessage": "Nachricht zu Thema hinzufügen"
     },
     "title": "Themen",
@@ -5127,7 +5196,6 @@
     "toastQueuePosition": "{index} von {count}",
     "undoAnnouncement": "{label}. Mit {key} rückgängig machen.",
     "undoAria": "{label} — Rückgängig machen, {seconds} Sekunden verbleiben",
-    "undoKeyHint": "{key} macht rückgängig",
     "undoTitle": "{label} · Rückgängig ({seconds}s)"
   },
   "viewer": {
@@ -5175,7 +5243,7 @@
     },
     "events": {
       "messageReceived": "In einem Konto trifft eine Nachricht ein.",
-      "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, zurückgestellt oder ändert sich anders."
+      "threadUpdated": "Eine Unterhaltung wird gelesen, abgelegt, auf Wiedervorlage gelegt oder ändert sich anders."
     },
     "eventsLabel": "Senden, wenn",
     "failedCount": "{count} fehlgeschlagene Zustellung | {count} fehlgeschlagene Zustellungen",
@@ -5194,7 +5262,6 @@
     "lastDelivered": "Letzte Zustellung erfolgreich {when}",
     "lastFailed": "Letzte Zustellung fehlgeschlagen {when}: {reason}",
     "loadFailed": "Die Webhooks konnten nicht geladen werden.",
-    "name": "Name",
     "namePlaceholder": "Heimserver, Chat-Brücke…",
     "new": "Neuer Webhook",
     "noDeliveries": "Noch nichts zugestellt",
@@ -5211,13 +5278,13 @@
     "secretRemove": "Secret entfernen",
     "secretReplace": "Secret ersetzen",
     "secretStored": "Ein Secret ist gespeichert. Anfragen werden signiert.",
-    "senderFilterThreads": "Mit Absenderfilter werden Änderungen an Unterhaltungen nicht gesendet: Aus ihnen geht nicht hervor, wer geschrieben hat.",
+    "senderFilterThreads": "Eine Änderung an einer Unterhaltung wird gesendet, wenn eine ihrer Nachrichten von einem aufgeführten Absender stammt.",
     "sendersHint": "Eine Adresse oder {'@'}Domain pro Zeile. Leer heißt: jeder Absender.",
     "sendersLabel": "Nur für diese Absender",
     "sendersPlaceholder": "chef{'@'}example.com\n{'@'}example.org",
     "sent": {
       "messageReceived": "eine neue Nachricht ist da: Ereignis, Konto, Unterhaltung, Name und Adresse des Absenders, Betreff. Die Textvorschau geht nur mit, wenn du sie für diesen Webhook einschaltest.",
-      "threadUpdated": "Threads haben sich geändert (gelesen, abgelegt, erledigt, zurückgestellt …): die IDs der Threads und ihr neuer Zustand, etwa erledigt oder zurückgestellt bis zu einem Zeitpunkt. Kein Betreff, kein Text."
+      "threadUpdated": "Unterhaltungen haben sich geändert (gelesen, abgelegt, erledigt, auf Wiedervorlage …): die IDs der Unterhaltungen und ihr neuer Zustand, etwa erledigt oder auf Wiedervorlage bis zu einem Zeitpunkt. Kein Betreff, kein Text."
     },
     "sentIntro": "Jede Anfrage ist ein JSON-POST mit Ereignis-Metadaten. Sonst verlässt nichts dein Gerät.",
     "sentNever": "Nachrichtentexte, Anhänge, Empfänger und Zugangsdaten werden nie gesendet.",

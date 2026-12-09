@@ -7,4 +7,9 @@ import type { MailSecurity } from "../../../core/providers/security/MailSecurity
 export type AccountConnectionSecurityDto = {
     incoming: MailSecurity | null;
     smtp: MailSecurity | null;
+    /**
+     * Set while the server is still stored with `tls: false`.
+     */
+    incoming_plaintext: boolean;
+    smtp_plaintext: boolean;
 };

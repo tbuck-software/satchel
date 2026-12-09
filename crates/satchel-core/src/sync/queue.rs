@@ -917,9 +917,10 @@ impl SyncQueue {
         Ok(result.rows_affected())
     }
 
-    /// Return the given rows to `pending` if they were left in `sending` for
-    /// longer than [`NOTIFICATION_ROW_LEASE_MS`]. A younger `sending` row may
-    /// be executing right now in the other process.
+    /// Recover the given rows if they were left in `sending` for longer than
+    /// [`NOTIFICATION_ROW_LEASE_MS`]; a younger one may be executing right now
+    /// in the other process. As in `reset_sending`, a send whose submission
+    /// had started becomes `delivery_unknown`, never `pending`.
     pub async fn reset_stale_sending_ids(
         &self,
         pool: &SqlitePool,
@@ -931,9 +932,16 @@ impl SyncQueue {
         let now = Utc::now().to_rfc3339();
         let now_ms = Utc::now().timestamp_millis();
         let mut query = sqlx::QueryBuilder::<Sqlite>::new(
-            "UPDATE sync_queue SET status = 'pending', sending_session = NULL, updated_at = ",
+            "UPDATE sync_queue SET status = CASE
+                 WHEN submission_started_at IS NOT NULL AND action_type = ",
         );
         query
+            .push_bind(ACTION_SEND_MESSAGE)
+            .push(" THEN 'delivery_unknown' ELSE 'pending' END, last_error = CASE WHEN submission_started_at IS NOT NULL AND action_type = ")
+            .push_bind(ACTION_SEND_MESSAGE)
+            .push(" THEN ")
+            .push_bind(DELIVERY_STATUS_UNKNOWN_ERROR_KEY)
+            .push(" ELSE last_error END, sending_session = NULL, updated_at = ")
             .push_bind(now)
             .push(", updated_at_ms = ")
             .push_bind(now_ms);

@@ -18,7 +18,6 @@ export type ThreadRecord = {
     draft_snippet: string | null;
     priority: number;
     board_position: number | null;
-    tags: Array<string>;
     assignee: string | null;
     shared_with: Array<string>;
     participants: string;

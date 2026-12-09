@@ -46,6 +46,47 @@ pub fn normalized_mailbox(raw: &str) -> Option<String> {
     Mailbox::parse(raw).map(|mailbox| mailbox.to_string())
 }
 
+/// [`normalized_mailbox`] for a value that has to be one addr-spec and nothing
+/// else, such as a certificate's rfc822Name: the header grammar would read an
+/// address out of the words around it.
+pub fn bare_mailbox(raw: &str) -> Option<String> {
+    let domain = match raw.strip_prefix('"') {
+        Some(quoted) => after_quoted_string(quoted)?.strip_prefix('@')?,
+        None => {
+            let (local, domain) = raw.split_once('@')?;
+            if !is_plain(local) {
+                return None;
+            }
+            domain
+        }
+    };
+    if !is_plain(domain) {
+        return None;
+    }
+    normalized_mailbox(raw)
+}
+
+/// No character that could end an address or start words around one.
+fn is_plain(part: &str) -> bool {
+    !part
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "<>()[]\\,;:\"@".contains(c))
+}
+
+/// What follows the closing quote of a quoted-string.
+fn after_quoted_string(inner: &str) -> Option<&str> {
+    let mut characters = inner.char_indices();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '"' => return Some(&inner[index + 1..]),
+            '\\' if characters.next()?.1.is_control() => return None,
+            c if c.is_control() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether two values name the same mailbox. Unparseable values match nothing.
 pub fn same_mailbox(left: &str, right: &str) -> bool {
     match (Mailbox::parse(left), Mailbox::parse(right)) {
@@ -332,6 +373,31 @@ mod tests {
         assert_eq!(norm("@example.org"), None);
         assert_eq!(norm("alice@"), None);
         assert!(!same_mailbox("", ""));
+    }
+
+    #[test]
+    fn a_bare_mailbox_may_quote_its_local_part() {
+        assert_eq!(
+            bare_mailbox(r#""Alice"@Example.org"#).as_deref(),
+            Some("alice@example.org")
+        );
+        assert_eq!(
+            bare_mailbox(r#""a b\"c"@example.org"#).as_deref(),
+            Some(r#"a b"c@example.org"#)
+        );
+        for around in [
+            r#""Alice" <alice@example.org>"#,
+            r#""Alice" alice@example.org"#,
+            r#""a@example.org" b@example.org"#,
+            r#""alice"@example.org, b@example.org"#,
+            r#""alice"@example.org (work)"#,
+            r#""alice"@example.org@example.net"#,
+            r#""alice@example.org"#,
+            "a@example.org,b@example.org",
+            "<alice@example.org>",
+        ] {
+            assert_eq!(bare_mailbox(around), None, "{around}");
+        }
     }
 
     #[test]

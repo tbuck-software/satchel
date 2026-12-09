@@ -39,17 +39,13 @@
         "replyWaiting": "Your reply from the notification is kept. Satchel offers it again once the open dialog or draft is closed."
       },
       "outbox": {
-        "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox.",
-        "sendFailed": "{count} email could not be sent. | {count} emails could not be sent."
+        "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox."
       },
       "signatures": {
         "discovered": "Found {count} signature in your sent mail. | Found {count} signatures in your sent mail."
       },
       "dataRepair": {
         "running": "Satchel is tidying up stored mail in the background. Everything keeps working meanwhile."
-      },
-      "plugins": {
-        "autoDisabled": "The plugin {plugin} kept timing out and was switched off. You can switch it back on under Settings → Integrations."
       },
       "sync": {
         "failures": {
@@ -109,6 +105,7 @@
         "error": "Something failed",
         "certificate": "Check certificate",
         "review": "{count} to review",
+        "permissions": "New permissions",
         "offline": "Offline",
         "syncing": "Syncing",
         "more": "+{count}",
@@ -468,9 +465,7 @@
         "calendar": "Calendar",
         "compose": "Compose",
         "more": "Fixed combinations",
-        "navigation": "Navigation",
-        "search": "Search & commands",
-        "triage": "Triage"
+        "search": "Search & commands"
       },
       "helper": {
         "calendarStep": "Previous / next period",
@@ -509,8 +504,7 @@
       "toastQueueAria": "{count} undo actions, show the previous one",
       "toastQueue": "{count} undo actions – show the previous one",
       "toastQueuePosition": "{index} of {count}",
-      "undoAnnouncement": "{label}. Press {key} to undo.",
-      "undoKeyHint": "{key} to undo"
+      "undoAnnouncement": "{label}. Press {key} to undo."
     }
   },
   "de": {
@@ -553,17 +547,13 @@
         "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
       },
       "outbox": {
-        "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit.",
-        "sendFailed": "{count} E-Mail konnte nicht gesendet werden. | {count} E-Mails konnten nicht gesendet werden."
+        "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
       },
       "signatures": {
         "discovered": "{count} Signatur in gesendeten Nachrichten gefunden. | {count} Signaturen in gesendeten Nachrichten gefunden."
       },
       "dataRepair": {
         "running": "Satchel räumt gespeicherte Mails im Hintergrund auf. Alles bleibt dabei benutzbar."
-      },
-      "plugins": {
-        "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
       },
       "sync": {
         "failures": {
@@ -623,6 +613,7 @@
         "error": "Fehler aufgetreten",
         "certificate": "Zertifikat prüfen",
         "review": "{count} zu prüfen",
+        "permissions": "Neue Rechte",
         "offline": "Offline",
         "syncing": "Abgleich läuft",
         "more": "+{count}",
@@ -982,9 +973,7 @@
         "calendar": "Kalender",
         "compose": "Verfassen",
         "more": "Feste Kombinationen",
-        "navigation": "Navigation",
-        "search": "Suche & Befehle",
-        "triage": "Triage"
+        "search": "Suche & Befehle"
       },
       "helper": {
         "calendarStep": "Voriger / nächster Zeitraum",
@@ -1023,8 +1012,7 @@
       "toastQueueAria": "{count} Rückgängig-Aktionen, vorherige anzeigen",
       "toastQueue": "{count} Rückgängig-Aktionen – vorherige anzeigen",
       "toastQueuePosition": "{index} von {count}",
-      "undoAnnouncement": "{label}. Mit {key} rückgängig machen.",
-      "undoKeyHint": "{key} macht rückgängig"
+      "undoAnnouncement": "{label}. Mit {key} rückgängig machen."
     }
   }
 }

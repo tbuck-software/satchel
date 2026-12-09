@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n';
 import { bootstrapPersistence } from '@/persistence/bootstrap';
 import {
   backendConsumePendingMobileNotification,
+  backendNotificationReplyTarget,
   backendDismissMobileNotifications,
   backendGetNotificationPreferences,
   backendImportIcs,
@@ -21,10 +22,12 @@ import {
   backendCommandsAvailable,
   backendTakePendingOpenWith,
   backendTakePendingNotificationThread,
+  backendPendingPermissionStep,
+  backendListOpenOauthFlows,
+  backendFinishPermissionStep,
   type BackendNotificationTarget,
   backendAcknowledgeDraftFlush,
   backendAcknowledgeAppUpdateFlush,
-  type BackendUiStrings,
 } from '@/services/backend';
 import {
   MAIL_ACTION_TYPE,
@@ -93,70 +96,6 @@ function useNativeUiStrings(): void {
   const settingsStore = useSettingsStore();
   const appToast = useToast();
 
-  function translatedNativeUiStrings(): BackendUiStrings {
-    return {
-      lang: locale.value,
-      follow_system_locale: settingsStore.localePreference === 'system',
-      tray_show: t('nativeUi.tray.show'),
-      tray_hide: t('nativeUi.tray.hide'),
-      tray_quit: t('nativeUi.tray.quit'),
-      tray_briefing: t('nativeUi.tray.briefing'),
-      draft_quit_message: t('nativeUi.draftQuit.message'),
-      draft_quit_wait: t('nativeUi.draftQuit.wait'),
-      draft_quit_anyway: t('nativeUi.draftQuit.anyway'),
-      draft_quit_cancel: t('common.cancel'),
-      dock_compose: t('nativeUi.dock.compose'),
-      dock_calendar: t('nativeUi.dock.calendar'),
-      dock_sync: t('nativeUi.dock.sync'),
-      dock_settings: t('nativeUi.dock.settings'),
-      dock_close_other_windows: t('nativeUi.dock.closeOtherWindows'),
-      notification_archive: t('nativeUi.notifications.archive'),
-      notification_read: t('nativeUi.notifications.read'),
-      notification_trash: t('nativeUi.notifications.trash'),
-      notification_send_failed: t('nativeUi.notifications.sendFailed'),
-      notification_sync_failed: t('nativeUi.notifications.syncFailed'),
-      notification_follow_up_due: t('nativeUi.notifications.followUpDue'),
-      notification_task_due: t('nativeUi.notifications.taskDue'),
-      notification_no_subject: t('nativeUi.notifications.noSubject'),
-      notification_channel_name: t('nativeUi.notifications.channelName'),
-      notification_channel_description: t('nativeUi.notifications.channelDescription'),
-      notification_new_message: t('nativeUi.notifications.newMessage'),
-      notification_syncing: t('nativeUi.notifications.syncing'),
-      notification_reply: t('nativeUi.notifications.reply'),
-      notification_reply_send: t('nativeUi.notifications.replySend'),
-      notification_reply_subject_fallback: t('compose.subject.replyFallback'),
-      notification_reply_placeholder: t('nativeUi.notifications.replyPlaceholder'),
-      notification_reply_draft_title: t('nativeUi.notifications.replyDraftTitle'),
-      notification_reply_draft_message: t('nativeUi.notifications.replyDraftMessage'),
-      notification_reply_outbox_title: t('nativeUi.notifications.replyOutboxTitle'),
-      notification_reply_outbox_message: t('nativeUi.notifications.replyOutboxMessage'),
-      notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
-      notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
-      notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),
-      notification_background_sync_text: t('nativeUi.notifications.backgroundSyncText'),
-      notification_action_failed_title: t('nativeUi.notifications.actionFailedTitle'),
-      notification_action_failed_message: t('nativeUi.notifications.actionFailedMessage', {
-        action: '{action}',
-      }),
-      notification_action_not_applied_message: t('nativeUi.notifications.actionNotAppliedMessage', {
-        action: '{action}',
-      }),
-      compose_window_title: t('nativeUi.composeWindowTitle'),
-      oauth_invalid_title: t('nativeUi.oauth.invalidTitle'),
-      oauth_invalid_callback: t('nativeUi.oauth.invalidCallback'),
-      oauth_invalid_state: t('nativeUi.oauth.invalidState'),
-      oauth_cancelled_title: t('nativeUi.oauth.cancelledTitle'),
-      oauth_cancelled_message: t('nativeUi.oauth.cancelledMessage'),
-      oauth_missing_code: t('nativeUi.oauth.missingCode'),
-      oauth_connected_title: t('nativeUi.oauth.connectedTitle'),
-      oauth_connected_message: t('nativeUi.oauth.connectedMessage', { provider: '{provider}' }),
-      oauth_failed_title: t('nativeUi.oauth.failedTitle'),
-      oauth_failed_message: t('nativeUi.oauth.failedMessage'),
-      oauth_close_hint: t('nativeUi.oauth.closeHint'),
-      oauth_provider_fallback: t('nativeUi.oauth.providerFallback'),
-    };
-  }
-
   let nativeUiUpdate = Promise.resolve();
   let nativeUiRequest = 0;
   let lastNativeUiPreference = settingsStore.localePreference;
@@ -174,7 +113,11 @@ function useNativeUiStrings(): void {
           await applyLocalePreference(preference, false);
           if (request !== nativeUiRequest) return;
           try {
-            await backendSetUiStrings(translatedNativeUiStrings());
+            const { nativeUiStrings } = await import('@/nativeUiStrings');
+            if (request !== nativeUiRequest) return;
+            await backendSetUiStrings(
+              nativeUiStrings(t, locale.value, settingsStore.localePreference === 'system'),
+            );
             lastNativeUiPreference = preference;
           } catch (error) {
             if (request !== nativeUiRequest) return;
@@ -461,7 +404,8 @@ export function useAppBootstrap(): void {
       const pending = await backendConsumePendingMobileNotification();
       const threadId = pending.threadId?.trim();
       if (threadId) {
-        await handleNotificationAction({ actionId: pending.actionId }, threadId);
+        const { actionId, messageId, chat } = pending;
+        await handleNotificationAction({ actionId, messageId, chat }, threadId);
       }
     })().finally(() => {
       mobileNavigationInFlight = null;
@@ -523,8 +467,29 @@ export function useAppBootstrap(): void {
       return (await threadActions.setRead([threadId], true)) ? 'done' : 'failed';
     }
 
+    let replyToMessageId: string | undefined;
     if (action === MAIL_ACTIONS.reply) {
       await threadsStore.ensureThreadLoaded(threadId);
+      let target: BackendNotificationTarget;
+      try {
+        target = await backendNotificationReplyTarget(
+          threadId,
+          typeof notification.messageId === 'string' ? notification.messageId : null,
+          notification.chat === true,
+          notificationReplyText(notification),
+        );
+      } catch (error) {
+        // It may be a chat: no mail composer without an answer.
+        console.warn('notification reply target unavailable', error);
+        await router.push({ name: 'thread', params: { id: threadId } });
+        return 'failed';
+      }
+      if (target.action === 'chat') {
+        await openNotificationTarget(target);
+        await backendDismissMobileNotifications([threadId]).catch(() => {});
+        return 'done';
+      }
+      replyToMessageId = target.message_id ?? undefined;
     }
     // Reply, or a plain tap on the body: both land in the conversation. The
     // route renders immediately and loads a missing thread by id itself.
@@ -536,6 +501,7 @@ export function useAppBootstrap(): void {
       const opened = await composer.openWithOutcome({
         mode: 'reply',
         threadId,
+        replyToMessageId,
         body: notificationReplyText(notification),
         unsavedBody: true,
       });
@@ -644,14 +610,14 @@ export function useAppBootstrap(): void {
   }
 
   /**
-   * Android's Share sheet opens the composer with what another app shared.
+   * The mobile Share sheet opens the composer with what another app shared.
    * Asked of the shell like the iOS route above, and loaded as a chunk, so the
    * startup bundle carries only this call.
    */
   async function connectShareTarget(): Promise<void> {
     try {
       const { platform } = await backendRuntimeCapabilities();
-      if (platform !== 'android' || bootstrapDisposed) return;
+      if ((platform !== 'android' && platform !== 'ios') || bootstrapDisposed) return;
       const { installShareTarget } = await import('@/mobile/shareTarget');
       if (bootstrapDisposed) return;
       await installShareTarget({
@@ -760,6 +726,14 @@ export function useAppBootstrap(): void {
         })),
       },
       {
+        // A token refresh came back with different permissions.
+        name: 'account:permissions-changed',
+        register: () => listen(
+          'account:permissions-changed',
+          bufferStartupEvent(async () => { await accountsStore.load(); }),
+        ),
+      },
+      {
         name: 'account:auth-required',
         register: () => listen<{ account_id: string; error?: string }>(
           'account:auth-required',
@@ -802,6 +776,17 @@ export function useAppBootstrap(): void {
       connectionStore.reportBackendError('threads', error);
     });
     void notificationRestore;
+    // Asked before the wizard can consume it, on every start. `null`: the lookup failed,
+    // which says nothing about whether something is waiting.
+    const wizardRecovery = (async () => {
+      const firstRun = !settingsStore.onboardingComplete;
+      const [step, flows] = await Promise.all([
+        backendPendingPermissionStep(),
+        // A first sign-in still open has its placeholder account but no optional step yet.
+        firstRun ? backendListOpenOauthFlows() : Promise.resolve([]),
+      ]);
+      return { step, signingIn: flows.some((flow) => !flow.permission_step) };
+    })().catch(() => null);
 
     if (backendSupportsNativeCommands()) {
       registerMobileLifecycleListeners();
@@ -833,8 +818,23 @@ export function useAppBootstrap(): void {
         loadPublicSuffixTable(),
       ]);
     });
-    if (!settingsStore.onboardingComplete && accountsStore.accounts.length > 0) {
-      settingsStore.completeOnboarding();
+    const recovery = await wizardRecovery;
+    if (bootstrapDisposed) return;
+    if (recovery) {
+      const stepAccount = recovery.step
+        && accountsStore.accounts.some((account) => account.id === recovery.step?.account_id);
+      // Its account is gone: nothing to show, and the record must not wait forever.
+      if (recovery.step && !stepAccount) {
+        void backendFinishPermissionStep(recovery.step.account_id, recovery.step.state).catch(() => undefined);
+      }
+      if (!settingsStore.onboardingComplete) {
+        if (accountsStore.accounts.length > 0 && !stepAccount && !recovery.signingIn) {
+          settingsStore.completeOnboarding();
+        }
+      } else if (stepAccount && !ui.accountSetupOpen) {
+        // The wizard finds its consent again and shows that step.
+        ui.openAccountSetup();
+      }
     }
     // Initialise auxiliary stores in parallel; failures are non-fatal.
     await Promise.allSettled([
@@ -994,14 +994,6 @@ export function useAppBootstrap(): void {
                 timeout: 0,
                 groupKey: DATA_REPAIR_TOAST_GROUP,
               });
-            }),
-          },
-          {
-            name: 'plugin:auto-disabled',
-            register: () => mod.listen<{ plugin_id?: string }>('plugin:auto-disabled', (event) => {
-              const plugin = event.payload?.plugin_id;
-              if (!plugin) return;
-              toast.warning(t('app.plugins.autoDisabled', { plugin }), { timeout: 0 });
             }),
           },
           {

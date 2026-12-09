@@ -31,6 +31,7 @@ use crate::{
     email::build::{build_rfc822, with_bcc_delivery_header},
     providers::{provider_for_stored_account, traits::OutgoingMessage},
     sync::queue::QueuedAction,
+    utils::mailbox::normalized_mailbox,
     AppState,
 };
 
@@ -47,9 +48,27 @@ struct AccountRow {
     pub config: String,
 }
 
+/// Where a send runs. Android's background worker has no app: it sends plain
+/// mail and unencrypted chat lines, nothing that needs a key session.
+#[derive(Clone, Copy)]
+pub enum SendHost<'a> {
+    App(&'a tauri::AppHandle),
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Headless(&'a std::path::Path),
+}
+
 pub async fn execute_send_action(
     pool: &SqlitePool,
     app: &tauri::AppHandle,
+    state: &AppState,
+    action: &QueuedAction,
+) -> crate::sync::errors::SyncResult<SendMessageResult> {
+    execute_send_action_in(pool, SendHost::App(app), state, action).await
+}
+
+pub async fn execute_send_action_in(
+    pool: &SqlitePool,
+    host: SendHost<'_>,
     state: &AppState,
     action: &QueuedAction,
 ) -> crate::sync::errors::SyncResult<SendMessageResult> {
@@ -135,7 +154,7 @@ pub async fn execute_send_action(
     if let Some(chat) = payload.input.chat.as_ref() {
         apply_chat_autocrypt(
             pool,
-            app,
+            host,
             state,
             &mut outgoing,
             &payload.account_id,
@@ -144,24 +163,33 @@ pub async fn execute_send_action(
         )
         .await?;
     }
-    apply_pgp_send_transform(
-        pool,
-        app,
-        state,
-        &mut outgoing,
-        &account.email,
-        &account.display_name,
-    )
-    .await?;
-    apply_smime_send_transform(
-        pool,
-        app,
-        state,
-        &mut outgoing,
-        &account.email,
-        &account.display_name,
-    )
-    .await?;
+    match host {
+        SendHost::App(app) => {
+            apply_pgp_send_transform(
+                pool,
+                app,
+                state,
+                &mut outgoing,
+                &account.email,
+                &account.display_name,
+            )
+            .await?;
+            apply_smime_send_transform(
+                pool,
+                app,
+                state,
+                &mut outgoing,
+                &account.email,
+                &account.display_name,
+            )
+            .await?;
+        }
+        // Left for the app, which can ask for the key.
+        SendHost::Headless(_) if needs_key_session(&outgoing) => {
+            return Err("backend.errors.pgpSigningKeyUnavailable".to_string().into());
+        }
+        SendHost::Headless(_) => {}
+    }
     apply_bcc_delivery_header(&mut outgoing, recipient_source(&account.provider));
     // Resolve the sender identity before handing the message to a provider.
     // Providers that submit MIME (Outlook, and Gmail via messages.send) build
@@ -684,6 +712,13 @@ fn protected_chat_parts(outgoing: &OutgoingMessage) -> Option<(Vec<String>, Outg
     Some((lines, outer))
 }
 
+fn needs_key_session(outgoing: &OutgoingMessage) -> bool {
+    outgoing.pgp_sign_with_key_id.is_some()
+        || outgoing.pgp_encrypt_to_recipients
+        || outgoing.smime_sign_with_cert_id.is_some()
+        || outgoing.smime_encrypt_to_recipients
+}
+
 /// Autocrypt Level 1 for a Delta Chat message ("Header injection in outbound
 /// mail", "Message encryption"): our `Autocrypt:` header when we hold a key
 /// for the From address, and PGP/MIME encryption to the peers' Autocrypt keys
@@ -694,7 +729,7 @@ fn protected_chat_parts(outgoing: &OutgoingMessage) -> Option<(Vec<String>, Outg
 /// (`commands::chats::signing_decision`).
 async fn apply_chat_autocrypt(
     pool: &SqlitePool,
-    app: &tauri::AppHandle,
+    host: SendHost<'_>,
     state: &AppState,
     outgoing: &mut OutgoingMessage,
     account_id: &str,
@@ -703,8 +738,14 @@ async fn apply_chat_autocrypt(
 ) -> Result<(), String> {
     let from = sender_identity(outgoing, fallback_from_address);
     let recipients = crypto_recipients(outgoing);
+    let own_key = match host {
+        SendHost::App(app) => crate::commands::pgp::own_private_key_for(pool, app, &from).await?,
+        SendHost::Headless(profile) => {
+            crate::commands::pgp::own_private_key_in(pool, profile, &from).await?
+        }
+    };
     let plan =
-        crate::commands::chats::chat_encryption_plan(pool, app, account_id, &from, &recipients)
+        crate::commands::chats::chat_encryption_plan_for(pool, own_key, account_id, &recipients)
             .await?;
     let unlocked = match plan.own_key.as_ref() {
         Some((key_id, _)) => pgp::key_is_unlocked(state, key_id).await,
@@ -782,7 +823,10 @@ async fn apply_smime_send_transform(
     )?;
     let signing = match outgoing.smime_sign_with_cert_id.as_deref() {
         Some(cert_id) => {
-            Some(smime::load_private_signing_material(app, state, pool, cert_id).await?)
+            let material = smime::load_private_signing_material(app, state, pool, cert_id).await?;
+            check_smime_signing_sender(&material.1, outgoing, fallback_from_address)
+                .map_err(SyncError::Permanent)?;
+            Some(material)
         }
         None => None,
     };
@@ -891,6 +935,21 @@ fn check_signing_sender(
         Ok(())
     } else {
         Err("backend.errors.pgpSigningKeyNotForSender".to_string())
+    }
+}
+
+/// [`check_signing_sender`] for the S/MIME certificate chosen at queue time.
+fn check_smime_signing_sender(
+    pem_certificate: &str,
+    outgoing: &OutgoingMessage,
+    fallback_from_address: &str,
+) -> Result<(), String> {
+    let sender = normalized_mailbox(&sender_identity(outgoing, fallback_from_address));
+    let named = crate::utils::smime_engine::certificate_mailboxes(pem_certificate);
+    if sender.is_some_and(|sender| named.contains(&sender)) {
+        Ok(())
+    } else {
+        Err("backend.errors.smimeSigningCertNotForSender".to_string())
     }
 }
 
@@ -1130,6 +1189,37 @@ mod tests {
         // Without a From the account address is the sender.
         let bare = OutgoingMessage::default();
         assert!(check_signing_sender(&private, &bare, "alice@example.test").is_ok());
+    }
+
+    #[test]
+    fn a_queued_message_whose_sender_changed_cannot_be_signed_with_the_old_certificate() {
+        let certificate = crate::utils::smime_engine::generate_keypair(
+            &crate::utils::smime_engine::GenerateSmimeRequest {
+                name: "Alice",
+                email: "alice@example.test",
+                passphrase: None,
+            },
+        )
+        .unwrap()
+        .pem_certificate;
+
+        assert_eq!(
+            check_smime_signing_sender(
+                &certificate,
+                &reply_from("bob@example.test"),
+                "alice@example.test"
+            ),
+            Err("backend.errors.smimeSigningCertNotForSender".to_string())
+        );
+        assert!(check_smime_signing_sender(
+            &certificate,
+            &reply_from("Alice@Example.test"),
+            "x@y.test"
+        )
+        .is_ok());
+        // Without a From the account address is the sender.
+        let bare = OutgoingMessage::default();
+        assert!(check_smime_signing_sender(&certificate, &bare, "alice@example.test").is_ok());
     }
 
     #[test]

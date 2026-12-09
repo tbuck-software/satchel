@@ -7,9 +7,9 @@ import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from '@/utils/attach
 import type { ComposerOpenOutcome, ComposerRequest, useComposerStore } from '@/stores/composer';
 
 /*
- * Android's Share sheet. The native side stages the shared files; the backend
+ * The mobile Share sheet. The native side stages the shared files; the backend
  * hands them over as ordinary composer attachments. Loaded only once the shell
- * reports Android, so it stays out of the startup bundle.
+ * reports Android or iOS, so it stays out of the startup bundle.
  */
 
 function escapeHtml(value: string): string {
@@ -71,14 +71,16 @@ export interface ShareTargetDependencies {
 }
 
 /**
- * Open a composer for every share waiting in the backend, now and whenever the
- * Activity receives another. Cold start and warm start meet here: whichever
- * happens first, the drain after the listener is registered finds it.
+ * Open a composer for every share waiting in the backend: now, when the shell
+ * reports another, and when the app is resumed or focused (the iOS extension
+ * cannot report anything). Cold start and warm start meet here: whichever
+ * happens first, the drain after the listener finds it.
  *
  * The native queue is the only copy. A share is peeked, opened, and only then
  * acknowledged, so a draft that cannot be saved or a question nobody answered
- * leaves it at the head for the next trigger: another share, or the composer
- * closing. Nothing waits in the WebView.
+ * leaves it at the head until another share arrives or the composer closes;
+ * resume and focus ask again only when the queue holds something new. Nothing
+ * waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
   /** Tokens already opened in this process; a failed ack must not open them twice. */
@@ -115,11 +117,20 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return true;
   }
 
-  async function drain(): Promise<void> {
+  /** The head the composer last refused, and what was queued then. */
+  let held: { token: string; queued: Set<string> } | null = null;
+  const unchanged = (shared: BackendSharedContent) =>
+    held?.token === shared.token && shared.queued.every((token) => held?.queued.has(token));
+
+  async function drain(retryHeld: boolean): Promise<void> {
     for (;;) {
       const shared = await backendTakePendingShare();
-      if (!shared) return;
-      if (!(await place(shared))) return;
+      if (!shared || (!retryHeld && unchanged(shared))) return;
+      if (!(await place(shared))) {
+        held = { token: shared.token, queued: new Set(shared.queued) };
+        return;
+      }
+      held = null;
       try {
         await backendAckPendingShare(shared.token);
       } catch (error) {
@@ -132,7 +143,9 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
 
   let draining: Promise<void> | null = null;
   let again = false;
-  function schedule(): Promise<void> {
+  let retry = false;
+  function schedule(retryHeld: boolean): Promise<void> {
+    retry ||= retryHeld;
     // A trigger that lands mid-drain is covered by one more pass.
     if (draining) {
       again = true;
@@ -141,7 +154,9 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     draining = (async () => {
       do {
         again = false;
-        await drain();
+        const retryHeld = retry;
+        retry = false;
+        await drain(retryHeld);
       } while (again);
     })().finally(() => {
       draining = null;
@@ -149,11 +164,20 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return draining;
   }
 
-  const run = () => void schedule().catch((error) => console.warn('shared content could not be opened', error));
-  const unlisten = await listen('mobile:share-ready', run);
-  deps.adoptDisposer(unlisten);
+  const run = (retryHeld: boolean) =>
+    void schedule(retryHeld).catch((error) => console.warn('shared content could not be opened', error));
+  const look = () => run(false);
+  const visible = () => {
+    if (document.visibilityState === 'visible') look();
+  };
+  deps.adoptDisposer(await listen('mobile:share-ready', () => run(true)));
+  deps.adoptDisposer(await listen('mobile:resumed', look));
+  window.addEventListener('focus', look);
+  deps.adoptDisposer(() => window.removeEventListener('focus', look));
+  document.addEventListener('visibilitychange', visible);
+  deps.adoptDisposer(() => document.removeEventListener('visibilitychange', visible));
   deps.adoptDisposer(watch(() => deps.composer.isOpen, (open) => {
-    if (!open) run();
+    if (!open) run(true);
   }));
-  await schedule();
+  await schedule(true);
 }

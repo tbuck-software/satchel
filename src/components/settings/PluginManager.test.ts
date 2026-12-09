@@ -3,8 +3,8 @@ import { mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendPlugin } from '@/services/backend';
 
-const pgpPlugin: BackendPlugin = {
-  id: 'satchel-plugin-pgp',
+const basePlugin: BackendPlugin = {
+  id: 'satchel-plugin-calendar-sync',
   version: '1.0.0',
   enabled: true,
   api_version: '1',
@@ -21,7 +21,7 @@ const pgpPlugin: BackendPlugin = {
 const backend = vi.hoisted(() => ({
   backendListPluginAuditLog: vi.fn(async () => []),
   backendListPluginMetrics: vi.fn(async () => []),
-  backendListPlugins: vi.fn(async () => [pgpPlugin]),
+  backendListPlugins: vi.fn(async () => [basePlugin]),
   backendSetPluginEnabled: vi.fn(async () => {}),
   backendSetPluginPermission: vi.fn(),
   backendOpenPluginsFolder: vi.fn(),
@@ -32,11 +32,9 @@ const toast = vi.hoisted(() => ({
   warning: vi.fn(),
   error: vi.fn(),
 }));
-const messages = vi.hoisted(() => ({ reloadPgpMessages: vi.fn(async () => {}) }));
 
 vi.mock('@/services/backend', () => backend);
 vi.mock('@/composables/useToast', () => ({ useToast: () => toast }));
-vi.mock('@/stores/messages', () => ({ useMessagesStore: () => messages }));
 
 import PluginManager from './PluginManager.vue';
 
@@ -48,7 +46,7 @@ describe('PluginManager capability switches', () => {
   it('names the capabilities the runtime does not enforce', async () => {
     backend.backendListPlugins.mockResolvedValue([
       {
-        ...pgpPlugin,
+        ...basePlugin,
         id: 'satchel-plugin-github-integration',
         capabilities: ['read_threads', 'network_access'],
         granted_capabilities: ['read_threads'],
@@ -69,7 +67,7 @@ describe('PluginManager capability switches', () => {
 
 describe('PluginManager on/off switch', () => {
   const integration: BackendPlugin = {
-    ...pgpPlugin,
+    ...basePlugin,
     id: 'satchel-plugin-github-integration',
   };
 
@@ -103,15 +101,6 @@ describe('PluginManager on/off switch', () => {
       pluginId: 'satchel-plugin-github-integration',
       enabled: false,
     });
-  });
-
-  it('says why a plugin was switched off after timeouts', async () => {
-    backend.backendListPlugins.mockResolvedValue([
-      { ...integration, enabled: false, disabled_by: 'timeouts' },
-    ]);
-    const wrapper = await renderPlugin();
-
-    expect(wrapper.find('.plugin-card').text()).toContain('Switched off after repeated timeouts');
   });
 
   it('cannot switch on a plugin whose manifest has errors', async () => {

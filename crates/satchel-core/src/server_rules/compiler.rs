@@ -204,7 +204,9 @@ fn forward_loop_guard(target: &str, envelope: bool) -> String {
     };
     let mut tests = vec![
         "allof (exists \"auto-submitted\", not header :is \"auto-submitted\" \"no\")".to_string(),
-        "exists [\"list-id\", \"list-unsubscribe\"]".to_string(),
+        // One test each: `exists` with a list needs every header in it.
+        "exists \"list-id\"".to_string(),
+        "exists \"list-unsubscribe\"".to_string(),
         "header :is \"precedence\" [\"bulk\", \"list\", \"junk\"]".to_string(),
         bounce,
         "address :localpart :is \"from\" [\"postmaster\", \"mailer-daemon\"]".to_string(),
@@ -268,17 +270,17 @@ pub fn compile_rule_for(rule: &RuleSpec, target: &Target<'_>) -> RuleCompilation
         if key == "match" {
             continue;
         }
-        // A line break cannot be part of a header match; the local engine
-        // compares against unfolded text, so it reads as a space.
-        let Some(needle) = value
-            .as_str()
-            .map(|v| v.replace("\r\n", " ").replace(['\r', '\n'], " "))
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-        else {
+        let Some(raw) = value.as_str() else {
             continue;
         };
-        let needle = needle.as_str();
+        // Dropping or rewriting these would match more mail than the rule does.
+        if raw.contains(['\0', '\r', '\n']) {
+            return RuleCompilation::Local(LocalReason::Invalid);
+        }
+        let needle = raw.trim();
+        if needle.is_empty() {
+            continue;
+        }
         if !CONDITION_KEYS.contains(&key.as_str()) {
             return RuleCompilation::Local(LocalReason::Condition(key.clone()));
         }
@@ -741,19 +743,33 @@ pub fn wrapper_script(own_script: &str, other_script: &str) -> String {
     )
 }
 
-/// The script a Satchel wrapper includes after Satchel's own, if `content`
-/// is such a wrapper.
+/// The script a Satchel wrapper includes after Satchel's own. `None` unless
+/// `content` is such a wrapper and nothing was added to or taken from it
+/// (comments and line ends aside).
 pub fn wrapped_script_name(content: &str, own_script: &str) -> Option<String> {
     if !is_satchel_script(content) {
         return None;
     }
-    content
+    let mut lines = content
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("include :personal "))
-        .filter_map(|rest| rest.trim_end_matches(';').trim().strip_prefix('"'))
-        .filter_map(|rest| rest.strip_suffix('"'))
-        .map(unescape_sieve)
-        .find(|name| name != own_script)
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let require = lines.next()?;
+    let first = lines.next()?;
+    let second = lines.next()?;
+    if lines.next().is_some()
+        || require != "require [\"include\"];"
+        || first != format!("include :personal {};", sieve_string(own_script))
+    {
+        return None;
+    }
+    let name = second
+        .strip_prefix("include :personal \"")?
+        .strip_suffix("\";")?;
+    let name = unescape_sieve(name);
+    // Written back, it must be the same line: no second string smuggled in.
+    (name != own_script && second == format!("include :personal {};", sieve_string(&name)))
+        .then_some(name)
 }
 
 pub fn is_satchel_script(content: &str) -> bool {

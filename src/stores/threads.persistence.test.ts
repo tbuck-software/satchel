@@ -45,7 +45,6 @@ function backendThread(overrides: Record<string, unknown> = {}) {
     has_attachments: false,
     priority: 1,
     board_position: 12.5,
-    tags: ['rechnung'],
     assignee: 'Alex',
     shared_with: ['a@example.com'],
     participants: '[{"name":"Alice","email":"alice@example.com"}]',
@@ -119,7 +118,6 @@ describe('thread organization persistence', () => {
     expect(store.threads[0]).toMatchObject({
       id: 'thread-persisted',
       boardPosition: 12.5,
-      tags: ['rechnung'],
       assignee: 'Alex',
       sharedWith: ['a@example.com'],
     });

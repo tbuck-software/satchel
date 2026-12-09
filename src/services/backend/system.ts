@@ -298,7 +298,8 @@ export async function backendOpenBackgroundSyncSettings(): Promise<void> {
 }
 
 
-export type PendingMobileNotification = OptionalWireFields<WirePendingMobileNotification, 'threadId' | 'actionId'>;
+export type PendingMobileNotification =
+  OptionalWireFields<WirePendingMobileNotification, 'threadId' | 'actionId' | 'messageId' | 'chat'>;
 
 
 /** The notification tapped while the app was not running, handed over once. */
@@ -331,6 +332,16 @@ export type BackendNotificationTarget = WireNotificationTarget;
 
 export function backendTakePendingNotificationThread(): Promise<BackendNotificationTarget | null> {
   return invoke<BackendNotificationTarget | null>('take_pending_notification_thread');
+}
+
+/** Where a mobile Reply tap goes; text typed for a chat is kept there. */
+export function backendNotificationReplyTarget(
+  threadId: string,
+  messageId: string | null,
+  chat: boolean,
+  text: string,
+): Promise<BackendNotificationTarget> {
+  return invoke<BackendNotificationTarget>('notification_reply_target', { threadId, messageId, chat, text });
 }
 
 export async function backendAcknowledgeDraftFlush(roundId: string, saved: boolean): Promise<void> {

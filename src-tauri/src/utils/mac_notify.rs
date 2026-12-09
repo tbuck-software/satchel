@@ -68,6 +68,10 @@ const USER_INFO_MESSAGE_ID: &str = "message_id";
 const USER_INFO_ACCOUNT_ID: &str = "account_id";
 /// The normalized address a direct reply from this banner is promised to go to.
 const USER_INFO_REPLY_TARGET: &str = "reply_target";
+/// Present on a chat's banner.
+const USER_INFO_REPLY_CHAT: &str = "reply_chat";
+/// Present when the chat line was promised encrypted.
+const USER_INFO_REPLY_ENCRYPTED: &str = "reply_encrypted";
 /// Prefix of the request identifier, which names the message on banners
 /// delivered before `message_id` travelled in `userInfo`.
 const REQUEST_ID_PREFIX: &str = "satchel-mail:";
@@ -346,6 +350,42 @@ fn native_completion_distinguishes_acceptance_from_permission_and_dispatch_error
     assert!(submission_outcome(Some(&failed)).is_err());
 }
 
+/// Whether the system currently lets this app post; `None` when it cannot say.
+/// Not answered yet counts as no: nothing is shown until it is.
+pub async fn notifications_allowed() -> Option<bool> {
+    if native_unavailable().is_some() {
+        return None;
+    }
+    let receiver = {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let sender = std::sync::Mutex::new(Some(sender));
+        let settings = RcBlock::new(
+            move |settings: std::ptr::NonNull<objc2_user_notifications::UNNotificationSettings>| {
+                // SAFETY: the framework keeps the settings alive during this callback.
+                let status = unsafe { settings.as_ref() }.authorizationStatus();
+                let allowed = !matches!(
+                    status,
+                    UNAuthorizationStatus::Denied | UNAuthorizationStatus::NotDetermined
+                );
+                if let Some(sender) = sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
+                    let _ = sender.send(allowed);
+                }
+            },
+        );
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&settings);
+        receiver
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), receiver)
+        .await
+        .ok()?
+        .ok()
+}
+
 /// Query live authorization, then wait for the system to accept the request.
 /// The callbacks retain the Objective-C objects. Only the result crosses await.
 fn submit(
@@ -441,8 +481,10 @@ pub async fn deliver(
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
         content.setCategoryIdentifier(&NSString::from_str(match reply {
-            BannerReply::Direct => CATEGORY_MAIL,
-            BannerReply::Composer => CATEGORY_MAIL_COMPOSER,
+            BannerReply::Direct | BannerReply::DirectChat | BannerReply::DirectEncryptedChat => {
+                CATEGORY_MAIL
+            }
+            BannerReply::Composer | BannerReply::ChatComposer => CATEGORY_MAIL_COMPOSER,
             BannerReply::Unavailable => CATEGORY_MAIL_NO_REPLY,
         }));
         // One stack per account, as on Android; per-thread stacks flood the notification centre.
@@ -467,6 +509,14 @@ pub async fn deliver(
         if let Some(target) = reply_target {
             keys.push(NSString::from_str(USER_INFO_REPLY_TARGET));
             values.push(NSString::from_str(target));
+        }
+        if reply.is_chat() {
+            keys.push(NSString::from_str(USER_INFO_REPLY_CHAT));
+            values.push(NSString::from_str("1"));
+        }
+        if reply == BannerReply::DirectEncryptedChat {
+            keys.push(NSString::from_str(USER_INFO_REPLY_ENCRYPTED));
+            values.push(NSString::from_str("1"));
         }
         let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
         let values: Vec<&NSString> = values.iter().map(|value| &**value).collect();
@@ -692,6 +742,8 @@ fn handle_response(response: &UNNotificationResponse) {
                     thread_id,
                     account_id,
                     target: reply_target,
+                    chat: text_of(USER_INFO_REPLY_CHAT).is_some(),
+                    encrypted: text_of(USER_INFO_REPLY_ENCRYPTED).is_some(),
                 };
                 run_quick_reply(app.clone(), binding, text);
             }
@@ -704,6 +756,8 @@ fn handle_response(response: &UNNotificationResponse) {
                     thread_id,
                     account_id,
                     target: None,
+                    chat: text_of(USER_INFO_REPLY_CHAT).is_some(),
+                    encrypted: false,
                 },
             ),
             // No verifiable message: the click is a plain open.
@@ -854,13 +908,25 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
                 );
                 dismiss_threads(vec![thread_id]);
             }
-            Ok(ReplyOutcome::SavedAsDraft { thread_id }) => {
-                // Nothing was sent; the text is in the drafts. Say so, since the
-                // banner is already gone.
+            Ok(ReplyOutcome::DeliveryUnknown { thread_id }) => {
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_reply_unknown_title,
+                    &strings.notification_reply_unknown_message,
+                );
+                dismiss_threads(vec![thread_id]);
+            }
+            Ok(ReplyOutcome::SavedAsDraft { thread_id, chat }) => {
+                // Nothing was sent; say where the text is, since the banner is
+                // already gone.
                 crate::commands::notifications::show_notification(
                     &app,
                     &strings.notification_reply_draft_title,
-                    &strings.notification_reply_draft_message,
+                    if chat {
+                        &strings.notification_reply_chat_draft_message
+                    } else {
+                        &strings.notification_reply_draft_message
+                    },
                 );
                 dismiss_threads(vec![thread_id]);
             }

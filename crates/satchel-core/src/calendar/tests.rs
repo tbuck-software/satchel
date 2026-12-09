@@ -213,6 +213,39 @@ async fn deleted_event_is_not_recreated_by_a_stale_editor() {
     ));
 }
 
+/// An AUDIO alarm and more reminders than the editor shows (five).
+const FOREIGN_ALARMS: &str = "BEGIN:VALARM\r\nACTION:AUDIO\r\nATTACH;FMTTYPE=audio/basic:https://example.com/bell.aud\r\nREPEAT:2\r\nDURATION:PT1M\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT7M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n";
+
+#[tokio::test]
+async fn editing_reminders_rewrites_only_the_ones_that_changed() {
+    let pool = pool().await;
+    create_event(&pool, input()).await;
+    let original = raw(&pool)
+        .await
+        .replace("END:VEVENT", &format!("{FOREIGN_ALARMS}END:VEVENT"));
+    sqlx::query("UPDATE calendar_events SET raw_ics = ? WHERE id = 'event'")
+        .bind(&original)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The editor shows 5, 10, 15, 30, 60; the user turns 10 into 20.
+    let mut edit = input();
+    edit.reminders = Some(vec![5, 15, 20, 30, 60]);
+    save_event(&pool, &SyncQueue::new(), edit).await.unwrap();
+    let ics = raw(&pool).await;
+    for kept in [
+        "ACTION:AUDIO\r\nATTACH;FMTTYPE=audio/basic:https://example.com/bell.aud\r\nREPEAT:2\r\nDURATION:PT1M\r\nTRIGGER:-PT5M",
+        "ACTION:EMAIL\r\nTRIGGER:-PT7M",
+        // The sixth reminder, which the editor never saw.
+        "TRIGGER:-P1D",
+        "TRIGGER:-PT20M",
+    ] {
+        assert!(ics.contains(kept), "{kept} missing in {ics}");
+    }
+    assert!(!ics.contains("TRIGGER:-PT10M"));
+    assert_eq!(ics.matches("BEGIN:VALARM").count(), 7);
+}
+
 #[tokio::test]
 async fn single_event_time_change_preserves_alarm_and_unknown_properties() {
     let pool = pool().await;
@@ -1303,108 +1336,6 @@ async fn series_raw(pool: &SqlitePool) -> String {
         .unwrap()
 }
 
-/// A CalDAV server that answers each request with the next status and keeps the requests.
-async fn dav_recorder(
-    statuses: Vec<u16>,
-) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/", listener.local_addr().unwrap());
-    let log: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
-    let seen = log.clone();
-    tokio::spawn(async move {
-        for status in statuses {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            let mut bytes = Vec::new();
-            loop {
-                let mut buffer = [0; 4096];
-                let count = socket.read(&mut buffer).await.unwrap_or(0);
-                if count == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buffer[..count]);
-                if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
-                    let length = headers
-                        .lines()
-                        .find_map(|line| {
-                            line.strip_prefix("content-length:")
-                                .map(|value| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if bytes.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-            }
-            seen.lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&bytes).to_string());
-            let response = format!(
-                "HTTP/1.1 {status} Result\r\nETag: \"v2\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let _ = socket.write_all(response.as_bytes()).await;
-        }
-    });
-    (address, log)
-}
-
-/// The series of `series_input` as a CalDAV resource in `<server>work/`.
-async fn remote_series(pool: &SqlitePool, server: &str, input: EventInput) {
-    save_event(pool, &SyncQueue::new(), input).await.unwrap();
-    let config = crate::accounts::encrypt_account_config(
-        "a",
-        &serde_json::json!({"caldav": {"server": server, "username": "test", "password": "test"}})
-            .to_string(),
-    )
-    .unwrap();
-    sqlx::query("UPDATE accounts SET config = ? WHERE id = 'a'")
-        .bind(config)
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE calendar_events SET source = 'caldav', remote_href = ?, remote_etag = '\"v1\"', collection_href = ?")
-        .bind(format!("{server}work/series.ics"))
-        .bind(format!("{server}work/"))
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn a_caldav_series_is_never_split_and_nothing_reaches_the_server() {
-    let pool = pool().await;
-    let (server, log) = dav_recorder(vec![]).await;
-    remote_series(&pool, &server, series_input(4)).await;
-    let before = series_raw(&pool).await;
-    let events = listed(&pool).await;
-    let mut edit = occurrence(&events, 1, RecurrenceScope::Following);
-    edit.title = "Renamed".into();
-    assert!(matches!(
-        save_event(&pool, &SyncQueue::new(), edit).await,
-        Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported"
-        ))
-    ));
-    assert!(matches!(
-        delete_event(
-            &pool,
-            &SyncQueue::new(),
-            &events[1].id,
-            Some(RecurrenceScope::Following)
-        )
-        .await,
-        Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported"
-        ))
-    ));
-    assert!(log.lock().unwrap().is_empty());
-    assert_eq!(series_raw(&pool).await, before);
-    assert_eq!(listed(&pool).await.len(), 4);
-}
-
 #[tokio::test]
 async fn a_single_event_scope_never_reaches_the_series_master() {
     let pool = pool().await;
@@ -1710,9 +1641,6 @@ async fn a_provider_series_master_is_only_changed_or_deleted_as_a_whole() {
             let error = delete_event(&pool, &queue, &id, scope).await.unwrap_err();
             let expected = match scope {
                 None => "backend.errors.calendarScopeRequired",
-                Some(RecurrenceScope::Following) => {
-                    "backend.errors.calendarFollowingRemoteUnsupported"
-                }
                 _ => "backend.errors.calendarOccurrenceInvalid",
             };
             assert!(
@@ -1946,4 +1874,34 @@ fn a_finite_series_gets_a_timezone_through_its_last_occurrence() {
     let timezone = &ics[ics.find("BEGIN:VTIMEZONE").unwrap()..ics.find("END:VTIMEZONE").unwrap()];
     assert!(!timezone.contains("RRULE"), "{timezone}");
     assert!(timezone.contains("DTSTART:2037"), "{timezone}");
+}
+
+#[tokio::test]
+async fn a_series_that_cannot_be_expanded_is_listed_as_its_master() {
+    let pool = pool().await;
+    create_event(&pool, input()).await;
+    let resource = |event: &str, zone: &str| {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{zone}BEGIN:VEVENT\r\nUID:series\r\nDTSTART:20260328T100000Z\r\nDTEND:20260328T110000Z\r\n{event}END:VEVENT\r\nEND:VCALENDAR\r\n")
+    };
+    // A rule Satchel cannot follow, then a single event whose zone has a rule.
+    let cases = [
+        (resource("RRULE:FREQ=SECONDLY\r\n", ""), 2),
+        (
+            resource(
+                "",
+                "BEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:STANDARD\r\nRRULE:FREQ=YEARLY\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n",
+            ),
+            0,
+        ),
+    ];
+    for (raw, instance) in cases {
+        sqlx::query("UPDATE calendar_events SET uid = 'series', raw_ics = ? WHERE id = 'event'")
+            .bind(raw)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let listed = list_events(&pool, Some("a")).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].recurrence_instance, instance);
+    }
 }

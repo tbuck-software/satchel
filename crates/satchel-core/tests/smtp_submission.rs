@@ -172,6 +172,7 @@ async fn seed_account(pool: &SqlitePool, display_name: &str, smtp_port: u16) {
             "host": "127.0.0.1",
             "port": smtp_port,
             "tls": false,
+            "plaintext_test_server": true,
             "username": "me@example.test",
             "password": "pw",
             "from_address": "me@example.test"

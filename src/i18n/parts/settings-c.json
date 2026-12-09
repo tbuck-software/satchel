@@ -2,7 +2,6 @@
   "en": {
     "settings": {
       "plugins": {
-        "title": "Integrations",
         "description": "Extend Satchel with plugins and third-party services.",
         "loading": "Loading plugins…",
         "noneFound": "No integrations installed yet",
@@ -10,7 +9,6 @@
         "addTitle": "Add integrations",
         "addHint": "Put a plugin into the plugins folder of your profile, then restart Satchel.",
         "openFolder": "Open plugins folder",
-        "pgpPluginDescription": "Detect and normalize OpenPGP signed/encrypted message content.",
         "installedPluginDescription": "Installed plugin discovered from the local plugins workspace.",
         "noCapabilities": "no capabilities",
         "signature": "Signature: {status}",
@@ -21,22 +19,17 @@
         "events": "Events: {list}",
         "uiSlots": "UI slots: {list}",
         "metrics": "Calls: {calls}, denied: {denied}, errors: {errors}",
-        "localApiTitle": "Local API / MCP",
-        "bearerToken": "Bearer {token}",
         "auditTitle": "Plugin audit",
         "permissionUpdateFailed": "Could not update plugin permission: {error}",
         "enabledSwitch": "Plugin active",
         "enableFailed": "Could not switch the plugin: {error}",
-        "disabledByTimeouts": "Switched off after repeated timeouts. Switch it on to try again.",
         "disabledByManifest": "Cannot be switched on while its manifest has errors.",
         "noContent": "No content."
       },
       "pgp": {
-        "title": "OpenPGP",
         "description": "Import, generate and unlock keys for this session. Incoming PGP messages are decrypted and their signatures verified with them.",
         "engineUnavailableTitle": "The selected PGP engine is unavailable.",
         "engineUnavailableBody": "Satchel's built-in OpenPGP engine is always available. If you selected GnuPG for a hardware token, install GnuPG or switch back to the built-in engine.",
-        "keysTitle": "OpenPGP keys",
         "importKeys": "Import keys",
         "dropRelease": "Release to load the file",
         "dropLoaded": "Loaded: {name}",
@@ -112,7 +105,6 @@
         "passphraseRequired": "This key is protected by a passphrase. Enter it below to unlock the key.",
         "defaultKeysLoadFailed": "The signing key choices could not be read. Refresh to try again; until then signing is paused.",
         "unlockPrivateOnly": "Unlocking is only available for private keys.",
-        "noPassphraseStoredEnter": "No passphrase stored. Enter the passphrase to unlock this key.",
         "enterPassphrase": "Enter the passphrase to unlock this key.",
         "savePublicKey": "Save public key",
         "publicKeySaved": "Public key saved.",
@@ -126,11 +118,9 @@
         "defaultKeyFailed": "Could not save the signing key: {error}"
       },
       "rules": {
-        "title": "Automatic rules",
         "description": "Sort incoming mail by sender, recipient, subject or content.",
         "newRule": "New rule",
         "loading": "Loading rules…",
-        "empty": "No rules yet.",
         "emptyTitle": "No rules yet",
         "emptyHint": "Rules handle new mail as it arrives: sort it into a category, set its priority or mark it read.",
         "loadFailed": "Could not load rules: {error}",
@@ -211,7 +201,6 @@
         "noAction": "No action. Add one to make this rule do something."
       },
       "smime": {
-        "title": "S/MIME certificates",
         "importTitle": "Import certificate",
         "importHint": "Paste a PEM or choose a PKCS#12 file (.p12/.pfx).",
         "label": "Label",
@@ -247,8 +236,6 @@
         "deleteConfirm": "Delete S/MIME certificate \"{label}\"?"
       },
       "templates": {
-        "title": "Templates",
-        "variablesHint": "Variables {recipient}, {myName} and {date} are replaced on insert.",
         "purpose": "Reusable texts you insert while writing.",
         "variablesLead": "Filled in on insert:",
         "empty": "No templates.",
@@ -289,8 +276,8 @@
         "pushNow": "Send again",
         "turnOff": "Turn off",
         "consentTitle": "Your script “{script}” is active",
-        "consentDetailInclude": "Nothing was changed. Run both, or use Satchel's instead.",
-        "consentDetailNoInclude": "Nothing was changed. This server runs one script at a time.",
+        "consentDetailInclude": "Your script keeps running. Run both, or use Satchel's instead.",
+        "consentDetailNoInclude": "Your script keeps running. This server runs one script at a time.",
         "runBoth": "Run both",
         "replace": "Use Satchel's instead",
         "keepLocal": "Keep rules in Satchel",
@@ -298,8 +285,8 @@
         "wrapperConfirmBody": "Satchel activates a small script “satchel-main” that runs Satchel's rules first, then “{script}”, unchanged. Turning off makes “{script}” active again.",
         "replaceConfirmTitle": "Stop running “{script}”?",
         "replaceConfirmBody": "“{script}” stays on the server but stops running until you turn server rules off.",
-        "suggestedTitle": "Autoconfig names {host}:{port}",
-        "suggestedDetail": "It is not on your mail server's domain. Satchel signs in there only if you say so.",
+        "suggestedTitle": "Sign in to {host}:{port}?",
+        "suggestedDetail": "This is not your IMAP server. Satchel sends your password there only if you say so.",
         "useSuggested": "Use this server",
         "host": "Server",
         "hostPlaceholder": "sieve.example.com",
@@ -310,7 +297,15 @@
         "useDetected": "Use detected server",
         "forceTurnOff": "Turn off without contacting the server",
         "forceConfirmTitle": "Turn off without the server?",
-        "forceConfirmBody": "Satchel's scripts stay on the server and may keep running there; remove them in your provider's webmail. Satchel stops sending to this server."
+        "forceConfirmBody": "Satchel's scripts stay on the server and may keep running there; remove them in your provider's webmail. Satchel stops sending to this server.",
+        "scriptsTitle": "Other scripts on the server",
+        "scriptsHint": "Satchel only reads these. Edit them in your provider’s webmail or filter editor.",
+        "scriptShow": "Show script",
+        "scriptActive": "Active",
+        "scriptAlongside": "Runs after Satchel’s",
+        "scriptInactive": "Not active",
+        "scriptTruncated": "Only the beginning is shown.",
+        "scriptUnreadable": "Its content was not read."
       },
       "sweep": {
         "title": "Sender cleanup",
@@ -328,7 +323,6 @@
   "de": {
     "settings": {
       "plugins": {
-        "title": "Integrationen",
         "description": "Satchel mit Plugins und Diensten von Drittanbietern erweitern.",
         "loading": "Plugins werden geladen …",
         "noneFound": "Noch keine Integrationen installiert",
@@ -336,7 +330,6 @@
         "addTitle": "Integrationen hinzufügen",
         "addHint": "Lege ein Plugin in den Plugin-Ordner deines Profils und starte Satchel neu.",
         "openFolder": "Plugin-Ordner öffnen",
-        "pgpPluginDescription": "Erkennt und normalisiert OpenPGP-signierte und -verschlüsselte Nachrichteninhalte.",
         "installedPluginDescription": "Installiertes Plugin aus dem lokalen Plugin-Verzeichnis.",
         "noCapabilities": "keine Funktionen",
         "signature": "Signatur: {status}",
@@ -347,22 +340,17 @@
         "events": "Ereignisse: {list}",
         "uiSlots": "UI-Slots: {list}",
         "metrics": "Aufrufe: {calls}, abgelehnt: {denied}, Fehler: {errors}",
-        "localApiTitle": "Local API / MCP",
-        "bearerToken": "Bearer {token}",
         "auditTitle": "Plugin-Audit",
         "permissionUpdateFailed": "Plugin-Berechtigung konnte nicht aktualisiert werden: {error}",
         "enabledSwitch": "Plugin aktiv",
         "enableFailed": "Plugin konnte nicht umgeschaltet werden: {error}",
-        "disabledByTimeouts": "Nach wiederholten Zeitüberschreitungen abgeschaltet. Zum erneuten Versuch wieder einschalten.",
         "disabledByManifest": "Lässt sich nicht einschalten, solange das Manifest Fehler hat.",
         "noContent": "Kein Inhalt."
       },
       "pgp": {
-        "title": "OpenPGP",
         "description": "Schlüssel importieren, erzeugen und für diese Sitzung entsperren. Eingehende PGP-Nachrichten werden damit entschlüsselt und Signaturen geprüft.",
         "engineUnavailableTitle": "Die ausgewählte PGP-Engine ist nicht verfügbar.",
         "engineUnavailableBody": "Satchels integrierte OpenPGP-Engine ist immer verfügbar. Falls du GnuPG für ein Hardware-Token ausgewählt hast, installiere GnuPG oder wechsle zurück zur integrierten Engine.",
-        "keysTitle": "OpenPGP-Schlüssel",
         "importKeys": "Schlüssel importieren",
         "dropRelease": "Zum Laden der Datei loslassen",
         "dropLoaded": "Geladen: {name}",
@@ -438,7 +426,6 @@
         "passphraseRequired": "Dieser Schlüssel ist durch eine Passphrase geschützt. Gib sie unten ein, um den Schlüssel zu entsperren.",
         "defaultKeysLoadFailed": "Die Wahl der Signaturschlüssel konnte nicht gelesen werden. Aktualisiere, um es erneut zu versuchen; bis dahin wird nicht signiert.",
         "unlockPrivateOnly": "Entsperren ist nur für private Schlüssel möglich.",
-        "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
         "enterPassphrase": "Passphrase eingeben, um diesen Schlüssel zu entsperren.",
         "savePublicKey": "Öffentlichen Schlüssel speichern",
         "publicKeySaved": "Öffentlicher Schlüssel gespeichert.",
@@ -452,11 +439,9 @@
         "defaultKeyFailed": "Der Signierschlüssel konnte nicht gespeichert werden: {error}"
       },
       "rules": {
-        "title": "Automatische Regeln",
         "description": "Eingehende Mails anhand von Absender, Empfänger, Betreff oder Inhalt einordnen.",
         "newRule": "Neue Regel",
         "loading": "Regeln werden geladen …",
-        "empty": "Noch keine Regeln angelegt.",
         "emptyTitle": "Noch keine Regeln",
         "emptyHint": "Regeln bearbeiten neue Mails beim Eintreffen: Kategorie zuordnen, Priorität festlegen oder als gelesen markieren.",
         "loadFailed": "Regeln konnten nicht geladen werden: {error}",
@@ -537,7 +522,6 @@
         "noAction": "Keine Aktion. Füge eine hinzu, damit die Regel etwas tut."
       },
       "smime": {
-        "title": "S/MIME-Zertifikate",
         "importTitle": "Zertifikat importieren",
         "importHint": "PEM einfügen oder eine PKCS#12-Datei (.p12/.pfx) auswählen.",
         "label": "Label",
@@ -573,8 +557,6 @@
         "deleteConfirm": "S/MIME Zertifikat \"{label}\" löschen?"
       },
       "templates": {
-        "title": "Vorlagen",
-        "variablesHint": "Variablen {recipient}, {myName} und {date} werden beim Einfügen ersetzt.",
         "purpose": "Wiederverwendbare Texte zum Einfügen beim Schreiben.",
         "variablesLead": "Beim Einfügen ersetzt:",
         "empty": "Keine Vorlagen.",
@@ -615,8 +597,8 @@
         "pushNow": "Erneut senden",
         "turnOff": "Ausschalten",
         "consentTitle": "Dein Skript „{script}“ ist aktiv",
-        "consentDetailInclude": "Nichts wurde geändert. Beide ausführen oder stattdessen Satchels verwenden.",
-        "consentDetailNoInclude": "Nichts wurde geändert. Dieser Server führt nur ein Skript aus.",
+        "consentDetailInclude": "Dein Skript läuft weiter. Beide ausführen oder stattdessen Satchels verwenden.",
+        "consentDetailNoInclude": "Dein Skript läuft weiter. Dieser Server führt nur ein Skript aus.",
         "runBoth": "Beide ausführen",
         "replace": "Stattdessen Satchels",
         "keepLocal": "Regeln in Satchel lassen",
@@ -624,8 +606,8 @@
         "wrapperConfirmBody": "Satchel aktiviert ein kleines Skript „satchel-main“, das zuerst Satchels Regeln und dann „{script}“ unverändert ausführt. Beim Ausschalten wird „{script}“ wieder aktiv.",
         "replaceConfirmTitle": "„{script}“ nicht mehr ausführen?",
         "replaceConfirmBody": "„{script}“ bleibt auf dem Server, läuft aber erst wieder, wenn du die Server-Regeln ausschaltest.",
-        "suggestedTitle": "Autoconfig nennt {host}:{port}",
-        "suggestedDetail": "Der Server liegt nicht auf der Domain deines Mail-Servers. Satchel meldet sich dort nur an, wenn du zustimmst.",
+        "suggestedTitle": "Bei {host}:{port} anmelden?",
+        "suggestedDetail": "Das ist nicht dein IMAP-Server. Satchel schickt dein Passwort nur dorthin, wenn du zustimmst.",
         "useSuggested": "Diesen Server verwenden",
         "host": "Server",
         "hostPlaceholder": "sieve.example.com",
@@ -636,7 +618,15 @@
         "useDetected": "Erkannten Server verwenden",
         "forceTurnOff": "Ausschalten, ohne den Server zu kontaktieren",
         "forceConfirmTitle": "Ohne den Server ausschalten?",
-        "forceConfirmBody": "Satchels Skripte bleiben auf dem Server und laufen dort womöglich weiter; entferne sie im Webmail deines Anbieters. Satchel sendet nichts mehr an diesen Server."
+        "forceConfirmBody": "Satchels Skripte bleiben auf dem Server und laufen dort womöglich weiter; entferne sie im Webmail deines Anbieters. Satchel sendet nichts mehr an diesen Server.",
+        "scriptsTitle": "Weitere Skripte auf dem Server",
+        "scriptsHint": "Satchel liest sie nur. Bearbeite sie im Webmail oder Filtereditor deines Anbieters.",
+        "scriptShow": "Skript anzeigen",
+        "scriptActive": "Aktiv",
+        "scriptAlongside": "Läuft nach Satchels",
+        "scriptInactive": "Nicht aktiv",
+        "scriptTruncated": "Nur der Anfang wird angezeigt.",
+        "scriptUnreadable": "Der Inhalt wurde nicht gelesen."
       },
       "sweep": {
         "title": "Absender aufräumen",

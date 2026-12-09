@@ -478,33 +478,56 @@ pub fn show_notification_with_id(
 pub enum ReminderDelivery {
     /// The system accepted it.
     Shown,
-    /// The user refused notification permission: retrying cannot help, so the
-    /// reminder counts as handled and only the in-app toast carries it.
+    /// The user refused notification permission: only the window can carry it.
     PermissionDenied,
 }
 
-/// Show a calendar reminder. On macOS in a bundled app the click comes back
-/// through `UserNotifications` with the event id (see `utils::mac_notify`);
-/// elsewhere the plugin cannot report clicks and the in-app toast opens the
-/// event. An `Err` is retryable: the caller must not mark the reminder delivered.
+/// One calendar reminder as the platforms post it; each reads its own subset.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ReminderNotification {
+    /// Names the request on phones: a pending one with this id is replaced.
+    pub id: String,
+    /// The same for the desktop backends, which want a number.
+    pub numeric_id: i32,
+    pub title: String,
+    pub body: String,
+    pub event_id: String,
+    pub starts_at: String,
+}
+
+/// Show a calendar reminder now. A click comes back with the event on macOS
+/// (bundled app), Android and iOS; elsewhere the in-app toast opens it. An
+/// `Err` is retryable: the caller must not mark the reminder delivered.
 pub async fn show_calendar_reminder(
     app: &AppHandle,
-    notification_id: i32,
-    title: &str,
-    body: &str,
-    event_id: &str,
-    occurrence: &str,
+    notification: &ReminderNotification,
 ) -> Result<ReminderDelivery, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let response =
+            crate::commands::mobile_notifications::show_calendar_reminder(app, notification)
+                .await?;
+        match mobile_delivery_outcome(&response) {
+            MailDeliveryOutcome::Suppressed(note)
+                if note.starts_with(reason::PERMISSION_DENIED) =>
+            {
+                Ok(ReminderDelivery::PermissionDenied)
+            }
+            MailDeliveryOutcome::Suppressed(note) => Err(note),
+            _ => Ok(ReminderDelivery::Shown),
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         use crate::utils::mac_notify::NativeDelivery;
-        let title = decode_html_entities(title);
+        let title = decode_html_entities(&notification.title);
         match crate::utils::mac_notify::deliver_calendar_reminder(
-            notification_id,
+            notification.numeric_id,
             &title,
-            body,
-            event_id,
-            occurrence,
+            &notification.body,
+            &notification.event_id,
+            &notification.starts_at,
         )
         .await?
         {
@@ -514,11 +537,49 @@ pub async fn show_calendar_reminder(
             NativeDelivery::NotBundled | NativeDelivery::Unavailable => {}
         }
     }
-    let _ = (event_id, occurrence);
-    show_notification_with_id(app, title, body, Some(notification_id))?;
-    // Known limit: on Linux the plugin cannot confirm that the notification
-    // daemon accepted it, so `Shown` there means dispatched, not displayed.
-    Ok(ReminderDelivery::Shown)
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        send_to_notification_daemon(&notification.title, &notification.body)
+            .await
+            .map(|()| ReminderDelivery::Shown)
+    }
+    // Windows, and an unbundled macOS build: dispatched, nothing confirms it.
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "linux")))]
+    {
+        show_notification_with_id(
+            app,
+            &notification.title,
+            &notification.body,
+            Some(notification.numeric_id),
+        )?;
+        Ok(ReminderDelivery::Shown)
+    }
+}
+
+/// The plugin sends in the background and drops the answer, so talk to the
+/// daemon here: the id it returns means it accepted the notification. Whether
+/// it draws it (do not disturb) is not reported.
+#[cfg(target_os = "linux")]
+async fn send_to_notification_daemon(title: &str, body: &str) -> Result<(), String> {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    // Some servers close a notification when the connection that sent it drops.
+    static OPEN: Mutex<VecDeque<notify_rust::NotificationHandle>> = Mutex::new(VecDeque::new());
+    let handle = notify_rust::Notification::new()
+        .summary(&decode_html_entities(title))
+        .body(&notification_body(&decode_html_entities(body)))
+        .auto_icon()
+        .show_async()
+        .await
+        .map_err(|error| reason_note(reason::DISPATCH_ERROR, error))?;
+    let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
+    open.push_back(handle);
+    if open.len() > 16 {
+        open.pop_front();
+    }
+    Ok(())
 }
 
 /// Show a notification for a new mail that navigates to `thread_id` when clicked.
@@ -558,6 +619,21 @@ pub async fn show_mail_notification(
     {
         // Handing the mail over can succeed while the mobile OS still shows nothing.
         // The answer says which of the two happened.
+        #[cfg(target_os = "android")]
+        let (reply, reply_target) = {
+            // Android replies are sent without the app's unlocked keys.
+            let profile = crate::utils::profile_dir(app)?;
+            let (reply, target) = crate::commands::notification_reply::announce_reply(
+                pool.inner(),
+                crate::commands::notification_reply::KeyHost::Headless(&profile),
+                event_id,
+                &mut 1,
+            )
+            .await;
+            (reply.as_android(), target)
+        };
+        #[cfg(not(target_os = "android"))]
+        let (reply, reply_target) = ("composer", None::<String>);
         let response = crate::commands::mobile_notifications::show_mobile_mail_notification(
             app,
             event_id,
@@ -568,6 +644,8 @@ pub async fn show_mail_notification(
             &preview,
             thread_id,
             sound,
+            reply,
+            reply_target.as_deref(),
         )
         .await?;
         return Ok(mobile_delivery_outcome(&response));
@@ -585,8 +663,14 @@ pub async fn show_mail_notification(
             use crate::utils::mac_notify::NativeDelivery;
             // Chosen now, from what the message is: text input only where a
             // direct reply is safe (see `notification_reply::banner_reply`).
-            let (reply, reply_target) =
-                crate::commands::notification_reply::banner_reply(pool.inner(), event_id).await;
+            let state = app.state::<crate::AppState>();
+            let (reply, reply_target) = crate::commands::notification_reply::announce_reply(
+                pool.inner(),
+                crate::commands::notification_reply::KeyHost::App(app, state.inner()),
+                event_id,
+                &mut 1,
+            )
+            .await;
             match crate::utils::mac_notify::deliver(
                 event_id,
                 &sender,

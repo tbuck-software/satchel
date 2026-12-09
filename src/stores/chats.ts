@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { reactive, ref } from 'vue';
 import {
   backendCommandsAvailable,
+  backendDiscardChatReplyDrafts,
   backendGetChatMeta,
   backendListThreads,
   backendSendChatMessage,
@@ -56,8 +57,47 @@ export const useChatsStore = defineStore('chats', () => {
     loaded.value = true;
   }
 
+  /** Unsent notification replies already put into a composer. */
+  const taken = new Map<string, Set<string>>();
+
   async function meta(threadId: string): Promise<ChatMeta> {
-    return backendGetChatMeta(threadId);
+    const next = await backendGetChatMeta(threadId);
+    const seen = taken.get(threadId) ?? new Set<string>();
+    const fresh = next.reply_drafts.filter((reply) => !seen.has(reply.id));
+    if (fresh.length) {
+      drafts.set(threadId, [drafts.get(threadId), ...fresh.map((reply) => reply.text)].filter(Boolean).join('\n'));
+      fresh.forEach((reply) => seen.add(reply.id));
+      taken.set(threadId, seen);
+    }
+    return next;
+  }
+
+  /** The replies the composer holds now. */
+  function takenIds(threadId: string): string[] {
+    return [...(taken.get(threadId) ?? [])];
+  }
+
+  /** The backend keeps a taken reply until it is sent or cleared. */
+  function discard(replyIds: string[]) {
+    // A failed discard only means the line is offered again after a restart.
+    if (replyIds.length) void backendDiscardChatReplyDrafts(replyIds).catch(() => {});
+  }
+
+  /** Clear what a successful send covered; a reply kept meanwhile stays. */
+  function settleSent(threadId: string, submitted: string, replyIds: string[]) {
+    const now = drafts.get(threadId);
+    if (now === submitted) drafts.delete(threadId);
+    else if (submitted && now?.startsWith(`${submitted}\n`)) drafts.set(threadId, now.slice(submitted.length + 1));
+    discard(replyIds);
+  }
+
+  function setDraft(threadId: string, text: string) {
+    if (text) {
+      drafts.set(threadId, text);
+      return;
+    }
+    drafts.delete(threadId);
+    discard(takenIds(threadId));
   }
 
   async function send(threadId: string, text: string, choices: ChatSendChoices): Promise<BackendSendMessageResult> {
@@ -82,5 +122,5 @@ export const useChatsStore = defineStore('chats', () => {
     await backendUnlockChatKey(keyId, passphrase);
   }
 
-  return { items, loaded, loading, loadFailed, drafts, load, meta, send, unlockKey, markRead };
+  return { items, loaded, loading, loadFailed, drafts, load, meta, send, unlockKey, markRead, setDraft, takenIds, settleSent };
 });

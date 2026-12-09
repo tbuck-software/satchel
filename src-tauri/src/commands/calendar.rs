@@ -13,6 +13,7 @@ pub use crate::db::calendar::{
 use crate::email::calendar::{
     build_invite_reply_ics, extract_ics_block, is_invitation_method, parse_invite,
 };
+use crate::sync::calendar_reminders::{after_write, nudge, reconcile};
 use crate::sync::outbox::build_send_action;
 use crate::AppState;
 
@@ -219,43 +220,107 @@ pub async fn list_calendar_sources(
 
 #[tauri::command]
 pub async fn create_calendar_event(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, SqlitePool>,
     input: CalendarEventInput,
 ) -> CommandResult<CalendarEventDto> {
-    satchel_core::calendar::save_event(
+    after_write(
         pool.inner(),
-        &state.queue,
-        satchel_core::calendar::EventInput {
-            id: input.id,
-            expected_updated_at: input.expected_updated_at,
-            account_id: input.account_id,
-            title: input.title,
-            description: input.description,
-            location: input.location,
-            starts_at: input.starts_at,
-            ends_at: input.ends_at,
-            all_day: input.all_day,
-            attendees: input.attendees,
-            send_invites: input.send_invites,
-            scope: input.scope,
-            reminders: input.reminders,
-            recurrence: input.recurrence,
-            time_zone: input.time_zone,
-        },
+        &app,
+        satchel_core::calendar::save_event(
+            pool.inner(),
+            &state.queue,
+            satchel_core::calendar::EventInput {
+                id: input.id,
+                expected_updated_at: input.expected_updated_at,
+                account_id: input.account_id,
+                title: input.title,
+                description: input.description,
+                location: input.location,
+                starts_at: input.starts_at,
+                ends_at: input.ends_at,
+                all_day: input.all_day,
+                attendees: input.attendees,
+                send_invites: input.send_invites,
+                scope: input.scope,
+                reminders: input.reminders,
+                recurrence: input.recurrence,
+                time_zone: input.time_zone,
+            },
+        ),
     )
     .await
     .map_err(Into::into)
 }
 
+/// Reminders a new event of the account can carry, by where it will be saved.
+#[tauri::command]
+pub async fn calendar_reminder_limit(
+    pool: tauri::State<'_, SqlitePool>,
+    account_id: String,
+) -> CommandResult<u32> {
+    satchel_core::calendar::new_event_reminder_limit(pool.inner(), &account_id)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn delete_calendar_event(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pool: tauri::State<'_, SqlitePool>,
     id: String,
     scope: Option<satchel_core::calendar::RecurrenceScope>,
 ) -> CommandResult<()> {
-    satchel_core::calendar::delete_event(pool.inner(), &state.queue, &id, scope)
+    after_write(
+        pool.inner(),
+        &app,
+        satchel_core::calendar::delete_event(pool.inner(), &state.queue, &id, scope),
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Titles of series changes undone in the background, each reported once.
+#[tauri::command]
+pub async fn take_calendar_split_notices(
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<Vec<String>> {
+    satchel_core::calendar::split::take_reverted(pool.inner())
+        .await
+        .map_err(Into::into)
+}
+
+/// Unfinished series changes, with what was last seen of both halves.
+#[tauri::command]
+pub async fn list_calendar_series_splits(
+    pool: tauri::State<'_, SqlitePool>,
+    include_dismissed: bool,
+) -> CommandResult<Vec<satchel_core::calendar::split::SeriesSplitStatus>> {
+    satchel_core::calendar::split::unfinished(pool.inner(), include_dismissed)
+        .await
+        .map_err(Into::into)
+}
+
+/// Stop retrying a series change and release its series.
+#[tauri::command]
+pub async fn stop_calendar_series_split(
+    pool: tauri::State<'_, SqlitePool>,
+    id: String,
+) -> CommandResult<()> {
+    satchel_core::calendar::split::stop(pool.inner(), &id)
+        .await
+        .map_err(Into::into)
+}
+
+/// Hide a stopped series change.
+#[tauri::command]
+pub async fn dismiss_calendar_series_split(
+    pool: tauri::State<'_, SqlitePool>,
+    id: String,
+) -> CommandResult<()> {
+    satchel_core::calendar::split::dismiss(pool.inner(), &id)
         .await
         .map_err(Into::into)
 }
@@ -263,13 +328,18 @@ pub async fn delete_calendar_event(
 /// Answer an invitation of a provider calendar (Google) as the account itself.
 #[tauri::command]
 pub async fn respond_to_calendar_event(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     id: String,
     response: String,
 ) -> CommandResult<CalendarEventDto> {
-    satchel_core::calendar::respond_to_event(pool.inner(), &id, &response)
-        .await
-        .map_err(Into::into)
+    after_write(
+        pool.inner(),
+        &app,
+        satchel_core::calendar::respond_to_event(pool.inner(), &id, &response),
+    )
+    .await
+    .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -278,7 +348,9 @@ pub async fn respond_to_invite(
     pool: tauri::State<'_, SqlitePool>,
     input: InviteResponse,
 ) -> CommandResult<()> {
-    queue_invite_response(state.inner(), pool.inner(), input).await
+    queue_invite_response(state.inner(), pool.inner(), input)
+        .await
+        .inspect(|_| nudge())
 }
 
 /// Persist one logical RSVP for background delivery. The deterministic queue
@@ -445,15 +517,19 @@ pub struct GoogleCalendarSyncSummary {
 /// accounts' calendars.
 #[tauri::command]
 pub async fn sync_google_calendar(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     account_id: Option<String>,
 ) -> CommandResult<GoogleCalendarSyncSummary> {
-    sync_google_calendar_with(pool.inner(), account_id.as_deref(), |pool, account_id| {
-        Box::pin(crate::providers::google_calendar::sync_account(
-            pool, account_id,
-        ))
-    })
-    .await
+    let summary =
+        sync_google_calendar_with(pool.inner(), account_id.as_deref(), |pool, account_id| {
+            Box::pin(crate::providers::google_calendar::sync_account(
+                pool, account_id,
+            ))
+        })
+        .await;
+    reconcile(pool.inner(), &app).await;
+    summary
 }
 
 /// Mirror the calendars of every active Outlook account (or one account)
@@ -461,13 +537,14 @@ pub async fn sync_google_calendar(
 /// cost no request; their prompt lives in the calendar settings.
 #[tauri::command]
 pub async fn sync_outlook_calendar(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     account_id: Option<String>,
 ) -> CommandResult<GoogleCalendarSyncSummary> {
     let accounts = AccountRepository::new(pool.inner())
         .list_active_outlook_calendar_accounts(account_id.as_deref())
         .await?;
-    Ok(sync_calendar_accounts(
+    let summary = sync_calendar_accounts(
         pool.inner(),
         accounts,
         "backend.errors.outlookCalendarSyncFailed",
@@ -477,7 +554,9 @@ pub async fn sync_outlook_calendar(
             ))
         },
     )
-    .await)
+    .await;
+    reconcile(pool.inner(), &app).await;
+    Ok(summary)
 }
 
 type CalendarSyncFuture<'a> = Pin<Box<dyn Future<Output = Result<usize, String>> + Send + 'a>>;

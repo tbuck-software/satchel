@@ -58,6 +58,8 @@ import { useToast } from '@/composables/useToast';
 import { useReaderSelectAll } from '@/composables/useReaderSelectAll';
 import { useReaderFind } from '@/composables/useReaderFind';
 import ThreadFindBar from '@/components/mail/ThreadFindBar.vue';
+import { FIND_AUTO_DOWNLOAD_MAX_BYTES, findTextOf, isTextMime } from '@/utils/attachmentText';
+import { shownAttachments } from '@/utils/messageAttachments';
 import { refreshToastClearance } from '@/composables/useToastClearance';
 import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
@@ -323,6 +325,15 @@ async function revealForFind(messageId: string) {
   for (const details of element.querySelectorAll<HTMLDetailsElement>('details.quote-part')) details.open = true;
 }
 
+async function attachmentText(id: string, generation: number | null, download: boolean): Promise<string | null> {
+  const data = download
+    ? await attachmentActions.downloadAttachment(id)
+    : await attachmentActions.downloadAttachmentWithin(id, FIND_AUTO_DOWNLOAD_MAX_BYTES);
+  return findTextOf(data, generation, () => {
+    if (props.threadId) void messagesStore.refreshThread(props.threadId);
+  });
+}
+
 // Counted in the messages' own text, so folded and not yet mounted ones count too.
 const find = useReaderFind(readingColumn, {
   async messages() {
@@ -335,12 +346,29 @@ const find = useReaderFind(readingColumn, {
         // A body that will not load is searched as far as it got.
       }
     }
-    return loaded.map((message) => ({ id: message.id, html: message.bodyHtml, text: message.bodyText ?? '' }));
+    // Folded messages have not listed their files yet.
+    return (await messagesStore.withListedAttachments(loaded)).map((message) => ({
+      id: message.id,
+      html: message.bodyHtml,
+      text: message.bodyText ?? '',
+      attachments: shownAttachments(message).map((attachment) => {
+        const generation = message.remoteUidValidity ?? null;
+        return {
+          id: attachment.id,
+          name: attachment.filename,
+          generation,
+          read: isTextMime(attachment.contentType)
+            ? (download: boolean) => attachmentText(attachment.id, generation, download)
+            : undefined,
+        };
+      }),
+    }));
   },
   reveal: revealForFind,
 });
 watch(
-  () => messages.value.map((message) => `${message.id}:${message.bodyLoaded}`).join('|'),
+  () => messages.value.map((message) =>
+    `${message.id}:${message.remoteUidValidity}:${message.bodyLoaded}:${message.attachments.length}`).join('|'),
   () => find.refreshSource(),
 );
 const findBar = ref<InstanceType<typeof ThreadFindBar> | null>(null);
@@ -368,6 +396,8 @@ function closeFind(): boolean {
   dismissFind();
   return true;
 }
+// Back closes the bar before it leaves the conversation.
+onBeforeUnmount(ui.registerBackNavigation({ isOpen: () => find.isOpen.value, dismiss: dismissFind }));
 const replyFootHeight = ref(0);
 let replyFootObserver: ResizeObserver | null = null;
 
@@ -732,6 +762,7 @@ const selectionCount = computed(() => threadsStore.selectedThreadIds?.length ?? 
 const showSelectionSummary = computed(() => selectionCount.value > 1 && !ui.isMobile);
 // The reader is hidden under a multi-selection, and another thread has other text: the search ends.
 watch([showSelectionSummary, () => props.threadId], () => find.close());
+watch(() => props.threadId, () => find.forgetFiles());
 const actionUnread = computed(() => actionIds.value.some(id => (threadsStore.find(id)?.unreadCount ?? 0) > 0));
 const actionPinned = computed(() => actionIds.value.every(id => threadsStore.find(id)?.isStarred));
 /** Done on mail that is done already does nothing; the toolbar offers the way back instead. */
@@ -1218,6 +1249,10 @@ function showEntireThread() {
         :count="find.count.value"
         :index="find.index.value"
         :capped="find.capped.value"
+        :attachment-name="find.attachmentName.value"
+        :larger-waiting="find.largerWaiting.value"
+        :larger-pending="find.largerPending.value"
+        @search-larger="find.searchLarger"
         @next="find.next"
         @prev="find.prev"
         @close="dismissFind"

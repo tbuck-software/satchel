@@ -6362,6 +6362,7 @@ dependencies = [
  "mdns-sd",
  "msg_parser",
  "ndk-context",
+ "notify-rust",
  "objc2",
  "objc2-app-kit",
  "objc2-contacts",
@@ -6507,16 +6508,6 @@ name = "satchel-plugin-github-integration"
 version = "0.1.0"
 dependencies = [
  "satchel-plugin-sdk",
- "wit-bindgen 0.53.1",
-]
-
-[[package]]
-name = "satchel-plugin-pgp"
-version = "0.1.0"
-dependencies = [
- "satchel-plugin-sdk",
- "serde",
- "serde_json",
  "wit-bindgen 0.53.1",
 ]
 

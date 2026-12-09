@@ -48,6 +48,19 @@ import {
 import type { Account, Message, Thread } from '@/types/mail';
 import type { BackendContact } from '@/types/contacts';
 import { createContactCardHandlers } from './mockContactCards';
+import type { BackendLocalCertificate } from './certificatePins';
+import {
+  mockAdoptCertificatePins,
+  mockConnectAccount,
+  mockDiscardCertificateSetup,
+  mockDiscoverAccount,
+  mockHandshake,
+  mockListCertificatePins,
+  mockMailServers,
+  mockRemoveCertificatePin,
+  mockTrustLocalCertificate,
+  mockUndoCertificatePin,
+} from './mockCertificates';
 import type { BackendDraft, BackendSignature, BackendResolvedSignature } from '@/types/composer';
 import type { BackendMessage, BackendMessageBody, BackendUnsubscribeMail } from '@/types/messages';
 import type { BackendCalendarEvent, BackendCalendarInvite, BackendCalendarSource } from '@/types/calendar';
@@ -56,6 +69,7 @@ import type { BackendOutboxItem } from '@/types/outbox';
 import type { BackendTopic, BackendTopicTimelineItem } from '@/types/topics';
 import { matchesWorkflowFilter, type WorkflowFilter, type WorkflowState } from '@/types/workflow';
 import { classifySmartBucket } from '@/utils/threadList';
+import { checkFeedAddress, feedOrigin, type FeedAddress } from '@/utils/feedAddress';
 
 export function backendCommandsAvailable(): boolean {
   return true;
@@ -229,7 +243,7 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
     const owner = accounts.find(account => account.id === accountId)!;
     const from = { name: sender, email: `${sender.toLowerCase()}@example.net` };
     threads.push({ ...template, id, accountId, subject, priority: 0, messageCount: 1, senderKnown: true, hasAttachments: false,
-      snippet: 'A quiet weekend, with time to catch up.', tags: [], dueDate: undefined,
+      snippet: 'A quiet weekend, with time to catch up.', dueDate: undefined,
       participants: [from, { name: 'Tom', email: owner.email }],
       lastMessageAt: new Date(Date.now() - (index + 1) * 3600_000).toISOString(),
       lastMessageAtMs: Date.now() - (index + 1) * 3600_000,
@@ -450,7 +464,6 @@ function seedMeasurementThreads() {
       workflowState: 'inbox',
       priority: 1,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
   }
   const extraCount = searchNumber('mockExtraThreads', 20_000);
@@ -486,7 +499,6 @@ function seedMeasurementThreads() {
       senderKnown: true,
       priority: 1,
       mailboxNames: ['INBOX'],
-      tags: [],
     });
   }
 }
@@ -679,6 +691,8 @@ interface MockFeedState {
   notify: boolean;
   deliver_to_inbox: boolean;
   paused: boolean;
+  /** The origin allowed on the local network, as `accounts.feed_local_origin`. */
+  local_origin: string | null;
   last_sync_at: string | null;
   last_sync_error: string | null;
   taken: number;
@@ -690,20 +704,27 @@ const FEED_ARTICLES = [
 ];
 
 function feedHost(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+  try { return new URL(url).hostname; } catch { return url; }
 }
 
-/** The public http(s) check `validate_feed_url` makes before anything is fetched. */
-function feedTargetAllowed(raw: string): boolean {
-  try {
-    const url = new URL(raw);
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    const host = url.hostname;
-    return !(host === 'localhost' || host.endsWith('.local')
-      || /^(127|10)\./.test(host) || host.startsWith('192.168.') || host.startsWith('169.254.')
-      || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '[::1]');
-  } catch {
-    return false;
+/** Where a fetch ends up. A `.local` name stands for one that resolves locally. */
+function feedNetwork(url: string): FeedAddress {
+  const address = checkFeedAddress(url);
+  return address === 'public' && feedHost(url).replace(/\.$/, '').endsWith('.local') ? 'local' : address;
+}
+
+/** The permission a confirmation gives for `url`: none unless it names its origin. */
+function mockConfirmedOrigin(url: string, confirmed: string | null | undefined): string | null {
+  const origin = feedOrigin(url);
+  return origin === confirmed ? origin : null;
+}
+
+/** The errors of one fetch of `url`, with the local origin the feed is allowed to read. */
+function mockCheckFeedFetch(url: string, localOrigin: string | null): void {
+  const network = feedNetwork(url);
+  if (network === 'rejected') throw new Error('backend.errors.feedTargetRejected');
+  if (network === 'local' && (localOrigin === null || localOrigin !== feedOrigin(url))) {
+    throw new Error('backend.errors.feedLocalNetworkRequired');
   }
 }
 
@@ -727,7 +748,7 @@ function mockIngestFeedItem(accountId: string, index: number): boolean {
     snippet: `${title}: the short version.`, lastMessageAt: when, sortDate: when,
     lastMessageAtMs: Date.parse(when), messageCount: 1, unreadCount: 1, hasAttachments: false,
     workflowState: 'inbox', priority: 0,
-    mailboxNames: ['Feed'], tags: [], category: 'updates',
+    mailboxNames: ['Feed'], category: 'updates',
   });
   messages[threadId] = [{
     id: `m-${threadId}`, threadId, from: author, to: [], subject: title,
@@ -752,6 +773,12 @@ function mockPollFeed(accountId: string): number {
   const account = feedAccount(accountId);
   if (!state || !account) throw new Error('rss source not found');
   state.last_sync_at = new Date().toISOString();
+  try {
+    mockCheckFeedFetch(account.email, state.local_origin);
+  } catch (error) {
+    state.last_sync_error = (error as Error).message;
+    throw error;
+  }
   if (feedHost(account.email).includes('broken')) {
     const failure = JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } });
     state.last_sync_error = failure;
@@ -768,14 +795,16 @@ function sourceDto(account: Account): BackendSource {
     id: account.id, display_name: account.displayName, identity: account.email, kind: account.kind,
     provider: account.provider, color: account.color, poll_minutes: state.poll_minutes, notify: state.notify,
     deliver_to_inbox: state.deliver_to_inbox, paused: state.paused, last_sync_at: state.last_sync_at,
+    allow_local_network: state.local_origin !== null && state.local_origin === feedOrigin(account.email),
     last_sync_error: state.last_sync_error, last_sync_error_at: state.last_sync_error ? state.last_sync_at : null,
     unread_count: own.filter((thread) => ['inbox', 'todo'].includes(thread.workflowState) && thread.unreadCount > 0).length,
     item_count: own.length,
   };
 }
 
-function mockFeedPreview(url: string): BackendFeedPreview {
-  if (!feedTargetAllowed(url)) throw new Error('backend.errors.feedTargetRejected');
+function mockFeedPreview(url: string, confirmed: string | null): BackendFeedPreview {
+  const origin = mockConfirmedOrigin(url, confirmed);
+  mockCheckFeedFetch(url, origin);
   const host = feedHost(url);
   if (host.includes('broken')) throw new Error(JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } }));
   if (host.includes('nofeed')) throw new Error('backend.errors.feedNotAFeed');
@@ -783,6 +812,7 @@ function mockFeedPreview(url: string): BackendFeedPreview {
   return {
     feed_url: isFeed ? url : `${new URL(url).origin}/feed.xml`,
     title: `${host} blog`,
+    local_network_origin: feedNetwork(url) === 'local' ? origin : null,
     items: (host.includes('quiet') ? [] : FEED_ARTICLES.slice(0, 5)).map((title, index) => ({
       title, url: `${new URL(url).origin}/posts/${index + 1}`,
       published: new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString(),
@@ -805,6 +835,11 @@ const senderPreferences = new Map<string, { category: string | null; isPriority:
  * Every image attachment in the demo mailbox thumbnails from it, so it has to
  * read as a screenshot; a flat swatch made the card look broken.
  */
+/** Contents of the mock's text files, by attachment id (ASCII, for `btoa`). */
+const MOCK_FILE_TEXT: Record<string, string> = {
+  'a-1': 'POST /oauth/token 401\ninvalid_grant: refresh token rotated\nretry scheduled\n',
+};
+
 const MOCK_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAVAAAADQBAMAAACjASSGAAAAKlBMVEX////09vjs7/P94uDe4ufc4efW2+H0v0+qsbphxVQX' +
   'cH/sal7WRUE0OkLa/vY3AAACuElEQVR42u2dMU5bQRCGx46xiCUk06PIMhfgBMgFB6AJDc2rnDYlJUegdvUaGtJwAAofIQdI' +
@@ -870,7 +905,6 @@ function threadDto(thread: Thread) {
     draft_snippet: thread.draftSnippet ?? (threadDrafts(thread.id).at(-1)?.bodyText.slice(0, 180) || null),
     priority: thread.priority,
     board_position: thread.boardPosition ?? null,
-    tags: thread.tags ?? [],
     assignee: thread.assignee ?? null,
     shared_with: thread.sharedWith ?? [],
     participants: JSON.stringify(thread.participants),
@@ -910,6 +944,8 @@ function accountDto(account: Account) {
     last_sync_error_at: account.lastSyncErrorAt ?? null,
     sync_progress_json: account.syncProgressJson ?? null,
     avatar: account.avatar ?? null,
+    oauth_scopes: oauthScopes.get(account.id) ?? null,
+    dismissed_permissions: dismissedPermissions.get(account.id) ?? [],
   };
 }
 
@@ -1383,10 +1419,10 @@ function mockReminders(reminders: number[] | null | undefined): string | undefin
 /** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
 const mockDelegatedEvents = new Set<string>();
 
-/** "This and following" exists for local calendars only (ADR 0027). */
+/** A series master row stands for the whole series, as in the backend. */
 function assertMockScope(event: BackendCalendarEvent, scope: MockScope) {
-  if (scope === 'following' && event.source !== 'local') {
-    throw new Error('backend.errors.calendarFollowingRemoteUnsupported');
+  if (event.recurrence_instance === 2 && scope !== 'all') {
+    throw new Error('backend.errors.calendarOccurrenceInvalid');
   }
 }
 
@@ -1415,6 +1451,13 @@ function mockEndFor(start: Date, durationMs: number, allDay: boolean): Date {
   return end;
 }
 
+/** Graph keeps one reminder per event; more are refused, not cut. */
+function assertMockReminderLimit(outlook: boolean, json: string | undefined) {
+  if (outlook && json !== undefined && (JSON.parse(json) as number[]).length > 1) {
+    throw new Error('backend.errors.calendarReminderOutlookLimit');
+  }
+}
+
 function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   const title = input.title.trim();
   if (!title) throw new Error('backend.errors.calendarTitleRequired');
@@ -1432,6 +1475,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
     const scope = input.scope ?? 'this';
     assertMockScope(existing, scope);
     assertMockWritable(existing);
+    assertMockReminderLimit(existing.source === 'outlook', reminders);
     // As the backend: guests of a provider event are not changed from this form.
     if ((existing.source === 'google' || existing.source === 'outlook')
       && JSON.stringify(normalizedGuests(JSON.parse(existing.attendees_json) as string[]))
@@ -1463,6 +1507,7 @@ function saveMockCalendarEvent(input: MockEventInput): BackendCalendarEvent {
   }
   const outlookCalendar = calendarSources.find((source) => source.source === 'outlook'
     && source.account_id === input.account_id);
+  assertMockReminderLimit(Boolean(outlookCalendar), reminders);
   const googleSource = !outlookCalendar
     ? calendarSources.find((source) => source.source === 'google' && source.account_id === input.account_id)
     : undefined;
@@ -1527,7 +1572,26 @@ const googleContactsWriteScope = 'https://www.googleapis.com/auth/contacts';
 const googleRulesScope = 'https://www.googleapis.com/auth/gmail.settings.basic';
 const outlookRulesScope = 'https://graph.microsoft.com/MailboxSettings.ReadWrite';
 const oauthScopes = new Map<string, string[]>();
-const oauthFlows = new Map<string, { accountId: string; scopes: string[] }>();
+const oauthFlows = new Map<string, { accountId: string; scopes: string[]; offered: string[] }>();
+/** Flows a newer attempt for the same account replaced. */
+const supersededFlows = new Set<string>();
+/** The setup wizard's optional consents, kept until acknowledged (`finish_permission_step`). */
+const permissionSteps = new Map<string, { state: string; account_id: string; selected: string[]; offered: string[] }>();
+const dismissedPermissions = new Map<string, string[]>();
+const googleContactsReadScope = 'https://www.googleapis.com/auth/contacts.readonly';
+const googlePurposeScopes: Record<string, string[]> = {
+  contacts: [googleContactsReadScope],
+  contacts_write: [googleContactsReadScope, googleContactsWriteScope],
+  calendar: [googleCalendarReadScope],
+  calendar_write: [googleCalendarReadScope, googleCalendarWriteScope],
+  rules: [googleRulesScope],
+};
+const outlookPurposeScopes: Record<string, string[]> = {
+  contacts_write: [outlookContactsWriteScope],
+  calendar: [outlookCalendarScope],
+  calendar_write: [outlookCalendarScope],
+  rules: [outlookRulesScope],
+};
 function defaultScopes(accountId: string): string[] {
   const account = accounts.find((item) => item.id === accountId);
   return account?.provider === 'outlook' ? outlookMailScopes : [googleMailScope];
@@ -1560,11 +1624,29 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
       threads.push({
         id: `th-folder-${account.id}-${name}`, accountId: account.id, subject: name, participants: [],
         snippet: '', lastMessageAt: new Date(0).toISOString(), lastMessageAtMs: 0, messageCount: 1,
-        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name], tags: [],
+        unreadCount: 0, hasAttachments: false, workflowState: 'done', priority: 1, mailboxNames: [name],
       });
     }
   }
 }
+
+/* `?mockSeriesSplit` shows a series change that could not be confirmed. */
+const mockSeriesSplits =
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockSeriesSplit')
+    ? [
+        {
+          id: 'split-1',
+          title: 'Design review',
+          progress: 'attention',
+          original: 'cut_elsewhere',
+          continuation: 'present',
+          original_seen_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          continuation_seen_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          calendar: 'Work',
+          split_at: '2026-12-16T09:00:00Z',
+        },
+      ]
+    : [];
 
 /*
  * `?mockGoogleCalendar` adds a Google account signed in for calendar
@@ -1936,26 +2018,38 @@ const handlers: Record<string, Handler> = {
   },
   oauth_status: (payload) => oauthStatus(String(payload.accountId)),
   start_oauth_flow: (payload) => {
-    const input = payload.input as { account_id: string; purpose?: string | null };
+    const input = payload.input as {
+      account_id: string; purpose?: string | null; purposes?: string[] | null; offered?: string[] | null;
+      wizard_step?: boolean | null;
+    };
     const scopes = [...(oauthScopes.get(input.account_id) ?? defaultScopes(input.account_id))];
     const outlook = accounts.find((account) => account.id === input.account_id)?.provider === 'outlook';
-    // Outlook's sign-in already covers contacts; the real command refuses it.
-    if (outlook && input.purpose === 'contacts') throw new Error('backend.errors.oauthConfigurationInvalid');
-    // Outlook's calendar grant is read and write at once; only Google splits them.
-    if (outlook && input.purpose === 'calendar_write') throw new Error('backend.errors.oauthConfigurationInvalid');
-    const optional = input.purpose === 'calendar'
-      ? (outlook ? outlookCalendarScope : googleCalendarReadScope)
-      : input.purpose === 'calendar_write' ? googleCalendarWriteScope
-      : input.purpose === 'contacts' ? 'https://www.googleapis.com/auth/contacts.readonly'
-        : input.purpose === 'contacts_write' ? (outlook ? outlookContactsWriteScope : googleContactsWriteScope)
-        : input.purpose === 'rules' ? (outlook ? outlookRulesScope : googleRulesScope) : null;
-    if (optional && !scopes.includes(optional)) scopes.push(optional);
-    // Google's write consent also keeps the read grant the mirror needs.
-    if (!outlook && input.purpose === 'calendar_write' && !scopes.includes(googleCalendarReadScope)) {
-      scopes.push(googleCalendarReadScope);
+    const set = input.purposes ?? [];
+    const wanted = input.purpose ? [input.purpose, ...set] : set;
+    // `requested_purposes`: Outlook's sign-in reads contacts already, and a set takes no required purpose.
+    if ((outlook && wanted.includes('contacts')) || (set.length && input.purpose && input.purpose !== 'mail')) {
+      throw new Error('backend.errors.oauthConfigurationInvalid');
+    }
+    // `?mockDeclinePermission=rules` unticks that box on the provider's consent screen.
+    const declined = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search)
+      .get('mockDeclinePermission')?.split(',') ?? [];
+    for (const purpose of wanted.filter((entry) => !set.length || !declined.includes(entry))) {
+      for (const scope of (outlook ? outlookPurposeScopes : googlePurposeScopes)[purpose] ?? []) {
+        if (!scopes.includes(scope)) scopes.push(scope);
+      }
     }
     const state = `flow-${oauthFlows.size + 1}`;
-    oauthFlows.set(state, { accountId: input.account_id, scopes });
+    const offered = set.length ? [...new Set([...(input.offered ?? []), ...set])] : [];
+    // A newer attempt replaces the open ones of its account, and their wizard step.
+    for (const [older, flow] of oauthFlows) {
+      if (flow.accountId !== input.account_id) continue;
+      supersededFlows.add(older);
+      permissionSteps.delete(older);
+    }
+    oauthFlows.set(state, { accountId: input.account_id, scopes, offered });
+    if (input.wizard_step && set.length) {
+      permissionSteps.set(state, { state, account_id: input.account_id, selected: [...set], offered });
+    }
     return { state, authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
       expires_at: new Date(Date.now() + 900_000).toISOString(), browser_opened: true, browser_error: null };
   },
@@ -1963,7 +2057,14 @@ const handlers: Record<string, Handler> = {
     const input = payload.input as { state: string };
     const flow = oauthFlows.get(input.state);
     if (!flow) return { status: 'failed', result: null, error: 'backend.errors.oauthFlowNotFound' };
+    if (supersededFlows.has(input.state)) {
+      return { status: 'failed', result: null, error: 'backend.errors.oauthFlowSuperseded' };
+    }
     oauthScopes.set(flow.accountId, flow.scopes);
+    const provider = accounts.find((account) => account.id === flow.accountId)?.provider;
+    const needed = provider === 'outlook' ? outlookPurposeScopes : googlePurposeScopes;
+    const left = flow.offered.filter((purpose) => !needed[purpose]?.every((scope) => flow.scopes.includes(scope)));
+    dismissedPermissions.set(flow.accountId, [...new Set([...(dismissedPermissions.get(flow.accountId) ?? []), ...left])]);
     mockResumeApiRules(flow.accountId);
     return { status: 'completed', result: oauthStatus(flow.accountId), error: null };
   },
@@ -2069,6 +2170,45 @@ const handlers: Record<string, Handler> = {
   acknowledge_app_update_flush: () => null,
   /* --- accounts ------------------------------------------------------- */
   list_accounts: () => accounts.map(accountDto),
+  add_account: ({ input }) => {
+    const next = input as {
+      display_name: string; label: string | null; email: string; provider: Account['provider'];
+      config?: Record<string, unknown>; setup_id?: string | null;
+    };
+    const account: Account = {
+      id: nextId('acc'), displayName: next.label ?? next.display_name, label: next.label,
+      senderName: next.display_name, email: next.email, provider: next.provider, kind: 'email', color: '#4cd68a',
+    };
+    accounts.push(account);
+    mockAdoptCertificatePins(next.setup_id, account.id, mockMailServers(next.config ?? {}));
+    return accountDto(account);
+  },
+  deactivate_account: ({ accountId }) => {
+    const index = accounts.findIndex((account) => account.id === accountId);
+    if (index >= 0) accounts.splice(index, 1);
+  },
+  dismiss_permission_hint: ({ accountId, purposes }) => {
+    const id = String(accountId);
+    if (!accounts.some((account) => account.id === id)) throw new Error('backend.errors.accountNotFound');
+    dismissedPermissions.set(id, [...new Set([...(dismissedPermissions.get(id) ?? []), ...(purposes as string[])])]);
+  },
+  // The mock completes a flow on its first poll, so none is ever left open.
+  list_open_oauth_flows: () => [],
+  pending_permission_step: () => [...permissionSteps.values()].at(-1) ?? null,
+  finish_permission_step: (payload) => {
+    const step = permissionSteps.get(String(payload.state));
+    if (step && step.account_id === payload.accountId) permissionSteps.delete(step.state);
+  },
+  discover_account: ({ input }) => mockDiscoverAccount(input as Parameters<typeof mockDiscoverAccount>[0]),
+  upsert_signature: ({ input }) => {
+    const next = input as Omit<BackendSignature, 'id' | 'assets' | 'is_default'> & { id: string | null; is_default: boolean };
+    const signature: BackendSignature = { ...next, id: next.id ?? nextId('sig'), assets: [],
+      is_default: next.is_default ? 1 : 0, created_at: '', updated_at: '' };
+    const index = signatures.findIndex((item) => item.id === signature.id);
+    if (index >= 0) signatures[index] = signature;
+    else signatures.push(signature);
+    return signature;
+  },
   // Like the Rust query: removed accounts take their quota with them.
   list_account_quotas: () => accounts.flatMap(account => {
     const quota = quotas.get(account.id);
@@ -2130,12 +2270,29 @@ const handlers: Record<string, Handler> = {
   },
   get_account_connection_security: ({ accountId }) => {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
-    return { incoming: connectionSecurity[String(accountId)]?.incoming ?? null, smtp: connectionSecurity[String(accountId)]?.smtp ?? null };
+    return {
+      incoming: connectionSecurity[String(accountId)]?.incoming ?? null,
+      smtp: connectionSecurity[String(accountId)]?.smtp ?? null,
+      incoming_plaintext: false,
+      smtp_plaintext: false,
+    };
   },
   update_account_connection_security: ({ accountId, incoming, smtp }) => {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    try {
+      mockConnectAccount(String(accountId));
+    } catch (refusal) {
+      throw { key: 'backend.errors.connectionSecurityCheckFailed', params: { reason: JSON.stringify(refusal) } };
+    }
     connectionSecurity[String(accountId)] = { incoming: (incoming as string | null) ?? null, smtp: (smtp as string | null) ?? null };
     return undefined;
+  },
+  test_imap_connection: ({ input: raw }) => {
+    const input = raw as { config: Record<string, unknown>; setup_id?: string | null };
+    for (const server of mockMailServers(input.config)) {
+      mockHandshake(input.setup_id ? `setup:${input.setup_id}` : null, server);
+    }
+    return { ok: true, folders: 3, folder_sample: ['INBOX', 'Sent', 'Archive'] };
   },
   // Keyed by kind (and "pop3"), like `capabilities_for`: feeds read and triage locally only.
   get_source_capabilities: () => {
@@ -2194,8 +2351,11 @@ const handlers: Record<string, Handler> = {
       recipients_changed: !sameSet(baseline, recipients),
       first_reply: firstReply,
       encryption_downgrade: chat.encryptedBefore && !chat.encrypted,
+      reply_drafts: [],
     };
   },
+  // The mock has no notifications to reply from, so nothing is ever kept.
+  discard_chat_reply_drafts: () => undefined,
   send_chat_message: (payload) => {
     const scope = input(payload) as { thread_id: string; text: string; allow_unsigned?: boolean;
       expected_recipients: string[]; confirm_recipients?: boolean; allow_plaintext?: boolean };
@@ -2604,9 +2764,18 @@ const handlers: Record<string, Handler> = {
     return {
       filename,
       mime_type: attachment?.contentType ?? 'application/octet-stream',
-      data_base64: isImage ? MOCK_PNG_BASE64 : attachment?.contentType === 'application/pdf' ? MOCK_PDF_BASE64 : btoa(filename),
+      data_base64: isImage ? MOCK_PNG_BASE64 : attachment?.contentType === 'application/pdf' ? MOCK_PDF_BASE64 : btoa(MOCK_FILE_TEXT[id] ?? filename),
       cached_path: null,
     };
+  },
+  // The mock keeps nothing local, so every file counts as a download.
+  download_attachment_within: (payload) => {
+    const id = (input(payload).attachment_id as string | undefined) ?? '';
+    const size = Object.values(messages).flat().flatMap((message) => message.attachments)
+      .find((entry) => entry.id === id)?.size;
+    return size === undefined || size > (payload.maxRemoteBytes as number)
+      ? null
+      : handlers.download_attachment!(payload);
   },
   export_message: () => null,
   get_message_source: (payload) => {
@@ -2633,28 +2802,30 @@ const handlers: Record<string, Handler> = {
     const accountId = String(request.account_id);
     const account = accounts.find(account => account.id === accountId);
     if (!account) throw new Error('account not found');
-    if (!['gmail', 'outlook'].includes(account.provider)) return [];
+    if (!['gmail', 'outlook'].includes(account.provider)) return { hits: [], unsupported: [] };
     const query = String(request.query ?? '').trim();
     // Eligibility comes first, as in the backend: no request, so no failure either.
-    const remote = planMockRemoteSearch(planMockSearch(query), {
+    const { plan, unsupported } = planMockRemoteSearch(planMockSearch(query), {
       accountText: `${account.email} ${account.displayName ?? ''} ${account.label ?? ''}`.toLowerCase(),
       provider: account.provider as 'gmail' | 'outlook',
       workflowLabels: account.provider === 'gmail' && !localOnlyWorkflowAccounts.has(account.id),
     });
-    if (!remote || planIsEmpty(remote)) return [];
+    if (!plan || planIsEmpty(plan)) return { hits: [], unsupported };
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockServerSearchFailure') === accountId) {
       throw new Error('network is unreachable');
     }
-    const plan = remote;
     const local = handlers.search_message_hits!({ input: { query: String(request.query ?? '').trim(), account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
     const known = new Set(local.hits.map(hit => hit.id));
-    return serverMessages.filter(entry => entry.accountId === accountId
+    const hits = serverMessages.filter(entry => entry.accountId === accountId
       && !known.has(entry.message.id)
       && matchesMockSearch(plan, mockSearchContext(entry.message, entry.thread))).map(({ remoteId, message }) => ({
       remote_id: remoteId, subject: message.subject, snippet: message.bodyText,
       from: message.from.email, date: message.timestamp,
     }));
+    return { hits, unsupported };
   },
+  // The mock answers at once, so there is never a search left to stop.
+  cancel_server_search: () => undefined,
   fetch_server_search_hit: (payload) => {
     const request = input(payload);
     const entry = serverMessages.find(entry => entry.accountId === request.account_id && entry.remoteId === request.remote_id);
@@ -2948,7 +3119,6 @@ const handlers: Record<string, Handler> = {
         workflowState: awaitsReply ? 'waiting' : 'done',
         priority: 1,
         mailboxNames: ['Sent'],
-        tags: [],
       });
     }
 
@@ -3180,20 +3350,32 @@ const handlers: Record<string, Handler> = {
     `generated: ${new Date().toISOString()}`,
   ].join('\n'),
   take_pending_notification_thread: () => null,
-  consume_pending_mobile_notification: () => ({ threadId: null, actionId: null }),
+  consume_pending_mobile_notification: () => ({ threadId: null, actionId: null, messageId: null, chat: false }),
+  notification_reply_target: (payload) => ({
+    thread_id: payload.threadId as string,
+    message_id: (payload.messageId as string | null) ?? null,
+    action: payload.chat ? 'chat' : 'reply',
+  }),
   take_pending_share: () => null,
   ack_pending_share: () => undefined,
   // No native notification gate retains responses here.
   mobile_notification_response_handled: () => undefined,
   list_sources: () => accounts.filter((account) => account.kind !== 'email').map(sourceDto),
   create_source: ({ input }) => {
-    const fields = input as { name?: string; kind?: string; identity?: string; color?: string; config?: unknown };
+    const fields = input as { name?: string; kind?: string; identity?: string; color?: string; config?: unknown;
+      local_network_origin?: string | null };
     const name = String(fields.name ?? '').trim();
     const identity = String(fields.identity ?? '').trim();
     if (!name || name.length > 160) throw new Error('invalid name');
     if (!identity || identity.length > 2048) throw new Error('invalid identity');
     if (!['webhook', 'script', 'rss'].includes(String(fields.kind))) throw new Error('unsupported source kind');
-    if (fields.kind === 'rss' && !feedTargetAllowed(identity)) throw new Error('backend.errors.feedTargetRejected');
+    const localOrigin = fields.kind === 'rss' ? mockConfirmedOrigin(identity, fields.local_network_origin) : null;
+    if (fields.kind === 'rss') {
+      // Only literal addresses are refused here; a name is checked when it is fetched.
+      const address = checkFeedAddress(identity);
+      if (address === 'rejected') throw new Error('backend.errors.feedTargetRejected');
+      if (address === 'local' && !localOrigin) throw new Error('backend.errors.feedLocalNetworkRequired');
+    }
     const config = (fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : {}) as Record<string, unknown>;
     const id = `src-${++sequence}`;
     accounts.push({
@@ -3203,6 +3385,7 @@ const handlers: Record<string, Handler> = {
     feedStates.set(id, {
       poll_minutes: Math.min(1440, Math.max(5, Number(config.poll_minutes ?? 30))),
       notify: Boolean(config.notify), deliver_to_inbox: Boolean(config.deliver_to_inbox),
+      local_origin: localOrigin,
       paused: false, last_sync_at: null, last_sync_error: null, taken: 0,
     });
     if (fields.kind === 'rss') {
@@ -3213,10 +3396,15 @@ const handlers: Record<string, Handler> = {
   },
   update_source: ({ input }) => {
     const fields = input as { id: string; name?: string | null; color?: string | null; poll_minutes?: number | null;
-      notify?: boolean | null; deliver_to_inbox?: boolean | null; paused?: boolean | null };
+      notify?: boolean | null; deliver_to_inbox?: boolean | null; paused?: boolean | null;
+      allow_local_network?: boolean | null; local_network_origin?: string | null };
     const account = accounts.find((entry) => entry.id === fields.id && entry.kind !== 'email');
     const state = feedStates.get(fields.id);
     if (!account || !state) throw new Error('source not found');
+    const granted = mockConfirmedOrigin(account.email, fields.local_network_origin);
+    if (fields.allow_local_network && account.kind === 'rss' && !granted) {
+      throw new Error('backend.errors.feedLocalNetworkRequired');
+    }
     if (fields.name != null) {
       const name = fields.name.trim();
       if (!name || name.length > 160) throw new Error('invalid name');
@@ -3226,6 +3414,9 @@ const handlers: Record<string, Handler> = {
     if (fields.poll_minutes != null) state.poll_minutes = Math.min(1440, Math.max(5, fields.poll_minutes));
     if (fields.notify != null) state.notify = fields.notify;
     if (fields.paused != null) state.paused = fields.paused;
+    if (fields.allow_local_network != null && account.kind === 'rss') {
+      state.local_origin = fields.allow_local_network ? granted : null;
+    }
     if (fields.deliver_to_inbox != null) {
       state.deliver_to_inbox = fields.deliver_to_inbox;
     }
@@ -3242,7 +3433,7 @@ const handlers: Record<string, Handler> = {
   },
   // Fetching on demand, like the "Fetch now" button.
   poll_source: ({ sourceId }) => mockPollFeed(String(sourceId)),
-  preview_feed: ({ url }) => mockFeedPreview(String(url).trim()),
+  preview_feed: ({ url, localNetworkOrigin }) => mockFeedPreview(String(url).trim(), (localNetworkOrigin ?? null) as string | null),
   export_opml: () => accounts.filter((account) => account.kind === 'rss').length,
   import_opml: ({ input }) => {
     const fields = input as { opml: string; poll_minutes?: number; notify?: boolean; deliver_to_inbox?: boolean };
@@ -3379,7 +3570,24 @@ const handlers: Record<string, Handler> = {
   // Outlook account goes to its calendar, one of a Google account with write
   // access to Google, every other one stays local.
   create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
+  take_calendar_split_notices: () => [],
+  list_calendar_series_splits: ({ includeDismissed }) =>
+    mockSeriesSplits.filter((split) => includeDismissed || split.progress !== 'dismissed').map((split) => ({ ...split })),
+  stop_calendar_series_split: ({ id }) => {
+    const split = mockSeriesSplits.find((own) => own.id === id);
+    if (split) split.progress = 'stopped';
+  },
+  dismiss_calendar_series_split: ({ id }) => {
+    const split = mockSeriesSplits.find((own) => own.id === id && own.progress === 'stopped');
+    if (split) split.progress = 'dismissed';
+  },
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
+  // A browser has no system permission to read, like Linux and Windows.
+  notification_permission_status: () => 'unknown',
+  open_notification_settings: () => { throw new Error('backend.errors.notificationSettingsUnavailable'); },
+  confirm_calendar_reminder_shown: () => null,
+  calendar_reminder_limit: ({ accountId }) => (calendarSources.some(
+    (source) => source.source === 'outlook' && source.account_id === accountId) ? 1 : 5),
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);
     if (!event) throw new Error('backend.errors.calendarEventNotFound');
@@ -3694,11 +3902,11 @@ const handlers: Record<string, Handler> = {
     return { method: 'browser', target: url, confirm_mail: null };
   },
   list_blocked_senders: () => [],
-  list_rules: () => mockRules.map((rule) => ({ ...rule, actions: [...rule.actions] })),
+  list_rules: () => mockRules.map(mockRuleDto),
   upsert_rule: ({ input: raw }) => {
     const rule = mockUpsertRule(raw as MockRuleInput);
     mockQueueAllApiSyncs();
-    return rule;
+    return mockRuleDto(rule);
   },
   delete_rule: ({ ruleId }) => {
     const index = mockRules.findIndex((rule) => rule.id === String(ruleId));
@@ -3725,8 +3933,17 @@ const handlers: Record<string, Handler> = {
   set_server_rules_endpoint: ({ input: raw }) => {
     const input = raw as { account_id: string; host?: string | null; port?: number | null; tls?: string | null };
     const sieve = mockSieve(input.account_id);
-    if (sieve.enabled) throw new Error('backend.errors.serverRules.turnOffFirst');
-    const host = input.host?.trim().toLowerCase() || null;
+    const host = input.host?.trim().replace(/\.+$/, '').toLowerCase() || null;
+    if (sieve.enabled) {
+      // Only confirming the very server on record changes none.
+      const confirms = sieve.hostOverride === null && sieve.detected
+        && host === mockSieveHost(input.account_id)
+        && (input.port ?? 4190) === 4190
+        && (input.tls ?? 'starttls') === 'starttls';
+      if (!confirms) throw new Error('backend.errors.serverRules.turnOffFirst');
+      Object.assign(sieve, { hostOverride: host, portOverride: input.port ?? null, tlsOverride: input.tls ?? null, suggested: null });
+      return mockServerRulesOverview();
+    }
     // What was learned about the old server no longer applies.
     Object.assign(sieve, {
       hostOverride: host,
@@ -3753,6 +3970,7 @@ const handlers: Record<string, Handler> = {
     apiState(String(accountId)).gmailAcknowledged = true;
     return mockServerRulesOverview();
   },
+  confirm_server_forward: ({ ruleId, forward }) => mockConfirmServerForward(String(ruleId), String(forward)),
   resolve_api_server_rule: ({ accountId, ruleId, resolution }) =>
     mockResolveApiRule(String(accountId), String(ruleId), String(resolution)),
   list_certificate_exceptions: () => certificateExceptions.filter((exception) => Date.parse(exception.expires_at) > Date.now()),
@@ -3771,6 +3989,13 @@ const handlers: Record<string, Handler> = {
     else certificateExceptions.push(exception);
     return exception;
   },
+  list_certificate_pins: () => mockListCertificatePins(),
+  trust_local_certificate: ({ input }) => mockTrustLocalCertificate(input as BackendLocalCertificate),
+  undo_certificate_pin: ({ input }) => mockUndoCertificatePin(input as BackendLocalCertificate),
+  discard_certificate_setup: ({ setupId }) => mockDiscardCertificateSetup(String(setupId)),
+  remove_certificate_pin: ({ accountId, protocol, host, port }) => mockRemoveCertificatePin(String(accountId), {
+    protocol: protocol as BackendLocalCertificate['protocol'], host: String(host), port: Number(port),
+  }),
   revoke_certificate_exception: ({ accountId, host }) => {
     const index = certificateExceptions.findIndex((entry) => entry.account_id === accountId && entry.host === String(host).toLowerCase());
     if (index < 0) return false;
@@ -3807,12 +4032,17 @@ interface MockSieveAccount {
 
 const mockSieveAccounts: Record<string, MockSieveAccount> = {};
 
+/** The server detection finds: the IMAP host. */
+function mockSieveHost(accountId: string): string {
+  return `imap.${accounts.find((entry) => entry.id === accountId)?.email.split('@')[1]}`;
+}
+
 function mockSieve(accountId: string): MockSieveAccount {
   const account = accounts.find((entry) => entry.id === accountId && entry.provider === 'imap');
   if (!account) throw new Error('backend.errors.accountNotImap');
   mockSieveAccounts[accountId] ??= {
     server: {
-      scripts: { roundcube: 'keep;' },
+      scripts: { roundcube: 'require ["fileinto"];\nif header :contains "subject" "invoice" {\n    fileinto "Invoices";\n}\n' },
       active: 'roundcube',
       extensions: ['fileinto', 'imap4flags', 'vacation', 'body', 'include', 'date', 'relational'],
     },
@@ -3839,11 +4069,18 @@ interface MockRule {
   run_on_server: boolean;
   forward_paused_at: string | null;
   server_forward_skips: number;
+  /** The forward the person confirmed may run at the provider. */
+  server_forward_ack?: string | null;
 }
-type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips' | 'run_on_server'>
+type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips' | 'run_on_server' | 'server_forward_ack'>
   & { id?: string | null; run_on_server?: boolean };
 /** Rules saved in this session; the mock starts with none. */
 const mockRules: MockRule[] = [];
+
+/** A rule as the commands return it: the forward confirmation stays inside. */
+function mockRuleDto({ server_forward_ack: _ack, ...rule }: MockRule) {
+  return { ...rule, actions: [...rule.actions] };
+}
 
 /** The checks of `upsert_rule` that the editor can run into. */
 function mockUpsertRule(input: MockRuleInput): MockRule {
@@ -3868,6 +4105,9 @@ function mockUpsertRule(input: MockRuleInput): MockRule {
     // Saving keeps a paused forward paused, as the backend does.
     forward_paused_at: mockRules.find((entry) => entry.id === input.id)?.forward_paused_at ?? null,
     server_forward_skips: mockRules.find((entry) => entry.id === input.id)?.server_forward_skips ?? 0,
+    // Taking the rule off the provider ends the confirmation of its forward.
+    server_forward_ack: input.run_on_server
+      ? mockRules.find((entry) => entry.id === input.id)?.server_forward_ack ?? null : null,
   };
   const index = mockRules.findIndex((entry) => entry.id === rule.id);
   // Choosing the rule anew lifts a "stop managing" given earlier.
@@ -3913,7 +4153,7 @@ function mockSieveOverview() {
         display_name: account.displayName,
         email: account.email,
         availability: sieve.availability,
-        host: sieve.hostOverride ?? (sieve.detected ? `imap.${account.email.split('@')[1]}` : null),
+        host: sieve.hostOverride ?? (sieve.detected ? mockSieveHost(account.id) : null),
         port: known ? sieve.portOverride ?? 4190 : null,
         tls: known ? sieve.tlsOverride ?? 'starttls' : null,
         source: sieve.hostOverride ? 'override' : sieve.detected ? 'imap_host' : null,
@@ -3931,6 +4171,17 @@ function mockSieveOverview() {
         activation_mode: sieve.mode,
         previous_active_script: sieve.previous,
         consent_script: sieve.consent,
+        // Listed whenever the server answered, the person's own only.
+        scripts: sieve.availability !== 'available' ? [] : Object.entries(sieve.server.scripts)
+          .filter(([name]) => name !== 'satchel' && name !== 'satchel-main')
+          .map(([name, content]) => ({
+            name,
+            active: sieve.server.active === name,
+            content,
+            truncated: false,
+            after_satchel: sieve.server.active === 'satchel-main' && sieve.previous === name,
+          }))
+          .sort((a, b) => Number(b.active) - Number(a.active)),
         include_available: extensions.includes('include'),
         vacation_available: extensions.includes('vacation'),
         vacation_window_available: extensions.includes('date') && extensions.includes('relational'),
@@ -3981,6 +4232,9 @@ interface MockApiRules {
   gmailAcknowledged: boolean;
   /** Rule id -> the copy the provider holds. */
   links: Record<string, MockApiLink>;
+  /** Ids of provider rules taken into Satchel. */
+  /** Rule id -> the address a rule let go of may still forward to. */
+  held: Record<string, string>;
 }
 const mockApiRules: Record<string, MockApiRules> = {};
 const mockApiDrifted = new Set<string>();
@@ -3998,7 +4252,7 @@ function apiAccounts() {
 function apiState(accountId: string): MockApiRules {
   mockApiRules[accountId] ??= {
     enabled: false, lastSyncAt: null, error: null, syncing: false, cleanupPending: false,
-    gmailAcknowledged: false, links: {},
+    gmailAcknowledged: false, links: {}, held: {},
   };
   return mockApiRules[accountId]!;
 }
@@ -4038,6 +4292,22 @@ function apiIsAddress(value: string): boolean {
 }
 const apiPlain = (value: string) => ![...value].some((ch) => ch === '"' || ch === '\\' || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
 
+/* `?mockForwardingVerified=a@b,c@d`: Gmail's verified forwarding addresses. */
+function mockForwardingVerified(): string[] {
+  if (typeof window === 'undefined') return [];
+  const listed = new URLSearchParams(window.location.search).get('mockForwardingVerified') ?? '';
+  return listed.split(',').map((address) => address.trim().toLowerCase()).filter(Boolean);
+}
+
+const apiForward = (rule: MockRule) => rule.actions.find((action) => /^forward(_no_copy)?:/.test(action)) ?? null;
+const apiForwardAddress = (rule: MockRule) => apiForward(rule)?.replace(/^[^:]*:/, '') ?? null;
+/** What a confirmation is about: the kind and the address, however typed. */
+const apiForwardKey = (action: string | null | undefined) => action?.replace(/:(.*)$/s, (_, to: string) => `:${to.trim().toLowerCase()}`) ?? null;
+/** Its forward waits for the person's confirmation. */
+const apiUnconfirmed = (rule: MockRule) => apiForward(rule) !== null
+  && apiForwardKey(rule.server_forward_ack) !== apiForwardKey(apiForward(rule));
+const apiMailbox = (address: string) => address.toLowerCase().replace(/\+[^@]*@/, '@');
+
 /** Why the provider cannot run the whole rule, or the body it would be given; the backend's `map_rule`. */
 function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMapped {
   const parsed = apiConditions(rule);
@@ -4066,6 +4336,7 @@ function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMa
   const add = new Set<string>();
   const remove = new Set<string>();
   const act: Record<string, unknown> = {};
+  let forward: string | null = null;
   for (const action of actions) {
     const [kind = action, value = ''] = action.split(/:(.*)/s);
     if (kind === 'mark_read') {
@@ -4080,16 +4351,29 @@ function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMa
       if (!(gmail && folder.type === 'archive')) add.add(folder.name);
       remove.add('INBOX');
       act.moveToFolder = folder.name;
+    } else if (kind === 'forward' || kind === 'forward_no_copy') {
+      // Both providers keep the message.
+      if (kind === 'forward_no_copy') return { reason: { kind: 'action', detail: kind } };
+      if (c.from?.includes('@') && apiMailbox(c.from) === apiMailbox(value)) {
+        return { reason: { kind: 'condition', detail: 'forwardLoop' } };
+      }
+      if (gmail && !mockForwardingVerified().includes(value.toLowerCase())) {
+        return { reason: { kind: 'condition', detail: 'forwardUnverified' } };
+      }
+      forward = value;
+      act.forwardTo = value;
     } else {
       return { reason: { kind: 'action', detail: kind } };
     }
   }
   const body = gmail
-    ? { criteria: { from: c.from }, action: { add: [...add].sort(), remove: [...remove].sort() } }
+    ? { criteria: { from: c.from }, action: { add: [...add].sort(), remove: [...remove].sort(), forward } }
     : {
       conditions: { sender: c.from, recipient: c.to, subject: c.subject },
       actions: act,
     };
+  // A forward runs at a provider only for a rule of that one account.
+  if (forward && !rule.account_id) return { reason: { kind: 'condition', detail: 'forwardAllAccounts' } };
   return { body };
 }
 
@@ -4165,7 +4449,9 @@ const apiFingerprint = (body: Record<string, unknown>) => JSON.stringify(body);
 function apiPlanFor(account: { id: string; provider: string }) {
   const links = apiState(account.id).links;
   const entries = mockRules.filter((rule) => apiInScope(account.id, rule))
-    .map((rule) => ({ rule, chosen: rule.run_on_server && links[rule.id]?.conflict !== 'released' }));
+    .map((rule) => ({
+      rule, chosen: rule.run_on_server && links[rule.id]?.conflict !== 'released' && !apiUnconfirmed(rule),
+    }));
   return apiPlan(account.provider, account.id, entries);
 }
 
@@ -4211,6 +4497,11 @@ function mockSettleApiSync(accountId: string) {
     if (!('body' in mapped)) continue;
     const held = next[ruleId];
     if (held && held.conflict !== 'restore') continue;
+    const rule = mockRules.find((entry) => entry.id === ruleId);
+    if (rule && state.held[ruleId] && state.held[ruleId] === apiForwardAddress(rule)) {
+      state.error = 'backend.errors.serverRules.forwardHeld';
+      continue;
+    }
     next[ruleId] = { fingerprint: apiFingerprint(mapped.body), conflict: null };
   }
   state.links = next;
@@ -4280,14 +4571,20 @@ function mockResolveApiRule(accountId: string, ruleId: string, resolution: strin
     return mockServerRulesOverview();
   }
   // Letting go is remembered: the rule is not uploaded again until chosen anew.
+  // The rule left at the provider goes on forwarding.
+  const rule = mockRules.find((entry) => entry.id === ruleId);
+  const address = rule ? apiForwardAddress(rule) : null;
+  if (resolution === 'release' && address) state.held[ruleId] = address;
   if (resolution === 'release') state.links[ruleId] = { fingerprint: '', conflict: 'released' };
   else state.links[ruleId] = { ...link, conflict: 'restore' };
   mockQueueApiSync(accountId);
   return mockServerRulesOverview();
 }
 
+/** The provider's own rules: listed read-only, never taken over (ADR 0031). */
 function mockApiForeignRules(provider: string) {
-  return provider === 'gmail'
+  // Gmail filters are read-only: none of its matches means Satchel's.
+  const rules = provider === 'gmail'
     ? [{
       remote_id: 'filter-1', name: null, enabled: true,
       conditions: [
@@ -4295,6 +4592,10 @@ function mockApiForeignRules(provider: string) {
         { kind: 'hasAttachment', value: null, mappable: false },
       ],
       actions: [{ kind: 'archive', value: null, mappable: false }, { kind: 'star', value: null, mappable: true }],
+    }, {
+      remote_id: 'filter-2', name: null, enabled: true,
+      conditions: [{ kind: 'from', value: 'billing@example.com', mappable: true }],
+      actions: [{ kind: 'star', value: null, mappable: true }, { kind: 'markRead', value: null, mappable: true }],
     }]
     : [{
       remote_id: 'rule-1', name: 'Newsletters', enabled: true,
@@ -4304,7 +4605,22 @@ function mockApiForeignRules(provider: string) {
       ],
       actions: [{ kind: 'move_to_folder', value: 'Newsletters', mappable: true },
         { kind: 'stopProcessingRules', value: null, mappable: false }],
+    }, {
+      remote_id: 'rule-2', name: 'Invoices', enabled: true,
+      conditions: [{ kind: 'from', value: 'billing@example.com', mappable: true }],
+      actions: [{ kind: 'markRead', value: null, mappable: true }],
     }];
+  return rules;
+}
+
+function mockConfirmServerForward(ruleId: string, forward: string) {
+  const rule = mockRules.find((entry) => entry.id === ruleId);
+  if (!rule || apiForwardKey(apiForward(rule)) !== apiForwardKey(forward)) {
+    throw new Error('backend.errors.serverRules.forwardChanged');
+  }
+  rule.server_forward_ack = apiForwardKey(forward);
+  mockQueueAllApiSyncs();
+  return mockServerRulesOverview();
 }
 
 const placementWeight = (placement: MockPlacement) => (placement.state === 'local' ? 2 : placement.state === 'pending' ? 1 : 0);
@@ -4317,7 +4633,13 @@ function mockServerRulesOverview() {
   const rules = sieve.rules.map((placement) => {
     const rule = mockRules.find((entry) => entry.id === placement.rule_id)!;
     const inScope = enabledApi.filter((account) => apiInScope(account.id, rule));
-    const empty = { api_eligible: false, api_unsupported: null as MockReason | null, api_inexact: false, conflicts: [], errors: [] };
+    const address = apiForwardAddress(rule);
+    const forwardHeld = address && Object.values(mockApiRules).some((state) => state.held[rule.id] === address)
+      ? address : null;
+    const empty = {
+      api_eligible: false, api_unsupported: null as MockReason | null, api_inexact: false,
+      conflicts: [], errors: [], forward_held: forwardHeld,
+    };
     if (inScope.length === 0) return { ...placement, ...empty };
     const unsupported = inScope.map((account) => apiMapRule(account.provider, rule, account.id))
       .flatMap((mapped) => ('reason' in mapped ? [mapped.reason] : []))[0] ?? null;
@@ -4333,7 +4655,8 @@ function mockServerRulesOverview() {
     const active = inScope.filter((account) => !released.includes(account));
     const planned = active.map((account) => plans.get(account.id)?.get(rule.id));
     const local = planned.flatMap((mapped) => (mapped && 'reason' in mapped ? [mapped.reason] : []))[0]
-      ?? (active.length === 0 ? { kind: 'condition', detail: 'released' } : null);
+      ?? (active.length === 0 ? { kind: 'condition', detail: 'released' }
+        : apiUnconfirmed(rule) ? unsupported ?? { kind: 'condition', detail: 'forwardUnconfirmed' } : null);
     const serverIds = active.filter((account) => {
       const mapped = plans.get(account.id)?.get(rule.id);
       const link = apiState(account.id).links[rule.id];
@@ -4383,7 +4706,9 @@ function mockServerRulesOverview() {
         conflicts: Object.entries(state.links)
           .filter(([, link]) => link.conflict === 'drifted' || link.conflict === 'unresolved')
           .map(([ruleId, link]) => ({ rule_id: ruleId, rule_name: names.get(ruleId) ?? null, kind: link.conflict })),
-        foreign_rules: state.enabled && state.lastSyncAt && !state.error ? mockApiForeignRules(account.provider) : [],
+        foreign_rules: state.enabled && state.lastSyncAt && !state.error
+          ? mockApiForeignRules(account.provider)
+          : [],
       };
     }),
     rules,

@@ -44,7 +44,6 @@ function row(id: string, date: string) {
     is_starred: false,
     is_muted: false,
     workflow_state: 'todo',
-    tags: [],
     mailbox_names: JSON.stringify(['INBOX']),
     folder_type: 'inbox',
   };
@@ -628,6 +627,64 @@ describe('list reads and writes in flight', () => {
     await muting;
     await restoring;
 
+    expect(threads.find('p')).toBeDefined();
+  });
+
+  it('gives up after two deadlines while overlapping writes never let the count reach zero', async () => {
+    vi.useFakeTimers();
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+    await threads.load();
+    vi.mocked(backendGetThreads).mockReset().mockResolvedValue([row('p', B)] as never);
+    const hold = () => {
+      let done!: () => void;
+      void threads.trackListWrite(() => new Promise<void>((resolve) => { done = resolve; }), ['a']);
+      return done;
+    };
+    let finish = hold();
+    let result: boolean | undefined;
+    void threads.ensureThreadsLoaded(['p']).then((loaded) => { result = loaded; });
+    for (let second = 0; second < 11; second += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      const next = hold();
+      finish();
+      finish = next;
+    }
+
+    expect(result).toBe(false);
+    finish();
+  });
+
+  it('reports that it gave up while writes keep arriving, and when they go quiet', async () => {
+    vi.useFakeTimers();
+    const threads = useThreadsStore();
+    listThreads.mockResolvedValueOnce(page([row('a', A)], { id: 'a' }, true) as never);
+    await threads.load();
+    // Every read is overtaken by another write until the writes stop.
+    let busy = true;
+    vi.mocked(backendGetThreads).mockReset().mockImplementation(async () => {
+      if (busy) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await threads.trackListWrite(async () => {}, ['a']);
+      }
+      return [row('p', B)] as never;
+    });
+
+    const restoring = threads.ensureThreadsLoaded(['p']);
+    let quiet = false;
+    void threads.whenListWritesQuiet().then(() => { quiet = true; });
+    await vi.advanceTimersByTimeAsync(500);
+    await threads.trackListWrite(async () => {}, ['a']);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(quiet).toBe(false);
+    await vi.advanceTimersByTimeAsync(11_000);
+
+    await expect(restoring).resolves.toBe(false);
+    expect(threads.find('p')).toBeUndefined();
+    busy = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quiet).toBe(true);
+    await expect(threads.ensureThreadsLoaded(['p'])).resolves.toBe(true);
     expect(threads.find('p')).toBeDefined();
   });
 

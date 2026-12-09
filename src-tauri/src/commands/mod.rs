@@ -8,6 +8,7 @@ pub mod background_sync;
 pub mod backup;
 pub mod blocked_senders;
 pub mod calendar;
+pub mod calendar_reminders;
 pub mod categories;
 pub mod chats;
 pub mod connection;
@@ -36,7 +37,7 @@ pub mod messages;
 pub mod mobile_notifications;
 pub mod move_threads;
 pub mod notification_navigation;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", target_os = "android"))]
 pub mod notification_reply;
 pub mod notifications;
 pub mod oauth;

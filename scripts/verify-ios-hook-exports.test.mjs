@@ -8,6 +8,7 @@ import {
   exportedHooks,
   hookExportProblems,
   NATIVE_HOOKS,
+  shareExtension,
   verifyIosHookExports,
 } from './verify-ios-hook-exports.mjs';
 
@@ -55,6 +56,9 @@ describe('iOS notification hook export check', () => {
     const built = join(root, 'Products');
     mkdirSync(join(built, 'Satchel.app'), { recursive: true });
     writeFileSync(join(built, 'Satchel.app', 'Satchel.debug.dylib'), '');
+    const extension = shareExtension({ ...settings, BUILT_PRODUCTS_DIR: built });
+    mkdirSync(extension, { recursive: true });
+    writeFileSync(join(extension, 'Info.plist'), '');
     const buildSettings = [{ buildSettings: {
       ...settings, BUILT_PRODUCTS_DIR: built, PRODUCT_TYPE: 'com.apple.product-type.application',
     } }];
@@ -77,6 +81,10 @@ const out = (chunk) => new Promise((resolve) => (process.stdout.write(chunk) ? r
     await expect(verifyIosHookExports(['-scheme', 'satchel_iOS'])).resolves.toBeUndefined();
     expect(log).toHaveBeenLastCalledWith(expect.stringContaining(`Verified ${NATIVE_HOOKS.length} native notification hook exports`));
   }, 30_000);
+
+  it('looks for the Share Extension inside the app bundle', () => {
+    expect(shareExtension(settings)).toBe(`${products}/Satchel.app/PlugIns/SatchelShare.appex`);
+  });
 
   it('reads the application target from xcodebuild -showBuildSettings -json', () => {
     const output = JSON.stringify([

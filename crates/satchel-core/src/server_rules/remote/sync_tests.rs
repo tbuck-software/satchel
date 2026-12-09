@@ -19,11 +19,15 @@ struct FakeApi {
     lose_answer: Mutex<bool>,
     /// A rule somebody else makes right after the first listing of a sync.
     after_first_list: Mutex<Option<RemoteRule>>,
+    /// Runs once, inside the next create, before it is answered.
+    on_create: Mutex<Option<BoxFuture<'static, ()>>>,
     /// Runs once, right after the first listing of a sync (a decision the
     /// person makes while it runs).
     on_first_list: Mutex<Option<BoxFuture<'static, ()>>>,
     /// Rewrites a rule (id, new body) once the first delete has happened.
     edit_after_delete: Mutex<Option<(String, Value)>>,
+    /// Gmail's verified forwarding addresses.
+    forwarding: Mutex<Vec<String>>,
     /// Ids whose delete is refused because their tag changed.
     stale_tags: Mutex<Vec<String>>,
 }
@@ -71,6 +75,10 @@ impl FakeApi {
 
 #[async_trait]
 impl ServerRuleApi for FakeApi {
+    async fn forwarding_addresses(&self) -> SyncResult<Vec<String>> {
+        self.calls.lock().unwrap().push("forwarding".into());
+        Ok(self.forwarding.lock().unwrap().clone())
+    }
     async fn list(&self) -> SyncResult<Vec<RemoteRule>> {
         self.calls.lock().unwrap().push("list".into());
         if let Some(error) = self.list_error.lock().unwrap().take() {
@@ -96,10 +104,18 @@ impl ServerRuleApi for FakeApi {
             .find(|rule| rule.id == remote_id)
             .cloned())
     }
-    async fn create(&self, body: &Value) -> SyncResult<String> {
+    async fn create(&self, body: &Value) -> Result<String, RuleCreateError> {
         self.calls.lock().unwrap().push("create".into());
+        let hook = self.on_create.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook.await;
+        }
         if let Some(error) = self.create_error.lock().unwrap().take() {
-            return Err(error);
+            // As the providers say it: a refusal or a block created nothing.
+            return Err(RuleCreateError {
+                maybe_created: !(error.is_permanent() || error.is_rate_limited()),
+                error,
+            });
         }
         let mut next = self.next.lock().unwrap();
         *next += 1;
@@ -111,7 +127,9 @@ impl ServerRuleApi for FakeApi {
             etag: Some(format!("tag-{id}")),
         });
         if std::mem::take(&mut *self.lose_answer.lock().unwrap()) {
-            return Err(SyncError::Transient("connection reset".into()));
+            return Err(RuleCreateError::maybe_created(SyncError::Transient(
+                "connection reset".into(),
+            )));
         }
         Ok(id)
     }
@@ -610,7 +628,7 @@ async fn a_copy_changed_at_the_provider_is_a_conflict_not_live_and_never_overwri
     };
     let rules = load_rules(&pool).await.unwrap();
     let opted: BTreeSet<String> = ["r1".to_string()].into();
-    let placed = placements(&rules, &opted, &[context]);
+    let placed = placements(&rules, &opted, &BTreeSet::new(), &[context]);
     assert!(placed[0].placement.server_account_ids.is_empty());
 
     // The person asks for Satchel's version back.
@@ -829,7 +847,7 @@ async fn stopping_to_manage_a_copy_does_not_upload_the_rule_again_until_it_is_ch
     };
     let rules = load_rules(&pool).await.unwrap();
     let opted: BTreeSet<String> = ["r1".to_string()].into();
-    let placed = placements(&rules, &opted, &[context]);
+    let placed = placements(&rules, &opted, &BTreeSet::new(), &[context]);
     assert!(placed[0].placement.server_account_ids.is_empty());
 
     // Turning the rule off and on again, or moving it out of this account's
@@ -1214,7 +1232,7 @@ async fn placements_say_where_each_rule_runs_for_the_rules_that_opted_in() {
     };
     let rules = load_rules(&pool).await.unwrap();
     let opted = store::opted_in_rule_ids(&pool).await.unwrap();
-    let placed = placements(&rules, &opted, &[context]);
+    let placed = placements(&rules, &opted, &BTreeSet::new(), &[context]);
     let find = |id: &str| placed.iter().find(|p| p.placement.rule_id == id).unwrap();
     assert_eq!(find("r1").placement.server_account_ids, ["acc"]);
     assert!(find("r1").placement.local_reason.is_none() && !find("r1").placement.pending);
@@ -1474,4 +1492,504 @@ async fn mail_is_filed_by_the_destination_of_the_confirmed_copy() {
     assert!(run(&pool, &api).await.is_err());
     assert!(!files("f-bills").await);
     assert!(files("f-shops").await);
+}
+
+const HOME: &str = "me@home.test";
+const FORWARD: &str = "forward:me@home.test";
+
+/// The person confirmed the forward of every rule that has one.
+async fn confirm_forwards(pool: &SqlitePool) {
+    let mut conn = pool.acquire().await.unwrap();
+    let rules: Vec<(String, String)> = sqlx::query_as("SELECT id, actions FROM rules")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    for (id, actions) in rules {
+        if let Some(forward) = store::forward_action(&actions) {
+            assert!(store::confirm_server_forward(&mut conn, &id, &forward)
+                .await
+                .unwrap());
+        }
+    }
+}
+
+async fn forwards(pool: &SqlitePool) -> Vec<store::ProviderForward> {
+    let mut conn = pool.acquire().await.unwrap();
+    store::rule_forwards(&mut conn, "acc", "r1").await.unwrap()
+}
+
+#[tokio::test]
+async fn a_forward_goes_to_gmail_only_confirmed_and_to_a_verified_address() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 0, "not confirmed");
+    confirm_forwards(&pool).await;
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 0, "not verified at Gmail");
+    assert!(forwards(&pool).await.is_empty());
+
+    *api.forwarding.lock().unwrap() = vec![HOME.into()];
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.body("F1")["action"], json!({"forward": HOME}));
+    assert_eq!(account(&pool).await.forwarding_addresses, [HOME]);
+    let record = forwards(&pool).await.remove(0);
+    assert_eq!(record.remote_id.as_deref(), Some("F1"));
+    assert_eq!((record.to_address.as_str(), record.until), (HOME, None));
+
+    // The address is removed in Gmail, and the filter with it.
+    api.forwarding.lock().unwrap().clear();
+    api.rules.lock().unwrap().clear();
+    run(&pool, &api).await.unwrap();
+    assert!(forwards(&pool).await[0].until.is_some());
+    assert_eq!(api.count("create"), 1);
+}
+
+#[tokio::test]
+async fn a_changed_forward_needs_a_new_confirmation() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(api.ids(), ["F1"]);
+
+    sqlx::query("UPDATE rules SET actions = '[\"forward:else@home.test\"]'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    bump(&pool).await;
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(api.ids().is_empty(), "the old copy goes, none replaces it");
+    assert!(forwards(&pool).await[0].until.is_some());
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(!store::confirm_server_forward(&mut conn, "r1", FORWARD)
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn gmail_refusing_a_forwarding_filter_is_the_rules_problem_not_the_sign_in() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.forwarding.lock().unwrap() = vec![HOME.into()];
+    *api.create_error.lock().unwrap() = Some(SyncError::Permanent(SCOPE_MISSING.into()));
+    run(&pool, &api).await.unwrap();
+    assert_eq!(
+        account(&pool).await.last_error.as_deref(),
+        Some(FORWARD_REFUSED)
+    );
+    assert_eq!(
+        links(&pool).await[0].last_error.as_deref(),
+        Some(FORWARD_REFUSED)
+    );
+    assert!(forwards(&pool).await.is_empty(), "it never ran");
+
+    // Refused for this version of the rule: not sent again on its own.
+    bump(&pool).await;
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 1);
+    assert_eq!(
+        account(&pool).await.last_error.as_deref(),
+        Some(FORWARD_REFUSED)
+    );
+
+    // The person asks again.
+    let mut conn = pool.acquire().await.unwrap();
+    store::clear_forward_refusals(&mut conn, Some("acc"), None)
+        .await
+        .unwrap();
+    drop(conn);
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+    assert_eq!(forwards(&pool).await[0].remote_id.as_deref(), Some("F1"));
+}
+
+#[tokio::test]
+async fn a_refused_forward_is_sent_again_once_the_rule_changes() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.forwarding.lock().unwrap() = vec![HOME.into()];
+    *api.create_error.lock().unwrap() = Some(SyncError::Permanent(REMOTE_REJECTED.into()));
+    run(&pool, &api).await.unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 1);
+
+    sqlx::query("UPDATE rules SET trigger_config = ?")
+        .bind(from("b@x.test").to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+}
+
+#[tokio::test]
+async fn a_forward_with_a_lost_answer_is_never_sent_twice() {
+    for kind in [ApiKind::Graph, ApiKind::Gmail] {
+        let pool = pool().await;
+        add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+        confirm_forwards(&pool).await;
+        turn_on(&pool).await;
+        let api = FakeApi::default();
+        *api.forwarding.lock().unwrap() = vec![HOME.into()];
+        *api.create_error.lock().unwrap() = Some(SyncError::Transient("timeout".into()));
+        assert!(run_kind(&pool, &api, kind).await.is_err());
+        run_kind(&pool, &api, kind).await.unwrap();
+        assert_eq!(forwards(&pool).await[0].until, None, "it may still land");
+
+        let queue = crate::sync::queue::SyncQueue::new();
+        let resolve = |resolution| store::resolve_conflict(&pool, &queue, "acc", "r1", resolution);
+        assert!(!resolve(store::Resolution::Retry).await.unwrap());
+        assert!(resolve(store::Resolution::Release).await.unwrap());
+        run_kind(&pool, &api, kind).await.unwrap();
+        assert_eq!(forwards(&pool).await[0].until, None, "still unaccounted");
+
+        // Chosen anew, as saving the rule does: still no second forward.
+        sqlx::query("DELETE FROM provider_rule_links WHERE conflict = 'released'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        run_kind(&pool, &api, kind).await.unwrap();
+        assert_eq!(api.count("create"), 1);
+        assert_eq!(forwards(&pool).await.len(), 1);
+        assert_eq!(
+            account(&pool).await.last_error.as_deref(),
+            Some(FORWARD_HELD)
+        );
+        assert_eq!(
+            links(&pool).await[0].last_error.as_deref(),
+            Some(FORWARD_HELD)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_forwarding_create_that_never_left_holds_nothing_back() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.forwarding.lock().unwrap() = vec![HOME.into()];
+    *api.create_error.lock().unwrap() = Some(SyncError::rate_limited("blocked", None));
+    assert!(run(&pool, &api).await.is_err(), "the queue backs off");
+    assert!(forwards(&pool).await.is_empty());
+    assert!(!links(&pool).await[0].has_attempt());
+
+    run(&pool, &api).await.unwrap();
+    assert_eq!(api.count("create"), 2);
+    assert_eq!(forwards(&pool).await[0].remote_id.as_deref(), Some("F1"));
+}
+
+#[tokio::test]
+async fn a_provider_rule_switched_off_still_counts_as_forwarding() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+
+    for enabled in [false, true] {
+        api.edit("F1", |body| body["isEnabled"] = json!(enabled));
+        run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+        assert_eq!(forwards(&pool).await[0].until, None, "enabled: {enabled}");
+    }
+
+    api.rules.lock().unwrap().clear();
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let records = forwards(&pool).await;
+    assert!(records[0].until.is_some());
+    // The copy comes back as a record of its own.
+    assert_eq!(records[1].remote_id.as_deref(), Some("F2"));
+}
+
+#[tokio::test]
+async fn a_forward_edited_while_the_sync_runs_is_not_sent() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    let other = pool.clone();
+    *api.on_first_list.lock().unwrap() = Some(Box::pin(async move {
+        sqlx::query("UPDATE rules SET actions = '[\"forward:else@home.test\"]'")
+            .execute(&other)
+            .await
+            .unwrap();
+    }));
+    assert!(run_kind(&pool, &api, ApiKind::Graph).await.is_err());
+    assert_eq!(api.count("create"), 0);
+    assert!(forwards(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_confirmation_covers_the_kind_and_the_address_however_typed() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["forward:Me@Home.test"]).await;
+    let mut conn = pool.acquire().await.unwrap();
+    for (forward, confirmed) in [
+        ("forward:me+x@home.test", false),
+        ("forward_no_copy:me@home.test", false),
+        (FORWARD, true),
+    ] {
+        assert_eq!(
+            store::confirm_server_forward(&mut conn, "r1", forward)
+                .await
+                .unwrap(),
+            confirmed,
+            "{forward}"
+        );
+    }
+    assert!(store::unconfirmed_forward_rule_ids(&mut *conn)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn two_rules_with_the_attempts_tag_prove_nothing() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.create_error.lock().unwrap() = Some(SyncError::Transient("timeout".into()));
+    assert!(run_kind(&pool, &api, ApiKind::Graph).await.is_err());
+    let marker = links(&pool).await[0].attempt_marker.clone().unwrap();
+    for (id, actions) in [
+        ("same", json!({"markAsRead": true})),
+        ("other", json!({"delete": true})),
+    ] {
+        api.seed(
+            id,
+            json!({"displayName": marker, "isEnabled": true, "sequence": 3,
+                "conditions": {"senderContains": [A]}, "actions": actions}),
+        );
+    }
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert!(link.remote_id.is_none());
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+}
+
+#[tokio::test]
+async fn an_outlook_create_with_a_lost_answer_is_adopted_by_its_tag() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run_kind(&pool, &api, ApiKind::Graph).await.is_err());
+    let marker = links(&pool).await[0].attempt_marker.clone().unwrap();
+    assert_eq!(api.body("F1")["displayName"], json!(marker));
+
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert_eq!(link.remote_id.as_deref(), Some("F1"));
+    assert!(link.conflict.is_none() && !link.has_attempt());
+    assert_eq!((api.count("create"), api.count("delete")), (1, 0));
+    assert_eq!(forwards(&pool).await[0].remote_id.as_deref(), Some("F1"));
+}
+
+#[tokio::test]
+async fn a_rule_without_the_attempts_tag_proves_nothing() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.create_error.lock().unwrap() = Some(SyncError::Transient("timeout".into()));
+    assert!(run_kind(&pool, &api, ApiKind::Graph).await.is_err());
+    // The same rule, made by another Satchel: same prefix, another tag.
+    api.seed(
+        "theirs",
+        json!({"displayName": "Satchel: r1 [0123abcd]", "isEnabled": true, "sequence": 3,
+            "conditions": {"senderContains": [A]}, "actions": {"markAsRead": true}}),
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert!(link.remote_id.is_none());
+    assert_eq!(link.conflict.as_deref(), Some(store::CONFLICT_UNRESOLVED));
+
+    // The right tag on a rule that says something else proves nothing either.
+    let marker = link.attempt_marker.unwrap();
+    api.seed(
+        "edited",
+        json!({"displayName": marker, "isEnabled": true, "sequence": 4,
+            "conditions": {"senderContains": [A]}, "actions": {"delete": true}}),
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(links(&pool).await[0].remote_id.is_none());
+
+    // The request lands late: now it is proven, also after being unresolved.
+    api.edit("edited", |body| {
+        body["actions"] = json!({"markAsRead": true})
+    });
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(links(&pool).await[0].remote_id.as_deref(), Some("edited"));
+    assert_eq!(api.count("delete"), 0);
+}
+
+#[tokio::test]
+async fn rules_the_provider_holds_are_only_listed_whatever_they_say() {
+    let pool = pool().await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    let sender = json!({"senderContains": [A]});
+    api.seed(
+        "plain",
+        json!({"displayName": "Boss", "sequence": 1, "isEnabled": true,
+            "conditions": sender, "actions": {"markAsRead": true}}),
+    );
+    api.seed(
+        "forwards",
+        json!({"displayName": "Books", "sequence": 2, "isEnabled": true,
+            "conditions": sender, "actions": {"forwardTo": [{"emailAddress": {"address": HOME}}]}}),
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let listed = account(&pool).await.foreign_rules;
+    assert_eq!(listed.len(), 2);
+    assert!(links(&pool).await.is_empty(), "nothing is taken over");
+    assert_eq!((api.count("create"), api.count("delete")), (0, 0));
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(store::rule_forwards(&mut conn, "acc", "r1")
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_proof_never_gives_a_forwarding_record_to_a_create_that_did_not_forward() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    // A forwarding create whose answer is lost: unclear, so the person lets go.
+    *api.forwarding.lock().unwrap() = vec![HOME.into()];
+    *api.create_error.lock().unwrap() = Some(SyncError::Transient("timeout".into()));
+    assert!(run(&pool, &api).await.is_err());
+    run(&pool, &api).await.unwrap();
+    let queue = crate::sync::queue::SyncQueue::new();
+    assert!(
+        store::resolve_conflict(&pool, &queue, "acc", "r1", store::Resolution::Release)
+            .await
+            .unwrap()
+    );
+    // The rule is chosen anew, and now only marks mail read.
+    sqlx::query("DELETE FROM provider_rule_links WHERE conflict = 'released'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE rules SET actions = '[\"mark_read\"]'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run_kind(&pool, &api, ApiKind::Graph).await.is_err());
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    let link = links(&pool).await.remove(0);
+    assert_eq!(
+        link.remote_id.as_deref(),
+        Some("F1"),
+        "the proof adopted the mark-read rule"
+    );
+    let records = forwards(&pool).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].remote_id, None,
+        "the forwarding rule is still unaccounted for"
+    );
+    assert_eq!(records[0].until, None);
+}
+
+#[tokio::test]
+async fn the_proof_of_a_forwarding_create_gives_its_own_record_the_id() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.lose_answer.lock().unwrap() = true;
+    assert!(run_kind(&pool, &api, ApiKind::Graph).await.is_err());
+    let attempt = links(&pool).await[0].attempt_id.clone().unwrap();
+    assert_eq!(
+        forwards(&pool).await[0].attempt_id.as_deref(),
+        Some(attempt.as_str())
+    );
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert_eq!(forwards(&pool).await[0].remote_id.as_deref(), Some("F1"));
+}
+
+#[tokio::test]
+async fn a_create_is_not_sent_once_the_account_was_turned_off_meanwhile() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &["mark_read"]).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    let other = pool.clone();
+    *api.on_first_list.lock().unwrap() = Some(Box::pin(async move {
+        set_enabled(&other, false).await;
+    }));
+    assert!(run(&pool, &api).await.is_err());
+    assert_eq!(api.count("create"), 0);
+    assert!(links(&pool).await.iter().all(|link| !link.has_attempt()));
+}
+
+#[tokio::test]
+async fn a_message_held_back_for_a_forward_the_provider_then_refused_goes_out_from_here() {
+    let pool = pool().await;
+    add_rule(&pool, "r1", from(A), &[FORWARD]).await;
+    confirm_forwards(&pool).await;
+    turn_on(&pool).await;
+    let api = FakeApi::default();
+    *api.create_error.lock().unwrap() = Some(SyncError::Permanent(REMOTE_REJECTED.into()));
+    // While the create is in flight a matching message arrives; the record
+    // may forward it, so it is held back provisionally.
+    let other = pool.clone();
+    *api.on_create.lock().unwrap() = Some(Box::pin(async move {
+        sqlx::query(
+            "INSERT INTO rule_forwards (account_id, rule_token, message_key, message_id, outcome,
+                 provider_forward_id, created_at, updated_at)
+             VALUES ('acc', ?, '<m1@x.test>', 'msg-1', 'skipped_server_live',
+                 (SELECT id FROM provider_rule_forwards WHERE rule_id = 'r1'),
+                 '2026-02-01', '2026-02-01')",
+        )
+        .bind(crate::rules::rule_token("r1"))
+        .execute(&other)
+        .await
+        .unwrap();
+    }));
+    run_kind(&pool, &api, ApiKind::Graph).await.unwrap();
+    assert!(forwards(&pool).await.is_empty(), "it never ran");
+    let queued: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue WHERE action_type = 'rule_forward'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, 1, "forwarded here, exactly once");
+    let outcome: String = sqlx::query_scalar("SELECT outcome FROM rule_forwards")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(outcome, "queued");
+    let payload: String =
+        sqlx::query_scalar("SELECT payload FROM sync_queue WHERE action_type = 'rule_forward'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        payload.contains("<m1@x.test>") && payload.contains(HOME),
+        "{payload}"
+    );
 }

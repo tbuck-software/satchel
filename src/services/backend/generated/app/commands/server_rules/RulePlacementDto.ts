@@ -40,4 +40,9 @@ export type RulePlacementDto = {
      * choosing it, and the rule says so afterwards.
      */
     api_inexact: boolean;
+    /**
+     * The address a rule at a provider may still forward to without being
+     * Satchel's current copy, so Satchel does not forward there.
+     */
+    forward_held: string | null;
 };

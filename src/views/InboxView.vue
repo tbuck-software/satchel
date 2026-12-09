@@ -769,6 +769,19 @@ onBeforeUnmount(ui.registerBackNavigation({
   isOpen: () => ui.isSinglePane && Boolean(topicsStore.activeTopicId),
   dismiss: () => topicsStore.closeTopicDetail(),
 }));
+// A phone search and a selection are modes of this screen; Back leaves them first.
+onBeforeUnmount(ui.registerBackNavigation({
+  isOpen: () => phoneSearchShown.value,
+  dismiss: () => {
+    listSearch.clear();
+    (document.activeElement as HTMLElement | null)?.blur();
+    closePhoneSearch();
+  },
+}));
+onBeforeUnmount(ui.registerBackNavigation({
+  isOpen: () => ui.isSinglePane && threads.selectedThreadIds.length > 0,
+  dismiss: () => threads.clearSelection(),
+}));
 
 async function onBucketAction(payload: { threadIds: string[]; action: 'done' | 'read' }) {
   if (payload.action === 'done') {

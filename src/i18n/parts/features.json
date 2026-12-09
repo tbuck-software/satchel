@@ -6,7 +6,6 @@
       "refreshFailed": "Could not refresh the calendar. Showing the last loaded events.",
       "importIcs": "Import calendar…",
       "newEvent": "New event",
-      "hint": "Clicking an empty day or time slot creates an event. Events from mails with an {ics} attachment are detected automatically.",
       "more": "+{count} more",
       "agenda": {
         "empty": "No events"
@@ -111,6 +110,37 @@
         "span": "{start} – {end}",
         "weekSameMonth": "{first}–{last} {monthYear}"
       },
+      "split": {
+        "pending": "Still changing “{name}” and the following events",
+        "attention": "“{name}” needs your attention",
+        "stopped": "Stopped changing “{name}”",
+        "dismissed": "Dismissed: the change to “{name}”",
+        "oldHalf": "Old series in “{calendar}”, before {date}: {state}.",
+        "newHalf": "New series in “{calendar}”, from {date}: {state}.",
+        "noNewHalf": "No new series: this was a deletion.",
+        "verified": "Last verified {time}.",
+        "notVerified": "Not verified yet.",
+        "original": {
+          "uncut": "not shortened",
+          "changed": "changed elsewhere",
+          "cut": "shortened",
+          "cutElsewhere": "shortened by another change",
+          "gone": "deleted",
+          "unknown": "unknown"
+        },
+        "continuation": {
+          "present": "on the server",
+          "changed": "on the server, but not as Satchel wrote it",
+          "absent": "not on the server",
+          "unknown": "unknown"
+        },
+        "locked": "The series is locked. Check it before unlocking.",
+        "stop": "Stop retrying",
+        "unlock": "Unlock series",
+        "dismiss": "Dismiss",
+        "showDismissed": "Show dismissed ({count})",
+        "hideDismissed": "Hide dismissed"
+      },
       "toast": {
         "accepted": "Acceptance sent.",
         "declined": "Decline sent.",
@@ -122,6 +152,7 @@
         "noAccount": "No account available.",
         "eventCreated": "Event created.",
         "eventUpdated": "Event updated.",
+        "splitReverted": "The change to “{name}” and the following events was undone.",
         "saveFailed": "Saving failed: {error}",
         "imported": "Imported: {name}",
         "importFailed": "Import failed: {error}"
@@ -165,11 +196,19 @@
         "beforeMinutes": "{count} minute before | {count} minutes before",
         "beforeHours": "{count} hour before | {count} hours before",
         "beforeDays": "{count} day before | {count} days before",
-        "invalid": "Enter a reminder between 0 minutes and 4 weeks.",
-        "several": "This event has several reminders. They stay as they are unless you pick one here.",
+        "invalid": "Enter reminders between 0 minutes and 4 weeks before the event.",
         "toast": "Reminder: {title}",
         "toastTimed": "Reminder: {title} at {time}",
-        "open": "Open"
+        "open": "Open",
+        "add": "Add reminder",
+        "remove": "Remove reminder",
+        "rowLabel": "Reminder {n}",
+        "outlookLimit": "Outlook keeps one reminder per event.",
+        "limit": "An event can have up to {max} reminders.",
+        "onTheDay": "At the start of the day",
+        "daysBeforeAt": "{count} day before at {time} | {count} days before at {time}",
+        "daysBefore": "day before | days before",
+        "time": "Time"
       },
       "recurrence": {
         "label": "Repeat",
@@ -260,7 +299,6 @@
         "edit": "Edit details",
         "deleteCardConfirm": "Delete {name} with every address, phone number and detail? The whole contact is also deleted from {provider}. The mail stays.",
         "deleteCardLocal": "Delete {name} with every address, phone number and detail from this device? The mail stays.",
-        "deleteGoogleCaveat": "Google cannot check a contact before deleting it, so a change made on another device a moment ago may be lost.",
         "deleteNeedsPermission": "Satchel needs your permission to change the contacts of {email} first.",
         "allowAndDelete": "Allow and delete"
       },
@@ -361,6 +399,24 @@
         "birthday": "Birthday",
         "notes": "Notes"
       },
+      "groups": {
+        "open": "Groups",
+        "title": "Contact groups",
+        "hint": "Groups of your Google contacts. Changes are sent to Google right away.",
+        "empty": "No contacts in this group.",
+        "none": "No groups yet.",
+        "newName": "New group name",
+        "add": "Add group",
+        "nameField": "Group name",
+        "rename": "Rename {name}",
+        "delete": "Delete {name}",
+        "deleteTitle": "Delete this group?",
+        "deleteConfirm": "The group {name} is deleted from Google. Its contacts stay.",
+        "system": "Managed by Google",
+        "failed": "The group could not be changed: {error}",
+        "showAll": "Show all contacts",
+        "members": "{count} contact | {count} contacts"
+      },
       "transfer": {
         "open": "Import and export",
         "title": "Import and export contacts",
@@ -369,6 +425,9 @@
         "importTo": "Import into",
         "export": "Export…",
         "exportHint": "Writes your address-book cards to a file.",
+        "scope": "Contents",
+        "scopeSaved": "Saved contacts only",
+        "scopeAll": "Include correspondents",
         "format": "Format",
         "vcard3": "vCard 3.0 (.vcf)",
         "vcard4": "vCard 4.0 (.vcf)",
@@ -397,7 +456,6 @@
         "remove": "Remove from topic “{name}”"
       },
       "picker": {
-        "title": "Add to topic",
         "titleMessage": "Add message to topic",
         "searchPlaceholder": "Search topics or create a new one…",
         "searchLabel": "Search topics",
@@ -508,6 +566,7 @@
       "steps": {
         "account": "Account",
         "connection": "Connection",
+        "permissions": "Also connect",
         "preferences": "How you work",
         "done": "Done"
       },
@@ -531,6 +590,8 @@
         "senderHint": "Recipients see this as the sender.",
         "later": "Later",
         "connectAuto": "Connect automatically",
+        "enterServerManually": "Enter server settings first",
+        "enterServerManuallyHint": "Nothing is sent to any server until you press Test connection or Check again.",
         "signInSecurely": "Sign in securely",
         "workspaceDetected": "{domain} receives mail through Google Workspace",
         "microsoft365Detected": "{domain} receives mail through Microsoft 365"
@@ -583,8 +644,6 @@
         "appearance": "Appearance",
         "dark": "Dark",
         "light": "Light",
-        "keyboardNav": "Keyboard navigation",
-        "keyboardNavHint": "Navigate with {j} and {k}, sort with a single keystroke.",
         "singleKeyShortcuts": "Single-key shortcuts",
         "singleKeyShortcutsHint": "Navigate with {j} and {k}, sort with a single keystroke. The command palette and the shortcut help stay on either way."
       },
@@ -628,7 +687,6 @@
       "refreshFailed": "Der Kalender konnte nicht aktualisiert werden. Die zuletzt geladenen Termine werden angezeigt.",
       "importIcs": "Kalender importieren…",
       "newEvent": "Neuer Termin",
-      "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
       "more": "+{count} weitere",
       "agenda": {
         "empty": "Keine Termine"
@@ -733,6 +791,37 @@
         "span": "{start} – {end}",
         "weekSameMonth": "{first}.–{last}. {monthYear}"
       },
+      "split": {
+        "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+        "attention": "„{name}“ braucht deine Aufmerksamkeit",
+        "stopped": "Änderung an „{name}“ abgebrochen",
+        "dismissed": "Ausgeblendet: die Änderung an „{name}“",
+        "oldHalf": "Alte Serie in „{calendar}“, vor dem {date}: {state}.",
+        "newHalf": "Neue Serie in „{calendar}“, ab dem {date}: {state}.",
+        "noNewHalf": "Keine neue Serie: es war eine Löschung.",
+        "verified": "Zuletzt geprüft {time}.",
+        "notVerified": "Noch nicht geprüft.",
+        "original": {
+          "uncut": "nicht gekürzt",
+          "changed": "anderswo geändert",
+          "cut": "gekürzt",
+          "cutElsewhere": "durch eine andere Änderung gekürzt",
+          "gone": "gelöscht",
+          "unknown": "unbekannt"
+        },
+        "continuation": {
+          "present": "auf dem Server",
+          "changed": "auf dem Server, aber nicht so, wie Satchel sie geschrieben hat",
+          "absent": "nicht auf dem Server",
+          "unknown": "unbekannt"
+        },
+        "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+        "stop": "Nicht weiter versuchen",
+        "unlock": "Serie entsperren",
+        "dismiss": "Ausblenden",
+        "showDismissed": "Ausgeblendete zeigen ({count})",
+        "hideDismissed": "Ausgeblendete verbergen"
+      },
       "toast": {
         "accepted": "Zusage gesendet.",
         "declined": "Absage gesendet.",
@@ -744,6 +833,7 @@
         "noAccount": "Kein Account verfügbar.",
         "eventCreated": "Termin erstellt.",
         "eventUpdated": "Termin aktualisiert.",
+        "splitReverted": "Die Änderung an „{name}“ und den folgenden Terminen wurde zurückgenommen.",
         "saveFailed": "Speichern fehlgeschlagen: {error}",
         "imported": "Importiert: {name}",
         "importFailed": "Import fehlgeschlagen: {error}"
@@ -787,11 +877,19 @@
         "beforeMinutes": "{count} Minute vorher | {count} Minuten vorher",
         "beforeHours": "{count} Stunde vorher | {count} Stunden vorher",
         "beforeDays": "{count} Tag vorher | {count} Tage vorher",
-        "invalid": "Gib eine Erinnerung zwischen 0 Minuten und 4 Wochen ein.",
-        "several": "Dieser Termin hat mehrere Erinnerungen. Die bestehenden bleiben unverändert, solange du hier keine wählst.",
+        "invalid": "Gib Erinnerungen zwischen 0 Minuten und 4 Wochen vor dem Termin ein.",
         "toast": "Erinnerung: {title}",
         "toastTimed": "Erinnerung: {title} um {time}",
-        "open": "Öffnen"
+        "open": "Öffnen",
+        "add": "Erinnerung hinzufügen",
+        "remove": "Erinnerung entfernen",
+        "rowLabel": "Erinnerung {n}",
+        "outlookLimit": "Outlook speichert nur eine Erinnerung pro Termin.",
+        "limit": "Ein Termin kann bis zu {max} Erinnerungen haben.",
+        "onTheDay": "Zu Beginn des Tages",
+        "daysBeforeAt": "{count} Tag vorher um {time} | {count} Tage vorher um {time}",
+        "daysBefore": "Tag vorher | Tage vorher",
+        "time": "Uhrzeit"
       },
       "recurrence": {
         "label": "Wiederholen",
@@ -882,7 +980,6 @@
         "edit": "Details bearbeiten",
         "deleteCardConfirm": "{name} mit allen Adressen, Telefonnummern und Angaben löschen? Der ganze Kontakt wird auch bei {provider} gelöscht. Die E-Mails bleiben.",
         "deleteCardLocal": "{name} mit allen Adressen, Telefonnummern und Angaben von diesem Gerät löschen? Die E-Mails bleiben.",
-        "deleteGoogleCaveat": "Google kann einen Kontakt vor dem Löschen nicht prüfen. Eine Änderung von einem anderen Gerät aus den letzten Augenblicken kann deshalb verloren gehen.",
         "deleteNeedsPermission": "Satchel braucht zuerst deine Erlaubnis, die Kontakte von {email} zu ändern.",
         "allowAndDelete": "Erlauben und löschen"
       },
@@ -983,6 +1080,24 @@
         "birthday": "Geburtstag",
         "notes": "Notizen"
       },
+      "groups": {
+        "open": "Gruppen",
+        "title": "Kontaktgruppen",
+        "hint": "Gruppen deiner Google-Kontakte. Änderungen gehen sofort an Google.",
+        "empty": "Keine Kontakte in dieser Gruppe.",
+        "none": "Noch keine Gruppen.",
+        "newName": "Name der neuen Gruppe",
+        "add": "Gruppe anlegen",
+        "nameField": "Gruppenname",
+        "rename": "{name} umbenennen",
+        "delete": "{name} löschen",
+        "deleteTitle": "Diese Gruppe löschen?",
+        "deleteConfirm": "Die Gruppe {name} wird bei Google gelöscht. Die Kontakte darin bleiben.",
+        "system": "Von Google verwaltet",
+        "failed": "Die Gruppe konnte nicht geändert werden: {error}",
+        "showAll": "Alle Kontakte zeigen",
+        "members": "{count} Kontakt | {count} Kontakte"
+      },
       "transfer": {
         "open": "Import und Export",
         "title": "Kontakte importieren und exportieren",
@@ -991,6 +1106,9 @@
         "importTo": "Importieren in",
         "export": "Exportieren …",
         "exportHint": "Schreibt deine Adressbuchkarten in eine Datei.",
+        "scope": "Inhalt",
+        "scopeSaved": "Nur gespeicherte Kontakte",
+        "scopeAll": "Mit Korrespondenten",
         "format": "Format",
         "vcard3": "vCard 3.0 (.vcf)",
         "vcard4": "vCard 4.0 (.vcf)",
@@ -1019,7 +1137,6 @@
         "remove": "Aus Thema „{name}“ entfernen"
       },
       "picker": {
-        "title": "Zu Thema hinzufügen",
         "titleMessage": "Nachricht zu Thema hinzufügen",
         "searchPlaceholder": "Thema suchen oder neu anlegen …",
         "searchLabel": "Thema suchen",
@@ -1130,6 +1247,7 @@
       "steps": {
         "account": "Konto",
         "connection": "Verbindung",
+        "permissions": "Außerdem verbinden",
         "preferences": "Arbeitsweise",
         "done": "Fertig"
       },
@@ -1153,6 +1271,8 @@
         "senderHint": "So sehen Empfänger dich als Absender.",
         "later": "Später",
         "connectAuto": "Automatisch verbinden",
+        "enterServerManually": "Serverdaten zuerst eingeben",
+        "enterServerManuallyHint": "Es wird nichts an einen Server gesendet, bis du auf Verbindung testen oder Erneut prüfen drückst.",
         "signInSecurely": "Sicher anmelden",
         "workspaceDetected": "{domain} empfängt Mail über Google Workspace",
         "microsoft365Detected": "{domain} empfängt Mail über Microsoft 365"
@@ -1205,8 +1325,6 @@
         "appearance": "Erscheinungsbild",
         "dark": "Dunkel",
         "light": "Hell",
-        "keyboardNav": "Tastatur-Navigation",
-        "keyboardNavHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren.",
         "singleKeyShortcuts": "Einzeltasten-Shortcuts",
         "singleKeyShortcutsHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren. Kommandopalette und Tastaturhilfe bleiben in jedem Fall aktiv."
       },

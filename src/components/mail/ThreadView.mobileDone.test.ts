@@ -11,7 +11,6 @@ const harness = vi.hoisted(() => {
     unreadCount: 1,
     isStarred: false,
     isMuted: false,
-    tags: [],
     workflowState: 'inbox',
   };
   return {
@@ -75,7 +74,7 @@ vi.mock('@/stores/topics', () => ({
   }),
 }));
 vi.mock('@/stores/ui', () => ({
-  useUiStore: () => ({ isMobile: true, openOmni: vi.fn() }),
+  useUiStore: () => ({ isMobile: true, openOmni: vi.fn(), registerBackNavigation: () => () => {} }),
 }));
 vi.mock('@/stores/composer', () => ({
   useComposerStore: () => ({

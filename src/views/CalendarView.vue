@@ -12,9 +12,11 @@ import { pageKeyBlocked } from '@/composables/pageKeys';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { calendarWriteGranted } from '@/composables/calendarWriteGrant';
+import { useReminderLimit } from '@/composables/useReminderLimit';
 import { useRecurrenceScope, type RecurrenceScope } from '@/composables/useRecurrenceScope';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { backendErrorKey } from '@/utils/backendErrors';
+import { useCalendarSplitNotices } from '@/composables/useCalendarSplitNotices';
 import { useInviteSeriesConfirm } from '@/composables/useInviteSeriesConfirm';
 import { inviteAcceptsResponse, isWholeInviteSeries } from '@/utils/inviteMethods';
 import { focusedItem } from '@/utils/calendarFocus';
@@ -42,6 +44,7 @@ import CalendarPopover from '@/components/calendar/CalendarPopover.vue';
 import EventDetailsPopover from '@/components/calendar/EventDetailsPopover.vue';
 import QuickCreatePopover from '@/components/calendar/QuickCreatePopover.vue';
 import RecurrenceScopeDialog from '@/components/calendar/RecurrenceScopeDialog.vue';
+import SeriesSplitNotices from '@/components/calendar/SeriesSplitNotices.vue';
 import EventEditorDialog, {
   type EventEditorPayload,
 } from '@/components/calendar/EventEditorDialog.vue';
@@ -192,6 +195,7 @@ function newEvent() {
   at.setHours(at.getHours() + 1);
   editorDraft.value = emptyDraft(at);
   void refreshWriteGrant(editorAccountId.value);
+  void refreshReminderLimit();
 }
 
 function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
@@ -202,6 +206,7 @@ function selectItem(item: CalendarItem, anchorBox: AnchorBox) {
 function createAt(date: Date, anchorBox: AnchorBox) {
   selected.value = null;
   void refreshWriteGrant(newEventAccountId.value);
+  void refreshReminderLimit();
   quick.value = { draft: emptyDraft(date), anchor: anchorBox };
 }
 
@@ -301,7 +306,7 @@ async function removeItem(item: CalendarItem) {
   // One occurrence of a series asks which part to delete instead of yes/no.
   let scope: RecurrenceScope | undefined;
   if (item.occurrence) {
-    const picked = await scopeQuestion.ask('delete', invites.events.find((event) => event.id === item.id)?.source);
+    const picked = await scopeQuestion.ask('delete', isSeriesMaster(item.id));
     if (!picked) {
       selected.value = shown;
       return;
@@ -324,11 +329,33 @@ async function removeItem(item: CalendarItem) {
     await deleteWithGrant(item, scope);
     selected.value = null;
     toast.success(t('calendar.toast.eventDeleted'));
+    void seriesSplits.refresh();
   } catch (err) {
     await reloadAfterRemoteConflict(err);
+    // The write may have settled, or run into, an earlier series change.
+    void seriesSplits.refresh();
+    if (await splitStored(err)) return;
     toast.error(t('calendar.toast.deleteFailed', { error: backendErrorLabel(err) }));
   }
 }
+
+function isSeriesMaster(id: string): boolean {
+  return invites.events.find((event) => event.id === id)?.recurrence_instance === 2;
+}
+
+/** The change is journalled, finishing or waiting for the user: not one to retry. */
+async function splitStored(err: unknown): Promise<boolean> {
+  const key = backendErrorKey(err);
+  if (key !== 'backend.errors.calendarSplitPending' && key !== 'backend.errors.calendarSplitAttention') {
+    return false;
+  }
+  toast.info(backendErrorLabel(err));
+  await invites.load().catch(() => {});
+  return true;
+}
+
+const seriesSplits = useCalendarSplitNotices(() => void invites.load());
+const { splits, dismissedCount, showDismissed } = seriesSplits;
 
 const WRITE_ACCESS_MISSING = 'backend.errors.googleCalendarWriteAccessMissing';
 
@@ -443,10 +470,15 @@ const newEventAccountId = computed(() =>
   accounts.emailAccounts.find((account) => account.id === accounts.activeAccountId)?.id ||
   accounts.emailAccounts[0]?.id);
 
+/** Asked when a new event is started: the backend decides where it will go. */
+const { limit: newEventReminderLimit, refresh: refreshReminderLimit } =
+  useReminderLimit(newEventAccountId);
+
 /**
  * New events of a connected Outlook or Google calendar keep their guests only
  * with invitations on: both mail everyone on an event's list.
  */
+
 const guestsNeedInvites = computed(() => {
   const accountId = newEventAccountId.value;
   return Boolean(accountId) && invites.sources.some(
@@ -476,7 +508,7 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
   // One occurrence of a series asks which part the change reaches.
   let scope: RecurrenceScope = 'this';
   if (payload.id && draft?.occurrence) {
-    const picked = await scopeQuestion.ask('edit', invites.events.find((event) => event.id === payload.id)?.source);
+    const picked = await scopeQuestion.ask('edit', isSeriesMaster(payload.id));
     if (!picked) return false;
     scope = picked;
   }
@@ -517,9 +549,15 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
     if (payload.recurrence || (scope && scope !== 'this') || payload.id?.includes('#occ:')) await invites.load();
     if (editorDraft.value === draft) editorDraft.value = null;
     toast.success(t(payload.id ? 'calendar.toast.eventUpdated' : 'calendar.toast.eventCreated'));
+    void seriesSplits.refresh();
     return true;
   } catch (err) {
     await reloadAfterRemoteConflict(err);
+    void seriesSplits.refresh();
+    if (await splitStored(err)) {
+      if (editorDraft.value === draft) editorDraft.value = null;
+      return true;
+    }
     // The editor stays open; its banner offers the Google consent.
     if (backendErrorKey(err) === WRITE_ACCESS_MISSING) {
       writeGranted.value = { ...writeGranted.value, [accountId]: false };
@@ -622,6 +660,15 @@ function onKeydown(event: KeyboardEvent) {
       </template>
     </AppBanner>
 
+    <SeriesSplitNotices
+      :splits="splits"
+      :dismissed-count="dismissedCount"
+      :show-dismissed="showDismissed"
+      @stop="seriesSplits.stop"
+      @dismiss="seriesSplits.dismiss"
+      @toggle-dismissed="seriesSplits.toggleDismissed"
+    />
+
     <div v-if="invites.loaded && undatedInvites.length > 0" class="calendar__undated">
       <p>{{ $t('calendar.undated.heading') }}</p>
       <div v-for="invite in undatedInvites" :key="invite.id" class="calendar__undated-row">
@@ -711,6 +758,7 @@ function onKeydown(event: KeyboardEvent) {
       :draft="editorDraft"
       :saving="saving"
       :guests-need-invites="guestsNeedInvites"
+      :new-event-reminder-limit="newEventReminderLimit"
       :account-id="editorAccountId"
       :write-access-missing="writeAccessMissing"
       @close="editorDraft = null"

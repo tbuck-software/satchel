@@ -1,4 +1,5 @@
 // Generated from Rust. Run pnpm ipc:generate.
+import type { ServerScriptDto } from "./ServerScriptDto";
 export type ServerRulesAccountDto = {
     account_id: string;
     display_name: string;
@@ -41,6 +42,10 @@ export type ServerRulesAccountDto = {
      * Another script is active and a push waits for the person's choice.
      */
     consent_script: string | null;
+    /**
+     * Scripts on the server that are not Satchel's, as last listed. Read-only.
+     */
+    scripts: Array<ServerScriptDto>;
     include_available: boolean;
     vacation_available: boolean;
     vacation_window_available: boolean;
