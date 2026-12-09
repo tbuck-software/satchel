@@ -112,8 +112,7 @@
       "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
     },
     "outbox": {
-      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit.",
-      "sendFailed": "{count} E-Mail konnte nicht gesendet werden. | {count} E-Mails konnten nicht gesendet werden."
+      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
     },
     "plugins": {
       "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
@@ -715,7 +714,6 @@
       "title": "Titel",
       "untitled": "(ohne Titel)"
     },
-    "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
     "importIcs": "Kalender importieren…",
     "importIcsHint": "Eine .ics-Kalenderdatei importieren",
     "loadFailed": "Der Kalender konnte nicht geladen werden.",
@@ -1100,7 +1098,6 @@
     "waiting": "Auf Antwort warten"
   },
   "common": {
-    "add": "Hinzufügen",
     "all": "Alle",
     "apply": "Übernehmen",
     "back": "Zurück",
@@ -1109,7 +1106,6 @@
     "cancel": "Abbrechen",
     "cc": "Cc",
     "close": "Schließen",
-    "confirm": "Bestätigen",
     "copied": "Kopiert",
     "copy": "Kopieren",
     "create": "Anlegen",
@@ -1117,29 +1113,21 @@
     "default": "Standard",
     "delete": "Löschen",
     "description": "Beschreibung",
-    "disabled": "Inaktiv",
     "discard": "Verwerfen",
     "done": "Erledigt",
-    "download": "Herunterladen",
     "edit": "Bearbeiten",
     "email": "E-Mail",
     "enabled": "Aktiv",
     "error": "Fehler",
     "forward": "Weiterleiten",
     "from": "Von",
-    "hide": "Ausblenden",
     "loading": "Wird geladen…",
     "more": "Mehr",
     "name": "Name",
     "next": "Weiter",
-    "no": "Nein",
     "none": "Keine",
-    "off": "Aus",
-    "ok": "OK",
-    "on": "An",
     "open": "Öffnen",
     "optional": "Optional",
-    "previous": "Zurück",
     "refresh": "Aktualisieren",
     "remove": "Entfernen",
     "rename": "Umbenennen",
@@ -1150,7 +1138,6 @@
     "save": "Speichern",
     "saving": "Speichern…",
     "search": "Suchen",
-    "select": "Auswählen",
     "settings": "Einstellungen",
     "show": "Anzeigen",
     "status": "Status",
@@ -1161,7 +1148,6 @@
     "tomorrow": "Morgen",
     "undo": "Rückgängig",
     "unknown": "Unbekannt",
-    "yes": "Ja",
     "yesterday": "Gestern",
     "you": "Du"
   },
@@ -1395,7 +1381,6 @@
       "offline": "Du bist offline. Senden legt die Nachricht in den Postausgang; sie geht raus, sobald du wieder online bist.",
       "queued": "Im Hintergrund in den Postausgang eingereiht.",
       "queuedOffline": "Offline: wartet im Postausgang, bis du wieder online bist.",
-      "saveFailed": "Speichern fehlgeschlagen: {error}",
       "scheduledFor": "Eingeplant für {time}.",
       "sendFailed": "Senden fehlgeschlagen: {error}",
       "sentFrom": "Gesendet von {address}.",
@@ -1408,7 +1393,6 @@
       "replyFallback": "Antwort"
     },
     "templates": {
-      "button": "Vorlage…",
       "empty": "Keine Vorlagen vorhanden. Lege welche unter Settings > Vorlagen an.",
       "renderFailed": "Die Vorlage konnte nicht eingefügt werden: {error}",
       "searchPlaceholder": "Vorlage suchen…",
@@ -1812,7 +1796,6 @@
     "spam": "Spam",
     "todo": "Todo",
     "trash": "Papierkorb",
-    "waiting": "Wartet",
     "waitingForReply": "Warten auf Antwort"
   },
   "inbox": {
@@ -1879,7 +1862,6 @@
   },
   "mail": {
     "attachment": {
-      "attachment": "Anhang",
       "chooseFile": "Datei wählen",
       "dropHere": "Anhänge hier ablegen oder",
       "executableBody": "Das ist ein Programm (.{extension}), kein Dokument. Beim Öffnen übergibt Satchel es dem Betriebssystem, das es ausführt.",
@@ -2055,9 +2037,7 @@
       "rateLimited": "Der Mailanbieter drosselt gerade die Abrufe.",
       "rateLimitedRetry": "Der Mailanbieter drosselt gerade die Abrufe — frühestens in einer Minute wieder möglich. | Der Mailanbieter drosselt gerade die Abrufe — frühestens in {count} Minuten wieder möglich.",
       "reloadImages": "Erneut laden",
-      "showSource": "Quelltext anzeigen",
-      "source": "Quelltext",
-      "sourceTitle": "Kopfzeilen und Rohdaten dieser Nachricht anzeigen"
+      "showSource": "Quelltext anzeigen"
     },
     "pgp": {
       "decryptFailed": "Die verschlüsselte Nachricht konnte nicht verarbeitet werden.",
@@ -2071,7 +2051,6 @@
       "noKey": "Geschützte Nachricht",
       "noKeyDescription": "Kein passender privater Schlüssel gefunden. Importiere unter Einstellungen → OpenPGP den Schlüssel, für den diese Nachricht verschlüsselt wurde. Ein neu erzeugter Schlüssel kann diese Nachricht nicht entschlüsseln.",
       "passphraseLabel": "PGP-Passphrase",
-      "passphrasePrompt": "Passphrase für diesen PGP-Schlüssel (optional):",
       "passphraseWrong": "Diese Passphrase entsperrt den Schlüssel nicht.",
       "recheck": "Erneut prüfen",
       "shortSignatureIdentityMismatch": "Signiert von {signer} ({fingerprint}), nicht von {from}",
@@ -2151,7 +2130,6 @@
       "importCert": "Zertifikat importieren",
       "messageFailed": "Die S/MIME Nachricht konnte nicht verarbeitet werden.",
       "passphraseLabel": "S/MIME-Passphrase",
-      "passphrasePrompt": "Passphrase für das S/MIME-Zertifikat (optional):",
       "shortDecrypted": "S/MIME-verschlüsselt",
       "shortSignature": "Signatur gültig",
       "shortSignatureDetected": "S/MIME-Signatur erkannt",
@@ -2170,7 +2148,6 @@
       "signatureValid": "S/MIME Signatur gültig",
       "signatureValidDescription": "Die Signatur dieser Nachricht ist gültig.",
       "signedBy": "Signiert von {name}.",
-      "signerLabel": "Signiert von",
       "unknownSigner": "einem unbekannten Unterzeichner",
       "unlock": "Entsperren",
       "unlockFailed": "S/MIME-Entsperren fehlgeschlagen. Passphrase prüfen und erneut versuchen.",
@@ -2189,7 +2166,6 @@
       "exported": "Die vollständige Nachricht wurde exportiert.",
       "exporting": "Wird exportiert…",
       "fileType": "E-Mail-Nachricht",
-      "loadFailed": "Quelltext konnte nicht geladen werden.",
       "providerUnsupported": "Dieser Provider kann die ursprüngliche Nachricht nicht liefern. Gespeicherte Kopfzeilen und dekodierte Inhalte werden angezeigt, soweit vorhanden.",
       "remoteUnavailable": "Die ursprüngliche Nachricht konnte nicht vom Provider geladen werden. Stattdessen werden gespeicherte Kopfzeilen und dekodierte Inhalte angezeigt.",
       "tabHeaders": "Kopfzeilen",
@@ -2420,21 +2396,6 @@
     "empty": "Alle neuen Absender wurden bearbeitet.",
     "title": "Neue Absender"
   },
-  "notifications": {
-    "actions": {
-      "archive": "Erledigt",
-      "markRead": "Gelesen",
-      "trash": "Löschen"
-    },
-    "newMail": {
-      "body": "{from}: {subject}",
-      "title": "Neue E-Mail"
-    },
-    "newMailMany": {
-      "body": "in {account}",
-      "title": "{count} neue E-Mail | {count} neue E-Mails"
-    }
-  },
   "onboarding": {
     "account": {
       "connectAuto": "Automatisch verbinden",
@@ -2513,8 +2474,6 @@
       "copy": "Beides lässt sich später in den Einstellungen ändern.",
       "dark": "Dunkel",
       "heading": "Arbeitsweise",
-      "keyboardNav": "Tastatur-Navigation",
-      "keyboardNavHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren.",
       "light": "Hell",
       "singleKeyShortcuts": "Einzeltasten-Shortcuts",
       "singleKeyShortcutsHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren. Kommandopalette und Tastaturhilfe bleiben in jedem Fall aktiv."
@@ -2789,7 +2748,6 @@
         "passwordTitle": "Passwort",
         "remove": "Konto entfernen",
         "removeHint": "Löscht Mails, Ordner und gespeicherte Anmeldung dieses Kontos von diesem Gerät.",
-        "server": "Auf dem Server",
         "signInHint": "Angemeldet über {provider}. Erneuere die Anmeldung, wenn Satchel neue Berechtigungen braucht.",
         "signInTitle": "Anmeldung",
         "syncTitle": "Synchronisierung"
@@ -2801,7 +2759,6 @@
       },
       "groupware": {
         "autoFailed": "Automatische Erkennung nicht möglich: {error}. Bitte ergänze die Zugangsdaten.",
-        "badge": "CalDAV / CardDAV",
         "caldavServer": "CalDAV-Server",
         "caldavServerPlaceholder": "caldav.example.com",
         "calendar": "Kalender",
@@ -2849,7 +2806,6 @@
         "failed": "Passwort nicht gespeichert: {error}",
         "formCopy": "Satchel meldet sich zuerst damit an und speichert es erst, wenn der Server es annimmt.",
         "formTitle": "Neues Passwort für {email}",
-        "label": "Passwort",
         "placeholder": "Neues Passwort",
         "save": "Passwort speichern",
         "saved": "Passwort für {email} geändert. Die Synchronisierung läuft wieder."
@@ -2866,10 +2822,7 @@
       "reconnect": {
         "browserOpened": "Browser geöffnet – bitte die Anmeldung für {email} bestätigen …",
         "buttonTitle": "Anmeldung erneuern – öffnet den Browser. Nötig für neue Freigaben wie den Kalender.",
-        "cancelled": "Die Anmeldung wurde abgebrochen.",
         "done": "Neu verbunden: {email}.",
-        "doneCalendar": "Neu verbunden: {email}. {count} Google-Termine synchronisiert.",
-        "doneCalendarError": "Neu verbunden: {email}. Kalender: {error}",
         "failed": "Neu verbinden fehlgeschlagen: {error}",
         "timeout": "Die Anmeldung hat zu lange gedauert. Bitte erneut versuchen."
       },
@@ -2879,7 +2832,6 @@
       "removeFailed": "Löschen fehlgeschlagen: {error}",
       "removeRequiresApp": "Konten löschen ist nur in der Desktop-App möglich.",
       "removeTitle": "Konto entfernen",
-      "removed": "Konto gelöscht: {email}",
       "security": {
         "auto": "Automatisch",
         "checkNote": "Beide Server werden getestet, bevor die Änderung gespeichert wird.",
@@ -2894,20 +2846,15 @@
         "starttls": "STARTTLS"
       },
       "status": {
-        "signInNeeded": "Anmeldung nötig",
-        "upToDate": "Aktuell"
+        "signInNeeded": "Anmeldung nötig"
       },
       "statusUnavailable": "Status nicht verfügbar: {error}",
       "sync": {
         "accountsCount": "{count} Konto | {count} Konten",
-        "backfillProgress": "{done}/{total} ({percent}%)",
-        "backfillProgressPlain": "{done} erledigt",
-        "backfillStatus": "Mail-Nachladen: {progress}, {remaining} verbleibend ({accounts}), {threads}",
         "error": "Sync Fehler",
         "failed": "Sync fehlgeschlagen: {error}",
         "finished": "Mail-Sync abgeschlossen: {messages} ({accounts}), {threads}",
         "finishedEmpty": "Mail-Sync abgeschlossen: keine neuen Nachrichten, {threads}",
-        "finishedWithBackfill": "Mail-Sync: {messages} ({accounts}), Nachladen {progress}, {remaining} verbleibend für {pending}, {threads}",
         "lastAt": "Zuletzt {time}",
         "messagesCount": "{count} Nachricht | {count} Nachrichten",
         "never": "Noch nicht synchronisiert",
@@ -2915,7 +2862,6 @@
         "progressComplete": "Abgeschlossen",
         "requiresApp": "Mail-Sync ist nur in der Desktop-App möglich.",
         "running": "Sync läuft",
-        "syncImapNow": "IMAP jetzt synchronisieren",
         "syncing": "Synchronisiere…",
         "threadsCount": "{count} lokale Unterhaltung | {count} lokale Unterhaltungen",
         "unknownFailure": "unbekannter Kontofehler"
@@ -2934,29 +2880,7 @@
       "hint": "Weitere eigene Adressen zum Versenden, etwa Gmails „Senden als“.",
       "invalidEmail": "Bitte gültige E-Mail-Adresse angeben.",
       "saved": "Gespeichert.",
-      "title": "Absenderadressen",
       "useAsDefault": "Als Standard für diesen Account verwenden"
-    },
-    "api": {
-      "copiedToClipboard": "In die Zwischenablage kopiert.",
-      "copyFailed": "Kopieren fehlgeschlagen: {error}",
-      "copyNow": "Jetzt kopieren – dieser Token wird nur einmal angezeigt.",
-      "copyToken": "Token kopieren",
-      "createToken": "Token erzeugen",
-      "defaultTokenName": "Lokaler Zugriff",
-      "descriptionAfter": ". LLM-Profile besitzen keine Berechtigung zum Versenden von E-Mails; Ingest-Tokens für Webhooks erzeugst du direkt an der Quelle unter „Feeds & Quellen“.",
-      "descriptionBefore": "Tokens für die lokale API unter",
-      "empty": "Noch keine Tokens erzeugt.",
-      "fullAccessConfirm": "Vollzugriff erlaubt alle lokalen API-Aktionen. Token wirklich erzeugen?",
-      "profile": "Profil",
-      "profiles": {
-        "full": "Vollzugriff",
-        "organizer": "LLM: lesen & organisieren",
-        "readonly": "LLM: nur lesen"
-      },
-      "recentAccess": "Letzte API-Zugriffe",
-      "revoke": "Widerrufen",
-      "title": "API- & LLM-Zugriff"
     },
     "apiRules": {
       "chooseHint": "Beim Anbieter landet nichts, bis du bei einer Regel unter „Regeln“ „Auch beim Anbieter ausführen“ wählst.",
@@ -3050,7 +2974,6 @@
       "durationMinutes": "{count} Minute | {count} Minuten",
       "durationSeconds": "{count} Sekunde | {count} Sekunden",
       "exportMailbox": "Mailbox exportieren…",
-      "exportPlatform": "Plattformdaten exportieren…",
       "exportShort": "Exportieren …",
       "exported": "Exportiert: {count} Mails ({size}) → {path}",
       "exporting": "Exportiere…",
@@ -3059,7 +2982,6 @@
       "importCancelled": "Abgebrochen: {count} Mails importiert, {skipped} übersprungen.",
       "importEta": "noch ca. {duration}",
       "importMbox": "Mbox importieren…",
-      "importPlatform": "Plattformdaten importieren…",
       "importProgressLabel": "Import-Fortschritt",
       "importShort": "Importieren …",
       "imported": "Importiert: {count} Mails, {skipped} übersprungen.",
@@ -3107,9 +3029,6 @@
       "add": "Hinzufügen",
       "added": "Hinzugefügt.",
       "empty": "Keine blockierten Absender.",
-      "exampleDomain": "spam.example.com",
-      "hintAfter": ". Treffer landen automatisch im Archiv beim Eingang.",
-      "hintBefore": "E-Mail-Adresse oder Domain-Pattern, zum Beispiel",
       "placeholder": "Adresse oder Domain",
       "purpose": "Mail von diesen Adressen oder Domains wird beim Eintreffen archiviert.",
       "unblock": "Entsperren"
@@ -3347,7 +3266,6 @@
       "modeAria": "Wann externe Bilder geladen werden",
       "modeLabel": "Externe Bilder laden",
       "sender": "Absender",
-      "title": "Externe Bilder",
       "wholeDomain": "ganze Domain · nur als echt bestätigte Mails",
       "wholeDomainUnverified": "ganze Domain · auch nicht bestätigte Mails"
     },
@@ -3400,41 +3318,18 @@
     "mobileSync": {
       "androidDescription": "Satchel ruft neue E-Mails lokal auf diesem Gerät ab. Dafür muss der Hintergrunddienst laufen und Android darf die App nicht einschränken.",
       "androidTitle": "Hintergrund-Synchronisierung",
-      "apnsEnvironment": "APNs-Umgebung",
-      "apnsProduction": "Produktion",
-      "apnsSandbox": "Entwicklung / Sandbox",
       "battery": "Android-Akkuverwaltung",
       "batteryNote": "Für möglichst zuverlässige Benachrichtigungen öffne die App-Einstellungen, wähle „App-Akkunutzung“ und stelle Satchel auf „Uneingeschränkt“.",
       "batteryOptimized": "Optimiert",
       "batteryUnrestricted": "Uneingeschränkt",
-      "clearConfiguration": "Konfiguration entfernen",
-      "deviceRegistered": "Relay-Gerät registriert",
-      "keychainIos": "iOS-Keychain",
-      "keystoreAndroid": "Android-Keystore",
       "lastSync": "Letzter erfolgreicher Abruf",
       "neverSynced": "Noch kein erfolgreicher Abruf",
       "openAndroidSettings": "Android-App-Einstellungen öffnen",
-      "reconcileNow": "Jetzt abgleichen",
       "refreshStatus": "Status aktualisieren",
-      "relayAccountId": "Relay-Konto-ID",
-      "relayAccountIdPlaceholder": "UUID aus der Relay-Konfiguration",
-      "relayDescription": "Verbindet Satchel mit deinem selbst gehosteten Relay für Push-Hinweise und Hintergrundabgleich.",
-      "relayTitle": "Mobiler Hintergrundabgleich",
-      "relayUrl": "Relay-URL",
-      "relayUrlPlaceholder": "https://relay.example.de",
       "service": "Dienst",
       "serviceActive": "Aktiv",
       "serviceDownNote": "Der Hintergrunddienst läuft nicht. Öffne Satchel erneut oder aktiviere Benachrichtigungen, damit er wieder gestartet wird.",
       "serviceInactive": "Nicht aktiv",
-      "setupRelay": "Relay einrichten",
-      "setupToken": "Einrichtungstoken",
-      "setupTokenPlaceholder": "Mindestens 32 Zeichen",
-      "statusCleared": "Relay-Konfiguration und lokale Zugangsdaten wurden entfernt.",
-      "statusConfigured": "Mobiler Hintergrundabgleich wurde eingerichtet.",
-      "statusConfiguredNoPush": "Hintergrundabgleich wurde eingerichtet. Für Push fehlt noch die FCM-Projektkonfiguration.",
-      "statusConfiguredPush": "Hintergrundabgleich und Push wurden eingerichtet.",
-      "statusReconciled": "Abgleich mit dem Relay abgeschlossen.",
-      "tokenStorageNote": "Wird nach der Übergabe aus dem Formular entfernt und im geschützten {store} gespeichert.",
       "unknownTime": "Zeitpunkt unbekannt"
     },
     "notifications": {
@@ -3450,7 +3345,6 @@
       "bodyWindowLabel": "Mail-Inhalte behalten",
       "dataDescription": "Aufbewahrung und lokale Datenpflege.",
       "dataTitle": "Daten & Speicher",
-      "days": "Tage",
       "daysShort": "{n} Tage",
       "description": "Lege fest, wann Satchel dich über neue Nachrichten informiert.",
       "enabledHint": "Hinweise über die Mitteilungszentrale des Systems.",
@@ -3461,17 +3355,13 @@
       "receiptsHint": "Empfänger können sehen, dass eine Bestätigung angefordert wurde.",
       "receiptsLabel": "Lesebestätigung anfordern",
       "saved": "Gespeichert.",
-      "scopeAll": "Alle neuen Mails",
       "scopeAllShort": "Alle Mails",
       "scopeHint": "Welche neuen Mails einen Hinweis auslösen.",
-      "scopeInbox": "Nur persönliche Inbox",
       "scopeInboxShort": "Nur Inbox",
       "scopeLabel": "Umfang",
       "scopeVipShort": "Nur VIPs",
-      "seconds": "Sek.",
       "secondsShort": "{n} s",
       "sendingDescription": "Wie neue Nachrichten geschrieben und versendet werden.",
-      "sendingTitle": "Senden",
       "soundHint": "Bei einem neuen Hinweis einen Ton abspielen.",
       "soundLabel": "Ton",
       "title": "Benachrichtigungen",
@@ -3546,7 +3436,6 @@
       "keysEmpty": "Noch keine Schlüssel importiert.",
       "keysLoadFailed": "Schlüssel konnten nicht geladen werden: {error}",
       "keysLoading": "Schlüssel werden geladen …",
-      "keysTitle": "OpenPGP-Schlüssel",
       "labelOptional": "Bezeichnung (optional)",
       "labelPrefix": "Label-Präfix (optional)",
       "labelPrefixPlaceholder": "z. B. Schlüsselbund",
@@ -3554,7 +3443,6 @@
       "noKeyMaterial": "Keine Schlüsseldaten in der Eingabe gefunden.",
       "noPassphraseSet": "Keine Passphrase gesetzt. Für öffentliche oder ungeschützte private Schlüssel ist das in Ordnung.",
       "noPassphraseStored": "Keine Passphrase gespeichert",
-      "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
       "noPrivateKeysInBundle": "Keine privaten Schlüssel in diesem Bundle gefunden. Eine Passphrase ist nicht nötig.",
       "passphraseCheckFailed": "Passphrase-Prüfung fehlgeschlagen: {error}",
       "passphraseMismatch": "Passphrase passt nicht: 0/{total} private Schlüssel stimmen überein.",
@@ -3572,7 +3460,6 @@
       "savePublicKey": "Öffentlichen Schlüssel speichern",
       "storedKeysTitle": "Gespeicherte Schlüssel",
       "storedPassphraseFailed": "Gespeicherte Passphrase abgelehnt. Passphrase unten eingeben und erneut versuchen.",
-      "title": "OpenPGP",
       "unlock": "Entsperren",
       "unlockFailed": "Entsperren fehlgeschlagen: {error}",
       "unlockInProgress": "Privater Schlüssel wird entsperrt. Das kann einige Sekunden dauern …",
@@ -3589,7 +3476,6 @@
       "addHint": "Lege ein Plugin in den Plugin-Ordner deines Profils und starte Satchel neu.",
       "addTitle": "Integrationen hinzufügen",
       "auditTitle": "Plugin-Audit",
-      "bearerToken": "Bearer {token}",
       "capabilities": "Funktionen: {list}",
       "capabilitiesNotEnforced": "Noch nicht wirksam: {list}. Für diese Funktionen hat die Plugin-Laufzeit keine Host-Schnittstelle; der Schalter wird gespeichert, ändert aber nichts.",
       "description": "Satchel mit Plugins und Diensten von Drittanbietern erweitern.",
@@ -3600,7 +3486,6 @@
       "events": "Ereignisse: {list}",
       "installedPluginDescription": "Installiertes Plugin aus dem lokalen Plugin-Verzeichnis.",
       "loading": "Plugins werden geladen …",
-      "localApiTitle": "Local API / MCP",
       "metrics": "Aufrufe: {calls}, abgelehnt: {denied}, Fehler: {errors}",
       "noCapabilities": "keine Funktionen",
       "noContent": "Kein Inhalt.",
@@ -3612,7 +3497,6 @@
       "signature": "Signatur: {status}",
       "signatureUnverified": "nicht verifiziert",
       "signatureVerified": "verifiziert",
-      "title": "Integrationen",
       "uiSlots": "UI-Slots: {list}"
     },
     "providerFeatures": {
@@ -3622,8 +3506,7 @@
       "hint": "Gmail-Labels, Outlook-Kategorien und IMAP-Ordner werden lokal sichtbar gemacht. Neue Gmail-Labels und Outlook-Kategorien werden direkt beim Provider angelegt.",
       "namePlaceholder": "Neues Label / Kategorie",
       "provider": "Provider: {provider}",
-      "refreshed": "{count} Labels/Kategorien aktualisiert.",
-      "title": "Provider-Features"
+      "refreshed": "{count} Labels/Kategorien aktualisiert."
     },
     "pushDevices": {
       "add": "Gerät hinzufügen",
@@ -3745,7 +3628,6 @@
       "description": "Eingehende Mails anhand von Absender, Empfänger, Betreff oder Inhalt einordnen.",
       "duplicateCondition": "Jedes Bedingungsfeld darf nur einmal verwendet werden.",
       "editTitle": "Regel bearbeiten",
-      "empty": "Noch keine Regeln angelegt.",
       "emptyHint": "Regeln bearbeiten neue Mails beim Eintreffen: Kategorie zuordnen, Priorität festlegen oder als gelesen markieren.",
       "emptyTitle": "Noch keine Regeln",
       "gmailMatching": {
@@ -3814,7 +3696,6 @@
       "summaryCondition": "{label} „{value}“",
       "summaryOr": " oder ",
       "then": "Dann",
-      "title": "Automatische Regeln",
       "valuePlaceholder": "Suchwert",
       "when": "Wenn"
     },
@@ -4076,7 +3957,6 @@
       "suggestionsHint": "Wiederkehrende Abschlüsse aus gesendeten Nachrichten – bitte vor dem Speichern prüfen.",
       "suggestionsTitle": "Signaturen aus gesendeten Nachrichten",
       "textOnly": "als Text erkannt, ohne Formatierung",
-      "title": "Signaturen",
       "undo": "Rückgängig",
       "usageInThread": "Verwendung innerhalb einer Unterhaltung",
       "useAsDefault": "Als Standard für diesen Account verwenden"
@@ -4098,7 +3978,6 @@
       "syntaxFrom": "from:",
       "syntaxHasAttachment": "has:attachment",
       "syntaxIn": "in:",
-      "title": "Smart Folders (gespeicherte Suchen)",
       "validation": "Name und Suchanfrage sind Pflicht."
     },
     "smime": {
@@ -4127,7 +4006,6 @@
       "selfSignedCreated": "Self-signed Zertifikat erzeugt.",
       "selfSignedHint": "Für Tests und internen Gebrauch — von fremden Clients nicht automatisch als vertrauenswürdig eingestuft.",
       "selfSignedTitle": "Self-signed erzeugen",
-      "title": "S/MIME-Zertifikate",
       "typePrivate": "Privat",
       "typePublic": "Öffentlich",
       "unlock": "Entsperren",
@@ -4184,8 +4062,7 @@
       "previewPin": "Anheften",
       "previewRead": "Gelesen",
       "short": "Kurz",
-      "shortHint": "ab etwa einem Fünftel",
-      "title": "Wischgesten"
+      "shortHint": "ab etwa einem Fünftel"
     },
     "templates": {
       "bccAuto": "Bcc automatisch einfügen (optional)",
@@ -4204,8 +4081,6 @@
       "shortcutOptional": "Shortcut (optional)",
       "shortcutPlaceholder": "z. B. /thx",
       "subjectOptional": "Betreff (optional)",
-      "title": "Vorlagen",
-      "variablesHint": "Variablen {recipient}, {myName} und {date} werden beim Einfügen ersetzt.",
       "variablesLead": "Beim Einfügen ersetzt:"
     },
     "theme": {
@@ -4231,16 +4106,13 @@
       "singleKeyShortcuts": "Einzeltasten-Shortcuts",
       "singleKeyShortcutsHint": "Mit einzelnen Tasten durch Mails navigieren und Aktionen ausführen, ohne Cmd, Strg oder Alt zu drücken.",
       "system": "System",
-      "title": "Allgemein",
-      "vim": "Vim-Navigation",
-      "vimHint": "Mit j/k navigieren und Nachrichten per Tastatur bearbeiten."
+      "title": "Allgemein"
     },
     "tray": {
       "autostart": "Satchel beim Login automatisch starten",
       "hint": "Wenn Satchel im Hintergrund läuft, kann es per IMAP-IDLE neue Mails sofort empfangen und Benachrichtigungen anzeigen — selbst wenn das Fenster geschlossen ist.",
       "minimizeToTray": "Beim Schließen ins Tray minimieren (statt beenden)",
       "startMinimized": "Beim Login-Start in der Menüleiste bleiben",
-      "title": "Hintergrundbetrieb",
       "updated": "Aktualisiert."
     },
     "vacation": {
@@ -4257,7 +4129,6 @@
       "onlyContacts": "Nur an bekannte Kontakte antworten",
       "openWebmail": "Webmail öffnen",
       "saved": "Gespeichert.",
-      "title": "Out of Office / Abwesenheit",
       "until": "Bis"
     }
   },
@@ -4439,9 +4310,7 @@
       "calendar": "Kalender",
       "compose": "Verfassen",
       "more": "Feste Kombinationen",
-      "navigation": "Navigation",
-      "search": "Suche & Befehle",
-      "triage": "Triage"
+      "search": "Suche & Befehle"
     },
     "helper": {
       "calendarStep": "Voriger / nächster Zeitraum",
@@ -5025,7 +4894,6 @@
       "messageRemoved": "Nachricht aus Thema „{name}“ entfernt",
       "searchLabel": "Thema suchen",
       "searchPlaceholder": "Thema suchen oder neu anlegen …",
-      "title": "Zu Thema hinzufügen",
       "titleMessage": "Nachricht zu Thema hinzufügen"
     },
     "title": "Themen",
@@ -5136,7 +5004,6 @@
     "toastQueuePosition": "{index} von {count}",
     "undoAnnouncement": "{label}. Mit {key} rückgängig machen.",
     "undoAria": "{label} — Rückgängig machen, {seconds} Sekunden verbleiben",
-    "undoKeyHint": "{key} macht rückgängig",
     "undoTitle": "{label} · Rückgängig ({seconds}s)"
   },
   "viewer": {
@@ -5203,7 +5070,6 @@
     "lastDelivered": "Letzte Zustellung erfolgreich {when}",
     "lastFailed": "Letzte Zustellung fehlgeschlagen {when}: {reason}",
     "loadFailed": "Die Webhooks konnten nicht geladen werden.",
-    "name": "Name",
     "namePlaceholder": "Heimserver, Chat-Brücke…",
     "new": "Neuer Webhook",
     "noDeliveries": "Noch nichts zugestellt",

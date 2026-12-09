@@ -26,7 +26,6 @@
   },
   "mail": {
     "attachment": {
-      "attachment": "Anhang",
       "chooseFile": "Datei wählen",
       "dropHere": "Anhänge hier ablegen oder",
       "executableBody": "Das ist ein Programm (.{extension}), kein Dokument. Beim Öffnen übergibt Satchel es dem Betriebssystem, das es ausführt.",

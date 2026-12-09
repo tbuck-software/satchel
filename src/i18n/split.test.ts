@@ -102,12 +102,24 @@ describe('startup catalogue split', () => {
       && !startup.has(key))).toEqual([]);
   });
 
-  it('ships each scoped command error with its owning view', () => {
-    const chunks = new Map([...split.chunks.values()].map((chunk) => [rel(chunk.file), chunk.keys]));
-    for (const [key, owner] of Object.entries(LAZY_COMMAND_KEYS)) {
-      expect(startup.has(key), key).toBe(false);
-      expect(chunks.get(owner), owner).toContain(key);
+  it('ships each scoped command error with every lazy owner', () => {
+    const chunks = [...split.chunks.values()];
+    for (const [key, owners] of Object.entries(LAZY_COMMAND_KEYS)) {
+      expect(index.has(key), key).toBe(true);
+      expect(startup.has(key), `${key}: an owner is part of the startup graph`).toBe(false);
+      for (const owner of [owners].flat()) {
+        const carriers = chunks.filter((chunk) => split.closures.get(chunk.file)!.has(path.join(repoRoot, owner)));
+        expect(carriers.length, `${owner} is in no lazy chunk`).toBeGreaterThan(0);
+        for (const chunk of carriers) expect(chunk.keys, `${key} in ${rel(chunk.file)}`).toContain(key);
+      }
     }
+  });
+
+  it('lists every module that names a scoped command error as its owner', () => {
+    const unlisted = [...split.modules].flatMap((file) => [...messageKeys([file])]
+      .filter((key) => key in LAZY_COMMAND_KEYS && ![LAZY_COMMAND_KEYS[key]!].flat().includes(rel(file)))
+      .map((key) => `${rel(file)}: ${key}`));
+    expect(unlisted).toEqual([]);
   });
 
   it('keeps startup well under half of the catalogue', () => {

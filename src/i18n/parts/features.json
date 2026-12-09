@@ -6,7 +6,6 @@
       "refreshFailed": "Could not refresh the calendar. Showing the last loaded events.",
       "importIcs": "Import calendar…",
       "newEvent": "New event",
-      "hint": "Clicking an empty day or time slot creates an event. Events from mails with an {ics} attachment are detected automatically.",
       "more": "+{count} more",
       "agenda": {
         "empty": "No events"
@@ -397,7 +396,6 @@
         "remove": "Remove from topic “{name}”"
       },
       "picker": {
-        "title": "Add to topic",
         "titleMessage": "Add message to topic",
         "searchPlaceholder": "Search topics or create a new one…",
         "searchLabel": "Search topics",
@@ -583,8 +581,6 @@
         "appearance": "Appearance",
         "dark": "Dark",
         "light": "Light",
-        "keyboardNav": "Keyboard navigation",
-        "keyboardNavHint": "Navigate with {j} and {k}, sort with a single keystroke.",
         "singleKeyShortcuts": "Single-key shortcuts",
         "singleKeyShortcutsHint": "Navigate with {j} and {k}, sort with a single keystroke. The command palette and the shortcut help stay on either way."
       },
@@ -628,7 +624,6 @@
       "refreshFailed": "Der Kalender konnte nicht aktualisiert werden. Die zuletzt geladenen Termine werden angezeigt.",
       "importIcs": "Kalender importieren…",
       "newEvent": "Neuer Termin",
-      "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
       "more": "+{count} weitere",
       "agenda": {
         "empty": "Keine Termine"
@@ -1019,7 +1014,6 @@
         "remove": "Aus Thema „{name}“ entfernen"
       },
       "picker": {
-        "title": "Zu Thema hinzufügen",
         "titleMessage": "Nachricht zu Thema hinzufügen",
         "searchPlaceholder": "Thema suchen oder neu anlegen …",
         "searchLabel": "Thema suchen",
@@ -1205,8 +1199,6 @@
         "appearance": "Erscheinungsbild",
         "dark": "Dunkel",
         "light": "Hell",
-        "keyboardNav": "Tastatur-Navigation",
-        "keyboardNavHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren.",
         "singleKeyShortcuts": "Einzeltasten-Shortcuts",
         "singleKeyShortcutsHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren. Kommandopalette und Tastaturhilfe bleiben in jedem Fall aktiv."
       },

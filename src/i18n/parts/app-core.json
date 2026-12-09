@@ -76,7 +76,6 @@
       "spam": "Spam",
       "todo": "Todo",
       "trash": "Trash",
-      "waiting": "Waiting",
       "waitingForReply": "Waiting for a reply"
     },
     "inbox": {
@@ -220,21 +219,6 @@
         "hide": "Hide",
         "quit": "Quit",
         "show": "Open Satchel"
-      }
-    },
-    "notifications": {
-      "actions": {
-        "archive": "Done",
-        "markRead": "Mark as read",
-        "trash": "Delete"
-      },
-      "newMail": {
-        "body": "{from}: {subject}",
-        "title": "New mail"
-      },
-      "newMailMany": {
-        "body": "in {account}",
-        "title": "{count} new message | {count} new messages"
       }
     },
     "search": {
@@ -444,7 +428,6 @@
       "spam": "Spam",
       "todo": "Todo",
       "trash": "Papierkorb",
-      "waiting": "Wartet",
       "waitingForReply": "Warten auf Antwort"
     },
     "inbox": {
@@ -588,21 +571,6 @@
         "hide": "Ausblenden",
         "quit": "Beenden",
         "show": "Satchel öffnen"
-      }
-    },
-    "notifications": {
-      "actions": {
-        "archive": "Erledigt",
-        "markRead": "Gelesen",
-        "trash": "Löschen"
-      },
-      "newMail": {
-        "body": "{from}: {subject}",
-        "title": "Neue E-Mail"
-      },
-      "newMailMany": {
-        "body": "in {account}",
-        "title": "{count} neue E-Mail | {count} neue E-Mails"
       }
     },
     "search": {
