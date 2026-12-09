@@ -287,7 +287,11 @@ pub fn run() {
             if let Err(error) =
                 tauri::async_runtime::block_on(satchel_core::providers::tls_trust::refresh(&pool))
             {
-                tracing::warn!(error = %error, "certificate exceptions could not be loaded");
+                tracing::warn!(error = %error, "certificate exceptions and pins could not be loaded");
+                let pool = pool.clone();
+                tauri::async_runtime::spawn(async move {
+                    satchel_core::providers::tls_trust::refresh_until_loaded(&pool).await;
+                });
             }
             commands::sources::spawn_rss_worker(pool.clone(), state.events.clone());
 
@@ -949,6 +953,8 @@ pub fn run() {
             commands::tls_exceptions::trust_expired_certificate,
             commands::tls_exceptions::revoke_certificate_exception,
             commands::tls_exceptions::trust_local_certificate,
+            commands::tls_exceptions::undo_certificate_pin,
+            commands::tls_exceptions::discard_certificate_setup,
             commands::tls_exceptions::list_certificate_pins,
             commands::tls_exceptions::remove_certificate_pin,
             commands::smart_folders::list_smart_folders,

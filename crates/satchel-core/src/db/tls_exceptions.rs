@@ -4,7 +4,7 @@
 //! The policy lives in [`crate::providers::tls_trust`]; this module only reads
 //! and writes rows.
 
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct TlsExceptionRecord {
@@ -25,9 +25,10 @@ pub struct TlsExceptionRecord {
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct TlsPinRecord {
     pub account_id: String,
+    /// `imap`, `pop3` or `smtp`.
+    pub protocol: String,
     pub host: String,
     pub port: u16,
-    pub login: String,
     /// SHA-256 of the DER certificate, upper-case hex pairs joined by `:`.
     pub fingerprint: String,
     /// RFC 3339.
@@ -47,31 +48,39 @@ impl<'a> TlsExceptionRepository<'a> {
 
     pub async fn list_pins(&self) -> Result<Vec<TlsPinRecord>, sqlx::Error> {
         sqlx::query_as::<_, TlsPinRecord>(
-            "SELECT account_id, host, port, login, fingerprint, created_at
+            "SELECT account_id, protocol, host, port, fingerprint, created_at
              FROM tls_certificate_pins ORDER BY created_at, port",
         )
         .fetch_all(self.pool)
         .await
     }
 
-    /// One certificate per account, host and port: a new pin replaces it.
+    /// One certificate per account, protocol, host and port: a new pin replaces it.
     pub async fn upsert_pin(&self, record: &TlsPinRecord) -> Result<(), sqlx::Error> {
+        let mut connection = self.pool.acquire().await?;
+        Self::upsert_pin_on(&mut connection, record).await
+    }
+
+    /// [`Self::upsert_pin`] inside a caller's transaction.
+    pub async fn upsert_pin_on(
+        connection: &mut SqliteConnection,
+        record: &TlsPinRecord,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO tls_certificate_pins
-                 (account_id, host, port, login, fingerprint, created_at)
+                 (account_id, protocol, host, port, fingerprint, created_at)
              VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(account_id, host, port) DO UPDATE SET
-                 login = excluded.login,
+             ON CONFLICT(account_id, protocol, host, port) DO UPDATE SET
                  fingerprint = excluded.fingerprint,
                  created_at = excluded.created_at",
         )
         .bind(&record.account_id)
+        .bind(&record.protocol)
         .bind(&record.host)
         .bind(record.port)
-        .bind(&record.login)
         .bind(&record.fingerprint)
         .bind(&record.created_at)
-        .execute(self.pool)
+        .execute(connection)
         .await?;
         Ok(())
     }
@@ -79,14 +88,16 @@ impl<'a> TlsExceptionRepository<'a> {
     pub async fn delete_pin(
         &self,
         account_id: &str,
+        protocol: &str,
         host: &str,
         port: u16,
     ) -> Result<u64, sqlx::Error> {
         Ok(sqlx::query(
             "DELETE FROM tls_certificate_pins
-             WHERE account_id = ? AND host = ? COLLATE NOCASE AND port = ?",
+             WHERE account_id = ? AND protocol = ? AND host = ? COLLATE NOCASE AND port = ?",
         )
         .bind(account_id)
+        .bind(protocol)
         .bind(host)
         .bind(port)
         .execute(self.pool)

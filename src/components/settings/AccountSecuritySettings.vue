@@ -5,7 +5,6 @@ import {
   backendCommandsAvailable,
   backendGetAccountConnectionSecurity,
   backendUpdateAccountConnectionSecurity,
-  type StoredPlaintext,
 } from '@/services/backend';
 import {
   backendListCertificatePins,
@@ -38,8 +37,8 @@ const incoming = ref<Choice>('');
 const outgoing = ref<Choice>('');
 const saved = ref({ incoming: '' as Choice, smtp: '' as Choice });
 /** Set while a server is still stored without encryption (`tls: false`). */
-const incomingPlaintext = ref<StoredPlaintext | null>(null);
-const outgoingPlaintext = ref<StoredPlaintext | null>(null);
+const incomingPlaintext = ref(false);
+const outgoingPlaintext = ref(false);
 const loaded = ref(false);
 const busy = ref(false);
 const pins = ref<BackendCertificatePin[]>([]);
@@ -50,7 +49,7 @@ watch([incoming, outgoing], () => { offer.value = null; });
 // The choices are locked while a save runs: what was tested is what is kept.
 // An unencrypted server offers no "Automatic": that would keep it as it is,
 // and nothing is selected until a security is chosen.
-function optionsFor(plaintext: StoredPlaintext | null) {
+function optionsFor(plaintext: boolean) {
   const automatic = { value: '', label: t('settings.accounts.security.auto'), disabled: busy.value };
   return [
     ...(plaintext ? [] : [automatic]),
@@ -60,12 +59,6 @@ function optionsFor(plaintext: StoredPlaintext | null) {
 }
 const incomingOptions = computed(() => optionsFor(incomingPlaintext.value));
 const outgoingOptions = computed(() => optionsFor(outgoingPlaintext.value));
-
-function plaintextNote(plaintext: StoredPlaintext): string {
-  return plaintext === 'localOnly'
-    ? t('settings.accounts.security.plaintextLocal')
-    : t('settings.accounts.security.plaintextRefused');
-}
 
 const dirty = computed(() => incoming.value !== saved.value.incoming || outgoing.value !== saved.value.smtp);
 
@@ -89,8 +82,8 @@ async function load() {
     saved.value = { incoming: current.incoming ?? '', smtp: current.smtp ?? '' };
     incoming.value = saved.value.incoming;
     outgoing.value = saved.value.smtp;
-    incomingPlaintext.value = current.incoming_plaintext ?? null;
-    outgoingPlaintext.value = current.smtp_plaintext ?? null;
+    incomingPlaintext.value = current.incoming_plaintext === true;
+    outgoingPlaintext.value = current.smtp_plaintext === true;
     loaded.value = true;
     await loadPins();
   } catch {
@@ -117,8 +110,8 @@ async function save() {
     );
     saved.value = submitted;
     // A chosen security replaces the stored `tls: false`.
-    if (submitted.incoming) incomingPlaintext.value = null;
-    if (submitted.smtp) outgoingPlaintext.value = null;
+    if (submitted.incoming) incomingPlaintext.value = false;
+    if (submitted.smtp) outgoingPlaintext.value = false;
     toast.success(t('settings.accounts.security.saved'));
     connection.requestRetry();
   } catch (error) {
@@ -136,7 +129,7 @@ async function trustCertificate() {
   if (!rejection || busy.value) return;
   busy.value = true;
   try {
-    await trustRejectedCertificate(rejection, props.accountId);
+    await trustRejectedCertificate(rejection, { accountId: props.accountId });
   } catch (error) {
     toast.error(t('certificates.local.trustFailed', { error: backendErrorLabel(error) }));
     return;
@@ -153,7 +146,7 @@ async function removePin(pin: BackendCertificatePin) {
   if (busy.value) return;
   busy.value = true;
   try {
-    await backendRemoveCertificatePin(props.accountId, pin.host, pin.port);
+    await backendRemoveCertificatePin(pin);
     await loadPins();
     connection.requestRetry();
   } catch (error) {
@@ -171,7 +164,7 @@ async function removePin(pin: BackendCertificatePin) {
         <span class="setting-label">{{ t('settings.accounts.security.incoming') }}</span>
         <span>{{ t('settings.accounts.security.incomingHint') }}</span>
         <span v-if="incomingPlaintext" class="account-security__warning" data-testid="account-security-incoming-plaintext">
-          {{ plaintextNote(incomingPlaintext) }}
+          {{ t('settings.accounts.security.plaintextRefused') }}
         </span>
       </div>
       <SegmentedControl v-model="incoming" :options="incomingOptions" :aria-label="t('settings.accounts.security.incoming')" />
@@ -181,12 +174,12 @@ async function removePin(pin: BackendCertificatePin) {
         <span class="setting-label">{{ t('settings.accounts.security.outgoing') }}</span>
         <span>{{ t('settings.accounts.security.outgoingHint') }}</span>
         <span v-if="outgoingPlaintext" class="account-security__warning" data-testid="account-security-outgoing-plaintext">
-          {{ plaintextNote(outgoingPlaintext) }}
+          {{ t('settings.accounts.security.plaintextRefused') }}
         </span>
       </div>
       <SegmentedControl v-model="outgoing" :options="outgoingOptions" :aria-label="t('settings.accounts.security.outgoing')" />
     </div>
-    <div v-for="pin in pins" :key="`${pin.host}:${pin.port}`" class="setting-row setting-row--stack-phone" data-testid="account-security-pin">
+    <div v-for="pin in pins" :key="`${pin.protocol}:${pin.host}:${pin.port}`" class="setting-row setting-row--stack-phone" data-testid="account-security-pin">
       <div class="setting-info">
         <span class="setting-label">{{ t('certificates.local.pinnedLabel', { host: pin.host, port: pin.port }) }}</span>
         <code class="account-security__fingerprint">{{ pin.fingerprint }}</code>

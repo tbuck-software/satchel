@@ -21,6 +21,7 @@ use tokio_rustls::TlsAcceptor;
 
 use super::tests::SERIAL;
 use super::*;
+use crate::accounts::AccountConfig;
 use crate::providers::imap::{IdleGauge, ImapProvider};
 use crate::providers::traits::MailProvider;
 
@@ -184,30 +185,46 @@ async fn smtp_server(identity: &Identity) -> u16 {
     port
 }
 
-fn provider(login: &str, imap_port: u16, smtp_port: u16) -> ImapProvider {
-    let config = serde_json::json!({
-        "imap": {"host": "127.0.0.1", "port": imap_port, "security": "starttls",
-                 "username": login, "password": "secret"},
-        "smtp": {"host": "127.0.0.1", "port": smtp_port, "security": "starttls"},
-    });
-    ImapProvider::from_account_config(&config.to_string(), login).unwrap()
+const LOGIN: &str = "me@example.test";
+
+fn account(id: &str) -> Option<PinOwner> {
+    Some(PinOwner::Account(id.to_string()))
 }
 
-async fn pool_with_account(account_id: &str) -> SqlitePool {
+fn setup(id: &str) -> Option<PinOwner> {
+    Some(PinOwner::Setup(id.to_string()))
+}
+
+fn provider(owner: Option<PinOwner>, imap_port: u16, smtp_port: u16) -> ImapProvider {
+    let config = serde_json::json!({
+        "imap": {"host": "127.0.0.1", "port": imap_port, "security": "starttls",
+                 "username": LOGIN, "password": "secret"},
+        "smtp": {"host": "127.0.0.1", "port": smtp_port, "security": "starttls"},
+    });
+    let config = AccountConfig::from_plaintext(config.to_string()).owned_by(owner);
+    ImapProvider::from_account_config(&config, LOGIN).unwrap()
+}
+
+/// An empty database holding these accounts, its (no) pins loaded.
+async fn pool_with_accounts(account_ids: &[&str]) -> SqlitePool {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .unwrap();
     crate::db::init(&pool).await.unwrap();
-    sqlx::query(
-        "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
-         VALUES (?, 'Bridge', 'me@example.test', 'imap', '{}', '', '2026-01-01', '2026-01-01')",
-    )
-    .bind(account_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    for account_id in account_ids {
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES (?, 'Bridge', ?, 'imap', '{}', '', '2026-01-01', '2026-01-01')",
+        )
+        .bind(account_id)
+        .bind(format!("{account_id}@example.test"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    refresh(&pool).await.unwrap();
     pool
 }
 
@@ -217,46 +234,60 @@ fn params(error: &str) -> serde_json::Value {
     value["params"].clone()
 }
 
+async fn refused(mail: &ImapProvider) -> serde_json::Value {
+    params(&mail.sync_folders().await.expect_err("refused").to_string())
+}
+
+fn shown(rejection: &serde_json::Value) -> String {
+    rejection["fingerprint"].as_str().unwrap().to_string()
+}
+
+fn imap(owner: Option<PinOwner>, port: u16) -> Endpoint {
+    Endpoint::new(owner, MailProtocol::Imap, "127.0.0.1", port)
+}
+
+fn smtp(owner: Option<PinOwner>, port: u16) -> Endpoint {
+    Endpoint::new(owner, MailProtocol::Smtp, "127.0.0.1", port)
+}
+
 // `refresh` replaces the process-wide pins with one database's, so these take
 // turns with each other and with the exception tests.
 
 #[tokio::test]
 async fn a_local_certificate_connects_once_pinned_and_a_changed_one_is_refused() {
     let _turn = SERIAL.lock().await;
-    let login = "pin-roundtrip@example.test";
-    let pool = pool_with_account("pinned").await;
+    let pool = pool_with_accounts(&["pinned"]).await;
     let first = identity();
     let (port, _) = imap_server(&first).await;
     let smtp_port = smtp_server(&first).await;
-    let mail = provider(login, port, smtp_port);
+    let mail = provider(account("pinned"), port, smtp_port);
+    let endpoint = imap(account("pinned"), port);
 
-    let refused = mail
-        .sync_folders()
-        .await
-        .expect_err("untrusted")
-        .to_string();
-    let rejection = params(&refused);
+    let rejection = refused(&mail).await;
     assert_eq!(rejection["pinAllowed"], true);
-    assert_eq!(rejection["login"], login);
+    assert_eq!(rejection["protocol"], "imap");
     assert_eq!(rejection["port"], port.to_string());
-    let shown = rejection["fingerprint"].as_str().unwrap();
-    assert_eq!(shown, fingerprint(first.certificate.as_ref()));
+    let confirmed = shown(&rejection);
+    assert_eq!(confirmed, fingerprint(first.certificate.as_ref()));
     // SMTP refuses it the same way and says so with the same key.
     let smtp_refused = mail.test_smtp_connection().await.expect_err("untrusted");
-    assert_eq!(params(&smtp_refused)["port"], smtp_port.to_string());
+    assert_eq!(params(&smtp_refused)["protocol"], "smtp");
 
     // A fingerprint the server did not present is not pinned.
     assert_eq!(
-        pin(&pool, Some("pinned"), "127.0.0.1", port, login, "AB:CD").await,
+        pin(&pool, &endpoint, "AB:CD").await,
         Err(GrantError::CertificateChanged)
     );
-    pin(&pool, Some("pinned"), "127.0.0.1", port, login, shown)
-        .await
-        .unwrap();
+    pin(&pool, &endpoint, &confirmed).await.unwrap();
+    // The confirmation answered one refusal and is used up.
+    assert_eq!(
+        pin(&pool, &endpoint, &confirmed).await,
+        Err(GrantError::NoRejection)
+    );
     mail.sync_folders().await.expect("pinned certificate");
-    // The pin is per port: SMTP still asks until it is pinned too.
-    mail.test_smtp_connection().await.expect_err("other port");
-    pin(&pool, Some("pinned"), "127.0.0.1", smtp_port, login, shown)
+    // The other server needs its own confirmation.
+    mail.test_smtp_connection().await.expect_err("other server");
+    pin(&pool, &smtp(account("pinned"), smtp_port), &confirmed)
         .await
         .unwrap();
     mail.test_smtp_connection().await.expect("pinned for SMTP");
@@ -267,74 +298,76 @@ async fn a_local_certificate_connects_once_pinned_and_a_changed_one_is_refused()
     TlsExceptionRepository::new(&pool)
         .upsert_pin(&TlsPinRecord {
             account_id: "pinned".into(),
+            protocol: "imap".into(),
             host: "127.0.0.1".into(),
             port: changed_port,
-            login: login.into(),
-            fingerprint: shown.into(),
+            fingerprint: confirmed.clone(),
             created_at: timestamp(Utc::now()),
         })
         .await
         .unwrap();
     refresh(&pool).await.unwrap();
-    let changed = provider(login, changed_port, smtp_port)
-        .sync_folders()
-        .await
-        .expect_err("changed certificate")
-        .to_string();
-    assert_eq!(params(&changed)["reason"], "pinChanged");
-    assert_eq!(params(&changed)["pinAllowed"], true);
+    let moved = provider(account("pinned"), changed_port, smtp_port);
+    let changed = refused(&moved).await;
+    assert_eq!(changed["reason"], "pinChanged");
+    assert_eq!(changed["pinAllowed"], true);
 
-    // Pinning the new one replaces the old.
-    let renewed = params(&changed)["fingerprint"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    pin(
-        &pool,
-        Some("pinned"),
-        "127.0.0.1",
-        changed_port,
-        login,
-        &renewed,
-    )
-    .await
-    .unwrap();
-    provider(login, changed_port, smtp_port)
-        .sync_folders()
+    // Pinning the new one replaces the old; undo brings the old one back.
+    let renewed = shown(&changed);
+    let changed_endpoint = imap(account("pinned"), changed_port);
+    pin(&pool, &changed_endpoint, &renewed).await.unwrap();
+    moved.sync_folders().await.expect("re-pinned");
+    assert!(!undo_pin(&pool, &changed_endpoint, &confirmed)
         .await
-        .expect("re-pinned");
+        .unwrap());
+    assert!(undo_pin(&pool, &changed_endpoint, &renewed).await.unwrap());
+    assert_eq!(refused(&moved).await["reason"], "pinChanged");
 
-    assert!(unpin(&pool, "pinned", "127.0.0.1", port).await.unwrap());
+    assert!(unpin(&pool, &endpoint).await.unwrap());
     mail.sync_folders().await.expect_err("unpinned");
+}
+
+#[tokio::test]
+async fn accounts_sharing_a_login_do_not_share_pins() {
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["first", "second"]).await;
+    let server = identity();
+    let (port, _) = imap_server(&server).await;
+    let first = provider(account("first"), port, 1);
+    let second = provider(account("second"), port, 1);
+
+    let confirmed = shown(&refused(&first).await);
+    // The refusal belongs to the account that met it.
+    assert_eq!(
+        pin(&pool, &imap(account("second"), port), &confirmed).await,
+        Err(GrantError::NoRejection)
+    );
+    pin(&pool, &imap(account("first"), port), &confirmed)
+        .await
+        .unwrap();
+    first.sync_folders().await.expect("its own pin");
+    second.sync_folders().await.expect_err("not its pin");
+    // Nor does a connection that belongs to nobody.
+    assert_eq!(refused(&provider(None, port, 1)).await["pinAllowed"], false);
 }
 
 #[tokio::test]
 async fn a_pin_confirmed_during_setup_is_stored_with_the_new_account_only() {
     let _turn = SERIAL.lock().await;
-    let login = "pin-setup@example.test";
-    let pool = pool_with_account("new").await;
+    let pool = pool_with_accounts(&["new"]).await;
     let server = identity();
     let (port, _) = imap_server(&server).await;
-    let mail = provider(login, port, 1);
-    let refused = mail
-        .sync_folders()
-        .await
-        .expect_err("untrusted")
-        .to_string();
-    let shown = params(&refused)["fingerprint"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let mail = provider(setup("wizard"), port, 1);
+    let confirmed = shown(&refused(&mail).await);
 
-    pin(&pool, None, "127.0.0.1", port, login, &shown)
+    pin(&pool, &imap(setup("wizard"), port), &confirmed)
         .await
         .unwrap();
     mail.sync_folders().await.expect("pending pin applies");
-    // Another login on the same server did not confirm anything.
-    provider("somebody-else@example.test", port, 1)
+    provider(setup("other"), port, 1)
         .sync_folders()
         .await
-        .expect_err("another login");
+        .expect_err("another setup");
     let stored = |pool: SqlitePool| async move {
         TlsExceptionRepository::new(&pool)
             .list_pins()
@@ -343,10 +376,17 @@ async fn a_pin_confirmed_during_setup_is_stored_with_the_new_account_only() {
     };
     assert!(stored(pool.clone()).await.is_empty());
 
-    adopt_pins(&pool, "new", &[("127.0.0.1".into(), port, login.into())])
+    let endpoints = [(MailProtocol::Imap, "127.0.0.1".to_string(), port)];
+    adopt_pins(&pool, "wizard", "new", &endpoints)
         .await
         .unwrap();
-    assert_eq!(stored(pool.clone()).await[0].fingerprint, shown);
+    assert_eq!(stored(pool.clone()).await[0].fingerprint, confirmed);
+    provider(account("new"), port, 1)
+        .sync_folders()
+        .await
+        .expect("adopted");
+    // The setup is over: its pins are gone from memory.
+    mail.sync_folders().await.expect_err("setup ended");
     sqlx::query("DELETE FROM accounts WHERE id = 'new'")
         .execute(&pool)
         .await
@@ -358,35 +398,160 @@ async fn a_pin_confirmed_during_setup_is_stored_with_the_new_account_only() {
 }
 
 #[tokio::test]
+async fn a_cancelled_setup_leaves_nothing_behind() {
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["later"]).await;
+    let server = identity();
+    let (port, _) = imap_server(&server).await;
+    let mail = provider(setup("cancelled"), port, 1);
+    let confirmed = shown(&refused(&mail).await);
+    pin(&pool, &imap(setup("cancelled"), port), &confirmed)
+        .await
+        .unwrap();
+
+    discard_setup("cancelled");
+    mail.sync_folders().await.expect_err("discarded");
+    let endpoints = [(MailProtocol::Imap, "127.0.0.1".to_string(), port)];
+    adopt_pins(&pool, "cancelled", "later", &endpoints)
+        .await
+        .unwrap();
+    assert!(TlsExceptionRepository::new(&pool)
+        .list_pins()
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
 async fn a_remote_host_is_never_pinned() {
-    let pool = pool_with_account("remote").await;
-    assert_eq!(
-        pin(&pool, Some("remote"), "mail.example.test", 993, "me", "AB").await,
-        Err(GrantError::NotAllowed)
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["remote"]).await;
+    let remote = Endpoint::new(
+        account("remote"),
+        MailProtocol::Imap,
+        "mail.example.test",
+        993,
     );
+    assert_eq!(pin(&pool, &remote, "AB").await, Err(GrantError::NotAllowed));
+}
+
+/// What one handshake with `peer` under the name `host` ends in.
+fn handshake(
+    server: &Identity,
+    owner: Option<PinOwner>,
+    host: &str,
+    peer: &str,
+) -> Result<(), Box<CertificateRejection>> {
+    let target = TlsTarget {
+        protocol: MailProtocol::Imap,
+        port: 1143,
+        login: LOGIN.into(),
+        owner: owner.clone(),
+    };
+    #[allow(deprecated)] // ring provider, see `mail_tls_client_config`
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(rustls::RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        )),
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .build()
+    .unwrap();
+    let verifier = MailCertVerifier::new(webpki, target, Some(peer.parse().unwrap()));
+    let name = ServerName::try_from(host.to_string()).unwrap();
+    verifier
+        .verify_server_cert(&server.certificate, &[], &name, &[], UnixTime::now())
+        .map(|_| ())
+        .map_err(|_| {
+            let endpoint = Endpoint::new(owner, MailProtocol::Imap, host, 1143);
+            Box::new(state().rejections[&endpoint].clone())
+        })
+}
+
+#[tokio::test]
+async fn pins_follow_the_peer_address_not_the_name() {
+    let _turn = SERIAL.lock().await;
+    let pool = pool_with_accounts(&["peer"]).await;
+    let server = identity();
+    for (host, peer) in [
+        ("localhost", "::1"),
+        ("localhost", "127.0.0.1"),
+        ("127.9.9.9", "127.9.9.9"),
+        ("localhost", "::ffff:127.0.0.1"),
+    ] {
+        let rejection = handshake(&server, account("peer"), host, peer).expect_err("untrusted");
+        assert!(rejection.pin_allowed, "{host} {peer}");
+    }
+    let confirmed = fingerprint(server.certificate.as_ref());
+    let endpoint = Endpoint::new(account("peer"), MailProtocol::Imap, "localhost", 1143);
+    pin(&pool, &endpoint, &confirmed).await.unwrap();
+    assert!(handshake(&server, account("peer"), "localhost", "127.0.0.1").is_ok());
+
+    // `localhost` resolving elsewhere: the pin is not applied, none is offered.
+    for peer in ["192.0.2.7", "2001:db8::1", "::ffff:192.0.2.7"] {
+        let rejection =
+            handshake(&server, account("peer"), "localhost", peer).expect_err("remote peer");
+        assert!(!rejection.pin_allowed, "{peer}");
+        assert_ne!(rejection.reason, RejectionReason::PinChanged);
+        assert_eq!(
+            pin(&pool, &endpoint, &confirmed).await,
+            Err(GrantError::NotAllowed)
+        );
+    }
+}
+
+#[test]
+fn unread_pins_are_not_the_same_as_no_pins() {
+    let account = Endpoint::new(account("a"), MailProtocol::Imap, "127.0.0.1", 1143);
+    let mut state = TrustState::default();
+    assert_eq!(check_pins(&state, &account, "AB"), PinCheck::NotLoaded);
+    // A setup has no stored pins to wait for.
+    let fresh = Endpoint::new(setup("s"), MailProtocol::Imap, "127.0.0.1", 1143);
+    assert_eq!(check_pins(&state, &fresh, "AB"), PinCheck::Unpinned);
+    state.pins = Some(Vec::new());
+    assert_eq!(check_pins(&state, &account, "AB"), PinCheck::Unpinned);
+
+    // The refusal for an unread table reaches the sync error as its own key.
+    let error = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        rustls::Error::General(PINS_NOT_LOADED_KEY.into()),
+    );
+    assert_eq!(handshake_error(&account, &error), PINS_NOT_LOADED_KEY);
+}
+
+#[tokio::test]
+async fn a_failed_first_read_of_the_pins_is_retried() {
+    let _turn = SERIAL.lock().await;
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    // No tables yet, so the first read fails.
+    let loading = {
+        let pool = pool.clone();
+        tokio::spawn(async move { refresh_until_loaded(&pool).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!loading.is_finished());
+    crate::db::init(&pool).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), loading)
+        .await
+        .expect("retried")
+        .unwrap();
 }
 
 #[tokio::test]
 async fn shutting_idle_down_logs_out_before_the_connection_counts_as_closed() {
     let _turn = SERIAL.lock().await;
-    let login = "pin-idle@example.test";
-    let pool = pool_with_account("idle").await;
+    let pool = pool_with_accounts(&["idle"]).await;
     let server = identity();
     let (port, log) = imap_server(&server).await;
-    let mut mail = provider(login, port, 1);
-    let refused = mail
-        .sync_folders()
-        .await
-        .expect_err("untrusted")
-        .to_string();
-    let shown = params(&refused)["fingerprint"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    pin(&pool, Some("idle"), "127.0.0.1", port, login, &shown)
+    let mut mail = provider(account("idle"), port, 1);
+    let confirmed = shown(&refused(&mail).await);
+    pin(&pool, &imap(account("idle"), port), &confirmed)
         .await
         .unwrap();
-
     let gauge = IdleGauge::default();
     mail.track_idle(gauge.clone());
     let (stop, stopped) = tokio::sync::watch::channel(false);

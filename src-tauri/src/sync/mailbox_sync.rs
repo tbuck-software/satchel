@@ -3704,6 +3704,7 @@ mod tests {
                 "host": "127.0.0.1",
                 "port": port,
                 "tls": false,
+                "plaintext_test_server": true,
                 "username": "me@example.test",
                 "password": "secret",
                 "leave_on_server": leave_on_server,

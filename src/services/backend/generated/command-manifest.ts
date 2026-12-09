@@ -2365,6 +2365,12 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "protocol": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
                 }
             }
         },
@@ -3518,7 +3524,7 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "ref",
-                        "name": "app::commands::tls_exceptions::TrustLocalCertificateInput"
+                        "name": "app::commands::tls_exceptions::LocalCertificateInput"
                     }
                 }
             }
@@ -3530,6 +3536,18 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "undo_certificate_pin": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::tls_exceptions::LocalCertificateInput"
                     }
                 }
             }
@@ -3904,6 +3922,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -5103,6 +5130,15 @@ export default {
                         }
                     }
                 },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "smtp": {
                     "required": false,
                     "shape": {
@@ -6191,6 +6227,15 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
                 }
             }
         },
@@ -6641,30 +6686,7 @@ export default {
                 }
             }
         },
-        "app::commands::tls_exceptions::TrustExpiredCertificateInput": {
-            "kind": "object",
-            "fields": {
-                "account_id": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "fingerprint": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
-                "host": {
-                    "required": true,
-                    "shape": {
-                        "kind": "value"
-                    }
-                }
-            }
-        },
-        "app::commands::tls_exceptions::TrustLocalCertificateInput": {
+        "app::commands::tls_exceptions::LocalCertificateInput": {
             "kind": "object",
             "fields": {
                 "account_id": {
@@ -6688,13 +6710,45 @@ export default {
                         "kind": "value"
                     }
                 },
-                "login": {
+                "port": {
                     "required": true,
                     "shape": {
                         "kind": "value"
                     }
                 },
-                "port": {
+                "protocol": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
+        "app::commands::tls_exceptions::TrustExpiredCertificateInput": {
+            "kind": "object",
+            "fields": {
+                "account_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "fingerprint": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
                     "required": true,
                     "shape": {
                         "kind": "value"

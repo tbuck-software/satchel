@@ -4,13 +4,8 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
 use crate::{
-    accounts::{decrypt_account_config, encrypt_account_config, AccountConfig},
-    providers::{
-        imap::ImapProvider,
-        pop3::Pop3Provider,
-        security::{MailSecurity, StoredPlaintext},
-        smtp::SmtpRuntimeConfig,
-    },
+    accounts::{decrypt_account_config, encrypt_account_config, AccountConfig, ProviderConfig},
+    providers::{imap::ImapProvider, pop3::Pop3Provider, security::MailSecurity},
     utils::oauth::{self, OAuthIdentity, OAuthProvider, OAuthTokenPayload},
 };
 
@@ -102,8 +97,8 @@ pub struct ConnectionSecurity {
 /// Which servers of an account are still stored with `tls: false`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AccountPlaintext {
-    pub incoming: Option<StoredPlaintext>,
-    pub smtp: Option<StoredPlaintext>,
+    pub incoming: bool,
+    pub smtp: bool,
 }
 
 /// A password account's config with new connection security in place, checked
@@ -912,7 +907,7 @@ impl<'a> AccountRepository<'a> {
             account_id: stored.id,
             email: stored.email,
             provider: stored.provider,
-            config: AccountConfig::from_plaintext(replaced),
+            config: AccountConfig::from_plaintext(replaced).owned_by(config.pin_owner()),
         })
     }
 
@@ -957,7 +952,7 @@ impl<'a> AccountRepository<'a> {
             email: stored.email,
             provider: stored.provider,
             security,
-            config: AccountConfig::from_plaintext(replaced),
+            config: AccountConfig::from_plaintext(replaced).owned_by(config.pin_owner()),
         })
     }
 
@@ -1688,23 +1683,21 @@ fn stated_security(provider: &str, config: &serde_json::Value) -> ConnectionSecu
 /// Read off the provider's own parse, so it cannot disagree with what the
 /// next connection does. An unreadable config has nothing to report.
 fn stored_plaintext(provider: &str, config: &str) -> AccountPlaintext {
-    let smtp = |smtp: &SmtpRuntimeConfig| (!smtp.tls).then(|| StoredPlaintext::to_host(&smtp.host));
     if provider == POP3_PROVIDER {
         Pop3Provider::from_account_config(config, "")
             .ok()
             .and_then(|parsed| parsed.config)
             .map(|cfg| AccountPlaintext {
-                incoming: (!cfg.tls).then(|| StoredPlaintext::to_host(&cfg.host)),
-                smtp: smtp(&cfg.smtp),
+                incoming: !cfg.tls,
+                smtp: !cfg.smtp.tls,
             })
     } else {
         ImapProvider::from_account_config(config, "")
             .ok()
             .and_then(|parsed| parsed.config)
             .map(|cfg| AccountPlaintext {
-                // IMAP never connects without TLS, not even to loopback.
-                incoming: (!cfg.tls).then_some(StoredPlaintext::Refused),
-                smtp: smtp(&cfg.smtp),
+                incoming: !cfg.tls,
+                smtp: !cfg.smtp.tls,
             })
     }
     .unwrap_or_default()
@@ -3157,21 +3150,21 @@ mod tests {
     #[test]
     fn a_stored_tls_false_is_reported_until_a_security_replaces_it() {
         use super::{config_with_security, stored_plaintext, AccountPlaintext, ConnectionSecurity};
-        use crate::providers::security::{MailSecurity, StoredPlaintext::*};
+        use crate::providers::security::MailSecurity;
 
         let imap = r#"{"imap":{"host":"127.0.0.1","password":"p","tls":false},
                        "smtp":{"host":"127.0.0.1","tls":false}}"#;
-        // IMAP refuses plaintext even on this machine; SMTP does not.
+        // Refused on this machine too.
         assert_eq!(
             stored_plaintext("imap", imap),
             AccountPlaintext {
-                incoming: Some(Refused),
-                smtp: Some(LocalOnly)
+                incoming: true,
+                smtp: true
             }
         );
         let pop3 = r#"{"pop3":{"host":"pop.example.test","password":"p","tls":false}}"#;
-        assert_eq!(stored_plaintext("pop3", pop3).incoming, Some(Refused));
-        assert_eq!(stored_plaintext("pop3", pop3).smtp, None);
+        assert!(stored_plaintext("pop3", pop3).incoming);
+        assert!(!stored_plaintext("pop3", pop3).smtp);
 
         let chosen = config_with_security(
             "imap",
@@ -3185,8 +3178,8 @@ mod tests {
         assert_eq!(
             stored_plaintext("imap", &chosen),
             AccountPlaintext {
-                incoming: None,
-                smtp: Some(LocalOnly)
+                incoming: false,
+                smtp: true
             }
         );
     }

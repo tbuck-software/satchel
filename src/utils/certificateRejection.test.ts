@@ -40,7 +40,6 @@ describe('certificateRejection', () => {
       notAfter: '2026-11-04T11:06:26Z',
       fingerprint: '6D:39:A7:FC',
       exceptionAllowed: true,
-      login: null,
       pinAllowed: false,
     });
   });
@@ -49,13 +48,13 @@ describe('certificateRejection', () => {
   it('reads a pinnable rejection out of a failed connection check', () => {
     const local = {
       ...rejection,
-      params: { ...rejection.params, host: '127.0.0.1', port: '1143', reason: 'pinChanged', login: 'me@proton.test', pinAllowed: true },
+      params: { ...rejection.params, host: '127.0.0.1', port: '1143', reason: 'pinChanged', pinAllowed: true },
     };
     const parsed = commandCertificateRejection(Object.assign(new Error('The servers did not accept this.'), {
       cause: { key: 'backend.errors.connectionSecurityCheckFailed', params: { reason: JSON.stringify(local) } },
     }));
 
-    expect(parsed).toMatchObject({ reason: 'pinChanged', login: 'me@proton.test', pinAllowed: true });
+    expect(parsed).toMatchObject({ reason: 'pinChanged', pinAllowed: true });
   });
 
   // A caller on the way may put its own words in front of the provider error.

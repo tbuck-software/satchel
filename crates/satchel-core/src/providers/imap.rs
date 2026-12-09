@@ -23,7 +23,9 @@ use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio_rustls::{client::TlsStream, TlsConnector};
 
+use crate::accounts::ProviderConfig;
 use crate::email::signed_mime::{self, SignedProtocol};
+use crate::providers::tls_trust::{Endpoint, MailProtocol, PinOwner, TlsTarget};
 use crate::providers::{
     cursor,
     imap_sessions::{read_with_pool, SessionOutcome, SessionPool, IDLE_SESSION_TTL},
@@ -987,8 +989,9 @@ struct FlatSmtpConfig {
     from: Option<String>,
     from_address: Option<String>,
     sent_copy: Option<SentCopyMode>,
+    plaintext_test_server: Option<bool>,
 }
-crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address, sent_copy; secret: password });
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address, sent_copy, plaintext_test_server; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 struct NestedImapConfig {
@@ -1007,6 +1010,7 @@ pub struct ImapRuntimeConfig {
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
     pub sent_copy: SentCopyMode,
+    pub pin_owner: Option<PinOwner>,
 }
 
 /// Who files the Sent copy of a mail submitted over SMTP.
@@ -1025,7 +1029,7 @@ pub enum SentCopyMode {
     /// Never: the server files it.
     Skip,
 }
-crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp, sent_copy; secret: password });
+crate::impl_redacted_debug!(ImapRuntimeConfig { host, port, tls, security, username, smtp, sent_copy, pin_owner; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct ImapProvider {
@@ -1531,7 +1535,11 @@ impl ImapProvider {
         }
     }
 
-    pub fn from_account_config(config_json: &str, fallback_username: &str) -> Result<Self, String> {
+    pub fn from_account_config<C: ProviderConfig + ?Sized>(
+        config: &C,
+        fallback_username: &str,
+    ) -> Result<Self, String> {
+        let (config_json, pin_owner) = (config.json(), config.pin_owner());
         let nested = serde_json::from_str::<NestedImapConfig>(config_json).ok();
         let flat = nested
             .as_ref()
@@ -1572,6 +1580,12 @@ impl ImapProvider {
             .or_else(|| inline_smtp.as_ref().and_then(|value| value.security))
             .or(flat.smtp_security);
         super::security::reject_contradiction("smtp", Some(smtp_tls), smtp_security)?;
+        let smtp_test_server = super::security::plaintext_test_server(
+            nested_smtp
+                .as_ref()
+                .or(inline_smtp.as_ref())
+                .and_then(|value| value.plaintext_test_server),
+        );
         let smtp_host = nested_smtp
             .as_ref()
             .and_then(|value| value.host.as_ref())
@@ -1644,8 +1658,11 @@ impl ImapProvider {
                     username: smtp_username,
                     password: smtp_password,
                     from_address: smtp_from_address,
+                    pin_owner: pin_owner.clone(),
+                    plaintext_test_server: smtp_test_server,
                 },
                 sent_copy: nested_sent_copy,
+                pin_owner,
             }),
             body_window_days: configured_body_window_days(config_json),
             rejection: Default::default(),
@@ -1817,10 +1834,18 @@ impl ImapProvider {
         .await
         .map_err(|_| "imap tcp connect timed out".to_string())?
         .map_err(|err| format!("imap tcp connect failed: {err}"))?;
+        let peer = tcp_stream.peer_addr().ok().map(|address| address.ip());
+        let target = TlsTarget {
+            protocol: MailProtocol::Imap,
+            port: cfg.port,
+            login: cfg.username.clone(),
+            owner: cfg.pin_owner.clone(),
+        };
+        let endpoint = Endpoint::new(target.owner.clone(), target.protocol, &cfg.host, cfg.port);
 
         crate::utils::network::enable_mail_keepalive(&tcp_stream)
             .map_err(|error| format!("imap keepalive setup failed: {error}"))?;
-        let tls = TlsConnector::from(Arc::new(mail_tls_client_config(&cfg.username, cfg.port)?));
+        let tls = TlsConnector::from(Arc::new(mail_tls_client_config(&target, peer)?));
         let server_name = rustls_pki_types::ServerName::try_from(cfg.host.clone())
             .map_err(|err| format!("invalid IMAP TLS server name: {err}"))?;
         let client = if cfg.security == MailSecurity::Starttls {
@@ -1842,15 +1867,13 @@ impl ImapProvider {
             )
             .await
             .map_err(|_| "imap tls handshake timed out".to_string())?
-            .map_err(|err| super::tls_trust::handshake_error("imap", &cfg.host, cfg.port, &err))?;
+            .map_err(|err| super::tls_trust::handshake_error(&endpoint, &err))?;
             async_imap::Client::new(tls_stream)
         } else {
             let tls_stream = timeout(Self::op_timeout(), tls.connect(server_name, tcp_stream))
                 .await
                 .map_err(|_| "imap tls handshake timed out".to_string())?
-                .map_err(|err| {
-                    super::tls_trust::handshake_error("imap", &cfg.host, cfg.port, &err)
-                })?;
+                .map_err(|err| super::tls_trust::handshake_error(&endpoint, &err))?;
             let mut client = async_imap::Client::new(tls_stream);
             let _ = timeout(Self::op_timeout(), client.read_response())
                 .await
@@ -3829,8 +3852,8 @@ fn login_rejects_credentials(err: &async_imap::error::Error) -> bool {
 }
 
 /// TLS settings shared by every mail transport (IMAP here, POP3 next door).
-/// `login` is the account's sign-in name and `port` the one connected to; they
-/// scope certificate exceptions and pins.
+/// `target` scopes certificate exceptions and pins, and `peer` is the address
+/// the socket is connected to.
 ///
 /// The crypto provider is named explicitly rather than left to `rustls`'
 /// process-wide default: several dependencies install one, and whichever
@@ -3842,7 +3865,10 @@ fn login_rejects_credentials(err: &async_imap::error::Error) -> bool {
 /// user and an MDM profile install CAs, and mail servers behind a corporate
 /// proxy depend on exactly that. Both are wrapped in `MailCertVerifier`, which
 /// adds nothing but the record of a rejection and the one pinned exception.
-pub fn mail_tls_client_config(login: &str, port: u16) -> Result<rustls::ClientConfig, String> {
+pub fn mail_tls_client_config(
+    target: &TlsTarget,
+    peer: Option<std::net::IpAddr>,
+) -> Result<rustls::ClientConfig, String> {
     // rustls 0.23.48 deprecates the ring provider (no post-quantum groups);
     // we stay on ring on purpose, see above.
     #[allow(deprecated)]
@@ -3869,7 +3895,9 @@ pub fn mail_tls_client_config(login: &str, port: u16) -> Result<rustls::ClientCo
     // Records why a certificate was rejected and applies the exceptions and
     // local pins a person granted; see `tls_trust`.
     let verifier = Arc::new(super::tls_trust::MailCertVerifier::new(
-        platform, login, port,
+        platform,
+        target.clone(),
+        peer,
     ));
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

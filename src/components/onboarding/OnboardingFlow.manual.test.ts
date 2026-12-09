@@ -24,7 +24,11 @@ vi.mock('@/services/backend', async (importOriginal) => ({
 }));
 
 const trustLocal = vi.hoisted(() => vi.fn());
-vi.mock('@/services/backend/certificatePins', () => ({ backendTrustLocalCertificate: trustLocal }));
+const discardSetup = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/services/backend/certificatePins', () => ({
+  backendTrustLocalCertificate: trustLocal,
+  backendDiscardCertificateSetup: discardSetup,
+}));
 
 const accounts = vi.hoisted(() => ({
   accounts: [
@@ -216,6 +220,7 @@ describe('testing a hand-entered mail server', () => {
     await wrapper.vm.$nextTick();
 
     expect(backend.backendTestImapConnection).toHaveBeenCalledWith({
+      setupId: expect.any(String),
       email: 'person@example.test',
       config: {
         host: 'imap.example.test',
@@ -240,6 +245,7 @@ describe('testing a hand-entered mail server', () => {
     await settle();
 
     expect(backend.backendTestImapConnection).toHaveBeenCalledWith({
+      setupId: expect.any(String),
       email: 'person@example.test',
       config: expect.objectContaining({ port: 1143, security: 'starttls' }),
     });
@@ -268,6 +274,7 @@ describe('testing a hand-entered mail server', () => {
       expect(backend.backendTestImapConnection).not.toHaveBeenCalled();
       expect(backend.backendDiscoverAccount).toHaveBeenCalledTimes(1); // initial auto-discovery only
       expect(backend.backendTestPop3Connection).toHaveBeenCalledExactlyOnceWith({
+        setupId: expect.any(String),
         email: 'person@example.test',
         config: {
           host: 'incoming.example.test',
@@ -403,14 +410,14 @@ describe('testing a hand-entered mail server', () => {
     const rejection = normalizeInvokeError({
       key: 'backend.errors.tlsCertificateRejected',
       params: {
-        protocol: 'imap', host: '127.0.0.1', port: '1143', login: 'person@example.test',
+        protocol: 'imap', host: '127.0.0.1', port: '1143',
         reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true,
       },
     });
     backend.backendTestImapConnection
       .mockRejectedValueOnce(rejection)
       .mockResolvedValue({ ok: true, folders: 3, folder_sample: [] });
-    trustLocal.mockResolvedValue([]);
+    trustLocal.mockResolvedValue({});
     const wrapper = await openTheManualCard();
 
     await wrapper.findAll('.manual-card input')[1]!.setValue('127.0.0.1');
@@ -424,13 +431,16 @@ describe('testing a hand-entered mail server', () => {
     await wrapper.get('[data-testid="local-certificate-trust"]').trigger('click');
     await settle();
     await wrapper.vm.$nextTick();
+    const [{ setupId }] = backend.backendTestImapConnection.mock.calls[0]!;
     expect(trustLocal).toHaveBeenCalledWith({
-      host: '127.0.0.1', port: 1143, login: 'person@example.test', fingerprint: 'AA:BB',
+      setup_id: setupId, protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB',
     });
     expect(backend.backendTestImapConnection).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[data-testid="local-certificate-offer"]').exists()).toBe(false);
     expect(wrapper.find('.inline-success').text()).toContain('3 folders found');
+    expect(discardSetup).not.toHaveBeenCalled();
     wrapper.unmount();
+    expect(discardSetup).toHaveBeenCalledExactlyOnceWith(setupId);
   });
 
   it('names the class of failure rather than the Rust chain', async () => {

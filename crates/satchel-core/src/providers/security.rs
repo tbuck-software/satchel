@@ -40,30 +40,18 @@ impl MailSecurity {
     }
 }
 
-/// What a stored legacy `tls: false` does until a security is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
-#[cfg_attr(
-    feature = "ipc-types",
-    ts(export, export_to = "core/providers/security/")
-)]
-#[serde(rename_all = "camelCase")]
-pub enum StoredPlaintext {
-    /// No connection is made.
-    Refused,
-    /// Still connects unencrypted, because the server is on this machine.
-    LocalOnly,
-}
-
-impl StoredPlaintext {
-    /// For the transports that allow plaintext to loopback (SMTP, POP3).
-    pub fn to_host(host: &str) -> Self {
-        if is_loopback_host(host) {
-            Self::LocalOnly
-        } else {
-            Self::Refused
-        }
+/// What to try for a server whose config names no security. A local bridge
+/// speaks STARTTLS on a port of its own (1143), so on this machine both are
+/// tried; the well-known implicit-TLS ports keep their meaning.
+pub fn securities_to_try(
+    host: &str,
+    port: u16,
+    stated: Option<MailSecurity>,
+) -> Vec<Option<MailSecurity>> {
+    if stated.is_some() || !is_loopback_host(host) || matches!(port, 465 | 993 | 995) {
+        return vec![stated];
     }
+    vec![Some(MailSecurity::Starttls), Some(MailSecurity::Implicit)]
 }
 
 /// Message keys for a config that can never connect safely. Permanent: a
@@ -71,13 +59,20 @@ impl StoredPlaintext {
 pub const PLAINTEXT_REFUSED_KEY: &str = "backend.errors.mailPlaintextRefused";
 pub const CONTRADICTION_KEY: &str = "backend.errors.mailSecurityContradiction";
 
-/// Plaintext is acceptable only to this machine: nothing leaves the host.
+/// Whether a test asked for plaintext to its fake server. Always `false` in
+/// shipped builds: no stored `tls: false` ever signs in.
+pub fn plaintext_test_server(requested: Option<bool>) -> bool {
+    cfg!(any(test, feature = "test-hooks")) && requested.unwrap_or(false)
+}
+
+/// Whether a host name means this machine. Pins also require the socket's peer
+/// to be this machine.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim().trim_matches(['[', ']']);
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .is_ok_and(|address| address.to_canonical().is_loopback())
 }
 
 /// `tls: false` next to a `security` value says two things at once; refuse it
@@ -109,9 +104,33 @@ mod tests {
     }
 
     #[test]
+    fn an_unstated_local_server_is_tried_with_both_securities() {
+        use super::securities_to_try;
+        let both = vec![Some(Starttls), Some(Implicit)];
+        assert_eq!(securities_to_try("127.0.0.1", 1143, None), both);
+        assert_eq!(securities_to_try("localhost", 1025, None), both);
+        assert_eq!(securities_to_try("127.0.0.1", 993, None), vec![None]);
+        assert_eq!(
+            securities_to_try("127.0.0.1", 1143, Some(Implicit)),
+            vec![Some(Implicit)]
+        );
+        assert_eq!(
+            securities_to_try("mail.example.test", 1143, None),
+            vec![None]
+        );
+    }
+
+    #[test]
     fn only_loopback_hosts_may_skip_tls() {
         use super::is_loopback_host;
-        for host in ["localhost", "127.0.0.1", "127.9.9.9", "::1", "[::1]"] {
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "127.9.9.9",
+            "::1",
+            "[::1]",
+            "::ffff:127.0.0.1",
+        ] {
             assert!(is_loopback_host(host), "{host}");
         }
         for host in [

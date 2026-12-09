@@ -76,6 +76,11 @@
       "sidebar": {
         "problem": "{account}: {problem}",
         "exception": "{account}: {problem}"
+      },
+      "outbox": {
+        "untrusted": "The outgoing server {server} presented a certificate that is not trusted on this computer. The message was not sent.",
+        "changed": "The certificate of the outgoing server {server} has changed. The message was not sent.",
+        "review": "Review certificate"
       }
     }
   },
@@ -156,6 +161,11 @@
       "sidebar": {
         "problem": "{account}: {problem}",
         "exception": "{account}: {problem}"
+      },
+      "outbox": {
+        "untrusted": "Der Ausgangsserver {server} hat ein Zertifikat gezeigt, dem dieser Rechner nicht vertraut. Die Nachricht wurde nicht gesendet.",
+        "changed": "Das Zertifikat des Ausgangsservers {server} hat sich geändert. Die Nachricht wurde nicht gesendet.",
+        "review": "Zertifikat prüfen"
       }
     }
   }

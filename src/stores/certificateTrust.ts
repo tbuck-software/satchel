@@ -15,6 +15,13 @@ import {
   type CertificateRejection,
 } from '@/utils/certificateRejection';
 
+/** A refusal met outside a sync run, e.g. by a queued send. */
+export interface OpenedRejection {
+  rejection: CertificateRejection;
+  /** Runs once the certificate is pinned. */
+  trusted: () => unknown;
+}
+
 export interface CertificateProblem {
   accountId: string;
   rejection: CertificateRejection;
@@ -42,6 +49,8 @@ export const useCertificateTrustStore = defineStore('certificateTrust', () => {
   const awaitingRun = ref<string[]>([]);
   /** The account whose details are open, or null. */
   const detailsAccountId = ref<string | null>(null);
+  /** The refusal the details were opened with, when no sync run reported it. */
+  const opened = ref<OpenedRejection | null>(null);
 
   function noticeKey(accountId: string, rejection: CertificateRejection): string {
     return `${accountId}|${rejectionSignature(rejection)}`;
@@ -138,12 +147,14 @@ export const useCertificateTrustStore = defineStore('certificateTrust', () => {
     rerun(accountId);
   }
 
-  function openDetails(accountId: string) {
+  function openDetails(accountId: string, given?: OpenedRejection) {
+    opened.value = given ?? null;
     detailsAccountId.value = accountId;
   }
 
   function closeDetails() {
     detailsAccountId.value = null;
+    opened.value = null;
   }
 
   // A finished run may have ended an exception (the server is valid again)
@@ -160,6 +171,7 @@ export const useCertificateTrustStore = defineStore('certificateTrust', () => {
     visibleProblems,
     needsAttention,
     detailsAccountId,
+    opened,
     problemFor,
     exceptionFor,
     dismiss,

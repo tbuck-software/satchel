@@ -382,6 +382,7 @@
       "groupwareCalendarSyncFailed": "Kalender für {account} konnten nicht synchronisiert werden.",
       "groupwareContactSyncFailed": "Kontakte für {account} konnten nicht synchronisiert werden.",
       "groupwareCredentialsRejected": "Kein CalDAV- oder CardDAV-Dienst hat die gespeicherten Zugangsdaten akzeptiert.",
+      "groupwareLocalMailServer": "Der Mailserver dieses Kontos läuft auf diesem Computer. Satchel rät deshalb keinen Kalender- oder Kontakte-Server und sendet das Passwort nirgendwo anders hin. Trage die CalDAV- oder CardDAV-Adresse selbst ein.",
       "groupwareSyncFailed": "Groupware für {account} konnte nicht synchronisiert werden.",
       "groupwareTaskSyncFailed": "Aufgaben für {account} konnten nicht synchronisiert werden.",
       "imapConnectionFailed": "Es konnte keine sichere IMAP-Verbindung hergestellt werden. Letzter Versuch: {reason}. Du kannst den Server unter \"Erweitert\" von Hand eintragen.",
@@ -412,6 +413,7 @@
       "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
+      "mailPinsNotLoaded": "Satchel konnte deine gepinnten Zertifikate noch nicht lesen und hat deshalb keine Verbindung zum Server auf diesem Computer aufgebaut. Es versucht es erneut.",
       "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
       "mailSecurityContradiction": "Die Verbindungseinstellungen dieses Kontos widersprechen sich (Verschlüsselung aus, aber eine Verbindungssicherheit gewählt). Öffne die Verbindungseinstellungen des Kontos und wähle eines von beiden.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
@@ -493,7 +495,7 @@
       "pluginsFolderUnavailable": "Der Plugin-Ordner konnte nicht geöffnet werden.",
       "pluginsUnavailable": "Diese Satchel-Version führt keine Plugins aus.",
       "pop3CredentialsRejected": "Keine POP3-Konfiguration hat diese Zugangsdaten akzeptiert. Prüfe den Benutzernamen oder trage den Server von Hand ein.",
-      "pop3PlaintextRejected": "Dieses POP3-Konto steht auf Port 110 ohne Verschlüsselung. Satchel sendet das Passwort nicht im Klartext: stelle das Konto auf Port 995 mit TLS um.",
+      "pop3PlaintextRejected": "Dieses POP3-Konto soll sich ohne Verschlüsselung anmelden. Satchel sendet das Passwort nicht im Klartext: wähle in den Kontoeinstellungen unter Verbindungssicherheit SSL/TLS oder STARTTLS.",
       "queueActionFailed": "Die vorgemerkte Aktion ist fehlgeschlagen: {message}",
       "queueAuthentication": "Der Server akzeptiert deine Anmeldung nicht mehr. Verbinde das Konto in den Einstellungen erneut.",
       "queueFolderChanged": "Der Ordner hat sich geändert oder existiert nicht mehr. Synchronisiere die Ordner und wähle das Ziel erneut.",
@@ -946,6 +948,11 @@
       "trust": "Diesem Zertifikat vertrauen…",
       "trustFailed": "Das Zertifikat wurde nicht gespeichert: {error}",
       "trustNow": "Diesem Zertifikat vertrauen"
+    },
+    "outbox": {
+      "changed": "Das Zertifikat des Ausgangsservers {server} hat sich geändert. Die Nachricht wurde nicht gesendet.",
+      "review": "Zertifikat prüfen",
+      "untrusted": "Der Ausgangsserver {server} hat ein Zertifikat gezeigt, dem dieser Rechner nicht vertraut. Die Nachricht wurde nicht gesendet."
     },
     "short": {
       "expired": "Zertifikat abgelaufen seit {since}",
@@ -2945,7 +2952,6 @@
         "incomingHint": "Wie Satchel sich mit dem Mailserver verbindet.",
         "outgoing": "Sicherheit des Ausgangsservers",
         "outgoingHint": "Wie Satchel sich mit dem SMTP-Server verbindet.",
-        "plaintextLocal": "Ohne Verschlüsselung gespeichert. Die Verbindung klappt noch, weil der Server auf diesem Computer läuft; wähle SSL/TLS oder STARTTLS, um sie zu verschlüsseln.",
         "plaintextRefused": "Ohne Verschlüsselung gespeichert, das lehnt Satchel ab. Wähle SSL/TLS oder STARTTLS, damit sich das Konto verbindet.",
         "saved": "Verbindungssicherheit gespeichert.",
         "starttls": "STARTTLS"

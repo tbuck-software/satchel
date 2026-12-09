@@ -69,7 +69,7 @@ describe('the connection security of an existing account', () => {
   });
 
   it('shows a stored unencrypted server as needing a choice and leaves it until one is made', async () => {
-    get.mockResolvedValue({ incoming: null, smtp: null, incoming_plaintext: 'refused', smtp_plaintext: 'localOnly' });
+    get.mockResolvedValue({ incoming: null, smtp: null, incoming_plaintext: true, smtp_plaintext: true });
     const wrapper = mount(AccountSecuritySettings, { props: { accountId: 'acc-1' } });
     await flushPromises();
     expect(wrapper.find('[data-testid="account-security-incoming-plaintext"]').exists()).toBe(true);
@@ -91,7 +91,7 @@ describe('the connection security of an existing account', () => {
     const rejection = JSON.stringify({
       key: 'backend.errors.tlsCertificateRejected',
       params: {
-        protocol: 'imap', host: '127.0.0.1', port: '1143', login: 'me@proton.test',
+        protocol: 'imap', host: '127.0.0.1', port: '1143',
         reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true,
       },
     });
@@ -108,13 +108,13 @@ describe('the connection security of an existing account', () => {
     expect(trustLocal).not.toHaveBeenCalled();
 
     listPins.mockResolvedValue([
-      { account_id: 'acc-1', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB', created_at: '2026-12-08T00:00:00Z' },
-      { account_id: 'other', host: '127.0.0.1', port: 1143, fingerprint: 'CC:DD', created_at: '2026-12-08T00:00:00Z' },
+      { account_id: 'acc-1', protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB', created_at: '2026-12-08T00:00:00Z' },
+      { account_id: 'other', protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'CC:DD', created_at: '2026-12-08T00:00:00Z' },
     ]);
     await wrapper.get('[data-testid="local-certificate-trust"]').trigger('click');
     await flushPromises();
     expect(trustLocal).toHaveBeenCalledWith({
-      account_id: 'acc-1', host: '127.0.0.1', port: 1143, login: 'me@proton.test', fingerprint: 'AA:BB',
+      account_id: 'acc-1', protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB',
     });
     expect(update).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[data-testid="local-certificate-offer"]').exists()).toBe(false);
@@ -122,6 +122,6 @@ describe('the connection security of an existing account', () => {
 
     await wrapper.get('[data-testid="account-security-pin"] button').trigger('click');
     await flushPromises();
-    expect(removePin).toHaveBeenCalledWith('acc-1', '127.0.0.1', 1143);
+    expect(removePin).toHaveBeenCalledWith(expect.objectContaining({ account_id: 'acc-1', protocol: 'imap', port: 1143 }));
   });
 });

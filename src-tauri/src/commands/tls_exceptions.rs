@@ -8,10 +8,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::commands::error::{CommandError, CommandResult};
+use satchel_core::accounts::ProviderConfig;
 use satchel_core::providers::imap::ImapProvider;
 use satchel_core::providers::pop3::Pop3Provider;
-use satchel_core::providers::security::is_loopback_host;
-use satchel_core::providers::tls_trust::{self, CertificateException, CertificatePin, GrantError};
+use satchel_core::providers::tls_trust::{
+    self, CertificateException, CertificatePin, Endpoint, GrantError, MailProtocol, PinOwner,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -142,6 +144,7 @@ pub async fn revoke_certificate_exception(
 pub struct CertificatePinDto {
     /// `null` while the account is still being set up.
     pub account_id: Option<String>,
+    pub protocol: MailProtocol,
     pub host: String,
     pub port: u16,
     pub fingerprint: String,
@@ -152,90 +155,99 @@ pub struct CertificatePinDto {
 impl From<CertificatePin> for CertificatePinDto {
     fn from(pin: CertificatePin) -> Self {
         Self {
-            account_id: pin.account_id,
-            host: pin.host,
-            port: pin.port,
+            account_id: pin.account_id().map(str::to_string),
+            protocol: pin.endpoint.protocol,
+            host: pin.endpoint.host,
+            port: pin.endpoint.port,
             fingerprint: pin.fingerprint,
             created_at: tls_trust::timestamp(pin.created_at),
         }
     }
 }
 
+/// One refused or pinned certificate: a stored account's server, or a server
+/// met while an account is being set up.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
     feature = "ipc-types",
     ts(export, export_to = "app/commands/tls_exceptions/", optional_fields = nullable)
 )]
-pub struct TrustLocalCertificateInput {
-    /// Omitted while the account is still being set up.
+pub struct LocalCertificateInput {
     #[serde(default)]
     pub account_id: Option<String>,
+    /// Instead of `account_id` while the account does not exist yet.
+    #[serde(default)]
+    pub setup_id: Option<String>,
+    pub protocol: MailProtocol,
     pub host: String,
     pub port: u16,
-    /// The login of the refused connection. An existing account's comes from
-    /// its own configuration instead.
-    pub login: String,
     /// The fingerprint the person saw and confirmed.
     pub fingerprint: String,
 }
 
-/// Pins the certificate of a server on this machine. For a stored account the
-/// same certificate is pinned on its other local server too (Proton Mail Bridge
-/// serves IMAP and SMTP with one), so one confirmation is enough.
+impl LocalCertificateInput {
+    fn endpoint(&self) -> CommandResult<Endpoint> {
+        let owner = match (&self.account_id, &self.setup_id) {
+            (Some(account), None) => PinOwner::Account(account.clone()),
+            (None, Some(setup)) => PinOwner::Setup(setup.clone()),
+            _ => return Err(CommandError::new("backend.errors.tlsExceptionNotAllowed")),
+        };
+        Ok(Endpoint::new(
+            Some(owner),
+            self.protocol,
+            &self.host,
+            self.port,
+        ))
+    }
+}
+
+/// Pins the certificate of one server on this machine, answering its refusal.
 #[tauri::command]
 pub async fn trust_local_certificate(
     pool: tauri::State<'_, SqlitePool>,
-    input: TrustLocalCertificateInput,
-) -> CommandResult<Vec<CertificatePinDto>> {
+    input: LocalCertificateInput,
+) -> CommandResult<CertificatePinDto> {
     let pool = pool.inner();
+    let endpoint = input.endpoint()?;
     let Some(account_id) = input.account_id.as_deref() else {
-        let pin = tls_trust::pin(
-            pool,
-            None,
-            &input.host,
-            input.port,
-            &input.login,
-            &input.fingerprint,
-        )
-        .await?;
-        return Ok(vec![pin.into()]);
+        return Ok(tls_trust::pin(pool, &endpoint, &input.fingerprint)
+            .await?
+            .into());
     };
     let not_allowed = || CommandError::new("backend.errors.tlsExceptionNotAllowed");
     let account = MailAccount::load(pool, account_id)
         .await
         .ok_or_else(not_allowed)?;
-    let target = account
-        .endpoints
-        .iter()
-        .find(|endpoint| endpoint.port == input.port && same_host(&endpoint.host, &input.host))
-        .ok_or_else(not_allowed)?;
-    let pin = |endpoint: &MailEndpoint| {
-        let (host, port, login) = (endpoint.host.clone(), endpoint.port, endpoint.login.clone());
-        let fingerprint = input.fingerprint.clone();
-        async move { tls_trust::pin(pool, Some(account_id), &host, port, &login, &fingerprint).await }
-    };
-    let mut pins = vec![match pin(target).await {
+    if !account.endpoints.contains(&endpoint) {
+        return Err(not_allowed());
+    }
+    match tls_trust::pin(pool, &endpoint, &input.fingerprint).await {
         // After a restart the rejection has to be put on record again.
         Err(GrantError::NoRejection) => {
-            account.probe(target).await;
-            pin(target).await?
+            account.probe(&endpoint).await;
+            Ok(tls_trust::pin(pool, &endpoint, &input.fingerprint)
+                .await?
+                .into())
         }
-        result => result?,
-    }];
-    for other in &account.endpoints {
-        if other.port == target.port || !is_loopback_host(&other.host) {
-            continue;
-        }
-        account.probe(other).await;
-        match pin(other).await {
-            Ok(pinned) => pins.push(pinned),
-            // Not refused, or a different certificate: nothing was confirmed for it.
-            Err(GrantError::NoRejection | GrantError::CertificateChanged) => {}
-            Err(error) => return Err(error.into()),
-        }
+        result => Ok(result?.into()),
     }
-    Ok(pins.into_iter().map(Into::into).collect())
+}
+
+/// Takes back a confirmation: the certificate it replaced is pinned again.
+#[tauri::command]
+pub async fn undo_certificate_pin(
+    pool: tauri::State<'_, SqlitePool>,
+    input: LocalCertificateInput,
+) -> CommandResult<bool> {
+    Ok(tls_trust::undo_pin(pool.inner(), &input.endpoint()?, &input.fingerprint).await?)
+}
+
+/// An account setup ended without an account: forget what it confirmed.
+#[tauri::command]
+pub fn discard_certificate_setup(setup_id: String) -> CommandResult<()> {
+    tls_trust::discard_setup(&setup_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -255,10 +267,12 @@ pub async fn list_certificate_pins(
 pub async fn remove_certificate_pin(
     pool: tauri::State<'_, SqlitePool>,
     account_id: String,
+    protocol: MailProtocol,
     host: String,
     port: u16,
 ) -> CommandResult<bool> {
-    tls_trust::unpin(pool.inner(), &account_id, &host, port)
+    let endpoint = Endpoint::new(Some(PinOwner::Account(account_id)), protocol, &host, port);
+    tls_trust::unpin(pool.inner(), &endpoint)
         .await
         .map_err(persistence_failed)
 }
@@ -266,6 +280,7 @@ pub async fn remove_certificate_pin(
 /// Stores the pins confirmed while this new account was being set up.
 pub async fn adopt_local_pins(
     pool: &SqlitePool,
+    setup_id: &str,
     account_id: &str,
     provider: &str,
     config: &str,
@@ -273,35 +288,27 @@ pub async fn adopt_local_pins(
 ) -> CommandResult<()> {
     let endpoints: Vec<_> = mail_endpoints(provider, config, email)
         .into_iter()
-        .map(|endpoint| (endpoint.host, endpoint.port, endpoint.login))
+        .map(|endpoint| (endpoint.protocol, endpoint.host, endpoint.port))
         .collect();
-    Ok(tls_trust::adopt_pins(pool, account_id, &endpoints).await?)
-}
-
-/// One server of a mail account, read from its own configuration.
-struct MailEndpoint {
-    host: String,
-    port: u16,
-    login: String,
-    smtp: bool,
+    Ok(tls_trust::adopt_pins(pool, setup_id, account_id, &endpoints).await?)
 }
 
 /// The incoming and the outgoing server of an IMAP or POP3 config.
-fn mail_endpoints(provider: &str, config: &str, email: &str) -> Vec<MailEndpoint> {
-    let endpoint = |host: String, port: u16, login: String, smtp: bool| MailEndpoint {
-        host,
-        port,
-        login,
-        smtp,
-    };
+fn mail_endpoints<C: ProviderConfig + ?Sized>(
+    provider: &str,
+    config: &C,
+    email: &str,
+) -> Vec<Endpoint> {
+    let owner = config.pin_owner();
+    let endpoint = |protocol, host: &str, port| Endpoint::new(owner.clone(), protocol, host, port);
     match provider {
         "pop3" => Pop3Provider::from_account_config(config, email)
             .ok()
             .and_then(|parsed| parsed.config)
             .map(|cfg| {
                 vec![
-                    endpoint(cfg.host, cfg.port, cfg.username, false),
-                    endpoint(cfg.smtp.host, cfg.smtp.port, cfg.smtp.username, true),
+                    endpoint(MailProtocol::Pop3, &cfg.host, cfg.port),
+                    endpoint(MailProtocol::Smtp, &cfg.smtp.host, cfg.smtp.port),
                 ]
             }),
         "imap" => ImapProvider::from_account_config(config, email)
@@ -309,8 +316,8 @@ fn mail_endpoints(provider: &str, config: &str, email: &str) -> Vec<MailEndpoint
             .and_then(|parsed| parsed.config)
             .map(|cfg| {
                 vec![
-                    endpoint(cfg.host, cfg.port, cfg.username, false),
-                    endpoint(cfg.smtp.host, cfg.smtp.port, cfg.smtp.username, true),
+                    endpoint(MailProtocol::Imap, &cfg.host, cfg.port),
+                    endpoint(MailProtocol::Smtp, &cfg.smtp.host, cfg.smtp.port),
                 ]
             }),
         _ => None,
@@ -323,7 +330,7 @@ struct MailAccount {
     provider: String,
     email: String,
     config: satchel_core::accounts::AccountConfig,
-    endpoints: Vec<MailEndpoint>,
+    endpoints: Vec<Endpoint>,
 }
 
 impl MailAccount {
@@ -347,21 +354,22 @@ impl MailAccount {
         })
     }
 
-    /// One connection attempt, for its side effect: a refused certificate is
-    /// then on record in `tls_trust`.
-    async fn probe(&self, endpoint: &MailEndpoint) {
+    /// One connection attempt to this server, for its side effect: a refused
+    /// certificate is then on record in `tls_trust`.
+    async fn probe(&self, endpoint: &Endpoint) {
+        let smtp = endpoint.protocol == MailProtocol::Smtp;
         let attempt = async {
-            let (config, email) = (self.config.as_str(), self.email.as_str());
+            let (config, email) = (&self.config, self.email.as_str());
             if self.provider == "pop3" {
                 let provider = Pop3Provider::from_account_config(config, email)?;
-                if endpoint.smtp {
+                if smtp {
                     provider.test_smtp_connection().await
                 } else {
                     provider.verify_credentials().await
                 }
             } else {
                 let provider = ImapProvider::from_account_config(config, email)?;
-                if endpoint.smtp {
+                if smtp {
                     provider.test_smtp_connection().await
                 } else {
                     use satchel_core::providers::traits::MailProvider;
@@ -403,20 +411,14 @@ async fn account_connection(pool: &SqlitePool, account_id: &str) -> Option<Accou
     let config =
         crate::commands::accounts::decrypt_account_config(account_id, &encrypted_config).ok()?;
     let (host, login) = if kind == "pop3" {
-        let cfg = satchel_core::providers::pop3::Pop3Provider::from_account_config(
-            config.as_str(),
-            &email,
-        )
-        .ok()?
-        .config?;
+        let cfg = satchel_core::providers::pop3::Pop3Provider::from_account_config(&config, &email)
+            .ok()?
+            .config?;
         (cfg.host, cfg.username)
     } else {
-        let cfg = satchel_core::providers::imap::ImapProvider::from_account_config(
-            config.as_str(),
-            &email,
-        )
-        .ok()?
-        .config?;
+        let cfg = satchel_core::providers::imap::ImapProvider::from_account_config(&config, &email)
+            .ok()?
+            .config?;
         (cfg.host, cfg.username)
     };
     let provider = crate::providers::provider_for_account(&kind, &config, &email, None).ok()?;

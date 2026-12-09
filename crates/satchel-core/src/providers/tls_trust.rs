@@ -20,9 +20,11 @@
 //!   handshake would take the exception away while it is still needed. They
 //!   also end on their expiry date or when revoked.
 //!
-//! A pin covers one account, loopback host and port. While it exists exactly
-//! that certificate is accepted there, whatever its faults, and any other one
-//! is refused until the person pins it instead.
+//! A pin covers one owner (an account, or the setup of a new one), protocol,
+//! loopback host and port, and only a connection whose socket peer is this
+//! machine. While it exists exactly that certificate is accepted there,
+//! whatever its faults, and any other one is refused until the person pins it
+//! instead. Until the stored pins are loaded such a connection is refused.
 //!
 //! Exceptions and pins live in the database and are mirrored into process
 //! memory, because a verifier runs synchronously inside the handshake.
@@ -30,6 +32,7 @@
 //! `docs/adr/0032-lokale-zertifikate-pinnen.md`.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -52,6 +55,82 @@ pub const QUIET_HOURS: i64 = 24;
 
 /// The key a rejected certificate travels under, inside the account's sync error.
 pub const REJECTION_KEY: &str = "backend.errors.tlsCertificateRejected";
+
+/// A local connection met before the stored pins could be read.
+pub const PINS_NOT_LOADED_KEY: &str = "backend.errors.mailPinsNotLoaded";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "core/providers/tls_trust/")
+)]
+#[serde(rename_all = "lowercase")]
+pub enum MailProtocol {
+    Imap,
+    Pop3,
+    Smtp,
+    ManageSieve,
+}
+
+impl MailProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Imap => "imap",
+            Self::Pop3 => "pop3",
+            Self::Smtp => "smtp",
+            Self::ManageSieve => "managesieve",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        [Self::Imap, Self::Pop3, Self::Smtp, Self::ManageSieve]
+            .into_iter()
+            .find(|protocol| protocol.as_str() == value)
+    }
+}
+
+/// Whose connection this is. A pin applies to its owner's connections only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PinOwner {
+    Account(String),
+    /// An account being set up; its pins live in memory only.
+    Setup(String),
+}
+
+/// The connection a TLS config is built for.
+#[derive(Debug, Clone)]
+pub struct TlsTarget {
+    pub protocol: MailProtocol,
+    pub port: u16,
+    /// Scopes expired-certificate exceptions.
+    pub login: String,
+    pub owner: Option<PinOwner>,
+}
+
+/// One server as one owner reaches it: what a refusal and a pin are bound to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Endpoint {
+    pub owner: Option<PinOwner>,
+    pub protocol: MailProtocol,
+    pub host: String,
+    pub port: u16,
+}
+
+impl Endpoint {
+    pub fn new(owner: Option<PinOwner>, protocol: MailProtocol, host: &str, port: u16) -> Self {
+        Self {
+            owner,
+            protocol,
+            host: host_key(host),
+            port,
+        }
+    }
+
+    fn of(target: &TlsTarget, host: &str) -> Self {
+        Self::new(target.owner.clone(), target.protocol, host, target.port)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionReason {
@@ -97,10 +176,7 @@ impl RejectionReason {
 /// What the server presented when its certificate was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertificateRejection {
-    pub host: String,
-    pub port: u16,
-    /// The login of the refused connection; a pin is granted for it.
-    pub login: String,
+    pub endpoint: Endpoint,
     pub reason: RejectionReason,
     /// Common name of the certificate's subject.
     pub subject: Option<String>,
@@ -117,16 +193,28 @@ pub struct CertificateRejection {
     pub pin_allowed: bool,
 }
 
-/// A pinned local certificate. `account_id` is `None` while the account it was
-/// confirmed for is still being set up; such a pin lives in memory only.
+/// A pinned local certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CertificatePin {
-    pub account_id: Option<String>,
-    pub host: String,
-    pub port: u16,
-    pub login: String,
+    pub endpoint: Endpoint,
     pub fingerprint: String,
     pub created_at: DateTime<Utc>,
+}
+
+impl CertificatePin {
+    /// `None` while the account it was confirmed for is still being set up.
+    pub fn account_id(&self) -> Option<&str> {
+        match &self.endpoint.owner {
+            Some(PinOwner::Account(id)) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// What a confirmation replaced, for its undo.
+struct Replaced {
+    pinned: String,
+    previous: Option<CertificatePin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,12 +233,13 @@ pub struct CertificateException {
 #[derive(Default)]
 struct TrustState {
     exceptions: Vec<CertificateException>,
-    /// Pins of stored accounts, as in the database.
-    pins: Vec<CertificatePin>,
+    /// Pins of stored accounts, as in the database; `None` until read.
+    pins: Option<Vec<CertificatePin>>,
     /// Pins confirmed during account setup, until [`adopt_pins`] stores them.
     pending_pins: Vec<CertificatePin>,
-    /// The last rejection per host and port.
-    rejections: HashMap<(String, u16), CertificateRejection>,
+    replaced: HashMap<Endpoint, Replaced>,
+    /// The last rejection per endpoint.
+    rejections: HashMap<Endpoint, CertificateRejection>,
     /// Hosts with an exception that presented a valid certificate since the last [`settle`].
     valid_again: HashSet<String>,
     /// Hosts whose pinned certificate was accepted since the last [`settle`], and when.
@@ -196,13 +285,8 @@ pub fn last_rejection(host: &str) -> Option<CertificateRejection> {
     state
         .rejections
         .values()
-        .find(|rejection| rejection.host == host)
+        .find(|rejection| rejection.endpoint.host == host)
         .cloned()
-}
-
-/// The last rejection recorded for this endpoint.
-pub fn rejection_at(host: &str, port: u16) -> Option<CertificateRejection> {
-    state().rejections.get(&(host_key(host), port)).cloned()
 }
 
 /// The exceptions currently in force (as last loaded from the database).
@@ -214,46 +298,46 @@ pub fn active_exceptions() -> Vec<CertificateException> {
 ///
 /// A rejected certificate becomes an encoded [`REJECTION_KEY`] with the facts
 /// the UI shows. Anything else keeps the wording it always had.
-pub fn handshake_error(protocol: &str, host: &str, port: u16, error: &std::io::Error) -> String {
-    rejection_error(protocol, host, port, error)
-        .unwrap_or_else(|| format!("{protocol} tls handshake failed: {error}"))
+pub fn handshake_error(endpoint: &Endpoint, error: &std::io::Error) -> String {
+    rejection_error(endpoint, error).unwrap_or_else(|| {
+        format!(
+            "{} tls handshake failed: {error}",
+            endpoint.protocol.as_str()
+        )
+    })
 }
 
 /// The encoded rejection behind `error`, if its chain holds a refused
 /// certificate for this endpoint.
 pub fn rejection_error(
-    protocol: &str,
-    host: &str,
-    port: u16,
+    endpoint: &Endpoint,
     error: &(dyn std::error::Error + 'static),
 ) -> Option<String> {
-    let rejected = std::iter::successors(Some(error), |error| error.source()).any(|error| {
+    let rustls_error = std::iter::successors(Some(error), |error| error.source()).find_map(
         // `io::Error` hides what it wraps from `source()`.
-        error
-            .downcast_ref::<rustls::Error>()
-            .or_else(|| {
+        |error| {
+            error.downcast_ref::<rustls::Error>().or_else(|| {
                 error
                     .downcast_ref::<std::io::Error>()?
                     .get_ref()?
                     .downcast_ref::<rustls::Error>()
             })
-            .and_then(RejectionReason::of)
-            .is_some()
-    });
-    rejected
-        .then(|| rejection_at(host, port))
-        .flatten()
-        .map(|rejection| encode_rejection(protocol, &rejection))
+        },
+    )?;
+    if matches!(rustls_error, rustls::Error::General(reason) if reason == PINS_NOT_LOADED_KEY) {
+        return Some(PINS_NOT_LOADED_KEY.to_string());
+    }
+    RejectionReason::of(rustls_error)?;
+    state().rejections.get(endpoint).map(encode_rejection)
 }
 
-fn encode_rejection(protocol: &str, rejection: &CertificateRejection) -> String {
+fn encode_rejection(rejection: &CertificateRejection) -> String {
     serde_json::json!({
         "key": REJECTION_KEY,
         "params": {
-            "protocol": protocol,
-            "host": rejection.host,
-            "port": rejection.port.to_string(),
-            "login": rejection.login,
+            "protocol": rejection.endpoint.protocol.as_str(),
+            "host": rejection.endpoint.host,
+            "port": rejection.endpoint.port.to_string(),
             "reason": rejection.reason.as_str(),
             "subject": rejection.subject,
             "issuer": rejection.issuer,
@@ -292,8 +376,19 @@ pub async fn refresh(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .collect();
     let mut state = state();
     state.exceptions = exceptions;
-    state.pins = pins;
+    state.pins = Some(pins);
     Ok(())
+}
+
+/// Retries [`refresh`] until it succeeds. Until then connections to servers on
+/// this machine are refused, so a failed first read must not stay failed.
+pub async fn refresh_until_loaded(pool: &SqlitePool) {
+    let mut wait = Duration::from_millis(500);
+    while let Err(error) = refresh(pool).await {
+        tracing::warn!(%error, "certificate exceptions and pins could not be loaded, retrying");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(30));
+    }
 }
 
 /// Records when pinned certificates were used, then ends the exceptions of
@@ -373,7 +468,7 @@ pub async fn grant(
         state
             .rejections
             .values()
-            .filter(|rejection| rejection.host == host)
+            .filter(|rejection| rejection.endpoint.host == host)
             .cloned()
             .collect()
     };
@@ -424,43 +519,99 @@ pub async fn revoke(pool: &SqlitePool, account_id: &str, host: &str) -> Result<b
     Ok(removed > 0)
 }
 
-/// Pins the certificate this local endpoint presented last. `fingerprint` is
-/// the one the person confirmed. Without an `account_id` the account is still
-/// being set up, and the pin waits in memory for [`adopt_pins`].
+/// Pins the certificate this local endpoint presented to its owner.
+/// `fingerprint` is the one the person confirmed; the refusal it answers is
+/// consumed. A setup's pin waits in memory for [`adopt_pins`].
 pub async fn pin(
     pool: &SqlitePool,
-    account_id: Option<&str>,
-    host: &str,
-    port: u16,
-    login: &str,
+    endpoint: &Endpoint,
     fingerprint: &str,
 ) -> Result<CertificatePin, GrantError> {
-    if !is_loopback_host(host) {
+    let Some(owner) = endpoint.owner.as_ref() else {
+        return Err(GrantError::NotAllowed);
+    };
+    if !is_loopback_host(&endpoint.host) {
         return Err(GrantError::NotAllowed);
     }
-    let rejection = rejection_at(host, port).ok_or(GrantError::NoRejection)?;
+    let rejection = take_rejection(endpoint, fingerprint)?;
+    let pin = CertificatePin {
+        endpoint: endpoint.clone(),
+        fingerprint: rejection.fingerprint.clone(),
+        created_at: Utc::now(),
+    };
+    match owner {
+        PinOwner::Setup(_) => {
+            let mut state = state();
+            state
+                .pending_pins
+                .retain(|pending| pending.endpoint != pin.endpoint);
+            state.pending_pins.push(pin.clone());
+        }
+        PinOwner::Account(account_id) => {
+            let previous = stored_pin(endpoint);
+            if let Err(error) = store_pin(pool, account_id, &pin).await {
+                // Nothing was pinned, so the confirmation is still open.
+                state().rejections.insert(endpoint.clone(), rejection);
+                return Err(error);
+            }
+            state().replaced.insert(
+                endpoint.clone(),
+                Replaced {
+                    pinned: pin.fingerprint.clone(),
+                    previous,
+                },
+            );
+        }
+    }
+    tracing::info!(host = %endpoint.host, port = endpoint.port,
+        protocol = endpoint.protocol.as_str(), fingerprint = %pin.fingerprint,
+        "local certificate pinned");
+    Ok(pin)
+}
+
+fn take_rejection(
+    endpoint: &Endpoint,
+    fingerprint: &str,
+) -> Result<CertificateRejection, GrantError> {
+    let mut state = state();
+    let rejection = state
+        .rejections
+        .get(endpoint)
+        .ok_or(GrantError::NoRejection)?;
+    if !rejection.pin_allowed {
+        return Err(GrantError::NotAllowed);
+    }
     if !rejection.fingerprint.eq_ignore_ascii_case(fingerprint) {
         return Err(GrantError::CertificateChanged);
     }
-    let pin = CertificatePin {
-        account_id: account_id.map(str::to_string),
-        host: host_key(host),
-        port,
-        login: login.to_string(),
-        fingerprint: rejection.fingerprint,
-        created_at: Utc::now(),
-    };
+    state
+        .rejections
+        .remove(endpoint)
+        .ok_or(GrantError::NoRejection)
+}
+
+fn stored_pin(endpoint: &Endpoint) -> Option<CertificatePin> {
     state()
-        .pending_pins
-        .retain(|pending| !pending.same_endpoint(&pin.host, port, login));
-    match account_id {
-        Some(account_id) => store_pin(pool, account_id, &pin).await?,
-        None => state().pending_pins.push(pin.clone()),
+        .pins
+        .iter()
+        .flatten()
+        .find(|pin| pin.endpoint == *endpoint)
+        .cloned()
+}
+
+fn pin_record(account_id: &str, pin: &CertificatePin) -> TlsPinRecord {
+    TlsPinRecord {
+        account_id: account_id.to_string(),
+        protocol: pin.endpoint.protocol.as_str().to_string(),
+        host: pin.endpoint.host.clone(),
+        port: pin.endpoint.port,
+        fingerprint: pin.fingerprint.clone(),
+        created_at: timestamp(pin.created_at),
     }
-    state().rejections.remove(&(pin.host.clone(), port));
-    tracing::info!(account_id, host = %pin.host, port, fingerprint = %pin.fingerprint,
-        "local certificate pinned");
-    Ok(pin)
+}
+
+fn persistence(error: sqlx::Error) -> GrantError {
+    GrantError::Persistence(error.to_string())
 }
 
 async fn store_pin(
@@ -468,71 +619,118 @@ async fn store_pin(
     account_id: &str,
     pin: &CertificatePin,
 ) -> Result<(), GrantError> {
-    let persistence = |error: sqlx::Error| GrantError::Persistence(error.to_string());
     TlsExceptionRepository::new(pool)
-        .upsert_pin(&TlsPinRecord {
-            account_id: account_id.to_string(),
-            host: pin.host.clone(),
-            port: pin.port,
-            login: pin.login.clone(),
-            fingerprint: pin.fingerprint.clone(),
-            created_at: timestamp(pin.created_at),
-        })
+        .upsert_pin(&pin_record(account_id, pin))
         .await
         .map_err(persistence)?;
     refresh(pool).await.map_err(persistence)
 }
 
-/// Stores the pins confirmed during setup under the account that now exists.
-/// `endpoints` are the account's own `(host, port, login)`.
+/// Stores the pins confirmed during one setup under the account it created.
+/// `endpoints` are the account's own servers; all pins are written or none.
 pub async fn adopt_pins(
     pool: &SqlitePool,
+    setup_id: &str,
     account_id: &str,
-    endpoints: &[(String, u16, String)],
+    endpoints: &[(MailProtocol, String, u16)],
 ) -> Result<(), GrantError> {
-    let matching: Vec<CertificatePin> = state()
+    let owner = Some(PinOwner::Setup(setup_id.to_string()));
+    let adopted: Vec<CertificatePin> = state()
         .pending_pins
         .iter()
         .filter(|pin| {
-            endpoints
-                .iter()
-                .any(|(host, port, login)| pin.same_endpoint(&host_key(host), *port, login))
+            endpoints.iter().any(|(protocol, host, port)| {
+                pin.endpoint == Endpoint::new(owner.clone(), *protocol, host, *port)
+            })
         })
-        .cloned()
+        .map(|pin| {
+            let mut pin = pin.clone();
+            pin.endpoint.owner = Some(PinOwner::Account(account_id.to_string()));
+            pin
+        })
         .collect();
-    for pin in matching {
-        store_pin(pool, account_id, &pin).await?;
-        state().pending_pins.retain(|pending| *pending != pin);
+    let mut transaction = pool.begin().await.map_err(persistence)?;
+    for pin in &adopted {
+        TlsExceptionRepository::upsert_pin_on(&mut transaction, &pin_record(account_id, pin))
+            .await
+            .map_err(persistence)?;
+    }
+    transaction.commit().await.map_err(persistence)?;
+    discard_setup(setup_id);
+    // In memory too, so the first connection does not depend on a second read.
+    if let Some(pins) = state().pins.as_mut() {
+        pins.extend(adopted);
     }
     Ok(())
 }
 
+/// Forgets everything confirmed or refused during a setup that ended.
+pub fn discard_setup(setup_id: &str) {
+    let owner = Some(PinOwner::Setup(setup_id.to_string()));
+    let mut state = state();
+    state.pending_pins.retain(|pin| pin.endpoint.owner != owner);
+    state
+        .rejections
+        .retain(|endpoint, _| endpoint.owner != owner);
+}
+
 /// Removes a pin. Returns whether there was one.
-pub async fn unpin(
-    pool: &SqlitePool,
-    account_id: &str,
-    host: &str,
-    port: u16,
-) -> Result<bool, sqlx::Error> {
+pub async fn unpin(pool: &SqlitePool, endpoint: &Endpoint) -> Result<bool, sqlx::Error> {
+    let Some(PinOwner::Account(account_id)) = &endpoint.owner else {
+        return Ok(false);
+    };
     let removed = TlsExceptionRepository::new(pool)
-        .delete_pin(account_id, &host_key(host), port)
+        .delete_pin(
+            account_id,
+            endpoint.protocol.as_str(),
+            &endpoint.host,
+            endpoint.port,
+        )
         .await?;
     refresh(pool).await?;
+    state().replaced.remove(endpoint);
     if removed > 0 {
-        tracing::info!(account_id, host = %host_key(host), port, "local certificate unpinned");
+        tracing::info!(account_id, host = %endpoint.host, port = endpoint.port,
+            "local certificate unpinned");
     }
     Ok(removed > 0)
 }
 
-/// The stored pins (as last loaded from the database).
-pub fn active_pins() -> Vec<CertificatePin> {
-    state().pins.clone()
+/// Takes back the confirmation that pinned `fingerprint`: the pin it replaced
+/// returns. Does nothing once another certificate has been pinned since.
+pub async fn undo_pin(
+    pool: &SqlitePool,
+    endpoint: &Endpoint,
+    fingerprint: &str,
+) -> Result<bool, GrantError> {
+    let Some(PinOwner::Account(account_id)) = &endpoint.owner else {
+        return Ok(false);
+    };
+    let still_current =
+        stored_pin(endpoint).is_some_and(|pin| pin.fingerprint.eq_ignore_ascii_case(fingerprint));
+    let replaced = {
+        let mut state = state();
+        let ours = state
+            .replaced
+            .get(endpoint)
+            .is_some_and(|entry| entry.pinned.eq_ignore_ascii_case(fingerprint));
+        (still_current && ours)
+            .then(|| state.replaced.remove(endpoint))
+            .flatten()
+    };
+    match replaced.map(|entry| entry.previous) {
+        None => return Ok(false),
+        Some(Some(previous)) => store_pin(pool, account_id, &previous).await?,
+        Some(None) => {
+            unpin(pool, endpoint).await.map_err(persistence)?;
+        }
+    }
+    Ok(true)
 }
 
-impl CertificatePin {
-    fn same_endpoint(&self, host: &str, port: u16, login: &str) -> bool {
-        self.host == host && self.port == port && self.login.eq_ignore_ascii_case(login)
-    }
+/// The stored pins (as last loaded from the database).
+pub fn active_pins() -> Vec<CertificatePin> {
+    state().pins.clone().unwrap_or_default()
 }
 
 fn pin_from_record(record: TlsPinRecord) -> Option<CertificatePin> {
@@ -540,25 +738,44 @@ fn pin_from_record(record: TlsPinRecord) -> Option<CertificatePin> {
         created_at: DateTime::parse_from_rfc3339(&record.created_at)
             .ok()?
             .with_timezone(&Utc),
-        account_id: Some(record.account_id),
-        host: host_key(&record.host),
-        port: record.port,
-        login: record.login,
+        endpoint: Endpoint::new(
+            Some(PinOwner::Account(record.account_id)),
+            MailProtocol::parse(&record.protocol)?,
+            &record.host,
+            record.port,
+        ),
         fingerprint: record.fingerprint,
     })
 }
 
-/// Whether pins exist for this endpoint, and if so whether one is this certificate.
-fn pinned(host: &str, port: u16, login: &str, fingerprint: &str) -> Option<bool> {
-    let state = state();
-    let mut pins = state
-        .pins
+#[derive(Debug, PartialEq, Eq)]
+enum PinCheck {
+    NotLoaded,
+    Unpinned,
+    Match,
+    Changed,
+}
+
+fn check_pins(state: &TrustState, endpoint: &Endpoint, fingerprint: &str) -> PinCheck {
+    let pins = match &endpoint.owner {
+        None => return PinCheck::Unpinned,
+        Some(PinOwner::Setup(_)) => &state.pending_pins,
+        Some(PinOwner::Account(_)) => match &state.pins {
+            Some(pins) => pins,
+            None => return PinCheck::NotLoaded,
+        },
+    };
+    let mut own = pins
         .iter()
-        .chain(&state.pending_pins)
-        .filter(|pin| pin.same_endpoint(host, port, login))
+        .filter(|pin| pin.endpoint == *endpoint)
         .peekable();
-    pins.peek()?;
-    Some(pins.any(|pin| pin.fingerprint.eq_ignore_ascii_case(fingerprint)))
+    if own.peek().is_none() {
+        PinCheck::Unpinned
+    } else if own.any(|pin| pin.fingerprint.eq_ignore_ascii_case(fingerprint)) {
+        PinCheck::Match
+    } else {
+        PinCheck::Changed
+    }
 }
 
 fn exception_from_record(record: &TlsExceptionRecord) -> Option<CertificateException> {
@@ -588,7 +805,8 @@ fn exception_covers(host: &str, login: &str, fingerprint: &str, now: DateTime<Ut
     })
 }
 
-fn note_valid_certificate(host: &str, port: u16) {
+fn note_valid_certificate(endpoint: &Endpoint) {
+    let host = endpoint.host.as_str();
     let mut state = state();
     if state
         .exceptions
@@ -597,7 +815,7 @@ fn note_valid_certificate(host: &str, port: u16) {
     {
         state.valid_again.insert(host.to_string());
     }
-    state.rejections.remove(&(host.to_string(), port));
+    state.rejections.remove(endpoint);
 }
 
 fn note_exception_used(host: &str, now: DateTime<Utc>) {
@@ -621,15 +839,15 @@ fn record_rejection(rejection: CertificateRejection) {
     let mut state = state();
     // Every handshake meets the same certificate again; the log hears about it
     // once per certificate and reason.
-    let endpoint = (rejection.host.clone(), rejection.port);
+    let endpoint = rejection.endpoint.clone();
     let repeated = state.rejections.get(&endpoint).is_some_and(|previous| {
         previous.fingerprint == rejection.fingerprint && previous.reason == rejection.reason
     });
     if repeated {
-        tracing::debug!(host = %rejection.host, "mail server certificate rejected again");
+        tracing::debug!(host = %endpoint.host, "mail server certificate rejected again");
     } else {
         tracing::warn!(
-            host = %rejection.host,
+            host = %endpoint.host,
             reason = rejection.reason.as_str(),
             subject = rejection.subject.as_deref().unwrap_or(""),
             not_after = rejection.not_after.and_then(unix_to_rfc3339).as_deref().unwrap_or(""),
@@ -684,35 +902,45 @@ impl CertificateFacts {
 #[derive(Debug)]
 pub struct MailCertVerifier {
     inner: Arc<dyn ServerCertVerifier>,
-    /// The login this connection signs in with: an exception only covers the
-    /// account that granted it, not every account on the same server.
-    login: String,
-    port: u16,
+    target: TlsTarget,
+    /// The socket of this connection is connected to this machine.
+    local_peer: bool,
 }
 
 impl MailCertVerifier {
-    pub fn new(inner: Arc<dyn ServerCertVerifier>, login: impl Into<String>, port: u16) -> Self {
+    /// `peer` is the address the socket is connected to; without it no pin
+    /// applies and none is offered.
+    pub fn new(
+        inner: Arc<dyn ServerCertVerifier>,
+        target: TlsTarget,
+        peer: Option<IpAddr>,
+    ) -> Self {
         Self {
             inner,
-            login: login.into(),
-            port,
+            target,
+            local_peer: peer.is_some_and(|address| address.to_canonical().is_loopback()),
         }
+    }
+
+    /// Pins are for servers on this machine, by name and by socket peer.
+    fn is_local(&self, host: &str) -> bool {
+        self.local_peer && is_loopback_host(host)
     }
 
     /// What this connection was refused for.
     fn refuse(
         &self,
-        host: String,
+        endpoint: Endpoint,
         reason: RejectionReason,
         end_entity: &CertificateDer<'_>,
         exception_allowed: bool,
     ) {
         let facts = CertificateFacts::parse(end_entity.as_ref());
         record_rejection(CertificateRejection {
-            pin_allowed: is_loopback_host(&host),
-            host,
-            port: self.port,
-            login: self.login.clone(),
+            pin_allowed: self.is_local(&endpoint.host)
+                && endpoint.owner.is_some()
+                && endpoint.protocol != MailProtocol::ManageSieve,
+            endpoint,
             reason,
             subject: facts.subject,
             issuer: facts.issuer,
@@ -762,18 +990,26 @@ impl ServerCertVerifier for MailCertVerifier {
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let host = host_key(&server_name.to_str());
+        let endpoint = Endpoint::of(&self.target, &host);
         // A pin decides alone: exactly that certificate, nothing else.
-        if is_loopback_host(&host) {
+        if self.is_local(&host) {
             let presented = fingerprint(end_entity.as_ref());
-            match pinned(&host, self.port, &self.login, &presented) {
-                Some(true) => return Ok(ServerCertVerified::assertion()),
-                Some(false) => {
-                    self.refuse(host, RejectionReason::PinChanged, end_entity, false);
+            let check = check_pins(&state(), &endpoint, &presented);
+            match check {
+                PinCheck::NotLoaded => {
+                    return Err(rustls::Error::General(PINS_NOT_LOADED_KEY.to_string()));
+                }
+                PinCheck::Match => {
+                    state().rejections.remove(&endpoint);
+                    return Ok(ServerCertVerified::assertion());
+                }
+                PinCheck::Changed => {
+                    self.refuse(endpoint, RejectionReason::PinChanged, end_entity, false);
                     return Err(rustls::Error::InvalidCertificate(
                         CertificateError::ApplicationVerificationFailure,
                     ));
                 }
-                None => {}
+                PinCheck::Unpinned => {}
             }
         }
         let error = match self.inner.verify_server_cert(
@@ -784,7 +1020,7 @@ impl ServerCertVerifier for MailCertVerifier {
             now,
         ) {
             Ok(verified) => {
-                note_valid_certificate(&host, self.port);
+                note_valid_certificate(&endpoint);
                 return Ok(verified);
             }
             Err(error) => error,
@@ -816,11 +1052,13 @@ impl ServerCertVerifier for MailCertVerifier {
                 facts.not_after,
             );
         let wall_clock = DateTime::<Utc>::from_timestamp(checked_at, 0).unwrap_or_else(Utc::now);
-        if exception_allowed && exception_covers(&host, &self.login, &fingerprint, wall_clock) {
+        if exception_allowed
+            && exception_covers(&host, &self.target.login, &fingerprint, wall_clock)
+        {
             note_exception_used(&host, wall_clock);
             return Ok(ServerCertVerified::assertion());
         }
-        self.refuse(host, reason, end_entity, exception_allowed);
+        self.refuse(endpoint, reason, end_entity, exception_allowed);
         Err(error)
     }
 

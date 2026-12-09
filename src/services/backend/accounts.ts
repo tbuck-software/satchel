@@ -8,7 +8,6 @@ import type { OpenOAuthFlow as WireOpenOAuthFlow } from './generated/app/command
 import type { OptionalWireFields } from './wireTypes';
 import type { AccountDto as WireAccountDto } from './generated/app/commands/accounts/AccountDto';
 import type { AccountConnectionSecurityDto } from './generated/app/commands/accounts/AccountConnectionSecurityDto';
-import type { StoredPlaintext as WireStoredPlaintext } from './generated/core/providers/security/StoredPlaintext';
 import type { MailSecurity } from './generated/core/providers/security/MailSecurity';
 import type { DiscoveredService as WireDiscoveredService } from './generated/app/commands/onboarding/DiscoveredService';
 import type { AccountDiscoveryDto as WireAccountDiscoveryDto } from './generated/app/commands/onboarding/AccountDiscoveryDto';
@@ -55,6 +54,8 @@ export async function backendAddAccount(payload: {
   email: string;
   provider: 'imap' | 'pop3' | 'gmail' | 'outlook';
   config?: Record<string, unknown>;
+  /** The setup whose pinned certificates move to the new account. */
+  setupId?: string;
 }): Promise<BackendAccount> {
   return invoke<BackendAccount>('add_account', {
     input: {
@@ -63,6 +64,7 @@ export async function backendAddAccount(payload: {
       email: payload.email,
       provider: payload.provider,
       config: payload.config ?? {},
+      setup_id: payload.setupId ?? null,
     },
   });
 }
@@ -125,8 +127,6 @@ export async function backendUpdateAccountPassword(accountId: string, password: 
 
 
 /** What an IMAP or POP3 account states about connection security; `null` follows the port. */
-/** What a stored `tls: false` does until a security is chosen. */
-export type StoredPlaintext = WireStoredPlaintext;
 
 export async function backendGetAccountConnectionSecurity(accountId: string): Promise<AccountConnectionSecurityDto> {
   return invoke<AccountConnectionSecurityDto>('get_account_connection_security', { accountId });
@@ -156,6 +156,7 @@ export async function backendDiscoverAccount(input: {
   imap?: { host: string; port: number; security?: 'implicit' | 'starttls' | null } | null;
   pop3?: { host: string; port: number; security?: 'implicit' | 'starttls' | null } | null;
   smtp?: { host: string; port: number; security?: 'implicit' | 'starttls' | null } | null;
+  setupId?: string;
 }): Promise<BackendAccountDiscovery> {
   return invoke<BackendAccountDiscovery>('discover_account', {
     input: {
@@ -166,6 +167,7 @@ export async function backendDiscoverAccount(input: {
       imap: input.imap ?? null,
       pop3: input.pop3 ?? null,
       smtp: input.smtp ?? null,
+      setup_id: input.setupId ?? null,
     },
   });
 }
@@ -229,6 +231,7 @@ export async function backendRunImapSync(options?: { manual?: boolean }): Promis
 export async function backendTestImapConnection(payload: {
   email: string;
   config: Record<string, unknown>;
+  setupId?: string;
 }): Promise<{
   ok: boolean;
   folders: number;
@@ -238,6 +241,7 @@ export async function backendTestImapConnection(payload: {
     input: {
       email: payload.email,
       config: payload.config,
+      setup_id: payload.setupId ?? null,
     },
   });
 }
@@ -247,9 +251,14 @@ export async function backendTestImapConnection(payload: {
 export function backendTestPop3Connection(payload: {
   email: string;
   config: { host: string; port: number; username: string; password: string; security?: 'implicit' | 'starttls' };
+  setupId?: string;
 }): Promise<{ ok: boolean }> {
   // The wire command name predates protocol selection via nested config.
-  return backendTestImapConnection({ email: payload.email, config: { pop3: payload.config } });
+  return backendTestImapConnection({
+    email: payload.email,
+    config: { pop3: payload.config },
+    setupId: payload.setupId,
+  });
 }
 
 export async function backendStartOauthFlow(payload: {

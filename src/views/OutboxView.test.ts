@@ -33,6 +33,11 @@ const harness = vi.hoisted(() => ({
     info: vi.fn(),
     error: vi.fn(),
   },
+  openCertificate: vi.fn(),
+}));
+
+vi.mock('@/stores/certificateTrust', () => ({
+  useCertificateTrustStore: () => ({ openDetails: harness.openCertificate }),
 }));
 
 vi.mock('@/stores/ui', () => ({ useUiStore: () => harness.ui }));
@@ -223,6 +228,31 @@ describe('OutboxView', () => {
     const unregister = harness.ui!.registerBackNavigation.mock.results[0]!.value;
     wrapper.unmount();
     expect(unregister).toHaveBeenCalledOnce();
+  });
+
+  it('offers the refused certificate of the outgoing server and retries once it is trusted', async () => {
+    const refusal = JSON.stringify({
+      key: 'backend.errors.tlsCertificateRejected',
+      params: {
+        reason: 'pinChanged', host: '127.0.0.1', port: '1025', protocol: 'smtp',
+        fingerprint: 'AB:CD', subject: 'CN=bridge', issuer: 'CN=bridge',
+        notBefore: '2026-01-01T00:00:00Z', notAfter: '2027-01-01T00:00:00Z',
+        exceptionAllowed: false, pinAllowed: true,
+      },
+    });
+    harness.openCertificate.mockReset();
+    harness.outbox!.items = [makeItem({ last_error: refusal, retry_count: 1 })];
+
+    const wrapper = render();
+
+    expect(wrapper.get('.row__reason').text()).toContain('127.0.0.1:1025');
+    await wrapper.get('[data-test="outbox-review-certificate"]').trigger('click');
+    const [accountId, opened] = harness.openCertificate.mock.calls[0]!;
+    expect(accountId).toBe('account-1');
+    expect(opened.rejection).toMatchObject({ protocol: 'smtp', port: '1025', fingerprint: 'AB:CD' });
+    expect(harness.outbox!.retry).not.toHaveBeenCalled();
+    await opened.trusted();
+    expect(harness.outbox!.retry).toHaveBeenCalledWith('item-1');
   });
 
   it('groups statuses in attention order and folds unknown statuses into the queue', () => {

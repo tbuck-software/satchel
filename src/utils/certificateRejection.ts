@@ -24,8 +24,6 @@ export interface CertificateRejection {
   fingerprint: string;
   /** Expiry is the only fault, so a time-limited exception may be offered. */
   exceptionAllowed: boolean;
-  /** The login of the refused connection. */
-  login: string | null;
   /** The server is on this computer, so exactly this certificate may be pinned. */
   pinAllowed: boolean;
 }
@@ -54,7 +52,6 @@ function fromPayload(payload: unknown): CertificateRejection | null {
     notAfter: asString(values.notAfter),
     fingerprint,
     exceptionAllowed: values.exceptionAllowed === true,
-    login: asString(values.login),
     pinAllowed: values.pinAllowed === true,
   };
 }

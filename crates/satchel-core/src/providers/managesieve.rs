@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::providers::tls_trust::{Endpoint, MailProtocol, TlsTarget};
 use base64::Engine;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -709,8 +710,14 @@ pub async fn connect(
     .await
     .map_err(|_| SieveError::Timeout)?
     .map_err(|err| SieveError::Connect(err.to_string()))?;
-    let config = crate::providers::imap::mail_tls_client_config(login, endpoint.port)
-        .map_err(SieveError::Tls)?;
+    let target = TlsTarget {
+        protocol: MailProtocol::ManageSieve,
+        port: endpoint.port,
+        login: login.to_string(),
+        owner: None,
+    };
+    let config =
+        crate::providers::imap::mail_tls_client_config(&target, None).map_err(SieveError::Tls)?;
     let connector = TlsConnector::from(Arc::new(config));
     let server_name = rustls_pki_types::ServerName::try_from(endpoint.host.clone())
         .map_err(|err| SieveError::Tls(format!("invalid server name: {err}")))?;
@@ -741,12 +748,8 @@ async fn handshake(
         .await
         .map_err(|_| SieveError::Timeout)?
         .map_err(|err| {
-            SieveError::Tls(crate::providers::tls_trust::handshake_error(
-                "managesieve",
-                host,
-                port,
-                &err,
-            ))
+            let refused = Endpoint::new(None, MailProtocol::ManageSieve, host, port);
+            SieveError::Tls(crate::providers::tls_trust::handshake_error(&refused, &err))
         })?;
     Ok(Box::new(stream))
 }

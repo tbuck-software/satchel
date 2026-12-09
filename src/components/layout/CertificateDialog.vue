@@ -46,7 +46,7 @@ const accountId = computed(() => trust.detailsAccountId);
 const account = computed(() => accounts.accounts.find((entry) => entry.id === accountId.value) ?? null);
 const accountName = computed(() => account.value?.displayName || account.value?.email || '');
 const problem = computed(() => (accountId.value ? trust.problemFor(accountId.value) : null));
-const rejection = computed(() => problem.value?.rejection ?? null);
+const rejection = computed(() => trust.opened?.rejection ?? problem.value?.rejection ?? null);
 const exception = computed(() => (accountId.value ? trust.exceptionFor(accountId.value) : null));
 const confirming = ref(false);
 const busy = ref(false);
@@ -121,6 +121,7 @@ async function confirmPin() {
   if (!accountId.value || !accepted || busy.value) return;
   const id = accountId.value;
   const name = accountName.value;
+  const trusted = trust.opened?.trusted;
   busy.value = true;
   try {
     const undo = await pin(id, accepted);
@@ -128,6 +129,7 @@ async function confirmPin() {
     toast.success(t('certificates.local.pinned', { account: name }), {
       action: { label: t('common.undo'), handler: undo },
     });
+    await trusted?.();
   } catch (error) {
     toast.error(t('certificates.local.trustFailed', { error: backendErrorLabel(error) }));
     confirming.value = false;

@@ -244,6 +244,8 @@ const COMMANDS: &[&str] = &[
     "trust_expired_certificate",
     "revoke_certificate_exception",
     "trust_local_certificate",
+    "undo_certificate_pin",
+    "discard_certificate_setup",
     "list_certificate_pins",
     "remove_certificate_pin",
     "list_smart_folders",

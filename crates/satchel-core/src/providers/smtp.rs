@@ -13,7 +13,10 @@ use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::transport::smtp::extension::ClientId;
 use lettre::{address::Envelope, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
+use std::sync::Arc;
+
 use super::security::MailSecurity;
+use super::tls_trust::{Endpoint, MailProtocol, PinOwner, TlsTarget};
 use super::traits::OutgoingMessage;
 
 /// The SMTP server an IMAP or POP3 account submits through.
@@ -28,8 +31,22 @@ pub struct SmtpRuntimeConfig {
     pub username: String,
     pub password: String,
     pub from_address: String,
+    pub pin_owner: Option<PinOwner>,
+    /// Set by tests only: speak plaintext to a fake server on this machine.
+    pub plaintext_test_server: bool,
 }
-crate::impl_redacted_debug!(SmtpRuntimeConfig { host, port, tls, security, username, from_address; secret: password });
+crate::impl_redacted_debug!(SmtpRuntimeConfig { host, port, tls, security, username, from_address, pin_owner, plaintext_test_server; secret: password });
+
+impl SmtpRuntimeConfig {
+    fn endpoint(&self) -> Endpoint {
+        Endpoint::new(
+            self.pin_owner.clone(),
+            MailProtocol::Smtp,
+            &self.host,
+            self.port,
+        )
+    }
+}
 
 /// What the client calls itself when a sender domain cannot be derived.
 ///
@@ -257,9 +274,20 @@ pub(crate) fn smtp_transport(
         // A server on this machine may present a pinned certificate, which
         // only the mail verifier knows about.
         let builder = if super::security::is_loopback_host(&smtp.host) {
-            let config = super::imap::mail_tls_client_config(&smtp.username, smtp.port)?;
-            let parameters =
-                TlsParameters::from_rustls_config(smtp.host.clone(), std::sync::Arc::new(config));
+            let target = TlsTarget {
+                protocol: MailProtocol::Smtp,
+                port: smtp.port,
+                login: smtp.username.clone(),
+                owner: smtp.pin_owner.clone(),
+            };
+            let strict = Arc::new(super::imap::mail_tls_client_config(&target, None)?);
+            let unpinned = strict.clone();
+            // Lettre connects, so the verifier is built once it knows the peer.
+            let parameters = TlsParameters::from_rustls_config(smtp.host.clone(), strict)
+                .with_peer_config(Arc::new(move |peer: std::net::SocketAddr| {
+                    super::imap::mail_tls_client_config(&target, Some(peer.ip()))
+                        .map_or_else(|_| unpinned.clone(), Arc::new)
+                }));
             builder.tls(if smtp.security == MailSecurity::Implicit {
                 Tls::Wrapper(parameters)
             } else {
@@ -274,8 +302,8 @@ pub(crate) fn smtp_transport(
             .credentials(creds)
             .build()
     } else {
-        // The one door to plaintext, shared by sending and the connection test.
-        if !super::security::is_loopback_host(&smtp.host) {
+        // A stored `tls: false` never signs in; see `plaintext_test_server`.
+        if !(smtp.plaintext_test_server && super::security::is_loopback_host(&smtp.host)) {
             return Err(super::security::PLAINTEXT_REFUSED_KEY.to_string());
         }
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&smtp.host)
@@ -309,7 +337,7 @@ pub async fn send_via_smtp_returning_wire_copy(
         .await
         .map_err(|err| {
             // A refused certificate: nothing was sent, and the person decides.
-            match super::tls_trust::rejection_error("smtp", &smtp.host, smtp.port, &err) {
+            match super::tls_trust::rejection_error(&smtp.endpoint(), &err) {
                 Some(rejection) => crate::sync::errors::SyncError::Transient(rejection),
                 None => crate::sync::errors::smtp_submission_failure("smtp send failed", &err),
             }
@@ -327,7 +355,7 @@ pub(crate) async fn test_connection(
         .await
         .map_err(|_| "smtp connection test timed out".to_string())?
         .map_err(|err| {
-            super::tls_trust::rejection_error("smtp", &smtp.host, smtp.port, &err)
+            super::tls_trust::rejection_error(&smtp.endpoint(), &err)
                 .unwrap_or_else(|| format!("smtp connection test failed: {err}"))
         })?;
     if connected {
@@ -559,22 +587,24 @@ mod tests {
             username: "anna@example.com".into(),
             password: "pw".into(),
             from_address: "anna@example.com".into(),
+            pin_owner: None,
+            plaintext_test_server: false,
         }
     }
 
     #[test]
-    fn plaintext_submission_is_refused_off_loopback() {
+    fn a_stored_tls_false_never_signs_in_not_even_on_this_machine() {
         let mut cfg = smtp_config();
         cfg.tls = false;
         cfg.host = "smtp.example.test".into();
         let Err(error) = smtp_transport(&cfg, "anna@example.com") else {
-            panic!("plaintext off loopback must be refused");
+            panic!("plaintext must be refused");
         };
         assert_eq!(error, super::super::security::PLAINTEXT_REFUSED_KEY);
         // The send path converts this with `?`: it must not read as a retryable blip.
         assert!(crate::sync::errors::SyncError::from(error).is_permanent());
         cfg.host = "127.0.0.1".into();
-        assert!(smtp_transport(&cfg, "anna@example.com").is_ok());
+        assert!(smtp_transport(&cfg, "anna@example.com").is_err());
     }
 
     /// 21092a3 as a unit: a display name with a dot and a comma used to fail

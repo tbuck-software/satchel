@@ -30,7 +30,7 @@ import {
   type BackendOpenOauthFlow,
   type BackendPendingPermissionStep,
 } from '@/services/backend';
-import { trustRejectedCertificate } from '@/composables/useCertificatePin';
+import { discardCertificateSetup, trustRejectedCertificate } from '@/composables/useCertificatePin';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
@@ -87,6 +87,9 @@ const errorDetail = ref('');
 /** A local server's certificate waiting for a yes, and what to repeat then. */
 const localCertificate = ref<CertificateRejection | null>(null);
 let retryAfterTrust: () => void = () => {};
+/** Certificates confirmed while setting up belong to this attempt alone. */
+let setupId: string = crypto.randomUUID();
+let setupMetCertificate = false;
 const trusting = ref(false);
 const LocalCertificateOffer = defineAsyncComponent(() => import('@/components/common/LocalCertificateOffer.vue'));
 const services = ref<LocalService[]>([]);
@@ -238,12 +241,20 @@ function clearError() {
   localCertificate.value = null;
 }
 
+function endCertificateSetup() {
+  if (setupMetCertificate) discardCertificateSetup(setupId);
+  setupMetCertificate = false;
+  setupId = crypto.randomUUID();
+}
+onBeforeUnmount(endCertificateSetup);
+
 /** Offers to pin the certificate behind `raw`, if it is a local server's. */
 function offerLocalCertificate(failure: unknown, retry: () => void): boolean {
   const rejection = commandCertificateRejection(failure);
   if (!rejection?.pinAllowed) return false;
   clearError();
   localCertificate.value = rejection;
+  setupMetCertificate = true;
   retryAfterTrust = retry;
   return true;
 }
@@ -253,7 +264,7 @@ async function trustLocalCertificate() {
   if (!rejection || trusting.value || busy.value || testBusy.value) return;
   trusting.value = true;
   try {
-    await trustRejectedCertificate(rejection);
+    await trustRejectedCertificate(rejection, { setupId });
     clearError();
     retryAfterTrust();
   } catch (error) {
@@ -300,6 +311,7 @@ async function testConnection() {
     const port = parsePort(incomingPort.value, defaultIncomingPort.value);
     if (provider.value === 'pop3') {
       const result = await backendTestPop3Connection({
+        setupId,
         email: normalizedEmail.value,
         config: {
           host,
@@ -318,6 +330,7 @@ async function testConnection() {
       return;
     }
     const result = await backendTestImapConnection({
+      setupId,
       email: normalizedEmail.value,
       config: {
         host,
@@ -351,6 +364,7 @@ function next() {
 }
 
 function resetWizard(startStep: number) {
+  endCertificateSetup();
   receiving.value = false;
   pendingReceiveOnly.value = null;
   receiveOnly.value = false;
@@ -486,6 +500,7 @@ function focusStep(panel: Element) {
 function cancelAccountSetup() {
   if (!isAccountSetup.value || busy.value) return;
   password.value = '';
+  endCertificateSetup();
   ui.returnToAccountSettings();
 }
 
@@ -558,6 +573,7 @@ async function addConnectedAccount(result: BackendAccountDiscovery) {
     email: normalizedEmail.value,
     provider: provider.value,
     config: result.config,
+    setupId,
   });
   connectedEmail.value = normalizedEmail.value;
   connectedProvider.value = provider.value;
@@ -802,6 +818,7 @@ async function runDiscovery(useManualValues = false) {
   busy.value = true;
   try {
     const result = await backendDiscoverAccount({
+      setupId,
       email: normalizedEmail.value,
       password: password.value,
       username: username.value.trim() || null,
@@ -1369,7 +1386,7 @@ input::placeholder { color: color-mix(in srgb, var(--text-tertiary) 72%, transpa
 .manual-buttons { display: flex; align-items: center; gap: 8px; }
 .inline-success { margin-top: 11px; color: var(--accent-green); font-size: var(--font-size-2xs); }
 .manual-card .inline-error { margin-top: 11px; }
-.manual-certificate { margin-top: 11px; }
+.manual-certificate { margin-top: var(--space-md); }
 
 .preference-section { margin-top: 32px; }
 .section-label { display: block; margin-bottom: 9px; }

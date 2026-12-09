@@ -48,6 +48,18 @@ import {
 import type { Account, Message, Thread } from '@/types/mail';
 import type { BackendContact } from '@/types/contacts';
 import { createContactCardHandlers } from './mockContactCards';
+import type { BackendLocalCertificate } from './certificatePins';
+import {
+  mockAdoptCertificatePins,
+  mockConnectAccount,
+  mockDiscardCertificateSetup,
+  mockHandshake,
+  mockListCertificatePins,
+  mockMailServers,
+  mockRemoveCertificatePin,
+  mockTrustLocalCertificate,
+  mockUndoCertificatePin,
+} from './mockCertificates';
 import type { BackendDraft, BackendSignature, BackendResolvedSignature } from '@/types/composer';
 import type { BackendMessage, BackendMessageBody, BackendUnsubscribeMail } from '@/types/messages';
 import type { BackendCalendarEvent, BackendCalendarInvite, BackendCalendarSource } from '@/types/calendar';
@@ -1863,8 +1875,6 @@ const vipSenders = new Set<string>();
 
 /** Expired-certificate exceptions granted in this session. */
 const certificateExceptions: Array<{ account_id: string; host: string; fingerprint: string; expires_at: string; created_at: string }> = [];
-/** Certificates pinned for local mail servers in this session. */
-const certificatePins: Array<{ account_id: string | null; host: string; port: number; fingerprint: string; created_at: string }> = [];
 
 const mockPushDevices: { id: string; name: string; state: string }[] = [];
 let pushScanStarted = 0;
@@ -2240,14 +2250,35 @@ const handlers: Record<string, Handler> = {
     return {
       incoming: connectionSecurity[String(accountId)]?.incoming ?? null,
       smtp: connectionSecurity[String(accountId)]?.smtp ?? null,
-      incoming_plaintext: null,
-      smtp_plaintext: null,
+      incoming_plaintext: false,
+      smtp_plaintext: false,
     };
   },
   update_account_connection_security: ({ accountId, incoming, smtp }) => {
     if (!accounts.some((account) => account.id === accountId)) throw new Error('backend.errors.accountNotFound');
+    try {
+      mockConnectAccount(String(accountId));
+    } catch (refusal) {
+      throw { key: 'backend.errors.connectionSecurityCheckFailed', params: { reason: JSON.stringify(refusal) } };
+    }
     connectionSecurity[String(accountId)] = { incoming: (incoming as string | null) ?? null, smtp: (smtp as string | null) ?? null };
     return undefined;
+  },
+  test_imap_connection: ({ input: raw }) => {
+    const input = raw as { config: Record<string, unknown>; setup_id?: string | null };
+    for (const server of mockMailServers(input.config)) {
+      mockHandshake(input.setup_id ? `setup:${input.setup_id}` : null, server);
+    }
+    return { ok: true, folders: 3, folder_sample: ['INBOX', 'Sent', 'Archive'] };
+  },
+  add_account: ({ input: raw }) => {
+    const input = raw as {
+      display_name: string; email: string; provider: Account['provider']; config?: Record<string, unknown>; setup_id?: string | null;
+    };
+    const id = `acc-added-${accounts.length + 1}`;
+    accounts.push({ ...accounts[0]!, id, displayName: input.display_name, email: input.email, provider: input.provider });
+    mockAdoptCertificatePins(input.setup_id, id, mockMailServers(input.config ?? {}));
+    return accountDto(accounts.at(-1)!);
   },
   // Keyed by kind (and "pop3"), like `capabilities_for`: feeds read and triage locally only.
   get_source_capabilities: () => {
@@ -3927,29 +3958,13 @@ const handlers: Record<string, Handler> = {
     else certificateExceptions.push(exception);
     return exception;
   },
-  list_certificate_pins: () => certificatePins.filter((pin) => pin.account_id !== null),
-  trust_local_certificate: ({ input: raw }) => {
-    const input = raw as { account_id?: string | null; host: string; port: number; fingerprint: string };
-    const host = input.host.toLowerCase();
-    if (!/^(localhost|::1|127(\.\d{1,3}){3})$/.test(host)) throw new Error('backend.errors.tlsExceptionNotAllowed');
-    const pin = {
-      account_id: input.account_id ?? null,
-      host,
-      port: input.port,
-      fingerprint: input.fingerprint,
-      created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    };
-    const index = certificatePins.findIndex((entry) => entry.account_id === pin.account_id && entry.host === host && entry.port === pin.port);
-    if (index >= 0) certificatePins.splice(index, 1, pin);
-    else certificatePins.push(pin);
-    return [pin];
-  },
-  remove_certificate_pin: ({ accountId, host, port }) => {
-    const index = certificatePins.findIndex((entry) => entry.account_id === accountId && entry.host === String(host).toLowerCase() && entry.port === port);
-    if (index < 0) return false;
-    certificatePins.splice(index, 1);
-    return true;
-  },
+  list_certificate_pins: () => mockListCertificatePins(),
+  trust_local_certificate: ({ input }) => mockTrustLocalCertificate(input as BackendLocalCertificate),
+  undo_certificate_pin: ({ input }) => mockUndoCertificatePin(input as BackendLocalCertificate),
+  discard_certificate_setup: ({ setupId }) => mockDiscardCertificateSetup(String(setupId)),
+  remove_certificate_pin: ({ accountId, protocol, host, port }) => mockRemoveCertificatePin(String(accountId), {
+    protocol: protocol as BackendLocalCertificate['protocol'], host: String(host), port: Number(port),
+  }),
   revoke_certificate_exception: ({ accountId, host }) => {
     const index = certificateExceptions.findIndex((entry) => entry.account_id === accountId && entry.host === String(host).toLowerCase());
     if (index < 0) return false;

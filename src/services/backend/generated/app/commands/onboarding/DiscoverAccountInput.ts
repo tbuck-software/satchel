@@ -11,4 +11,8 @@ export type DiscoverAccountInput = {
     imap?: ServerOverride | null;
     pop3?: ServerOverride | null;
     smtp?: ServerOverride | null;
+    /**
+     * Names this setup, so a certificate pinned during it applies to it alone.
+     */
+    setup_id?: string | null;
 };
