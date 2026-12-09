@@ -289,7 +289,6 @@ struct RemoteMessageRow {
     account_id: String,
     provider: String,
     email: String,
-    config: String,
     remote_id: Option<String>,
     folder_remote_id: Option<String>,
     folder_path: String,
@@ -1306,7 +1305,6 @@ async fn grouped_refs_for_threads_with_kind(
         "SELECT m.account_id AS account_id,
                 a.provider AS provider,
                 a.email AS email,
-                a.config AS config,
                 m.remote_id AS remote_id,
                 f.remote_id AS folder_remote_id,
                 f.full_path AS folder_path,
@@ -1338,7 +1336,7 @@ async fn grouped_refs_for_threads_with_kind(
         let Some(remote_id) = row.remote_id else {
             continue;
         };
-        let _provider_context = (&row.provider, &row.email, &row.config);
+        let _provider_context = (&row.provider, &row.email);
         grouped.entry(row.account_id).or_default().push(MessageRef {
             remote_id,
             source_folder: row.folder_remote_id.or(Some(row.folder_path)),
