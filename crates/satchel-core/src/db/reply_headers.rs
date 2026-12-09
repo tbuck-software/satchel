@@ -23,7 +23,8 @@ struct Facts {
 
 struct Work {
     last: Option<i64>,
-    rows: Vec<(i64, Facts)>,
+    /// Message id and the source bytes the facts were read from.
+    rows: Vec<(String, Vec<u8>, Facts)>,
 }
 
 /// `None` unless `raw` holds a complete header block.
@@ -70,8 +71,8 @@ async fn read_block<'e>(
     limit: i64,
 ) -> Result<Work, sqlx::Error> {
     let after: i64 = cursor.parse().unwrap_or(0);
-    let rows: Vec<(i64, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT rowid,
+    let rows: Vec<(i64, String, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT rowid, id,
                 CASE WHEN from_mailbox_count IS NULL THEN
                     substr(CAST(COALESCE(original_source, raw_headers) AS BLOB), 1, ?)
                 END
@@ -85,9 +86,10 @@ async fn read_block<'e>(
     let last = rows.last().map(|row| row.0);
     let rows = off_runtime(move || {
         rows.into_iter()
-            .filter_map(|(rowid, raw)| {
+            .filter_map(|(_, id, raw)| {
                 let raw = raw?;
-                Some((rowid, facts(&raw, raw.len() >= HEADER_LIMIT)?))
+                let facts = facts(&raw, raw.len() >= HEADER_LIMIT)?;
+                Some((id, raw, facts))
             })
             .collect()
     })
@@ -114,18 +116,23 @@ fn reply_headers_block<'c>(
             Some(work) => *work,
             None => read_block(&mut *connection, cursor, limit).await?,
         };
-        for (rowid, facts) in work.rows {
+        // Read outside this transaction: write only if the message still has
+        // the source the facts came from.
+        for (id, raw, facts) in work.rows {
             sqlx::query(
                 "UPDATE messages SET from_mailbox_count = ?,
                         list_id = COALESCE(list_id, ?),
                         list_unsubscribe = COALESCE(list_unsubscribe, ?),
                         list_headers_seen = 1
-                 WHERE rowid = ? AND from_mailbox_count IS NULL",
+                 WHERE id = ? AND from_mailbox_count IS NULL
+                   AND substr(CAST(COALESCE(original_source, raw_headers) AS BLOB), 1, ?) = ?",
             )
             .bind(facts.from_mailbox_count)
             .bind(facts.list_id)
             .bind(facts.list_unsubscribe)
-            .bind(rowid)
+            .bind(id)
+            .bind(HEADER_LIMIT as i64)
+            .bind(raw)
             .execute(&mut *connection)
             .await?;
         }
@@ -215,5 +222,50 @@ mod tests {
                 ("long", None, None, None),
             ]
         );
+    }
+
+    /// The block is read before the write transaction: a source replaced in
+    /// between, or another message under the same rowid, takes nothing from it.
+    #[tokio::test]
+    async fn facts_are_written_only_to_the_source_they_were_read_from() {
+        let pool = pool().await;
+        for id in ["same", "rewritten", "replaced"] {
+            sqlx::query(
+                "INSERT INTO messages (id, account_id, folder_id, from_address, subject, date, raw_headers, created_at, updated_at)
+                 VALUES (?, 'a', 'f', 'a@x.test', '', '', 'From: a@x.test', '', '')",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let prepared = reply_headers_prepare(&pool, "", 10).await.unwrap();
+        sqlx::query(
+            "UPDATE messages SET raw_headers = 'From: a@x.test, b@x.test' WHERE id = 'rewritten'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let rowid: i64 = sqlx::query_scalar("SELECT rowid FROM messages WHERE id = 'replaced'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE messages SET id = 'other' WHERE rowid = ?")
+            .bind(rowid)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        reply_headers_block(&mut tx, "", 10, Some(prepared))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let filled: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages WHERE from_mailbox_count IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(filled, ["same"]);
     }
 }
