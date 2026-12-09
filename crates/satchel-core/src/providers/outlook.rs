@@ -173,6 +173,10 @@ pub struct AnnouncementHeaders {
     pub list_unsubscribe: Option<String>,
     /// `PidTagMessageSize`; Graph has no size property of its own.
     pub size: Option<i64>,
+    /// What an Autocrypt update needs, read as sync reads it.
+    pub autocrypt_headers: Vec<String>,
+    pub autocrypt_eligible: bool,
+    pub auth_dmarc: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,6 +226,18 @@ fn announcement_headers_from(message: GraphListHeaderMessage) -> Option<Announce
             .unwrap_or_default()
             .first()
             .and_then(|property| property.value.parse().ok()),
+        autocrypt_headers: headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case("Autocrypt"))
+            .map(|header| header.value.trim().to_string())
+            .collect(),
+        autocrypt_eligible: crate::chat::autocrypt_eligible(
+            value("From").as_deref(),
+            value("Content-Type").as_deref(),
+        ),
+        auth_dmarc: value("Authentication-Results").and_then(|value| {
+            crate::providers::traits::trusted_authentication_results(&value, "outlook").2
+        }),
     })
 }
 
@@ -310,13 +326,24 @@ impl OutlookProvider {
         self.credentials.access_token(OAuthProvider::Outlook).await
     }
 
-    /// The headers of one message, for when delta left them out.
+    /// The headers of one message, for when delta left them out. One request,
+    /// never retried: the lookup is optional and its caller counts requests.
     pub async fn fetch_announcement_headers(
         &self,
         remote_id: &str,
     ) -> crate::sync::errors::SyncResult<Option<AnnouncementHeaders>> {
         let token = self.access_token().await?;
-        let mut url = Url::parse(&format!("{}/me/messages/{remote_id}", graph_api_base()))
+        self.announcement_headers_at(&graph_api_base(), &token, remote_id)
+            .await
+    }
+
+    async fn announcement_headers_at(
+        &self,
+        base: &str,
+        token: &str,
+        remote_id: &str,
+    ) -> crate::sync::errors::SyncResult<Option<AnnouncementHeaders>> {
+        let mut url = Url::parse(&format!("{base}/me/messages/{remote_id}"))
             .map_err(|err| format!("invalid outlook message URL: {err}"))?;
         url.query_pairs_mut()
             .append_pair("$select", "internetMessageHeaders")
@@ -324,16 +351,24 @@ impl OutlookProvider {
                 "$expand",
                 "singleValueExtendedProperties($filter=id eq 'Integer 0x0E08')",
             );
-        let response = batch::send_throttled(
-            || {
-                self.client
-                    .get(url.clone())
-                    .bearer_auth(&token)
-                    .header("Prefer", "IdType=\"ImmutableId\"")
-            },
-            "list headers",
-        )
-        .await?;
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(token)
+            .header("Prefer", "IdType=\"ImmutableId\"")
+            .send()
+            .await
+            .map_err(|err| format!("outlook list headers failed: {err}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(crate::sync::errors::http_failure(
+                "outlook",
+                "list headers",
+                status.as_u16(),
+                &body,
+            ));
+        }
         let message: GraphListHeaderMessage = response
             .json()
             .await
@@ -2487,6 +2522,34 @@ mod tests {
         assert_eq!(found.list_unsubscribe.as_deref(), Some("<mailto:u@x.test>"));
         assert_eq!(found.size, Some(2048));
         assert_eq!((found.from_mailbox_count, found.chat), (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_optional_header_lookup_never_retries() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let provider =
+            super::OutlookProvider::from_account_config(&crate::accounts::AccountConfig::default());
+        assert!(provider
+            .announcement_headers_at(&base, "token", "m-1")
+            .await
+            .is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     /// Graph's `from` property names one sender; only the header can prove it,
