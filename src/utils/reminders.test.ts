@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPresetReminder, joinReminder, parseReminders, splitReminder } from './reminders';
+import { joinReminder, parseReminders, splitReminder } from './reminders';
 
 describe('reminders', () => {
   it('reads the stored list and drops what is not a lead time', () => {
@@ -14,8 +14,6 @@ describe('reminders', () => {
     expect(splitReminder(120)).toEqual({ amount: 2, unit: 'hours' });
     expect(splitReminder(45)).toEqual({ amount: 45, unit: 'minutes' });
     expect(splitReminder(0)).toEqual({ amount: 0, unit: 'minutes' });
-    expect(isPresetReminder(15)).toBe(true);
-    expect(isPresetReminder(20)).toBe(false);
   });
 
   it('refuses a lead time beyond four weeks', () => {

@@ -10,10 +10,6 @@ export const MAX_REMINDER_MINUTES = 40_320;
 
 export { parseReminders } from './reminderJson';
 
-export function isPresetReminder(minutes: number): boolean {
-  return (REMINDER_PRESETS as readonly number[]).includes(minutes);
-}
-
 /** The largest unit that divides `minutes` evenly, for the custom field. */
 export function splitReminder(minutes: number): { amount: number; unit: ReminderUnit } {
   if (minutes > 0 && minutes % 1440 === 0) return { amount: minutes / 1440, unit: 'days' };
