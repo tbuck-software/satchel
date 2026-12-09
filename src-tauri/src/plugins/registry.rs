@@ -413,7 +413,14 @@ fn decode_hex_64(value: &str) -> Option<[u8; 64]> {
 
 /// Only debug builds accept unsigned plugins or runtime trust overrides.
 fn allow_unsigned_plugins() -> bool {
-    match crate::utils::environment::debug_env("SATCHEL_ALLOW_UNSIGNED_PLUGINS") {
+    // `debug_env` reads nothing in a release build.
+    unsigned_allowed(
+        crate::utils::environment::debug_env("SATCHEL_ALLOW_UNSIGNED_PLUGINS").as_deref(),
+    )
+}
+
+fn unsigned_allowed(value: Option<&str>) -> bool {
+    match value {
         Some(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -932,24 +939,16 @@ mod tests {
         );
     }
 
+    // Takes the value instead of setting the variable: tests run in parallel.
     #[test]
-    fn unsigned_plugin_overrides_are_debug_only() {
+    fn the_unsigned_override_can_deny_and_allow() {
         for denied in ["0", "false", "no", "off"] {
-            std::env::set_var("SATCHEL_ALLOW_UNSIGNED_PLUGINS", denied);
-            assert!(
-                !allow_unsigned_plugins(),
-                "{denied} must deny unsigned plugins"
-            );
+            assert!(!unsigned_allowed(Some(denied)), "{denied}");
         }
         for allowed in ["1", "true", "yes", "on"] {
-            std::env::set_var("SATCHEL_ALLOW_UNSIGNED_PLUGINS", allowed);
-            assert_eq!(
-                allow_unsigned_plugins(),
-                cfg!(debug_assertions),
-                "{allowed} may allow unsigned plugins only in debug builds"
-            );
+            assert!(unsigned_allowed(Some(allowed)), "{allowed}");
         }
-        std::env::remove_var("SATCHEL_ALLOW_UNSIGNED_PLUGINS");
+        assert_eq!(unsigned_allowed(None), cfg!(debug_assertions));
     }
 
     fn hex_encode(bytes: &[u8]) -> String {
