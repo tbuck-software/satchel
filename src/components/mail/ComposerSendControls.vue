@@ -18,7 +18,7 @@ defineProps<{
   currentIdentityKey: string;
   needsSenderSelection: boolean;
   canSend: boolean;
-  /** Lets the schedule menu repair a blocked send, except for a bad schedule. */
+  /** Disables the schedule menu while sending is blocked, unless the schedule itself is the blocker. */
   secondaryDisabled: boolean;
   sendBlockedHint: string | null;
   sendHintId: string;
