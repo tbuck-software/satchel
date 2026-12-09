@@ -41,6 +41,7 @@ pub mod signatures;
 pub mod signed_attachments;
 pub mod smart_folders;
 pub mod smime;
+pub mod sources;
 pub mod storage;
 pub mod sync_quarantine;
 pub mod tasks;

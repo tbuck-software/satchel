@@ -1,6 +1,10 @@
+use satchel_core::db::sources::{
+    self as store, FeedRow, NewArticleMessage, NewArticleThread, NewFeedFolder, NewSource,
+    SourceRow,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::SqlitePool;
 use std::sync::OnceLock;
 
 use crate::{
@@ -230,49 +234,16 @@ pub async fn list_sources(
 }
 
 pub async fn list_sources_inner(pool: &SqlitePool) -> Result<Vec<SourceDto>, String> {
-    let rows = sqlx::query_as::<_, SourceRow>(&format!(
-        "{SOURCE_SELECT} WHERE a.kind <> 'email' AND a.is_active=1 ORDER BY a.created_at"
-    ))
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    let rows = store::list_active(pool).await.map_err(|e| e.to_string())?;
     Ok(rows.into_iter().map(source_dto).collect())
 }
 
 async fn load_source(pool: &SqlitePool, id: &str) -> Result<SourceDto, String> {
-    sqlx::query_as::<_, SourceRow>(&format!(
-        "{SOURCE_SELECT} WHERE a.id = ? AND a.kind <> 'email' AND a.is_active=1"
-    ))
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?
-    .map(source_dto)
-    .ok_or_else(|| "source not found".to_string())
-}
-
-const SOURCE_SELECT: &str = "SELECT a.id, a.display_name, a.email AS identity, a.kind, a.provider,
-    a.color, a.config, a.feed_local_origin, a.last_sync_at, a.last_sync_error, a.last_sync_error_at,
-    (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id
-       AND t.workflow_state IN ('inbox', 'todo') AND t.unread_count > 0) AS unread_count,
-    (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id) AS item_count
-    FROM accounts a";
-
-#[derive(FromRow)]
-struct SourceRow {
-    id: String,
-    display_name: String,
-    identity: String,
-    kind: String,
-    provider: String,
-    color: Option<String>,
-    config: String,
-    feed_local_origin: Option<String>,
-    last_sync_at: Option<String>,
-    last_sync_error: Option<String>,
-    last_sync_error_at: Option<String>,
-    unread_count: i64,
-    item_count: i64,
+    store::find_active(pool, id)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(source_dto)
+        .ok_or_else(|| "source not found".to_string())
 }
 
 fn source_dto(row: SourceRow) -> SourceDto {
@@ -432,13 +403,36 @@ pub async fn create_source_inner(
     };
     let folder_name = FEED_FOLDER_NAME;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at,feed_local_origin) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?,?)")
-        .bind(&id).bind(&name).bind(&identity).bind(&input.kind).bind(&input.kind).bind(crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?)
-        .bind(format!("source://{id}")).bind(input.color.as_deref().unwrap_or("#4cd68a")).bind(&now).bind(&now).bind(local_origin)
-        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO folders (id,account_id,name,full_path,folder_type,remote_id,message_count,unread_count,sync_enabled,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,0,0,1,0,?,?)")
-        .bind(&folder_id).bind(&id).bind(folder_name).bind(folder_name).bind(folder_type).bind(&id).bind(&now).bind(&now)
-        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    let sealed_config =
+        crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?;
+    store::insert_source(
+        &mut tx,
+        &NewSource {
+            id: &id,
+            name: &name,
+            identity: &identity,
+            kind: &input.kind,
+            config: &sealed_config,
+            credentials_ref: &format!("source://{id}"),
+            color: input.color.as_deref().unwrap_or("#4cd68a"),
+            local_origin: local_origin.as_deref(),
+            now: &now,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    store::insert_feed_folder(
+        &mut tx,
+        &NewFeedFolder {
+            id: &folder_id,
+            account_id: &id,
+            name: folder_name,
+            folder_type,
+            now: &now,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
     // Sources keep their own status columns; `sync_failing_since` belongs to
     // mail accounts (see mailbox_sync) and stays untouched here.
@@ -455,10 +449,7 @@ pub async fn delete_source(
     pool: tauri::State<'_, SqlitePool>,
     source_id: String,
 ) -> CommandResult<()> {
-    sqlx::query("UPDATE accounts SET is_active=0,updated_at=? WHERE id=? AND kind<>'email'")
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(source_id)
-        .execute(pool.inner())
+    store::deactivate(pool.inner(), &source_id, &chrono::Utc::now().to_rfc3339())
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -486,14 +477,9 @@ pub async fn import_opml(
         errors: Vec::new(),
     };
     for (name, url) in feeds {
-        let exists = sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM accounts WHERE kind='rss' AND is_active=1 AND LOWER(email)=LOWER(?)",
-        )
-        .bind(&url)
-        .fetch_optional(pool.inner())
-        .await
-        .map_err(|error| error.to_string())?
-        .is_some();
+        let exists = store::active_feed_exists(pool.inner(), &url)
+            .await
+            .map_err(|error| error.to_string())?;
         if exists {
             summary.skipped += 1;
             continue;
@@ -548,13 +534,9 @@ pub async fn update_source_inner(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
-    let (kind, raw, identity): (String, String, String) = sqlx::query_as(
-        "SELECT kind, config, email FROM accounts WHERE id = ? AND kind <> 'email' AND is_active = 1",
-    )
-    .bind(&input.id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| "source not found".to_string())?;
+    let (kind, raw, identity) = store::for_update(&mut tx, &input.id)
+        .await
+        .map_err(|_| "source not found".to_string())?;
     // A confirmation for an address the feed no longer has is not one.
     let grant = match input.allow_local_network {
         Some(true) if kind == "rss" => Some(Some(
@@ -585,49 +567,36 @@ pub async fn update_source_inner(
     if let Some(deliver) = input.deliver_to_inbox {
         object.insert("deliver_to_inbox".into(), serde_json::json!(deliver));
     }
-    sqlx::query("UPDATE accounts SET config = ?, display_name = COALESCE(?, display_name), color = COALESCE(?, color), updated_at = ? WHERE id = ?")
-        .bind(crate::commands::accounts::encrypt_account_config(&input.id, &value.to_string())?)
-        .bind(name)
-        .bind(input.color.as_deref())
-        .bind(&now)
-        .bind(&input.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+    store::update_settings(
+        &mut tx,
+        &input.id,
+        &crate::commands::accounts::encrypt_account_config(&input.id, &value.to_string())?,
+        name.as_deref(),
+        input.color.as_deref(),
+        &now,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if kind == "rss" {
         if let Some(origin) = grant {
-            sqlx::query("UPDATE accounts SET feed_local_origin = ? WHERE id = ?")
-                .bind(origin)
-                .bind(&input.id)
-                .execute(&mut *tx)
+            store::set_feed_local_origin(&mut tx, &input.id, origin.as_deref())
                 .await
                 .map_err(|e| e.to_string())?;
         }
         if let Some(deliver) = input.deliver_to_inbox {
             // Only the synthetic folder: a trashed or archived article lives in
             // its own folder of the same account and keeps its name.
-            sqlx::query("UPDATE folders SET folder_type = ?, name = ?, full_path = ?, updated_at = ? WHERE id = ?")
-                .bind(feed_folder_type(deliver))
-                .bind(FEED_FOLDER_NAME)
-                .bind(FEED_FOLDER_NAME)
-                .bind(&now)
-                .bind(feed_folder_id(&input.id))
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
-            // The first-paint cache would keep showing the old Inbox.
-            sqlx::query(
-                "INSERT INTO app_settings(key, value, updated_at)
-                 VALUES('thread_list_snapshot_epoch', '1', '')
-                 ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+            // The first-paint cache would keep showing the old Inbox; the
+            // store drops it with the retype.
+            store::retype_feed_folder(
+                &mut tx,
+                &feed_folder_id(&input.id),
+                feed_folder_type(deliver),
+                FEED_FOLDER_NAME,
+                &now,
             )
-            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
-            sqlx::query("DELETE FROM thread_list_snapshots")
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
         }
     }
     tx.commit().await.map_err(|e| e.to_string())?;
@@ -798,14 +767,7 @@ pub async fn publish_source_event(
     // before the notification lookup, which can fail, and independent of the
     // notification preference.
     events.publish(AppEvent::ThreadsUpdated(vec![result.thread_id.clone()]));
-    let source = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT kind,display_name,config FROM accounts WHERE id=? AND is_active=1",
-    )
-    .bind(source_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
+    let source = store::notify_info(pool, source_id).await.ok().flatten();
     let Some((kind, display_name, config)) = source else {
         return;
     };
@@ -904,16 +866,13 @@ async fn ingest_source_checked(
     }
     // Only a missing row is a permanent answer; a busy or broken database is
     // worth another poll.
-    let (kind, name): (String, String) = sqlx::query_as(
-        "SELECT kind,display_name FROM accounts WHERE id=? AND kind<>'email' AND is_active=1",
-    )
-    .bind(source_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| match error {
-        sqlx::Error::RowNotFound => IngestError::Invalid("source not found".to_string()),
-        other => IngestError::Storage(other.to_string()),
-    })?;
+    let (kind, name) =
+        store::kind_and_name(pool, source_id)
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::RowNotFound => IngestError::Invalid("source not found".to_string()),
+                other => IngestError::Storage(other.to_string()),
+            })?;
     // An untitled article is shown with a translated placeholder by the list.
     let title = if kind == "rss" && item.title.trim().is_empty() {
         String::new()
@@ -930,14 +889,9 @@ async fn ingest_source_checked(
         .map(|value| clean(value, 500, "external_id"))
         .transpose()?
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if let Some((mid, tid)) = sqlx::query_as::<_, (String, String)>(
-        "SELECT id,thread_id FROM messages WHERE account_id=? AND remote_id=? LIMIT 1",
-    )
-    .bind(source_id)
-    .bind(&external)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| IngestError::Storage(e.to_string()))?
+    if let Some((mid, tid)) = store::article_by_external_id(pool, source_id, &external)
+        .await
+        .map_err(|e| IngestError::Storage(e.to_string()))?
     {
         return Ok(IngestResult {
             thread_id: tid,
@@ -992,12 +946,44 @@ async fn ingest_source_checked(
         .begin()
         .await
         .map_err(|e| IngestError::Storage(e.to_string()))?;
-    sqlx::query("INSERT INTO threads (id,account_id,subject,last_message_date,message_count,unread_count,has_attachments,participants,snippet,workflow_state,workflow_changed_at,priority,board_column,category,created_at,updated_at) VALUES (?,?,?,?,1,1,0,?,?,'inbox',?,?,'inbox','updates',?,?) ON CONFLICT(id) DO UPDATE SET subject=excluded.subject,last_message_date=excluded.last_message_date,message_count=threads.message_count+1,unread_count=threads.unread_count+1,snippet=excluded.snippet,priority=MAX(threads.priority,excluded.priority),updated_at=excluded.updated_at")
-        .bind(&thread_id).bind(source_id).bind(&title).bind(&now).bind(serde_json::json!([author]).to_string()).bind(&snippet).bind(&now).bind(priority).bind(&now).bind(&now)
-        .execute(&mut *tx).await.map_err(|e| IngestError::Storage(e.to_string()))?;
-    sqlx::query("INSERT INTO messages (id,account_id,folder_id,thread_id,message_id_header,from_address,from_name,to_addresses,cc_addresses,subject,date,body_text,body_html,original_body_html,snippet,is_read,is_sent,has_attachments,remote_id,source_payload,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'[]','[]',?,?,?,?,?,?,0,0,0,?,?,?,?)")
-        .bind(&message_id).bind(source_id).bind(folder_id).bind(&thread_id).bind(format!("<{message_id}@satchel.source>")).bind(format!("{kind}:{source_id}")).bind(&author).bind(&title).bind(&now).bind(&body).bind(sanitized_html).bind(item.body_html).bind(&snippet).bind(&external).bind(payload.to_string()).bind(&now).bind(&now)
-        .execute(&mut *tx).await.map_err(|e| IngestError::Storage(e.to_string()))?;
+    store::upsert_article_thread(
+        &mut tx,
+        &NewArticleThread {
+            id: &thread_id,
+            account_id: source_id,
+            subject: &title,
+            date: &now,
+            participants: &serde_json::json!([author]).to_string(),
+            snippet: &snippet,
+            priority,
+        },
+        &now,
+    )
+    .await
+    .map_err(|e| IngestError::Storage(e.to_string()))?;
+    store::insert_article_message(
+        &mut tx,
+        &NewArticleMessage {
+            id: &message_id,
+            account_id: source_id,
+            folder_id: &folder_id,
+            thread_id: &thread_id,
+            message_id_header: &format!("<{message_id}@satchel.source>"),
+            from_address: &format!("{kind}:{source_id}"),
+            from_name: &author,
+            subject: &title,
+            date: &now,
+            body_text: &body,
+            body_html: sanitized_html.as_deref(),
+            original_body_html: item.body_html.as_deref(),
+            snippet: &snippet,
+            remote_id: &external,
+            source_payload: &payload.to_string(),
+        },
+        &now,
+    )
+    .await
+    .map_err(|e| IngestError::Storage(e.to_string()))?;
     tx.commit()
         .await
         .map_err(|e| IngestError::Storage(e.to_string()))?;
@@ -1035,25 +1021,14 @@ pub async fn poll_source_inner(
 
 async fn record_poll_error(pool: &SqlitePool, source_id: &str, error: &str) {
     let at = chrono::Utc::now().to_rfc3339();
-    let _ = sqlx::query("UPDATE accounts SET sync_status='error',last_sync_error=?,last_sync_error_at=?,updated_at=? WHERE id=?")
-        .bind(error)
-        .bind(&at)
-        .bind(&at)
-        .bind(source_id)
-        .execute(pool)
-        .await;
+    let _ = store::record_poll_error(pool, source_id, error, &at).await;
 }
 pub fn spawn_rss_worker(pool: SqlitePool, events: std::sync::Arc<EventBus>) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
-            let sources = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
-                "SELECT id,config,last_sync_at,last_sync_error_at FROM accounts WHERE kind='rss' AND is_active=1",
-            )
-            .fetch_all(&pool)
-            .await
-            .unwrap_or_default();
+            let sources = store::active_feeds(&pool).await.unwrap_or_default();
             let now = chrono::Utc::now();
             for (id, config, last_sync_at, last_error_at) in sources {
                 // The column is ciphertext; reading the interval off it
@@ -1141,30 +1116,16 @@ async fn poll_rss_with_events(
     .await
 }
 
-/// What a poll acts on, from one read: an import may replace the address and
-/// the permission at any time, and one must never be paired with a stale other.
-#[derive(FromRow)]
-struct FeedRow {
-    email: String,
-    sync_state: Option<String>,
-    local_origin: Option<String>,
-}
-
 async fn load_feed_row(pool: &SqlitePool, source_id: &str) -> Result<FeedRow, String> {
-    sqlx::query_as(
-        "SELECT email,sync_state,feed_local_origin AS local_origin
-         FROM accounts WHERE id=? AND kind='rss' AND is_active=1",
-    )
-    .bind(source_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| match error {
-        sqlx::Error::RowNotFound => "rss source not found".to_string(),
-        other => {
-            tracing::warn!(source_id, "could not read the feed source: {other}");
-            FEED_STORAGE_FAILED.to_string()
-        }
-    })
+    store::feed_row(pool, source_id)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::RowNotFound => "rss source not found".to_string(),
+            other => {
+                tracing::warn!(source_id, "could not read the feed source: {other}");
+                FEED_STORAGE_FAILED.to_string()
+            }
+        })
 }
 
 /// Polls with a caller-supplied client per hop: the seam tests use to reach a
@@ -1239,11 +1200,7 @@ where
     .await?
     else {
         let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query("UPDATE accounts SET sync_status='idle',last_sync_error=NULL,last_sync_error_at=NULL,last_sync_at=?,updated_at=? WHERE id=?")
-            .bind(&now)
-            .bind(&now)
-            .bind(source_id)
-            .execute(pool)
+        store::record_poll_unchanged(pool, source_id, &now)
             .await
             .map_err(|error| error.to_string())?;
         return Ok(0);
@@ -1263,15 +1220,16 @@ where
         effective_url = discovered;
         // A permission for another origin does not move with the address, and
         // an address changed during the fetch is not overwritten.
-        sqlx::query("UPDATE accounts SET email=?,feed_local_origin=CASE WHEN feed_local_origin=? THEN feed_local_origin END,updated_at=? WHERE id=? AND email=?")
-            .bind(&effective_url)
-            .bind(feed_origin_of(&effective_url))
-            .bind(chrono::Utc::now().to_rfc3339())
-            .bind(source_id)
-            .bind(&url)
-            .execute(pool)
-            .await
-            .map_err(|error| error.to_string())?;
+        store::move_feed_address(
+            pool,
+            source_id,
+            &url,
+            &effective_url,
+            feed_origin_of(&effective_url).as_deref(),
+            &chrono::Utc::now().to_rfc3339(),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry_timestamp(entry)));
     let mut seen = state_value
@@ -1338,14 +1296,14 @@ where
         state_value["rss_last_modified"] = serde_json::json!(last_modified);
     }
     state_value["rss_url"] = serde_json::json!(effective_url);
-    sqlx::query("UPDATE accounts SET sync_state=?,sync_status='idle',last_sync_error=NULL,last_sync_error_at=NULL,last_sync_at=?,updated_at=? WHERE id=?")
-        .bind(state_value.to_string())
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(source_id)
-        .execute(pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    store::record_poll_success(
+        pool,
+        source_id,
+        &state_value.to_string(),
+        &chrono::Utc::now().to_rfc3339(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(created)
 }
 
