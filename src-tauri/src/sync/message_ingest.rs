@@ -23,9 +23,10 @@ use crate::sync::folder_reconcile::{is_snooze_folder, reconcile_external_workflo
 use crate::sync::gmail_reconcile::{SnapshotDeferral, SnapshotResolution};
 use crate::sync::thread_resolution::{
     deduplicate_spark_draft_versions, derive_message_id_header, derive_remote_draft_id,
-    effective_from_name, message_is_sent, reconcile_sent_draft_autosaves,
-    refresh_provider_thread_projections, remember_provider_thread_connection,
-    resolve_provider_thread_tx, synthetic_classification_headers,
+    derive_remote_draft_version, effective_from_name, message_is_sent,
+    reconcile_sent_draft_autosaves, refresh_provider_thread_projections,
+    remember_provider_thread_connection, resolve_provider_thread_tx,
+    synthetic_classification_headers,
 };
 
 /// Read and star values protected by queued mutations in this write transaction.
@@ -1178,11 +1179,7 @@ async fn persist_provider_message(
     .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
-    if let Some(version) = message
-        .remote_draft_version
-        .as_deref()
-        .filter(|_| message_is_draft)
-    {
+    if let Some(version) = derive_remote_draft_version(message_is_draft, provider_kind, message) {
         sqlx::query("UPDATE messages SET remote_draft_version = ? WHERE id = ?")
             .bind(version)
             .bind(&message_id)

@@ -1,6 +1,6 @@
 use super::security::MailSecurity;
 pub use super::smtp::{send_via_smtp, send_via_smtp_returning_wire_copy, SmtpRuntimeConfig};
-use super::traits::{CopiedUid, FlagBaseline, FlagSnapshot, MoveReceipt};
+use super::traits::{CopiedUid, FlagBaseline, FlagSnapshot, MoveReceipt, UploadedDraft};
 use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
     types::{
@@ -244,6 +244,71 @@ where
 /// rejects, or a tagged OK with no SEARCH data.
 fn is_unreadable_search(error: &str) -> bool {
     error.ends_with("returned no SEARCH data") || error.to_ascii_uppercase().contains("\"* ESEARCH")
+}
+
+/// APPEND that returns the server's `APPENDUID` (generation and UID), which
+/// async-imap's `append` discards.
+async fn append_with_uid<T>(
+    session: &mut async_imap::Session<T>,
+    folder: &str,
+    flags: &str,
+    raw: &[u8],
+) -> async_imap::error::Result<Option<(u32, u32)>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::error::{Error, ParseError, ValidateError};
+    use async_imap::imap_proto::types::UidSetMember;
+    use tokio::io::AsyncWriteExt;
+
+    if let Some(character) = folder.chars().find(|c| matches!(c, '\r' | '\n')) {
+        return Err(ValidateError(character).into());
+    }
+    let command = format!(
+        "APPEND {} {flags} {{{}}}",
+        quoted_mailbox(folder),
+        raw.len()
+    );
+    let expected = session.run_command(command).await?;
+    let mut sent = false;
+    while let Some(response) = session.read_response().await? {
+        match response.parsed() {
+            Response::Continue { .. } if !sent => {
+                let stream = session.get_mut();
+                stream.write_all(raw).await?;
+                stream.write_all(b"\r\n").await?;
+                stream.flush().await?;
+                sent = true;
+            }
+            Response::Done {
+                tag,
+                status,
+                code,
+                information,
+            } if tag == &expected => {
+                return match status {
+                    Status::Ok if sent => Ok(match code {
+                        Some(ResponseCode::AppendUid(validity, uids)) => match uids.as_slice() {
+                            [UidSetMember::Uid(uid)] => Some((*validity, *uid)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }),
+                    Status::No => Err(Error::No(format!("code: {code:?}, info: {information:?}"))),
+                    Status::Bad => {
+                        Err(Error::Bad(format!("code: {code:?}, info: {information:?}")))
+                    }
+                    other => Err(ParseError::Unexpected(format!("{other:?}")).into()),
+                };
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => return Err(Error::ConnectionLost),
+            _ => {}
+        }
+    }
+    Err(Error::ConnectionLost)
 }
 
 /// `COPYUID` answers collected from the responses of one MOVE or COPY of at
@@ -2045,7 +2110,7 @@ impl ImapProvider {
         raw: &[u8],
         message_id: &str,
         previous_identifier: Option<&str>,
-    ) -> SyncResult<String>
+    ) -> SyncResult<UploadedDraft>
     where
         T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
     {
@@ -2076,13 +2141,13 @@ impl ImapProvider {
         }
 
         let append_timeout = crate::utils::http::upload_timeout(Self::op_timeout(), raw.len());
-        match timeout(
+        let appended = match timeout(
             append_timeout,
-            session.append(folder, Some("(\\Draft)"), None, raw),
+            append_with_uid(session, folder, "(\\Draft)", raw),
         )
         .await
         {
-            Ok(Ok(())) => {}
+            Ok(Ok(appended)) => appended,
             Ok(Err(error))
                 if is_server_rejection(&error)
                     || matches!(error, async_imap::error::Error::Validate(_)) =>
@@ -2093,7 +2158,7 @@ impl ImapProvider {
                 tracing::warn!(?result, %folder, "IMAP draft APPEND outcome unknown");
                 return Err(needs_review());
             }
-        }
+        };
 
         if let Some(uid) = old_uids.first() {
             if let Err(error) = Self::delete_uids(session, &[*uid]).await {
@@ -2102,7 +2167,29 @@ impl ImapProvider {
             }
         }
 
-        Ok(encode_imap_draft_ref(folder, message_id))
+        Ok(UploadedDraft {
+            id: encode_imap_draft_ref(folder, message_id),
+            version: appended.map(|(validity, uid)| format!("{validity}:{uid}")),
+        })
+    }
+
+    /// Remove exactly the revision `uid` of `validity`, in the session that
+    /// checked the generation. Another generation keeps whatever holds it.
+    async fn delete_draft_revision<T>(
+        session: &mut async_imap::Session<T>,
+        folder: &str,
+        validity: u32,
+        uid: u32,
+    ) -> SyncResult<()>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let mailbox = Self::select_for_mutation(session, folder).await?;
+        if mailbox.uid_validity != Some(validity) {
+            return Ok(());
+        }
+        Self::require_uid_expunge(Self::uid_expunge_supported(session).await?)?;
+        Self::delete_uids(session, &[uid]).await
     }
 
     async fn move_messages_on_session<T>(
@@ -3339,7 +3426,7 @@ impl MailProvider for ImapProvider {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         folder_hint: Option<&str>,
-    ) -> crate::sync::errors::SyncResult<Option<String>> {
+    ) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
         let decoded_remote = remote_draft_id.and_then(decode_imap_draft_ref);
         let folder = decoded_remote
             .as_ref()
@@ -3361,7 +3448,7 @@ impl MailProvider for ImapProvider {
             .or(remote_draft_id)
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let remote_id = Self::append_replacement_draft(
+        let uploaded = Self::append_replacement_draft(
             &mut session,
             &folder,
             raw.as_bytes(),
@@ -3370,7 +3457,7 @@ impl MailProvider for ImapProvider {
         )
         .await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
-        Ok(Some(remote_id))
+        Ok(Some(uploaded))
     }
 
     async fn delete_draft(&self, remote_draft_id: &str) -> crate::sync::errors::SyncResult<()> {
@@ -3393,6 +3480,29 @@ impl MailProvider for ImapProvider {
         let mut session = self.login_session().await?;
         let _folder = Self::select_draft_folder(&mut session, folder).await?;
         Self::delete_selected_draft(&mut session, identifier).await?;
+        let _ = timeout(Self::op_timeout(), session.logout()).await;
+        Ok(())
+    }
+
+    async fn delete_draft_if_unchanged(
+        &self,
+        remote_draft_id: &str,
+        version: Option<&str>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        let Some(version) = version else {
+            return self.delete_draft(remote_draft_id).await;
+        };
+        let revision = version
+            .split_once(':')
+            .and_then(|(validity, uid)| Some((validity.parse().ok()?, uid.parse().ok()?)));
+        let (Some((validity, uid)), Some(decoded)) =
+            (revision, decode_imap_draft_ref(remote_draft_id))
+        else {
+            return Ok(());
+        };
+        let mut session = self.login_session().await?;
+        let folder = Self::select_draft_folder(&mut session, &decoded.folder).await?;
+        Self::delete_draft_revision(&mut session, &folder, validity, uid).await?;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
         Ok(())
     }
@@ -9499,7 +9609,9 @@ Content-Type: text/html\r\n\r\n\
             )
             .await;
             if verdict.starts_with("OK") {
-                assert_eq!(result.unwrap(), encode_imap_draft_ref("Drafts", message_id));
+                let uploaded = result.unwrap();
+                assert_eq!(uploaded.id, encode_imap_draft_ref("Drafts", message_id));
+                assert_eq!(uploaded.version.as_deref(), Some("42:9"));
             } else {
                 let error = result.unwrap_err();
                 assert!(error.is_permanent());
@@ -9563,6 +9675,39 @@ Content-Type: text/html\r\n\r\n\
             drop(session);
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_draft_revision_is_removed_only_in_the_generation_that_names_it() {
+        let selected = |validity: u32| {
+            (
+                "SELECT \"Drafts\"".to_string(),
+                format!("* 2 EXISTS\r\n* OK [UIDVALIDITY {validity}] generation\r\n"),
+                "OK selected",
+            )
+        };
+        // Only the named UID goes; there is no search that could catch a
+        // replacement carrying the same Message-ID.
+        let (mut session, server) = scripted_mailbox(vec![
+            selected(42),
+            capabilities("IMAP4rev1 UIDPLUS"),
+            mark_deleted("7", "OK marked"),
+            ("UID EXPUNGE 7".into(), String::new(), "OK expunged"),
+        ])
+        .await;
+        ImapProvider::delete_draft_revision(&mut session, "Drafts", 42, 7)
+            .await
+            .unwrap();
+        drop(session);
+        server.await.unwrap();
+
+        // A new generation may have reused the UID.
+        let (mut session, server) = scripted_mailbox(vec![selected(43)]).await;
+        ImapProvider::delete_draft_revision(&mut session, "Drafts", 42, 7)
+            .await
+            .unwrap();
+        drop(session);
+        server.await.unwrap();
     }
 
     #[tokio::test]

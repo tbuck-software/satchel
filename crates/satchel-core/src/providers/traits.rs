@@ -691,6 +691,15 @@ impl CredentialRejection {
     }
 }
 
+/// What a draft upload wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedDraft {
+    pub id: String,
+    /// The version of exactly this write, never one read afterwards: that
+    /// could hold an edit from elsewhere. `None` when the write did not say.
+    pub version: Option<String>,
+}
+
 #[async_trait]
 pub trait MailProvider: Send + Sync {
     /// Set once the server answered a login with a rejection of the
@@ -894,10 +903,11 @@ pub trait MailProvider: Send + Sync {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         folder_hint: Option<&str>,
-    ) -> SyncResult<Option<String>> {
+    ) -> SyncResult<Option<UploadedDraft>> {
         let raw = crate::email::build::build_rfc822(&message, None, None)?;
         let _ = remote_draft_id;
-        self.save_draft(raw.as_bytes(), folder_hint).await
+        let saved = self.save_draft(raw.as_bytes(), folder_hint).await?;
+        Ok(saved.map(|id| UploadedDraft { id, version: None }))
     }
 
     async fn resolve_draft_id(

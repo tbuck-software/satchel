@@ -22,7 +22,7 @@ use crate::db::remote_content::ContentReference;
 use crate::db::signatures::SignatureRepository;
 use crate::providers::{
     provider_for_stored_account,
-    traits::{OutgoingAttachment, OutgoingMessage},
+    traits::{OutgoingAttachment, OutgoingMessage, UploadedDraft},
 };
 use crate::sync::queue::{QueuedAction, SyncQueue, ACTION_SYNC_DRAFT};
 use crate::sync::remote_mutations::{RemoteMutationPayload, ACTION_REMOTE_MUTATION};
@@ -922,15 +922,15 @@ async fn sync_draft_remotely(
     )
     .await;
     match remote_result {
-        Ok(Ok(Some((remote_id, version)))) => {
+        Ok(Ok(Some(uploaded))) => {
             record_remote_draft_id(
                 pool,
                 queue,
                 &id,
                 &input.account_id,
-                remote_id,
+                uploaded.id,
                 existing_remote_message_id.as_deref(),
-                version,
+                uploaded.version,
             )
             .await?;
         }
@@ -1475,20 +1475,19 @@ async fn delete_draft_in_transaction(
         message_id_header: Option<String>,
         revision: i64,
         remote_uid: Option<i64>,
-        uidvalidity: Option<i64>,
+        remote_uidvalidity: Option<i64>,
         remote_draft_version: Option<String>,
     }
 
     impl DraftIdentity {
-        /// The version a cleanup after sending may delete: Gmail's message id
-        /// (new on every edit), IMAP's generation and UID. Other providers
-        /// cannot be derived; Outlook's is stored on the row, the rest have none.
+        /// For a row without a stored version: Gmail's message id (new on
+        /// every edit), or IMAP's UID in the generation it was seen in.
         fn sent_version(&self) -> Option<String> {
             if self.provider.eq_ignore_ascii_case("gmail") {
                 return self.remote_message_id.clone().filter(|id| !id.is_empty());
             }
             if self.provider.eq_ignore_ascii_case("imap") {
-                return Some(format!("{}:{}", self.uidvalidity?, self.remote_uid?));
+                return Some(format!("{}:{}", self.remote_uidvalidity?, self.remote_uid?));
             }
             None
         }
@@ -1498,7 +1497,7 @@ async fn delete_draft_in_transaction(
         "SELECT m.account_id, a.provider, m.remote_draft_id, m.remote_id AS remote_message_id,
                 COALESCE(f.remote_id, f.full_path) AS source_folder, m.message_id_header,
                 m.draft_revision + m.provider_draft_revision AS revision,
-                m.remote_uid, f.uidvalidity, m.remote_draft_version
+                m.remote_uid, m.remote_uidvalidity, m.remote_draft_version
          FROM messages m
          JOIN folders f ON f.id = m.folder_id
          JOIN accounts a ON a.id = m.account_id
@@ -1511,18 +1510,24 @@ async fn delete_draft_in_transaction(
 
     let mut queued_discard = false;
     if let Some(draft) = remote {
-        // A sent Outlook draft whose version is unknown may carry an edit
-        // from elsewhere, so it stays on the server.
-        let unverifiable = after_send
-            && draft.provider.eq_ignore_ascii_case("outlook")
-            && draft.remote_draft_version.is_none();
-        if !unverifiable && (draft.remote_draft_id.is_some() || draft.remote_message_id.is_some()) {
-            queued_discard = cancel_send && draft.provider.eq_ignore_ascii_case("imap");
-            // A stored version guards explicit discards too.
-            let expected_version = draft
+        let expected_version = if after_send {
+            draft
                 .remote_draft_version
                 .clone()
-                .or_else(|| after_send.then(|| draft.sent_version()).flatten());
+                .or_else(|| draft.sent_version())
+        } else {
+            // An explicit discard is the user's decision; only Outlook, which
+            // never deletes without a version, needs one.
+            draft
+                .remote_draft_version
+                .clone()
+                .filter(|_| draft.provider.eq_ignore_ascii_case("outlook"))
+        };
+        // A sent draft whose version is unknown may carry an edit from
+        // elsewhere, so it stays on the server.
+        let unverifiable = after_send && expected_version.is_none();
+        if !unverifiable && (draft.remote_draft_id.is_some() || draft.remote_message_id.is_some()) {
+            queued_discard = cancel_send && draft.provider.eq_ignore_ascii_case("imap");
             let remote_draft_id = draft.remote_draft_id.or_else(|| {
                 queued_discard
                     .then_some(draft.message_id_header)
@@ -1660,7 +1665,7 @@ async fn push_draft_to_remote(
     local_draft_id: &str,
     remote_draft_id: Option<&str>,
     remote_message_id: Option<&str>,
-) -> crate::sync::errors::SyncResult<Option<(String, Option<String>)>> {
+) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
     let row: Option<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT id, display_name, provider, email, config FROM accounts WHERE id = ? LIMIT 1",
     )
@@ -1767,29 +1772,13 @@ async fn push_draft_to_remote(
         extra_headers: Vec::new(),
         recipient_public_keys: Vec::new(),
     };
-    let Some(uploaded) = provider
+    provider
         .upsert_draft(
             outgoing,
             resolved_remote_draft_id.as_deref(),
             Some(&drafts_folder),
         )
-        .await?
-    else {
-        return Ok(None);
-    };
-    // Outlook's etag cannot be derived from the ids. Unknown is safer than the
-    // previous upload's, which a later delete would be refused with.
-    let version = if provider_kind.eq_ignore_ascii_case("outlook") {
-        provider
-            .remote_draft_version(&uploaded)
-            .await
-            .ok()
-            .flatten()
-            .filter(|version| !version.is_empty())
-    } else {
-        None
-    };
-    Ok(Some((uploaded, version)))
+        .await
 }
 
 fn snippet(body: &str, fallback_subject: &str) -> String {
@@ -3053,6 +3042,52 @@ mod tests {
         .expect("queued remote delete");
         assert!(queued.contains("delete_draft"), "{queued}");
         assert!(queued.contains("r-7"), "{queued}");
+    }
+
+    #[tokio::test]
+    async fn a_sent_imap_draft_is_deleted_in_the_uploaded_revision_or_kept() {
+        // An upload with and without APPENDUID, on a draft never synced since.
+        for uploaded in [Some("42:9".to_string()), None] {
+            let pool = draft_test_pool().await;
+            let queue = crate::sync::queue::SyncQueue::new();
+            save(&pool, &queue, &draft_input("A", "body"))
+                .await
+                .expect("draft");
+            record_remote_draft_id(
+                &pool,
+                &queue,
+                "draft",
+                "A",
+                "ref".into(),
+                None,
+                uploaded.clone(),
+            )
+            .await
+            .expect("upload recorded");
+            sqlx::query("DELETE FROM sync_queue")
+                .execute(&pool)
+                .await
+                .expect("upload done");
+            let revision: i64 = sqlx::query_scalar(
+                "SELECT draft_revision + provider_draft_revision FROM messages WHERE id = 'draft'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("revision");
+
+            super::cleanup_sent_draft(&pool, &queue, "A", "draft", None, Some(revision), None)
+                .await
+                .expect("cleanup");
+
+            let expected: Vec<String> = sqlx::query_scalar(
+                "SELECT json_extract(payload, '$.expected_version') FROM sync_queue
+                 WHERE action_type = 'remote_mutation'",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("delete jobs");
+            assert_eq!(expected, uploaded.into_iter().collect::<Vec<_>>());
+        }
     }
 
     #[tokio::test]

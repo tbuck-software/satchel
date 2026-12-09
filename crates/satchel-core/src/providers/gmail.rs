@@ -10,7 +10,7 @@ use crate::{
         traits::{
             FetchedAttachment, FlagUpdate, MailProvider, MessageEnvelope, MessageRef,
             OutgoingMessage, RemoteAttachment, RemoteFlagUpdate, RemoteFolder,
-            RemoteMessageRemoval, RemoteMessageState, SyncBatch, SyncCheckpoint,
+            RemoteMessageRemoval, RemoteMessageState, SyncBatch, SyncCheckpoint, UploadedDraft,
         },
     },
     utils::{
@@ -1762,6 +1762,25 @@ impl GmailProvider {
         Ok(messages)
     }
 
+    /// Ids of the drafts that carry `message_id`.
+    async fn drafts_with_message_id(
+        &self,
+        token: &str,
+        message_id: &str,
+    ) -> crate::sync::errors::SyncResult<Vec<String>> {
+        Ok(self
+            .fetch_current_drafts(
+                &crate::utils::http::client(),
+                token,
+                &self.account_key(token),
+            )
+            .await?
+            .into_iter()
+            .filter(|draft| draft.message_id_header.as_deref() == Some(message_id))
+            .filter_map(|draft| draft.remote_draft_id)
+            .collect())
+    }
+
     /// Numeric max of two Gmail historyIds. The naive `.or()` chain used to keep
     /// whichever detail was processed *last* — with newest-first listing that is
     /// the OLDEST message, whose historyId expires within days and permanently
@@ -2891,7 +2910,7 @@ impl MailProvider for GmailProvider {
         message: OutgoingMessage,
         remote_draft_id: Option<&str>,
         _folder_hint: Option<&str>,
-    ) -> crate::sync::errors::SyncResult<Option<String>> {
+    ) -> crate::sync::errors::SyncResult<Option<UploadedDraft>> {
         let token = self.access_token().await?;
         let discovered_draft_id = if remote_draft_id.is_none() {
             if let Some(message_id) = message
@@ -2922,30 +2941,43 @@ impl MailProvider for GmailProvider {
             .filter(|id| !id.trim().is_empty())
             .map(str::to_string)
             .or(discovered_draft_id);
-        let upload = |draft_id: Option<&str>| {
-            let request = match draft_id {
-                Some(id) => client.put(format!("{}/drafts/{id}", gmail_api_base())),
-                None => client.post(format!("{}/drafts", gmail_api_base())),
-            };
-            request.bearer_auth(&token).json(&payload)
+        let upload = |draft_id: Option<String>| {
+            let quota = self.request_quota(&token);
+            let (client, token, payload) = (&client, &token, &payload);
+            async move {
+                let cost = match draft_id {
+                    Some(_) => cost::DRAFTS_UPDATE,
+                    None => cost::DRAFTS_CREATE,
+                };
+                send_with_rate_limit_retry(
+                    &quota,
+                    || {
+                        let request = match draft_id.as_deref() {
+                            Some(id) => client.put(format!("{}/drafts/{id}", gmail_api_base())),
+                            None => client.post(format!("{}/drafts", gmail_api_base())),
+                        };
+                        request.bearer_auth(token).json(payload)
+                    },
+                    "draft upsert",
+                    cost,
+                )
+                .await
+            }
         };
-        let mut response = send_with_rate_limit_retry(
-            &self.request_quota(&token),
-            || upload(effective_draft_id.as_deref()),
-            "draft upsert",
-            cost::DRAFTS_UPDATE,
-        )
-        .await?;
-        // The stored id no longer exists: create the draft again, or every
-        // later save would fail on it.
+        let mut response = upload(effective_draft_id.clone()).await?;
+        // The stored id no longer exists. An earlier replacement may have been
+        // created with its response lost, so look for it before creating one.
         if effective_draft_id.is_some() && response.status().as_u16() == 404 {
-            response = send_with_rate_limit_retry(
-                &self.request_quota(&token),
-                || upload(None),
-                "draft upsert",
-                cost::DRAFTS_UPDATE,
-            )
-            .await?;
+            let replacement = match message.message_id_header.as_deref() {
+                Some(message_id) => self.drafts_with_message_id(&token, message_id).await?,
+                None => Vec::new(),
+            };
+            if replacement.len() > 1 {
+                return Err(crate::sync::errors::SyncError::Transient(
+                    "gmail draft upsert held: several drafts carry its Message-ID".into(),
+                ));
+            }
+            response = upload(replacement.into_iter().next()).await?;
         }
         if !response.status().is_success() {
             let status = response.status();
@@ -2961,10 +2993,10 @@ impl MailProvider for GmailProvider {
             .json()
             .await
             .map_err(|err| format!("gmail draft parse failed: {err}"))?;
-        Ok(parsed
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string))
+        Ok(parsed["id"].as_str().map(|id| UploadedDraft {
+            id: id.to_string(),
+            version: parsed["message"]["id"].as_str().map(str::to_string),
+        }))
     }
 
     async fn resolve_draft_id(
