@@ -55,6 +55,7 @@ pub mod threads;
 pub mod tls_exceptions;
 pub mod topics;
 pub mod trash;
+pub mod tray;
 pub mod unread_repair;
 pub mod vacation;
 pub mod webhooks;
