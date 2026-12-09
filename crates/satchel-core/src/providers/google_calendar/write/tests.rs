@@ -294,6 +294,7 @@ async fn refusals_are_told_apart() {
             WriteError::Gone => "gone",
             WriteError::Remote(_) => "remote",
             WriteError::Changed => "changed",
+            WriteError::TooManyReminders => "too many",
         };
         assert_eq!(kind, expected, "status {status}");
     }
@@ -435,6 +436,92 @@ async fn the_primary_calendar_is_read() {
     let session = fake.session();
     let (id, defaults) = session.primary().await.unwrap();
     assert_eq!((id.as_str(), defaults), ("me@example.com", vec![30]));
+}
+
+/// An event with one popup and `emails` email reminders, on a Berlin calendar.
+async fn with_email_reminders(emails: usize, start: Value) -> Fake {
+    Fake::start(move |request| {
+        if request.target.contains("calendarList") {
+            return (
+                200,
+                json!({ "id": "cal", "accessRole": "owner", "timeZone": "Europe/Berlin",
+                        "defaultReminders": [{ "method": "email", "minutes": 600 }] }),
+            );
+        }
+        let mut overrides = vec![json!({ "method": "popup", "minutes": 10 })];
+        for index in 0..emails {
+            overrides.push(json!({ "method": "email", "minutes": 100 + index }));
+        }
+        (
+            200,
+            json!({ "id": "evt", "etag": "\"1\"", "summary": "s", "start": start, "end": start,
+                    "reminders": { "useDefault": false, "overrides": overrides } }),
+        )
+    })
+    .await
+}
+
+fn popups(minutes: &[i64]) -> Value {
+    json!({ "reminders": reminders::google_reminders(minutes) })
+}
+
+async fn patched(fake: &Fake, body: &Value) -> Result<WrittenEvent, WriteError> {
+    fake.session()
+        .patch("cal", "evt", None, body, false, &[])
+        .await
+}
+
+#[tokio::test]
+async fn changing_popups_keeps_the_email_reminders() {
+    let fake = with_email_reminders(2, json!({ "dateTime": "2026-12-09T10:00:00Z" })).await;
+    patched(&fake, &popups(&[30, 60])).await.unwrap();
+    let sent = fake.requests().pop().unwrap();
+    assert_eq!(sent.method, "PATCH");
+    assert_eq!(
+        sent.body["reminders"],
+        json!({ "useDefault": false, "overrides": [
+            { "method": "popup", "minutes": 30 }, { "method": "popup", "minutes": 60 },
+            { "method": "email", "minutes": 100 }, { "method": "email", "minutes": 101 }] })
+    );
+}
+
+#[tokio::test]
+async fn email_reminders_count_against_googles_five() {
+    let fake = with_email_reminders(3, json!({ "dateTime": "2026-12-09T10:00:00Z" })).await;
+    let refused = patched(&fake, &popups(&[5, 10, 15])).await;
+    assert!(matches!(refused, Err(WriteError::TooManyReminders)));
+    assert!(fake
+        .requests()
+        .iter()
+        .all(|request| request.method == "GET"));
+    patched(&fake, &popups(&[5, 10])).await.unwrap();
+}
+
+#[tokio::test]
+async fn all_day_popups_are_counted_from_the_calendars_midnight() {
+    let fake = with_email_reminders(0, json!({ "date": "2026-03-30" })).await;
+    patched(&fake, &popups(&[2_340])).await.unwrap();
+    let sent = fake.requests().pop().unwrap();
+    let expected = crate::providers::google_calendar::all_day_leads(
+        &[2_340],
+        "2026-03-30",
+        Some(berlin()),
+        true,
+    );
+    assert_eq!(
+        sent.body["reminders"]["overrides"][0]["minutes"],
+        json!(expected[0])
+    );
+    // And read back as what the editor chose.
+    assert_eq!(
+        crate::providers::google_calendar::all_day_leads(
+            &expected,
+            "2026-03-30",
+            Some(berlin()),
+            false
+        ),
+        [2_340]
+    );
 }
 
 #[test]

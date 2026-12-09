@@ -67,7 +67,8 @@ fn fields<'a>(
             .reminders
             .as_ref()
             .map(|minutes| minutes.first().copied()),
-        zone: recurrence.is_some().then_some(plan.zone),
+        // An all-day event begins at midnight where its author is.
+        zone: (recurrence.is_some() || plan.input.all_day).then_some(plan.zone),
         recurrence,
     }
 }

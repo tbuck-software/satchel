@@ -338,28 +338,22 @@ pub(super) fn patch_event(
     }
 
     let unfolded_lines: Vec<String> = lines.iter().map(|line| unfolded(line)).collect();
-    let managed: Vec<(usize, usize)> = alarms
-        .iter()
-        .copied()
-        .filter(|(from, to)| {
-            super::reminders::alarm_minutes(&unfolded_lines[*from..=*to]).is_some()
-        })
-        .collect();
     let mut new_alarms: Vec<String> = Vec::new();
-    let mut reminders_changed = false;
+    // Lines of the alarms the user removed or retimed; the rest stay verbatim.
+    let mut dropped = std::collections::HashSet::<usize>::new();
     if let Some(wanted) = &input.reminders {
         let wanted = super::reminders::normalize(wanted).map_err(SaveError::Validation)?;
-        let mut current: Vec<i64> = managed
+        let leads: Vec<Option<i64>> = alarms
             .iter()
-            .filter_map(|(from, to)| super::reminders::alarm_minutes(&unfolded_lines[*from..=*to]))
+            .map(|(from, to)| super::reminders::alarm_minutes(&unfolded_lines[*from..=*to]))
             .collect();
-        current.sort_unstable();
-        current.dedup();
-        if current != wanted {
-            reminders_changed = true;
-            new_alarms = super::reminders::valarm_lines(&wanted, input.title.trim());
+        let (drop, add) = super::reminders::alarm_changes(&leads, &wanted);
+        for ((from, to), _) in alarms.iter().zip(drop).filter(|(_, drop)| *drop) {
+            dropped.extend(*from..=*to);
         }
+        new_alarms = super::reminders::valarm_lines(&add, input.title.trim(), input.all_day);
     }
+    let reminders_changed = !dropped.is_empty() || !new_alarms.is_empty();
     if replacements.is_empty() && !reminders_changed {
         return Ok(raw.to_string());
     }
@@ -394,11 +388,6 @@ pub(super) fn patch_event(
     );
     // Missing properties belong before child components such as VALARM.
     let insertion = fields.last().map_or(end, |index| index + 1);
-    let dropped: std::collections::HashSet<usize> = if reminders_changed {
-        managed.iter().flat_map(|(from, to)| *from..=*to).collect()
-    } else {
-        Default::default()
-    };
     let mut output = Vec::new();
     for (index, line) in lines.into_iter().enumerate() {
         if index == insertion {

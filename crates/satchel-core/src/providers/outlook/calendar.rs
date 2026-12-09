@@ -46,7 +46,7 @@ const PAGE_SIZE: u32 = 100;
 /// description and must know whether it is formatted.
 const LISTING_SELECT: &str = "id,iCalUId,changeKey,subject,body,location,start,end,isAllDay,\
 isCancelled,attendees,isOrganizer,type,showAs,responseStatus,isReminderOn,\
-reminderMinutesBeforeStart";
+reminderMinutesBeforeStart,originalStartTimeZone";
 /// Same ids as mail: an event moved between calendars keeps its id.
 const PREFER_IMMUTABLE_IDS: &str = "IdType=\"ImmutableId\"";
 /// Times come back as UTC, whatever zone the event was created in.
@@ -109,6 +109,9 @@ struct GraphEvent {
     end: Option<GraphDateTime>,
     #[serde(rename = "isAllDay", default)]
     is_all_day: bool,
+    /// The zone the event was created in; an all-day one starts at its midnight.
+    #[serde(rename = "originalStartTimeZone")]
+    original_zone: Option<String>,
     #[serde(rename = "isCancelled", default)]
     is_cancelled: bool,
     #[serde(default)]
@@ -781,11 +784,20 @@ fn map_event(
 ) -> Option<MirroredEvent> {
     let start = event.start.as_ref()?;
     let all_day = event.is_all_day;
-    let starts_at = normalize_time(start, all_day)?;
+    let original = event.original_zone.as_deref();
+    let first_day = all_day.then(|| all_day_start(start, original)).flatten();
+    let day_text = |(date, _): (chrono::NaiveDate, _)| date.format("%Y-%m-%d").to_string();
+    let starts_at = match first_day {
+        Some(first) => day_text(first),
+        None => normalize_time(start, all_day)?,
+    };
     let ends_at = event
         .end
         .as_ref()
-        .and_then(|end| normalize_time(end, all_day))
+        .and_then(|end| match all_day {
+            true => all_day_start(end, original).map(day_text),
+            false => normalize_time(end, false),
+        })
         .unwrap_or_else(|| starts_at.clone());
     let mut rich_description = false;
     let description = event.body.and_then(|body| {
@@ -818,10 +830,14 @@ fn map_event(
                 .is_some_and(|response| response.eq_ignore_ascii_case("declined")),
     };
     let reminders_json = event.is_reminder_on.map(|on| {
-        crate::calendar::reminders::to_json(&crate::calendar::reminders::from_graph(
-            Some(on),
-            event.reminder_minutes_before_start,
-        ))
+        use crate::calendar::reminders;
+        let mut leads = reminders::from_graph(Some(on), event.reminder_minutes_before_start);
+        if let Some((date, instant)) = first_day {
+            for lead in &mut leads {
+                *lead = reminders::all_day_from_provider(date, *lead, instant, &chrono::Local);
+            }
+        }
+        reminders::to_json(&leads)
     });
     let response_status = event
         .response_status
@@ -1027,6 +1043,48 @@ pub(crate) fn show_as_free(show_as: Option<&str>) -> bool {
     })
 }
 
+/// The date an all-day boundary means and the instant it begins at: midnight
+/// in the event's own zone, which answers carry converted to UTC.
+fn all_day_start(
+    time: &GraphDateTime,
+    original: Option<&str>,
+) -> Option<(chrono::NaiveDate, chrono::DateTime<chrono::Utc>)> {
+    let naive = chrono::NaiveDateTime::parse_from_str(&time.date_time, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&time.date_time, "%Y-%m-%dT%H:%M:%S"))
+        .ok()?;
+    let instant = match time
+        .time_zone
+        .as_deref()
+        .and_then(crate::calendar::zones::iana)
+    {
+        Some(zone) => naive
+            .and_local_timezone(zone)
+            .earliest()?
+            .with_timezone(&chrono::Utc),
+        None => naive.and_utc(),
+    };
+    let own = original
+        .and_then(crate::calendar::zones::iana)
+        .map(|zone| instant.with_timezone(&zone).naive_local())
+        .filter(|local| local.time() == chrono::NaiveTime::MIN);
+    // Without the zone, the nearest midnight is the date that was meant.
+    let date = own.map_or_else(
+        || (naive + chrono::Duration::hours(12)).date(),
+        |local| local.date(),
+    );
+    Some((date, instant))
+}
+
+/// An all-day lead as Graph counts it, for an event starting at `date`'s
+/// midnight in `zone`.
+fn graph_all_day_lead(
+    date: chrono::NaiveDate,
+    lead: i64,
+    start: chrono::DateTime<chrono::Utc>,
+) -> i64 {
+    crate::calendar::reminders::all_day_to_provider(date, lead, start, &chrono::Local)
+}
+
 /// Graph writes `2026-07-14T16:00:00.0000000` plus a zone name. Requests ask
 /// for UTC; a named IANA zone is honoured in case Graph ignored that.
 fn normalize_time(time: &GraphDateTime, all_day: bool) -> Option<String> {
@@ -1130,10 +1188,7 @@ fn time_json(
             None => time.format("%Y-%m-%dT%H:%M:%S").to_string(),
         }
     };
-    let name = match zone.filter(|_| !all_day) {
-        Some(zone) => zone.name(),
-        None => "UTC",
-    };
+    let name = zone.map_or("UTC", |zone| zone.name());
     json!({ "dateTime": date_time, "timeZone": name })
 }
 
@@ -1165,7 +1220,14 @@ fn create_body(fields: &EventFields<'_>, invite: &[String], transaction_id: &str
         "end": time_json(fields.ends_at, fields.all_day, fields.zone),
         "isAllDay": fields.all_day,
     });
-    if let Some(reminder) = fields.reminder {
+    if let Some(mut reminder) = fields.reminder {
+        if fields.all_day {
+            let date = fields.starts_at.date_naive();
+            let zone = fields.zone.unwrap_or(chrono_tz::UTC);
+            if let Some(start) = crate::calendar::reminders::midnight(date, &zone) {
+                reminder = reminder.map(|lead| graph_all_day_lead(date, lead, start));
+            }
+        }
         if let (Some(target), Some(source)) =
             (body.as_object_mut(), reminder_json(reminder).as_object())
         {
@@ -1224,7 +1286,20 @@ pub fn patch_body(previous: &MirroredEventView<'_>, fields: &EventFields<'_>) ->
         patch.insert("isAllDay".into(), json!(fields.all_day));
     }
     if let Some(reminder) = fields.reminder {
-        if previous.reminder != reminder {
+        // A date move over a clock change alters what Graph must be told.
+        let moved = previous.all_day
+            && fields.all_day
+            && reminder.is_some_and(|lead| {
+                previous.starts_at.parse().is_ok_and(|from| {
+                    crate::calendar::reminders::all_day_shifts(
+                        from,
+                        fields.starts_at.date_naive(),
+                        &[lead],
+                        &chrono::Local,
+                    )
+                })
+            });
+        if previous.reminder != reminder || moved {
             if let Some(source) = reminder_json(reminder).as_object() {
                 patch.extend(source.clone());
             }
@@ -1314,32 +1389,75 @@ pub async fn create_event_in(
     written(account_id, calendar_id, response, "calendar create").await
 }
 
-/// The `changeKey` on the server, before a write. `Ok(false)`: the event is gone.
+/// What a write needs to know about the event it replaces.
+#[derive(Deserialize)]
+struct Current {
+    #[serde(rename = "changeKey")]
+    change_key: Option<String>,
+    start: Option<GraphDateTime>,
+    #[serde(rename = "isAllDay", default)]
+    is_all_day: bool,
+    #[serde(rename = "originalStartTimeZone")]
+    original_zone: Option<String>,
+}
+
+/// `patch` with an all-day reminder in Graph's count, relative to the start the
+/// event will have.
+fn counted_by_graph(patch: &Value, current: &Current) -> Value {
+    let mut patch = patch.clone();
+    let all_day = patch["isAllDay"].as_bool().unwrap_or(current.is_all_day);
+    let Some(lead) = patch["reminderMinutesBeforeStart"]
+        .as_i64()
+        .filter(|_| all_day)
+    else {
+        return patch;
+    };
+    let first = match patch.get("start") {
+        Some(start) => {
+            let zone = start["timeZone"]
+                .as_str()
+                .and_then(crate::calendar::zones::iana)
+                .unwrap_or(chrono_tz::UTC);
+            start["dateTime"]
+                .as_str()
+                .and_then(|text| text.get(..10))
+                .and_then(|day| day.parse::<chrono::NaiveDate>().ok())
+                .and_then(|date| Some((date, crate::calendar::reminders::midnight(date, &zone)?)))
+        }
+        None => current
+            .start
+            .as_ref()
+            .and_then(|start| all_day_start(start, current.original_zone.as_deref())),
+    };
+    if let Some((date, start)) = first {
+        patch["reminderMinutesBeforeStart"] = json!(graph_all_day_lead(date, lead, start));
+    }
+    patch
+}
+
+/// The event as the server has it, before a write; its `changeKey` must be the
+/// one the mirror saw. `Ok(None)`: the event is gone.
 async fn require_change_key(
     graph: &Graph,
     remote_id: &str,
     expected: Option<&str>,
-) -> Result<bool, WriteError> {
-    #[derive(Deserialize)]
-    struct Current {
-        #[serde(rename = "changeKey")]
-        change_key: Option<String>,
-    }
+) -> Result<Option<Current>, WriteError> {
     let mut url = graph.url(&["me", "events", remote_id])?;
-    url.query_pairs_mut().append_pair("$select", "changeKey");
+    url.query_pairs_mut()
+        .append_pair("$select", "changeKey,start,isAllDay,originalStartTimeZone");
     let response = send_waiting_out_throttling(
         || graph.request(reqwest::Method::GET, url.clone()),
         "calendar change key",
     )
     .await?;
     if response.status().as_u16() == 404 {
-        return Ok(false);
+        return Ok(None);
     }
     let response = accepted(response, "calendar change key").await?;
     let current: Current = parse(response, "calendar change key").await?;
     // A mirror row without a change key cannot prove it is current.
     match (expected, current.change_key.as_deref()) {
-        (Some(expected), Some(current)) if expected == current => Ok(true),
+        (Some(expected), Some(found)) if expected == found => Ok(Some(current)),
         _ => Err(WriteError::Changed),
     }
 }
@@ -1371,9 +1489,10 @@ pub async fn update_event(
     patch: &Value,
 ) -> Result<WrittenEvent, WriteError> {
     let graph = connect_for_write(pool, account_id).await?;
-    if !require_change_key(&graph, remote_id, change_key).await? {
+    let Some(current) = require_change_key(&graph, remote_id, change_key).await? else {
         return Err(WriteError::Gone);
-    }
+    };
+    let patch = &counted_by_graph(patch, &current);
     let url = graph.url(&["me", "events", remote_id])?;
     let response = send_waiting_out_throttling(
         || {
@@ -1403,7 +1522,10 @@ pub async fn delete_event(
     change_key: Option<&str>,
 ) -> Result<(), WriteError> {
     let graph = connect_for_write(pool, account_id).await?;
-    if !require_change_key(&graph, remote_id, change_key).await? {
+    if require_change_key(&graph, remote_id, change_key)
+        .await?
+        .is_none()
+    {
         return Ok(());
     }
     let url = graph.url(&["me", "events", remote_id])?;

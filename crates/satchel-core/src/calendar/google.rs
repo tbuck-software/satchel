@@ -38,6 +38,9 @@ async fn remote_error(pool: &SqlitePool, account_id: &str, error: WriteError) ->
     match error {
         WriteError::NotGranted => SaveError::Validation(NO_WRITE_ACCESS),
         WriteError::Forbidden => SaveError::Validation(READ_ONLY),
+        WriteError::TooManyReminders => {
+            SaveError::Validation("backend.errors.calendarReminderGoogleLimit")
+        }
         WriteError::Changed | WriteError::Gone => {
             resync(pool, account_id).await;
             SaveError::Validation(CHANGED_REMOTELY)
@@ -338,7 +341,14 @@ async fn master_of(
     let zone = master["start"]["timeZone"]
         .as_str()
         .and_then(crate::calendar::zones::iana);
-    let event = api::written(account_id, &master, calendar_id, fallback, session.own())?;
+    let event = api::written(
+        account_id,
+        &master,
+        calendar_id,
+        fallback,
+        session.own(),
+        session.zone(),
+    )?;
     Ok(Series { id, zone, event })
 }
 

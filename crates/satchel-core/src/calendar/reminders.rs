@@ -1,5 +1,7 @@
 //! Event reminders: one list of "minutes before the start" that iCalendar
 //! (VALARM), Graph and Google each spell their own way.
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+
 use super::content_lines::{split_header_parts, split_header_value, unfold_lines};
 use crate::email::calendar::parse_ics_duration;
 
@@ -34,10 +36,88 @@ pub fn from_json(stored: Option<&str>) -> Option<Vec<i64>> {
     serde_json::from_str::<Vec<i64>>(stored?).ok()
 }
 
-/// `-PT15M`, `-P1D`, or `PT0S` for the start itself.
-pub fn trigger_value(minutes: i64) -> String {
+/// A wall-clock time in `zone`; one skipped by a clock change moves an hour on.
+fn wall_clock<Z: TimeZone>(local: NaiveDateTime, zone: &Z) -> Option<DateTime<Utc>> {
+    zone.from_local_datetime(&local)
+        .earliest()
+        .or_else(|| {
+            zone.from_local_datetime(&(local + Duration::hours(1)))
+                .earliest()
+        })
+        .map(|time| time.with_timezone(&Utc))
+}
+
+pub(crate) fn midnight<Z: TimeZone>(date: NaiveDate, zone: &Z) -> Option<DateTime<Utc>> {
+    wall_clock(date.and_hms_opt(0, 0, 0)?, zone)
+}
+
+/// An all-day lead counts wall-clock time: 900 is "09:00 the day before",
+/// whatever a clock change does to the hours in between.
+pub fn all_day_instant<Z: TimeZone>(date: NaiveDate, lead: i64, zone: &Z) -> Option<DateTime<Utc>> {
+    let local = date
+        .and_hms_opt(0, 0, 0)?
+        .checked_sub_signed(Duration::try_minutes(lead)?)?;
+    wall_clock(local, zone)
+}
+
+/// That lead as a provider counts it: elapsed minutes before the instant its
+/// all-day event starts at. `zone` is where the reminder's wall clock lives.
+pub fn all_day_to_provider<Z: TimeZone>(
+    date: NaiveDate,
+    lead: i64,
+    start: DateTime<Utc>,
+    zone: &Z,
+) -> i64 {
+    all_day_instant(date, lead, zone)
+        .map_or(lead, |fire| (start - fire).num_minutes())
+        .clamp(0, MAX_LEAD_MINUTES)
+}
+
+/// The reverse of [`all_day_to_provider`].
+pub fn all_day_from_provider<Z: TimeZone>(
+    date: NaiveDate,
+    minutes: i64,
+    start: DateTime<Utc>,
+    zone: &Z,
+) -> i64 {
+    let Some(fire) = Duration::try_minutes(minutes).and_then(|lead| start.checked_sub_signed(lead))
+    else {
+        return minutes;
+    };
+    let local = fire.with_timezone(zone).naive_local();
+    ((date - local.date()).num_days() * 1_440
+        - i64::from(local.time().num_seconds_from_midnight() / 60))
+    .clamp(0, MAX_LEAD_MINUTES)
+}
+
+/// Whether moving an all-day event changes what a provider must be told.
+pub fn all_day_shifts<Z: TimeZone>(
+    from: NaiveDate,
+    to: NaiveDate,
+    leads: &[i64],
+    zone: &Z,
+) -> bool {
+    let provider =
+        |date, lead| midnight(date, zone).map(|start| all_day_to_provider(date, lead, start, zone));
+    leads
+        .iter()
+        .any(|lead| provider(from, *lead) != provider(to, *lead))
+}
+
+/// `-PT15M`, `-P1D`, or `PT0S` for the start itself. All-day triggers keep
+/// whole days apart: RFC 5545 days follow the calendar, hours do not.
+pub fn trigger_value(minutes: i64, all_day: bool) -> String {
     if minutes <= 0 {
         return "PT0S".into();
+    }
+    if all_day && minutes > 1_440 && minutes % 1_440 != 0 {
+        let (days, rest) = (minutes / 1_440, minutes % 1_440);
+        let (hours, minutes) = (rest / 60, rest % 60);
+        return match (hours, minutes) {
+            (0, minutes) => format!("-P{days}DT{minutes}M"),
+            (hours, 0) => format!("-P{days}DT{hours}H"),
+            (hours, minutes) => format!("-P{days}DT{hours}H{minutes}M"),
+        };
     }
     if minutes % 10_080 == 0 {
         format!("-P{}W", minutes / 10_080)
@@ -51,7 +131,7 @@ pub fn trigger_value(minutes: i64) -> String {
 }
 
 /// VALARM blocks as content lines (no line ends) for `minutes`.
-pub fn valarm_lines(minutes: &[i64], description: &str) -> Vec<String> {
+pub fn valarm_lines(minutes: &[i64], description: &str, all_day: bool) -> Vec<String> {
     let text = description.replace(['\r', '\n'], " ");
     let text = if text.trim().is_empty() {
         "Reminder".to_string()
@@ -67,7 +147,7 @@ pub fn valarm_lines(minutes: &[i64], description: &str) -> Vec<String> {
                 "BEGIN:VALARM".to_string(),
                 "ACTION:DISPLAY".to_string(),
                 format!("DESCRIPTION:{text}"),
-                format!("TRIGGER:{}", trigger_value(*value)),
+                format!("TRIGGER:{}", trigger_value(*value, all_day)),
                 "END:VALARM".to_string(),
             ]
         })
@@ -161,6 +241,26 @@ pub(crate) fn master_alarm_ranges(lines: &[String]) -> Vec<(usize, usize)> {
         }
     }
     ranges
+}
+
+/// What turning the shown reminders into `wanted` does to a VEVENT whose
+/// alarms read as `alarms` (`None`: not a reminder): which to drop, and the
+/// leads to add. Everything else keeps its lines.
+pub(crate) fn alarm_changes(alarms: &[Option<i64>], wanted: &[i64]) -> (Vec<bool>, Vec<i64>) {
+    let mut all: Vec<i64> = alarms.iter().copied().flatten().collect();
+    all.sort_unstable();
+    all.dedup();
+    let shown = &all[..all.len().min(MAX_REMINDERS)];
+    let drop = alarms
+        .iter()
+        .map(|alarm| alarm.is_some_and(|lead| shown.contains(&lead) && !wanted.contains(&lead)))
+        .collect();
+    let add = wanted
+        .iter()
+        .copied()
+        .filter(|lead| !all.contains(lead))
+        .collect();
+    (drop, add)
 }
 
 /// The alarms inside one VEVENT block (an override, say), ascending.
@@ -284,17 +384,125 @@ mod tests {
 
     #[test]
     fn triggers_use_the_largest_exact_unit() {
-        assert_eq!(trigger_value(0), "PT0S");
-        assert_eq!(trigger_value(5), "-PT5M");
-        assert_eq!(trigger_value(90), "-PT90M");
-        assert_eq!(trigger_value(120), "-PT2H");
-        assert_eq!(trigger_value(1_440), "-P1D");
-        assert_eq!(trigger_value(20_160), "-P2W");
+        assert_eq!(trigger_value(0, false), "PT0S");
+        assert_eq!(trigger_value(5, false), "-PT5M");
+        assert_eq!(trigger_value(90, false), "-PT90M");
+        assert_eq!(trigger_value(120, false), "-PT2H");
+        assert_eq!(trigger_value(1_440, false), "-P1D");
+        assert_eq!(trigger_value(20_160, false), "-P2W");
+        assert_eq!(trigger_value(2_340, false), "-PT39H");
+        // All-day: 09:00 two days before is one calendar day and 15 hours.
+        assert_eq!(trigger_value(2_340, true), "-P1DT15H");
+        assert_eq!(trigger_value(900, true), "-PT15H");
+        assert_eq!(trigger_value(2_865, true), "-P1DT23H45M");
+        for lead in [900, 2_340, 2_865, 1_470] {
+            assert_eq!(
+                parse_ics_duration(&trigger_value(lead, true)),
+                Some(Duration::minutes(-lead))
+            );
+        }
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    fn utc(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    /// 09:00 two days before (2340) and 09:00 the day before (900), across
+    /// both of Berlin's clock changes in 2026.
+    #[test]
+    fn all_day_leads_keep_their_wall_clock_across_clock_changes() {
+        let berlin = chrono_tz::Europe::Berlin;
+        for (date, lead, fire, start, elapsed) in [
+            (
+                "2026-03-30",
+                2_340,
+                "2026-03-28T08:00:00Z",
+                "2026-03-29T22:00:00Z",
+                2_280,
+            ),
+            (
+                "2026-03-30",
+                900,
+                "2026-03-29T07:00:00Z",
+                "2026-03-29T22:00:00Z",
+                900,
+            ),
+            (
+                "2026-03-29",
+                900,
+                "2026-03-28T08:00:00Z",
+                "2026-03-28T23:00:00Z",
+                900,
+            ),
+            (
+                "2026-10-26",
+                2_340,
+                "2026-10-24T07:00:00Z",
+                "2026-10-25T23:00:00Z",
+                2_400,
+            ),
+            (
+                "2026-10-25",
+                900,
+                "2026-10-24T07:00:00Z",
+                "2026-10-24T22:00:00Z",
+                900,
+            ),
+        ] {
+            let date = day(date);
+            assert_eq!(all_day_instant(date, lead, &berlin), Some(utc(fire)));
+            assert_eq!(midnight(date, &berlin), Some(utc(start)));
+            assert_eq!(
+                all_day_to_provider(date, lead, utc(start), &berlin),
+                elapsed,
+                "{date} {lead}"
+            );
+            assert_eq!(
+                all_day_from_provider(date, elapsed, utc(start), &berlin),
+                lead
+            );
+        }
+        assert!(all_day_shifts(
+            day("2026-03-16"),
+            day("2026-03-30"),
+            &[2_340],
+            &berlin
+        ));
+        assert!(!all_day_shifts(
+            day("2026-03-16"),
+            day("2026-03-23"),
+            &[2_340],
+            &berlin
+        ));
+    }
+
+    #[test]
+    fn only_the_reminders_the_user_changed_are_touched() {
+        let alarms = [
+            Some(5),
+            None,
+            Some(15),
+            Some(30),
+            Some(60),
+            Some(90),
+            Some(120),
+        ];
+        // Shown: 5, 15, 30, 60, 90. Unchanged, so nothing moves.
+        let (drop, add) = alarm_changes(&alarms, &[5, 15, 30, 60, 90]);
+        assert!(!drop.contains(&true) && add.is_empty());
+        // 15 becomes 10: the sixth alarm (120) and the foreign one stay.
+        let (drop, add) = alarm_changes(&alarms, &[5, 10, 30, 60, 90]);
+        assert_eq!(drop, [false, false, true, false, false, false, false]);
+        assert_eq!(add, [10]);
     }
 
     #[test]
     fn written_alarms_read_back() {
-        let lines = valarm_lines(&[0, 10, 60, 1_440], "Lunch, with; Bob");
+        let lines = valarm_lines(&[0, 10, 60, 1_440], "Lunch, with; Bob", false);
         let raw = ics(&format!("{}\r\n", lines.join("\r\n")));
         assert_eq!(parse_valarms(&raw), [0, 10, 60, 1_440]);
         assert!(lines

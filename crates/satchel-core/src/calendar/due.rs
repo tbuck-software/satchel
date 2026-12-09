@@ -87,6 +87,9 @@ pub(super) struct Start {
     all_day: bool,
     /// The occurrence's own alarms when it has an override VEVENT (possibly none).
     alarms: Option<Vec<i64>>,
+    /// What an override calls itself and where it moved.
+    title: Option<String>,
+    location: Option<String>,
 }
 
 /// An all-day event starts at midnight of the viewer's day.
@@ -133,12 +136,17 @@ fn starts(row: &Candidate, now: DateTime<Utc>, ahead: Duration) -> Vec<Start> {
         return found
             .into_iter()
             .filter_map(|occurrence| {
-                let key = occurrence
+                let fields = occurrence
                     .override_event
                     .as_deref()
-                    .and_then(|block| crate::email::calendar::override_fields(block).recurrence_id)
+                    .map(crate::email::calendar::override_fields)
+                    .unwrap_or_default();
+                let key = fields
+                    .recurrence_id
                     .unwrap_or_else(|| occurrence.starts_at.clone());
                 Some(Start {
+                    title: fields.summary,
+                    location: fields.location,
                     at: instant(&occurrence.starts_at, occurrence.all_day)?,
                     all_day: occurrence.all_day,
                     event_id: series::occurrence_id(&row.id, &key),
@@ -159,6 +167,8 @@ fn starts(row: &Candidate, now: DateTime<Utc>, ahead: Duration) -> Vec<Start> {
             event_id: row.id.clone(),
             all_day,
             alarms: None,
+            title: None,
+            location: None,
         }],
         None => Vec::new(),
     }
@@ -181,13 +191,23 @@ pub(super) fn firings(
             continue;
         }
         for lead in start.alarms.as_ref().unwrap_or(&stored) {
-            let Some(fire_at) = start.at.checked_sub_signed(Duration::minutes(*lead)) else {
+            // All-day leads are wall-clock; timed ones are elapsed minutes.
+            let fire_at = if start.all_day {
+                start
+                    .starts_at
+                    .get(..10)
+                    .and_then(|day| day.parse::<NaiveDate>().ok())
+                    .and_then(|day| reminders::all_day_instant(day, *lead, &chrono::Local))
+            } else {
+                start.at.checked_sub_signed(Duration::minutes(*lead))
+            };
+            let Some(fire_at) = fire_at else {
                 continue;
             };
             let reminder = DueReminder {
                 event_id: start.event_id.clone(),
-                title: row.title.clone(),
-                location: row.location.clone(),
+                title: start.title.clone().unwrap_or_else(|| row.title.clone()),
+                location: start.location.clone().or_else(|| row.location.clone()),
                 starts_at: start.starts_at.clone(),
                 ends_at: start.ends_at.clone(),
                 all_day: start.all_day,
@@ -859,6 +879,45 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn an_exception_reminds_with_its_own_title_and_place() {
+        let pool = pool().await;
+        let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261201T100000Z\r\nDTEND:20261201T110000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261208T100000Z\r\nDTSTART:20261208T100000Z\r\nDTEND:20261208T110000Z\r\nSUMMARY:Retro\r\nLOCATION:Cafe\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        store_series(&pool, "s", raw).await;
+        let due = claim_due(&pool, at("2026-12-08T09:45:00Z")).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].title, "Retro");
+        assert_eq!(due[0].location.as_deref(), Some("Cafe"));
+    }
+
+    #[tokio::test]
+    async fn an_all_day_reminder_keeps_its_wall_clock_time() {
+        let pool = pool().await;
+        // 09:00 two days before, over a clock change wherever there is one.
+        for (id, day) in [("spring", "2026-03-30"), ("autumn", "2026-10-26")] {
+            let mut row = event(id, day, day, None);
+            row.all_day = true;
+            row.reminders_json = Some("[2340]");
+            CalendarRepository::new(&pool)
+                .upsert_event(row)
+                .await
+                .unwrap();
+            let date: NaiveDate = day.parse().unwrap();
+            let fire = reminders::all_day_instant(date, 2340, &chrono::Local).unwrap();
+            assert_eq!(
+                fire.with_timezone(&chrono::Local)
+                    .format("%H:%M")
+                    .to_string(),
+                "09:00"
+            );
+            assert!(claim_due(&pool, fire - Duration::minutes(1))
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(claim_due(&pool, fire).await.unwrap().len(), 1);
+        }
     }
 
     async fn invite(pool: &SqlitePool, status: &str, uid: &str) {

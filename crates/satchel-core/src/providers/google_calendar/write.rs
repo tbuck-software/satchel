@@ -63,6 +63,9 @@ pub enum WriteError {
     /// The account may not change the event (a meeting it only attends, a read-only calendar).
     #[error("the server does not let this account change the event")]
     Forbidden,
+    /// Popups plus the reminders the editor leaves alone exceed Google's five.
+    #[error("google keeps at most five reminders per event")]
+    TooManyReminders,
     #[error("{0}")]
     Remote(String),
 }
@@ -219,7 +222,9 @@ pub fn patch_body(previous: &MirroredView<'_>, fields: &EventFields<'_>) -> Valu
         );
     }
     if let Some(minutes) = fields.reminders {
-        if previous.reminders.as_deref() != Some(minutes) {
+        if previous.reminders.as_deref() != Some(minutes)
+            || moves_all_day_reminders(previous.all_day, previous.starts_at, fields, minutes)
+        {
             patch.insert("reminders".into(), reminders::google_reminders(minutes));
         }
     }
@@ -227,6 +232,20 @@ pub fn patch_body(previous: &MirroredView<'_>, fields: &EventFields<'_>) -> Valu
         patch.insert("recurrence".into(), json!(rules));
     }
     Value::Object(patch)
+}
+
+/// A date move over a clock change alters what Google must be told.
+fn moves_all_day_reminders(
+    was_all_day: bool,
+    previous_start: &str,
+    fields: &EventFields<'_>,
+    leads: &[i64],
+) -> bool {
+    was_all_day
+        && fields.all_day
+        && previous_start.parse().is_ok_and(|from| {
+            reminders::all_day_shifts(from, fields.starts_at.date_naive(), leads, &chrono::Local)
+        })
 }
 
 /// Whether the editor changed a description with markup it cannot write back.
@@ -241,6 +260,8 @@ pub struct Session {
     base: String,
     token: String,
     own: Vec<String>,
+    /// Zone of the calendar last looked up, for reading all-day reminders back.
+    zone: std::sync::Mutex<Option<Tz>>,
 }
 
 impl Session {
@@ -267,6 +288,7 @@ impl Session {
             base: api_base(),
             token,
             own,
+            zone: Default::default(),
         })
     }
 
@@ -278,7 +300,12 @@ impl Session {
             base,
             token: "calendar-token".into(),
             own: Vec::new(),
+            zone: Default::default(),
         }
+    }
+
+    pub(crate) fn zone(&self) -> Option<Tz> {
+        self.zone.lock().ok().and_then(|zone| *zone)
     }
 
     /// The account's own addresses, for reading attendee entries.
@@ -347,19 +374,39 @@ impl Session {
         let value = self.send(request).await?.ok_or_else(|| {
             WriteError::Remote("google calendar answered without an event".into())
         })?;
-        written(&self.account_id, &value, calendar_id, fallback, &self.own)
+        written(
+            &self.account_id,
+            &value,
+            calendar_id,
+            fallback,
+            &self.own,
+            self.zone(),
+        )
     }
 
-    /// The account's primary calendar and the reminders it gives events by default.
-    pub async fn primary(&self) -> Result<(String, Vec<i64>), WriteError> {
-        let url = reqwest::Url::parse(&format!("{}/users/me/calendarList/primary", self.base))
+    /// The account's calendar list entry for `calendar_id`.
+    async fn calendar(&self, calendar_id: &str) -> Result<super::CalendarListEntry, WriteError> {
+        let mut url = reqwest::Url::parse(&format!("{}/users/me/calendarList/x", self.base))
             .map_err(|error| WriteError::Remote(error.to_string()))?;
+        url.path_segments_mut()
+            .map_err(|_| WriteError::Remote("invalid calendar URL".into()))?
+            .pop()
+            .push(calendar_id);
         let value = self.send(self.client.get(url)).await?.ok_or_else(|| {
             WriteError::Remote("google calendar answered without a calendar".into())
         })?;
         let entry: super::CalendarListEntry = serde_json::from_value(value).map_err(|error| {
             WriteError::Remote(format!("google calendar answer unreadable: {error}"))
         })?;
+        if let Ok(mut zone) = self.zone.lock() {
+            *zone = entry.zone();
+        }
+        Ok(entry)
+    }
+
+    /// The account's primary calendar and the reminders it gives events by default.
+    pub async fn primary(&self) -> Result<(String, Vec<i64>), WriteError> {
+        let entry = self.calendar("primary").await?;
         if !entry.writable() {
             return Err(WriteError::Forbidden);
         }
@@ -386,6 +433,11 @@ impl Session {
             None,
             &[("sendUpdates", if invite { "all" } else { "none" })],
         )?;
+        let mut body = body.clone();
+        if let Some(date) = body["start"]["date"].as_str().map(str::to_string) {
+            convert_popups(&mut body, &date, self.zone());
+        }
+        let body = &body;
         match self
             .event(self.client.post(url).json(body), calendar_id, fallback)
             .await
@@ -394,7 +446,14 @@ impl Session {
                 // A retry of a create that went through: the id is ours.
                 let id = body["id"].as_str().unwrap_or_default();
                 let value = self.get(calendar_id, id).await?;
-                written(&self.account_id, &value, calendar_id, fallback, &self.own)
+                written(
+                    &self.account_id,
+                    &value,
+                    calendar_id,
+                    fallback,
+                    &self.own,
+                    self.zone(),
+                )
             }
             other => other,
         }
@@ -414,11 +473,59 @@ impl Session {
             Some(event_id),
             &[("sendUpdates", if notify { "all" } else { "none" })],
         )?;
-        let mut request = self.client.patch(url).json(body);
+        let mut body = body.clone();
+        if body.get("reminders").is_some() {
+            self.complete_reminders(calendar_id, event_id, &mut body)
+                .await?;
+        }
+        let mut request = self.client.patch(url).json(&body);
         if let Some(etag) = etag {
             request = request.header("If-Match", etag);
         }
         self.event(request, calendar_id, fallback).await
+    }
+
+    /// A patch replaces Google's whole override list, while the editor knows
+    /// popups only: the other entries go along unchanged.
+    async fn complete_reminders(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        body: &mut Value,
+    ) -> Result<(), WriteError> {
+        let current = self.get(calendar_id, event_id).await?;
+        let calendar = self.calendar(calendar_id).await?;
+        let date = match body.get("start") {
+            Some(start) => start["date"].as_str(),
+            None => current["start"]["date"].as_str(),
+        }
+        .map(str::to_string);
+        if let Some(date) = date {
+            convert_popups(body, &date, calendar.zone());
+        }
+        let others: Vec<Value> = if current["reminders"]["useDefault"].as_bool() == Some(true) {
+            calendar
+                .default_reminders
+                .iter()
+                .filter(|reminder| reminder.method.as_deref() != Some("popup"))
+                .map(|reminder| json!({ "method": reminder.method, "minutes": reminder.minutes }))
+                .collect()
+        } else {
+            current["reminders"]["overrides"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["method"].as_str() != Some("popup"))
+                .cloned()
+                .collect()
+        };
+        if let Some(overrides) = body["reminders"]["overrides"].as_array_mut() {
+            overrides.extend(others);
+            if overrides.len() > reminders::MAX_REMINDERS {
+                return Err(WriteError::TooManyReminders);
+            }
+        }
+        Ok(())
     }
 
     /// Delete one event; one that is gone already counts as deleted.
@@ -510,6 +617,7 @@ pub(crate) fn written(
     calendar_id: &str,
     fallback: &[i64],
     own: &[String],
+    zone: Option<Tz>,
 ) -> Result<WrittenEvent, WriteError> {
     let event: super::GoogleEvent = serde_json::from_value(value.clone()).map_err(|error| {
         WriteError::Remote(format!("google calendar answer unreadable: {error}"))
@@ -520,12 +628,27 @@ pub(crate) fn written(
         writable: true,
         // The answer says `useDefault` without the numbers; keep what is stored.
         default_reminders: fallback.to_vec(),
+        zone,
         own: own.to_vec(),
     };
     let event = map_event(account_id, &calendar, event).ok_or_else(|| {
         WriteError::Remote("google calendar returned an event without a start".into())
     })?;
     Ok(WrittenEvent { event })
+}
+
+/// Rewrite the popup minutes of an all-day body into Google's count.
+fn convert_popups(body: &mut Value, date: &str, zone: Option<Tz>) {
+    let Some(overrides) = body["reminders"]["overrides"].as_array_mut() else {
+        return;
+    };
+    for entry in overrides {
+        if let Some(lead) = entry["minutes"].as_i64() {
+            if let Some(minutes) = super::all_day_leads(&[lead], date, zone, true).first() {
+                entry["minutes"] = json!(minutes);
+            }
+        }
+    }
 }
 
 /// A new, valid event id: Google takes lowercase letters a-v and digits.

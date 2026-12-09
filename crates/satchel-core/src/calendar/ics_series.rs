@@ -382,11 +382,12 @@ fn set_prop(block: &mut Vec<String>, name: &str, line: Option<String>) {
     }
 }
 
-/// Drop the VALARMs a reminder editor manages (relative display/audio
-/// triggers) from a VEVENT block; custom alarms stay.
-fn strip_managed_alarms(block: &mut Vec<String>) {
+/// Make a VEVENT block's reminders `wanted`: removed alarms go, new ones are
+/// added, everything else (custom alarms, AUDIO, extra ones) stays verbatim.
+fn set_alarms(block: &mut Vec<String>, wanted: &[i64], title: &str, all_day: bool) {
     let unfolded_lines: Vec<String> = block.iter().map(|line| unfolded(line)).collect();
     let mut ranges = Vec::new();
+    let mut leads = Vec::new();
     let mut depth = 0usize;
     let mut start = None;
     for (index, line) in unfolded_lines.iter().enumerate() {
@@ -402,18 +403,22 @@ fn strip_managed_alarms(block: &mut Vec<String>) {
                 depth = depth.saturating_sub(1);
                 if depth == 1 && value == "VALARM" {
                     if let Some(from) = start.take() {
-                        if reminders::alarm_minutes(&unfolded_lines[from..=index]).is_some() {
-                            ranges.push((from, index));
-                        }
+                        leads.push(reminders::alarm_minutes(&unfolded_lines[from..=index]));
+                        ranges.push((from, index));
                     }
                 }
             }
             _ => {}
         }
     }
-    for (from, to) in ranges.into_iter().rev() {
-        block.drain(from..=to);
+    let (drop, add) = reminders::alarm_changes(&leads, wanted);
+    for ((from, to), drop) in ranges.into_iter().zip(drop).rev() {
+        if drop {
+            block.drain(from..=to);
+        }
     }
+    let end = block.len() - 1;
+    block.splice(end..end, reminders::valarm_lines(&add, title, all_day));
 }
 
 impl Resource {
@@ -512,9 +517,7 @@ pub(super) fn override_occurrence(
     }
     set_prop(&mut block, "SEQUENCE", Some(format!("SEQUENCE:{sequence}")));
     if let Some(minutes) = fields.reminders {
-        strip_managed_alarms(&mut block);
-        let end = block.len() - 1;
-        block.splice(end..end, reminders::valarm_lines(minutes, fields.title));
+        set_alarms(&mut block, minutes, fields.title, fields.all_day);
     }
     match existing {
         Some(span) => {
@@ -836,6 +839,35 @@ mod tests {
         let all = starts(&raw);
         assert_eq!(all.len(), 9);
         assert!(!all.contains(&"2026-03-31T07:00:00Z".to_string()));
+    }
+
+    #[test]
+    fn an_override_with_new_reminders_keeps_the_audio_alarm_it_did_not_touch() {
+        let series = SERIES.replace(
+            "END:VEVENT",
+            "BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\nEND:VEVENT",
+        );
+        let raw = override_occurrence(
+            &series,
+            "series",
+            at("2026-04-01T07:00:00Z"),
+            &OccurrenceFields {
+                title: "Standup",
+                description: None,
+                location: None,
+                starts_at: at("2026-04-01T07:00:00Z"),
+                ends_at: at("2026-04-01T08:00:00Z"),
+                all_day: false,
+                // 15 minutes becomes 30; the hour stays.
+                reminders: Some(&[30, 60]),
+            },
+        )
+        .unwrap();
+        let exception = &raw[raw.rfind("BEGIN:VEVENT").unwrap()..];
+        assert!(exception.contains("ACTION:AUDIO\r\nTRIGGER:-PT1H"));
+        assert!(exception.contains("TRIGGER:-PT30M"));
+        assert!(!exception.contains("TRIGGER:-PT15M"));
+        assert_eq!(exception.matches("BEGIN:VALARM").count(), 2);
     }
 
     #[test]
