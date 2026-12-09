@@ -425,6 +425,16 @@ impl<'a> SmimeCertificateRepository<'a> {
     }
 }
 
+/// `(certificate PEM, trust origin)` of every stored certificate.
+pub async fn pem_and_trust_origins<'e, E>(executor: E) -> Result<Vec<(String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query_as("SELECT pem_certificate, trust_origin FROM smime_certificates ORDER BY id")
+        .fetch_all(executor)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};

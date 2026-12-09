@@ -374,13 +374,9 @@ fn db_error(error: sqlx::Error) -> CommandError {
 }
 
 pub async fn overview(pool: &SqlitePool) -> Result<ServerRulesOverviewDto, CommandError> {
-    let imap_accounts: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT id, COALESCE(label, display_name), email FROM accounts
-         WHERE provider = 'imap' ORDER BY created_at, id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
+    let imap_accounts = satchel_core::db::server_rules::imap_accounts(pool)
+        .await
+        .map_err(db_error)?;
     let stored = ServerRulesRepository::new(pool)
         .list()
         .await
@@ -486,9 +482,7 @@ pub async fn get_server_rules_overview(
 }
 
 async fn account_email(pool: &SqlitePool, account_id: &str) -> Result<String, CommandError> {
-    sqlx::query_scalar::<_, String>("SELECT email FROM accounts WHERE id = ?")
-        .bind(account_id)
-        .fetch_optional(pool)
+    satchel_core::db::server_rules::account_email(pool, account_id)
         .await
         .map_err(db_error)?
         .ok_or_else(|| CommandError::new("backend.errors.accountNotFound"))
@@ -713,13 +707,9 @@ async fn api_overview(
     pool: &SqlitePool,
     rules: &[satchel_core::server_rules::compiler::RuleSpec],
 ) -> Result<ApiOverview, CommandError> {
-    let accounts: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT id, COALESCE(label, display_name), email, provider FROM accounts
-         WHERE lower(provider) IN ('gmail', 'outlook') ORDER BY created_at, id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
+    let accounts = satchel_core::db::server_rules::api_accounts(pool)
+        .await
+        .map_err(db_error)?;
     let links = api_store::all_links(pool).await.map_err(db_error)?;
     let open = api_store::all_open_forwards(pool).await.map_err(db_error)?;
     let opted = api_store::opted_in_rule_ids(pool).await.map_err(db_error)?;
@@ -849,12 +839,9 @@ async fn api_overview(
 }
 
 async fn require_api_account(pool: &SqlitePool, account_id: &str) -> Result<(), CommandError> {
-    let provider: Option<String> =
-        sqlx::query_scalar("SELECT provider FROM accounts WHERE id = ? AND is_active = 1")
-            .bind(account_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(db_error)?;
+    let provider = satchel_core::db::server_rules::active_account_provider(pool, account_id)
+        .await
+        .map_err(db_error)?;
     match provider.as_deref().and_then(ApiKind::for_provider) {
         Some(_) => Ok(()),
         None if provider.is_none() => Err(CommandError::new("backend.errors.accountNotFound")),
@@ -865,14 +852,10 @@ async fn require_api_account(pool: &SqlitePool, account_id: &str) -> Result<(), 
 /// A Gmail account that was not asked yet, and has rules the person chose to
 /// run there: turning it on would upload them.
 async fn gmail_needs_consent(pool: &SqlitePool, account_id: &str) -> Result<bool, CommandError> {
-    let gmail: Option<String> = sqlx::query_scalar(
-        "SELECT provider FROM accounts WHERE id = ? AND lower(provider) = 'gmail'",
-    )
-    .bind(account_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_error)?;
-    if gmail.is_none() {
+    if !satchel_core::db::server_rules::is_gmail_account(pool, account_id)
+        .await
+        .map_err(db_error)?
+    {
         return Ok(false);
     }
     let acknowledged = api_store::get_account(pool, account_id)
@@ -882,14 +865,9 @@ async fn gmail_needs_consent(pool: &SqlitePool, account_id: &str) -> Result<bool
     if acknowledged {
         return Ok(false);
     }
-    let opted: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM rules WHERE run_on_server = 1 AND is_active = 1
-           AND (account_id IS NULL OR account_id = ?)",
-    )
-    .bind(account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(db_error)?;
+    let opted = satchel_core::db::server_rules::opted_in_rule_count(pool, account_id)
+        .await
+        .map_err(db_error)?;
     Ok(opted > 0)
 }
 

@@ -10,6 +10,7 @@ use crate::db::threads::{
     ThreadCursor as CoreThreadCursor, ThreadError, ThreadListRequest,
     ThreadOrganizationUpdateRequest, ThreadPageRecord, ThreadRecord, ThreadRepository,
 };
+use crate::db::unread_repair;
 use crate::workflow::states::WorkflowState;
 use crate::AppState;
 
@@ -575,62 +576,25 @@ async fn repair_unread_state_command_inner(pool: &SqlitePool) -> CommandResult<U
     let mut messages_updated = 0_u64;
     let mut conn = pool.acquire().await.map_err(|err| err.to_string())?;
 
-    let already_repaired = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM app_settings WHERE key = 'repair.unread_state_v2_at'",
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?
-    .map(|value| !value.trim().is_empty())
-    .unwrap_or(false);
-    if already_repaired {
+    if unread_repair::already_repaired(&mut conn)
+        .await
+        .map_err(|err| err.to_string())?
+    {
         return Ok(UnreadRepairDto {
             messages_updated: 0,
             threads_updated: 0,
         });
     }
 
-    sqlx::query(
-        "CREATE TEMP TABLE IF NOT EXISTS satchel_gmail_unread_refs (
-            account_id TEXT NOT NULL,
-            remote_id TEXT NOT NULL,
-            PRIMARY KEY (account_id, remote_id)
-         )",
-    )
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?;
-    sqlx::query("DELETE FROM satchel_gmail_unread_refs")
-        .execute(&mut *conn)
+    let unread_refs = unread_repair::collect_gmail_unread_refs(&mut conn)
         .await
         .map_err(|err| err.to_string())?;
-    sqlx::query(
-        "INSERT OR IGNORE INTO satchel_gmail_unread_refs (account_id, remote_id)
-         SELECT DISTINCT unread_messages.account_id, TRIM(unread_messages.remote_id)
-         FROM messages unread_messages
-         JOIN accounts ON accounts.id = unread_messages.account_id
-         JOIN folders unread_folders ON unread_folders.id = unread_messages.folder_id
-         WHERE accounts.provider = 'gmail'
-           AND TRIM(COALESCE(unread_messages.remote_id, '')) != ''
-           AND (
-             UPPER(COALESCE(unread_folders.remote_id, '')) = 'UNREAD'
-             OR UPPER(COALESCE(unread_folders.name, '')) = 'UNREAD'
-             OR UPPER(COALESCE(unread_folders.full_path, '')) = 'UNREAD'
-           )",
-    )
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?;
 
     // The UPDATE below reads the absence of a reference as "this message is
     // read", so it is only meaningful while the UNREAD label is actually
     // synced. Gmail no longer syncs it (`gmail_label_is_state_view`), and on a
     // database where the repair never ran an empty reference table would mark
     // the entire Gmail mailbox as read in one statement.
-    let unread_refs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM satchel_gmail_unread_refs")
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(|err| err.to_string())?;
     if unread_refs == 0 {
         return Ok(UnreadRepairDto {
             messages_updated: 0,
@@ -638,92 +602,24 @@ async fn repair_unread_state_command_inner(pool: &SqlitePool) -> CommandResult<U
         });
     }
 
-    let gmail = sqlx::query(
-        "UPDATE messages
-         SET is_read = CASE
-             WHEN EXISTS (
-                SELECT 1 FROM satchel_gmail_unread_refs unread_refs
-                WHERE unread_refs.account_id = messages.account_id
-                  AND unread_refs.remote_id = TRIM(messages.remote_id)
-             )
-             THEN 0 ELSE 1 END,
-             updated_at = ?
-         WHERE account_id IN (SELECT id FROM accounts WHERE provider = 'gmail')
-           AND TRIM(COALESCE(remote_id, '')) != ''
-           AND is_read != CASE
-             WHEN EXISTS (
-                SELECT 1 FROM satchel_gmail_unread_refs unread_refs
-                WHERE unread_refs.account_id = messages.account_id
-                  AND unread_refs.remote_id = TRIM(messages.remote_id)
-             )
-             THEN 0 ELSE 1 END",
-    )
-    .bind(&now)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?;
-    messages_updated += gmail.rows_affected();
+    messages_updated += unread_repair::align_gmail_with_refs(&mut conn, &now)
+        .await
+        .map_err(|err| err.to_string())?;
+    messages_updated += unread_repair::mark_done_threads_read(&mut conn, &now)
+        .await
+        .map_err(|err| err.to_string())?;
+    messages_updated += unread_repair::mark_resolved_folders_read(&mut conn, &now)
+        .await
+        .map_err(|err| err.to_string())?;
 
-    let done = sqlx::query(
-        "UPDATE messages
-         SET is_read = 1, updated_at = ?
-         WHERE is_read = 0
-           AND thread_id IN (SELECT id FROM threads WHERE workflow_state = 'done')",
-    )
-    .bind(&now)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?;
-    messages_updated += done.rows_affected();
-
-    let resolved_folders = sqlx::query(
-        "UPDATE messages
-         SET is_read = 1, updated_at = ?
-         WHERE is_read = 0
-           AND folder_id IN (
-             SELECT id
-             FROM folders
-             WHERE folder_type IN ('archive', 'sent', 'drafts', 'trash', 'spam')
-                OR LOWER(COALESCE(name, '')) LIKE '%archive%'
-                OR LOWER(COALESCE(name, '')) LIKE '%archiv%'
-                OR LOWER(COALESCE(name, '')) LIKE '%sent%'
-                OR LOWER(COALESCE(name, '')) LIKE '%draft%'
-                OR LOWER(COALESCE(name, '')) LIKE '%trash%'
-                OR LOWER(COALESCE(name, '')) LIKE '%deleted%'
-                OR LOWER(COALESCE(name, '')) LIKE '%spam%'
-                OR LOWER(COALESCE(name, '')) LIKE '%junk%'
-                OR LOWER(COALESCE(name, '')) LIKE '%blocked%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%archive%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%archiv%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%sent%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%draft%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%trash%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%deleted%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%spam%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%junk%'
-                OR LOWER(COALESCE(full_path, '')) LIKE '%blocked%'
-           )",
-    )
-    .bind(&now)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?;
-    messages_updated += resolved_folders.rows_affected();
-
-    sqlx::query("DELETE FROM satchel_gmail_unread_refs")
-        .execute(&mut *conn)
+    unread_repair::clear_gmail_unread_refs(&mut conn)
         .await
         .map_err(|err| err.to_string())?;
 
     let thread_ids = if messages_updated > 0 {
-        sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT threads.id
-             FROM threads
-             JOIN messages ON messages.thread_id = threads.id",
-        )
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(|err| err.to_string())?
+        unread_repair::threads_with_messages(&mut conn)
+            .await
+            .map_err(|err| err.to_string())?
     } else {
         Vec::new()
     };
@@ -739,16 +635,9 @@ async fn repair_unread_state_command_inner(pool: &SqlitePool) -> CommandResult<U
 
     let mut conn = pool.acquire().await.map_err(|err| err.to_string())?;
 
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at)
-         VALUES ('repair.unread_state_v2_at', ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-    )
-    .bind(&now)
-    .bind(&now)
-    .execute(&mut *conn)
-    .await
-    .map_err(|err| err.to_string())?;
+    unread_repair::record_repaired(&mut conn, &now)
+        .await
+        .map_err(|err| err.to_string())?;
 
     Ok(UnreadRepairDto {
         messages_updated,

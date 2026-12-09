@@ -676,3 +676,36 @@ mod tests {
         assert!(reference.ensure_current(&mut tx).await.is_err());
     }
 }
+
+/// A message picked for `.eml` export: its subject and content identity.
+#[derive(FromRow)]
+pub struct EmlMessage {
+    pub subject: Option<String>,
+    #[sqlx(flatten)]
+    pub reference: ContentReference,
+}
+
+const EML_MESSAGE_COLUMNS: &str = "SELECT m.subject, m.id AS message_id, m.account_id,
+     m.folder_id, m.remote_id, m.remote_uidvalidity, m.created_at, a.provider,
+     COALESCE(f.remote_id, f.full_path) AS source_folder, f.uidvalidity AS folder_uidvalidity
+     FROM messages m JOIN accounts a ON a.id = m.account_id
+     LEFT JOIN folders f ON f.id = m.folder_id";
+
+/// The message `id`, or the newest non-draft message of thread `id`.
+pub async fn eml_message(
+    pool: &SqlitePool,
+    by_thread: bool,
+    id: &str,
+) -> Result<Option<EmlMessage>, sqlx::Error> {
+    let filter = if by_thread {
+        "WHERE m.thread_id = ? AND COALESCE(m.is_draft, 0) = 0
+         ORDER BY m.date DESC, m.id DESC
+         LIMIT 1"
+    } else {
+        "WHERE m.id = ? AND COALESCE(m.is_draft, 0) = 0"
+    };
+    sqlx::query_as(&format!("{EML_MESSAGE_COLUMNS} {filter}"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}

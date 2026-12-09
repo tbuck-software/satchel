@@ -224,9 +224,7 @@ const DISABLED_PLUGINS_KEY: &str = "plugins.disabled";
 pub async fn load_disabled_plugins(
     pool: &SqlitePool,
 ) -> Result<HashMap<String, PluginDisabledReason>, CommandError> {
-    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(DISABLED_PLUGINS_KEY)
-        .fetch_optional(pool)
+    let stored = satchel_core::db::app_settings::get(pool, DISABLED_PLUGINS_KEY)
         .await
         .map_err(|err| CommandError::from(err.to_string()))?;
     // An unreadable value switches nothing off rather than failing the list.
@@ -248,14 +246,12 @@ async fn store_plugin_disabled(
     };
     let value =
         serde_json::to_string(&disabled).map_err(|err| CommandError::from(err.to_string()))?;
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    satchel_core::db::app_settings::set(
+        pool,
+        DISABLED_PLUGINS_KEY,
+        &value,
+        &chrono::Utc::now().to_rfc3339(),
     )
-    .bind(DISABLED_PLUGINS_KEY)
-    .bind(value)
-    .bind(chrono::Utc::now().to_rfc3339())
-    .execute(pool)
     .await
     .map_err(|err| CommandError::from(err.to_string()))?;
     Ok(())

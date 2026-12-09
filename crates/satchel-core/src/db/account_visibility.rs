@@ -99,9 +99,82 @@ pub async fn is_visible(pool: &SqlitePool, account_id: &str) -> Result<bool, sql
         .await
 }
 
+/// `(account id, stored policy JSON, visible now, local date)` of every active
+/// account.
+pub async fn statuses<'e, E>(
+    executor: E,
+) -> Result<Vec<(String, Option<String>, bool, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query_as(&format!(
+        "SELECT a.id, s.value, {}, date('now', 'localtime') FROM accounts a
+         LEFT JOIN app_settings s ON s.key = '{KEY_PREFIX}' || a.id
+         WHERE a.is_active = 1",
+        visible_account_sql("a.id")
+    ))
+    .fetch_all(executor)
+    .await
+}
+
+/// Whether an account row with this id exists, active or not.
+pub async fn account_exists<'e, E>(executor: E, account_id: &str) -> Result<bool, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
+        .bind(account_id)
+        .fetch_one(executor)
+        .await
+}
+
+/// Store the account's policy (already serialized).
+pub async fn store_policy<'e, E>(
+    executor: E,
+    account_id: &str,
+    policy_json: &str,
+) -> Result<(), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(format!("{KEY_PREFIX}{account_id}"))
+    .bind(policy_json)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stored_policy_shows_in_the_account_status() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query("INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'A', 'a@example.test', 'imap', '{}', '', '', '')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(account_exists(&pool, "a").await.unwrap());
+        assert!(!account_exists(&pool, "gone").await.unwrap());
+        let policy = r#"{"mode":"always"}"#;
+        store_policy(&pool, "a", policy).await.unwrap();
+        store_policy(&pool, "a", policy).await.unwrap();
+        let rows = statuses(&pool).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "a");
+        assert_eq!(rows[0].1.as_deref(), Some(policy));
+        assert!(rows[0].2);
+    }
 
     async fn visible_at(policy: serde_json::Value, local_time: &str) -> bool {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();

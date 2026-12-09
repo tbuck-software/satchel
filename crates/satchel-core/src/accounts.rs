@@ -145,6 +145,34 @@ pub fn encrypt_account_config(account_id: &str, config_json: &str) -> Result<Str
     )
 }
 
+/// An `accounts.config` value that went through [`encrypt_account_config`].
+///
+/// Repositories take this where they write the column, so a plain string
+/// cannot reach it: only [`SealedConfig::seal`] makes one.
+///
+/// ```compile_fail
+/// let _ = satchel_core::accounts::SealedConfig("{}".to_string());
+/// ```
+pub struct SealedConfig(String);
+
+impl SealedConfig {
+    /// Encrypt `config_json` for the row of `account_id`.
+    pub fn seal(account_id: &str, config_json: &str) -> Result<Self, String> {
+        encrypt_account_config(account_id, config_json).map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Holds ciphertext, but stays out of logs all the same.
+impl std::fmt::Debug for SealedConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SealedConfig(..)")
+    }
+}
+
 /// `(total, encrypted)` account rows. Counts only; nothing is decrypted.
 pub async fn count_account_config_encryption(pool: &SqlitePool) -> Result<(i64, i64), String> {
     let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")

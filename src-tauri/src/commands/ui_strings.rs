@@ -207,17 +207,9 @@ const STORED_KEY: &str = "native_ui_strings";
 
 async fn persist(pool: &SqlitePool, strings: &UiStrings) -> Result<(), String> {
     let value = serde_json::to_string(strings).map_err(|error| error.to_string())?;
-    sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-    )
-    .bind(STORED_KEY)
-    .bind(value)
-    .bind(chrono::Utc::now().to_rfc3339())
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+    satchel_core::db::app_settings::set(pool, STORED_KEY, &value, &chrono::Utc::now().to_rfc3339())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The stored strings, unless the app follows a system language that changed
@@ -236,11 +228,7 @@ fn stored_strings(value: &str, system: &str) -> Option<UiStrings> {
 
 /// Draw native UI in the last applied language until the frontend sends its own.
 pub async fn restore(pool: &SqlitePool) {
-    let value: Result<Option<String>, _> =
-        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-            .bind(STORED_KEY)
-            .fetch_optional(pool)
-            .await;
+    let value = satchel_core::db::app_settings::get(pool, STORED_KEY).await;
     match value {
         Ok(Some(value)) => {
             if let Some(strings) = stored_strings(&value, &system_language()) {

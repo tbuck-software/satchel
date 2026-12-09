@@ -71,7 +71,7 @@ function mountList(phoneLayout: boolean) {
       bulkBusy: false,
       phoneLayout,
     },
-    global: { stubs: { CardButton: false, AppButton: false, AppIcon: false } },
+    global: { stubs: { CardButton: false, AppButton: false, AppIcon: false, ThreadListNewSenders: false } },
   });
 }
 

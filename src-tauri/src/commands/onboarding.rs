@@ -1,6 +1,6 @@
 use futures::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::SqlitePool;
 use std::collections::HashSet;
 use tokio::time::{timeout, Duration};
 
@@ -232,13 +232,6 @@ const TRUSTED_HTTP_AUTOCONFIG_SUFFIXES: &[&str] = &[
     "hetzner.com",
     "mittwald.de",
 ];
-
-#[derive(Debug, FromRow)]
-struct StoredAccountConfig {
-    id: String,
-    email: String,
-    config: String,
-}
 
 /// What discovery sends over the network. Behind a trait so a test can watch
 /// which servers a password would be offered to.
@@ -605,13 +598,9 @@ pub async fn autoconfigure_groupware(
     pool: tauri::State<'_, SqlitePool>,
     account_id: String,
 ) -> CommandResult<DavAutoconfigureDto> {
-    let account = sqlx::query_as::<_, StoredAccountConfig>(
-        "SELECT id, email, config FROM accounts WHERE id = ? AND is_active = 1 LIMIT 1",
-    )
-    .bind(&account_id)
-    .fetch_one(pool.inner())
-    .await
-    .map_err(|err| err.to_string())?;
+    let account = satchel_core::db::accounts::active_account_config(pool.inner(), &account_id)
+        .await
+        .map_err(|err| err.to_string())?;
     let value: serde_json::Value = serde_json::from_str(
         &crate::commands::accounts::decrypt_account_config(&account.id, &account.config)?,
     )

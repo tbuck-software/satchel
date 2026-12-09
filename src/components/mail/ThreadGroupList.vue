@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { Ban, Check, ChevronDown, ChevronRight, Globe, MailOpen, User, Zap } from 'lucide';
+import { Check, ChevronRight, Zap } from 'lucide';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import CardButton from '@/components/ui/CardButton.vue';
-import IconButton from '@/components/ui/IconButton.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Thread } from '@/types/mail';
@@ -11,23 +10,19 @@ import type { BackendTopic } from '@/types/topics';
 import type {
   NewSenderDomainSuggestion,
   NewSenderGroup,
-  NewSenderStack,
-  SmartInboxBucketPreviewItem,
   ThreadListEntry,
 } from '@/stores/threads';
-import Avatar from '@/components/common/Avatar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
-import CountBadge from '@/components/ui/CountBadge.vue';
-import FolderPreviewCard from '@/components/mail/FolderPreviewCard.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import SmartBucketIcon from '@/components/mail/SmartBucketIcon.vue';
 import ThreadGroupCard from '@/components/mail/ThreadGroupCard.vue';
+import ThreadListBucketRow from '@/components/mail/ThreadListBucketRow.vue';
+import ThreadListFolderSection from '@/components/mail/ThreadListFolderSection.vue';
 import ThreadListItem from '@/components/mail/ThreadListItem.vue';
-import TopicsFolderCard from '@/components/topics/TopicsFolderCard.vue';
+import ThreadListNewSenders from '@/components/mail/ThreadListNewSenders.vue';
 import ErrorState from '@/components/ui/ErrorState.vue';
 import SkeletonRow from '@/components/ui/SkeletonRow.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
-import { NEW_SENDER_PREVIEW_LIMIT } from '@/utils/threadList';
+import { newSenderFooter, visibleNewSenders } from '@/utils/newSenderStack';
 import { registerListScrollTop } from '@/composables/listScrollTop';
 
 const props = defineProps<{
@@ -267,40 +262,14 @@ function itemHeight(item: ThreadListEntry): number {
   if (item.kind === 'new-sender-stack') {
     const collapsed = reviewSectionPadding.value + reviewBannerHeight.value;
     if (!props.newSendersExpanded) return collapsed;
-    const footer = newSenderFooter(item.stack);
+    const footer = newSenderFooter(item.stack, props.senderReviewSetupComplete);
     return collapsed
-      + visibleSenders(item.stack).length * thread
+      + visibleNewSenders(item.stack, true).length * thread
       + (footer.domain ? cardHeaderHeight.value : 0)
       + (footer.more ? cardHeaderHeight.value : 0)
       + REVIEW_CARD_BOTTOM_PADDING;
   }
   return thread;
-}
-
-function visibleSenders(stack: NewSenderStack): NewSenderGroup[] {
-  return props.newSendersExpanded ? stack.senders.slice(0, NEW_SENDER_PREVIEW_LIMIT) : [];
-}
-
-/** Senders past the preview, which only the review page lists. */
-function hiddenSenderCount(stack: NewSenderStack): number {
-  return Math.max(0, stack.count - NEW_SENDER_PREVIEW_LIMIT);
-}
-
-/**
- * The expanded card's two optional footer lines: the domain shortcut, and one
- * for the rest of the senders plus the first-run "allow all" — either is enough
- * to need the line.
- */
-function newSenderFooter(stack: NewSenderStack): { domain: boolean; more: boolean } {
-  return {
-    domain: Boolean(stack.domainSuggestion),
-    more: hiddenSenderCount(stack) > 0 || !props.senderReviewSetupComplete,
-  };
-}
-
-/** Who is waiting, for the collapsed line: the newest few names. */
-function senderNames(stack: NewSenderStack): string {
-  return stack.senders.slice(0, NEW_SENDER_PREVIEW_LIMIT).map((sender) => sender.senderName).join(', ');
 }
 
 function activateSender(sender: NewSenderGroup) {
@@ -580,16 +549,6 @@ function scrollToTop() {
 }
 onBeforeUnmount(registerListScrollTop(scrollToTop));
 
-function folderChips(folder: { previewItems: SmartInboxBucketPreviewItem[] }) {
-  return folder.previewItems.map((preview) => ({
-    id: preview.id,
-    unread: preview.unreadCount > 0,
-    title: `${preview.senderName}: ${preview.subject}`,
-    senderName: preview.senderName,
-    senderEmail: preview.senderEmail,
-  }));
-}
-
 function targetKeysForItem(item: ThreadListEntry): string[] {
   if (item.kind === 'folder-row') {
     return [
@@ -608,7 +567,7 @@ function targetKeysForItem(item: ThreadListEntry): string[] {
   if (item.kind === 'new-sender-stack') {
     return [
       `new-senders:${item.stack.id}`,
-      ...visibleSenders(item.stack).map((sender) => `new-sender:${sender.id}`),
+      ...visibleNewSenders(item.stack, Boolean(props.newSendersExpanded)).map((sender) => `new-sender:${sender.id}`),
     ];
   }
   if (item.kind === 'thread') return [`thread:${item.thread.id}`];
@@ -862,52 +821,19 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <template v-for="item in segment.items" :key="item.id">
-            <section
+            <ThreadListFolderSection
               v-if="item.kind === 'folder-row'"
-              class="border-b border-border/50 bg-list px-5"
               :style="{ height: `${itemHeight(item)}px` }"
-              :aria-label="$t('thread.list.smartGroups')"
-            >
-              <div class="-mx-3 grid min-w-0 gap-[var(--folder-card-gap)]">
-                <TopicsFolderCard
-                  v-if="topicsCardVisible && props.topics"
-                  :topics="props.topics"
-                  :preview-limit="folderPreviewLimit"
-                  target-key="topics"
-                  :keyboard-focused="props.keyboardNavigationActive && props.focusedTargetKey === 'topics'"
-                  @open="emit('openTopics')"
-                  @create="emit('createTopic')"
-                />
-                <FolderPreviewCard
-                  v-for="folder in item.folders"
-                  :key="folder.id"
-                  :label="folder.label"
-                  :count="folder.count"
-                  :unread-count="folder.unreadCount"
-                  :chips="folderChips(folder)"
-                  :preview-limit="folderPreviewLimit"
-                  :target-key="`bucket:${folder.id}`"
-                  :keyboard-focused="props.keyboardNavigationActive && props.focusedTargetKey === `bucket:${folder.id}`"
-                  :aria-label="folder.unreadCount > 0
-                    ? $t('thread.list.folderAriaUnread', { label: folder.label, count: folder.count, unread: folder.unreadCount })
-                    : $t('thread.list.folderAria', { label: folder.label, count: folder.count })"
-                  @click="emit('openBucket', folder.id)"
-                >
-                  <template #icon>
-                    <SmartBucketIcon
-                      :bucket-key="folder.key"
-                      :tone="folder.tone"
-                      :size="36"
-                      shape="glyph"
-                    />
-                  </template>
-                  <template #chip="{ chip }">
-                    <Avatar :name="chip.senderName" :email="chip.senderEmail" :size="18" />
-                    <span class="min-w-0 truncate">{{ chip.senderName }}</span>
-                  </template>
-                </FolderPreviewCard>
-              </div>
-            </section>
+              :folders="item.folders"
+              :topics="props.topics"
+              :topics-visible="topicsCardVisible"
+              :preview-limit="folderPreviewLimit"
+              :keyboard-navigation-active="props.keyboardNavigationActive"
+              :focused-target-key="props.focusedTargetKey"
+              @open-topics="emit('openTopics')"
+              @create-topic="emit('createTopic')"
+              @open-bucket="emit('openBucket', $event)"
+            />
 
             <!-- No card: a group header in amber, then ordinary rows. The open
                  row's sheet is then the only surface in the group. -->
@@ -988,195 +914,31 @@ onBeforeUnmount(() => {
               </SectionHeading>
             </div>
 
-            <section
+            <ThreadListNewSenders
               v-else-if="item.kind === 'new-sender-stack'"
-              class="review-section bg-list px-2"
-              :class="phoneTypeScale ? 'py-1' : 'py-2'"
               :style="{ height: `${itemHeight(item)}px` }"
-              :aria-label="$t('thread.newSenders.title')"
-            >
-              <!-- On the phone the review is a list row like the mail below it,
-                   not a card: the card's chrome cost a row of mail. -->
-              <article class="review-card overflow-hidden rounded-xl" :class="{ 'pb-1': props.newSendersExpanded }">
-                <!-- Collapsed, the review is this one line: who is waiting and
-                     the way in. The rows open in place; the page holds them all. -->
-                <div class="review-card__banner flex h-[var(--review-banner-h)] items-center gap-1 pr-1.5">
-                  <CardButton
-                    class="review-card__toggle flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent pl-3 text-left"
-                    :class="{ 'list-target--keyboard-focused': props.keyboardNavigationActive && props.focusedTargetKey === `new-senders:${item.stack.id}` }"
-                    :data-list-target-key="`new-senders:${item.stack.id}`"
-                    :title="props.newSendersExpanded ? $t('thread.newSenders.collapse') : $t('thread.newSenders.expand')"
-                    :aria-expanded="props.newSendersExpanded ? 'true' : 'false'"
-                    @click="emit('toggleNewSenders')"
-                  >
-                    <AppIcon :icon="User" size="lg" class="review-card__glyph shrink-0" />
-                    <h3 class="m-0 shrink-0 text-sm font-strong text-primary">{{ item.stack.label }}</h3>
-                    <span class="shrink-0 pt-px text-2xs font-semibold text-tertiary tabular-nums">{{ item.stack.count }}</span>
-                    <span class="review-card__preview min-w-0 truncate pl-1 text-xs text-tertiary">{{ senderNames(item.stack) }}</span>
-                    <AppIcon :icon="ChevronDown" size="sm" class="review-card__chevron ml-auto shrink-0 text-tertiary" :class="{ 'review-card__chevron--open': props.newSendersExpanded }" />
-                  </CardButton>
-                  <AppButton
-                    class="review-card__open"
-                    :title="$t('thread.newSenders.showAll')"
-                    @click="emit('openNewSenders')"
-                    variant="soft"
-                    size="sm"
-                  >
-                    {{ $t('thread.newSenders.review') }}
-                  </AppButton>
-                </div>
+              :stack="item.stack"
+              :expanded="Boolean(props.newSendersExpanded)"
+              :setup-complete="props.senderReviewSetupComplete"
+              :compact="phoneTypeScale"
+              :keyboard-navigation-active="props.keyboardNavigationActive"
+              :focused-target-key="props.focusedTargetKey"
+              @toggle="emit('toggleNewSenders')"
+              @open-all="emit('openNewSenders')"
+              @accept-existing="emit('acceptExistingSenders')"
+              @accept-domain="emit('acceptDomain', $event)"
+              @sender-action="emit('newSenderAction', $event)"
+              @activate-sender="activateSender"
+            />
 
-                <template v-if="props.newSendersExpanded">
-                  <div
-                    v-for="sender in visibleSenders(item.stack)"
-                    :key="sender.id"
-                    class="flex h-[var(--thread-row-h)] items-center px-1"
-                  >
-                    <article
-                      class="review-card__row grid h-[var(--review-row-h)] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 transition-colors"
-                      :class="{ 'list-target--keyboard-focused': props.keyboardNavigationActive && props.focusedTargetKey === `new-sender:${sender.id}` }"
-                    >
-                      <!-- The row's own button; Allow and Block are its siblings, so
-                           their keys never reach it. -->
-                      <CardButton
-                        class="review-card__sender grid h-full min-w-0 cursor-pointer grid-cols-[36px_minmax(0,1fr)] items-center gap-3 rounded-lg border-0 bg-transparent text-left"
-                        :data-list-target-key="`new-sender:${sender.id}`"
-                        @click="activateSender(sender)"
-                      >
-                        <Avatar :name="sender.senderName" :email="sender.senderEmail" :size="36" />
-                        <span class="block min-w-0 text-left">
-                          <span class="flex min-w-0 items-center gap-1.5">
-                            <span class="min-w-0 truncate text-md font-strong text-primary">{{ sender.senderName }}</span>
-                            <CountBadge v-if="sender.count > 1" :value="sender.count" />
-                          </span>
-                          <span class="mt-0.5 block truncate text-xs text-secondary" :title="sender.senderEmail">{{ sender.senderEmail }}</span>
-                          <span
-                            class="mt-0.5 block truncate text-xs"
-                            :class="sender.spoofingText ? 'font-medium text-accent-red' : 'text-tertiary'"
-                          >
-                            {{ sender.spoofingText || sender.subject || sender.previewText }}
-                          </span>
-                        </span>
-                      </CardButton>
-
-                      <!-- Stacked in their own column, so the identity keeps
-                           the full width of the row for name, address and subject. -->
-                      <div class="new-sender-actions grid shrink-0 gap-1">
-                        <AppButton
-                          class="new-sender-actions__allow"
-                          :title="$t('thread.newSenders.allowTitle')"
-                          @click="emit('newSenderAction', { sender, action: 'accept' })"
-                          variant="secondary"
-                          size="sm"
-                        >
-                          <template #icon>
-                            <AppIcon :icon="Check" size="sm" />
-                          </template>
-                          {{ $t('thread.newSenders.allow') }}
-                        </AppButton>
-                        <AppButton
-                          class="new-sender-actions__block"
-                          :title="$t('thread.actions.blockSender')"
-                          @click="emit('newSenderAction', { sender, action: 'block' })"
-                          variant="secondary"
-                          size="sm"
-                        >
-                          <template #icon>
-                            <AppIcon :icon="Ban" size="sm" />
-                          </template>
-                          {{ $t('common.block') }}
-                        </AppButton>
-                      </div>
-                    </article>
-                  </div>
-
-                  <CardButton
-                    v-if="item.stack.domainSuggestion"
-                    class="review-card__more relative mx-1 flex h-[var(--card-header-h)] w-[calc(100%-8px)] min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 text-xs font-semibold"
-                    :title="$t('thread.newSenders.allowDomainTitle', { domain: item.stack.domainSuggestion.domain })"
-                    @click="emit('acceptDomain', item.stack.domainSuggestion)"
-                  >
-                    <AppIcon :icon="Globe" size="sm" class="shrink-0" />
-                    <span class="min-w-0 truncate">{{ $t('thread.newSenders.allowDomain', { domain: item.stack.domainSuggestion.domain }) }}</span>
-                    <span class="shrink-0 font-medium tabular-nums opacity-70">{{ $t('thread.newSenders.senderCount', { count: item.stack.domainSuggestion.senderCount }) }}</span>
-                  </CardButton>
-                  <div
-                    v-if="newSenderFooter(item.stack).more"
-                    class="flex h-[var(--card-header-h)] items-center gap-2 px-1"
-                  >
-                    <CardButton
-                      v-if="hiddenSenderCount(item.stack) > 0"
-                      class="review-card__more flex h-full min-w-0 cursor-pointer items-center rounded-lg border-0 bg-transparent px-2 text-xs font-semibold"
-                      @click="emit('openNewSenders')"
-                    >
-                      {{ $t('thread.newSenders.moreSenders', { count: hiddenSenderCount(item.stack) }) }}
-                    </CardButton>
-                    <AppButton
-                      v-if="!props.senderReviewSetupComplete"
-                      class="review-card__setup ml-auto"
-                      :title="$t('thread.newSenders.acceptExistingTitle')"
-                      @click="emit('acceptExistingSenders')"
-                      variant="ghost"
-                      size="sm"
-                    >
-                      {{ $t('thread.newSenders.acceptExisting', item.stack.count) }}
-                    </AppButton>
-                  </div>
-                </template>
-              </article>
-            </section>
-
-            <!-- The row's button holds the identity; the actions beside it are
-                 siblings, so a key on one never reaches the other. -->
-            <section
-              class="group/bucket mx-2 flex h-[var(--bucket-h)] cursor-pointer items-center gap-3 rounded-xl px-3 transition-colors hover:bg-hover"
-              :class="{ 'list-target--keyboard-focused': props.keyboardNavigationActive && props.focusedTargetKey === `bucket:${item.bucket.id}` }"
+            <ThreadListBucketRow
               v-else-if="item.kind === 'bucket'"
-              @click.self="emit('openBucket', item.bucket.id)"
-            >
-              <CardButton
-                class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent text-left"
-                :data-list-target-key="`bucket:${item.bucket.id}`"
-                @click="emit('openBucket', item.bucket.id)"
-              >
-                <SmartBucketIcon :bucket-key="item.bucket.key" :tone="item.bucket.tone" />
-
-                <span class="block min-w-0 flex-1">
-                  <span class="flex min-w-0 items-baseline gap-2">
-                    <span class="truncate text-md font-semibold text-primary">{{ item.bucket.label }}</span>
-                    <span class="shrink-0 text-xs font-semibold text-tertiary tabular-nums">{{ item.bucket.count }}</span>
-                    <span
-                      v-if="item.bucket.unreadCount > 0"
-                      class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent-primary px-[6px] text-3xs font-bold text-on-accent tabular-nums"
-                    >
-                      {{ item.bucket.unreadCount }}
-                    </span>
-                  </span>
-                  <span class="mt-0.5 block min-w-0 truncate text-xs text-tertiary">{{ item.bucket.previewText }}</span>
-                </span>
-              </CardButton>
-
-              <div class="bucket-actions flex shrink-0 items-center gap-1">
-                <IconButton
-                  :title="$t('thread.list.markAllRead')"
-                  :aria-label="$t('thread.list.markAllRead')"
-                  @click="emit('bucketAction', { threadIds: item.bucket.threadIds, action: 'read' })"
-                >
-                  <AppIcon :icon="MailOpen" />
-                </IconButton>
-                <IconButton
-                  v-if="!props.allDone?.(item.bucket.threadIds)"
-                  :title="$t('thread.list.checkAll')"
-                  :aria-label="$t('thread.list.checkAll')"
-                  @click="emit('bucketAction', { threadIds: item.bucket.threadIds, action: 'done' })"
-                >
-                  <AppIcon :icon="Check" />
-                </IconButton>
-              </div>
-
-              <!-- The row opens a page of its own, and says so even at rest. -->
-              <AppIcon :icon="ChevronRight" class="pointer-events-none shrink-0 text-tertiary" />
-            </section>
+              :bucket="item.bucket"
+              :keyboard-focused="props.keyboardNavigationActive && props.focusedTargetKey === `bucket:${item.bucket.id}`"
+              :all-done="props.allDone"
+              @open="emit('openBucket', item.bucket.id)"
+              @action="emit('bucketAction', $event)"
+            />
 
             <ThreadGroupCard
               v-else-if="item.kind === 'group'"
@@ -1242,26 +1004,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* Hidden at rest, and inert while hidden: on touch the row opens, it does not
-   trade taps with buttons the finger cannot see. */
-.bucket-actions {
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) var(--ease-out);
-}
-
-.bucket-actions:focus-within {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: hover) {
-  .group\/bucket:hover .bucket-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
-
 .mail-list-backfill {
   display: flex;
   flex-direction: column;
@@ -1280,23 +1022,10 @@ onBeforeUnmount(() => {
   scrollbar-gutter: stable;
 }
 
-@container (max-width: 440px) {
-  .review-card__preview { display: none; }
-}
-
 @media (max-width: 1020px) {
   .thread-list-scroller {
     padding-bottom: calc(3 * var(--space-2xl) + env(safe-area-inset-bottom, 0px));
   }
-}
-
-.list-target--keyboard-focused {
-  position: relative;
-  z-index: 2;
-  background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-list));
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 42%, transparent),
-    var(--shadow-glow);
 }
 
 /* Priority is a group, not a card: the amber stays on the bolt and the label,
@@ -1328,88 +1057,6 @@ onBeforeUnmount(() => {
 .thread-list--phone .priority-group__more {
   color: var(--accent-amber-soft);
   font-size: var(--font-size-sm);
-}
-
-/* The phone's review is a list row: no padding, no surface, a hairline under
-   it, the accent on the glyph and on Review. */
-.thread-list--phone .review-section {
-  padding-block: 0;
-  box-shadow: inset 0 -1px 0 var(--border-color-muted);
-}
-
-.thread-list--phone .review-card {
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-}
-
-.thread-list--phone .review-card__banner {
-  padding-right: 0;
-}
-
-/* Review as a text action the full height of the row: the thumb target is
-   the row's 48px, not a 30px pill. */
-.thread-list--phone .review-card__open {
-  height: 100%;
-  padding-inline: var(--space-md);
-  border-radius: var(--radius-md);
-  background: none;
-  color: var(--text-accent);
-  font-size: var(--font-size-sm);
-}
-
-/* The one triage card in the list, and a quiet one: the collection fill with
-   a hairline, the accent only on the glyph. */
-.review-card {
-  background: var(--bg-stack);
-  box-shadow: inset 0 0 0 1px var(--border-color-muted);
-}
-
-.review-card__toggle {
-  border-radius: var(--radius-md);
-}
-
-.review-card__glyph {
-  color: var(--text-accent);
-}
-
-.review-card__chevron {
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.review-card__chevron--open {
-  transform: rotate(180deg);
-}
-
-/* Touch: the chevron at the far end of the toggle sat a few pixels from
-   Review, so a thumb aimed at one hit the other. It moves beside the count,
-   where it reads as part of the title the whole row toggles, and a clear gap
-   separates the row from Review, whose own hit area is 44px tall. */
-@media (pointer: coarse) {
-  .review-card__banner {
-    gap: var(--space-md);
-  }
-
-  .review-card__chevron {
-    margin-left: 0;
-  }
-}
-
-.review-card__setup {
-  color: var(--text-accent);
-}
-
-.review-card__more {
-  color: var(--text-tertiary);
-  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
-}
-
-.new-sender-actions__allow :deep(svg) {
-  color: var(--text-accent);
-}
-
-.new-sender-actions__block :deep(svg) {
-  color: var(--accent-red-soft);
 }
 
 .mail-list-skeleton {
@@ -1494,14 +1141,7 @@ onBeforeUnmount(() => {
     background: var(--bg-hover);
     color: var(--text-primary);
   }
-
-  .review-card__row:hover {
-    background: var(--bg-stack-hover);
-  }
-
-  .review-card__more:hover {
-    background: var(--bg-stack-hover);
-    color: var(--text-primary);
-  }
 }
 </style>
+
+<style scoped src="./threadListTarget.css"></style>

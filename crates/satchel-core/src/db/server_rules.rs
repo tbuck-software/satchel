@@ -424,6 +424,73 @@ impl<'a> ServerRulesRepository<'a> {
     }
 }
 
+/// `(id, name, email)` of the IMAP accounts, oldest first.
+pub async fn imap_accounts(
+    pool: &SqlitePool,
+) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, COALESCE(label, display_name), email FROM accounts
+         WHERE provider = 'imap' ORDER BY created_at, id",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn account_email(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT email FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// `(id, name, email, provider)` of the Gmail and Outlook accounts, oldest first.
+pub async fn api_accounts(
+    pool: &SqlitePool,
+) -> Result<Vec<(String, String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, COALESCE(label, display_name), email, provider FROM accounts
+         WHERE lower(provider) IN ('gmail', 'outlook') ORDER BY created_at, id",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// The provider of an active account.
+pub async fn active_account_provider(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT provider FROM accounts WHERE id = ? AND is_active = 1")
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Whether the account is a Gmail one.
+pub async fn is_gmail_account(pool: &SqlitePool, account_id: &str) -> Result<bool, sqlx::Error> {
+    let gmail: Option<String> = sqlx::query_scalar(
+        "SELECT provider FROM accounts WHERE id = ? AND lower(provider) = 'gmail'",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(gmail.is_some())
+}
+
+/// Active rules the person chose to run on the server that apply to the account.
+pub async fn opted_in_rule_count(pool: &SqlitePool, account_id: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM rules WHERE run_on_server = 1 AND is_active = 1
+           AND (account_id IS NULL OR account_id = ?)",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

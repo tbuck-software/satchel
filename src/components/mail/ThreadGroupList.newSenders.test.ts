@@ -44,7 +44,7 @@ function mountReview(options: { expanded: boolean; setupComplete?: boolean; coun
       newSendersExpanded: options.expanded,
       bulkBusy: false,
     },
-    global: { stubs: { CardButton: false, AppButton: false } },
+    global: { stubs: { CardButton: false, AppButton: false, ThreadListNewSenders: false } },
   });
 }
 

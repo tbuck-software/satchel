@@ -1226,6 +1226,40 @@ fn next_pending(provider: &str, current: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// Message-ID header of the thread's newest message that has one.
+pub async fn latest_message_id_header<'e, E>(
+    executor: E,
+    thread_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let header: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT message_id_header FROM messages
+         WHERE thread_id = ? AND message_id_header IS NOT NULL
+         ORDER BY date DESC LIMIT 1",
+    )
+    .bind(thread_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(header.flatten())
+}
+
+/// `(id, email)` of the active account `account_id` names, or of every one.
+pub async fn active_account_emails<'e, E>(
+    executor: E,
+    account_id: Option<&str>,
+) -> Result<Vec<(String, String)>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query_as("SELECT id, email FROM accounts WHERE is_active = 1 AND (? IS NULL OR id = ?)")
+        .bind(account_id)
+        .bind(account_id)
+        .fetch_all(executor)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

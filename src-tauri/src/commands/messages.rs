@@ -290,26 +290,10 @@ async fn repair_unparsed_smime_messages(
     if message_ids.is_empty() {
         return Vec::new();
     }
-    let placeholders = vec!["?"; message_ids.len()].join(",");
-    let sql = format!(
-        "SELECT DISTINCT m.id, m.thread_id
-         FROM messages m
-         JOIN attachments a ON a.message_id = m.id
-         WHERE m.id IN ({placeholders})
-           AND m.smime_signed IS NULL
-           AND (m.smime_repair_attempted_at IS NULL OR m.smime_repair_attempted_at < ?)
-           AND LOWER(a.content_type) IN (
-             'application/pkcs7-signature',
-             'application/x-pkcs7-signature'
-           )
-         LIMIT 20"
-    );
-    let mut query = sqlx::query_as::<_, (String, String)>(&sql);
-    for id in message_ids {
-        query = query.bind(id);
-    }
     let retry_before = (Utc::now() - SMIME_REPAIR_RETRY).to_rfc3339();
-    let Ok(candidates) = query.bind(retry_before).fetch_all(pool).await else {
+    let Ok(candidates) =
+        satchel_core::db::smime_repair::repair_candidates(pool, message_ids, &retry_before).await
+    else {
         return Vec::new();
     };
     let claim = SmimeRepairClaim::new(candidates);
@@ -352,12 +336,13 @@ async fn record_smime_repair_attempt(
     reference: &ContentReference,
 ) -> Result<(), String> {
     let mut tx = reference.begin_write(pool).await?;
-    sqlx::query("UPDATE messages SET smime_repair_attempted_at = ? WHERE id = ?")
-        .bind(Utc::now().to_rfc3339())
-        .bind(&reference.message_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
+    satchel_core::db::smime_repair::record_attempt(
+        &mut tx,
+        &reference.message_id,
+        &Utc::now().to_rfc3339(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())
 }
 
@@ -1895,15 +1880,9 @@ async fn persist_decrypted_attachments_in_dir(
         .await
         .map_err(|error| format!("create attachment cache: {error}"))?;
     let now = chrono::Utc::now().to_rfc3339();
-    let cached_paths = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT id, cached_path FROM attachments WHERE message_id = ?",
-    )
-    .bind(message_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .collect::<std::collections::HashMap<_, _>>();
+    let cached_paths = satchel_core::db::decrypted_attachments::cached_paths(pool, message_id)
+        .await
+        .map_err(|e| e.to_string())?;
 
     let mut bindings = Vec::new();
     for attachment in attachments {
@@ -1954,32 +1933,20 @@ async fn persist_decrypted_attachments_in_dir(
         // root signature do not apply to it (`decrypted::is_attachment_id`).
         let publication: Result<(), String> = async {
             let mut tx = reference.begin_write(pool).await?;
-            sqlx::query(
-                "INSERT INTO attachments
-             (id, message_id, filename, content_type, size, content_id, storage_path, is_inline,
-              cached_path, remote_uid, remote_part_id, created_at, listing_rules)
-             VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               filename = excluded.filename,
-               content_type = excluded.content_type,
-               size = excluded.size,
-               content_id = excluded.content_id,
-               is_inline = excluded.is_inline,
-               cached_path = excluded.cached_path,
-               remote_uid = NULL, remote_part_id = NULL, content_base64 = NULL,
-               listing_rules = excluded.listing_rules",
+            satchel_core::db::decrypted_attachments::publish(
+                &mut tx,
+                &satchel_core::db::decrypted_attachments::DecryptedAttachmentRow {
+                    id: &attachment_id,
+                    message_id,
+                    filename: &filename,
+                    content_type: &attachment.content_type,
+                    size: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+                    content_id: attachment.content_id.as_deref(),
+                    is_inline: attachment.is_inline,
+                    cached_path: &path,
+                    created_at: &now,
+                },
             )
-            .bind(&attachment_id)
-            .bind(message_id)
-            .bind(&filename)
-            .bind(&attachment.content_type)
-            .bind(i64::try_from(bytes.len()).unwrap_or(i64::MAX))
-            .bind(attachment.content_id.as_deref())
-            .bind(if attachment.is_inline { 1 } else { 0 })
-            .bind(&path)
-            .bind(&now)
-            .bind(satchel_core::db::signed_attachments::LISTING_RULES)
-            .execute(&mut *tx)
             .await
             .map_err(|error| error.to_string())?;
             tx.commit().await.map_err(|error| error.to_string())
@@ -2097,10 +2064,8 @@ fn mark_encrypted_body(
 }
 
 async fn has_any_private_pgp_key(pool: &SqlitePool) -> bool {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(1) FROM pgp_keys WHERE key_type = 'private'")
-        .fetch_one(pool)
+    satchel_core::db::pgp_keys::has_private_key(pool)
         .await
-        .map(|count| count > 0)
         .unwrap_or(false)
 }
 
@@ -2201,13 +2166,10 @@ pub(crate) async fn resolve_sender(
     account_id: &str,
     from_address: Option<&str>,
 ) -> CommandResult<String> {
-    let primary =
-        sqlx::query_scalar::<_, String>("SELECT email FROM accounts WHERE id = ? LIMIT 1")
-            .bind(account_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(CommandError::unexpected)?
-            .ok_or_else(|| CommandError::new("backend.errors.accountNotFound"))?;
+    let primary = satchel_core::db::accounts::primary_email(pool, account_id)
+        .await
+        .map_err(CommandError::unexpected)?
+        .ok_or_else(|| CommandError::new("backend.errors.accountNotFound"))?;
     let Some(candidate) = from_address
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -2540,16 +2502,13 @@ pub(crate) async fn build_send(
 }
 
 async fn read_undo_send_seconds(pool: &SqlitePool) -> i64 {
-    sqlx::query_scalar::<_, String>(
-        "SELECT value FROM app_settings WHERE key = 'compose.undo_send_seconds'",
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .and_then(|raw| raw.parse::<i64>().ok())
-    .map(|n| n.clamp(0, 60))
-    .unwrap_or(5)
+    satchel_core::db::app_settings::get(pool, "compose.undo_send_seconds")
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .map(|n| n.clamp(0, 60))
+        .unwrap_or(5)
 }
 
 /// Validate new submissions only; due outbox actions execute without this check.
@@ -3471,6 +3430,163 @@ mod tests {
         assert_eq!(gone.key, "backend.errors.accountNotFound");
     }
 
+    /// A database failure reaches the user with its own wording, not a wrapper's.
+    #[tokio::test]
+    async fn an_unreadable_account_row_keeps_the_database_error_detail() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        pool.close().await;
+        let error = super::resolve_sender(&pool, "a", None).await.unwrap_err();
+        assert_eq!(error.key, "backend.errors.unexpected");
+        let detail = error.params["message"].as_str().unwrap().to_lowercase();
+        assert!(detail.contains("closed"), "{detail}");
+        assert!(!detail.contains("persistence"), "{detail}");
+    }
+
+    async fn imap_account_with_message(config: &str) -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        for sql in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'Account', 'me@gmail.com', 'imap', ?, '', '', '')",
+        ] {
+            sqlx::query(sql).bind(config).execute(&pool).await.unwrap();
+        }
+        for sql in [
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at) VALUES ('f', 'a', 'Inbox', 'Inbox', 'inbox', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, created_at, updated_at) VALUES ('m', 'a', 'f', 'bob@bank.example', '[]', '', '', '')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        pool
+    }
+
+    const GMAIL_RESULTS: &[u8] = b"From: bob@bank.example\r\nAuthentication-Results: mx.google.com; dmarc=pass\r\nContent-Type: text/plain\r\n\r\nHello\r\n";
+
+    /// Gmail over IMAP keeps its receiver in the sealed config; reading the
+    /// ciphertext as JSON lost it and cleared the verdicts the repair stored.
+    #[tokio::test]
+    async fn a_repair_reads_the_receiver_from_the_sealed_account_config() {
+        let sealed = crate::commands::accounts::encrypt_account_config(
+            "a",
+            r#"{"host":"imap.gmail.com","port":993}"#,
+        )
+        .unwrap();
+        let pool = imap_account_with_message(&sealed).await;
+        let reference = crate::db::remote_content::ContentReference::load(&pool, "m")
+            .await
+            .unwrap();
+        super::persist_raw_message_metadata(&pool, &reference, GMAIL_RESULTS)
+            .await
+            .unwrap();
+        let verdict: Option<String> =
+            sqlx::query_scalar("SELECT auth_dmarc FROM messages WHERE id = 'm'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(verdict.as_deref(), Some("pass"));
+    }
+
+    /// With no verdict from ingestion and no way to tell which host receives
+    /// the mail, nothing is judged and nothing is stored.
+    #[tokio::test]
+    async fn a_repair_stores_nothing_when_the_receiver_cannot_be_verified() {
+        let pool = imap_account_with_message(r#"{"host":"imap.gmail.com"}"#).await;
+        let reference = crate::db::remote_content::ContentReference::load(&pool, "m")
+            .await
+            .unwrap();
+        let repaired = super::persist_raw_message_metadata(&pool, &reference, GMAIL_RESULTS)
+            .await
+            .unwrap();
+        assert!(!repaired);
+        let (source, size): (Option<Vec<u8>>, Option<i64>) =
+            sqlx::query_as("SELECT original_source, raw_size FROM messages WHERE id = 'm'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((source, size), (None, None));
+    }
+
+    /// Show Source still answers from the cached bytes when the profile key is
+    /// out of reach; only the metadata write is skipped.
+    #[tokio::test]
+    async fn show_source_survives_an_unreadable_account_config() {
+        let pool = imap_account_with_message(r#"{"host":"imap.gmail.com"}"#).await;
+        sqlx::query("UPDATE messages SET original_source = ? WHERE id = 'm'")
+            .bind(GMAIL_RESULTS)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let source = super::message_source_with_pools(&pool, &pool, "m")
+            .await
+            .unwrap();
+        assert_eq!(source.raw_source_status, "loaded");
+        assert_eq!(
+            source.raw_source.as_deref().map(str::as_bytes),
+            Some(GMAIL_RESULTS)
+        );
+        let size: Option<i64> = sqlx::query_scalar("SELECT raw_size FROM messages WHERE id = 'm'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(size, None, "nothing was written");
+    }
+
+    /// A credentials reset can give an account id another host. Mail judged
+    /// while the old host received it keeps that judgement.
+    #[tokio::test]
+    async fn a_changed_account_host_does_not_reopen_a_verdict_from_ingestion() {
+        let sealed = |host: &str| {
+            crate::commands::accounts::encrypt_account_config(
+                "a",
+                &format!(r#"{{"host":"{host}"}}"#),
+            )
+            .unwrap()
+        };
+        let verdict = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT auth_dmarc FROM messages WHERE id = 'm'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+
+        // Verified at Gmail, host since replaced by another server.
+        let pool = imap_account_with_message(&sealed("pop.example.test")).await;
+        sqlx::query("UPDATE messages SET auth_dmarc = 'pass' WHERE id = 'm'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let reference = crate::db::remote_content::ContentReference::load(&pool, "m")
+            .await
+            .unwrap();
+        super::persist_raw_message_metadata(&pool, &reference, GMAIL_RESULTS)
+            .await
+            .unwrap();
+        assert_eq!(verdict(pool).await.as_deref(), Some("pass"));
+
+        // Judged untrusted at a POP3 host, account now points at Gmail.
+        let pool = imap_account_with_message(&sealed("imap.gmail.com")).await;
+        sqlx::query("UPDATE messages SET trust_metadata = '{}' WHERE id = 'm'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let reference = crate::db::remote_content::ContentReference::load(&pool, "m")
+            .await
+            .unwrap();
+        super::persist_raw_message_metadata(&pool, &reference, GMAIL_RESULTS)
+            .await
+            .unwrap();
+        assert_eq!(verdict(pool).await, None);
+    }
+
     #[test]
     fn keeps_both_addresses_of_one_recipient_entry() {
         assert_eq!(
@@ -3664,8 +3780,13 @@ mod tests {
             .unwrap();
         // The stored source stands in for the provider: it has no signature
         // the parser can recover, so every attempt ends without a repair.
+        // An IMAP account's config is sealed, as the repair reads it.
+        sqlx::query("INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'Account', 'me@example.test', 'imap', ?, '', '', '')")
+            .bind(crate::commands::accounts::encrypt_account_config("a", "{}").unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
         for sql in [
-            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'Account', 'me@example.test', 'imap', '{}', '', '', '')",
             "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at) VALUES ('f', 'a', 'Inbox', 'Inbox', 'inbox', '', '')",
             "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, original_source, created_at, updated_at) VALUES ('m', 'a', 'f', 't', 'bob@example.test', '[]', '', CAST('From: bob@example.test' || char(13, 10, 13, 10) || 'Plain' AS BLOB), '', '')",
             "INSERT INTO attachments (id, message_id, filename, content_type, size, created_at) VALUES ('att', 'm', 'smime.p7s', 'application/pkcs7-signature', 1, '')",
@@ -3856,7 +3977,7 @@ mod tests {
         for sql in [
             "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at) VALUES ('a', 'Account', 'me@example.test', 'gmail', '{}', '', '', '')",
             "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at) VALUES ('f', 'a', 'Inbox', 'Inbox', 'inbox', '', '')",
-            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, body_html, auth_dmarc, created_at, updated_at) VALUES ('m', 'a', 'f', 'bob@bank.example', '[]', '', '<p>Stale unsigned HTML</p>', 'pass', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, body_html, created_at, updated_at) VALUES ('m', 'a', 'f', 'bob@bank.example', '[]', '', '<p>Stale unsigned HTML</p>', '', '')",
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
@@ -3890,6 +4011,27 @@ mod tests {
 
         let provider_raw =
             String::from_utf8_lossy(raw).replace("attacker.example", "mx.google.com");
+        // A message the provider vouches for gets its verdict when it has none.
+        sqlx::query("INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, created_at, updated_at) VALUES ('m-provider', 'a', 'f', 'bob@bank.example', '[]', '', '', '')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        super::persist_raw_message_metadata(
+            &pool,
+            &crate::db::remote_content::ContentReference::load(&pool, "m-provider")
+                .await
+                .unwrap(),
+            provider_raw.as_bytes(),
+        )
+        .await
+        .unwrap();
+        let provider_verdict: Option<String> =
+            sqlx::query_scalar("SELECT auth_dmarc FROM messages WHERE id = 'm-provider'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(provider_verdict.as_deref(), Some("pass"));
+        // The first message was judged when it was read; a later source does not reopen it.
         super::persist_raw_message_metadata(
             &pool,
             &crate::db::remote_content::ContentReference::load(&pool, "m")
@@ -3899,12 +4041,12 @@ mod tests {
         )
         .await
         .unwrap();
-        let provider_verdict: Option<String> =
+        let settled: Option<String> =
             sqlx::query_scalar("SELECT auth_dmarc FROM messages WHERE id = 'm'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(provider_verdict.as_deref(), Some("pass"));
+        assert!(settled.is_none());
 
         sqlx::query("INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, created_at, updated_at) VALUES ('m-import-fixture', 'a', 'f', 'bob@bank.example', '[]', '', '', '')")
             .execute(&pool)
@@ -4981,16 +5123,6 @@ pub struct MessageSourceDto {
     pub raw_source_status: String,
 }
 
-#[derive(sqlx::FromRow)]
-struct RemoteMessageSourceTarget {
-    message_id_header: Option<String>,
-    remote_id: Option<String>,
-    account_email: String,
-    provider: String,
-    account_id: String,
-    config: String,
-}
-
 /// Reads on `read_pool`. Only a refresh that must persist rotated OAuth
 /// credentials takes one of the writer's connections.
 pub(crate) async fn fetch_remote_message_source(
@@ -5000,13 +5132,9 @@ pub(crate) async fn fetch_remote_message_source(
 ) -> Result<Option<Vec<u8>>, String> {
     let reference = ContentReference::load(read_pool, message_id).await?;
     reference.validate_cached_read()?;
-    let original_source: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT original_source FROM messages WHERE id = ?")
-            .bind(message_id)
-            .fetch_optional(read_pool)
-            .await
-            .map_err(|error| error.to_string())?
-            .flatten();
+    let original_source = satchel_core::db::messages::original_source(read_pool, message_id)
+        .await
+        .map_err(|error| error.to_string())?;
     if let Some(raw) = original_source.filter(|raw| {
         !raw.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) && raw_header_block(raw).is_some()
     }) {
@@ -5014,18 +5142,10 @@ pub(crate) async fn fetch_remote_message_source(
         reference.ensure_current(&mut tx).await?;
         return Ok(Some(raw));
     }
-    let target = sqlx::query_as::<_, RemoteMessageSourceTarget>(
-        "SELECT m.message_id_header, m.remote_id,
-                a.email AS account_email, a.provider, a.id AS account_id, a.config
-         FROM messages m
-         JOIN accounts a ON a.id = m.account_id
-         WHERE m.id = ? LIMIT 1",
-    )
-    .bind(message_id)
-    .fetch_optional(read_pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .ok_or_else(|| "message not found".to_string())?;
+    let target = satchel_core::db::messages::remote_source_target(read_pool, message_id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "message not found".to_string())?;
     let Some(remote_id) = target.remote_id.filter(|value| !value.trim().is_empty()) else {
         return Ok(None);
     };
@@ -5099,6 +5219,22 @@ fn raw_header_block(raw: &[u8]) -> Option<String> {
         .filter(|headers| !headers.trim().is_empty())
 }
 
+/// The host a non-OAuth account receives mail on, read from its sealed
+/// config. An unreadable config is an error, never an empty host: the caller
+/// then stores nothing instead of judging headers against a guess.
+fn receiver_host(account_id: &str, provider: &str, sealed_config: &str) -> Result<String, String> {
+    let config = satchel_core::accounts::decrypt_account_config(account_id, sealed_config)?;
+    let config: serde_json::Value = serde_json::from_str(&config)
+        .map_err(|_| "backend.errors.accountConfigurationInvalid".to_string())?;
+    Ok(config
+        .get(provider)
+        .and_then(|value| value.get("host"))
+        .or_else(|| config.get("host"))
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string())
+}
+
 async fn persist_raw_message_metadata(
     pool: &SqlitePool,
     reference: &ContentReference,
@@ -5108,20 +5244,46 @@ async fn persist_raw_message_metadata(
     let headers = raw_header_block(raw);
     let mut parsed = parse_raw_message_body(raw);
     let mut tx = reference.begin_write(pool).await?;
-    let (provider, config): (String, String) = sqlx::query_as("SELECT a.provider, a.config FROM accounts a JOIN messages m ON m.account_id = a.id WHERE m.id = ?").bind(message_id).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
-    let config: serde_json::Value = serde_json::from_str(&config).unwrap_or_default();
-    // Assigning a local import to an account does not establish a receiving boundary.
-    let receiver = if message_id.starts_with("m-import-") {
-        ""
-    } else if matches!(provider.as_str(), "gmail" | "outlook") {
-        provider.as_str()
+    let stored = satchel_core::db::messages::stored_authentication(&mut tx, message_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    // A verdict settled at ingestion stands: the account's host may have
+    // changed since (a credentials reset reuses the id), and judging old
+    // headers against it would verify or strip mail it never covered.
+    let verdict = if stored.settled() {
+        Some((stored.auth_spf, stored.auth_dkim, stored.auth_dmarc))
     } else {
-        config
-            .get(&provider)
-            .and_then(|value| value.get("host"))
-            .or_else(|| config.get("host"))
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
+        let (account_id, provider, sealed_config) =
+            satchel_core::db::messages::account_of_message(&mut tx, message_id)
+                .await
+                .map_err(|error| error.to_string())?;
+        // Assigning a local import to an account does not establish a receiving boundary.
+        let receiver = if message_id.starts_with("m-import-") {
+            Ok(String::new())
+        } else if matches!(provider.as_str(), "gmail" | "outlook") {
+            Ok(provider.clone())
+        } else {
+            receiver_host(&account_id, &provider, &sealed_config)
+        };
+        match receiver {
+            Ok(receiver) => Some(
+                headers
+                    .as_deref()
+                    .and_then(|value| parse_header_value(value, "Authentication-Results"))
+                    .map(|value| {
+                        crate::providers::traits::trusted_authentication_results(&value, &receiver)
+                    })
+                    .unwrap_or((None, None, None)),
+            ),
+            Err(error) => {
+                tracing::warn!(%message_id, %error, "source metadata not stored: receiver unverifiable");
+                None
+            }
+        }
+    };
+    // Nothing to judge the headers against: leave the row as it is.
+    let Some((auth_spf, auth_dkim, auth_dmarc)) = verdict else {
+        return Ok(false);
     };
     let repaired_smime = parsed.smime_signed.is_some();
     // The rows an older parse listed beside what is now a root signature are
@@ -5132,54 +5294,33 @@ async fn persist_raw_message_metadata(
         .or(parsed.smime_signed.as_deref())
         .filter(|_| parsed.trust.root_crypto)
         .map(satchel_core::db::signed_attachments::LegacyRows::from_bundle);
-    let (auth_spf, auth_dkim, auth_dmarc) = headers
-        .as_deref()
-        .and_then(|value| parse_header_value(value, "Authentication-Results"))
-        .map(|value| crate::providers::traits::trusted_authentication_results(&value, receiver))
-        .unwrap_or((None, None, None));
     parsed.trust.auth_verified = auth_spf.is_some() || auth_dkim.is_some() || auth_dmarc.is_some();
     let raw_size = i64::try_from(raw.len()).unwrap_or(i64::MAX);
 
-    sqlx::query(
-        "UPDATE messages
-         SET original_source = ?,
-             raw_headers = COALESCE(?, raw_headers),
-             list_id = COALESCE(?, list_id),
-             raw_size = ?,
-             smime_encrypted = ?,
-             smime_signed = ?,
-             pgp_signed = ?,
-             trust_metadata = ?,
-             body_text = CASE WHEN ? THEN ? ELSE body_text END,
-             body_html = CASE WHEN ? THEN ? ELSE body_html END,
-             auth_spf = ?,
-             auth_dkim = ?,
-             auth_dmarc = ?,
-             updated_at = ?
-         WHERE id = ?",
+    let trust_metadata = serde_json::to_string(&parsed.trust).map_err(|err| err.to_string())?;
+    satchel_core::db::messages::store_raw_metadata(
+        &mut tx,
+        message_id,
+        &satchel_core::db::messages::RawMetadata {
+            original_source: raw,
+            raw_headers: headers.as_deref(),
+            list_id: headers
+                .as_deref()
+                .and_then(crate::providers::traits::list_id_from_headers),
+            raw_size,
+            smime_encrypted: parsed.smime_encrypted.as_deref(),
+            smime_signed: parsed.smime_signed.as_deref(),
+            pgp_signed: parsed.pgp_signed.as_deref(),
+            trust_metadata: &trust_metadata,
+            replace_body: parsed.trust.root_crypto,
+            body_text: parsed.text.as_deref(),
+            body_html: parsed.html.as_deref(),
+            auth_spf: auth_spf.as_deref(),
+            auth_dkim: auth_dkim.as_deref(),
+            auth_dmarc: auth_dmarc.as_deref(),
+            now: &Utc::now().to_rfc3339(),
+        },
     )
-    .bind(raw)
-    .bind(&headers)
-    .bind(
-        headers
-            .as_deref()
-            .and_then(crate::providers::traits::list_id_from_headers),
-    )
-    .bind(raw_size)
-    .bind(parsed.smime_encrypted)
-    .bind(parsed.smime_signed)
-    .bind(parsed.pgp_signed)
-    .bind(serde_json::to_string(&parsed.trust).map_err(|err| err.to_string())?)
-    .bind(parsed.trust.root_crypto)
-    .bind(parsed.text)
-    .bind(parsed.trust.root_crypto)
-    .bind(parsed.html)
-    .bind(auth_spf)
-    .bind(auth_dkim)
-    .bind(auth_dmarc)
-    .bind(Utc::now().to_rfc3339())
-    .bind(message_id)
-    .execute(&mut *tx)
     .await
     .map_err(|err| err.to_string())?;
     if let Some(legacy_rows) = legacy_rows {
@@ -5202,21 +5343,27 @@ pub async fn get_message_source(
     write_pool: tauri::State<'_, SqlitePool>,
     message_id: String,
 ) -> CommandResult<MessageSourceDto> {
-    let reference = ContentReference::load(pool.inner().as_ref(), &message_id).await?;
+    message_source_with_pools(pool.inner().as_ref(), write_pool.inner(), &message_id).await
+}
+
+async fn message_source_with_pools(
+    read: &SqlitePool,
+    write: &SqlitePool,
+    message_id: &str,
+) -> CommandResult<MessageSourceDto> {
+    let reference = ContentReference::load(read, message_id).await?;
     reference.validate_cached_read()?;
-    let source = MessageReadRepository::new(pool.inner().as_ref())
-        .get_message_source(&message_id)
+    let source = MessageReadRepository::new(read)
+        .get_message_source(message_id)
         .await
         .map_err(CommandError::from)?;
 
     let (raw_source, fetched_headers, fetched_size, raw_source_status) =
-        match fetch_remote_message_source(pool.inner().as_ref(), write_pool.inner(), &message_id)
-            .await
-        {
+        match fetch_remote_message_source(read, write, message_id).await {
             Ok(Some(raw)) => {
                 let headers = raw_header_block(&raw);
                 let size = i64::try_from(raw.len()).unwrap_or(i64::MAX);
-                persist_raw_message_metadata(write_pool.inner(), &reference, &raw)
+                persist_raw_message_metadata(write, &reference, &raw)
                     .await
                     .map_err(CommandError::from)?;
                 (
@@ -5241,12 +5388,7 @@ pub async fn get_message_source(
             }
         };
 
-    let mut tx = pool
-        .inner()
-        .as_ref()
-        .begin()
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut tx = read.begin().await.map_err(|e| e.to_string())?;
     reference.ensure_current(&mut tx).await?;
     Ok(MessageSourceDto {
         message_id: source.message_id,

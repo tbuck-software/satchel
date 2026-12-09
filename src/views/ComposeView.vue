@@ -22,20 +22,21 @@ import { bodyHtmlWithInlineImages, useMessagesStore } from '@/stores/messages';
 import { useSettingsStore } from '@/stores/settings';
 import { useTemplatesStore } from '@/stores/templates';
 import { useThreadsStore } from '@/stores/threads';
-import RecipientChips from '@/components/mail/RecipientChips.vue';
 import AttachmentDropZone from '@/components/mail/AttachmentDropZone.vue';
 import TemplatePicker from '@/components/mail/TemplatePicker.vue';
 import RichTextEditor from '@/components/mail/RichTextEditor.vue';
 import ComposerSignature from '@/components/mail/ComposerSignature.vue';
 import ComposerThreadContext from '@/components/mail/ComposerThreadContext.vue';
-import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
-import SegmentedControl from '@/components/ui/SegmentedControl.vue';
-import AppBanner from '@/components/ui/AppBanner.vue';
+import ComposerAddressing from '@/components/mail/ComposerAddressing.vue';
+import ComposerAfterSend from '@/components/mail/ComposerAfterSend.vue';
+import ComposerSendControls from '@/components/mail/ComposerSendControls.vue';
+import ComposerStatusLines from '@/components/mail/ComposerStatusLines.vue';
+import ComposerNotices from '@/components/mail/ComposerNotices.vue';
+import ComposerOptionsPanel from '@/components/mail/ComposerOptionsPanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
-import SplitButton from '@/components/ui/SplitButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { CalendarCheck, CalendarClock, ChevronDown, Ellipsis, FileText, Paperclip, Save, Send, Trash2, X } from 'lucide';
+import { CalendarCheck, Ellipsis, FileText, Paperclip, X } from 'lucide';
 import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, isComposerHistoryIntro } from '@/utils/composerHistory';
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
@@ -45,10 +46,7 @@ import {
   useComposerDraftPersistence,
   type ComposerStatus,
 } from '@/composables/useComposerDraftPersistence';
-import {
-  useComposerCrypto,
-  type ComposerCryptoMethod,
-} from '@/composables/useComposerCrypto';
+import { useComposerCrypto } from '@/composables/useComposerCrypto';
 import { useComposerInlineAttachments, type ComposerInlineAttachmentEditor } from '@/composables/useComposerInlineAttachments';
 import { useThreadEmlDrop } from '@/composables/useThreadEmlDrop';
 import { useRecipientDrop } from '@/composables/useRecipientDrop';
@@ -215,7 +213,7 @@ const priority = ref<'high' | 'normal' | 'low'>('normal');
 const plainTextCompose = ref(settings.composePlainText);
 const richEditorRef = ref<InstanceType<typeof RichTextEditor> | null>(null);
 const signatureRef = ref<InstanceType<typeof ComposerSignature> | null>(null);
-const moreSettingsRef = ref<HTMLDetailsElement | null>(null);
+const moreSettingsRef = ref<InstanceType<typeof ComposerOptionsPanel> | null>(null);
 const historyEditorRef = ref<InstanceType<typeof RichTextEditor> | null>(null);
 /**
  * Finding the quote parses the whole body, so it is looked for once typing
@@ -253,8 +251,7 @@ async function removeQuotedHistory() {
   await nextTick();
   quotedHistory.settle();
 }
-const toFieldRef = ref<InstanceType<typeof RecipientChips> | null>(null);
-const ccFieldRef = ref<InstanceType<typeof RecipientChips> | null>(null);
+const addressingRef = ref<InstanceType<typeof ComposerAddressing> | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 useComposerCaretFollow(scrollRef, () => isPhone.value);
 
@@ -266,14 +263,7 @@ useComposerCaretFollow(scrollRef, () => isPhone.value);
  * under the user's focus.
  */
 const phoneFoldOpen = ref(false);
-const phoneFoldRef = ref<HTMLElement | null>(null);
 const phoneFoldClosed = computed(() => isPhone.value && !phoneFoldOpen.value);
-
-function openPhoneFold() {
-  phoneFoldRef.value?.removeAttribute('inert');
-  ccFieldRef.value?.focus();
-  phoneFoldOpen.value = true;
-}
 
 /**
  * Where a fresh composer starts typing.
@@ -322,7 +312,7 @@ function recipientSummary(tokens: readonly string[]): string {
 
 function openAddressing() {
   addressingOpen.value = true;
-  void nextTick(() => toFieldRef.value?.focus());
+  void nextTick(() => addressingRef.value?.focusTo());
 }
 const attachmentZoneRef = ref<InstanceType<typeof AttachmentDropZone> | null>(null);
 const attachTitle = computed(() => (attachments.value.length > 0
@@ -340,7 +330,7 @@ function measureOptionsSpace() {
   const more = moreSettingsRef.value;
   if (!section || !footer || !more) return;
   const footerRect = footer.getBoundingClientRect();
-  const anchorLeft = isPhone.value ? footerRect.left : more.getBoundingClientRect().left;
+  const anchorLeft = isPhone.value ? footerRect.left : more.getBoundingClientRect()?.left ?? footerRect.left;
   optionsSpace.value = {
     height: Math.max(0, footerRect.top - section.getBoundingClientRect().top),
     width: Math.max(0, footerRect.right - anchorLeft),
@@ -1025,7 +1015,7 @@ onMounted(async () => {
   }
   offerLocalBackup();
   if (props.embedded && startsInRecipients.value && to.value.length === 0) {
-    toFieldRef.value?.focus();
+    addressingRef.value?.focusTo();
   }
   await installStandaloneCloseGuard();
 });
@@ -1515,12 +1505,12 @@ const signatureName = computed(() =>
 );
 
 function openAvailabilityFromPanel() {
-  if (moreSettingsRef.value) moreSettingsRef.value.open = false;
+  moreSettingsRef.value?.close();
   showAvailability.value = true;
 }
 
 function openSignatureMenu() {
-  if (moreSettingsRef.value) moreSettingsRef.value.open = false;
+  moreSettingsRef.value?.close();
   signatureRef.value?.openMenu();
 }
 
@@ -1567,192 +1557,63 @@ defineExpose({
       <h2>{{ addressingFolded ? subject || defaultComposerTitle() : defaultComposerTitle() }}</h2>
     </header>
 
-    <div v-if="popoutUndo || popoutNotice" class="compose-after-send">
-      <AppBanner
-        v-if="popoutUndo"
-        tone="info"
-        :title="$t('compose.afterSend.sendingIn', { seconds: undoSecondsLeft }, undoSecondsLeft)"
-        :detail="$t('compose.afterSend.undoHint')"
-      >
-        <template #actions>
-          <AppButton size="sm" variant="primary" :disabled="undoing" @click="undoFromPopout">{{ $t('app.mail.undo') }}</AppButton>
-          <AppButton size="sm" variant="ghost" :disabled="undoing" @click="closePopout">{{ $t('common.close') }}</AppButton>
-        </template>
-      </AppBanner>
-      <AppBanner v-else tone="warning" :title="popoutNotice ?? ''">
-        <template #actions>
-          <AppButton size="sm" variant="soft" @click="closePopout">{{ $t('common.close') }}</AppButton>
-        </template>
-      </AppBanner>
-    </div>
+    <ComposerAfterSend
+      v-if="popoutUndo || popoutNotice"
+      :undo-seconds-left="popoutUndo ? undoSecondsLeft : null"
+      :notice="popoutNotice"
+      :undoing="undoing"
+      @undo="undoFromPopout"
+      @close="closePopout"
+    />
 
     <template v-else>
-    <div v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice" class="compose-notices">
-      <AppBanner
-        v-if="missingBackupSenderNotice"
-        tone="warning"
-        :title="missingBackupSenderNotice"
-        :detail="$t('compose.backup.chooseSender')"
-      />
-      <AppBanner
-        v-if="saveError"
-        tone="danger"
-        :title="saveError.kind === 'conflict' ? $t('compose.unsaved.conflictTitle') : $t('compose.unsaved.title')"
-        :detail="saveError.message"
-      >
-        <template #actions>
-          <template v-if="saveError.kind === 'conflict'">
-            <AppButton size="sm" variant="soft" :disabled="retryingSave" @click="saveConflictAsNewDraft">{{ $t('compose.unsaved.saveAsNew') }}</AppButton>
-            <AppButton size="sm" variant="ghost" :disabled="retryingSave" @click="leaveComposer">{{ $t('compose.unsaved.discardMine') }}</AppButton>
-          </template>
-          <AppButton v-else size="sm" variant="soft" :disabled="retryingSave" @click="retrySave">{{ $t('common.retry') }}</AppButton>
-        </template>
-      </AppBanner>
-      <AppBanner
-        v-if="failedSetupParts.length > 0"
-        tone="warning"
-        :title="$t('compose.setup.failed')"
-        :detail="setupErrorDetail"
-      >
-        <template #actions>
-          <AppButton size="sm" variant="soft" :disabled="retryingSetup" @click="retrySetup">{{ $t('common.retry') }}</AppButton>
-        </template>
-      </AppBanner>
-      <AppBanner
-        v-if="backupOffer"
-        tone="info"
-        :title="backupOfferTitle"
-        :detail="$t('compose.backup.detail')"
-      >
-        <template #actions>
-          <AppButton size="sm" variant="primary" @click="restoreBackup">{{ $t('compose.backup.restore') }}</AppButton>
-          <AppButton size="sm" variant="ghost" @click="dismissBackup">{{ $t('common.discard') }}</AppButton>
-        </template>
-      </AppBanner>
-    </div>
+    <ComposerNotices
+      v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice"
+      :missing-sender-notice="missingBackupSenderNotice"
+      :save-error="saveError"
+      :retrying-save="retryingSave"
+      :setup-failed="failedSetupParts.length > 0"
+      :setup-error-detail="setupErrorDetail"
+      :retrying-setup="retryingSetup"
+      :backup-offer="Boolean(backupOffer)"
+      :backup-offer-title="backupOfferTitle"
+      @save-as-new="saveConflictAsNewDraft"
+      @discard-mine="leaveComposer"
+      @retry-save="retrySave"
+      @retry-setup="retrySetup"
+      @restore-backup="restoreBackup"
+      @dismiss-backup="dismissBackup"
+    />
 
     <!-- On the phone the fields and the body scroll as one column; on the
          desktop this wrapper is display: contents and changes nothing. -->
     <div ref="scrollRef" class="compose-scroll" data-testid="compose-scroll">
-    <AppButton
-      v-if="addressingFolded"
-      variant="ghost"
-      class="compose-addressing"
-      :title="$t('compose.recipients.editAddressing')"
-      data-testid="compose-addressing"
-      @click="openAddressing"
-    >
-      <span class="compose-addressing__label">{{ $t('common.to') }}:</span>
-      <span class="compose-addressing__names">{{ recipientSummary(to) }}</span>
-      <template v-if="cc.length > 0">
-        <span class="compose-addressing__label">{{ $t('common.cc') }}:</span>
-        <span class="compose-addressing__names">{{ recipientSummary(cc) }}</span>
-      </template>
-    </AppButton>
-
-    <div v-if="!addressingFolded" class="row recipient-row">
-      <label class="label" :for="toFieldId">{{ $t('common.to') }}</label>
-      <RecipientChips
-        ref="toFieldRef"
-        v-model="to"
-        :input-id="toFieldId"
-        :label="$t('common.to')"
-        :placeholder="$t('compose.recipients.toPlaceholder')"
-        field="to"
-        :composer-id="composerDragId"
-        :drop-ready="recipientDrop.dragActive.value"
-        :drop-fallback="recipientDrop.overBody.value"
-        class="field"
-        @submit="send"
-        @move-from="removeRecipients"
-      />
-      <AppButton v-if="!isPhone" size="sm" variant="ghost" class="cc-link"
-        :aria-expanded="showCcBcc"
-        :title="showCcBcc ? $t('compose.recipients.collapseCcBcc') : $t('compose.recipients.showCcBcc')"
-        @click="showCcBcc = !showCcBcc"
-      >
-        {{ $t('compose.recipients.ccBcc') }}
-        <AppIcon :icon="ChevronDown" :class="{ 'cc-link-icon--open': showCcBcc }" />
-      </AppButton>
-    </div>
-
-    <AppButton
-      v-if="phoneFoldClosed"
-      variant="ghost"
-      class="compose-fold-summary"
-      :aria-expanded="false"
-      data-testid="compose-fold-summary"
-      @click="openPhoneFold"
-    >
-      <!-- One line, so the name reads "Cc/Bcc, From: address". -->
-      <span class="label">{{ $t('compose.recipients.ccBccFrom') }}</span> <span class="compose-fold-from">{{ fromAddress }}</span>
-      <!-- Says the row opens; as bare text it read like a caption. -->
-      <AppIcon :icon="ChevronDown" class="compose-fold-chevron" />
-    </AppButton>
-
-    <div
-      v-if="isPhone || (showCcBcc && !addressingFolded)"
-      ref="phoneFoldRef"
-      :class="['compose-fold', { 'compose-fold--closed': phoneFoldClosed }]"
-      :inert="phoneFoldClosed || undefined"
-      data-testid="compose-fold"
-    >
-      <div class="row">
-        <label class="label" :for="ccFieldId">{{ $t('common.cc') }}</label>
-        <RecipientChips
-          ref="ccFieldRef"
-          v-model="cc"
-          :input-id="ccFieldId"
-          :label="$t('common.cc')"
-          :placeholder="$t('compose.recipients.ccPlaceholder')"
-          field="cc"
-          :composer-id="composerDragId"
-          :drop-ready="recipientDrop.dragActive.value"
-          class="field"
-          @submit="send"
-          @move-from="removeRecipients"
-        />
-      </div>
-      <div class="row">
-        <label class="label" :for="bccFieldId">{{ $t('common.bcc') }}</label>
-        <RecipientChips
-          v-model="bcc"
-          :input-id="bccFieldId"
-          :label="$t('common.bcc')"
-          :placeholder="$t('compose.recipients.bccPlaceholder')"
-          field="bcc"
-          :composer-id="composerDragId"
-          :drop-ready="recipientDrop.dragActive.value"
-          class="field"
-          @submit="send"
-          @move-from="removeRecipients"
-        />
-      </div>
-      <div v-if="isPhone" class="row sender-row">
-        <label class="label" :for="senderFieldId">{{ $t('common.from') }}</label>
-        <ComposerSenderField
-          :id="senderFieldId"
-          :choices="identityChoices"
-          :value="currentIdentityKey"
-          :needs-selection="missingBackupSender !== null"
-          :disabled="sending"
-          @change="onIdentitySelected"
-        />
-      </div>
-    </div>
-
-    <div v-if="!addressingFolded" class="row subject-row">
-      <label class="label" :for="subjectFieldId">{{ $t('common.subject') }}</label>
-      <input
-        :id="subjectFieldId"
-        v-model="subject"
-        class="compose-subject"
-        :aria-label="$t('common.subject')"
-        :placeholder="$t('compose.subject.placeholder')"
-        @keydown.meta.enter.prevent="send"
-        @keydown.ctrl.enter.prevent="send"
-      />
-    </div>
+    <ComposerAddressing
+      ref="addressingRef"
+      v-model:to="to"
+      v-model:cc="cc"
+      v-model:bcc="bcc"
+      v-model:show-cc-bcc="showCcBcc"
+      v-model:subject="subject"
+      :folded="addressingFolded"
+      :is-phone="isPhone"
+      :phone-fold-closed="phoneFoldClosed"
+      :from-address="fromAddress"
+      :summarize="recipientSummary"
+      :ids="{ to: toFieldId, cc: ccFieldId, bcc: bccFieldId, sender: senderFieldId, subject: subjectFieldId }"
+      :composer-drag-id="composerDragId"
+      :drop-ready="recipientDrop.dragActive.value"
+      :drop-fallback="recipientDrop.overBody.value"
+      :identity-choices="identityChoices"
+      :current-identity-key="currentIdentityKey"
+      :needs-sender-selection="missingBackupSender !== null"
+      :sending="sending"
+      @send="send"
+      @open-addressing="openAddressing"
+      @open-phone-fold="phoneFoldOpen = true"
+      @remove-recipients="removeRecipients"
+      @identity-selected="onIdentitySelected"
+    />
 
     <!-- Under the subject, where they are in view as the composer opens: at
          the end of the column they sat below the quoted history, out of sight
@@ -1885,28 +1746,15 @@ defineExpose({
         '--compose-options-width': optionsSpace.width + 'px',
       } : undefined"
     >
-      <p v-if="offline && !status" class="status status--warning" role="status">{{ $t('compose.status.offline') }}</p>
-      <div v-if="status" class="status-block">
-        <p
-          class="status"
-          :class="`status--${status.tone}`"
-          :role="status.tone === 'error' ? 'alert' : 'status'"
-        >{{ status.text }}</p>
-        <details v-if="status.raw" class="status-details">
-          <summary>{{ $t('compose.status.technical') }}</summary>
-          <pre>{{ status.raw }}</pre>
-        </details>
-      </div>
-      <p v-if="scheduledFor" class="schedule-info">
-        {{ $t('compose.schedule.scheduled', { time: formatScheduled(scheduledFor) }) }}
-        <AppButton size="sm" variant="ghost" @click="scheduledFor = null"><template #icon><AppIcon :icon="X" /></template>{{ $t('compose.schedule.remove') }}</AppButton>
-        <br>
-        {{ $t('compose.schedule.keepRunning') }}
-      </p>
-      <p v-if="followUpAt" class="schedule-info">
-        {{ $t('compose.schedule.followUp', { time: formatScheduled(followUpAt) }) }}
-        <AppButton size="sm" variant="ghost" @click="followUpAt = null"><template #icon><AppIcon :icon="X" /></template>{{ $t('compose.schedule.remove') }}</AppButton>
-      </p>
+      <ComposerStatusLines
+        :offline="offline"
+        :status="status"
+        :scheduled-for="scheduledFor"
+        :follow-up-at="followUpAt"
+        :format="formatScheduled"
+        @clear-schedule="scheduledFor = null"
+        @clear-follow-up="followUpAt = null"
+      />
       <div class="footer-actions">
         <!-- The attachment label folds away when the composer is narrow. -->
         <AppButton variant="ghost" class="tool-button" :title="attachTitle" :aria-label="attachTitle" @click="attachmentZoneRef?.openPicker()">
@@ -1920,153 +1768,54 @@ defineExpose({
         <IconButton size="lg" v-if="supportsBackend && !isPhone" :title="$t('availability.insert.button')" :aria-label="$t('availability.insert.button')" :disabled="sending" data-testid="compose-insert-availability" @click="showAvailability = true">
           <AppIcon :icon="CalendarCheck" size="lg" />
         </IconButton>
-        <details ref="moreSettingsRef" class="more-settings" @toggle="measureOptionsSpace">
-          <summary class="more-summary" :title="$t('compose.toolbar.more')" :aria-label="$t('compose.toolbar.more')">
-            <AppIcon :icon="Ellipsis" size="lg" /><span v-if="advancedActive" class="tool-dot" aria-hidden="true" />
-          </summary>
-          <div class="advanced-panel">
-            <div v-if="isPhone && supportsBackend && availableSignatures.length > 0" class="panel-row">
-              <span class="panel-label">{{ $t('compose.signature.title') }}</span>
-              <AppButton
-                variant="ghost"
-                class="panel-signature"
-                aria-haspopup="menu"
-                :disabled="sending"
-                :title="$t('compose.signature.switch')"
-                data-testid="compose-signature-choice"
-                @click="openSignatureMenu"
-              >
-                <span class="panel-signature-name">{{ signatureName }}</span>
-                <AppIcon :icon="ChevronDown" size="sm" />
-              </AppButton>
-            </div>
-            <!-- A phone gets the words, not just an icon in the dock. -->
-            <div v-if="isPhone && supportsBackend" class="panel-row">
-              <AppButton
-                variant="ghost"
-                class="panel-signature"
-                :disabled="sending"
-                data-testid="compose-insert-availability-panel"
-                @click="openAvailabilityFromPanel"
-              >
-                <template #icon><AppIcon :icon="CalendarCheck" /></template>
-                {{ $t('availability.insert.button') }}
-              </AppButton>
-            </div>
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.priority') }}</span>
-              <SegmentedControl
-                :options="priorityOptions"
-                :model-value="priority"
-                :aria-label="$t('compose.options.priorityAriaLabel')"
-                @update:model-value="priority = $event as 'high' | 'normal' | 'low'"
-              />
-            </div>
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.format') }}</span>
-              <label class="panel-check">
-                <input v-model="plainTextCompose" type="checkbox" />
-                {{ $t('compose.options.plainText') }}
-              </label>
-            </div>
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.followUp') }}</span>
-              <div class="panel-field">
-                <input
-                  v-model.lazy="followUpLocal"
-                  class="follow-input"
-                  type="datetime-local" step="60"
-                  :aria-label="$t('compose.options.followUpAriaLabel')"
-                />
-                <small class="panel-note">{{ $t('compose.options.followUpNote') }}</small>
-              </div>
-            </div>
-            <div class="panel-sep" role="separator" />
-            <div class="panel-row">
-              <span class="panel-label">{{ $t('compose.options.security') }}</span>
-              <SegmentedControl
-                :options="cryptoOptions"
-                :model-value="cryptoMethod"
-                :aria-label="$t('compose.options.securityAriaLabel')"
-                @update:model-value="cryptoMethod = $event as ComposerCryptoMethod"
-              />
-            </div>
-            <div v-if="cryptoMethod !== 'none'" class="panel-row">
-              <span class="panel-label" aria-hidden="true" />
-              <div class="panel-field">
-                <label class="panel-check">
-                  <input v-model="cryptoSign" type="checkbox" :disabled="!canSignSelected && !cryptoSign" />
-                  {{ $t('compose.crypto.sign') }}
-                </label>
-                <label class="panel-check">
-                  <input v-model="cryptoEncrypt" type="checkbox" :disabled="!canEncryptSelected" />
-                  {{ $t('compose.crypto.encrypt') }}
-                </label>
-                <small v-if="cryptoHint" class="panel-note">{{ cryptoHint }}</small>
-              </div>
-            </div>
-            <template v-if="draftId">
-              <div class="panel-sep" role="separator" />
-              <AppButton size="sm" variant="danger"
-                :disabled="sending || discarding"
-                @click="discardDraft()"
-              >
-                <template #icon><AppIcon :icon="Trash2" /></template>
-                {{ $t('compose.discardDraft') }}
-              </AppButton>
-            </template>
-          </div>
-        </details>
-        <span class="footer-spacer" />
-        <!-- From sits with Send: it is the last thing checked before sending,
-             and a row of its own above To cost the answer a line. -->
-        <ComposerSenderField
-          v-if="!isPhone"
-          :id="senderFieldId"
-          class="footer-sender"
-          :choices="identityChoices"
-          :value="currentIdentityKey"
-          :needs-selection="missingBackupSender !== null"
-          :disabled="sending"
-          @change="onIdentitySelected"
+        <ComposerOptionsPanel
+          ref="moreSettingsRef"
+          v-model:priority="priority"
+          v-model:plain-text="plainTextCompose"
+          v-model:follow-up="followUpLocal"
+          v-model:crypto-method="cryptoMethod"
+          v-model:crypto-sign="cryptoSign"
+          v-model:crypto-encrypt="cryptoEncrypt"
+          :active="advancedActive"
+          :is-phone="isPhone"
+          :supports-backend="supportsBackend"
+          :has-signatures="availableSignatures.length > 0"
+          :signature-name="signatureName"
+          :sending="sending"
+          :discarding="discarding"
+          :has-draft="Boolean(draftId)"
+          :priority-options="priorityOptions"
+          :crypto-options="cryptoOptions"
+          :can-sign-selected="canSignSelected"
+          :can-encrypt-selected="canEncryptSelected"
+          :crypto-hint="cryptoHint"
+          @toggle="measureOptionsSpace"
+          @open-signature-menu="openSignatureMenu"
+          @open-availability="openAvailabilityFromPanel"
+          @discard="discardDraft()"
         />
-        <AppButton
-          v-if="!props.embedded && supportsBackend"
-          variant="ghost"
-          :disabled="sending || discarding"
-          @click="persistDraft({})"
-        >
-          <template #icon><AppIcon :icon="Save" /></template>
-          {{ $t('common.save') }}
-        </AppButton>
-        <!-- A disabled button gets no hover of its own; the wrapper carries the tooltip. -->
-        <span class="send-wrap" :title="sendBlockedHint ?? undefined" data-testid="compose-send-wrap">
-          <SplitButton
-            :secondary-label="$t('compose.sendLater.title')"
-            :expanded="showSendLater"
-            popup="menu"
-            :title="sendBlockedHint ?? (sending ? $t('compose.sending') : scheduledFor ? $t('compose.schedule.submit') : $t('compose.send'))"
-            :shortcut="canSend ? sendShortcut : null"
-            :disabled="!canSend"
-            :secondary-disabled="!canSend && sendBlocker?.reason !== 'invalidSchedule'"
-            :description-id="sendBlockedHint ? sendHintId : undefined"
-            @click="send"
-            @open="openSendLater"
-          >
-            <template #icon>
-              <AppIcon v-if="scheduledFor" :icon="CalendarClock" />
-              <AppIcon v-else :icon="Send" />
-            </template>
-            {{
-              sending
-                ? $t('compose.sending')
-                : scheduledFor
-                ? $t('compose.schedule.submit')
-                : $t('compose.send')
-            }}
-          </SplitButton>
-          <span v-if="sendBlockedHint" :id="sendHintId" class="sr-only">{{ sendBlockedHint }}</span>
-        </span>
+        <ComposerSendControls
+          :is-phone="isPhone"
+          :embedded="props.embedded"
+          :supports-backend="supportsBackend"
+          :sending="sending"
+          :discarding="discarding"
+          :sender-field-id="senderFieldId"
+          :identity-choices="identityChoices"
+          :current-identity-key="currentIdentityKey"
+          :needs-sender-selection="missingBackupSender !== null"
+          :can-send="canSend"
+          :secondary-disabled="!canSend && sendBlocker?.reason !== 'invalidSchedule'"
+          :send-blocked-hint="sendBlockedHint"
+          :send-hint-id="sendHintId"
+          :shortcut="sendShortcut"
+          :send-later-open="showSendLater"
+          :scheduled-for="scheduledFor"
+          @identity-selected="onIdentitySelected"
+          @save="persistDraft({})"
+          @send="send"
+          @open-send-later="openSendLater"
+        />
       </div>
     </footer>
 
@@ -2130,7 +1879,7 @@ defineExpose({
    subject's row draws where typing goes — accent rule and label, as for To —
    so a ring on the field itself stacked a square box on that rule. */
 .plain-editor,
-.compose--phone .compose-subject {
+.compose--phone :deep(.compose-subject) {
   outline: none;
 }
 
@@ -2168,29 +1917,6 @@ h2 {
   color: var(--text-primary);
 }
 
-.row {
-  display: grid;
-  grid-template-columns: 80px 1fr;
-  gap: 12px;
-  align-items: center;
-}
-
-.label {
-  font-size: var(--font-size-xs);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-.field {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex: 1;
-}
-
-input,
-select,
 textarea {
   width: 100%;
   border: 1px solid var(--border-color);
@@ -2202,8 +1928,6 @@ textarea {
   font-family: inherit;
 }
 
-input:focus,
-select:focus,
 textarea:focus {
   border-color: var(--accent-primary);
 }
@@ -2225,56 +1949,6 @@ textarea:focus {
   border-top: 1px solid var(--border-color-muted);
 }
 
-.status-block {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--space-2xs);
-}
-
-.status {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
-}
-
-/* Info and success keep the neutral line — a closing window is the success
-   signal. Only the two outcomes the user has to act on carry a colour, and
-   they use the soft accents: saturated body text vibrates on a grey pane. */
-.status--warning {
-  color: var(--accent-amber-soft);
-}
-
-.status--error {
-  color: var(--accent-red-soft);
-  font-weight: var(--weight-semibold);
-}
-
-.status-details {
-  font-size: var(--font-size-xs);
-  color: var(--text-tertiary);
-}
-
-.status-details summary {
-  cursor: pointer;
-}
-
-.status-details pre {
-  margin: var(--space-2xs) 0 0;
-  padding: var(--space-sm);
-  border-radius: var(--radius-sm);
-  background: var(--bg-raised);
-  font-family: var(--font-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.schedule-info {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-accent);
-}
-
 .footer-actions {
   display: flex;
   gap: 8px;
@@ -2283,45 +1957,6 @@ textarea:focus {
   justify-content: flex-end;
 }
 
-
-/* Banners sit in the composer's flow, inset like the fields below them. */
-.compose-notices,
-.compose-after-send {
-  flex: none;
-  display: grid;
-  /* An auto track grows to the banner's longest line and pushes its actions
-     past the composer's edge, out of reach. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-xs);
-  margin-bottom: var(--space-sm);
-}
-
-.compose-notices :deep(.banner),
-.compose-after-send :deep(.banner) {
-  border: var(--border-muted);
-  border-radius: var(--radius-sm);
-}
-
-/* The detail says what is at stake; cut off with an ellipsis it says nothing. */
-.compose-notices :deep(.banner__detail) {
-  white-space: normal;
-}
-
-/* Too narrow for copy and actions side by side, the actions take a row of
-   their own instead of squeezing the title to a word or two per line. */
-.compose-notices :deep(.banner) {
-  flex-wrap: wrap;
-}
-
-.compose-notices :deep(.banner__copy) {
-  flex: 1 1 22rem;
-}
-
-.compose-notices :deep(.banner__actions) {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-left: auto;
-}
 
 /* Composer window layout */
 .compose {
@@ -2382,116 +2017,6 @@ textarea:focus {
   font-weight: 600;
   pointer-events: none;
 }
-
-.compose-subject {
-  width: 100%;
-  min-width: 0;
-  min-height: 36px;
-  padding: var(--space-sm) 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-size-lg);
-  font-weight: var(--weight-semibold);
-}
-
-.compose-subject::placeholder { color: var(--text-tertiary); font-weight: var(--weight-regular); }
-.compose-subject:focus { border-color: var(--border-color-muted); box-shadow: none; }
-/* A long inherited subject ends in an ellipsis instead of being cut at the edge. */
-.compose-subject:not(:focus) { text-overflow: ellipsis; }
-
-.compose .row {
-  flex: none;
-  grid-template-columns: var(--compose-label-w) minmax(0, 1fr);
-  min-height: 44px;
-  gap: var(--space-sm);
-  padding: var(--space-xs) 0;
-  border-bottom: 1px solid var(--border-color);
-}
-
-/* The folded addressing of a reply: one line, the names in the accent, the
-   whole line the way into the fields. */
-.compose .compose-addressing {
-  flex: none;
-  justify-content: flex-start;
-  gap: var(--space-xs);
-  min-width: 0;
-  max-width: 100%;
-  margin-inline: calc(-1 * var(--space-xs));
-  padding-inline: var(--space-xs);
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-regular);
-}
-
-.compose-addressing__label {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-.compose-addressing__names {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-accent);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.compose-addressing__names + .compose-addressing__label {
-  margin-inline-start: var(--space-sm);
-}
-
-/* From beside Send: quiet, and giving way before the tools do. */
-.compose .footer-sender {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 15rem;
-  margin-inline-end: var(--space-xs);
-}
-
-.compose .footer-sender :deep(.sender-select) {
-  min-height: 32px;
-  padding-block: 0;
-  color: var(--text-secondary);
-  text-align: right;
-  text-align-last: right;
-}
-
-/* Where typing goes: the focused field's rule and label take the accent. */
-.compose .row:focus-within {
-  border-bottom-color: var(--accent-primary);
-}
-
-.compose .row:focus-within .label {
-  color: var(--text-accent);
-}
-
-.compose .recipient-row {
-  grid-template-columns: var(--compose-label-w) minmax(0, 1fr) auto;
-}
-
-.compose .label {
-  align-self: center;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-medium);
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.compose .cc-link {
-  align-self: center;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 5px 3px;
-  color: var(--text-secondary);
-}
-
-.compose .cc-link:hover { color: var(--text-primary); }
-
-.compose .cc-link svg { transition: transform var(--duration-normal) var(--ease-out); }
-.compose .cc-link .cc-link-icon--open { transform: rotate(180deg); }
 
 .compose :deep(.chips) {
   min-height: 31px;
@@ -2668,152 +2193,7 @@ textarea:focus {
    touch, like the template button (IconButton) beside them already does. */
 @media (pointer: coarse) {
   .tool-button { min-width: var(--touch-target); min-height: var(--touch-target); }
-  .compose .more-summary { width: var(--touch-target); height: var(--touch-target); }
 }
-
-.more-summary {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  flex: none;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.more-summary:hover { background: var(--bg-hover); color: var(--text-primary); }
-
-.more-settings {
-  position: relative;
-  flex: none;
-}
-
-.more-settings > summary { list-style: none; letter-spacing: 1px; }
-.more-settings > summary::-webkit-details-marker { display: none; }
-
-.advanced-panel {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 10px);
-  z-index: 40;
-  width: min(380px, var(--compose-options-width, calc(100vw - 60px)));
-  max-block-size: max(0px, calc(var(--compose-options-height, 50dvh) - 2 * var(--space-sm)));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-overlay);
-  box-shadow: var(--shadow-lg);
-}
-
-.panel-row {
-  display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-  min-height: 30px;
-}
-
-.panel-label {
-  color: var(--text-tertiary);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-semibold);
-}
-
-.panel-field {
-  display: grid;
-  gap: 7px;
-  justify-items: start;
-}
-
-.panel-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-primary);
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-}
-
-.panel-check:has(input:disabled) {
-  color: var(--text-tertiary);
-  cursor: not-allowed;
-}
-
-.panel-check input {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent-primary);
-}
-
-.panel-note {
-  color: var(--text-tertiary);
-  font-size: var(--font-size-xs);
-  line-height: 1.45;
-}
-
-.panel-signature {
-  justify-self: start;
-  max-width: 100%;
-  min-height: 44px;
-  padding-inline: 0;
-}
-
-.panel-signature-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.panel-sep {
-  height: 1px;
-  margin: 2px 0;
-  background: var(--border-color-muted);
-}
-
-.follow-input {
-  width: 200px;
-  padding: 7px 9px;
-  font-size: var(--font-size-sm);
-}
-
-.more-summary {
-  position: relative;
-}
-
-.tool-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full, 999px);
-  background: var(--accent-primary);
-}
-
-
-.footer-spacer { flex: 1; }
-
-.send-wrap { display: inline-flex; }
-
-.send-wrap :deep(.split-button button:disabled) {
-  opacity: 1;
-  background: color-mix(in srgb, var(--accent-primary) 75%, var(--bg-raised));
-  color: var(--text-on-accent);
-}
-
-
-.compose .status,
-.compose .schedule-info { font-size: var(--font-size-xs); }
 
 /* Fields, body and attachments share one column between the notices and the
    footer, which scrolls as a whole when they do not fit. Pinned fields over
@@ -2837,10 +2217,6 @@ textarea:focus {
   flex: 1 1 auto;
 }
 
-.compose-fold {
-  display: contents;
-}
-
 /* Phone: fields and body scroll as one column between the navigation bar and
    the docked toolbar, so the text being written gets the whole height. */
 .compose--phone .compose-scroll {
@@ -2856,44 +2232,9 @@ textarea:focus {
   margin-inline: calc(-1 * var(--space-md));
 }
 
-.compose--phone .compose-fold {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-}
-
-/* Folded, not hidden: the Cc field has to take focus inside the tap. */
-.compose--phone .compose-fold--closed {
-  height: 0;
-  overflow: hidden;
-}
-
-/* The ⋯ panel hangs from the toolbar's left edge, not from the ⋯ button,
-   which would push it off the right edge of the screen. */
+/* The options panel hangs from the toolbar's left edge, not from its button. */
 .compose--phone .footer {
   position: relative;
-}
-
-.compose--phone .more-settings {
-  position: static;
-}
-
-.compose--phone .advanced-panel {
-  bottom: calc(100% + var(--space-sm));
-  width: min(380px, 100%);
-}
-
-.compose--phone .panel-field {
-  min-width: 0;
-}
-
-.compose--phone .follow-input {
-  width: min(200px, 100%);
-  min-width: 0;
-}
-
-.compose--phone .recipient-row {
-  grid-template-columns: var(--compose-label-w) minmax(0, 1fr);
 }
 
 /* The body is part of the column now: it grows with its text instead of
@@ -2934,57 +2275,8 @@ textarea:focus {
   min-height: calc(3em * var(--leading-editable));
 }
 
-.compose .compose-fold-summary {
-  flex: none;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  justify-content: start;
-  align-items: center;
-  gap: var(--space-xs);
-  width: 100%;
-  min-height: 44px;
-  padding: var(--space-xs) 0;
-  border-bottom: 1px solid var(--border-color);
-  border-radius: 0;
-  color: var(--text-secondary);
-  font-weight: var(--weight-regular);
-  text-align: left;
-}
-
-.compose .compose-fold-summary:hover {
-  background: transparent;
-}
-
-.compose-fold-chevron {
-  color: var(--text-tertiary);
-}
-
-.compose-fold-from {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @media (max-width: 620px) {
   .compose { padding: var(--space-3-5) var(--space-3-5) var(--space-2-5); }
-  /* The recipient suggestions span the whole row, label column included, so
-     the row below is covered whole instead of cut off mid-word. */
-  .compose .row:has(:deep(.chips-wrap)) { position: relative; }
-  .compose .row :deep(.chips-wrap) { position: static; }
-  /* As in iOS Mail, the suggestions own the column below the To row: the
-     fields under them are covered whole, not left peeking out beneath. */
-  .compose .row :deep(.suggestions) {
-    box-shadow: 0 0 0 100vmax var(--bg-surface);
-    clip-path: inset(0 -100vmax -100vmax -100vmax);
-    /* A list in the column, not a card on it: with the column covered, its
-       frame and the chosen row's outline drew two boxes around one name. */
-    padding-inline: 0;
-    border-color: transparent;
-  }
-  .compose .row :deep(.suggestions button.active) { box-shadow: none; }
   /* A phone has no width to spare for an empty label column. */
   .compose .body { padding-left: 0; }
   .compose .compose-attachments { margin-left: 0; }
