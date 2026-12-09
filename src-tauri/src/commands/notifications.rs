@@ -70,7 +70,7 @@
 //! dedupe. The burst limit is the only rate limit, and every notifiable
 //! message still gets its own row.
 
-use satchel_core::db::notification_outbox::{self as outbox, DismissalRule};
+use satchel_core::db::notification_outbox::{self as outbox, DismissalReason};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::AppHandle;
@@ -729,103 +729,36 @@ pub async fn show_mail_notification(
     }
 }
 
-/// Evaluated in order; the first match owns the row, so the most specific
-/// reason wins. Every later rule only sees rows still `pending`.
-const DISMISSAL_RULES: &[DismissalRule<'static>] = &[
-    DismissalRule {
-        code: reason::FILTER_MESSAGE_GONE,
-        detail: "notification_outbox.message_id",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                WHERE m.id = notification_outbox.message_id)",
-    },
-    DismissalRule {
-        code: reason::FILTER_ACCOUNT_INACTIVE,
-        detail: "(SELECT m.account_id FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                JOIN accounts a ON a.id = m.account_id
-                                WHERE m.id = notification_outbox.message_id
-                                  AND a.is_active = 1)",
-    },
-    DismissalRule {
-        code: reason::FILTER_NOT_INBOX,
-        detail: "(SELECT COALESCE(NULLIF(f.folder_type, ''), f.full_path, m.folder_id)
-                  FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "NOT EXISTS (SELECT 1 FROM messages m
-                                JOIN folders f ON f.id = m.folder_id
-                                WHERE m.id = notification_outbox.message_id
-                                  AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')",
-    },
-    DismissalRule {
-        code: reason::FILTER_OWN_SENT,
-        detail: "(SELECT CASE WHEN COALESCE(m.is_sent, 0) <> 0 THEN 'is_sent' ELSE 'is_draft' END
-                  FROM messages m WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM messages m
-                            WHERE m.id = notification_outbox.message_id
-                              AND (COALESCE(m.is_sent, 0) <> 0 OR COALESCE(m.is_draft, 0) <> 0))",
-    },
-    DismissalRule {
-        code: reason::FILTER_ALREADY_READ,
-        detail: "(SELECT m.from_address FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM messages m
-                            WHERE m.id = notification_outbox.message_id
-                              AND COALESCE(m.is_read, 0) <> 0)",
-    },
-    DismissalRule {
-        code: reason::FILTER_MUTED_THREAD,
-        detail: "(SELECT m.thread_id FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM messages m
-                            JOIN threads t ON t.id = m.thread_id
-                            WHERE m.id = notification_outbox.message_id
-                              AND COALESCE(t.is_muted, 0) <> 0)",
-    },
-    DismissalRule {
-        code: reason::FILTER_MUTED_SENDER,
-        detail: "(SELECT m.from_address FROM messages m
-                  WHERE m.id = notification_outbox.message_id)",
-        predicate: "EXISTS (
-                      SELECT 1 FROM messages m
-                      JOIN blocked_senders b
-                        ON (b.account_id IS NULL OR b.account_id = m.account_id)
-                       AND (
-                         (b.pattern_type = 'address'
-                          AND LOWER(TRIM(b.pattern)) = LOWER(TRIM(m.from_address)))
-                         OR
-                         (b.pattern_type = 'domain'
-                          AND INSTR(TRIM(m.from_address), '@') > 0
-                          AND LOWER(LTRIM(LTRIM(TRIM(b.pattern), '*'), '@')) =
-                              LOWER(SUBSTR(TRIM(m.from_address),
-                                           INSTR(TRIM(m.from_address), '@') + 1)))
-                       )
-                      WHERE m.id = notification_outbox.message_id)",
-    },
-    DismissalRule {
-        code: reason::FILTER_SPAM_MOVED,
-        detail: "(SELECT printf('%.3f', v.score) FROM spam_verdicts v
-                  WHERE v.message_id = notification_outbox.message_id)",
-        predicate: "EXISTS (SELECT 1 FROM spam_verdicts v
-                            WHERE v.message_id = notification_outbox.message_id
-                              AND v.moved_at IS NOT NULL)",
-    },
-];
+/// The reason code written to the row for each way a banner is dropped.
+fn dismissal_code(kind: DismissalReason) -> &'static str {
+    match kind {
+        DismissalReason::AccountResting => reason::FILTER_ACCOUNT_RESTING,
+        DismissalReason::MessageGone => reason::FILTER_MESSAGE_GONE,
+        DismissalReason::AccountInactive => reason::FILTER_ACCOUNT_INACTIVE,
+        DismissalReason::NotInbox => reason::FILTER_NOT_INBOX,
+        DismissalReason::OwnSent => reason::FILTER_OWN_SENT,
+        DismissalReason::AlreadyRead => reason::FILTER_ALREADY_READ,
+        DismissalReason::MutedThread => reason::FILTER_MUTED_THREAD,
+        DismissalReason::MutedSender => reason::FILTER_MUTED_SENDER,
+        DismissalReason::SpamMoved => reason::FILTER_SPAM_MOVED,
+    }
+}
 
-/// Dismiss every still-pending row the rule matches, recording its reason.
+/// Dismiss every still-pending row the reason matches, recording its reason.
 async fn dismiss_with_reason(
     pool: &SqlitePool,
     now: &str,
     message_id: Option<&str>,
-    rule: &DismissalRule<'_>,
+    dismissal: DismissalReason,
 ) -> Result<u64, String> {
-    let affected = outbox::dismiss_with_rule(pool, now, message_id, rule)
+    let code = dismissal_code(dismissal);
+    let affected = outbox::dismiss(pool, now, message_id, dismissal, code)
         .await
-        .map_err(|error| format!("dismiss notification intents ({}): {error}", rule.code))?;
+        .map_err(|error| format!("dismiss notification intents ({code}): {error}"))?;
     if affected > 0 {
         tracing::debug!(
             target: "notify",
-            reason = rule.code,
+            reason = code,
             dismissed = affected,
             "mail notifications suppressed"
         );
@@ -991,15 +924,8 @@ async fn claim_mail_notifications(
         );
     }
 
-    let visibility = DismissalRule {
-        code: reason::FILTER_ACCOUNT_RESTING,
-        detail: "(SELECT account_id FROM messages WHERE id = notification_outbox.message_id)",
-        predicate: &format!("EXISTS (SELECT 1 FROM messages m WHERE m.id = notification_outbox.message_id AND NOT ({}))", crate::db::account_visibility::visible_account_sql("m.account_id")),
-    };
-    dismiss_with_reason(pool, &now, message_id, &visibility).await?;
-
-    for rule in DISMISSAL_RULES {
-        dismiss_with_reason(pool, &now, message_id, rule).await?;
+    for dismissal in DismissalReason::IN_ORDER {
+        dismiss_with_reason(pool, &now, message_id, dismissal).await?;
     }
 
     let skip_before = match cutoff {

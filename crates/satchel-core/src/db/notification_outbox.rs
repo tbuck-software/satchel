@@ -18,43 +18,148 @@ pub type ClaimedRow = (
     Option<String>,
 );
 
-/// One reason a pending row stops being worth a banner.
-///
-/// `detail` and `predicate` are SQL fragments evaluated per row, and must be
-/// constants of the program, never user input. Keeping the detail in SQL is
-/// what makes the Diagnose entry name the folder or the sender that decided
-/// the case instead of repeating the reason code.
-pub struct DismissalRule<'a> {
-    pub code: &'static str,
-    pub detail: &'static str,
-    pub predicate: &'a str,
+/// One reason a pending row stops being worth a banner. The SQL that decides
+/// each case lives here, so no caller hands the repository a fragment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DismissalReason {
+    /// The account is resting under its visibility schedule.
+    AccountResting,
+    MessageGone,
+    AccountInactive,
+    NotInbox,
+    OwnSent,
+    AlreadyRead,
+    MutedThread,
+    MutedSender,
+    SpamMoved,
 }
 
-/// Dismiss every pending row the rule matches (all of them, or one message's),
-/// writing `code: detail` as the reason. Rows affected.
-pub async fn dismiss_with_rule<'e, E>(
+impl DismissalReason {
+    /// In the order they apply: the first match owns the row, so the most
+    /// specific reason wins.
+    pub const IN_ORDER: [Self; 9] = [
+        Self::AccountResting,
+        Self::MessageGone,
+        Self::AccountInactive,
+        Self::NotInbox,
+        Self::OwnSent,
+        Self::AlreadyRead,
+        Self::MutedThread,
+        Self::MutedSender,
+        Self::SpamMoved,
+    ];
+
+    /// `(detail, predicate)`: both are evaluated per row. The detail is what
+    /// makes the Diagnose entry name the folder or sender that decided the
+    /// case instead of repeating the reason code.
+    fn sql(self) -> (&'static str, String) {
+        match self {
+            Self::AccountResting => (
+                "(SELECT account_id FROM messages WHERE id = notification_outbox.message_id)",
+                format!(
+                    "EXISTS (SELECT 1 FROM messages m WHERE m.id = notification_outbox.message_id AND NOT ({}))",
+                    crate::db::account_visibility::visible_account_sql("m.account_id")
+                ),
+            ),
+            Self::MessageGone => (
+                "notification_outbox.message_id",
+                "NOT EXISTS (SELECT 1 FROM messages m
+                                WHERE m.id = notification_outbox.message_id)".to_string(),
+            ),
+            Self::AccountInactive => (
+                "(SELECT m.account_id FROM messages m
+                  WHERE m.id = notification_outbox.message_id)",
+                "NOT EXISTS (SELECT 1 FROM messages m
+                                JOIN accounts a ON a.id = m.account_id
+                                WHERE m.id = notification_outbox.message_id
+                                  AND a.is_active = 1)".to_string(),
+            ),
+            Self::NotInbox => (
+                "(SELECT COALESCE(NULLIF(f.folder_type, ''), f.full_path, m.folder_id)
+                  FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
+                  WHERE m.id = notification_outbox.message_id)",
+                "NOT EXISTS (SELECT 1 FROM messages m
+                                JOIN folders f ON f.id = m.folder_id
+                                WHERE m.id = notification_outbox.message_id
+                                  AND LOWER(COALESCE(f.folder_type, '')) = 'inbox')".to_string(),
+            ),
+            Self::OwnSent => (
+                "(SELECT CASE WHEN COALESCE(m.is_sent, 0) <> 0 THEN 'is_sent' ELSE 'is_draft' END
+                  FROM messages m WHERE m.id = notification_outbox.message_id)",
+                "EXISTS (SELECT 1 FROM messages m
+                            WHERE m.id = notification_outbox.message_id
+                              AND (COALESCE(m.is_sent, 0) <> 0 OR COALESCE(m.is_draft, 0) <> 0))".to_string(),
+            ),
+            Self::AlreadyRead => (
+                "(SELECT m.from_address FROM messages m
+                  WHERE m.id = notification_outbox.message_id)",
+                "EXISTS (SELECT 1 FROM messages m
+                            WHERE m.id = notification_outbox.message_id
+                              AND COALESCE(m.is_read, 0) <> 0)".to_string(),
+            ),
+            Self::MutedThread => (
+                "(SELECT m.thread_id FROM messages m
+                  WHERE m.id = notification_outbox.message_id)",
+                "EXISTS (SELECT 1 FROM messages m
+                            JOIN threads t ON t.id = m.thread_id
+                            WHERE m.id = notification_outbox.message_id
+                              AND COALESCE(t.is_muted, 0) <> 0)".to_string(),
+            ),
+            Self::MutedSender => (
+                "(SELECT m.from_address FROM messages m
+                  WHERE m.id = notification_outbox.message_id)",
+                "EXISTS (
+                      SELECT 1 FROM messages m
+                      JOIN blocked_senders b
+                        ON (b.account_id IS NULL OR b.account_id = m.account_id)
+                       AND (
+                         (b.pattern_type = 'address'
+                          AND LOWER(TRIM(b.pattern)) = LOWER(TRIM(m.from_address)))
+                         OR
+                         (b.pattern_type = 'domain'
+                          AND INSTR(TRIM(m.from_address), '@') > 0
+                          AND LOWER(LTRIM(LTRIM(TRIM(b.pattern), '*'), '@')) =
+                              LOWER(SUBSTR(TRIM(m.from_address),
+                                           INSTR(TRIM(m.from_address), '@') + 1)))
+                       )
+                      WHERE m.id = notification_outbox.message_id)".to_string(),
+            ),
+            Self::SpamMoved => (
+                "(SELECT printf('%.3f', v.score) FROM spam_verdicts v
+                  WHERE v.message_id = notification_outbox.message_id)",
+                "EXISTS (SELECT 1 FROM spam_verdicts v
+                            WHERE v.message_id = notification_outbox.message_id
+                              AND v.moved_at IS NOT NULL)".to_string(),
+            ),
+        }
+    }
+}
+
+/// Dismiss every pending row `reason` matches (all of them, or one message's),
+/// writing `code: detail` as the note. Rows affected.
+pub async fn dismiss<'e, E>(
     executor: E,
     now: &str,
     message_id: Option<&str>,
-    rule: &DismissalRule<'_>,
+    reason: DismissalReason,
+    code: &str,
 ) -> Result<u64, sqlx::Error>
 where
     E: Executor<'e, Database = Sqlite>,
 {
+    let (detail, predicate) = reason.sql();
     let sql = format!(
         "UPDATE notification_outbox
          SET state = 'dismissed', dispatch_token = NULL, dispatch_at = NULL,
              delivered_at = ?,
-             last_error = '{code}: ' || COALESCE({detail}, '?')
+             last_error = ? || ': ' || COALESCE({detail}, '?')
          WHERE state = 'pending'
            AND (? IS NULL OR message_id = ?)
-           AND ({predicate})",
-        code = rule.code,
-        detail = rule.detail,
-        predicate = rule.predicate,
+           AND ({predicate})"
     );
     Ok(sqlx::query(&sql)
         .bind(now)
+        .bind(code)
         .bind(message_id)
         .bind(message_id)
         .execute(executor)
@@ -374,4 +479,107 @@ where
     .execute(executor)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::*;
+
+    async fn pool_with_two_pending_rows() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        crate::db::init(&pool).await.expect("migrations");
+        for statement in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('acc', 'Me', 'me@example.test', 'imap', '{}', '', '2026-01-01', '2026-01-01')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('inbox', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', '2026-01-01', '2026-01-01')",
+            "INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, board_column, created_at, updated_at)
+             VALUES ('th', 'acc', 'Hi', '2026-06-01', 'inbox', 'inbox', '2026-01-01', '2026-01-01')",
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, remote_id, is_read, from_address, to_addresses, date, created_at, updated_at)
+             VALUES ('read', 'acc', 'inbox', 'th', '1', 1, 'a@b.c', '[]', '2026-06-01', '2026-01-01', '2026-01-01'),
+                    ('unread', 'acc', 'inbox', 'th', '2', 0, 'd@e.f', '[]', '2026-06-01', '2026-01-01', '2026-01-01')",
+            "INSERT OR REPLACE INTO notification_outbox (message_id, state, created_at)
+             VALUES ('read', 'pending', '2026-06-01'), ('unread', 'pending', '2026-06-01')",
+        ] {
+            sqlx::query(statement).execute(&pool).await.expect("seed");
+        }
+        pool
+    }
+
+    async fn note(pool: &sqlx::SqlitePool, id: &str) -> (String, Option<String>) {
+        sqlx::query_as("SELECT state, last_error FROM notification_outbox WHERE message_id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reason_dismisses_only_the_rows_it_matches_and_names_the_case() {
+        let pool = pool_with_two_pending_rows().await;
+        let affected = dismiss(
+            &pool,
+            "2026-07-01",
+            None,
+            DismissalReason::AlreadyRead,
+            "filter_already_read",
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 1);
+        assert_eq!(
+            note(&pool, "read").await,
+            (
+                "dismissed".to_string(),
+                Some("filter_already_read: a@b.c".to_string())
+            )
+        );
+        assert_eq!(note(&pool, "unread").await.0, "pending");
+    }
+
+    #[tokio::test]
+    async fn a_reason_that_matches_nothing_leaves_every_row_pending() {
+        let pool = pool_with_two_pending_rows().await;
+        for reason in [
+            DismissalReason::MessageGone,
+            DismissalReason::AccountInactive,
+            DismissalReason::NotInbox,
+            DismissalReason::OwnSent,
+            DismissalReason::MutedThread,
+            DismissalReason::MutedSender,
+            DismissalReason::SpamMoved,
+            DismissalReason::AccountResting,
+        ] {
+            let affected = dismiss(&pool, "2026-07-01", None, reason, "code")
+                .await
+                .unwrap();
+            assert_eq!(affected, 0, "{reason:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_scope_keeps_the_other_rows() {
+        let pool = pool_with_two_pending_rows().await;
+        sqlx::query("UPDATE messages SET is_read = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let affected = dismiss(
+            &pool,
+            "2026-07-01",
+            Some("unread"),
+            DismissalReason::AlreadyRead,
+            "filter_already_read",
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 1);
+        assert_eq!(note(&pool, "read").await.0, "pending");
+    }
 }
