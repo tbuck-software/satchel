@@ -816,15 +816,9 @@ pub async fn set_account_sent_copy_mode(
 pub async fn get_account_visibility(
     pool: tauri::State<'_, crate::db::ReadPool>,
 ) -> CommandResult<Vec<AccountVisibilityStatus>> {
-    let rows = sqlx::query_as::<_, (String, Option<String>, bool, String)>(&format!(
-        "SELECT a.id, s.value, {}, date('now', 'localtime') FROM accounts a
-         LEFT JOIN app_settings s ON s.key = 'account.visibility.' || a.id
-         WHERE a.is_active = 1",
-        crate::db::account_visibility::visible_account_sql("a.id")
-    ))
-    .fetch_all(pool.inner().as_ref())
-    .await
-    .map_err(CommandError::unexpected)?;
+    let rows = satchel_core::db::account_visibility::statuses(pool.inner().as_ref())
+        .await
+        .map_err(CommandError::unexpected)?;
     Ok(rows
         .into_iter()
         .map(
@@ -850,19 +844,19 @@ pub async fn set_account_visibility(
     if !policy.valid() {
         return Err(CommandError::new("backend.errors.accountVisibilityInvalid"));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
-        .bind(&account_id)
-        .fetch_one(pool.inner())
+    let exists = satchel_core::db::account_visibility::account_exists(pool.inner(), &account_id)
         .await
         .map_err(CommandError::unexpected)?;
     if !exists {
         return Err(CommandError::new("backend.errors.accountNotFound"));
     }
-    sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
-        .bind(format!("{}{}", crate::db::account_visibility::KEY_PREFIX, account_id))
-        .bind(serde_json::to_string(&policy).map_err(CommandError::unexpected)?)
-        .execute(pool.inner()).await.map_err(CommandError::unexpected)?;
+    satchel_core::db::account_visibility::store_policy(
+        pool.inner(),
+        &account_id,
+        &serde_json::to_string(&policy).map_err(CommandError::unexpected)?,
+    )
+    .await
+    .map_err(CommandError::unexpected)?;
     crate::commands::tray::refresh_account_visibility(&app, pool.inner()).await;
     Ok(())
 }
