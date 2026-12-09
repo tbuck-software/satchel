@@ -1,33 +1,19 @@
 //! Source scan: Tauri commands hold no SQL (ADR 0003, backlog P1-023).
 //!
 //! Persistence belongs in `satchel-core` repositories (`crates/satchel-core/src/db`);
-//! a command validates, calls them and shapes the reply. The commands that still
-//! hold `sqlx::query*` calls are listed below with their count. The list may only
-//! shrink: a new call in a listed file, or in any other file, fails the scan, and
-//! so does a count that is higher than it needs to be (lower the number, or drop
-//! the entry once the file is clean). Test-only items do not count; code after
-//! a test module does. Tokens count, not text: a string literal that mentions
+//! a command validates, calls them and shapes the reply. No command file may
+//! hold a `sqlx::query*` call. Test-only items do not count; code after a test
+//! module does. Tokens count, not text: a string literal that mentions
 //! `sqlx::query` does not, while `use sqlx::{query_scalar}` with a bare
 //! `query_scalar(`, a renamed `QueryBuilder` or `sqlx` do. A file named
 //! `tests.rs` or `*_tests.rs` is skipped only where its parent declares it
 //! under `cfg(test)`.
-//!
-//! Shape mirrors `src/architecture/designSystem.test.ts`: exact match, no stale
-//! entry, and a total budget that only falls.
 
 mod common;
 
 use common::{declared_test_only, sql_call_sites};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// `sqlx::query*` calls outside test modules, per command file (path relative
-/// to `src/commands`).
-const KNOWN: &[(&str, usize)] = &[("backup.rs", 20)];
-
-/// The most `sqlx::query*` calls the commands may hold in total. Lower it with
-/// every file that shrinks; never raise it.
-const BUDGET: usize = 20;
 
 fn commands_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/commands")
@@ -85,52 +71,17 @@ fn counted() -> BTreeMap<String, usize> {
 }
 
 #[test]
-fn commands_hold_no_new_sql() {
-    let known: BTreeMap<&str, usize> = KNOWN.iter().copied().collect();
-    let mut problems = Vec::new();
-    for (file, count) in counted() {
-        match known.get(file.as_str()) {
-            None => problems.push(format!(
+fn commands_hold_no_sql() {
+    let problems: Vec<String> = counted()
+        .into_iter()
+        .map(|(file, count)| {
+            format!(
                 "{file}: {count} sqlx::query call(s) in a command file. Move them into a \
                  satchel-core repository (crates/satchel-core/src/db)."
-            )),
-            Some(&allowed) if count > allowed => problems.push(format!(
-                "{file}: {count} sqlx::query calls, budget {allowed}. Put the new query in a \
-                 satchel-core repository instead."
-            )),
-            Some(&allowed) if count < allowed => problems.push(format!(
-                "{file}: down to {count} (budget {allowed}). Lower the entry in KNOWN, and BUDGET \
-                 with it."
-            )),
-            Some(_) => {}
-        }
-    }
-    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
-}
-
-#[test]
-fn known_list_has_no_stale_entries() {
-    let counts = counted();
-    let stale: Vec<&str> = KNOWN
-        .iter()
-        .map(|(file, _)| *file)
-        .filter(|file| !counts.contains_key(*file))
+            )
+        })
         .collect();
-    assert!(
-        stale.is_empty(),
-        "no sqlx::query left in {stale:?}: drop the entry from KNOWN"
-    );
-}
-
-#[test]
-fn total_budget_only_shrinks() {
-    let known_total: usize = KNOWN.iter().map(|(_, count)| count).sum();
-    assert_eq!(
-        known_total, BUDGET,
-        "BUDGET must equal the sum of KNOWN ({known_total})"
-    );
-    let total: usize = counted().values().sum();
-    assert_eq!(total, BUDGET, "commands hold {total} sqlx::query calls");
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
 #[test]

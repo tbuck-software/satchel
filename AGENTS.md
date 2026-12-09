@@ -225,9 +225,9 @@ im App-Crate lautet der Pfad `"../crates/satchel-core/src/db/migrations"`.
 - Remote-Mutationen **vor** lokalen Moves einreihen. IMAP-UIDs gelten pro
   Ordner; wer erst lokal verschiebt, löst die falschen Nachrichten auf.
 - Kein SQL in `src-tauri/src/commands/` (ADR 0003): Abfragen gehören in ein
-  Repository unter `crates/satchel-core/src/db/`. Die Rest-Bestände je Datei
-  stehen in `KNOWN` in `src-tauri/tests/sql_in_commands.rs`, mit Gesamtbudget;
-  die Liste darf nur schrumpfen. Ein neues `sqlx::query*` in einem Command ist rot.
+  Repository unter `crates/satchel-core/src/db/`. Es gibt keine Restbestände und
+  keine Ausnahmeliste mehr: Jedes `sqlx::query*` in einem Command ist rot
+  (`src-tauri/tests/sql_in_commands.rs`).
   Der Scan überspringt nur `cfg(test)`-Items (Code hinter einem Testmodul zählt)
   und erkennt auch importierte Formen (`use sqlx::{query_scalar}`, Makros,
   umbenannte `sqlx`/`QueryBuilder`); Text in Stringliteralen zählt nicht. Eine

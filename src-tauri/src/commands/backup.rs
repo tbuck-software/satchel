@@ -1,6 +1,5 @@
 use base64::Engine as _;
 use serde::Serialize;
-use sqlx::Row;
 use sqlx::SqlitePool;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,6 +8,10 @@ use tauri::{Emitter, Manager};
 use zeroize::Zeroizing;
 
 use crate::commands::error::{CommandError, CommandResult};
+use crate::db::backup_snapshot::{self, DatabaseFacts};
+use crate::db::mail_export::{self, ExportScope, MessageExportRow};
+use crate::db::mail_import::{self, ImportedAttachment, ImportedMessage};
+use crate::db::portable_data::{self, PortableRow, PORTABLE_TABLES};
 use crate::utils::crypto::LiveKey;
 use crate::utils::master_key_guard;
 
@@ -116,215 +119,12 @@ struct PlatformDataExport {
     schema_version: u32,
     exported_at: String,
     redacted_sensitive: bool,
-    tables: BTreeMap<String, Vec<BTreeMap<String, Option<String>>>>,
-}
-
-/// Stands in for a redacted value on the way out and is recognised again on the
-/// way in. A plain marker rather than an empty string: the import has to tell
-/// "the exporter withheld this" from "the value really is empty".
-const REDACTED_MARKER: &str = "redacted";
-
-struct PortableTable {
-    name: &'static str,
-    /// Conflict target of the import upsert. Must match the table's primary key.
-    primary_key: &'static [&'static str],
-    redacted_columns: &'static [&'static str],
-}
-
-/// A table without a conflict target would have to fall back to a replacing
-/// insert, which is exactly what the import must never do.
-const _: () = {
-    let mut index = 0;
-    while index < PORTABLE_TABLES.len() {
-        assert!(
-            !PORTABLE_TABLES[index].primary_key.is_empty(),
-            "every portable table needs a primary key"
-        );
-        index += 1;
-    }
-};
-
-/// The columns are not listed here: they are read from the schema at run time
-/// (see `portable_columns`). A hand-kept list drifts away with every migration
-/// that adds a column, and the loss is silent — the export simply stops
-/// carrying it.
-const PORTABLE_TABLES: &[PortableTable] = &[
-    PortableTable {
-        name: "accounts",
-        primary_key: &["id"],
-        // `config` holds the account secrets: IMAP/SMTP passwords and OAuth
-        // refresh tokens, always encrypted (`encrypt_account_config` has no
-        // plaintext fallback).
-        redacted_columns: &["config", "credentials_ref"],
-    },
-    PortableTable {
-        name: "folders",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "account_aliases",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "signatures",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "templates",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "rules",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "blocked_senders",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "smart_folders",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "vacation_settings",
-        primary_key: &["account_id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "calendar_events",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    // Local task lists exist nowhere else, and a task created for a remote
-    // list may not have reached its server. Everything else of a remote list
-    // comes back through sync; see `portable_rows`. Lists before tasks, for
-    // the foreign key.
-    PortableTable {
-        name: "task_lists",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "tasks",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "provider_labels",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "contacts",
-        primary_key: &["id"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "plugin_state",
-        primary_key: &["plugin_id", "key"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "plugin_permissions",
-        primary_key: &["plugin_id", "capability"],
-        redacted_columns: &[],
-    },
-    PortableTable {
-        name: "local_webhooks",
-        primary_key: &["id"],
-        redacted_columns: &["secret"],
-    },
-];
-
-/// Which rows of a table travel. Remote tasks stay behind: their ids differ
-/// between devices (a task created here keeps its own id, the same task pulled
-/// elsewhere gets one derived from its href), so importing them would collide
-/// with `idx_tasks_remote` on a device that already synced the account.
-fn portable_rows(table: &str) -> &'static str {
-    match table {
-        "task_lists" => {
-            " WHERE provider = 'local' OR id IN (SELECT list_id FROM tasks WHERE pending_op = 'create')"
-        }
-        "tasks" => {
-            " WHERE list_id IN (SELECT id FROM task_lists WHERE provider = 'local')
-               OR (pending_op = 'create' AND remote_id IS NULL)"
-        }
-        _ => "",
-    }
-}
-
-/// Column names of one portable table, in schema order.
-///
-/// `pragma_table_info` leaves out generated and hidden columns, which is what
-/// the insert wants anyway.
-async fn portable_columns<'e, E>(executor: E, table: &str) -> Result<Vec<String>, String>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
-{
-    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
-        .bind(table)
-        .fetch_all(executor)
-        .await
-        .map_err(|err| format!("columns of {table}: {err}"))?;
-    if columns.is_empty() {
-        return Err(format!("portable table {table} is not in the schema"));
-    }
-    Ok(columns)
+    tables: BTreeMap<String, Vec<PortableRow>>,
 }
 
 /// Page only lightweight message metadata. Bodies, draft payloads and source
 /// blobs are loaded individually so large attachments cannot fill a page.
 const EXPORT_PAGE_ROWS: i64 = 500;
-
-/// Page metadata and the editable fields used only when exporting drafts.
-/// Original source blobs are loaded individually, never as a whole page.
-#[derive(sqlx::FromRow)]
-struct MessageExportRow {
-    #[sqlx(flatten)]
-    reference: crate::db::remote_content::ContentReference,
-    id: String,
-    date: String,
-    from_address: String,
-    from_name: String,
-    to_addresses: Option<String>,
-    cc_addresses: Option<String>,
-    bcc_addresses: Option<String>,
-    reply_to: Option<String>,
-    subject: Option<String>,
-    body_text: Option<String>,
-    body_html: Option<String>,
-    message_id_header: Option<String>,
-    in_reply_to: Option<String>,
-    references_header: Option<String>,
-    draft_attachments_json: Option<String>,
-    has_attachments: i64,
-    is_draft: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct ExportPageRow {
-    #[sqlx(flatten)]
-    reference: crate::db::remote_content::ContentReference,
-    id: String,
-    date: String,
-    from_address: String,
-    subject: Option<String>,
-    row_key: i64,
-    is_draft: i64,
-}
-
-/// Which rows a staged export wrote, as far as publication can ask again.
-enum ExportScope<'a> {
-    Mailbox(Option<&'a str>),
-    Message(&'a str),
-}
 
 /// Order-independent digest of message identities: the export visits rows by
 /// date, publication pages them by rowid.
@@ -375,12 +175,9 @@ struct ExportIdentity<'a> {
 impl<'a> ExportIdentity<'a> {
     async fn begin(pool: &SqlitePool, scope: ExportScope<'a>) -> Result<Self, String> {
         let watermark = match scope {
-            ExportScope::Mailbox(_) => {
-                sqlx::query_scalar("SELECT COALESCE(MAX(rowid), 0) FROM messages")
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|error| error.to_string())?
-            }
+            ExportScope::Mailbox(_) => mail_export::message_watermark(pool)
+                .await
+                .map_err(|error| error.to_string())?,
             ExportScope::Message(_) => i64::MAX,
         };
         Ok(Self {
@@ -430,12 +227,9 @@ impl<'a> ExportIdentity<'a> {
         for (folder_id, (source_folder, generation)) in &self.folders {
             // A folder that is gone moved its messages on (a rename) or took
             // them with it; the message identities below decide.
-            let current: Option<Option<i64>> =
-                sqlx::query_scalar("SELECT uidvalidity FROM folders WHERE id = ?")
-                    .bind(folder_id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(|error| error.to_string())?;
+            let current = mail_export::folder_uidvalidity(tx, folder_id)
+                .await
+                .map_err(|error| error.to_string())?;
             if current.is_some_and(|current| current != *generation) {
                 return Err(CommandError::new("backend.errors.imapUidValidityChanged")
                     .with_param("folder", source_folder.as_deref().unwrap_or("INBOX"))
@@ -451,32 +245,15 @@ impl<'a> ExportIdentity<'a> {
         let mut digest = IdentityDigest::default();
         let mut cursor = 0_i64;
         loop {
-            let mut query = sqlx::QueryBuilder::new(
-                "SELECT m.rowid, m.id, m.account_id, m.created_at, m.remote_uidvalidity
-                 FROM messages m JOIN accounts a ON a.id = m.account_id
-                 WHERE a.kind = 'email' AND COALESCE(m.is_draft, 0) = 0 AND m.rowid > ",
-            );
-            query.push_bind(cursor);
-            query.push(" AND m.rowid <= ");
-            query.push_bind(self.watermark);
-            match self.scope {
-                ExportScope::Mailbox(Some(account)) => {
-                    query.push(" AND m.account_id = ");
-                    query.push_bind(account);
-                }
-                ExportScope::Mailbox(None) => {}
-                ExportScope::Message(id) => {
-                    query.push(" AND m.id = ");
-                    query.push_bind(id);
-                }
-            }
-            query.push(" ORDER BY m.rowid LIMIT ");
-            query.push_bind(EXPORT_PAGE_ROWS);
-            let rows: Vec<(i64, String, String, String, Option<i64>)> = query
-                .build_query_as()
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|error| error.to_string())?;
+            let rows = mail_export::identity_page(
+                tx,
+                self.scope,
+                cursor,
+                self.watermark,
+                EXPORT_PAGE_ROWS,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             for (_, id, account_id, created_at, generation) in &rows {
                 digest.add(id, account_id, created_at, *generation);
             }
@@ -497,59 +274,6 @@ impl<'a> ExportIdentity<'a> {
 #[cfg(test)]
 tokio::task_local! {
     static EXPORT_PAGE_QUERIES: std::cell::Cell<usize>;
-}
-
-/// One page of messages after `cursor`, in mbox order.
-async fn fetch_export_page(
-    pool: &SqlitePool,
-    account_id: Option<&str>,
-    cursor: Option<&(String, String)>,
-    limit: i64,
-) -> Result<Vec<ExportPageRow>, String> {
-    #[cfg(test)]
-    let _ = EXPORT_PAGE_QUERIES.try_with(|count| count.set(count.get() + 1));
-
-    let mut query = sqlx::QueryBuilder::new(
-        "SELECT m.id, m.date, m.from_address, m.subject, m.id AS message_id,
-         m.account_id, m.folder_id, m.remote_id, m.remote_uidvalidity, m.created_at, a.provider,
-         COALESCE(f.remote_id, f.full_path) AS source_folder, f.uidvalidity AS folder_uidvalidity,
-         m.rowid AS row_key, COALESCE(m.is_draft, 0) AS is_draft
-         FROM messages m JOIN accounts a ON a.id = m.account_id
-         LEFT JOIN folders f ON f.id = m.folder_id WHERE a.kind = 'email'",
-    );
-    if let Some(account) = account_id {
-        query.push(" AND m.account_id = ");
-        query.push_bind(account);
-    }
-    // Keyset rather than OFFSET: a message inserted mid-export must not shift
-    // the window and drop a row.
-    if let Some((date, id)) = cursor {
-        query.push(" AND (m.date > ");
-        query.push_bind(date.clone());
-        query.push(" OR (m.date = ");
-        query.push_bind(date.clone());
-        query.push(" AND m.id > ");
-        query.push_bind(id.clone());
-        query.push("))");
-    }
-    query.push(" ORDER BY m.date ASC, m.id ASC LIMIT ");
-    query.push_bind(limit);
-
-    query
-        .build_query_as::<ExportPageRow>()
-        .fetch_all(pool)
-        .await
-        .map_err(|err| err.to_string())
-}
-
-#[derive(sqlx::FromRow)]
-struct MboxAttachmentRow {
-    id: String,
-    filename: Option<String>,
-    content_type: String,
-    content_id: Option<String>,
-    is_inline: i64,
-    path: Option<String>,
 }
 
 async fn export_attachments(
@@ -583,15 +307,9 @@ async fn export_attachments(
         }
     }
 
-    let rows: Vec<MboxAttachmentRow> = sqlx::query_as(
-        "SELECT id, filename, content_type, content_id, is_inline,
-                COALESCE(cached_path, storage_path) AS path
-         FROM attachments WHERE message_id = ? ORDER BY id",
-    )
-    .bind(&row.id)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = mail_export::attachments(pool, &row.id)
+        .await
+        .map_err(|err| err.to_string())?;
     if rows.is_empty() && row.has_attachments != 0 {
         return Err(CommandError::new("backend.errors.exportAttachmentListUnavailable").encoded());
     }
@@ -743,20 +461,9 @@ async fn write_mailbox_export(
 }
 
 async fn fetch_export_message(pool: &SqlitePool, id: &str) -> Result<MessageExportRow, String> {
-    sqlx::query_as(
-        "SELECT m.id, m.date, m.from_address, COALESCE(m.from_name, '') AS from_name,
-        m.to_addresses, m.cc_addresses, m.bcc_addresses, m.reply_to, m.subject, m.body_text, m.body_html,
-        m.message_id_header, m.in_reply_to, m.references_header, m.draft_attachments_json,
-        m.has_attachments, m.is_draft, m.id AS message_id, m.account_id, m.folder_id,
-        m.remote_id, m.remote_uidvalidity, m.created_at, a.provider,
-        COALESCE(f.remote_id, f.full_path) AS source_folder, f.uidvalidity AS folder_uidvalidity
-        FROM messages m JOIN accounts a ON a.id = m.account_id
-        LEFT JOIN folders f ON f.id = m.folder_id WHERE m.id = ?",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| error.to_string())
+    mail_export::message(pool, id)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Both production and transport tests use the same atomic writer. A failed
@@ -788,7 +495,11 @@ where
     let mut cursor = None;
     let mut identity = ExportIdentity::begin(pool, ExportScope::Mailbox(account_id)).await?;
     loop {
-        let rows = fetch_export_page(pool, account_id, cursor.as_ref(), EXPORT_PAGE_ROWS).await?;
+        #[cfg(test)]
+        let _ = EXPORT_PAGE_QUERIES.try_with(|count| count.set(count.get() + 1));
+        let rows = mail_export::page(pool, account_id, cursor.as_ref(), EXPORT_PAGE_ROWS)
+            .await
+            .map_err(|error| error.to_string())?;
         if rows.is_empty() {
             break;
         }
@@ -1009,7 +720,8 @@ async fn collect_platform_export(
     let mut row_count = 0usize;
     let mut disclosed = 0usize;
     for table in PORTABLE_TABLES {
-        let (rows, table_disclosed) = export_portable_table(pool, table, redact_sensitive).await?;
+        let (rows, table_disclosed) =
+            portable_data::export_table(pool, table, redact_sensitive).await?;
         row_count += rows.len();
         disclosed += table_disclosed;
         tables.insert(table.name.to_string(), rows);
@@ -1226,7 +938,7 @@ async fn apply_platform_export(
         let Some(rows) = parsed.tables.get(table.name) else {
             continue;
         };
-        let columns = portable_columns(&mut *tx, table.name).await?;
+        let columns = portable_data::columns(&mut *tx, table).await?;
         for row in rows {
             let mut row = row.clone();
             match vet_import_row(&mut tx, table.name, &mut row, &mut skipped).await? {
@@ -1250,15 +962,16 @@ async fn apply_platform_export(
                 }
                 None => None,
             };
-            outcome.rows += import_portable_row(&mut tx, table, &columns, &row).await? as usize;
+            outcome.rows += portable_data::upsert_row(&mut tx, &columns, &row).await? as usize;
             // Allowing a local address is a choice made on this device, for
             // the address it was made for: an import neither brings nor keeps it.
             if table.name == "accounts" {
-                sqlx::query("UPDATE accounts SET feed_local_origin = NULL WHERE id = ?")
-                    .bind(row.get("id").cloned().flatten())
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|err| err.to_string())?;
+                portable_data::forget_feed_local_origin(
+                    &mut tx,
+                    row.get("id").and_then(|id| id.as_deref()),
+                )
+                .await
+                .map_err(|err| err.to_string())?;
             }
             if let Some(id) = &webhook_id {
                 satchel_core::db::webhooks::WebhookRepository::drop_pending_if_changed(
@@ -1275,127 +988,6 @@ async fn apply_platform_export(
     progress.finished_reason = Some("completed".into());
     emit_import_progress(app, &progress);
     Ok(outcome)
-}
-
-/// Reads one table and reports how many secret values it let through
-/// unredacted.
-async fn export_portable_table(
-    pool: &SqlitePool,
-    table: &PortableTable,
-    redact_sensitive: bool,
-) -> Result<(Vec<BTreeMap<String, Option<String>>>, usize), String> {
-    let columns = portable_columns(pool, table.name).await?;
-    let selections = columns
-        .iter()
-        .map(|column| format!("CAST(\"{column}\" AS TEXT) AS \"{column}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT {selections} FROM {}{}",
-        table.name,
-        portable_rows(table.name)
-    );
-    let rows = sqlx::query(&sql)
-        .fetch_all(pool)
-        .await
-        .map_err(|err| err.to_string())?;
-    let mut out = Vec::with_capacity(rows.len());
-    let mut disclosed = 0usize;
-    for row in rows {
-        let mut item = BTreeMap::new();
-        for column in &columns {
-            let secret = table.redacted_columns.contains(&column.as_str());
-            let value = if secret && redact_sensitive {
-                Some(REDACTED_MARKER.to_string())
-            } else {
-                let stored = row
-                    .try_get::<Option<String>, _>(column.as_str())
-                    .map_err(|err| err.to_string())?;
-                if secret && stored.is_some() {
-                    disclosed += 1;
-                }
-                stored
-            };
-            item.insert(column.clone(), value);
-        }
-        out.push(item);
-    }
-    Ok((out, disclosed))
-}
-
-async fn import_portable_row(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    table: &PortableTable,
-    columns: &[String],
-    row: &BTreeMap<String, Option<String>>,
-) -> Result<u64, String> {
-    // Only what the file and the current schema agree on. Columns an older
-    // export does not carry stay out of the statement: the upsert then leaves
-    // the local value alone instead of overwriting it with a default. Columns a
-    // newer export carries and this schema does not are ignored.
-    let present = columns
-        .iter()
-        .filter(|column| row.contains_key(column.as_str()))
-        .map(|column| column.as_str())
-        .collect::<Vec<_>>();
-    for key in table.primary_key {
-        if !present.contains(key) {
-            return Err(format!("import {}: row without {key}", table.name));
-        }
-    }
-
-    // A redacted export carries a marker where the secret was. Writing it back
-    // would replace a working credential with the word "redacted", so those
-    // columns are left out of the update and keep whatever is here already.
-    let withheld = table
-        .redacted_columns
-        .iter()
-        .filter(|column| {
-            row.get(**column).and_then(|value| value.as_deref()) == Some(REDACTED_MARKER)
-        })
-        .copied()
-        .collect::<Vec<_>>();
-    let placeholders = std::iter::repeat_n("?", present.len())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let column_list = present.join(", ");
-    let conflict_target = table.primary_key.join(", ");
-    let assignments = present
-        .iter()
-        .filter(|column| !table.primary_key.contains(*column))
-        .filter(|column| !withheld.contains(*column))
-        .map(|column| format!("{column} = excluded.{column}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    // Never `INSERT OR REPLACE`: with foreign_keys=ON that deletes the
-    // conflicting row and fires every ON DELETE CASCADE hanging off it, wiping
-    // child tables the import does not carry. The upsert keeps the row alive.
-    let conflict_action = if assignments.is_empty() {
-        "DO NOTHING".to_string()
-    } else {
-        format!("DO UPDATE SET {assignments}")
-    };
-    let sql = format!(
-        "INSERT INTO {} ({column_list}) VALUES ({placeholders}) ON CONFLICT({conflict_target}) {conflict_action}",
-        table.name
-    );
-    let mut query = sqlx::query(&sql);
-    for column in &present {
-        // Rows that do not exist locally have nothing to keep. They get an
-        // empty value rather than the marker: the account is visibly
-        // unconfigured instead of carrying a password-shaped string.
-        let value = if withheld.contains(column) {
-            Some("")
-        } else {
-            row.get(*column).and_then(|value| value.as_deref())
-        };
-        query = query.bind(value);
-    }
-    let result = query
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| format!("import {}: {err}", table.name))?;
-    Ok(result.rows_affected())
 }
 
 fn reformat_date_for_mbox(rfc3339: &str) -> String {
@@ -1461,12 +1053,11 @@ pub async fn import_mbox(
     use tokio::io::AsyncBufReadExt;
     let prefix = reader.fill_buf().await.map_err(|error| error.to_string())?;
     let outlook_file = prefix.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-    let account = sqlx::query_as::<_, (String,)>("SELECT email FROM accounts WHERE id = ? LIMIT 1")
-        .bind(&account_id)
-        .fetch_one(pool.inner())
+    let account_email = satchel_core::db::accounts::primary_email(pool.inner(), &account_id)
         .await
+        .and_then(|email| email.ok_or(sqlx::Error::RowNotFound))
         .map_err(|err| err.to_string())?;
-    let folder_id = ensure_import_folder(pool.inner(), &account_id).await?;
+    let folder_id = mail_import::ensure_import_folder(pool.inner(), &account_id).await?;
 
     if is_msg_path(&path) || outlook_file {
         crate::commands::file_limits::guard_import_size(Path::new(&path)).await?;
@@ -1476,7 +1067,7 @@ pub async fn import_mbox(
             &app,
             pool.inner(),
             &account_id,
-            &account.0,
+            &account_email,
             &folder_id,
             parsed,
             &raw_bytes,
@@ -1504,7 +1095,7 @@ pub async fn import_mbox(
             &app,
             pool.inner(),
             &account_id,
-            &account.0,
+            &account_email,
             &folder_id,
             &raw,
         )
@@ -1546,7 +1137,7 @@ pub async fn import_mbox(
             &app,
             pool.inner(),
             &account_id,
-            &account.0,
+            &account_email,
             &folder_id,
             &entry,
         )
@@ -1602,33 +1193,6 @@ pub async fn import_mbox(
         skipped,
         cancelled,
     })
-}
-
-async fn ensure_import_folder(pool: &SqlitePool, account_id: &str) -> Result<String, String> {
-    if let Some(folder) =
-        satchel_core::db::folders::preferred_folder_of_type(pool, account_id, "archive")
-            .await
-            .map_err(|err| err.to_string())?
-    {
-        return Ok(folder.id);
-    }
-    let now = chrono::Utc::now().to_rfc3339();
-    let id = satchel_core::db::folders::resolve_provider_folder_id(pool, account_id, "Imported")
-        .await
-        .map_err(|err| err.to_string())?;
-    sqlx::query(
-        "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, message_count, unread_count, sync_enabled, sort_order, created_at, updated_at)
-         VALUES (?, ?, 'Imported', 'Imported', 'archive', 'Imported', NULL, 0, 0, 0, 99, ?, ?)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&id)
-    .bind(account_id)
-    .bind(&now)
-    .bind(&now)
-    .execute(pool)
-    .await
-    .map_err(|err| err.to_string())?;
-    Ok(id)
 }
 
 async fn import_one_message(
@@ -1687,7 +1251,6 @@ async fn import_parsed_message_inner(
     parsed: crate::providers::imap::ParsedRawEmail,
     raw_source: &[u8],
 ) -> Result<bool, String> {
-    let raw_size = raw_source.len();
     let subject = parsed.subject;
     let from = parsed.from_address;
     let from_name = parsed.from_name;
@@ -1701,17 +1264,10 @@ async fn import_parsed_message_inner(
         crate::email::sanitizer::sanitize_optional_email_html(original_body_html.clone())
             .await
             .map_err(|error| error.to_string())?;
-    let has_attachments = !parsed.attachments.is_empty();
 
-    if sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM messages WHERE account_id = ? AND message_id_header = ? LIMIT 1",
-    )
-    .bind(account_id)
-    .bind(&message_id_header)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .is_some()
+    if mail_import::message_exists(pool, account_id, &message_id_header)
+        .await
+        .map_err(|err| err.to_string())?
     {
         return Ok(false);
     }
@@ -1737,85 +1293,34 @@ async fn import_parsed_message_inner(
     let cached_attachments =
         cache_import_attachments(cache_dir, &message_id, &parsed.attachments).await?;
 
-    let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
-    sqlx::query(
-        "INSERT INTO threads (id, account_id, subject, last_message_date, message_count, unread_count, has_attachments, participants, snippet, workflow_state, workflow_changed_at, snooze_until, due_date, priority, board_column, board_position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, 'done', ?, NULL, NULL, 0, 'done', 1, ?, ?)",
+    mail_import::store(
+        pool,
+        &ImportedMessage {
+            thread_id: &thread_id,
+            message_id: &message_id,
+            remote_id: &remote_id,
+            account_id,
+            folder_id,
+            message_id_header: &message_id_header,
+            from_address: &from,
+            from_name: from_name.as_deref(),
+            to_addresses: &serde_json::to_string(&to).unwrap_or_else(|_| "[]".to_string()),
+            cc_addresses: &serde_json::to_string(&cc).unwrap_or_else(|_| "[]".to_string()),
+            participants: &participants,
+            subject: &subject,
+            date: &date,
+            body_text: body_text.trim(),
+            body_html: body_html.as_deref(),
+            original_body_html: original_body_html.as_deref(),
+            original_source: raw_source,
+            snippet: &snippet,
+            raw_headers: &parsed.raw_headers,
+            list_id: crate::providers::traits::list_id_from_headers(&parsed.raw_headers),
+            imported_at: &now,
+        },
+        &cached_attachments,
     )
-    .bind(&thread_id)
-    .bind(account_id)
-    .bind(&subject)
-    .bind(&date)
-    .bind(if has_attachments { 1 } else { 0 })
-    .bind(participants)
-    .bind(&snippet)
-    .bind(&now)
-    .bind(&now)
-    .bind(&now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| err.to_string())?;
-
-    sqlx::query(
-        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, list_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&message_id)
-    .bind(account_id)
-    .bind(folder_id)
-    .bind(&thread_id)
-    .bind(&message_id_header)
-    .bind(&from)
-    .bind(from_name.as_deref())
-    .bind(serde_json::to_string(&to).unwrap_or_else(|_| "[]".to_string()))
-    .bind(serde_json::to_string(&cc).unwrap_or_else(|_| "[]".to_string()))
-    .bind(&subject)
-    .bind(&date)
-    .bind(body_text.trim())
-    .bind(body_html.as_deref())
-    .bind(original_body_html.as_deref())
-    .bind(raw_source)
-    .bind(&snippet)
-    .bind(if has_attachments { 1 } else { 0 })
-    .bind(&remote_id)
-    .bind(&remote_id)
-    .bind(raw_size as i64)
-    .bind(&parsed.raw_headers)
-    .bind(crate::providers::traits::list_id_from_headers(
-        &parsed.raw_headers,
-    ))
-    .bind(&now)
-    .bind(&now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| err.to_string())?;
-
-    for cached in cached_attachments {
-        sqlx::query(
-            "INSERT INTO attachments (id, message_id, filename, content_type, size, content_id, storage_path, is_inline, created_at, cached_path, remote_uid, remote_part_id, listing_rules)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&cached.id)
-        .bind(&message_id)
-        .bind(cached.filename.as_deref().map(satchel_core::utils::filename::safe_attachment_name))
-        .bind(&cached.content_type)
-        .bind(cached.size)
-        .bind(cached.content_id.as_deref())
-        .bind(cached.cached_path.as_deref())
-        .bind(if cached.is_inline { 1 } else { 0 })
-        .bind(&now)
-        .bind(cached.cached_path.as_deref())
-        .bind(&remote_id)
-        .bind(&cached.remote_part_id)
-        .bind(satchel_core::db::signed_attachments::LISTING_RULES)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| err.to_string())?;
-    }
-    satchel_core::db::attachment_flag::refresh(&mut tx, &message_id)
-        .await
-        .map_err(|err| err.to_string())?;
-    tx.commit().await.map_err(|err| err.to_string())?;
+    .await?;
     Ok(true)
 }
 
@@ -1934,22 +1439,11 @@ fn normalize_msg_date(delivered: &str, submitted: &str, header_date: &str) -> St
     chrono::Utc::now().to_rfc3339()
 }
 
-struct CachedImportAttachment {
-    id: String,
-    filename: Option<String>,
-    content_type: String,
-    content_id: Option<String>,
-    is_inline: bool,
-    size: i64,
-    cached_path: Option<String>,
-    remote_part_id: String,
-}
-
 async fn cache_import_attachments(
     cache_dir: &Path,
     message_id: &str,
     attachments: &[crate::providers::imap::ParsedRawAttachment],
-) -> Result<Vec<CachedImportAttachment>, String> {
+) -> Result<Vec<ImportedAttachment>, String> {
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
@@ -1974,7 +1468,7 @@ async fn cache_import_attachments(
         tokio::fs::write(&path, &attachment.bytes)
             .await
             .map_err(|err| format!("write imported attachment cache: {err}"))?;
-        cached.push(CachedImportAttachment {
+        cached.push(ImportedAttachment {
             id,
             filename: Some(filename),
             content_type: attachment.content_type.clone(),
@@ -2059,67 +1553,17 @@ fn profile_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
         .map_err(|err| err.to_string())
 }
 
-/// Open a database file read-only, without touching the live pool.
-async fn open_readonly(path: &Path) -> Result<SqlitePool, String> {
-    let options = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(path)
-        .read_only(true);
-    sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .map_err(|err| format!("{}: {err}", path.display()))
-}
-
-/// What a backup database is worth knowing before it is chosen.
-#[derive(Debug)]
-struct DatabaseFacts {
-    accounts: i64,
-    messages: i64,
-    schema_version: i64,
-    search_index_ok: bool,
-}
-
 // How often `inspect_database` ran. The listing must never reach it.
 #[cfg(test)]
 tokio::task_local! {
     static INTEGRITY_CHECKS: std::cell::Cell<usize>;
 }
 
-/// Integrity check, row counts and schema version. An unverified backup is a
-/// guess.
-///
-/// `PRAGMA integrity_check` reads every page, so this belongs where the wait is
-/// expected — writing a backup and restoring one — not in the listing.
+/// [`backup_snapshot::inspect_database`], counted so tests can tell who calls it.
 async fn inspect_database(path: &Path) -> Result<DatabaseFacts, String> {
     #[cfg(test)]
     let _ = INTEGRITY_CHECKS.try_with(|count| count.set(count.get() + 1));
-    let pool = open_readonly(path).await?;
-    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check;")
-        .fetch_one(&pool)
-        .await
-        .map_err(|err| err.to_string())?;
-    if integrity != "ok" {
-        pool.close().await;
-        return Err(format!("integrity check failed: {integrity}"));
-    }
-    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
-        .fetch_one(&pool)
-        .await
-        .map_err(|err| err.to_string())?;
-    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-        .fetch_one(&pool)
-        .await
-        .map_err(|err| err.to_string())?;
-    let schema_version = satchel_core::backup::schema_version(&pool).await?;
-    let search_index_ok = satchel_core::db::backup_search_index_intact(&pool, schema_version).await;
-    pool.close().await;
-    Ok(DatabaseFacts {
-        accounts,
-        messages,
-        schema_version,
-        search_index_ok: search_index_ok.map_err(|err| err.to_string())?,
-    })
+    backup_snapshot::inspect_database(path).await
 }
 
 /// Export the active key, including a keychain-only profile, into the backup.
@@ -2277,9 +1721,7 @@ async fn create_backup_in(
     let target = staging.path().join("satchel.db");
     // All three search structures depend on the implicit message rowids.
     // Inspect the snapshot in case VACUUM INTO changes those rowids.
-    sqlx::query("VACUUM INTO ?")
-        .bind(target.to_string_lossy().as_ref())
-        .execute(pool)
+    backup_snapshot::vacuum_into(pool, &target)
         .await
         .map_err(|err| err.to_string())?;
 
@@ -2761,7 +2203,9 @@ mod tests {
     async fn message_import_sanitizes_html_and_retains_original_source() {
         let pool = migrated_pool().await;
         seed_account_with_children(&pool).await;
-        let folder_id = super::ensure_import_folder(&pool, "account").await.unwrap();
+        let folder_id = mail_import::ensure_import_folder(&pool, "account")
+            .await
+            .unwrap();
         let raw = b"From: sender@example.test\r\nMessage-ID: <sanitize-import>\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p onclick=bad()>Hi<script>bad()</script></p>";
         let parsed = crate::providers::imap::parse_raw_rfc822(raw).unwrap();
         let cache_dir = tempfile::tempdir().unwrap();
@@ -2795,7 +2239,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let folder_id = super::ensure_import_folder(&pool, "account").await.unwrap();
+        let folder_id = mail_import::ensure_import_folder(&pool, "account")
+            .await
+            .unwrap();
         let raw = b"From: sender@example.test\r\nMessage-ID: <list-import>\r\nList-Id: Dev <Dev.Lists.Example.org>\r\nContent-Type: text/plain\r\n\r\nHi";
         let parsed = crate::providers::imap::parse_raw_rfc822(raw).unwrap();
         let cache_dir = tempfile::tempdir().unwrap();
@@ -2827,7 +2273,9 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let folder_id = super::ensure_import_folder(&pool, "account").await.unwrap();
+        let folder_id = mail_import::ensure_import_folder(&pool, "account")
+            .await
+            .unwrap();
         let raw = b"From: sender@example.test\r\nMessage-ID: <import-local>\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nLocal body\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=local.txt\r\n\r\nLocal attachment\r\n--x--\r\n";
         let cache = tempfile::tempdir().unwrap();
         super::import_parsed_message_inner(
@@ -2902,54 +2350,6 @@ mod tests {
             .unwrap_err()
             .contains("imapUidValidityMissing"));
         assert!(!rejected.exists());
-    }
-
-    /// A replacing insert would delete the account row and cascade into every
-    /// child table that the export does not carry.
-    /// The upsert only protects the child rows while the conflict target is the
-    /// real primary key of the table.
-    #[tokio::test]
-    async fn portable_primary_keys_match_the_schema() {
-        let pool = migrated_pool().await;
-        for table in PORTABLE_TABLES {
-            let actual: Vec<String> = sqlx::query_scalar(
-                "SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk",
-            )
-            .bind(table.name)
-            .fetch_all(&pool)
-            .await
-            .unwrap_or_else(|err| panic!("primary key of {}: {err}", table.name));
-            assert_eq!(actual, table.primary_key, "primary key of {}", table.name);
-        }
-    }
-
-    /// The export must carry every column the schema has. Reading the list from
-    /// `pragma_table_info` is what makes that true — this test goes red the
-    /// moment a hand-kept list comes back or a portable table is renamed away.
-    #[tokio::test]
-    async fn portable_tables_cover_every_schema_column() {
-        let pool = migrated_pool().await;
-        for table in PORTABLE_TABLES {
-            let schema: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
-                .bind(table.name)
-                .fetch_all(&pool)
-                .await
-                .unwrap_or_else(|err| panic!("columns of {}: {err}", table.name));
-            assert!(!schema.is_empty(), "{} is not in the schema", table.name);
-
-            let exported = portable_columns(&pool, table.name)
-                .await
-                .unwrap_or_else(|err| panic!("{err}"));
-            assert_eq!(exported, schema, "exported columns of {}", table.name);
-
-            for column in table.redacted_columns {
-                assert!(
-                    schema.iter().any(|name| name == column),
-                    "{}.{column} is not in the schema",
-                    table.name
-                );
-            }
-        }
     }
 
     /// A hand-kept column list silently drops whatever a later migration added.
@@ -4203,7 +3603,7 @@ mod tests {
         let entry = create_backup_in(&pool, root.path(), backup_time(0), synthetic_key_export)
             .await
             .unwrap();
-        let backup = open_readonly(&Path::new(&entry.path).join("satchel.db"))
+        let backup = backup_snapshot::open_readonly(&Path::new(&entry.path).join("satchel.db"))
             .await
             .unwrap();
         let value: String = sqlx::query_scalar("SELECT value FROM snapshot_probe")
@@ -4395,7 +3795,9 @@ mod tests {
     async fn a_backup_file_round_trips_through_document_io_with_its_manifest_and_key() {
         let (_profile, pool) = backup_source_pool().await;
         seed_account_with_children(&pool).await;
-        let folder = super::ensure_import_folder(&pool, "account").await.unwrap();
+        let folder = mail_import::ensure_import_folder(&pool, "account")
+            .await
+            .unwrap();
         let original_cache = tempfile::tempdir().unwrap();
         let raw = b"From: sender@example.test\r\nMessage-ID: <portable-import>\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nBody\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=local.txt\r\n\r\nPortable attachment\r\n--x--\r\n";
         let parsed = crate::providers::imap::parse_raw_rfc822(raw).unwrap();
