@@ -23,7 +23,8 @@ function readRelease(path) {
 const source = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const stable = readRelease('latest');
 const previous = channel === 'nightly' ? readRelease('tags/nightly') : stable;
-const previousSource = /<!-- satchel-source:([a-f0-9]{40}) -->/.exec(previous?.body ?? '')?.[1];
+// Only the footer the publisher writes counts: the notes above it quote commit text.
+const previousSource = /(?:^|\n)<!-- satchel-source:([a-f0-9]{40}) -->\s*$/.exec(previous?.body ?? '')?.[1];
 const build = process.env.RELEASE_FORCE === 'true' || previousSource !== source;
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `build=${build}\n`);
 if (!build) {

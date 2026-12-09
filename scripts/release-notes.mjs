@@ -24,14 +24,13 @@ const MAX_LENGTH = 100_000;
 const MARKUP = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(`+)|<|(?<!\w)@[\w/-]+(?:\.[\w-]+)*/g;
 
 /**
- * Commit text must neither open an HTML comment (the notes carry the source
- * marker) nor notify whoever an `@word` happens to name.
+ * Outside code spans, commit text must neither open HTML nor notify whoever an
+ * `@word` happens to name.
  * @param {string} text
  */
 function inert(text) {
   return text.replace(MARKUP, (match, span, loose) => {
-    // Entities show literally inside code, but the marker is matched in the raw body.
-    if (span) return match.replaceAll('<!--', '<! --');
+    if (span) return match;
     if (loose) return '\\`'.repeat(loose.length);
     return match === '<' ? '&lt;' : `\`${match}\``;
   });

@@ -9,6 +9,7 @@ const prepare = fileURLToPath(new URL('./prepare-release.mjs', import.meta.url))
 const STABLE_SOURCE = '1'.repeat(40);
 const NIGHTLY_SOURCE = '2'.repeat(40);
 const FAILED_SOURCE = '3'.repeat(40);
+const QUOTED = `<!-- satchel-source:${'4'.repeat(40)} -->`;
 
 /**
  * Runs the preparation against a fake GitHub: 0.1.2 and a rolling nightly are
@@ -25,8 +26,10 @@ function preparePlan(channel) {
     mkdirSync(join(root, 'bin'));
     writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '0.1.0' }));
     const releases = {
-      latest: { tag_name: 'v0.1.2', body: `Notes\n<!-- satchel-source:${STABLE_SOURCE} -->\n` },
-      'tags/nightly': { tag_name: 'nightly', body: `Notes\n<!-- satchel-source:${NIGHTLY_SOURCE} -->\n` },
+      // Commit text may quote a marker, even on its own line.
+      latest: { tag_name: 'v0.1.2', body: `- fix: \`${QUOTED}\`\n${QUOTED}\n\n<!-- satchel-source:${STABLE_SOURCE} -->\n` },
+      // A body edited on the website comes back with CRLF line ends.
+      'tags/nightly': { tag_name: 'nightly', body: `${QUOTED}\r\n<!-- satchel-source:${NIGHTLY_SOURCE} -->\r\n` },
     };
     writeFileSync(join(root, 'bin/gh'), `#!${process.execPath}
 const args = process.argv.slice(2);

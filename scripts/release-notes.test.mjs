@@ -58,11 +58,11 @@ describe('release notes from Conventional Commits', () => {
   it('leaves existing code spans as they are', () => {
     const notes = formatReleaseNotes([
       commit('docs: run `tool @maintainer --help` or ``a ` @b`` for Vec<T> in `Vec<T>`'),
-      commit('fix: hide `<!-- satchel-source:0 -->` from the marker'),
+      commit('fix: strip `<!-- comment -->` from mail'),
       commit('fix: a stray `@person backtick'),
     ]);
     expect(notes).toContain('run `tool @maintainer --help` or ``a ` @b`` for Vec&lt;T> in `Vec<T>`');
-    expect(notes).not.toContain('<!--');
+    expect(notes).toContain('strip `<!-- comment -->` from mail');
     expect(notes).toContain('a stray \\``@person` backtick');
   });
 
