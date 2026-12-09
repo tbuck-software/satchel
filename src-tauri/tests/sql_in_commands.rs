@@ -32,12 +32,11 @@ const KNOWN: &[(&str, usize)] = &[
     ("notifications.rs", 16),
     ("onboarding.rs", 1),
     ("outbox.rs", 3),
-    ("pgp.rs", 26),
     ("plugins.rs", 2),
     ("provider_features.rs", 6),
     ("relay_push/desktop.rs", 10),
     ("server_rules.rs", 6),
-    ("server_search.rs", 4),
+    ("server_search.rs", 5),
     ("smime.rs", 1),
     ("sources.rs", 23),
     ("tasks.rs", 2),
@@ -50,9 +49,9 @@ const KNOWN: &[(&str, usize)] = &[
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
-const BUDGET: usize = 201;
+const BUDGET: usize = 176;
 
-const MARKERS: &[&str] = &["sqlx::query", "sqlx::QueryBuilder"];
+const MARKERS: &[&str] = &["sqlx::query", "QueryBuilder::"];
 
 fn commands_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/commands")

@@ -25,6 +25,7 @@ pub mod message_links;
 pub mod messages;
 pub mod notification_settings;
 pub mod oauth;
+pub mod pgp_keys;
 pub mod plugin_permissions;
 pub mod profile_lock;
 pub mod queries;

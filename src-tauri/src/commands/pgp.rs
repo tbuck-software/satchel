@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
+use satchel_core::db::pgp_keys::{
+    self as store, NewPgpKey, PgpKeyMaterialRow, PgpKeyRow, PgpKeySecretRow, DEFAULT_KEY_PREFIX,
+};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
+use sqlx::SqlitePool;
 use tauri::AppHandle;
 use zeroize::Zeroizing;
 
@@ -176,62 +179,6 @@ pub struct UnlockPgpKeysResult {
     pub unlocked: usize,
     pub key_ids: Vec<String>,
 }
-
-#[derive(Debug, FromRow)]
-struct PgpKeyRow {
-    id: String,
-    label: String,
-    key_type: String,
-    fingerprint: String,
-    armored_key: String,
-    has_passphrase: i64,
-    created_at: String,
-    updated_at: String,
-}
-
-#[derive(FromRow)]
-struct PgpKeySecretRow {
-    id: String,
-    key_type: String,
-    armored_key: String,
-    passphrase: Option<String>,
-}
-satchel_core::impl_redacted_debug!(PgpKeySecretRow { id, key_type; secret: armored_key, passphrase });
-
-#[derive(FromRow)]
-struct PgpKeyMaterialRow {
-    id: String,
-    armored_key: String,
-}
-satchel_core::impl_redacted_debug!(PgpKeyMaterialRow { id; secret: armored_key });
-
-#[derive(FromRow)]
-struct LegacyPgpKeyRow {
-    id: String,
-    armored_key: String,
-    passphrase: Option<String>,
-}
-satchel_core::impl_redacted_debug!(LegacyPgpKeyRow { id; secret: armored_key, passphrase });
-
-#[derive(FromRow)]
-struct PgpFingerprintRow {
-    id: String,
-    key_type: String,
-    fingerprint: String,
-    armored_key: String,
-}
-satchel_core::impl_redacted_debug!(PgpFingerprintRow { id, key_type, fingerprint; secret: armored_key });
-
-#[derive(FromRow)]
-struct PgpStoredKeyRow {
-    id: String,
-    label: String,
-    key_type: String,
-    armored_key: String,
-    passphrase: Option<String>,
-    created_at: String,
-}
-satchel_core::impl_redacted_debug!(PgpStoredKeyRow { id, label, key_type, created_at; secret: armored_key, passphrase });
 
 #[tauri::command]
 pub async fn list_pgp_keys(
@@ -606,17 +553,11 @@ pub async fn resolve_pgp_identities(addresses: Vec<String>) -> CommandResult<Vec
 pub async fn list_pgp_sender_identities(
     pool: tauri::State<'_, SqlitePool>,
 ) -> CommandResult<Vec<PgpIdentityDto>> {
-    let addresses = sqlx::query_scalar::<_, String>(
-        "SELECT email FROM accounts WHERE kind = 'email'
-         UNION SELECT email FROM account_aliases ORDER BY 1",
-    )
-    .fetch_all(pool.inner())
-    .await
-    .map_err(|err| err.to_string())?;
+    let addresses = store::sender_addresses(pool.inner())
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(sender_identities_of(addresses))
 }
-
-const DEFAULT_KEY_PREFIX: &str = "pgp.default_key.";
 
 /// The preference key is the normalized mailbox: local part as written, domain
 /// folded (`satchel_core::utils::mailbox`).
@@ -648,12 +589,9 @@ pub fn armored_key_can_sign_for(armored: &str, address: &str) -> bool {
 pub async fn list_default_pgp_keys(
     pool: tauri::State<'_, SqlitePool>,
 ) -> CommandResult<Vec<PgpDefaultKeyDto>> {
-    let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT key, value FROM app_settings WHERE key LIKE 'pgp.default_key.%' ORDER BY key",
-    )
-    .fetch_all(pool.inner())
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::default_key_settings(pool.inner())
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(rows
         .into_iter()
         .filter_map(|(key, key_id)| {
@@ -674,9 +612,7 @@ pub async fn set_default_pgp_key(
 ) -> CommandResult<()> {
     let setting = default_key_setting(&address);
     let Some(key_id) = key_id else {
-        sqlx::query("DELETE FROM app_settings WHERE key = ?")
-            .bind(&setting)
-            .execute(pool.inner())
+        store::clear_default_key(pool.inner(), &setting)
             .await
             .map_err(|err| err.to_string())?;
         return Ok(());
@@ -700,18 +636,10 @@ pub async fn set_default_pgp_key(
 /// Conditional on the key still existing, so a delete racing the check cannot
 /// leave a dangling default.
 async fn store_default_key(pool: &SqlitePool, setting: &str, key_id: &str) -> CommandResult<()> {
-    let written = sqlx::query(
-        "INSERT INTO app_settings (key, value, updated_at)
-         SELECT ?, id, ? FROM pgp_keys WHERE id = ? AND key_type = 'private'
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-    )
-    .bind(setting)
-    .bind(chrono::Utc::now().to_rfc3339())
-    .bind(key_id)
-    .execute(pool)
-    .await
-    .map_err(|err| err.to_string())?;
-    if written.rows_affected() == 0 {
+    let written = store::store_default_key(pool, setting, key_id, &chrono::Utc::now().to_rfc3339())
+        .await
+        .map_err(|err| err.to_string())?;
+    if written == 0 {
         return Err(CommandError::new("backend.errors.pgpKeyNotFound"));
     }
     Ok(())
@@ -727,9 +655,7 @@ pub async fn export_pgp_public_key(
     key_id: String,
     path: Option<String>,
 ) -> CommandResult<String> {
-    let stored = sqlx::query_scalar::<_, String>("SELECT armored_key FROM pgp_keys WHERE id = ?")
-        .bind(&key_id)
-        .fetch_optional(pool.inner())
+    let stored = store::armored_key(pool.inner(), &key_id)
         .await
         .map_err(|err| err.to_string())?
         .ok_or_else(|| CommandError::new("backend.errors.pgpKeyNotFound"))?;
@@ -760,17 +686,13 @@ pub async fn delete_pgp_key(
 /// The key and every default pointing at it go together, or neither does.
 async fn delete_key_and_defaults(pool: &SqlitePool, key_id: &str) -> CommandResult<()> {
     let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
-    let result = sqlx::query("DELETE FROM pgp_keys WHERE id = ?")
-        .bind(key_id)
-        .execute(&mut *tx)
+    let removed = store::delete_key(&mut tx, key_id)
         .await
         .map_err(|err| err.to_string())?;
-    if result.rows_affected() == 0 {
+    if removed == 0 {
         return Err(CommandError::new("backend.errors.pgpKeyNotFound"));
     }
-    sqlx::query("DELETE FROM app_settings WHERE key LIKE 'pgp.default_key.%' AND value = ?")
-        .bind(key_id)
-        .execute(&mut *tx)
+    store::clear_defaults_pointing_at(&mut tx, key_id)
         .await
         .map_err(|err| err.to_string())?;
     tx.commit().await.map_err(|err| err.to_string())?;
@@ -899,13 +821,9 @@ fn key_speaks_for(user_ids: &[String], from_address: &str) -> bool {
 /// Keys as the verification loops need them, already off the keychain, so the
 /// decision below is testable without an `AppHandle`.
 async fn load_verification_keys(app: &AppHandle, pool: &SqlitePool) -> Result<Vec<String>, String> {
-    let rows = sqlx::query_as::<_, PgpKeySecretRow>(
-        "SELECT id, key_type, armored_key, passphrase
-         FROM pgp_keys WHERE key_type IN ('public', 'private') ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| error.to_string())?;
+    let rows = store::verification_keys(pool)
+        .await
+        .map_err(|error| error.to_string())?;
     let app = app.clone();
     tokio::task::spawn_blocking(move || {
         rows.into_iter()
@@ -1204,24 +1122,9 @@ async fn list_pgp_keys_inner(
     app: &AppHandle,
     unlocked_ids: &HashSet<String>,
 ) -> Result<Vec<PgpKeyDto>, String> {
-    let rows = sqlx::query_as::<_, PgpKeyRow>(
-        "SELECT id,
-                label,
-                key_type,
-                fingerprint,
-                armored_key,
-                CASE
-                    WHEN passphrase IS NULL OR TRIM(passphrase) = '' THEN 0
-                    ELSE 1
-                END AS has_passphrase,
-                created_at,
-                updated_at
-         FROM pgp_keys
-         ORDER BY created_at DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::list_keys(pool)
+        .await
+        .map_err(|err| err.to_string())?;
 
     Ok(rows
         .into_iter()
@@ -1276,26 +1179,9 @@ async fn fetch_key_by_fingerprint(
     is_unlocked: bool,
 ) -> Result<Option<PgpKeyDto>, String> {
     let normalized = format_fingerprint(fingerprint);
-    let row = sqlx::query_as::<_, PgpKeyRow>(
-        "SELECT id,
-                label,
-                key_type,
-                fingerprint,
-                armored_key,
-                CASE
-                    WHEN passphrase IS NULL OR TRIM(passphrase) = '' THEN 0
-                    ELSE 1
-                END AS has_passphrase,
-                created_at,
-                updated_at
-         FROM pgp_keys
-         WHERE fingerprint = ?
-         LIMIT 1",
-    )
-    .bind(&normalized)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let row = store::key_by_fingerprint(pool, &normalized)
+        .await
+        .map_err(|err| err.to_string())?;
 
     Ok(row.map(|item| map_row_to_dto(item, app, is_unlocked)))
 }
@@ -1305,40 +1191,21 @@ async fn load_private_key_rows(
     key_id: Option<&str>,
 ) -> Result<Vec<PgpKeySecretRow>, String> {
     if let Some(key_id) = key_id {
-        return sqlx::query_as::<_, PgpKeySecretRow>(
-            "SELECT id, key_type, armored_key, passphrase
-             FROM pgp_keys
-             WHERE id = ? AND key_type = 'private'
-             LIMIT 1",
-        )
-        .bind(key_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|err| err.to_string());
+        return store::private_key(pool, key_id)
+            .await
+            .map(|row| row.into_iter().collect())
+            .map_err(|err| err.to_string());
     }
 
-    sqlx::query_as::<_, PgpKeySecretRow>(
-        "SELECT id, key_type, armored_key, passphrase
-         FROM pgp_keys
-         WHERE key_type = 'private'
-         ORDER BY created_at DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())
+    store::private_keys_newest_first(pool)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 async fn load_key_type_by_id(pool: &SqlitePool, key_id: &str) -> Result<Option<String>, String> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT key_type
-         FROM pgp_keys
-         WHERE id = ?
-         LIMIT 1",
-    )
-    .bind(key_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())
+    store::key_type_by_id(pool, key_id)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 async fn load_key_material_rows(
@@ -1349,20 +1216,7 @@ async fn load_key_material_rows(
         return Ok(vec![]);
     }
 
-    let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT id, armored_key
-         FROM pgp_keys
-         WHERE key_type = 'private' AND id IN (",
-    );
-    let mut separated = query.separated(", ");
-    for key_id in key_ids {
-        separated.push_bind(key_id);
-    }
-    separated.push_unseparated(")");
-
-    query
-        .build_query_as::<PgpKeyMaterialRow>()
-        .fetch_all(pool)
+    store::private_key_material(pool, key_ids)
         .await
         .map_err(|err| err.to_string())
 }
@@ -1439,23 +1293,23 @@ async fn insert_pgp_key(
         .filter(|value| !value.is_empty())
         .unwrap_or(default_label);
 
-    let result = sqlx::query(
-        "INSERT OR IGNORE INTO pgp_keys (id, label, key_type, fingerprint, armored_key, passphrase, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    let inserted = store::insert_key_ignoring_duplicates(
+        pool,
+        &NewPgpKey {
+            id: &id,
+            label,
+            key_type,
+            fingerprint: &fingerprint,
+            armored_key: &encrypted_armored,
+            passphrase: encrypted_passphrase.as_deref(),
+            created_at: &now,
+            updated_at: &now,
+        },
     )
-    .bind(&id)
-    .bind(label)
-    .bind(key_type)
-    .bind(&fingerprint)
-    .bind(encrypted_armored)
-    .bind(encrypted_passphrase.as_deref())
-    .bind(&now)
-    .bind(&now)
-    .execute(pool)
     .await
     .map_err(|err| err.to_string())?;
 
-    if result.rows_affected() == 0 {
+    if inserted == 0 {
         return Ok(None);
     }
 
@@ -1483,12 +1337,9 @@ async fn prepare_pgp_key_storage(pool: &SqlitePool, app: &AppHandle) -> Result<(
 }
 
 async fn split_legacy_keyring_rows(pool: &SqlitePool, app: &AppHandle) -> Result<(), String> {
-    let rows = sqlx::query_as::<_, PgpStoredKeyRow>(
-        "SELECT id, label, key_type, armored_key, passphrase, created_at FROM pgp_keys",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|error| error.to_string())?;
+    let rows = store::stored_keys(pool)
+        .await
+        .map_err(|error| error.to_string())?;
 
     for row in rows {
         let Ok(armored) = decrypt_secret(
@@ -1529,42 +1380,34 @@ async fn split_legacy_keyring_rows(pool: &SqlitePool, app: &AppHandle) -> Result
         // A previous re-import may already have created this exact row. It is
         // redundant material; keep the original row id because compose
         // preferences and active unlock sessions can refer to it.
-        sqlx::query("DELETE FROM pgp_keys WHERE fingerprint = ? AND key_type = ? AND id <> ?")
-            .bind(first_fingerprint)
-            .bind(&row.key_type)
-            .bind(&row.id)
-            .execute(&mut *transaction)
+        store::delete_duplicate_key(&mut transaction, first_fingerprint, &row.key_type, &row.id)
             .await
             .map_err(|error| error.to_string())?;
-        sqlx::query(
-            "UPDATE pgp_keys
-             SET label = ?, fingerprint = ?, armored_key = ?, updated_at = ?
-             WHERE id = ?",
+        store::replace_key_certificate(
+            &mut transaction,
+            &row.id,
+            first_label,
+            first_fingerprint,
+            first_armored,
+            &now,
         )
-        .bind(first_label)
-        .bind(first_fingerprint)
-        .bind(first_armored)
-        .bind(&now)
-        .bind(&row.id)
-        .execute(&mut *transaction)
         .await
         .map_err(|error| error.to_string())?;
 
         for (id, label, fingerprint, encrypted_armored) in replacements.into_iter().skip(1) {
-            sqlx::query(
-                "INSERT OR IGNORE INTO pgp_keys
-                 (id, label, key_type, fingerprint, armored_key, passphrase, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            store::insert_split_key(
+                &mut transaction,
+                &NewPgpKey {
+                    id: &id,
+                    label: &label,
+                    key_type: &row.key_type,
+                    fingerprint: &fingerprint,
+                    armored_key: &encrypted_armored,
+                    passphrase: row.passphrase.as_deref(),
+                    created_at: &row.created_at,
+                    updated_at: &now,
+                },
             )
-            .bind(id)
-            .bind(label)
-            .bind(&row.key_type)
-            .bind(fingerprint)
-            .bind(encrypted_armored)
-            .bind(row.passphrase.as_deref())
-            .bind(&row.created_at)
-            .bind(&now)
-            .execute(&mut *transaction)
             .await
             .map_err(|error| error.to_string())?;
         }
@@ -1577,12 +1420,9 @@ async fn split_legacy_keyring_rows(pool: &SqlitePool, app: &AppHandle) -> Result
 }
 
 async fn repair_legacy_fingerprints(pool: &SqlitePool, app: &AppHandle) -> Result<(), String> {
-    let rows = sqlx::query_as::<_, PgpFingerprintRow>(
-        "SELECT id, key_type, fingerprint, armored_key FROM pgp_keys",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::fingerprint_rows(pool)
+        .await
+        .map_err(|err| err.to_string())?;
 
     let repairs = rows
         .into_iter()
@@ -1614,10 +1454,7 @@ async fn apply_fingerprint_repairs(
         // Old releases derived fingerprints from the armored text. If that
         // allowed a duplicate import, preserve both deletable rows and let the
         // unique index choose one canonical row for the real fingerprint.
-        sqlx::query("UPDATE OR IGNORE pgp_keys SET fingerprint = ? WHERE id = ?")
-            .bind(fingerprint)
-            .bind(id)
-            .execute(pool)
+        store::set_fingerprint_ignoring_duplicates(pool, id, fingerprint)
             .await
             .map_err(|err| err.to_string())?;
     }
@@ -1625,16 +1462,9 @@ async fn apply_fingerprint_repairs(
 }
 
 async fn encrypt_legacy_secret_rows(pool: &SqlitePool, app: &AppHandle) -> Result<(), String> {
-    let rows = sqlx::query_as::<_, LegacyPgpKeyRow>(
-        "SELECT id, armored_key, passphrase
-         FROM pgp_keys
-         WHERE (armored_key NOT LIKE 'enc:v1:%' AND armored_key NOT LIKE 'enc:v2:%')
-            OR (passphrase IS NOT NULL
-                AND passphrase NOT LIKE 'enc:v1:%' AND passphrase NOT LIKE 'enc:v2:%')",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::legacy_plaintext_rows(pool)
+        .await
+        .map_err(|err| err.to_string())?;
 
     if rows.is_empty() {
         return Ok(());
@@ -1665,14 +1495,13 @@ async fn encrypt_legacy_secret_rows(pool: &SqlitePool, app: &AppHandle) -> Resul
             })
             .transpose()?;
 
-        sqlx::query(
-            "UPDATE pgp_keys SET armored_key = ?, passphrase = ?, updated_at = ? WHERE id = ?",
+        store::set_secrets(
+            pool,
+            &row.id,
+            &armored_key,
+            passphrase.as_deref(),
+            &chrono::Utc::now().to_rfc3339(),
         )
-        .bind(armored_key)
-        .bind(passphrase)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(row.id)
-        .execute(pool)
         .await
         .map_err(|err| err.to_string())?;
     }
@@ -1850,15 +1679,10 @@ pub async fn load_private_signing_key(
         .ok_or_else(|| "the PGP key is locked; unlock it in the OpenPGP settings".to_string())?;
     drop(sessions);
 
-    let row = sqlx::query_as::<_, PgpKeySecretRow>(
-        "SELECT id, key_type, armored_key, passphrase
-         FROM pgp_keys WHERE id = ? AND key_type = 'private' LIMIT 1",
-    )
-    .bind(key_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .ok_or_else(|| "private PGP key not found".to_string())?;
+    let row = store::private_key(pool, key_id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "private PGP key not found".to_string())?;
 
     let armored = decrypt_secret(
         &row.armored_key,
@@ -1887,17 +1711,11 @@ pub async fn own_private_key_in(
     profile: &std::path::Path,
     address: &str,
 ) -> Result<Option<(String, String)>, String> {
-    let rows = sqlx::query_as::<_, PgpKeySecretRow>(
-        "SELECT id, key_type, armored_key, passphrase
-         FROM pgp_keys WHERE key_type = 'private' ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::private_keys_by_id(pool)
+        .await
+        .map_err(|err| err.to_string())?;
     // The user's default for this address is tried first.
-    let preferred = sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
-        .bind(default_key_setting(address))
-        .fetch_optional(pool)
+    let preferred = store::default_key_id(pool, &default_key_setting(address))
         .await
         .map_err(|err| err.to_string())?;
     let mut rows = rows;
@@ -1958,13 +1776,9 @@ async fn match_recipient_public_keys(
     emails: &[String],
 ) -> Result<(Vec<String>, Vec<String>), String> {
     prepare_pgp_key_storage(pool, app).await?;
-    let rows = sqlx::query_as::<_, PgpKeySecretRow>(
-        "SELECT id, key_type, armored_key, passphrase
-         FROM pgp_keys WHERE key_type IN ('public', 'private') ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::verification_keys(pool)
+        .await
+        .map_err(|err| err.to_string())?;
 
     let mut keys = Vec::new();
     let mut missing = Vec::new();
