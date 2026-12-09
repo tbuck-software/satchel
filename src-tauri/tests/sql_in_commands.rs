@@ -6,15 +6,18 @@
 //! shrink: a new call in a listed file, or in any other file, fails the scan, and
 //! so does a count that is higher than it needs to be (lower the number, or drop
 //! the entry once the file is clean). Test-only items do not count; code after
-//! a test module does. Imported forms count too: `use sqlx::{query_scalar}` and
-//! a bare `query_scalar(`.
+//! a test module does. Tokens count, not text: a string literal that mentions
+//! `sqlx::query` does not, while `use sqlx::{query_scalar}` with a bare
+//! `query_scalar(`, a renamed `QueryBuilder` or `sqlx` do. A file named
+//! `tests.rs` or `*_tests.rs` is skipped only where its parent declares it
+//! under `cfg(test)`.
 //!
 //! Shape mirrors `src/architecture/designSystem.test.ts`: exact match, no stale
 //! entry, and a total budget that only falls.
 
 mod common;
 
-use common::sql_call_sites;
+use common::{declared_test_only, sql_call_sites};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -44,11 +47,11 @@ fn rust_files(root: &Path, out: &mut Vec<PathBuf>) {
 
 /// Calls in a file's production code; `None` for a file that is all tests.
 fn production_calls(path: &Path) -> Option<usize> {
-    if path
+    let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with("_tests.rs"))
-    {
+        .unwrap_or_default();
+    if (name == "tests.rs" || name.ends_with("_tests.rs")) && declared_test_only(path) {
         return None;
     }
     let source = std::fs::read_to_string(path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
@@ -180,4 +183,70 @@ use crate::store::query;
 fn f() { query("x"); let s = "see docs"; self.query(1); store::query(2); }
 "#;
     assert_eq!(sql_call_sites(source), 0);
+}
+
+#[test]
+fn a_string_literal_that_mentions_sqlx_is_not_a_call() {
+    let source = r##"
+fn f() {
+    let doc = "use sqlx::query for this";
+    let raw = r#"sqlx::query_as(QueryBuilder::new())"#;
+    log("sqlx::raw_sql");
+}
+"##;
+    assert_eq!(sql_call_sites(source), 0);
+    let real = r#"fn f() { sqlx::query("SELECT 'sqlx::query'"); }"#;
+    assert_eq!(sql_call_sites(real), 1);
+}
+
+#[test]
+fn a_renamed_query_builder_still_counts() {
+    let aliased = "use sqlx::QueryBuilder as Qb;\nfn f() { let _ = Qb::new(\"SELECT 1\"); }";
+    assert_eq!(sql_call_sites(aliased), 1);
+    let grouped = "use sqlx::{Row, QueryBuilder as Builder, Sqlite};\nfn f() { Builder::<Sqlite>::new(\"x\"); }";
+    assert_eq!(sql_call_sites(grouped), 1);
+    let type_alias =
+        "type Rows = sqlx::QueryBuilder<'static, sqlx::Sqlite>;\nfn f() { Rows::new(\"x\"); }";
+    assert_eq!(sql_call_sites(type_alias), 1);
+    let qualified = "fn f() { let _ = sqlx::QueryBuilder::<sqlx::Sqlite>::new(\"x\"); }";
+    assert_eq!(sql_call_sites(qualified), 1);
+    let other = "fn f() { MyQueryBuilder::new(); other::QueryBuilder::new(); }";
+    assert_eq!(sql_call_sites(other), 0, "someone else's builder");
+}
+
+#[test]
+fn a_renamed_sqlx_crate_still_counts() {
+    let whole = "use sqlx as db;\nfn f() { db::query(\"x\"); db::query_scalar::<_, i64>(\"y\"); }";
+    assert_eq!(sql_call_sites(whole), 2);
+    let own = "use sqlx::{self as store, Row};\nfn f() { store::raw_sql(\"x\"); let _ = store::QueryBuilder::<store::Sqlite>::new(\"y\"); }";
+    assert_eq!(sql_call_sites(own), 2);
+    let extern_crate =
+        "extern crate sqlx as backing;\nfn f() { backing::query_as::<_, (i64,)>(\"x\"); }";
+    assert_eq!(sql_call_sites(extern_crate), 1);
+    let unrelated = "use diesel as db;\nfn f() { db::query(\"x\"); }";
+    assert_eq!(sql_call_sites(unrelated), 0);
+}
+
+#[test]
+fn a_test_looking_file_is_skipped_only_where_its_parent_declares_it() {
+    let dir = std::env::temp_dir().join(format!("satchel-sql-scan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("mod.rs"),
+        "#[cfg(test)]\nmod declared_tests;\nmod live_tests;\n#[cfg(test)]\n#[path = \"moved_tests.rs\"]\nmod moved;\n",
+    )
+    .unwrap();
+    for name in [
+        "declared_tests.rs",
+        "live_tests.rs",
+        "moved_tests.rs",
+        "stray_tests.rs",
+    ] {
+        std::fs::write(dir.join(name), "fn f() { sqlx::query(\"x\"); }").unwrap();
+    }
+    assert_eq!(production_calls(&dir.join("declared_tests.rs")), None);
+    assert_eq!(production_calls(&dir.join("moved_tests.rs")), None);
+    assert_eq!(production_calls(&dir.join("live_tests.rs")), Some(1));
+    assert_eq!(production_calls(&dir.join("stray_tests.rs")), Some(1));
+    std::fs::remove_dir_all(&dir).ok();
 }
