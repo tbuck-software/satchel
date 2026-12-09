@@ -215,7 +215,7 @@ where
     .map_err(|err| err.to_string())
 }
 
-/// After the first completed INBOX snapshot on this device. Before it, an
+/// After the first full INBOX snapshot read on this device. Before it, an
 /// IMAP snooze set elsewhere is recorded but not adopted: a new device would
 /// otherwise hide every thread a lost device left `$Satchel-Snoozed` on.
 pub async fn mark_snapshot_baseline(pool: &SqlitePool, account_id: &str) -> Result<(), String> {
@@ -234,7 +234,7 @@ pub async fn mark_snapshot_baseline(pool: &SqlitePool, account_id: &str) -> Resu
     Ok(())
 }
 
-async fn has_snapshot_baseline<'e, E>(executor: E, account_id: &str) -> Result<bool, String>
+pub async fn has_snapshot_baseline<'e, E>(executor: E, account_id: &str) -> Result<bool, String>
 where
     E: Executor<'e, Database = Sqlite>,
 {

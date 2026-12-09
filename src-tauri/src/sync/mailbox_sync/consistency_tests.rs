@@ -3307,3 +3307,117 @@ async fn a_failed_store_moves_the_cursor_back_before_the_earliest_unstored_messa
     task.abort();
     std::env::remove_var("SATCHEL_GMAIL_API_BASE");
 }
+
+/// Answers a snapshot as asked for, or incrementally whatever was asked.
+struct FlagReads {
+    always_incremental: bool,
+    asked_since: std::sync::Mutex<Vec<bool>>,
+}
+
+#[async_trait::async_trait]
+impl MailProvider for FlagReads {
+    async fn sync_folders(&self) -> SyncResult<Vec<crate::providers::traits::RemoteFolder>> {
+        unreachable!()
+    }
+    async fn sync_messages(
+        &self,
+        _: &str,
+        _: crate::providers::traits::SyncCheckpoint,
+    ) -> SyncResult<crate::providers::traits::SyncBatch> {
+        unreachable!()
+    }
+    async fn sync_message_state_snapshot_since(
+        &self,
+        _: &str,
+        since: Option<crate::providers::traits::FlagBaseline>,
+        _: &[u32],
+    ) -> SyncResult<Option<crate::providers::traits::FlagSnapshot>> {
+        self.asked_since.lock().unwrap().push(since.is_some());
+        Ok(Some(crate::providers::traits::FlagSnapshot {
+            snapshot: crate::providers::traits::RemoteMessageStateSnapshot {
+                states: Vec::new(),
+                remote_uidvalidity: Some(7),
+                custom_keywords: None,
+            },
+            highest_modseq: Some(100),
+            incremental: self.always_incremental || since.is_some(),
+            vanished: None,
+        }))
+    }
+    async fn send(&self, _: crate::providers::traits::OutgoingMessage) -> SyncResult<()> {
+        unreachable!()
+    }
+    async fn set_flags(
+        &self,
+        _: &[crate::providers::traits::MessageRef],
+        _: crate::providers::traits::FlagUpdate,
+    ) -> SyncResult<()> {
+        unreachable!()
+    }
+    async fn move_messages(
+        &self,
+        _: &[crate::providers::traits::MessageRef],
+        _: &str,
+    ) -> SyncResult<()> {
+        unreachable!()
+    }
+    async fn delete_messages(&self, _: &[crate::providers::traits::MessageRef]) -> SyncResult<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn only_a_full_inbox_read_after_the_download_sets_the_marker_baseline() {
+    use satchel_core::sync::workflow_markers::has_snapshot_baseline;
+    let pool = pool().await;
+    sqlx::raw_sql(
+        "UPDATE accounts SET provider = 'imap';
+         UPDATE folders SET uidvalidity = 7 WHERE id = 'inbox';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut account = test_account("account", "INBOX");
+    account.provider = "imap".into();
+    let config = config();
+    let context = FolderIngestContext {
+        app: None,
+        events: None,
+        account: &account,
+        config: &config,
+        folder_id: "inbox",
+        folder_remote_id: "INBOX",
+        folder_type: "inbox",
+    };
+    let queue = SyncQueue::new();
+    let mut state = ImapSyncState::default();
+    // A fresh incremental starting point, left over from during the backfill.
+    state.record_flag_baseline("INBOX", Some(7), Some(90), false, false, chrono::Utc::now());
+    state.cursors.insert(
+        "inbox".into(),
+        r#"{"high_uid":900,"backfill_next_seq":0,"backfill_total_seq":900}"#.into(),
+    );
+
+    let partial = FlagReads {
+        always_incremental: true,
+        asked_since: Default::default(),
+    };
+    reconcile_folder_snapshot(&pool, &partial, &context, &mut state, &queue)
+        .await
+        .unwrap();
+    assert!(!has_snapshot_baseline(&pool, "account").await.unwrap());
+
+    let full = FlagReads {
+        always_incremental: false,
+        asked_since: Default::default(),
+    };
+    reconcile_folder_snapshot(&pool, &full, &context, &mut state, &queue)
+        .await
+        .unwrap();
+    assert!(has_snapshot_baseline(&pool, "account").await.unwrap());
+    // With the baseline set, snapshots are incremental again.
+    reconcile_folder_snapshot(&pool, &full, &context, &mut state, &queue)
+        .await
+        .unwrap();
+    assert_eq!(*full.asked_since.lock().unwrap(), [false, true]);
+}
