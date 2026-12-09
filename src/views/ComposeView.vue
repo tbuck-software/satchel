@@ -29,8 +29,9 @@ import RichTextEditor from '@/components/mail/RichTextEditor.vue';
 import ComposerSignature from '@/components/mail/ComposerSignature.vue';
 import ComposerThreadContext from '@/components/mail/ComposerThreadContext.vue';
 import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
+import ComposerAfterSend from '@/components/mail/ComposerAfterSend.vue';
+import ComposerNotices from '@/components/mail/ComposerNotices.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
-import AppBanner from '@/components/ui/AppBanner.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import SplitButton from '@/components/ui/SplitButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
@@ -1567,69 +1568,33 @@ defineExpose({
       <h2>{{ addressingFolded ? subject || defaultComposerTitle() : defaultComposerTitle() }}</h2>
     </header>
 
-    <div v-if="popoutUndo || popoutNotice" class="compose-after-send">
-      <AppBanner
-        v-if="popoutUndo"
-        tone="info"
-        :title="$t('compose.afterSend.sendingIn', { seconds: undoSecondsLeft }, undoSecondsLeft)"
-        :detail="$t('compose.afterSend.undoHint')"
-      >
-        <template #actions>
-          <AppButton size="sm" variant="primary" :disabled="undoing" @click="undoFromPopout">{{ $t('app.mail.undo') }}</AppButton>
-          <AppButton size="sm" variant="ghost" :disabled="undoing" @click="closePopout">{{ $t('common.close') }}</AppButton>
-        </template>
-      </AppBanner>
-      <AppBanner v-else tone="warning" :title="popoutNotice ?? ''">
-        <template #actions>
-          <AppButton size="sm" variant="soft" @click="closePopout">{{ $t('common.close') }}</AppButton>
-        </template>
-      </AppBanner>
-    </div>
+    <ComposerAfterSend
+      v-if="popoutUndo || popoutNotice"
+      :undo-seconds-left="popoutUndo ? undoSecondsLeft : null"
+      :notice="popoutNotice"
+      :undoing="undoing"
+      @undo="undoFromPopout"
+      @close="closePopout"
+    />
 
     <template v-else>
-    <div v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice" class="compose-notices">
-      <AppBanner
-        v-if="missingBackupSenderNotice"
-        tone="warning"
-        :title="missingBackupSenderNotice"
-        :detail="$t('compose.backup.chooseSender')"
-      />
-      <AppBanner
-        v-if="saveError"
-        tone="danger"
-        :title="saveError.kind === 'conflict' ? $t('compose.unsaved.conflictTitle') : $t('compose.unsaved.title')"
-        :detail="saveError.message"
-      >
-        <template #actions>
-          <template v-if="saveError.kind === 'conflict'">
-            <AppButton size="sm" variant="soft" :disabled="retryingSave" @click="saveConflictAsNewDraft">{{ $t('compose.unsaved.saveAsNew') }}</AppButton>
-            <AppButton size="sm" variant="ghost" :disabled="retryingSave" @click="leaveComposer">{{ $t('compose.unsaved.discardMine') }}</AppButton>
-          </template>
-          <AppButton v-else size="sm" variant="soft" :disabled="retryingSave" @click="retrySave">{{ $t('common.retry') }}</AppButton>
-        </template>
-      </AppBanner>
-      <AppBanner
-        v-if="failedSetupParts.length > 0"
-        tone="warning"
-        :title="$t('compose.setup.failed')"
-        :detail="setupErrorDetail"
-      >
-        <template #actions>
-          <AppButton size="sm" variant="soft" :disabled="retryingSetup" @click="retrySetup">{{ $t('common.retry') }}</AppButton>
-        </template>
-      </AppBanner>
-      <AppBanner
-        v-if="backupOffer"
-        tone="info"
-        :title="backupOfferTitle"
-        :detail="$t('compose.backup.detail')"
-      >
-        <template #actions>
-          <AppButton size="sm" variant="primary" @click="restoreBackup">{{ $t('compose.backup.restore') }}</AppButton>
-          <AppButton size="sm" variant="ghost" @click="dismissBackup">{{ $t('common.discard') }}</AppButton>
-        </template>
-      </AppBanner>
-    </div>
+    <ComposerNotices
+      v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice"
+      :missing-sender-notice="missingBackupSenderNotice"
+      :save-error="saveError"
+      :retrying-save="retryingSave"
+      :setup-failed="failedSetupParts.length > 0"
+      :setup-error-detail="setupErrorDetail"
+      :retrying-setup="retryingSetup"
+      :backup-offer="Boolean(backupOffer)"
+      :backup-offer-title="backupOfferTitle"
+      @save-as-new="saveConflictAsNewDraft"
+      @discard-mine="leaveComposer"
+      @retry-save="retrySave"
+      @retry-setup="retrySetup"
+      @restore-backup="restoreBackup"
+      @dismiss-backup="dismissBackup"
+    />
 
     <!-- On the phone the fields and the body scroll as one column; on the
          desktop this wrapper is display: contents and changes nothing. -->
@@ -2283,45 +2248,6 @@ textarea:focus {
   justify-content: flex-end;
 }
 
-
-/* Banners sit in the composer's flow, inset like the fields below them. */
-.compose-notices,
-.compose-after-send {
-  flex: none;
-  display: grid;
-  /* An auto track grows to the banner's longest line and pushes its actions
-     past the composer's edge, out of reach. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-xs);
-  margin-bottom: var(--space-sm);
-}
-
-.compose-notices :deep(.banner),
-.compose-after-send :deep(.banner) {
-  border: var(--border-muted);
-  border-radius: var(--radius-sm);
-}
-
-/* The detail says what is at stake; cut off with an ellipsis it says nothing. */
-.compose-notices :deep(.banner__detail) {
-  white-space: normal;
-}
-
-/* Too narrow for copy and actions side by side, the actions take a row of
-   their own instead of squeezing the title to a word or two per line. */
-.compose-notices :deep(.banner) {
-  flex-wrap: wrap;
-}
-
-.compose-notices :deep(.banner__copy) {
-  flex: 1 1 22rem;
-}
-
-.compose-notices :deep(.banner__actions) {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-left: auto;
-}
 
 /* Composer window layout */
 .compose {
