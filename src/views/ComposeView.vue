@@ -27,16 +27,16 @@ import TemplatePicker from '@/components/mail/TemplatePicker.vue';
 import RichTextEditor from '@/components/mail/RichTextEditor.vue';
 import ComposerSignature from '@/components/mail/ComposerSignature.vue';
 import ComposerThreadContext from '@/components/mail/ComposerThreadContext.vue';
-import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
 import ComposerAddressing from '@/components/mail/ComposerAddressing.vue';
 import ComposerAfterSend from '@/components/mail/ComposerAfterSend.vue';
+import ComposerSendControls from '@/components/mail/ComposerSendControls.vue';
+import ComposerStatusLines from '@/components/mail/ComposerStatusLines.vue';
 import ComposerNotices from '@/components/mail/ComposerNotices.vue';
 import ComposerOptionsPanel from '@/components/mail/ComposerOptionsPanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
-import SplitButton from '@/components/ui/SplitButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { CalendarCheck, CalendarClock, Ellipsis, FileText, Paperclip, Save, Send, X } from 'lucide';
+import { CalendarCheck, Ellipsis, FileText, Paperclip, X } from 'lucide';
 import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, isComposerHistoryIntro } from '@/utils/composerHistory';
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
@@ -1746,28 +1746,15 @@ defineExpose({
         '--compose-options-width': optionsSpace.width + 'px',
       } : undefined"
     >
-      <p v-if="offline && !status" class="status status--warning" role="status">{{ $t('compose.status.offline') }}</p>
-      <div v-if="status" class="status-block">
-        <p
-          class="status"
-          :class="`status--${status.tone}`"
-          :role="status.tone === 'error' ? 'alert' : 'status'"
-        >{{ status.text }}</p>
-        <details v-if="status.raw" class="status-details">
-          <summary>{{ $t('compose.status.technical') }}</summary>
-          <pre>{{ status.raw }}</pre>
-        </details>
-      </div>
-      <p v-if="scheduledFor" class="schedule-info">
-        {{ $t('compose.schedule.scheduled', { time: formatScheduled(scheduledFor) }) }}
-        <AppButton size="sm" variant="ghost" @click="scheduledFor = null"><template #icon><AppIcon :icon="X" /></template>{{ $t('compose.schedule.remove') }}</AppButton>
-        <br>
-        {{ $t('compose.schedule.keepRunning') }}
-      </p>
-      <p v-if="followUpAt" class="schedule-info">
-        {{ $t('compose.schedule.followUp', { time: formatScheduled(followUpAt) }) }}
-        <AppButton size="sm" variant="ghost" @click="followUpAt = null"><template #icon><AppIcon :icon="X" /></template>{{ $t('compose.schedule.remove') }}</AppButton>
-      </p>
+      <ComposerStatusLines
+        :offline="offline"
+        :status="status"
+        :scheduled-for="scheduledFor"
+        :follow-up-at="followUpAt"
+        :format="formatScheduled"
+        @clear-schedule="scheduledFor = null"
+        @clear-follow-up="followUpAt = null"
+      />
       <div class="footer-actions">
         <!-- The attachment label folds away when the composer is narrow. -->
         <AppButton variant="ghost" class="tool-button" :title="attachTitle" :aria-label="attachTitle" @click="attachmentZoneRef?.openPicker()">
@@ -1807,56 +1794,28 @@ defineExpose({
           @open-availability="openAvailabilityFromPanel"
           @discard="discardDraft()"
         />
-        <span class="footer-spacer" />
-        <!-- From sits with Send: it is the last thing checked before sending,
-             and a row of its own above To cost the answer a line. -->
-        <ComposerSenderField
-          v-if="!isPhone"
-          :id="senderFieldId"
-          class="footer-sender"
-          :choices="identityChoices"
-          :value="currentIdentityKey"
-          :needs-selection="missingBackupSender !== null"
-          :disabled="sending"
-          @change="onIdentitySelected"
+        <ComposerSendControls
+          :is-phone="isPhone"
+          :embedded="props.embedded"
+          :supports-backend="supportsBackend"
+          :sending="sending"
+          :discarding="discarding"
+          :sender-field-id="senderFieldId"
+          :identity-choices="identityChoices"
+          :current-identity-key="currentIdentityKey"
+          :needs-sender-selection="missingBackupSender !== null"
+          :can-send="canSend"
+          :secondary-disabled="!canSend && sendBlocker?.reason !== 'invalidSchedule'"
+          :send-blocked-hint="sendBlockedHint"
+          :send-hint-id="sendHintId"
+          :shortcut="sendShortcut"
+          :send-later-open="showSendLater"
+          :scheduled-for="scheduledFor"
+          @identity-selected="onIdentitySelected"
+          @save="persistDraft({})"
+          @send="send"
+          @open-send-later="openSendLater"
         />
-        <AppButton
-          v-if="!props.embedded && supportsBackend"
-          variant="ghost"
-          :disabled="sending || discarding"
-          @click="persistDraft({})"
-        >
-          <template #icon><AppIcon :icon="Save" /></template>
-          {{ $t('common.save') }}
-        </AppButton>
-        <!-- A disabled button gets no hover of its own; the wrapper carries the tooltip. -->
-        <span class="send-wrap" :title="sendBlockedHint ?? undefined" data-testid="compose-send-wrap">
-          <SplitButton
-            :secondary-label="$t('compose.sendLater.title')"
-            :expanded="showSendLater"
-            popup="menu"
-            :title="sendBlockedHint ?? (sending ? $t('compose.sending') : scheduledFor ? $t('compose.schedule.submit') : $t('compose.send'))"
-            :shortcut="canSend ? sendShortcut : null"
-            :disabled="!canSend"
-            :secondary-disabled="!canSend && sendBlocker?.reason !== 'invalidSchedule'"
-            :description-id="sendBlockedHint ? sendHintId : undefined"
-            @click="send"
-            @open="openSendLater"
-          >
-            <template #icon>
-              <AppIcon v-if="scheduledFor" :icon="CalendarClock" />
-              <AppIcon v-else :icon="Send" />
-            </template>
-            {{
-              sending
-                ? $t('compose.sending')
-                : scheduledFor
-                ? $t('compose.schedule.submit')
-                : $t('compose.send')
-            }}
-          </SplitButton>
-          <span v-if="sendBlockedHint" :id="sendHintId" class="sr-only">{{ sendBlockedHint }}</span>
-        </span>
       </div>
     </footer>
 
@@ -1990,56 +1949,6 @@ textarea:focus {
   border-top: 1px solid var(--border-color-muted);
 }
 
-.status-block {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: var(--space-2xs);
-}
-
-.status {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
-}
-
-/* Info and success keep the neutral line — a closing window is the success
-   signal. Only the two outcomes the user has to act on carry a colour, and
-   they use the soft accents: saturated body text vibrates on a grey pane. */
-.status--warning {
-  color: var(--accent-amber-soft);
-}
-
-.status--error {
-  color: var(--accent-red-soft);
-  font-weight: var(--weight-semibold);
-}
-
-.status-details {
-  font-size: var(--font-size-xs);
-  color: var(--text-tertiary);
-}
-
-.status-details summary {
-  cursor: pointer;
-}
-
-.status-details pre {
-  margin: var(--space-2xs) 0 0;
-  padding: var(--space-sm);
-  border-radius: var(--radius-sm);
-  background: var(--bg-raised);
-  font-family: var(--font-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.schedule-info {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-accent);
-}
-
 .footer-actions {
   display: flex;
   gap: 8px;
@@ -2107,22 +2016,6 @@ textarea:focus {
   font-size: var(--font-size-sm);
   font-weight: 600;
   pointer-events: none;
-}
-
-/* From beside Send: quiet, and giving way before the tools do. */
-.compose .footer-sender {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 15rem;
-  margin-inline-end: var(--space-xs);
-}
-
-.compose .footer-sender :deep(.sender-select) {
-  min-height: 32px;
-  padding-block: 0;
-  color: var(--text-secondary);
-  text-align: right;
-  text-align-last: right;
 }
 
 .compose :deep(.chips) {
@@ -2301,20 +2194,6 @@ textarea:focus {
 @media (pointer: coarse) {
   .tool-button { min-width: var(--touch-target); min-height: var(--touch-target); }
 }
-
-.footer-spacer { flex: 1; }
-
-.send-wrap { display: inline-flex; }
-
-.send-wrap :deep(.split-button button:disabled) {
-  opacity: 1;
-  background: color-mix(in srgb, var(--accent-primary) 75%, var(--bg-raised));
-  color: var(--text-on-accent);
-}
-
-
-.compose .status,
-.compose .schedule-info { font-size: var(--font-size-xs); }
 
 /* Fields, body and attachments share one column between the notices and the
    footer, which scrolls as a whole when they do not fit. Pinned fields over
