@@ -4,14 +4,13 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
-import { AlignCenterVertical, AlignEndVertical, AlignStartVertical, BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd, BetweenVerticalStart, Bold, Italic, LetterA, Link as LinkIcon, List, ListOrdered, PanelTop, Paperclip, RotateCcw, Strikethrough, Table, Trash2 } from 'lucide';
+import { BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd, BetweenVerticalStart, Bold, Italic, LetterA, Link as LinkIcon, List, ListOrdered, PanelTop, Paperclip, RotateCcw, Strikethrough, Table, TextAlignCenter, TextAlignEnd, TextAlignStart, Trash2 } from 'lucide';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Editor, EditorContent, Mark, mergeAttributes } from '@tiptap/vue-3';
 import { BubbleMenu } from '@tiptap/vue-3/menus';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
-import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import {
   declarationValue,
@@ -32,38 +31,11 @@ import {
   tableAtSelection,
   tableShortcuts,
 } from '@/utils/composerTable';
+import { ComposerImage, IMAGE_WIDTHS, parseImageAlignment, type ImageAlignment } from '@/utils/composerImage';
 import { ariaKeyshortcuts, bindingKeycaps, formatBinding } from '@/config/keybindings';
 import type { ShortcutHint } from '@/types/shortcuts';
 
-type ImageAlignment = 'left' | 'center' | 'right' | 'wrap-left' | 'wrap-right';
-
 const { t } = useI18n();
-
-const ResizableImage = Image.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      alignment: {
-        default: 'center',
-        parseHTML: (element) => element.getAttribute('data-alignment') || 'center',
-        renderHTML: (attributes) => {
-          const alignment = attributes.alignment as ImageAlignment;
-          const styles: Record<ImageAlignment, string> = {
-            left: 'display:block;margin-left:0;margin-right:auto;',
-            center: 'display:block;margin-left:auto;margin-right:auto;',
-            right: 'display:block;margin-left:auto;margin-right:0;',
-            'wrap-left': 'float:left;margin:0 18px 12px 0;',
-            'wrap-right': 'float:right;margin:0 0 12px 18px;',
-          };
-          return {
-            'data-alignment': alignment,
-            style: styles[alignment] ?? styles.center,
-          };
-        },
-      },
-    };
-  },
-});
 
 /** Inline elements that carry text styling in real mail signatures. */
 const STYLED_INLINE_TAGS = ['span', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'font'];
@@ -183,17 +155,7 @@ editor.value = new Editor({
         target: '_blank',
       },
     }),
-    ResizableImage.configure({
-      inline: false,
-      allowBase64: true,
-      resize: {
-        enabled: true,
-        directions: ['left', 'right'],
-        minWidth: 96,
-        minHeight: 48,
-        alwaysPreserveAspectRatio: true,
-      },
-    }),
+    ComposerImage,
     Placeholder.configure({
       placeholder: () => props.placeholder || t('compose.editor.placeholder'),
     }),
@@ -370,11 +332,11 @@ async function insertImageFromFile(file: File, position?: number) {
     dataUrl,
   };
   if (position === undefined) {
-    editor.value?.chain().focus().setImage({ src: dataUrl, alt: payload.filename, title: payload.filename, width: 480 }).run();
+    editor.value?.chain().focus().setImage({ src: dataUrl, alt: payload.filename, width: IMAGE_WIDTHS.medium }).run();
   } else {
     editor.value?.chain().focus().insertContentAt(position, {
       type: 'image',
-      attrs: { src: dataUrl, alt: payload.filename, title: payload.filename, width: 480 },
+      attrs: { src: dataUrl, alt: payload.filename, width: IMAGE_WIDTHS.medium },
     }).run();
   }
   emit('inline-image-added', payload);
@@ -454,8 +416,23 @@ function shouldShowTextMenu({
 }
 
 function setSelectedImageWidth(width: number | null) {
-  editor.value?.chain().focus().updateAttributes('image', { width, height: null }).run();
+  editor.value?.chain().focus().updateAttributes('image', { width }).run();
 }
+
+const selectedImageWidth = computed(() => (ed.value?.getAttributes('image').width as number | null | undefined) ?? null);
+const selectedImageAlignment = computed(() => parseImageAlignment(ed.value?.getAttributes('image').alignment as string | undefined));
+
+const IMAGE_SIZE_OPTIONS = computed(() => [
+  { width: IMAGE_WIDTHS.small, label: 'S', title: t('compose.editor.image.small', { width: IMAGE_WIDTHS.small }) },
+  { width: IMAGE_WIDTHS.medium, label: 'M', title: t('compose.editor.image.medium', { width: IMAGE_WIDTHS.medium }) },
+  { width: IMAGE_WIDTHS.large, label: 'L', title: t('compose.editor.image.large', { width: IMAGE_WIDTHS.large }) },
+]);
+
+const IMAGE_ALIGN_OPTIONS = computed(() => [
+  { value: 'left' as const, icon: TextAlignStart, label: t('compose.editor.image.alignLeft') },
+  { value: 'center' as const, icon: TextAlignCenter, label: t('compose.editor.image.alignCenter') },
+  { value: 'right' as const, icon: TextAlignEnd, label: t('compose.editor.image.alignRight') },
+]);
 
 function setSelectedImageAlignment(alignment: ImageAlignment) {
   editor.value?.chain().focus().updateAttributes('image', { alignment }).run();
@@ -500,7 +477,7 @@ function insertAttachmentImage(image: {
     .chain()
     .focus()
     .setTextSelection(insertionPosition)
-    .setImage({ src: dataUrl, alt: image.filename, title: image.filename, width: 480 })
+    .setImage({ src: dataUrl, alt: image.filename, width: IMAGE_WIDTHS.medium })
     .run();
 }
 
@@ -739,37 +716,48 @@ defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, r
       v-if="ed"
       plugin-key="imageControls"
       :editor="ed"
+      :update-delay="0"
       :options="{ placement: 'bottom' }"
       :should-show="shouldShowImageMenu"
       class="image-toolbar"
     >
-      <div class="image-control-group image-width-group">
-        <IconButton :title="$t('compose.editor.image.small')" @click="setSelectedImageWidth(280)">S</IconButton>
-        <IconButton :title="$t('compose.editor.image.medium')" @click="setSelectedImageWidth(480)">M</IconButton>
-        <IconButton :title="$t('compose.editor.image.large')" @click="setSelectedImageWidth(720)">L</IconButton>
-        <IconButton :title="$t('compose.editor.image.original')" :aria-label="$t('compose.editor.image.original')" @click="setSelectedImageWidth(null)">
+      <div class="image-control-group" role="group" :aria-label="$t('compose.editor.image.size')">
+        <IconButton
+          v-for="option in IMAGE_SIZE_OPTIONS"
+          :key="option.width"
+          :active="selectedImageWidth === option.width"
+          :aria-pressed="selectedImageWidth === option.width"
+          :title="option.title"
+          :aria-label="option.title"
+          @click="setSelectedImageWidth(option.width)"
+        >
+          {{ option.label }}
+        </IconButton>
+        <IconButton
+          :active="selectedImageWidth === null"
+          :aria-pressed="selectedImageWidth === null"
+          :title="$t('compose.editor.image.original')"
+          :aria-label="$t('compose.editor.image.original')"
+          @click="setSelectedImageWidth(null)"
+        >
           <AppIcon :icon="RotateCcw" />
         </IconButton>
+        <span class="image-width-readout" :title="$t('compose.editor.image.widthHint')" data-testid="editor-image-width">
+          {{ selectedImageWidth === null ? $t('compose.editor.image.originalShort') : $t('compose.editor.image.widthPx', { width: selectedImageWidth }) }}
+        </span>
       </div>
       <span class="image-toolbar-separator" />
-      <div class="image-control-group">
-        <IconButton :title="$t('compose.editor.image.alignLeft')" :aria-label="$t('compose.editor.image.alignLeft')" @click="setSelectedImageAlignment('left')">
-          <AppIcon :icon="AlignStartVertical" />
-        </IconButton>
-        <IconButton :title="$t('compose.editor.image.alignCenter')" :aria-label="$t('compose.editor.image.alignCenter')" @click="setSelectedImageAlignment('center')">
-          <AppIcon :icon="AlignCenterVertical" />
-        </IconButton>
-        <IconButton :title="$t('compose.editor.image.alignRight')" :aria-label="$t('compose.editor.image.alignRight')" @click="setSelectedImageAlignment('right')">
-          <AppIcon :icon="AlignEndVertical" />
-        </IconButton>
-      </div>
-      <span class="image-toolbar-separator" />
-      <div class="image-control-group">
-        <IconButton :title="$t('compose.editor.image.wrapLeft')" :aria-label="$t('compose.editor.image.wrapLeft')" @click="setSelectedImageAlignment('wrap-left')">
-          <AppIcon :grid="24"><rect x="2" y="5" width="9" height="10" rx="1.5" /><path d="M14 5h8M14 10h8M14 15h8M2 20h20" /></AppIcon>
-        </IconButton>
-        <IconButton :title="$t('compose.editor.image.wrapRight')" :aria-label="$t('compose.editor.image.wrapRight')" @click="setSelectedImageAlignment('wrap-right')">
-          <AppIcon :grid="24"><rect x="13" y="5" width="9" height="10" rx="1.5" /><path d="M2 5h8M2 10h8M2 15h8M2 20h20" /></AppIcon>
+      <div class="image-control-group" role="group" :aria-label="$t('compose.editor.image.alignment')">
+        <IconButton
+          v-for="option in IMAGE_ALIGN_OPTIONS"
+          :key="option.value"
+          :active="selectedImageAlignment === option.value"
+          :aria-pressed="selectedImageAlignment === option.value"
+          :title="option.label"
+          :aria-label="option.label"
+          @click="setSelectedImageAlignment(option.value)"
+        >
+          <AppIcon :icon="option.icon" />
         </IconButton>
       </div>
       <span class="image-toolbar-separator" />
@@ -1012,6 +1000,19 @@ defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, r
   background: var(--bg-raised);
   color: var(--text-primary);
 }
+.image-toolbar .icon-button--active {
+  background: color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  color: var(--text-accent);
+}
+.image-width-readout {
+  min-width: 52px;
+  padding: 0 6px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
 .image-toolbar .image-as-attachment {
   color: var(--text-accent);
 }
@@ -1085,63 +1086,76 @@ defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, r
   max-width: 100%;
   border-radius: var(--radius-sm);
 }
-.content :deep([data-resize-container]) {
-  max-width: 100%;
+.content :deep(.composer-image) {
+  display: flex;
+  justify-content: center;
   margin: 10px 0;
 }
-.content :deep([data-resize-wrapper]) {
+.content :deep(.composer-image[data-alignment='left']) { justify-content: flex-start; }
+.content :deep(.composer-image[data-alignment='right']) { justify-content: flex-end; }
+.content :deep(.composer-image-frame) {
+  position: relative;
   max-width: 100%;
   border-radius: var(--radius-sm);
   outline: 1px solid transparent;
   transition: outline-color var(--duration-fast) ease;
 }
-.content :deep([data-resize-container]:has(img[data-alignment='left'])) { justify-content: flex-start; }
-.content :deep([data-resize-container]:has(img[data-alignment='center'])) { justify-content: center; }
-.content :deep([data-resize-container]:has(img[data-alignment='right'])) { justify-content: flex-end; }
-.content :deep([data-resize-container]:has(img[data-alignment='wrap-left'])) {
-  float: left;
-  width: fit-content;
-  max-width: 64%;
-  margin: 0 18px 12px 0;
+.content :deep(.composer-image img) {
+  display: block;
+  height: auto;
 }
-.content :deep([data-resize-container]:has(img[data-alignment='wrap-right'])) {
-  float: right;
-  width: fit-content;
-  max-width: 64%;
-  margin: 0 0 12px 18px;
-}
-.content :deep([data-resize-container].ProseMirror-selectednode [data-resize-wrapper]),
-.content :deep([data-resize-wrapper]:hover) {
+.content :deep(.composer-image.ProseMirror-selectednode .composer-image-frame),
+.content :deep(.composer-image.is-resizing .composer-image-frame),
+.content :deep(.composer-image-frame:hover) {
   outline: 2px solid var(--accent-primary);
   outline-offset: 1px;
 }
-.content :deep([data-resize-handle]) {
+.content :deep(.composer-image-handle) {
+  position: absolute;
+  top: 50%;
   z-index: 2;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) ease, transform var(--duration-fast) ease;
-}
-.content :deep([data-resize-container].ProseMirror-selectednode [data-resize-handle]),
-.content :deep([data-resize-container]:hover [data-resize-handle]) {
-  opacity: 1;
-  pointer-events: auto;
-}
-.content :deep([data-resize-handle='left']),
-.content :deep([data-resize-handle='right']) {
-  top: 50% !important;
-  bottom: auto !important;
   width: 12px;
   height: 44px;
-  margin: 0;
   transform: translateY(-50%);
   border: 2px solid var(--bg-surface);
   border-radius: var(--radius-full);
   background: var(--text-primary);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
   cursor: ew-resize;
+  touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
 }
-.content :deep([data-resize-handle='left']) { left: 10px !important; }
-.content :deep([data-resize-handle='right']) { right: 10px !important; }
+.content :deep(.composer-image-handle[data-image-handle='left']) { left: -6px; }
+.content :deep(.composer-image-handle[data-image-handle='right']) { right: -6px; }
+/* Only the edge that moves gets a handle: a left-aligned image grows to the right. */
+.content :deep(.composer-image[data-alignment='left'] [data-image-handle='left']),
+.content :deep(.composer-image[data-alignment='right'] [data-image-handle='right']) {
+  display: none;
+}
+.content :deep(.composer-image.ProseMirror-selectednode .composer-image-handle),
+.content :deep(.composer-image.is-resizing .composer-image-handle),
+.content :deep(.composer-image-frame:hover .composer-image-handle) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.content :deep(.composer-image-readout) {
+  position: absolute;
+  top: var(--space-xs);
+  right: var(--space-xs);
+  display: none;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-overlay);
+  color: var(--text-primary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.content :deep(.composer-image.is-resizing .composer-image-readout) {
+  display: block;
+}
 .table-toolbar {
   padding: var(--space-xs);
   border: 1px solid var(--border-color);

@@ -244,9 +244,9 @@ const MAX_KNOWN_SCALE_LITERALS = 32;
  */
 const KNOWN_ICON_LITERAL_GROUPS: KnownGroup[] = [
   {
-    reason: 'Editor glyphs Lucide has no word for: image text-wrap left/right, delete table row/column.',
+    reason: 'Editor glyphs Lucide has no word for: delete table row/column.',
     files: {
-      'src/components/mail/RichTextEditor.vue': 4,
+      'src/components/mail/RichTextEditor.vue': 2,
     },
   },
   {
@@ -268,7 +268,7 @@ const KNOWN_ICON_LITERAL_GROUPS: KnownGroup[] = [
 const KNOWN_ICON_LITERALS = flatten(KNOWN_ICON_LITERAL_GROUPS);
 
 // Only ever lower this. See KNOWN_ICON_LITERAL_GROUPS.
-const MAX_KNOWN_ICON_LITERALS = 10;
+const MAX_KNOWN_ICON_LITERALS = 8;
 
 // ---------------------------------------------------------------------------
 // Rule 5 — transitions take their timing from the motion tokens.
