@@ -1132,22 +1132,39 @@ async fn poll_rss_with_events(
     initial: bool,
     events: Option<&EventBus>,
 ) -> Result<usize, String> {
-    let local_origin: Option<String> =
-        sqlx::query_scalar("SELECT feed_local_origin FROM accounts WHERE id=?")
-            .bind(source_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| {
-                tracing::warn!(source_id, "could not read the feed source: {error}");
-                FEED_STORAGE_FAILED.to_string()
-            })?
-            .flatten();
-    let guard = FeedGuard::new(local_origin);
+    let feed = load_feed_row(pool, source_id).await?;
+    let guard = FeedGuard::new(feed.local_origin.clone());
     let guard = &guard;
-    poll_rss_core(pool, source_id, initial, events, &move |target| {
+    poll_rss_core(pool, source_id, feed, initial, events, &move |target| {
         guarded_feed_client(guard, target)
     })
     .await
+}
+
+/// What a poll acts on, from one read: an import may replace the address and
+/// the permission at any time, and one must never be paired with a stale other.
+#[derive(FromRow)]
+struct FeedRow {
+    email: String,
+    sync_state: Option<String>,
+    local_origin: Option<String>,
+}
+
+async fn load_feed_row(pool: &SqlitePool, source_id: &str) -> Result<FeedRow, String> {
+    sqlx::query_as(
+        "SELECT email,sync_state,feed_local_origin AS local_origin
+         FROM accounts WHERE id=? AND kind='rss' AND is_active=1",
+    )
+    .bind(source_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| match error {
+        sqlx::Error::RowNotFound => "rss source not found".to_string(),
+        other => {
+            tracing::warn!(source_id, "could not read the feed source: {other}");
+            FEED_STORAGE_FAILED.to_string()
+        }
+    })
 }
 
 /// Polls with a caller-supplied client per hop: the seam tests use to reach a
@@ -1163,7 +1180,8 @@ where
     F: Fn(reqwest::Url) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
 {
-    poll_rss_core(pool, source_id, initial, None, client_for).await
+    let feed = load_feed_row(pool, source_id).await?;
+    poll_rss_core(pool, source_id, feed, initial, None, client_for).await
 }
 
 /// [`poll_rss_with_client`] with the event bus a real poll publishes to.
@@ -1179,12 +1197,14 @@ where
     F: Fn(reqwest::Url) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
 {
-    poll_rss_core(pool, source_id, initial, Some(events), client_for).await
+    let feed = load_feed_row(pool, source_id).await?;
+    poll_rss_core(pool, source_id, feed, initial, Some(events), client_for).await
 }
 
 async fn poll_rss_core<F, Fut>(
     pool: &SqlitePool,
     source_id: &str,
+    feed: FeedRow,
     initial: bool,
     events: Option<&EventBus>,
     client_for: &F,
@@ -1193,19 +1213,11 @@ where
     F: Fn(reqwest::Url) -> Fut,
     Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
 {
-    let (url, state): (String, Option<String>) = sqlx::query_as(
-        "SELECT email,sync_state FROM accounts WHERE id=? AND kind='rss' AND is_active=1",
-    )
-    .bind(source_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| match error {
-        sqlx::Error::RowNotFound => "rss source not found".to_string(),
-        other => {
-            tracing::warn!(source_id, "could not read the feed source: {other}");
-            FEED_STORAGE_FAILED.to_string()
-        }
-    })?;
+    let FeedRow {
+        email: url,
+        sync_state: state,
+        ..
+    } = feed;
     let mut state_value = state
         .as_deref()
         .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
@@ -2199,49 +2211,132 @@ mod tests {
         assert_eq!(error, FEED_TIMED_OUT);
     }
 
-    #[tokio::test]
-    async fn a_local_feed_that_redirects_to_a_public_one_keeps_its_permission() {
+    const EMPTY_RSS: &str = "<rss version=\"2.0\"><channel><title>Public</title></channel></rss>";
+
+    type Requests = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn reply(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn redirect_to(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        )
+    }
+
+    /// Serves `replies` in order on loopback and notes the requested paths.
+    async fn serve_replies(replies: Vec<String>) -> (std::net::SocketAddr, Requests) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let rss = "<rss version=\"2.0\"><channel><title>Public</title></channel></rss>";
-        let responses = [
-            "HTTP/1.1 302 Found\r\nLocation: http://feeds.example.test/rss\r\n\
-             Content-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_string(),
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rss}",
-                rss.len()
-            ),
-        ];
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let requests = Requests::default();
+        let seen = requests.clone();
         tokio::spawn(async move {
-            for response in responses {
+            for reply in replies {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut buffer = [0; 2048];
-                assert!(stream.read(&mut buffer).await.unwrap() > 0);
-                stream.write_all(response.as_bytes()).await.unwrap();
+                let read = stream.read(&mut buffer).await.unwrap();
+                let head = String::from_utf8_lossy(&buffer[..read]);
+                let path = head.split_whitespace().nth(1).unwrap_or_default();
+                seen.lock().unwrap().push(path.to_string());
+                stream.write_all(reply.as_bytes()).await.unwrap();
             }
         });
+        (address, requests)
+    }
+
+    /// `blog.example.test` does not resolve: admit a public answer for it,
+    /// then serve it from the test listener. Everything else is the real guard.
+    async fn test_client(
+        guard: &FeedGuard,
+        server: std::net::SocketAddr,
+        target: reqwest::Url,
+    ) -> Result<reqwest::Client, String> {
+        if target.host_str() != Some("blog.example.test") {
+            return guarded_feed_client(guard, target).await;
+        }
+        guard
+            .admit(&target, &["93.184.215.14:80".parse().unwrap()])
+            .map_err(feed_target_error)?;
+        Ok(reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve("blog.example.test", server)
+            .build()
+            .unwrap())
+    }
+
+    /// One connection, so statements run in the order they were asked for.
+    async fn pool_with_local_feed(address: std::net::SocketAddr) -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query("INSERT INTO accounts (id, display_name, email, provider, kind, config, credentials_ref, created_at, updated_at, feed_local_origin) VALUES ('source', 'Feed', ?, 'rss', 'rss', '{}', '', '', '', ?)")
+            .bind(format!("http://{address}/feed"))
+            .bind(format!("http://{address}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn a_poll_takes_the_address_and_its_permission_from_one_read() {
+        let (address, requests) = serve_replies(vec![reply(EMPTY_RSS), reply(EMPTY_RSS)]).await;
+        let pool = pool_with_local_feed(address).await;
+        // Queue the poll, then an import of another path, behind a held
+        // connection: the import commits right after the poll's first read.
+        let held = pool.acquire().await.unwrap();
+        let poll = tokio::spawn({
+            let pool = pool.clone();
+            async move { poll_rss_inner(&pool, "source", false).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let import = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE accounts SET email = ?, feed_local_origin = NULL")
+                    .bind(format!("http://{address}/admin/delete"))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(held);
+        import.await.unwrap();
+        poll.await.unwrap().unwrap();
+        assert_eq!(*requests.lock().unwrap(), ["/feed"]);
+
+        // The imported row has no permission: nothing is requested for it.
+        assert_eq!(
+            poll_rss_inner(&pool, "source", false).await,
+            Err(FEED_LOCAL_NETWORK.to_string())
+        );
+        assert_eq!(*requests.lock().unwrap(), ["/feed"]);
+    }
+
+    #[tokio::test]
+    async fn a_local_feed_that_redirects_to_a_public_one_keeps_its_permission() {
+        let (address, _) = serve_replies(vec![
+            redirect_to("http://blog.example.test/rss"),
+            reply(EMPTY_RSS),
+        ])
+        .await;
         let url = format!("http://{address}/feed");
         let origin = format!("http://{address}");
         let guard = FeedGuard::new(Some(origin.clone()));
-        let preview = preview_with_guard(&url, &guard, &|target: reqwest::Url| {
-            let guard = &guard;
-            async move {
-                if target.host_str() != Some("feeds.example.test") {
-                    return guarded_feed_client(guard, target).await;
-                }
-                // The name does not resolve here: admit a public answer, then
-                // serve it from the test listener.
-                guard
-                    .admit(&target, &["93.184.215.14:80".parse().unwrap()])
-                    .map_err(feed_target_error)?;
-                Ok(reqwest::Client::builder()
-                    .no_proxy()
-                    .resolve("feeds.example.test", address)
-                    .build()
-                    .unwrap())
-            }
+        let guard = &guard;
+        let preview = preview_with_guard(&url, guard, &move |target| {
+            test_client(guard, address, target)
         })
         .await
         .unwrap();
