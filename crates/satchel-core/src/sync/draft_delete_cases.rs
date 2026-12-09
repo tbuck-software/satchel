@@ -247,11 +247,42 @@ async fn gmail_draft_uploads_and_deletes() {
         .is_empty());
     // Nothing recorded to compare against.
     assert!(run(&pool, &requests, legacy("kept", None)).await.is_empty());
-    // A discard queued by this build is the user's decision, and a draft that
-    // is already gone settles the job.
-    let mut discard = legacy("vanished", None);
-    discard["guard_decided"] = true.into();
-    assert_eq!(run(&pool, &requests, discard).await.len(), 1);
+    // A discard is the user's decision, and a draft that is already gone
+    // settles the job. Cleanup without a version deletes nothing.
+    let mut job = legacy("vanished", None);
+    job["intent"] = "discard".into();
+    assert_eq!(run(&pool, &requests, job).await.len(), 1);
+    let mut job = legacy("kept", Some("m1"));
+    job["intent"] = "cleanup".into();
+    assert!(run(&pool, &requests, job).await.is_empty());
+
+    // Account switch and an upload that finishes after its draft left: neither
+    // knows a version. The user's discard of such a draft still deletes it.
+    add_account(&pool, "b", "gmail").await;
+    synced_draft(&pool, "moved", "kept", None).await;
+    drafts::save(&pool, &SyncQueue::new(), &input("moved", "b", "first"))
+        .await
+        .unwrap();
+    drafts::record_remote_draft_id(
+        &pool,
+        &SyncQueue::new(),
+        "left",
+        "a",
+        "late".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    requests.lock().unwrap().clear();
+    assert_eq!(run_queued(&pool).await, 2);
+    assert!(sent(&requests, "DELETE").is_empty());
+    synced_draft(&pool, "binned", "kept", None).await;
+    drafts::discard(&pool, &SyncQueue::new(), "binned")
+        .await
+        .unwrap();
+    assert_eq!(run_queued(&pool).await, 1);
+    assert_eq!(sent(&requests, "DELETE /drafts/kept").len(), 1);
 
     // Sync, edit, upload, send, with no ingest in between: the upload's own
     // message id lets the cleanup remove Satchel's replacement.
@@ -344,7 +375,7 @@ async fn outlook_draft_deletes_only_the_version_satchel_saw() {
     let pool = pool("outlook").await;
     let job = |id: &str| {
         json!({"kind": "delete_draft", "remote_draft_id": id, "remote_message_id": id,
-            "source_folder": "drafts", "expected_version": "v1", "guard_decided": true})
+            "source_folder": "drafts", "expected_version": "v1", "intent": "cleanup"})
     };
 
     let deleted = run(&pool, &requests, job("kept")).await;

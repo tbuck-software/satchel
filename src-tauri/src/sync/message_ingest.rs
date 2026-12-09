@@ -1179,7 +1179,11 @@ async fn persist_provider_message(
     .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
-    if let Some(version) = derive_remote_draft_version(message_is_draft, provider_kind, message) {
+    // The version vouches for the contents, so only an envelope that replaced the body sets it.
+    let adopted = message.body_text.is_some() || message.body_html.is_some();
+    if let Some(version) =
+        derive_remote_draft_version(message_is_draft, provider_kind, message).filter(|_| adopted)
+    {
         sqlx::query("UPDATE messages SET remote_draft_version = ? WHERE id = ?")
             .bind(version)
             .bind(&message_id)
@@ -6110,6 +6114,73 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(body, "Local text");
+        }
+
+        /// An upload without APPENDUID leaves no version. Learning the UID of a
+        /// webmail replacement must not turn it into one.
+        #[tokio::test]
+        async fn a_replacement_whose_contents_were_not_adopted_survives_the_send_cleanup() {
+            let pool = draft_pool("imap").await;
+            let queue = SyncQueue::new();
+            let input: drafts::DraftInput = serde_json::from_value(serde_json::json!({
+                "id": "d1", "account_id": "account", "body": "Local text",
+            }))
+            .unwrap();
+            let (saved, _) = drafts::save(&pool, &queue, &input).await.unwrap();
+            sqlx::query("DELETE FROM sync_queue")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE messages SET remote_draft_id = 'stable-draft' WHERE id = 'd1'")
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            ingest(&pool, "imap", &server_copy("imap", 2, 7)).await;
+            let version = || async {
+                sqlx::query_as::<_, (String, Option<i64>, Option<String>)>(
+                    "SELECT body_text, remote_uid, remote_draft_version
+                     FROM messages WHERE id = 'd1'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(version().await, ("Local text".into(), Some(42), None));
+            let mut header_only = server_copy("imap", 2, 7);
+            header_only.body_text = None;
+            ingest(&pool, "imap", &header_only).await;
+            assert_eq!(version().await.2, None);
+
+            let revision: i64 = sqlx::query_scalar(
+                "SELECT draft_revision + provider_draft_revision FROM messages WHERE id = 'd1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(revision >= saved.revision);
+            let reference = satchel_core::db::remote_content::ContentReference::load(&pool, "d1")
+                .await
+                .unwrap();
+            drafts::cleanup_sent_draft(
+                &pool,
+                &queue,
+                "account",
+                "d1",
+                Some(&reference),
+                Some(revision),
+                None,
+            )
+            .await
+            .unwrap();
+            let left: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM messages WHERE id = 'd1'),
+                        (SELECT COUNT(*) FROM sync_queue WHERE action_type = 'remote_mutation')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(left, (0, 0), "local draft gone, server draft kept");
         }
 
         /// Saves draft `d1`, records its provider id as an upload would, then

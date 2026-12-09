@@ -13,6 +13,16 @@ use crate::{
 
 pub const ACTION_REMOTE_MUTATION: &str = "remote_mutation";
 
+/// Why a server draft is being deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftDeleteIntent {
+    /// The user threw the draft away.
+    Discard,
+    /// Satchel tidying up: deletes only a version it can verify.
+    Cleanup,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RemoteMutationPayload {
@@ -97,15 +107,14 @@ pub enum RemoteMutationPayload {
         superseded: Vec<super::flag_intents::FlagSupersession>,
     },
     DeleteDraft {
-        /// The provider version the delete is for. A draft cleaned up after
-        /// its send is deleted only while the server still holds this version;
-        /// a webmail edit since then is kept.
+        /// The provider version the delete is for. It is deleted only while the
+        /// server still holds this version; a webmail edit since then is kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<String>,
-        /// Set by every build that decides about `expected_version`. A row
-        /// without it was queued before the guard and is checked on execution.
-        #[serde(default)]
-        guard_decided: bool,
+        /// Absent on jobs an earlier build queued; their version is not trusted
+        /// until the local message confirms it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intent: Option<DraftDeleteIntent>,
         /// Local draft whose former account owns this cleanup. When that draft
         /// returns to the account, the cleanup becomes obsolete.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,22 +185,23 @@ fn sent_draft_unchanged(expected: &str, current: Option<&str>) -> bool {
     current == Some(expected)
 }
 
-/// What Satchel last saw of a draft whose queued delete predates the guard:
-/// Gmail's message id, or the UID and generation recorded on the message. The
-/// folder's current generation is no evidence, it may have reused the UID.
+/// The version a delete queued by an earlier build may remove: Gmail's message
+/// id, or the IMAP UID and generation recorded on the message. A queued IMAP
+/// version may come from the folder, which may since have reused the UID.
 async fn legacy_draft_version(
     pool: &SqlitePool,
     account_id: &str,
     provider: &str,
     local_draft_id: Option<&str>,
     remote_message_id: Option<&str>,
+    queued_version: Option<String>,
 ) -> Result<Option<String>, String> {
     let message_id = remote_message_id.map(str::trim).filter(|id| !id.is_empty());
     if provider.eq_ignore_ascii_case("gmail") {
-        return Ok(message_id.map(str::to_string));
+        return Ok(queued_version.or(message_id.map(str::to_string)));
     }
     if !provider.eq_ignore_ascii_case("imap") {
-        return Ok(None);
+        return Ok(queued_version);
     }
     // A pending discard still has its local row.
     let kept: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
@@ -210,7 +220,10 @@ async fn legacy_draft_version(
     if message_id.is_some_and(|queued| queued != uid.to_string()) {
         return Ok(None);
     }
-    Ok(Some(format!("{validity}:{uid}")))
+    let seen = format!("{validity}:{uid}");
+    Ok(queued_version
+        .is_none_or(|queued| queued == seen)
+        .then_some(seen))
 }
 
 fn attempted_by_default() -> bool {
@@ -841,7 +854,7 @@ async fn execute_remote_mutation_inner(
         }
         RemoteMutationPayload::DeleteDraft {
             expected_version,
-            guard_decided,
+            intent,
             local_draft_id,
             remote_draft_id,
             remote_message_id,
@@ -854,20 +867,30 @@ async fn execute_remote_mutation_inner(
                     return Ok(());
                 }
             }
-            let expected = match expected_version {
-                None if !guard_decided => Some(
-                    // Nothing recorded: only a draft that is already gone counts.
+            // Only an explicit discard ever carried a revision.
+            let intent = intent.or(discard.map(|_| DraftDeleteIntent::Discard));
+            let expected = match intent {
+                Some(DraftDeleteIntent::Discard) => expected_version,
+                Some(DraftDeleteIntent::Cleanup) => {
+                    match expected_version.filter(|version| !version.is_empty()) {
+                        Some(version) => Some(version),
+                        // Nothing to verify against: the server draft stays.
+                        None => return Ok(()),
+                    }
+                }
+                // Nothing confirmed: only a draft that is already gone counts.
+                None => Some(
                     legacy_draft_version(
                         pool,
                         account_id,
                         &account.1,
                         local_draft_id.as_deref(),
                         remote_message_id.as_deref(),
+                        expected_version,
                     )
                     .await?
                     .unwrap_or_default(),
                 ),
-                expected => expected,
             };
             let resolved = match remote_draft_id {
                 Some(id) => Some(id),
@@ -1594,13 +1617,28 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let version = |draft, queued| legacy_draft_version(&pool, "acc-1", "imap", draft, queued);
+        let version =
+            |draft, queued| legacy_draft_version(&pool, "acc-1", "imap", draft, queued, None);
         // The message's own generation, not the folder's newer one.
         for queued in [None, Some("12")] {
             assert_eq!(
                 version(Some("msg-1"), queued).await.unwrap(),
                 Some("7:12".into())
             );
+        }
+        // A version already on the job counts only where the message agrees.
+        for (queued, trusted) in [("7:12", Some("7:12")), ("8:12", None)] {
+            let got = legacy_draft_version(
+                &pool,
+                "acc-1",
+                "imap",
+                Some("msg-1"),
+                Some("12"),
+                Some(queued.into()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.as_deref(), trusted);
         }
         // Another UID than the row holds, or no row: no evidence.
         assert_eq!(version(Some("msg-1"), Some("9")).await.unwrap(), None);
