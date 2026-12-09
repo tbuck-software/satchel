@@ -1,10 +1,11 @@
+use satchel_core::db::provider_labels::{self as store, LabelWrite, ProviderLabelRow};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::commands::error::CommandResult;
 use crate::utils::oauth::{access_token_from_account_config, OAuthProvider};
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
     feature = "ipc-types",
@@ -22,6 +23,22 @@ pub struct ProviderLabelDto {
     pub updated_at: String,
 }
 
+impl From<ProviderLabelRow> for ProviderLabelDto {
+    fn from(row: ProviderLabelRow) -> Self {
+        Self {
+            id: row.id,
+            account_id: row.account_id,
+            provider: row.provider,
+            remote_id: row.remote_id,
+            name: row.name,
+            color: row.color,
+            kind: row.kind,
+            visible: row.visible,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/provider_features/", optional_fields = nullable))]
@@ -30,13 +47,6 @@ pub struct CreateProviderLabelInput {
     pub name: String,
     #[serde(default)]
     pub color: Option<String>,
-}
-
-#[derive(Debug, FromRow)]
-struct StoredAccountFeatureRow {
-    id: String,
-    provider: String,
-    config: String,
 }
 
 struct AccountFeatureRow {
@@ -100,24 +110,11 @@ async fn list_provider_labels_inner(
     pool: &SqlitePool,
     account_id: Option<String>,
 ) -> CommandResult<Vec<ProviderLabelDto>> {
-    match account_id {
-        Some(account_id) => sqlx::query_as::<_, ProviderLabelDto>(
-            "SELECT id, account_id, provider, remote_id, name, color, kind, visible, updated_at
-             FROM provider_labels WHERE account_id = ? ORDER BY name ASC",
-        )
-        .bind(account_id)
-        .fetch_all(pool)
+    store::list(pool, account_id.as_deref())
         .await
-        .map_err(|err| err.to_string()),
-        None => sqlx::query_as::<_, ProviderLabelDto>(
-            "SELECT id, account_id, provider, remote_id, name, color, kind, visible, updated_at
-             FROM provider_labels ORDER BY name ASC",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(|err| err.to_string()),
-    }
-    .map_err(Into::into)
+        .map(|rows| rows.into_iter().map(Into::into).collect())
+        .map_err(|err| err.to_string())
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -163,26 +160,17 @@ pub async fn create_provider_label(
             .await?
         }
     }
-    sqlx::query_as::<_, ProviderLabelDto>(
-        "SELECT id, account_id, provider, remote_id, name, color, kind, visible, updated_at
-         FROM provider_labels WHERE account_id = ? AND name = ? ORDER BY updated_at DESC LIMIT 1",
-    )
-    .bind(input.account_id)
-    .bind(name)
-    .fetch_one(pool.inner())
-    .await
-    .map_err(|err| err.to_string())
-    .map_err(Into::into)
+    store::latest_by_name(pool.inner(), &input.account_id, name)
+        .await
+        .map(Into::into)
+        .map_err(|err| err.to_string())
+        .map_err(Into::into)
 }
 
 async fn load_account(pool: &SqlitePool, account_id: &str) -> Result<AccountFeatureRow, String> {
-    let row = sqlx::query_as::<_, StoredAccountFeatureRow>(
-        "SELECT id, provider, config FROM accounts WHERE id = ? LIMIT 1",
-    )
-    .bind(account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let row = store::account_feature_row(pool, account_id)
+        .await
+        .map_err(|err| err.to_string())?;
     Ok(AccountFeatureRow {
         config: crate::utils::oauth::refresh_account_config(
             pool,
@@ -287,13 +275,9 @@ async fn refresh_imap_labels_from_folders(
     pool: &SqlitePool,
     account: &AccountFeatureRow,
 ) -> Result<(), String> {
-    let rows = sqlx::query_as::<_, (Option<String>, String, String)>(
-        "SELECT remote_id, name, folder_type FROM folders WHERE account_id = ? ORDER BY name ASC",
-    )
-    .bind(&account.id)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::folder_candidates(pool, &account.id)
+        .await
+        .map_err(|err| err.to_string())?;
     for (remote_id, name, kind) in rows {
         upsert_provider_label(
             pool,
@@ -422,26 +406,20 @@ async fn upsert_provider_label(
         provider,
         &[account_id, remote_id],
     );
-    sqlx::query(
-        "INSERT INTO provider_labels (id, account_id, provider, remote_id, name, color, kind, visible, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(account_id, remote_id) DO UPDATE SET
-            name = excluded.name,
-            color = excluded.color,
-            kind = excluded.kind,
-            visible = excluded.visible,
-            updated_at = excluded.updated_at",
+    store::upsert(
+        pool,
+        &LabelWrite {
+            id: &id,
+            account_id,
+            provider,
+            remote_id,
+            name,
+            color,
+            kind,
+            visible,
+            updated_at: &now,
+        },
     )
-    .bind(id)
-    .bind(account_id)
-    .bind(provider)
-    .bind(remote_id)
-    .bind(name)
-    .bind(color)
-    .bind(kind)
-    .bind(if visible { 1 } else { 0 })
-    .bind(now)
-    .execute(pool)
     .await
     .map_err(|err| err.to_string())?;
     Ok(())

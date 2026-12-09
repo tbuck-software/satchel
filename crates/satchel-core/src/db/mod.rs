@@ -33,6 +33,7 @@ pub mod oauth;
 pub mod pgp_keys;
 pub mod plugin_permissions;
 pub mod profile_lock;
+pub mod provider_labels;
 pub mod queries;
 pub mod remote_content;
 pub mod reply_context;
