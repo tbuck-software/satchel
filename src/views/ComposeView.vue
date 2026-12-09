@@ -22,13 +22,13 @@ import { bodyHtmlWithInlineImages, useMessagesStore } from '@/stores/messages';
 import { useSettingsStore } from '@/stores/settings';
 import { useTemplatesStore } from '@/stores/templates';
 import { useThreadsStore } from '@/stores/threads';
-import RecipientChips from '@/components/mail/RecipientChips.vue';
 import AttachmentDropZone from '@/components/mail/AttachmentDropZone.vue';
 import TemplatePicker from '@/components/mail/TemplatePicker.vue';
 import RichTextEditor from '@/components/mail/RichTextEditor.vue';
 import ComposerSignature from '@/components/mail/ComposerSignature.vue';
 import ComposerThreadContext from '@/components/mail/ComposerThreadContext.vue';
 import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
+import ComposerAddressing from '@/components/mail/ComposerAddressing.vue';
 import ComposerAfterSend from '@/components/mail/ComposerAfterSend.vue';
 import ComposerNotices from '@/components/mail/ComposerNotices.vue';
 import ComposerOptionsPanel from '@/components/mail/ComposerOptionsPanel.vue';
@@ -36,7 +36,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import SplitButton from '@/components/ui/SplitButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { CalendarCheck, CalendarClock, ChevronDown, Ellipsis, FileText, Paperclip, Save, Send, X } from 'lucide';
+import { CalendarCheck, CalendarClock, Ellipsis, FileText, Paperclip, Save, Send, X } from 'lucide';
 import { composerHtmlFromText, hasComposerHtmlHistory, hasComposerTextHistory, isComposerHistoryIntro } from '@/utils/composerHistory';
 import { useComposerBody } from '@/composables/useComposerBody';
 import type { ComposerMode } from '@/stores/composer';
@@ -251,8 +251,7 @@ async function removeQuotedHistory() {
   await nextTick();
   quotedHistory.settle();
 }
-const toFieldRef = ref<InstanceType<typeof RecipientChips> | null>(null);
-const ccFieldRef = ref<InstanceType<typeof RecipientChips> | null>(null);
+const addressingRef = ref<InstanceType<typeof ComposerAddressing> | null>(null);
 const scrollRef = ref<HTMLElement | null>(null);
 useComposerCaretFollow(scrollRef, () => isPhone.value);
 
@@ -264,14 +263,7 @@ useComposerCaretFollow(scrollRef, () => isPhone.value);
  * under the user's focus.
  */
 const phoneFoldOpen = ref(false);
-const phoneFoldRef = ref<HTMLElement | null>(null);
 const phoneFoldClosed = computed(() => isPhone.value && !phoneFoldOpen.value);
-
-function openPhoneFold() {
-  phoneFoldRef.value?.removeAttribute('inert');
-  ccFieldRef.value?.focus();
-  phoneFoldOpen.value = true;
-}
 
 /**
  * Where a fresh composer starts typing.
@@ -320,7 +312,7 @@ function recipientSummary(tokens: readonly string[]): string {
 
 function openAddressing() {
   addressingOpen.value = true;
-  void nextTick(() => toFieldRef.value?.focus());
+  void nextTick(() => addressingRef.value?.focusTo());
 }
 const attachmentZoneRef = ref<InstanceType<typeof AttachmentDropZone> | null>(null);
 const attachTitle = computed(() => (attachments.value.length > 0
@@ -1023,7 +1015,7 @@ onMounted(async () => {
   }
   offerLocalBackup();
   if (props.embedded && startsInRecipients.value && to.value.length === 0) {
-    toFieldRef.value?.focus();
+    addressingRef.value?.focusTo();
   }
   await installStandaloneCloseGuard();
 });
@@ -1596,125 +1588,32 @@ defineExpose({
     <!-- On the phone the fields and the body scroll as one column; on the
          desktop this wrapper is display: contents and changes nothing. -->
     <div ref="scrollRef" class="compose-scroll" data-testid="compose-scroll">
-    <AppButton
-      v-if="addressingFolded"
-      variant="ghost"
-      class="compose-addressing"
-      :title="$t('compose.recipients.editAddressing')"
-      data-testid="compose-addressing"
-      @click="openAddressing"
-    >
-      <span class="compose-addressing__label">{{ $t('common.to') }}:</span>
-      <span class="compose-addressing__names">{{ recipientSummary(to) }}</span>
-      <template v-if="cc.length > 0">
-        <span class="compose-addressing__label">{{ $t('common.cc') }}:</span>
-        <span class="compose-addressing__names">{{ recipientSummary(cc) }}</span>
-      </template>
-    </AppButton>
-
-    <div v-if="!addressingFolded" class="row recipient-row">
-      <label class="label" :for="toFieldId">{{ $t('common.to') }}</label>
-      <RecipientChips
-        ref="toFieldRef"
-        v-model="to"
-        :input-id="toFieldId"
-        :label="$t('common.to')"
-        :placeholder="$t('compose.recipients.toPlaceholder')"
-        field="to"
-        :composer-id="composerDragId"
-        :drop-ready="recipientDrop.dragActive.value"
-        :drop-fallback="recipientDrop.overBody.value"
-        class="field"
-        @submit="send"
-        @move-from="removeRecipients"
-      />
-      <AppButton v-if="!isPhone" size="sm" variant="ghost" class="cc-link"
-        :aria-expanded="showCcBcc"
-        :title="showCcBcc ? $t('compose.recipients.collapseCcBcc') : $t('compose.recipients.showCcBcc')"
-        @click="showCcBcc = !showCcBcc"
-      >
-        {{ $t('compose.recipients.ccBcc') }}
-        <AppIcon :icon="ChevronDown" :class="{ 'cc-link-icon--open': showCcBcc }" />
-      </AppButton>
-    </div>
-
-    <AppButton
-      v-if="phoneFoldClosed"
-      variant="ghost"
-      class="compose-fold-summary"
-      :aria-expanded="false"
-      data-testid="compose-fold-summary"
-      @click="openPhoneFold"
-    >
-      <!-- One line, so the name reads "Cc/Bcc, From: address". -->
-      <span class="label">{{ $t('compose.recipients.ccBccFrom') }}</span> <span class="compose-fold-from">{{ fromAddress }}</span>
-      <!-- Says the row opens; as bare text it read like a caption. -->
-      <AppIcon :icon="ChevronDown" class="compose-fold-chevron" />
-    </AppButton>
-
-    <div
-      v-if="isPhone || (showCcBcc && !addressingFolded)"
-      ref="phoneFoldRef"
-      :class="['compose-fold', { 'compose-fold--closed': phoneFoldClosed }]"
-      :inert="phoneFoldClosed || undefined"
-      data-testid="compose-fold"
-    >
-      <div class="row">
-        <label class="label" :for="ccFieldId">{{ $t('common.cc') }}</label>
-        <RecipientChips
-          ref="ccFieldRef"
-          v-model="cc"
-          :input-id="ccFieldId"
-          :label="$t('common.cc')"
-          :placeholder="$t('compose.recipients.ccPlaceholder')"
-          field="cc"
-          :composer-id="composerDragId"
-          :drop-ready="recipientDrop.dragActive.value"
-          class="field"
-          @submit="send"
-          @move-from="removeRecipients"
-        />
-      </div>
-      <div class="row">
-        <label class="label" :for="bccFieldId">{{ $t('common.bcc') }}</label>
-        <RecipientChips
-          v-model="bcc"
-          :input-id="bccFieldId"
-          :label="$t('common.bcc')"
-          :placeholder="$t('compose.recipients.bccPlaceholder')"
-          field="bcc"
-          :composer-id="composerDragId"
-          :drop-ready="recipientDrop.dragActive.value"
-          class="field"
-          @submit="send"
-          @move-from="removeRecipients"
-        />
-      </div>
-      <div v-if="isPhone" class="row sender-row">
-        <label class="label" :for="senderFieldId">{{ $t('common.from') }}</label>
-        <ComposerSenderField
-          :id="senderFieldId"
-          :choices="identityChoices"
-          :value="currentIdentityKey"
-          :needs-selection="missingBackupSender !== null"
-          :disabled="sending"
-          @change="onIdentitySelected"
-        />
-      </div>
-    </div>
-
-    <div v-if="!addressingFolded" class="row subject-row">
-      <label class="label" :for="subjectFieldId">{{ $t('common.subject') }}</label>
-      <input
-        :id="subjectFieldId"
-        v-model="subject"
-        class="compose-subject"
-        :aria-label="$t('common.subject')"
-        :placeholder="$t('compose.subject.placeholder')"
-        @keydown.meta.enter.prevent="send"
-        @keydown.ctrl.enter.prevent="send"
-      />
-    </div>
+    <ComposerAddressing
+      ref="addressingRef"
+      v-model:to="to"
+      v-model:cc="cc"
+      v-model:bcc="bcc"
+      v-model:show-cc-bcc="showCcBcc"
+      v-model:subject="subject"
+      :folded="addressingFolded"
+      :is-phone="isPhone"
+      :phone-fold-closed="phoneFoldClosed"
+      :from-address="fromAddress"
+      :summarize="recipientSummary"
+      :ids="{ to: toFieldId, cc: ccFieldId, bcc: bccFieldId, sender: senderFieldId, subject: subjectFieldId }"
+      :composer-drag-id="composerDragId"
+      :drop-ready="recipientDrop.dragActive.value"
+      :drop-fallback="recipientDrop.overBody.value"
+      :identity-choices="identityChoices"
+      :current-identity-key="currentIdentityKey"
+      :needs-sender-selection="missingBackupSender !== null"
+      :sending="sending"
+      @send="send"
+      @open-addressing="openAddressing"
+      @open-phone-fold="phoneFoldOpen = true"
+      @remove-recipients="removeRecipients"
+      @identity-selected="onIdentitySelected"
+    />
 
     <!-- Under the subject, where they are in view as the composer opens: at
          the end of the column they sat below the quoted history, out of sight
@@ -2021,7 +1920,7 @@ defineExpose({
    subject's row draws where typing goes — accent rule and label, as for To —
    so a ring on the field itself stacked a square box on that rule. */
 .plain-editor,
-.compose--phone .compose-subject {
+.compose--phone :deep(.compose-subject) {
   outline: none;
 }
 
@@ -2059,29 +1958,6 @@ h2 {
   color: var(--text-primary);
 }
 
-.row {
-  display: grid;
-  grid-template-columns: 80px 1fr;
-  gap: 12px;
-  align-items: center;
-}
-
-.label {
-  font-size: var(--font-size-xs);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-secondary);
-}
-
-.field {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  flex: 1;
-}
-
-input,
-select,
 textarea {
   width: 100%;
   border: 1px solid var(--border-color);
@@ -2093,8 +1969,6 @@ textarea {
   font-family: inherit;
 }
 
-input:focus,
-select:focus,
 textarea:focus {
   border-color: var(--accent-primary);
 }
@@ -2235,64 +2109,6 @@ textarea:focus {
   pointer-events: none;
 }
 
-.compose-subject {
-  width: 100%;
-  min-width: 0;
-  min-height: 36px;
-  padding: var(--space-sm) 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-size-lg);
-  font-weight: var(--weight-semibold);
-}
-
-.compose-subject::placeholder { color: var(--text-tertiary); font-weight: var(--weight-regular); }
-.compose-subject:focus { border-color: var(--border-color-muted); box-shadow: none; }
-/* A long inherited subject ends in an ellipsis instead of being cut at the edge. */
-.compose-subject:not(:focus) { text-overflow: ellipsis; }
-
-.compose .row {
-  flex: none;
-  grid-template-columns: var(--compose-label-w) minmax(0, 1fr);
-  min-height: 44px;
-  gap: var(--space-sm);
-  padding: var(--space-xs) 0;
-  border-bottom: 1px solid var(--border-color);
-}
-
-/* The folded addressing of a reply: one line, the names in the accent, the
-   whole line the way into the fields. */
-.compose .compose-addressing {
-  flex: none;
-  justify-content: flex-start;
-  gap: var(--space-xs);
-  min-width: 0;
-  max-width: 100%;
-  margin-inline: calc(-1 * var(--space-xs));
-  padding-inline: var(--space-xs);
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-regular);
-}
-
-.compose-addressing__label {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-.compose-addressing__names {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-accent);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.compose-addressing__names + .compose-addressing__label {
-  margin-inline-start: var(--space-sm);
-}
-
 /* From beside Send: quiet, and giving way before the tools do. */
 .compose .footer-sender {
   flex: 0 1 auto;
@@ -2308,42 +2124,6 @@ textarea:focus {
   text-align: right;
   text-align-last: right;
 }
-
-/* Where typing goes: the focused field's rule and label take the accent. */
-.compose .row:focus-within {
-  border-bottom-color: var(--accent-primary);
-}
-
-.compose .row:focus-within .label {
-  color: var(--text-accent);
-}
-
-.compose .recipient-row {
-  grid-template-columns: var(--compose-label-w) minmax(0, 1fr) auto;
-}
-
-.compose .label {
-  align-self: center;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--weight-medium);
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.compose .cc-link {
-  align-self: center;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 5px 3px;
-  color: var(--text-secondary);
-}
-
-.compose .cc-link:hover { color: var(--text-primary); }
-
-.compose .cc-link svg { transition: transform var(--duration-normal) var(--ease-out); }
-.compose .cc-link .cc-link-icon--open { transform: rotate(180deg); }
 
 .compose :deep(.chips) {
   min-height: 31px;
@@ -2558,10 +2338,6 @@ textarea:focus {
   flex: 1 1 auto;
 }
 
-.compose-fold {
-  display: contents;
-}
-
 /* Phone: fields and body scroll as one column between the navigation bar and
    the docked toolbar, so the text being written gets the whole height. */
 .compose--phone .compose-scroll {
@@ -2577,25 +2353,9 @@ textarea:focus {
   margin-inline: calc(-1 * var(--space-md));
 }
 
-.compose--phone .compose-fold {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-}
-
-/* Folded, not hidden: the Cc field has to take focus inside the tap. */
-.compose--phone .compose-fold--closed {
-  height: 0;
-  overflow: hidden;
-}
-
 /* The options panel hangs from the toolbar's left edge, not from its button. */
 .compose--phone .footer {
   position: relative;
-}
-
-.compose--phone .recipient-row {
-  grid-template-columns: var(--compose-label-w) minmax(0, 1fr);
 }
 
 /* The body is part of the column now: it grows with its text instead of
@@ -2636,57 +2396,8 @@ textarea:focus {
   min-height: calc(3em * var(--leading-editable));
 }
 
-.compose .compose-fold-summary {
-  flex: none;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  justify-content: start;
-  align-items: center;
-  gap: var(--space-xs);
-  width: 100%;
-  min-height: 44px;
-  padding: var(--space-xs) 0;
-  border-bottom: 1px solid var(--border-color);
-  border-radius: 0;
-  color: var(--text-secondary);
-  font-weight: var(--weight-regular);
-  text-align: left;
-}
-
-.compose .compose-fold-summary:hover {
-  background: transparent;
-}
-
-.compose-fold-chevron {
-  color: var(--text-tertiary);
-}
-
-.compose-fold-from {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @media (max-width: 620px) {
   .compose { padding: var(--space-3-5) var(--space-3-5) var(--space-2-5); }
-  /* The recipient suggestions span the whole row, label column included, so
-     the row below is covered whole instead of cut off mid-word. */
-  .compose .row:has(:deep(.chips-wrap)) { position: relative; }
-  .compose .row :deep(.chips-wrap) { position: static; }
-  /* As in iOS Mail, the suggestions own the column below the To row: the
-     fields under them are covered whole, not left peeking out beneath. */
-  .compose .row :deep(.suggestions) {
-    box-shadow: 0 0 0 100vmax var(--bg-surface);
-    clip-path: inset(0 -100vmax -100vmax -100vmax);
-    /* A list in the column, not a card on it: with the column covered, its
-       frame and the chosen row's outline drew two boxes around one name. */
-    padding-inline: 0;
-    border-color: transparent;
-  }
-  .compose .row :deep(.suggestions button.active) { box-shadow: none; }
   /* A phone has no width to spare for an empty label column. */
   .compose .body { padding-left: 0; }
   .compose .compose-attachments { margin-left: 0; }
