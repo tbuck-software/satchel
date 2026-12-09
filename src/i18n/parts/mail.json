@@ -61,7 +61,18 @@
         "totalExceeded": "Total size exceeded: “{name}” no longer fits the {limit} budget ({used} already in use).",
         "useAsAttachment": "Send image as a regular attachment",
         "viewInSatchel": "View in Satchel",
-        "viewInSatchelNamed": "View {filename} in Satchel"
+        "viewInSatchelNamed": "View {filename} in Satchel",
+        "saveNamed": "Save {filename}",
+        "archive": {
+          "back": "All files",
+          "summary": "{count} file · {size} unpacked | {count} files · {size} unpacked",
+          "programs": "Contains a program | Contains {count} programs",
+          "open": "Show {name}",
+          "encrypted": "Password-protected",
+          "program": "Program: the operating system runs this file",
+          "disguised": "Program disguised as a document",
+          "more": "{count} more entry not listed | {count} more entries not listed"
+        }
       },
       "document": {
         "frameTitle": "Message content"
@@ -433,7 +444,18 @@
         "totalExceeded": "Gesamtgröße überschritten: „{name}\" passt nicht mehr in das Limit von {limit} (bereits {used} belegt).",
         "useAsAttachment": "Bild als normalen Anhang verwenden",
         "viewInSatchel": "In Satchel ansehen",
-        "viewInSatchelNamed": "{filename} in Satchel ansehen"
+        "viewInSatchelNamed": "{filename} in Satchel ansehen",
+        "saveNamed": "{filename} speichern",
+        "archive": {
+          "back": "Alle Dateien",
+          "summary": "{count} Datei · {size} entpackt | {count} Dateien · {size} entpackt",
+          "programs": "Enthält ein Programm | Enthält {count} Programme",
+          "open": "{name} anzeigen",
+          "encrypted": "Passwortgeschützt",
+          "program": "Programm: Das Betriebssystem führt diese Datei aus",
+          "disguised": "Programm, das sich als Dokument ausgibt",
+          "more": "{count} weiterer Eintrag nicht aufgelistet | {count} weitere Einträge nicht aufgelistet"
+        }
       },
       "document": {
         "frameTitle": "E-Mail-Inhalt"

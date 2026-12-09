@@ -2,6 +2,7 @@ pub mod account_transfer;
 pub mod accounts;
 pub mod aliases;
 pub mod app_update;
+pub mod attachment_archive;
 pub mod attachments;
 pub mod availability;
 pub mod background_sync;

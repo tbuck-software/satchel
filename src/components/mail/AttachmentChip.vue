@@ -36,6 +36,7 @@ const open = useAttachmentOpen(() => props.attachment);
       </div>
     </CardButton>
     <IconButton
+      v-if="open.hasAlternate.value"
       size="sm"
       :title="open.alternateTitle.value"
       :disabled="open.busy.value"

@@ -6,15 +6,16 @@ import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import IconButton from '@/components/ui/IconButton.vue';
 import { useDismissable } from '@/composables/useDismissable';
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
+import { attachmentPreviewKind } from '@/utils/attachmentPreview';
+import FileContentView from './FileContentView.vue';
 import { useI18n } from 'vue-i18n';
 import type { BackendDownloadAttachmentResult } from '@/types/messages';
 import { useToast } from '@/composables/useToast';
 import { useAttachmentActions } from '@/composables/useAttachmentActions';
 import { attachmentBytes } from '@/utils/attachmentBytes';
-import { isTextMime } from '@/utils/attachmentText';
 import ModalShell from '@/components/ui/ModalShell.vue';
 
-const PdfPreview = defineAsyncComponent(() => import('./PdfPreview.vue'));
+const ArchivePreview = defineAsyncComponent(() => import('./ArchivePreview.vue'));
 
 const { t } = useI18n();
 const toast = useToast();
@@ -34,34 +35,22 @@ const data = ref<BackendDownloadAttachmentResult | null>(null);
 const error = ref('');
 const loading = ref(true);
 const openingExternal = ref(false);
-const objectUrl = ref('');
 // Fetched once: above 4 MiB the payload arrives as a cache path, not base64,
 // and both the preview and the text view want the same bytes.
 const bytes = ref<Uint8Array | null>(null);
-const pdfFailed = ref(false);
 
-function releaseObjectUrl() {
-  if (objectUrl.value) URL.revokeObjectURL(objectUrl.value);
-  objectUrl.value = '';
-}
-
-function prepareObjectUrl(result: BackendDownloadAttachmentResult, payload: Uint8Array) {
-  if (!result.mime_type.startsWith('image/')) return;
-  releaseObjectUrl();
-  // `Uint8Array<ArrayBufferLike>` is not a `BlobPart`; the slice narrows it.
-  const view = payload.slice();
-  objectUrl.value = URL.createObjectURL(
-    new Blob([view.buffer as ArrayBuffer], { type: result.mime_type }),
+function kindOf(result: BackendDownloadAttachmentResult | null) {
+  return attachmentPreviewKind(
+    result?.mime_type || props.mimeType,
+    result?.filename || props.filename,
   );
 }
 
 let request: symbol | null = null;
 function clearPreview() {
-  releaseObjectUrl();
   data.value = null;
   bytes.value = null;
   error.value = '';
-  pdfFailed.value = false;
 }
 
 watch(() => props.attachmentId, async (attachmentId) => {
@@ -72,11 +61,12 @@ watch(() => props.attachmentId, async (attachmentId) => {
   try {
     const result = await attachmentActions.downloadAttachment(attachmentId);
     if (request !== token) return;
-    const payload = await attachmentBytes(result);
+    // An archive is read by the backend from its cache file; the bytes stay there.
+    const kind = kindOf(result);
+    const payload = kind === 'archive' || kind === 'message' ? null : await attachmentBytes(result);
     if (request !== token) return;
     data.value = result;
     bytes.value = payload;
-    prepareObjectUrl(result, payload);
   } catch (err) {
     if (request === token) error.value = backendErrorLabel(err);
   } finally {
@@ -90,16 +80,10 @@ onBeforeUnmount(() => {
 });
 
 const mime = computed(() => data.value?.mime_type || props.mimeType || '');
-const isImage = computed(() => mime.value.startsWith('image/'));
-const isPdf = computed(() => mime.value === 'application/pdf');
-const isText = computed(() => isTextMime(mime.value));
-const decodedText = computed(() => {
-  if (!isText.value || !bytes.value) return '';
-  try {
-    return new TextDecoder().decode(bytes.value);
-  } catch {
-    return '';
-  }
+const kind = computed(() => kindOf(data.value));
+const contentKind = computed(() => {
+  const value = kind.value;
+  return value === 'image' || value === 'pdf' || value === 'text' ? value : null;
 });
 
 /**
@@ -189,20 +173,20 @@ useDismissable(() => true, () => emit('close'));
         <div class="content">
           <div v-if="loading" class="state">{{ $t('mail.attachment.loading') }}</div>
           <div v-else-if="error" class="state error">{{ error }}</div>
-          <img v-else-if="isImage" :src="objectUrl" :alt="data?.filename" />
-          <Suspense v-else-if="isPdf && bytes && !pdfFailed">
-            <PdfPreview :key="attachmentId" :bytes="bytes" @failed="pdfFailed = true" />
-            <template #fallback>
-              <div class="state" role="status">{{ $t('mail.attachment.loading') }}</div>
+          <FileContentView
+            v-else-if="contentKind && bytes"
+            :bytes="bytes"
+            :kind="contentKind"
+            :mime="mime"
+            :name="data?.filename || filename || ''"
+          >
+            <template #pdf-failed>
+              <AppButton class="primary" @click="openWithSystem" variant="primary" size="sm">
+                {{ $t('mail.attachment.openWithDefault') }}
+              </AppButton>
             </template>
-          </Suspense>
-          <div v-else-if="isPdf" class="state error">
-            <p>{{ $t('mail.attachment.pdfFailed') }}</p>
-            <AppButton class="primary" @click="openWithSystem" variant="primary" size="sm">
-              {{ $t('mail.attachment.openWithDefault') }}
-            </AppButton>
-          </div>
-          <pre v-else-if="isText">{{ decodedText }}</pre>
+          </FileContentView>
+          <ArchivePreview v-else-if="kind === 'archive' && data" :attachment-id="attachmentId" />
           <div v-else class="state">
             <i18n-t keypath="mail.attachment.previewUnavailable" tag="p">
               <template #mime><code>{{ mime }}</code></template>
@@ -240,12 +224,6 @@ header {
 .content {
   flex: 1; overflow: auto; background: var(--bg-base);
   display: flex; align-items: center; justify-content: center;
-}
-.content img { max-width: 100%; max-height: 100%; object-fit: contain; }
-.content pre {
-  width: 100%; height: 100%; padding: 16px; margin: 0;
-  font-family: var(--font-mono); font-size: var(--font-size-sm);
-  color: var(--text-primary); overflow: auto; white-space: pre-wrap;
 }
 .state { color: var(--text-secondary); padding: 32px; text-align: center; }
 .state.error { color: var(--accent-red); }

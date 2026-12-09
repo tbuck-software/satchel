@@ -318,6 +318,8 @@ const COMMANDS: &[&str] = &[
     "download_attachment_within",
     "open_attachment_default",
     "toggle_attachment_quick_look",
+    "list_attachment_archive",
+    "read_attachment_archive_entry",
     "inline_image_cache_status",
     "start_inline_image_backfill",
     "stop_inline_image_backfill",

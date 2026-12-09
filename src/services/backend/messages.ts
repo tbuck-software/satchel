@@ -1,6 +1,8 @@
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 import type {
+  BackendArchiveEntryContent,
+  BackendArchiveListing,
   BackendAttachmentDto,
   BackendDownloadAttachmentResult,
   BackendInlineCacheStatus,
@@ -16,6 +18,9 @@ import type {
 } from '@/types/messages';
 
 export type {
+  BackendArchiveEntry,
+  BackendArchiveEntryContent,
+  BackendArchiveListing,
   BackendAttachmentDto,
   BackendDownloadAttachmentResult,
   BackendInlineCacheProgress,
@@ -138,6 +143,23 @@ export async function backendOpenAttachmentDefault(
 ): Promise<void> {
   return invoke<void>('open_attachment_default', {
     input: { attachment_id: attachmentId, confirmed_executable: confirmedExecutable },
+  });
+}
+
+/** The entries of a ZIP attachment, read from its central directory only. */
+export async function backendListAttachmentArchive(attachmentId: string): Promise<BackendArchiveListing> {
+  return invoke<BackendArchiveListing>('list_attachment_archive', {
+    input: { attachment_id: attachmentId },
+  });
+}
+
+/** One entry of a ZIP attachment, decompressed in memory for the preview. */
+export async function backendReadAttachmentArchiveEntry(
+  attachmentId: string,
+  index: number,
+): Promise<BackendArchiveEntryContent> {
+  return invoke<BackendArchiveEntryContent>('read_attachment_archive_entry', {
+    input: { attachment_id: attachmentId, index },
   });
 }
 

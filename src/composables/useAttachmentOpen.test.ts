@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useSettingsStore } from '@/stores/settings';
 import { useAttachmentOpen } from './useAttachmentOpen';
+import type { AttachmentOpenBehavior } from '@/types/settings';
 
 const harness = vi.hoisted(() => ({ download: vi.fn(), open: vi.fn(), quickLook: vi.fn(), error: vi.fn() }));
 vi.mock('@/services/backend', async (importOriginal) => ({
@@ -44,4 +45,38 @@ it.each([
   expect(message).toContain('INBOX');
   expect(message).toMatch(/sync.*folder/i);
   expect(message).not.toContain('[object Object]');
+});
+
+function mountOpen(filename: string, contentType: string, behavior: AttachmentOpenBehavior = 'preview') {
+  useSettingsStore().attachmentOpenBehavior = behavior;
+  let open!: ReturnType<typeof useAttachmentOpen>;
+  wrapper = mount(defineComponent({ setup() {
+    open = useAttachmentOpen(() => ({ id: 'attachment', filename, contentType, size: 12 }));
+    return () => null;
+  } }));
+  return open;
+}
+
+it('saves a file Satchel cannot preview instead of opening an empty preview', async () => {
+  harness.download.mockResolvedValue({ filename: 'setup.dmg', mime_type: 'application/octet-stream', data_base64: 'QQ==' });
+  const open = mountOpen('setup.dmg', 'application/octet-stream');
+  expect(open.previewable.value).toBe(false);
+  expect(open.primaryTitle.value).toContain('Save');
+  open.openPrimary();
+  await flushPromises();
+  expect(open.previewing.value).toBe(false);
+  expect(harness.download).toHaveBeenCalledOnce();
+});
+
+it('previews a ZIP in Satchel', () => {
+  const open = mountOpen('swaggerv2.zip', 'application/x-zip-compressed');
+  open.openPrimary();
+  expect(open.previewing.value).toBe(true);
+  expect(harness.download).not.toHaveBeenCalled();
+});
+
+it('drops the preview alternate when the system opens first and there is no preview', () => {
+  expect(mountOpen('setup.dmg', 'application/octet-stream', 'system').hasAlternate.value).toBe(false);
+  wrapper?.unmount();
+  expect(mountOpen('report.pdf', 'application/pdf', 'system').hasAlternate.value).toBe(true);
 });

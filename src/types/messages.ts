@@ -9,6 +9,9 @@ import type { UnsubscribeResult as WireUnsubscribeResult } from '../services/bac
 import type { UnsubscribeMail as WireUnsubscribeMail } from '../services/backend/generated/app/commands/unsubscribe/UnsubscribeMail';
 import type { AttachmentDto as WireAttachmentDto } from '../services/backend/generated/app/commands/attachments/AttachmentDto';
 import type { DownloadAttachmentResult as WireDownloadAttachmentResult } from '../services/backend/generated/app/commands/attachments/DownloadAttachmentResult';
+import type { ArchiveListing as WireArchiveListing } from '../services/backend/generated/app/commands/attachment_archive/ArchiveListing';
+import type { ArchiveEntry as WireArchiveEntry } from '../services/backend/generated/app/commands/attachment_archive/ArchiveEntry';
+import type { ArchiveEntryContent as WireArchiveEntryContent } from '../services/backend/generated/app/commands/attachment_archive/ArchiveEntryContent';
 import type { ServerSearchHit as WireServerSearchHit } from '../services/backend/generated/app/commands/server_search/ServerSearchHit';
 import type { ServerSearchResult as WireServerSearchResult } from '../services/backend/generated/app/commands/server_search/ServerSearchResult';
 import type { LoadedMessageBody as WireLoadedMessageBody } from '../services/backend/generated/app/commands/message_body/LoadedMessageBody';
@@ -36,6 +39,12 @@ export type BackendUnsubscribeMail = WireUnsubscribeMail;
 export type BackendAttachmentDto = OptionalWireFields<WireAttachmentDto, 'filename' | 'size' | 'content_id' | 'cached_path'>;
 
 export type BackendDownloadAttachmentResult = OptionalWireFields<WireDownloadAttachmentResult, 'cached_path'>;
+
+export type BackendArchiveListing = WireArchiveListing;
+
+export type BackendArchiveEntry = WireArchiveEntry;
+
+export type BackendArchiveEntryContent = WireArchiveEntryContent;
 
 export type BackendServerSearchHit = OptionalWireFields<WireServerSearchHit, 'date'>;
 

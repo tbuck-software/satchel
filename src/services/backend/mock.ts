@@ -830,16 +830,25 @@ function webhookUrlValid(raw: unknown): boolean {
 }
 const senderPreferences = new Map<string, { category: string | null; isPriority: boolean }>();
 
-/**
- * A 336x208 sketch of a login page under an error banner, about 800 bytes.
- * Every image attachment in the demo mailbox thumbnails from it, so it has to
- * read as a screenshot; a flat swatch made the card look broken.
- */
 /** Contents of the mock's text files, by attachment id (ASCII, for `btoa`). */
 const MOCK_FILE_TEXT: Record<string, string> = {
   'a-1': 'POST /oauth/token 401\ninvalid_grant: refresh token rotated\nretry scheduled\n',
 };
 
+/** What `staging-logs.zip` holds: one of each row the archive list draws. */
+const MOCK_ARCHIVE_ENTRIES = [
+  { index: 0, name: 'logs/', size: 0, is_dir: true, encrypted: false, executable: false, double_extension: false, content: '' },
+  { index: 1, name: 'logs/auth.log', size: 2_048, is_dir: false, encrypted: false, executable: false, double_extension: false, content: btoa('12:04:11 POST /oauth/token 500\n12:04:12 retrying with refreshed config\n') },
+  { index: 2, name: 'logs/screenshot.png', size: 48_210, is_dir: false, encrypted: false, executable: false, double_extension: false, content: '' },
+  { index: 3, name: 'secrets.txt', size: 512, is_dir: false, encrypted: true, executable: false, double_extension: false, content: '' },
+  { index: 4, name: 'fix-login.pdf.exe', size: 913_408, is_dir: false, encrypted: false, executable: true, double_extension: true, content: '' },
+];
+
+/**
+ * A 336x208 sketch of a login page under an error banner, about 800 bytes.
+ * Every image attachment in the demo mailbox thumbnails from it, so it has to
+ * read as a screenshot; a flat swatch made the card look broken.
+ */
 const MOCK_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAVAAAADQBAMAAACjASSGAAAAKlBMVEX////09vjs7/P94uDe4ufc4efW2+H0v0+qsbphxVQX' +
   'cH/sal7WRUE0OkLa/vY3AAACuElEQVR42u2dMU5bQRCGx46xiCUk06PIMhfgBMgFB6AJDc2rnDYlJUegdvUaGtJwAAofIQdI' +
@@ -2776,6 +2785,18 @@ const handlers: Record<string, Handler> = {
     return size === undefined || size > (payload.maxRemoteBytes as number)
       ? null
       : handlers.download_attachment!(payload);
+  },
+  list_attachment_archive: () => ({
+    entries: MOCK_ARCHIVE_ENTRIES.map(({ content: _content, ...entry }) => entry),
+    total_entries: MOCK_ARCHIVE_ENTRIES.length,
+    preview_limit_bytes: 8 * 1024 * 1024,
+  }),
+  read_attachment_archive_entry: (payload) => {
+    const index = input(payload).index as number;
+    const entry = MOCK_ARCHIVE_ENTRIES.find((candidate) => candidate.index === index);
+    if (!entry || entry.is_dir) throw new Error('backend.errors.archiveUnreadable');
+    if (entry.encrypted) throw new Error('backend.errors.archiveEntryEncrypted');
+    return { name: entry.name, data_base64: entry.name.endsWith('.png') ? MOCK_PNG_BASE64 : entry.content };
   },
   export_message: () => null,
   get_message_source: (payload) => {
