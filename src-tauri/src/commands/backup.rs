@@ -4776,7 +4776,7 @@ Content-Transfer-Encoding: 8bit\r\n\r\nGr\xfc\xdfe\r\n\
                 }
             });
             let config = crate::commands::accounts::encrypt_account_config("account", &serde_json::json!({
-                "pop3": { "host": "127.0.0.1", "port": port, "tls": false, "username": "fixture", "password": "fixture" }
+                "pop3": { "host": "127.0.0.1", "port": port, "tls": false, "plaintext_test_server": true, "username": "fixture", "password": "fixture" }
             }).to_string()).unwrap();
             sqlx::query("UPDATE accounts SET provider = 'pop3', config = ?")
                 .bind(config)

@@ -3,9 +3,10 @@ import { backendErrorKey, backendErrorStringParam } from '@/utils/backendErrors'
 /** The key `tls_trust::handshake_error` encodes a rejected certificate under. */
 export const CERTIFICATE_REJECTED_KEY = 'backend.errors.tlsCertificateRejected';
 
-export type CertificateRejectionReason = 'expired' | 'notYetValid' | 'nameMismatch' | 'unknownIssuer' | 'other';
+export type CertificateRejectionReason =
+  'expired' | 'notYetValid' | 'nameMismatch' | 'unknownIssuer' | 'pinChanged' | 'other';
 
-const REASONS: ReadonlySet<string> = new Set(['expired', 'notYetValid', 'nameMismatch', 'unknownIssuer', 'other']);
+const REASONS: ReadonlySet<string> = new Set(['expired', 'notYetValid', 'nameMismatch', 'unknownIssuer', 'pinChanged', 'other']);
 
 /** What the mail server presented when its certificate was rejected. */
 export interface CertificateRejection {
@@ -23,6 +24,10 @@ export interface CertificateRejection {
   fingerprint: string;
   /** Expiry is the only fault, so a time-limited exception may be offered. */
   exceptionAllowed: boolean;
+  /** The server is on this computer, so exactly this certificate may be pinned. */
+  pinAllowed: boolean;
+  /** Names this refusal; the confirmation spends it. Empty when there is none to spend. */
+  refusalId: string;
 }
 
 function asString(value: unknown): string | null {
@@ -49,6 +54,8 @@ function fromPayload(payload: unknown): CertificateRejection | null {
     notAfter: asString(values.notAfter),
     fingerprint,
     exceptionAllowed: values.exceptionAllowed === true,
+    pinAllowed: values.pinAllowed === true,
+    refusalId: asString(values.refusalId) ?? '',
   };
 }
 

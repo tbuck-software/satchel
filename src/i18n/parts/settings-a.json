@@ -81,7 +81,8 @@
           "checkNote": "Both servers are tested before the change is saved.",
           "checking": "Testing...",
           "saved": "Connection security saved.",
-          "failed": "The connection security could not be saved: {error}"
+          "failed": "The connection security could not be saved: {error}",
+          "plaintextRefused": "Stored without encryption, which Satchel refuses. Choose SSL/TLS or STARTTLS to connect."
         },
         "names": {
           "label": "Account name",
@@ -642,7 +643,8 @@
           "checkNote": "Beide Server werden getestet, bevor die Änderung gespeichert wird.",
           "checking": "Teste...",
           "saved": "Verbindungssicherheit gespeichert.",
-          "failed": "Die Verbindungssicherheit konnte nicht gespeichert werden: {error}"
+          "failed": "Die Verbindungssicherheit konnte nicht gespeichert werden: {error}",
+          "plaintextRefused": "Ohne Verschlüsselung gespeichert, das lehnt Satchel ab. Wähle SSL/TLS oder STARTTLS, damit sich das Konto verbindet."
         },
         "names": {
           "label": "Kontoname",

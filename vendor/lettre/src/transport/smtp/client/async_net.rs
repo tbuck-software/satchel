@@ -330,6 +330,8 @@ impl AsyncNetworkStream {
         tls_parameters: TlsParameters,
     ) -> Result<InnerAsyncNetworkStream, Error> {
         let domain = tls_parameters.domain().to_owned();
+        #[cfg(feature = "rustls")]
+        let peer_config = tls_parameters.peer_config.clone();
 
         match tls_parameters.connector {
             #[cfg(feature = "native-tls")]
@@ -361,6 +363,12 @@ impl AsyncNetworkStream {
                     let domain = ServerName::try_from(domain.as_str())
                         .map_err(|_| error::connection("domain isn't a valid DNS name"))?;
 
+                    let config = match peer_config {
+                        Some(config_for) => {
+                            config_for(tcp_stream.peer_addr().map_err(error::connection)?)
+                        }
+                        None => config,
+                    };
                     let connector = TlsConnector::from(config);
                     let stream = connector
                         .connect(domain.to_owned(), tcp_stream)

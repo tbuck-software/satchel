@@ -8,7 +8,8 @@
  *
  * The seven-day exception is offered only when the backend says expiry is the
  * certificate's only fault, and it takes a second, explicit step that names
- * the fingerprint and the end date.
+ * the fingerprint and the end date. A server on this computer (Proton Mail
+ * Bridge) is offered pinning instead, with the same second step.
  */
 import { computed, ref, watch } from 'vue';
 import { writeClipboardText } from '@/services/clipboard';
@@ -18,6 +19,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { X } from 'lucide';
+import { useCertificatePin } from '@/composables/useCertificatePin';
 import { useDismissableOnTop } from '@/composables/useDismissable';
 import { useToast } from '@/composables/useToast';
 import { useAccountsStore } from '@/stores/accounts';
@@ -30,9 +32,11 @@ import {
   certificateNote,
   formatCertificateMoment,
 } from '@/utils/certificateLabels';
+import { localCertificateDetail } from '@/utils/commandCertificate';
 
 const { t } = useI18n();
 const trust = useCertificateTrustStore();
+const { pin } = useCertificatePin();
 const accounts = useAccountsStore();
 const connection = useConnectionStore();
 const toast = useToast();
@@ -42,7 +46,7 @@ const accountId = computed(() => trust.detailsAccountId);
 const account = computed(() => accounts.accounts.find((entry) => entry.id === accountId.value) ?? null);
 const accountName = computed(() => account.value?.displayName || account.value?.email || '');
 const problem = computed(() => (accountId.value ? trust.problemFor(accountId.value) : null));
-const rejection = computed(() => problem.value?.rejection ?? null);
+const rejection = computed(() => trust.opened?.rejection ?? problem.value?.rejection ?? null);
 const exception = computed(() => (accountId.value ? trust.exceptionFor(accountId.value) : null));
 const confirming = ref(false);
 const busy = ref(false);
@@ -56,6 +60,7 @@ watch(accountId, () => {
 const note = computed(() => (rejection.value ? certificateNote(rejection.value) : ''));
 const explanation = computed(() => {
   if (!rejection.value) return '';
+  if (rejection.value.pinAllowed) return localCertificateDetail(rejection.value);
   return rejection.value.reason === 'expired'
     ? t('certificates.dialog.explainExpired')
     : certificateDetail(rejection.value);
@@ -105,6 +110,28 @@ async function confirmTrust() {
     });
   } catch (error) {
     toast.error(t('certificates.dialog.trustFailed', { error: backendErrorLabel(error) }));
+    confirming.value = false;
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function confirmPin() {
+  const accepted = rejection.value;
+  if (!accountId.value || !accepted || busy.value) return;
+  const id = accountId.value;
+  const name = accountName.value;
+  const trusted = trust.opened?.trusted;
+  busy.value = true;
+  try {
+    const undo = await pin(id, accepted);
+    close();
+    toast.success(t('certificates.local.pinned', { account: name }), {
+      action: { label: t('common.undo'), handler: undo },
+    });
+    await trusted?.();
+  } catch (error) {
+    toast.error(t('certificates.local.trustFailed', { error: backendErrorLabel(error) }));
     confirming.value = false;
   } finally {
     busy.value = false;
@@ -170,13 +197,23 @@ function retry() {
               <dd>{{ lastSuccess }}</dd>
             </dl>
 
-            <details class="certificate__note">
+            <details v-if="!rejection.pinAllowed" class="certificate__note">
               <summary>{{ t('certificates.dialog.note') }}</summary>
               <pre class="certificate__note-text">{{ note }}</pre>
               <p v-if="copyFailed" class="certificate__hint">{{ t('certificates.dialog.copyFailed') }}</p>
             </details>
 
-            <section v-if="confirming" class="certificate__confirm" aria-live="polite">
+            <section v-if="confirming && rejection.pinAllowed" class="certificate__confirm" aria-live="polite">
+              <h3 class="certificate__confirm-title">{{ t('certificates.local.confirmTitle') }}</h3>
+              <p class="certificate__confirm-body">
+                {{ t('certificates.local.confirmBody', { fingerprint: rejection.fingerprint, account: accountName }) }}
+              </p>
+              <div class="certificate__confirm-actions">
+                <AppButton variant="ghost" :disabled="busy" @click="confirming = false">{{ t('common.cancel') }}</AppButton>
+                <AppButton variant="primary" :disabled="busy" data-testid="certificate-pin-confirm" @click="confirmPin">{{ t('certificates.dialog.confirm') }}</AppButton>
+              </div>
+            </section>
+            <section v-else-if="confirming" class="certificate__confirm" aria-live="polite">
               <h3 class="certificate__confirm-title">{{ t('certificates.dialog.confirmTitle') }}</h3>
               <p class="certificate__confirm-body">
                 {{ t('certificates.dialog.confirmBody', { fingerprint: rejection.fingerprint, account: accountName, until: trustUntil }) }}
@@ -207,14 +244,23 @@ function retry() {
         <footer v-if="!confirming" class="certificate__actions">
           <template v-if="rejection">
             <AppButton
-              v-if="rejection.exceptionAllowed && !exception"
+              v-if="rejection.pinAllowed"
+              class="certificate__trust"
+              variant="secondary"
+              data-testid="certificate-pin"
+              @click="confirming = true"
+            >
+              {{ t('certificates.local.trust') }}
+            </AppButton>
+            <AppButton
+              v-else-if="rejection.exceptionAllowed && !exception"
               class="certificate__trust"
               variant="secondary"
               @click="confirming = true"
             >
               {{ t('certificates.dialog.trust') }}
             </AppButton>
-            <AppButton variant="ghost" @click="copyNote">{{ t('certificates.dialog.copy') }}</AppButton>
+            <AppButton v-if="!rejection.pinAllowed" variant="ghost" @click="copyNote">{{ t('certificates.dialog.copy') }}</AppButton>
             <AppButton variant="primary" :disabled="connection.retrying" @click="retry">{{ t('common.retry') }}</AppButton>
           </template>
           <template v-else-if="exception">

@@ -13,7 +13,9 @@ use sqlx::SqlitePool;
 use super::{
     ensure_fresh_account_config, OAuthProvider, OAUTH_REFRESH_REJECTED, OAUTH_RELOAD_REQUIRED,
 };
-use crate::accounts::{decrypt_account_config, encrypt_account_config, AccountConfig};
+use crate::accounts::{
+    decrypt_account_config, encrypt_account_config, AccountConfig, ProviderConfig,
+};
 use crate::sync::errors::{SyncError, SyncResult};
 
 /// A re-authorization failure that one refresh newly stored for its account.
@@ -281,9 +283,11 @@ where
         if grants_changed {
             let _ = crate::events::GRANTS_CHANGED.send(account_id.to_string());
         }
+        // The refreshed text keeps whose pins its connections may use.
+        let owner = current.pin_owner();
         return result.map(|_| {
             updated
-                .map(AccountConfig::from_plaintext)
+                .map(|text| AccountConfig::from_plaintext(text).owned_by(owner))
                 .unwrap_or(current)
         });
     }

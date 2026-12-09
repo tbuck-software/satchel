@@ -18,6 +18,8 @@ use tokio::net::TcpStream;
 use tokio::time::{timeout, timeout_at, Duration, Instant};
 use tokio_rustls::TlsConnector;
 
+use crate::accounts::ProviderConfig;
+
 use super::imap::{
     build_snippet, mail_tls_client_config, parse_from_address, parse_from_name,
     parse_header_address_list, parse_header_value, parse_message_body, parse_message_date,
@@ -25,6 +27,7 @@ use super::imap::{
 };
 use super::security::MailSecurity;
 use super::smtp::{send_via_smtp, SmtpRuntimeConfig};
+use super::tls_trust::{Endpoint, MailProtocol, PinOwner, TlsTarget};
 use super::traits::{
     FlagUpdate, MailProvider, MessageEnvelope, MessageRef, OutgoingMessage, RemoteFolder,
     SyncBatch, SyncCheckpoint,
@@ -46,8 +49,11 @@ pub struct Pop3RuntimeConfig {
     pub username: String,
     pub password: String,
     pub smtp: SmtpRuntimeConfig,
+    pub pin_owner: Option<PinOwner>,
+    /// Set by tests only: speak plaintext to a fake server on this machine.
+    pub plaintext_test_server: bool,
 }
-crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, security, security_stated, username, smtp; secret: password });
+crate::impl_redacted_debug!(Pop3RuntimeConfig { host, port, tls, security, security_stated, username, smtp, pin_owner, plaintext_test_server; secret: password });
 
 #[derive(Debug, Clone, Default)]
 pub struct Pop3Provider {
@@ -107,8 +113,9 @@ struct FlatPop3Config {
     username: Option<String>,
     password: Option<String>,
     leave_on_server: Option<bool>,
+    plaintext_test_server: Option<bool>,
 }
-crate::impl_redacted_debug!(FlatPop3Config { host, port, tls, security, username, leave_on_server; secret: password });
+crate::impl_redacted_debug!(FlatPop3Config { host, port, tls, security, username, leave_on_server, plaintext_test_server; secret: password });
 
 #[derive(Deserialize, Clone, Default)]
 struct FlatSmtpConfig {
@@ -120,8 +127,9 @@ struct FlatSmtpConfig {
     password: Option<String>,
     from: Option<String>,
     from_address: Option<String>,
+    plaintext_test_server: Option<bool>,
 }
-crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address; secret: password });
+crate::impl_redacted_debug!(FlatSmtpConfig { host, port, tls, security, username, from, from_address, plaintext_test_server; secret: password });
 
 #[derive(Debug, Deserialize, Default)]
 struct NestedPop3Config {
@@ -136,16 +144,20 @@ const PLAINTEXT_REJECTED_KEY: &str = "backend.errors.pop3PlaintextRejected";
 /// Port 110 carries `USER`/`PASS` in the clear unless the session is upgraded
 /// with `STLS`. A config that names its `security` has made the choice and is
 /// taken at its word; without one, port 110 with TLS is refused rather than
-/// guessed. Plaintext itself (`tls: false`) is limited to loopback hosts.
+/// guessed. A stored `tls: false` never signs in: the person picks a security.
 fn rejects_plaintext(cfg: &Pop3RuntimeConfig) -> bool {
     if cfg.tls {
         return cfg.port == 110 && !cfg.security_stated;
     }
-    cfg.security_stated || !super::security::is_loopback_host(&cfg.host)
+    !cfg.plaintext_test_server
 }
 
 impl Pop3Provider {
-    pub fn from_account_config(config_json: &str, fallback_username: &str) -> Result<Self, String> {
+    pub fn from_account_config<C: ProviderConfig + ?Sized>(
+        config: &C,
+        fallback_username: &str,
+    ) -> Result<Self, String> {
+        let (config_json, pin_owner) = (config.json(), config.pin_owner());
         let nested = serde_json::from_str::<NestedPop3Config>(config_json).unwrap_or_default();
         let pop3 = nested.pop3.unwrap_or_default();
 
@@ -245,7 +257,15 @@ impl Pop3Provider {
                     username: smtp_username,
                     password: smtp_password,
                     from_address,
+                    pin_owner: pin_owner.clone(),
+                    plaintext_test_server: super::security::plaintext_test_server(
+                        smtp.plaintext_test_server,
+                    ),
                 },
+                pin_owner,
+                plaintext_test_server: super::security::plaintext_test_server(
+                    pop3.plaintext_test_server,
+                ),
             }),
             rejection: Default::default(),
         })
@@ -292,17 +312,7 @@ impl Pop3Provider {
 
     /// Ask the outgoing server whether it accepts these settings.
     pub async fn test_smtp_connection(&self) -> Result<(), String> {
-        let smtp = &self.cfg()?.smtp;
-        let transport = super::smtp::smtp_transport(smtp, &smtp.from_address)?;
-        let connected = timeout(Self::op_timeout(), transport.test_connection())
-            .await
-            .map_err(|_| "smtp connection test timed out".to_string())?
-            .map_err(|err| format!("smtp connection test failed: {err}"))?;
-        if connected {
-            Ok(())
-        } else {
-            Err("SMTP server rejected the connection test".to_string())
-        }
+        super::smtp::test_connection(&self.cfg()?.smtp, Self::op_timeout()).await
     }
 
     /// Connect and authenticate, then hang up. Used by account discovery to
@@ -356,6 +366,7 @@ impl Pop3Provider {
 
         crate::utils::network::enable_mail_keepalive(&tcp)
             .map_err(|error| format!("pop3 keepalive setup failed: {error}"))?;
+        let peer = tcp.peer_addr().ok().map(|address| address.ip());
 
         let mut greeted = false;
         let mut session = if cfg.tls {
@@ -368,15 +379,21 @@ impl Pop3Provider {
             } else {
                 tcp
             };
-            let connector = TlsConnector::from(Arc::new(mail_tls_client_config(&cfg.username)?));
+            let target = TlsTarget {
+                protocol: MailProtocol::Pop3,
+                port: cfg.port,
+                login: cfg.username.clone(),
+                owner: cfg.pin_owner.clone(),
+            };
+            let endpoint =
+                Endpoint::new(target.owner.clone(), target.protocol, &cfg.host, cfg.port);
+            let connector = TlsConnector::from(Arc::new(mail_tls_client_config(&target, peer)?));
             let server_name = rustls_pki_types::ServerName::try_from(cfg.host.clone())
                 .map_err(|err| format!("invalid POP3 TLS server name: {err}"))?;
             let stream = timeout(Self::op_timeout(), connector.connect(server_name, tcp))
                 .await
                 .map_err(|_| "pop3 tls handshake timed out".to_string())?
-                .map_err(|err| {
-                    super::tls_trust::handshake_error("pop3", &cfg.host, cfg.port, &err)
-                })?;
+                .map_err(|err| super::tls_trust::handshake_error(&endpoint, &err))?;
             Pop3Session::new(Box::new(stream))
         } else {
             Pop3Session::new(Box::new(tcp))
@@ -1159,7 +1176,11 @@ mod tests {
                 username: "me@example.test".to_owned(),
                 password: "secret".to_owned(),
                 from_address: "me@example.test".to_owned(),
+                pin_owner: None,
+                plaintext_test_server: false,
             },
+            pin_owner: None,
+            plaintext_test_server: false,
         }
     }
 
@@ -1209,10 +1230,10 @@ mod tests {
         assert_eq!(error, "backend.errors.pop3PlaintextRejected");
     }
 
-    /// `tls: false` is plaintext: only a loopback host may be reached that way,
-    /// and never next to a stated security.
+    /// A stored `tls: false` never signs in, on this machine either, and is
+    /// never combined with a stated security.
     #[test]
-    fn plaintext_is_limited_to_loopback_and_never_combined_with_a_security() {
+    fn a_stored_tls_false_never_signs_in_and_is_never_combined_with_a_security() {
         let plain = |host: &str| {
             Pop3Provider::from_account_config(
                 &CONFIG.replace(
@@ -1226,7 +1247,7 @@ mod tests {
             .expect("runtime config")
         };
         assert!(super::rejects_plaintext(&plain("pop.example.test")));
-        assert!(!super::rejects_plaintext(&plain("127.0.0.1")));
+        assert!(super::rejects_plaintext(&plain("127.0.0.1")));
         assert!(super::rejects_plaintext(&runtime_config(110, true)));
         assert!(!super::rejects_plaintext(&runtime_config(995, true)));
 
@@ -1553,7 +1574,7 @@ BODY-OF-MSG-{index} Gr"
 
     fn provider_on(port: u16) -> Pop3Provider {
         let json = format!(
-            r#"{{"pop3":{{"host":"127.0.0.1","port":{port},"tls":false,"username":"me@example.test","password":"secret"}}}}"#
+            r#"{{"pop3":{{"host":"127.0.0.1","port":{port},"tls":false,"plaintext_test_server":true,"username":"me@example.test","password":"secret"}}}}"#
         );
         Pop3Provider::from_account_config(&json, "me@example.test").expect("provider config")
     }
@@ -1589,6 +1610,7 @@ BODY-OF-MSG-{index} Gr"
                         "host": "127.0.0.1",
                         "port": port,
                         "tls": false,
+                        "plaintext_test_server": true,
                         "username": "me@example.test",
                         "password": "secret",
                     }

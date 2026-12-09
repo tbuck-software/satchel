@@ -103,7 +103,7 @@ async fn credentials(pool: &SqlitePool, account_id: &str) -> Result<Credentials,
     if account.provider != "imap" {
         return Err(ServiceError::NotImap);
     }
-    let provider = ImapProvider::from_account_config(account.config.as_str(), &email)
+    let provider = ImapProvider::from_account_config(&account.config, &email)
         .map_err(ServiceError::Credentials)?;
     let config = provider
         .config

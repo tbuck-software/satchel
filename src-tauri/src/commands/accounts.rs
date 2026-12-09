@@ -6,11 +6,12 @@ use crate::sync::idle::IdleControl;
 use crate::sync::queue::SyncQueue;
 use satchel_core::db::accounts::{
     AccountError, AccountRepository, AccountSummary, ConnectionSecurity, CreateEmailAccount,
-    PasswordChange, SecurityChange,
+    PasswordChange, PinAdoption, SecurityChange,
 };
-use satchel_core::providers::security::MailSecurity;
+use satchel_core::providers::security::{securities_to_try, MailSecurity};
 
 use super::error::{CommandError, CommandResult};
+use super::onboarding::{first_working_security, local_certificate};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -85,8 +86,11 @@ pub struct NewAccount {
     pub email: String,
     pub provider: String,
     pub config: Option<serde_json::Value>,
+    /// The setup whose pinned certificates move to the new account.
+    #[serde(default)]
+    pub setup_id: Option<String>,
 }
-satchel_core::impl_redacted_debug!(NewAccount { display_name, label, email, provider; secret: config });
+satchel_core::impl_redacted_debug!(NewAccount { display_name, label, email, provider, setup_id; secret: config });
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -186,17 +190,35 @@ pub async fn add_account(
     idle: tauri::State<'_, IdleControl>,
     input: NewAccount,
 ) -> CommandResult<AccountDto> {
+    let setup_id = input.setup_id.clone();
+    let endpoints = crate::commands::tls_exceptions::adoption_endpoints(
+        &input.provider,
+        &input
+            .config
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        &input.email,
+    );
+    // A certificate confirmed during setup is stored with the account, in one
+    // transaction: if it cannot be, nothing changes and the confirmation is
+    // still pending, so adding the account again works.
     let account = AccountRepository::new(pool.inner())
-        .create_email(CreateEmailAccount {
-            display_name: input.display_name,
-            label: input.label,
-            email: input.email,
-            provider: input.provider,
-            config: input.config,
-        })
+        .create_email_adopting_pins(
+            CreateEmailAccount {
+                display_name: input.display_name,
+                label: input.label,
+                email: input.email,
+                provider: input.provider,
+                config: input.config,
+            },
+            setup_id.as_deref().map(|setup_id| PinAdoption {
+                setup_id,
+                endpoints: &endpoints,
+            }),
+        )
         .await
         .map_err(CommandError::from)?;
-
     idle.add_account(&account.id);
     Ok(account.into())
 }
@@ -319,7 +341,11 @@ async fn verify_mail_login(change: &PasswordChange) -> Result<(), String> {
     verify_incoming(&change.provider, &change.config, &change.email).await
 }
 
-async fn verify_incoming(provider: &str, config: &str, email: &str) -> Result<(), String> {
+async fn verify_incoming(
+    provider: &str,
+    config: &AccountConfig,
+    email: &str,
+) -> Result<(), String> {
     if provider == "pop3" {
         return Pop3Provider::from_account_config(config, email)?
             .verify_credentials()
@@ -343,6 +369,9 @@ async fn verify_incoming(provider: &str, config: &str, email: &str) -> Result<()
 pub struct AccountConnectionSecurityDto {
     pub incoming: Option<MailSecurity>,
     pub smtp: Option<MailSecurity>,
+    /// Set while the server is still stored with `tls: false`.
+    pub incoming_plaintext: bool,
+    pub smtp_plaintext: bool,
 }
 
 #[tauri::command]
@@ -350,13 +379,15 @@ pub async fn get_account_connection_security(
     pool: tauri::State<'_, SqlitePool>,
     account_id: String,
 ) -> CommandResult<AccountConnectionSecurityDto> {
-    let (_, security) = AccountRepository::new(pool.inner())
+    let (security, plaintext) = AccountRepository::new(pool.inner())
         .connection_security(&account_id)
         .await
         .map_err(CommandError::from)?;
     Ok(AccountConnectionSecurityDto {
         incoming: security.incoming,
         smtp: security.smtp,
+        incoming_plaintext: plaintext.incoming,
+        smtp_plaintext: plaintext.smtp,
     })
 }
 
@@ -373,8 +404,16 @@ pub async fn update_account_connection_security(
     smtp: Option<MailSecurity>,
 ) -> CommandResult<()> {
     let repository = AccountRepository::new(pool.inner());
+    let mut security = ConnectionSecurity { incoming, smtp };
+    let draft = repository
+        .prepare_security_change(&account_id, security)
+        .await
+        .map_err(CommandError::from)?;
+    // "Automatic" for a server on this machine is whatever answers there.
+    security.incoming = local_security(&repository, &draft, security, Side::Incoming).await?;
+    security.smtp = local_security(&repository, &draft, security, Side::Smtp).await?;
     let change = repository
-        .prepare_security_change(&account_id, ConnectionSecurity { incoming, smtp })
+        .prepare_security_change(&account_id, security)
         .await
         .map_err(CommandError::from)?;
     check_connection(&change).await?;
@@ -385,6 +424,99 @@ pub async fn update_account_connection_security(
     // Restarts the IDLE or poll task, which still holds the old settings.
     idle.add_account(&account_id);
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Incoming,
+    Smtp,
+}
+
+/// The security to store for one server: the person's choice, or, for an
+/// unstated one on this machine, the one the local probe finds working.
+async fn local_security(
+    repository: &AccountRepository<'_>,
+    draft: &SecurityChange,
+    chosen: ConnectionSecurity,
+    side: Side,
+) -> CommandResult<Option<MailSecurity>> {
+    let current = match side {
+        Side::Incoming => chosen.incoming,
+        Side::Smtp => chosen.smtp,
+    };
+    let Some((host, port)) = server_of(draft, side) else {
+        return Ok(current);
+    };
+    let securities = securities_to_try(&host, port, current);
+    if securities.len() < 2 {
+        return Ok(current);
+    }
+    let account_id = draft.account_id.as_str();
+    let found = first_working_security(securities, |security| async move {
+        let mut attempt = chosen;
+        match side {
+            Side::Incoming => attempt.incoming = security,
+            Side::Smtp => attempt.smtp = security,
+        }
+        let change = repository
+            .prepare_security_change(account_id, attempt)
+            .await
+            .map_err(|error| CommandError::from(error).encoded())?;
+        match side {
+            Side::Incoming => {
+                verify_incoming(&change.provider, &change.config, &change.email).await
+            }
+            Side::Smtp => test_smtp(&change.provider, &change.config, &change.email).await,
+        }
+    })
+    .await;
+    settled_security(found, current)
+}
+
+/// What the local probe found for one server. A certificate to confirm is the
+/// answer itself: falling back to the port's default would only hide it behind
+/// a vaguer failure. Any other failure leaves the choice as it was, and the
+/// check that follows says why.
+fn settled_security(
+    found: Result<(Option<MailSecurity>, ()), String>,
+    current: Option<MailSecurity>,
+) -> CommandResult<Option<MailSecurity>> {
+    match found {
+        Ok((security, ())) => Ok(security),
+        Err(error) => local_certificate(&error).map_or(Ok(current), Err),
+    }
+}
+
+fn server_of(change: &SecurityChange, side: Side) -> Option<(String, u16)> {
+    if change.provider == "pop3" {
+        let cfg = Pop3Provider::from_account_config(&change.config, &change.email)
+            .ok()?
+            .config?;
+        Some(match side {
+            Side::Incoming => (cfg.host, cfg.port),
+            Side::Smtp => (cfg.smtp.host, cfg.smtp.port),
+        })
+    } else {
+        let cfg = ImapProvider::from_account_config(&change.config, &change.email)
+            .ok()?
+            .config?;
+        Some(match side {
+            Side::Incoming => (cfg.host, cfg.port),
+            Side::Smtp => (cfg.smtp.host, cfg.smtp.port),
+        })
+    }
+}
+
+async fn test_smtp(provider: &str, config: &AccountConfig, email: &str) -> Result<(), String> {
+    if provider == "pop3" {
+        Pop3Provider::from_account_config(config, email)?
+            .test_smtp_connection()
+            .await
+    } else {
+        ImapProvider::from_account_config(config, email)?
+            .test_smtp_connection()
+            .await
+    }
 }
 
 async fn check_connection(change: &SecurityChange) -> CommandResult<()> {
@@ -465,6 +597,10 @@ impl From<AccountError> for CommandError {
                 tracing::error!(error = ?error, "account persistence failed");
                 Self::new("backend.errors.accountPersistenceFailed")
             }
+            AccountError::PinsNotStored { detail } => {
+                tracing::error!(%detail, "could not store the pinned certificates");
+                Self::new("backend.errors.tlsExceptionPersistenceFailed")
+            }
         }
     }
 }
@@ -481,6 +617,23 @@ pub use satchel_core::accounts::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_certificate_to_confirm_is_not_hidden_by_the_port_default() {
+        let refusal = CommandError::new(satchel_core::providers::tls_trust::REJECTION_KEY)
+            .with_param("pinAllowed", true);
+        let found = settled_security(Err(refusal.encoded()), None);
+        assert_eq!(found.unwrap_err().key, refusal.key);
+        // Anything else leaves the choice for the check that follows.
+        assert_eq!(
+            settled_security(Err("timed out".into()), Some(MailSecurity::Starttls)).unwrap(),
+            Some(MailSecurity::Starttls)
+        );
+        assert_eq!(
+            settled_security(Ok((Some(MailSecurity::Implicit), ())), None).unwrap(),
+            Some(MailSecurity::Implicit)
+        );
+    }
 
     #[test]
     fn repository_errors_use_stable_keys_without_sql_details() {

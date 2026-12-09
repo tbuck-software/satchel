@@ -281,11 +281,6 @@ struct ImapSyncState {
     flag_baselines: HashMap<String, FlagBaselineState>,
 }
 
-/// How long incremental snapshots may follow one another before a full one
-/// re-reads every flag, as a safety net against a server that misreports
-/// modseqs.
-const FULL_FLAG_SYNC_HOURS: i64 = 24;
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct FlagBaselineState {
     uidvalidity: u32,
@@ -296,19 +291,21 @@ struct FlagBaselineState {
 
 impl ImapSyncState {
     /// The baseline an incremental snapshot of `folder` may start from; none
-    /// once the last full read is older than [`FULL_FLAG_SYNC_HOURS`].
+    /// once the last full read is `full_every` old.
     fn flag_baseline(
         &self,
         folder: &str,
+        full_every: chrono::Duration,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Option<crate::providers::traits::FlagBaseline> {
         let known = self.flag_baselines.get(folder)?;
         let full_at = chrono::DateTime::parse_from_rfc3339(&known.full_at).ok()?;
-        (now.signed_duration_since(full_at) < chrono::Duration::hours(FULL_FLAG_SYNC_HOURS))
-            .then_some(crate::providers::traits::FlagBaseline {
+        (now.signed_duration_since(full_at) < full_every).then_some(
+            crate::providers::traits::FlagBaseline {
                 uidvalidity: known.uidvalidity,
                 modseq: known.modseq,
-            })
+            },
+        )
     }
 
     /// Record a completed snapshot. Without a modseq (server lacks CONDSTORE)
@@ -533,12 +530,26 @@ async fn reconcile_folder_snapshot(
     // UIDs a failed flag write left unconfirmed; read before the snapshot so
     // a failure recorded meanwhile is kept for the next one.
     let owed = satchel_core::sync::flag_reads::owed(pool, account_id, remote_folder_id).await?;
+    let (folder_type, folder_name) =
+        sqlx::query_as::<_, (String, String)>("SELECT folder_type, name FROM folders WHERE id = ?")
+            .bind(context.folder_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| error.to_string())?
+            .unwrap_or_default();
+    let full_every =
+        satchel_core::sync::folder_reconcile::full_flag_read_interval(&folder_type, &folder_name);
+    // The marker baseline needs one full INBOX read made after the download:
+    // an incremental one never looks at the older mail the backfill brought.
+    let inbox = remote_folder_id.eq_ignore_ascii_case("INBOX");
+    let awaits_marker_baseline = inbox
+        && inbox_download_complete(state, context.folder_id)
+        && !satchel_core::sync::workflow_markers::has_snapshot_baseline(pool, account_id).await?;
+    let since = (!awaits_marker_baseline)
+        .then(|| state.flag_baseline(remote_folder_id, full_every, now))
+        .flatten();
     let Some(flag_snapshot) = provider
-        .sync_message_state_snapshot_since(
-            remote_folder_id,
-            state.flag_baseline(remote_folder_id, now),
-            &owed,
-        )
+        .sync_message_state_snapshot_since(remote_folder_id, since, &owed)
         .await
         .map_err(|error| error.to_string())?
     else {
@@ -560,7 +571,6 @@ async fn reconcile_folder_snapshot(
             )
         } else {
             // INBOX speaks for the account: every Done and Snooze starts there.
-            let inbox = remote_folder_id.eq_ignore_ascii_case("INBOX");
             if let Some(support) = snapshot.custom_keywords.filter(|_| inbox) {
                 satchel_core::sync::workflow_markers::record_inbox_keyword_support(
                     pool, account_id, support,
@@ -599,14 +609,10 @@ async fn reconcile_folder_snapshot(
                     &changes.marker_threads,
                 )
                 .await?;
-            // From the first complete INBOX snapshot on, IMAP snoozes set on
-            // other devices are adopted; the ones it found were only seen.
-            // Complete means the initial download too: older INBOX mail the
-            // backfill still has to bring can carry a keyword years old.
-            if inbox
-                && !changes.skipped_stale_generation
-                && inbox_download_complete(state, context.folder_id)
-            {
+            // From this snapshot on, IMAP snoozes set on other devices are
+            // adopted; the ones it found were only seen. It waits for the
+            // initial download: older mail can carry a keyword years old.
+            if awaits_marker_baseline && !incremental && !changes.skipped_stale_generation {
                 satchel_core::sync::workflow_markers::mark_snapshot_baseline(pool, account_id)
                     .await?;
             }
@@ -3698,6 +3704,7 @@ mod tests {
                 "host": "127.0.0.1",
                 "port": port,
                 "tls": false,
+                "plaintext_test_server": true,
                 "username": "me@example.test",
                 "password": "secret",
                 "leave_on_server": leave_on_server,

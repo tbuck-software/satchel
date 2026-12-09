@@ -4,6 +4,7 @@
 //! read `accounts.config` and must not reach back into the Tauri layer for
 //! the accessor. `commands::accounts` re-exports it under its old name.
 
+use crate::providers::tls_trust::PinOwner;
 use sqlx::SqlitePool;
 
 // ---------------------------------------------------------------------------
@@ -28,20 +29,69 @@ use sqlx::SqlitePool;
 /// [`decrypt_account_config`] and [`AccountConfig::from_plaintext`] make one,
 /// so a raw column value handed to a provider does not compile.
 #[derive(Clone, PartialEq, Eq, Default)]
-pub struct AccountConfig(String);
+pub struct AccountConfig {
+    json: String,
+    /// Whose pinned certificates connections made from this config may use.
+    pin_owner: Option<PinOwner>,
+}
 
 impl AccountConfig {
     /// A config built in memory (onboarding, tests), never one read from the column.
     pub fn from_plaintext(json: impl Into<String>) -> Self {
-        Self(json.into())
+        Self {
+            json: json.into(),
+            pin_owner: None,
+        }
+    }
+
+    /// A config of an account being set up, with that setup's pins.
+    pub fn for_setup(json: impl Into<String>, setup_id: Option<&str>) -> Self {
+        Self::from_plaintext(json).owned_by(setup_id.map(|id| PinOwner::Setup(id.to_string())))
+    }
+
+    pub fn owned_by(mut self, owner: Option<PinOwner>) -> Self {
+        self.pin_owner = owner;
+        self
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.json
     }
 
     pub fn into_string(self) -> String {
-        self.0
+        self.json
+    }
+}
+
+/// A mail config as the providers take it. A bare string has no owner, so no
+/// pinned certificate applies to its connections.
+pub trait ProviderConfig {
+    fn json(&self) -> &str;
+
+    fn pin_owner(&self) -> Option<PinOwner> {
+        None
+    }
+}
+
+impl ProviderConfig for str {
+    fn json(&self) -> &str {
+        self
+    }
+}
+
+impl ProviderConfig for String {
+    fn json(&self) -> &str {
+        self
+    }
+}
+
+impl ProviderConfig for AccountConfig {
+    fn json(&self) -> &str {
+        &self.json
+    }
+
+    fn pin_owner(&self) -> Option<PinOwner> {
+        self.pin_owner.clone()
     }
 }
 
@@ -49,7 +99,7 @@ impl std::ops::Deref for AccountConfig {
     type Target = str;
 
     fn deref(&self) -> &str {
-        &self.0
+        &self.json
     }
 }
 
@@ -75,7 +125,10 @@ pub fn decrypt_account_config(account_id: &str, raw: &str) -> Result<AccountConf
         raw,
         crate::utils::crypto::SecretContext::account_config(account_id),
     )
-    .map(AccountConfig)
+    .map(|json| {
+        AccountConfig::from_plaintext(json)
+            .owned_by(Some(PinOwner::Account(account_id.to_string())))
+    })
 }
 
 /// Encrypt a config JSON for storage in the row of `account_id`.

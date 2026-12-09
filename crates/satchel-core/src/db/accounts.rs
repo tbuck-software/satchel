@@ -4,8 +4,8 @@ use sqlx::{FromRow, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
 use crate::{
-    accounts::{decrypt_account_config, encrypt_account_config, AccountConfig},
-    providers::security::MailSecurity,
+    accounts::{decrypt_account_config, encrypt_account_config, AccountConfig, ProviderConfig},
+    providers::{imap::ImapProvider, pop3::Pop3Provider, security::MailSecurity},
     utils::oauth::{self, OAuthIdentity, OAuthProvider, OAuthTokenPayload},
 };
 
@@ -92,6 +92,13 @@ pub struct PasswordChange {
 pub struct ConnectionSecurity {
     pub incoming: Option<MailSecurity>,
     pub smtp: Option<MailSecurity>,
+}
+
+/// Which servers of an account are still stored with `tls: false`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccountPlaintext {
+    pub incoming: bool,
+    pub smtp: bool,
 }
 
 /// A password account's config with new connection security in place, checked
@@ -249,12 +256,20 @@ pub enum AccountError {
     NameInvalid,
     #[error("account persistence failed")]
     Persistence(#[source] sqlx::Error),
+    #[error("the pinned certificates could not be stored with the account")]
+    PinsNotStored { detail: String },
 }
 
 impl From<sqlx::Error> for AccountError {
     fn from(error: sqlx::Error) -> Self {
         Self::Persistence(error)
     }
+}
+
+/// The certificates a setup confirmed, for the servers of the account it creates.
+pub struct PinAdoption<'a> {
+    pub setup_id: &'a str,
+    pub endpoints: &'a [(crate::providers::tls_trust::MailProtocol, String, u16)],
 }
 
 /// Owns the durable account lifecycle and the credential-at-rest policy.
@@ -545,6 +560,40 @@ impl<'a> AccountRepository<'a> {
         wait_for_credentials().await?;
         let mut connection = self.pool.acquire().await?;
         Self::insert_email(&mut connection, input).await
+    }
+
+    /// [`Self::create_email`], with the certificates confirmed during setup stored
+    /// in the same transaction. If they cannot be stored nothing is written:
+    /// not the new account, and not the reactivation of an existing one, whose
+    /// mail stays untouched.
+    pub async fn create_email_adopting_pins(
+        &self,
+        input: CreateEmailAccount,
+        adoption: Option<PinAdoption<'_>>,
+    ) -> Result<AccountSummary, AccountError> {
+        wait_for_credentials().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let account = Self::insert_email(&mut tx, input).await?;
+        let adopted = match adoption {
+            Some(adoption) => Some(
+                crate::providers::tls_trust::store_adopted_pins(
+                    &mut tx,
+                    adoption.setup_id,
+                    &account.id,
+                    adoption.endpoints,
+                )
+                .await
+                .map_err(|error| AccountError::PinsNotStored {
+                    detail: format!("{error:?}"),
+                })?,
+            ),
+            None => None,
+        };
+        tx.commit().await?;
+        if let Some(adopted) = adopted {
+            adopted.publish();
+        }
+        Ok(account)
     }
 
     /// Import once, even if two setup windows claim the same mailbox.
@@ -900,19 +949,23 @@ impl<'a> AccountRepository<'a> {
             account_id: stored.id,
             email: stored.email,
             provider: stored.provider,
-            config: AccountConfig::from_plaintext(replaced),
+            config: AccountConfig::from_plaintext(replaced).owned_by(config.pin_owner()),
         })
     }
 
-    /// The connection security an account's config states.
+    /// The connection security an account's config states, and where it still
+    /// says `tls: false`.
     pub async fn connection_security(
         &self,
         account_id: &str,
-    ) -> Result<(String, ConnectionSecurity), AccountError> {
+    ) -> Result<(ConnectionSecurity, AccountPlaintext), AccountError> {
         let (provider, config) = self.mail_config(account_id).await?;
         let value: serde_json::Value =
             serde_json::from_str(&config).map_err(|_| AccountError::ConfigurationInvalid)?;
-        Ok((provider.clone(), stated_security(&provider, &value)))
+        Ok((
+            stated_security(&provider, &value),
+            stored_plaintext(&provider, &config),
+        ))
     }
 
     /// The account's config with `security` in place of the stored choice.
@@ -941,7 +994,7 @@ impl<'a> AccountRepository<'a> {
             email: stored.email,
             provider: stored.provider,
             security,
-            config: AccountConfig::from_plaintext(replaced),
+            config: AccountConfig::from_plaintext(replaced).owned_by(config.pin_owner()),
         })
     }
 
@@ -1669,6 +1722,29 @@ fn stated_security(provider: &str, config: &serde_json::Value) -> ConnectionSecu
     }
 }
 
+/// Read off the provider's own parse, so it cannot disagree with what the
+/// next connection does. An unreadable config has nothing to report.
+fn stored_plaintext(provider: &str, config: &str) -> AccountPlaintext {
+    if provider == POP3_PROVIDER {
+        Pop3Provider::from_account_config(config, "")
+            .ok()
+            .and_then(|parsed| parsed.config)
+            .map(|cfg| AccountPlaintext {
+                incoming: !cfg.tls,
+                smtp: !cfg.smtp.tls,
+            })
+    } else {
+        ImapProvider::from_account_config(config, "")
+            .ok()
+            .and_then(|parsed| parsed.config)
+            .map(|cfg| AccountPlaintext {
+                incoming: !cfg.tls,
+                smtp: !cfg.smtp.tls,
+            })
+    }
+    .unwrap_or_default()
+}
+
 /// Set (or clear, for `None`) the stated security of both servers. Naming a
 /// security drops a stored `tls: false`: the two together contradict, and the
 /// stated one is the user's choice.
@@ -2130,6 +2206,113 @@ mod tests {
             AccountRepository::new(&pool).delete("acc-nope").await,
             Err(AccountError::NotFound)
         ));
+    }
+
+    /// A recovered account is an existing one with mail attached. Storing its
+    /// confirmed certificate must not be able to cost it that mail.
+    #[tokio::test]
+    async fn a_failed_pin_write_leaves_a_recovered_account_and_its_mail_alone() {
+        use crate::providers::tls_trust::{
+            self, record_refusal_for_tests, Endpoint, MailProtocol, PinOwner,
+        };
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = pool().await;
+        let repository = AccountRepository::new(&pool);
+        let input = |host: &str| CreateEmailAccount {
+            display_name: "Personal".into(),
+            label: None,
+            email: "bridge@example.test".into(),
+            provider: "imap".into(),
+            config: Some(
+                serde_json::json!({ "imap": { "host": host, "port": 1143, "password": "pw" } }),
+            ),
+        };
+        let old = repository
+            .create_email(input("old.example.test"))
+            .await
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "UPDATE accounts SET last_oauth_error = '{reset}' WHERE id = '{id}';
+             INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('f', '{id}', 'Inbox', 'INBOX', 'inbox', 'INBOX', '', '');
+             INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, board_column, created_at, updated_at)
+             VALUES ('t', '{id}', 'Kept', '2026-01-01', 'inbox', 'inbox', '', '');
+             INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, remote_id, created_at, updated_at)
+             VALUES ('m', '{id}', 'f', 't', 'a@example.test', '[]', '2026-01-01', '1', '', '');",
+            reset = crate::credentials_reset::CREDENTIALS_RESET_ERROR,
+            id = old.id,
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // The person confirmed the local certificate while setting up again.
+        let endpoint = Endpoint::new(
+            Some(PinOwner::Setup("recovery".into())),
+            MailProtocol::Imap,
+            "127.0.0.1",
+            1143,
+        );
+        let refusal = record_refusal_for_tests(endpoint.clone(), "AB:CD");
+        tls_trust::pin(&pool, &endpoint, "AB:CD", &refusal)
+            .await
+            .unwrap();
+        let endpoints = [(MailProtocol::Imap, "127.0.0.1".to_string(), 1143)];
+        let adoption = || PinAdoption {
+            setup_id: "recovery",
+            endpoints: &endpoints,
+        };
+
+        sqlx::raw_sql(
+            "CREATE TRIGGER no_pins BEFORE INSERT ON tls_certificate_pins
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let failed = repository
+            .create_email_adopting_pins(input("127.0.0.1"), Some(adoption()))
+            .await;
+        assert!(matches!(failed, Err(AccountError::PinsNotStored { .. })));
+        let (accounts, mail, marker, config): (i64, i64, Option<String>, String) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM accounts),
+                    (SELECT COUNT(*) FROM messages WHERE account_id = ?1),
+                    (SELECT last_oauth_error FROM accounts WHERE id = ?1),
+                    (SELECT config FROM accounts WHERE id = ?1)",
+        )
+        .bind(&old.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((accounts, mail), (1, 1), "the account and its mail stay");
+        assert_eq!(
+            marker.as_deref(),
+            Some(crate::credentials_reset::CREDENTIALS_RESET_ERROR),
+            "not reactivated"
+        );
+        assert!(decrypt_account_config(&old.id, &config)
+            .unwrap()
+            .contains("old.example.test"));
+
+        // The confirmation is still pending: adding the account again works.
+        sqlx::raw_sql("DROP TRIGGER no_pins")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let again = repository
+            .create_email_adopting_pins(input("127.0.0.1"), Some(adoption()))
+            .await
+            .unwrap();
+        assert_eq!(again.id, old.id);
+        let (mail, pins): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM messages WHERE account_id = ?1),
+                    (SELECT COUNT(*) FROM tls_certificate_pins WHERE account_id = ?1)",
+        )
+        .bind(&old.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((mail, pins), (1, 1));
     }
 
     #[tokio::test]
@@ -3111,6 +3294,43 @@ mod tests {
         assert_eq!(name("existing").await.unwrap(), "Existing");
         // The first connection still names the account after the profile.
         assert_eq!(name("fresh").await.unwrap(), "OAuth User");
+    }
+
+    #[test]
+    fn a_stored_tls_false_is_reported_until_a_security_replaces_it() {
+        use super::{config_with_security, stored_plaintext, AccountPlaintext, ConnectionSecurity};
+        use crate::providers::security::MailSecurity;
+
+        let imap = r#"{"imap":{"host":"127.0.0.1","password":"p","tls":false},
+                       "smtp":{"host":"127.0.0.1","tls":false}}"#;
+        // Refused on this machine too.
+        assert_eq!(
+            stored_plaintext("imap", imap),
+            AccountPlaintext {
+                incoming: true,
+                smtp: true
+            }
+        );
+        let pop3 = r#"{"pop3":{"host":"pop.example.test","password":"p","tls":false}}"#;
+        assert!(stored_plaintext("pop3", pop3).incoming);
+        assert!(!stored_plaintext("pop3", pop3).smtp);
+
+        let chosen = config_with_security(
+            "imap",
+            imap,
+            ConnectionSecurity {
+                incoming: Some(MailSecurity::Starttls),
+                smtp: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            stored_plaintext("imap", &chosen),
+            AccountPlaintext {
+                incoming: false,
+                smtp: true
+            }
+        );
     }
 
     #[test]

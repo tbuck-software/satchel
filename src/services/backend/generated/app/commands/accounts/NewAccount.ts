@@ -12,4 +12,8 @@ export type NewAccount = {
     email: string;
     provider: string;
     config?: JsonValue | null;
+    /**
+     * The setup whose pinned certificates move to the new account.
+     */
+    setup_id?: string | null;
 };

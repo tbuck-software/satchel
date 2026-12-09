@@ -9,9 +9,11 @@ use crate::providers::{
     dav::{self, DavConfig, GroupwareSyncSummary},
     imap::ImapProvider,
     managesieve::{SieveEndpoint, SieveTls},
-    security::MailSecurity,
+    security::{is_loopback_host, securities_to_try, MailSecurity},
+    tls_trust,
     traits::MailProvider,
 };
+use satchel_core::accounts::AccountConfig;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(12);
 /// Short on purpose: the answer only preselects a sign-in method while typing.
@@ -34,8 +36,11 @@ pub struct DiscoverAccountInput {
     pub pop3: Option<ServerOverride>,
     #[serde(default)]
     pub smtp: Option<ServerOverride>,
+    /// Names this setup, so a certificate pinned during it applies to it alone.
+    #[serde(default)]
+    pub setup_id: Option<String>,
 }
-satchel_core::impl_redacted_debug!(DiscoverAccountInput { email, protocol, username, imap, pop3, smtp; secret: password });
+satchel_core::impl_redacted_debug!(DiscoverAccountInput { email, protocol, username, imap, pop3, smtp, setup_id; secret: password });
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
@@ -77,6 +82,9 @@ pub struct AccountDiscoveryDto {
     pub config: serde_json::Value,
     pub services: Vec<DiscoveredService>,
     pub warnings: Vec<String>,
+    /// The outgoing server on this machine presented a certificate that may be
+    /// pinned (an encoded `tlsCertificateRejected`).
+    pub smtp_certificate: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -232,8 +240,163 @@ struct StoredAccountConfig {
     config: String,
 }
 
+/// What discovery sends over the network. Behind a trait so a test can watch
+/// which servers a password would be offered to.
+trait Probes {
+    async fn autoconfig(&self, domain: &str, email: &str, wanted: Wanted) -> Autoconfig;
+    async fn reverse_hostname(&self, domain: &str) -> Option<String>;
+    async fn imap(
+        &self,
+        candidates: &[MailCandidate],
+        usernames: &[String],
+        password: &str,
+        email: &str,
+        setup: Option<&str>,
+    ) -> ImapProbe;
+    async fn pop3(
+        &self,
+        candidate: &MailCandidate,
+        username: &str,
+        password: &str,
+        setup: Option<&str>,
+    ) -> Result<(), String>;
+    #[allow(clippy::too_many_arguments)]
+    async fn smtp(
+        &self,
+        candidates: &[MailCandidate],
+        usernames: &[String],
+        preferred_username: &str,
+        password: &str,
+        email: &str,
+        incoming: &MailCandidate,
+        setup: Option<&str>,
+    ) -> Result<(MailCandidate, String), Option<CommandError>>;
+    async fn dav(
+        &self,
+        domain: &str,
+        username: &str,
+        password: &str,
+    ) -> (Option<(String, usize)>, Option<(String, usize)>);
+}
+
+struct Network;
+
+impl Probes for Network {
+    async fn autoconfig(&self, domain: &str, email: &str, wanted: Wanted) -> Autoconfig {
+        fetch_autoconfig(domain, email, wanted).await
+    }
+
+    async fn reverse_hostname(&self, domain: &str) -> Option<String> {
+        reverse_hostname(domain).await
+    }
+
+    async fn imap(
+        &self,
+        candidates: &[MailCandidate],
+        usernames: &[String],
+        password: &str,
+        email: &str,
+        setup: Option<&str>,
+    ) -> ImapProbe {
+        discover_imap(candidates, usernames, password, email, setup).await
+    }
+
+    async fn pop3(
+        &self,
+        candidate: &MailCandidate,
+        username: &str,
+        password: &str,
+        setup: Option<&str>,
+    ) -> Result<(), String> {
+        let config = serde_json::json!({
+            "pop3": discovered_pop3_config(candidate, username, password),
+        })
+        .to_string();
+        let config = AccountConfig::for_setup(config, setup);
+        let Ok(provider) =
+            crate::providers::pop3::Pop3Provider::from_account_config(&config, username)
+        else {
+            return Err("pop3 configuration rejected".to_string());
+        };
+        timeout(DISCOVERY_TIMEOUT, provider.verify_credentials())
+            .await
+            .unwrap_or_else(|_| Err("timed out".to_string()))
+    }
+
+    async fn smtp(
+        &self,
+        candidates: &[MailCandidate],
+        usernames: &[String],
+        preferred_username: &str,
+        password: &str,
+        email: &str,
+        incoming: &MailCandidate,
+        setup: Option<&str>,
+    ) -> Result<(MailCandidate, String), Option<CommandError>> {
+        discover_smtp(
+            candidates,
+            usernames,
+            preferred_username,
+            password,
+            email,
+            incoming,
+            setup,
+        )
+        .await
+    }
+
+    async fn dav(
+        &self,
+        domain: &str,
+        username: &str,
+        password: &str,
+    ) -> (Option<(String, usize)>, Option<(String, usize)>) {
+        discover_dav(Some(domain), username, password, None, None).await
+    }
+}
+
 #[tauri::command]
 pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<AccountDiscoveryDto> {
+    discover_with(&Network, input).await
+}
+
+/// Where the outgoing server is looked for, and so where the password goes.
+///
+/// What the person typed is a limit, not a hint. A server on this machine keeps
+/// the password on this machine: its outgoing server is typed in too, or is the
+/// same machine. Names guessed from the e-mail domain are only tried for a
+/// remote incoming server.
+fn outgoing_candidates(
+    explicit: Option<&ServerOverride>,
+    domain: &str,
+    incoming_host: &str,
+    configured: &[MailCandidate],
+) -> CommandResult<Vec<MailCandidate>> {
+    if let Some(server) = explicit {
+        return Ok(with_securities(validated_override(server)?));
+    }
+    if is_loopback_host(incoming_host) {
+        return Ok(LOCAL_SMTP_PORTS
+            .iter()
+            .flat_map(|port| {
+                with_securities(MailCandidate {
+                    host: incoming_host.to_string(),
+                    port: *port,
+                    security: None,
+                })
+            })
+            .collect());
+    }
+    Ok(smtp_candidates(domain, incoming_host, configured))
+}
+
+/// Submission ports tried on the machine's own incoming server: Bridge's, then the usual two.
+const LOCAL_SMTP_PORTS: [u16; 3] = [1025, 587, 465];
+
+async fn discover_with(
+    probes: &impl Probes,
+    input: DiscoverAccountInput,
+) -> CommandResult<AccountDiscoveryDto> {
     let email = input.email.trim().to_ascii_lowercase();
     let (local_part, domain) = split_email(&email)?;
     if input.password.is_empty() {
@@ -244,12 +407,13 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         .protocol
         .as_deref()
         .is_some_and(|value| value.eq_ignore_ascii_case("pop3"));
-    let autoconfig = fetch_autoconfig(
-        domain,
-        &email,
-        if pop3 { Wanted::Pop3 } else { Wanted::Imap },
-    )
-    .await;
+    let autoconfig = probes
+        .autoconfig(
+            domain,
+            &email,
+            if pop3 { Wanted::Pop3 } else { Wanted::Imap },
+        )
+        .await;
     let usernames = username_candidates(
         input.username.as_deref(),
         &email,
@@ -275,6 +439,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
     // resulting config uses a `pop3` block the provider factory keys on.
     if pop3 {
         return discover_pop3_account(
+            probes,
             &input,
             &email,
             domain,
@@ -286,18 +451,24 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
     }
 
     let imap_candidates = if let Some(server) = input.imap.as_ref() {
-        vec![validated_override(server)?]
+        with_securities(validated_override(server)?)
     } else {
         mail_candidates(
             domain,
             &configured_imap,
             "imap",
             &[993, 143],
-            reverse_hostname(domain).await.as_deref(),
+            probes.reverse_hostname(domain).await.as_deref(),
         )
     };
 
-    let probe = discover_imap(&imap_candidates, &usernames, &input.password, &email).await;
+    let setup = input.setup_id.as_deref();
+    let probe = probes
+        .imap(&imap_candidates, &usernames, &input.password, &email, setup)
+        .await;
+    if let Some(certificate) = probe.local_certificate {
+        return Err(certificate);
+    }
     let (imap, username, folders) = probe.found.ok_or_else(|| match preset {
         Some(preset) => CommandError::new("backend.errors.imapPresetLoginRejected")
             .with_param("provider", preset.name),
@@ -311,22 +482,31 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         },
     })?;
 
-    let smtp_candidates = if let Some(server) = input.smtp.as_ref() {
-        vec![validated_override(server)?]
-    } else {
-        smtp_candidates(domain, &imap.host, &configured_smtp)
-    };
-    let smtp = discover_smtp(
-        &smtp_candidates,
-        &usernames,
-        &username,
-        &input.password,
-        &email,
-        &imap,
-    )
-    .await;
+    let smtp_candidates =
+        outgoing_candidates(input.smtp.as_ref(), domain, &imap.host, &configured_smtp)?;
+    let smtp = probes
+        .smtp(
+            &smtp_candidates,
+            &usernames,
+            &username,
+            &input.password,
+            &email,
+            &imap,
+            setup,
+        )
+        .await;
+    let (smtp, smtp_certificate) = split_smtp_probe(smtp);
 
-    let (caldav, carddav) = discover_dav(domain, &username, &input.password, None, None).await;
+    // A local bridge's password is for this machine only: no guessed hosts.
+    let local = is_loopback_host(&imap.host)
+        || smtp
+            .as_ref()
+            .is_some_and(|(server, _)| is_loopback_host(&server.host));
+    let (caldav, carddav) = if local {
+        (None, None)
+    } else {
+        probes.dav(domain, &username, &input.password).await
+    };
     let mut config = serde_json::json!({
         "imap": {
             "host": imap.host,
@@ -377,7 +557,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
     if smtp.is_none() {
         warnings.push("The outgoing server could not be verified automatically.".to_string());
     }
-    if caldav.is_none() && carddav.is_none() {
+    if !local && caldav.is_none() && carddav.is_none() {
         warnings.push("No CalDAV or CardDAV service was advertised by this domain.".to_string());
     }
     if let Some(preset) = preset {
@@ -415,6 +595,7 @@ pub async fn discover_account(input: DiscoverAccountInput) -> CommandResult<Acco
         config,
         services,
         warnings,
+        smtp_certificate,
     })
 }
 
@@ -455,14 +636,23 @@ pub async fn autoconfigure_groupware(
         .pointer("/carddav/server")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
+    // A local bridge's password goes to configured servers only.
+    let local = imap
+        .get("host")
+        .or_else(|| value.pointer("/pop3/host"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(is_loopback_host);
     let (caldav, carddav) = discover_dav(
-        domain,
+        (!local).then_some(domain),
         &username,
         &password,
         current_caldav.as_deref(),
         current_carddav.as_deref(),
     )
     .await;
+    if local && caldav.is_none() && carddav.is_none() {
+        return Err(CommandError::new("backend.errors.groupwareLocalMailServer"));
+    }
     if caldav.is_none() && carddav.is_none() {
         return Err(CommandError::new(
             "backend.errors.groupwareCredentialsRejected",
@@ -584,6 +774,49 @@ async fn reverse_hostname(domain: &str) -> Option<String> {
     (resolved != queried && resolved.contains('.')).then_some(resolved)
 }
 
+/// One candidate per security worth trying; see `securities_to_try`.
+fn with_securities(candidate: MailCandidate) -> Vec<MailCandidate> {
+    securities_to_try(&candidate.host, candidate.port, candidate.security)
+        .into_iter()
+        .map(|security| MailCandidate {
+            security,
+            ..candidate.clone()
+        })
+        .collect()
+}
+
+/// The local probe behind the connection test and "Automatic": STARTTLS first,
+/// then implicit TLS, one at a time, until one works or a local certificate
+/// needs confirming. In turn, not at once: whichever answered first would
+/// otherwise decide, and a refusal to confirm could lose to a faster fallback.
+pub(crate) async fn first_working_security<T, Attempt>(
+    securities: Vec<Option<MailSecurity>>,
+    attempt: impl Fn(Option<MailSecurity>) -> Attempt,
+) -> Result<(Option<MailSecurity>, T), String>
+where
+    Attempt: std::future::Future<Output = Result<T, String>>,
+{
+    // A single choice keeps the provider's own timeouts.
+    let guessing = securities.len() > 1;
+    let mut last = String::new();
+    for security in securities {
+        let run = attempt(security);
+        let result = if guessing {
+            timeout(DISCOVERY_TIMEOUT, run)
+                .await
+                .unwrap_or_else(|_| Err("timed out".to_string()))
+        } else {
+            run.await
+        };
+        match result {
+            Ok(value) => return Ok((security, value)),
+            Err(error) if local_certificate(&error).is_some() => return Err(error),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
 fn mail_candidates(
     domain: &str,
     configured: &[MailCandidate],
@@ -648,6 +881,19 @@ fn smtp_candidates(
 struct ImapProbe {
     found: Option<(MailCandidate, String, usize)>,
     last_error: Option<String>,
+    /// A certificate to pin before any login can be tried.
+    local_certificate: Option<CommandError>,
+}
+
+/// The rejected certificate of a server on this machine behind `error`. No
+/// username changes it, so discovery stops and asks the person.
+pub(crate) fn local_certificate(error: &str) -> Option<CommandError> {
+    serde_json::from_str::<CommandError>(error)
+        .ok()
+        .filter(|decoded| {
+            decoded.key == tls_trust::REJECTION_KEY
+                && decoded.params.get("pinAllowed") == Some(&serde_json::Value::Bool(true))
+        })
 }
 
 async fn discover_imap(
@@ -655,6 +901,7 @@ async fn discover_imap(
     usernames: &[String],
     password: &str,
     email: &str,
+    setup: Option<&str>,
 ) -> ImapProbe {
     let mut last_error: Option<String> = None;
     for username in usernames {
@@ -665,8 +912,8 @@ async fn discover_imap(
             let email = email.to_string();
             attempts.push(async move {
                 let config = account_config(&candidate, &candidate, &username, &password, &email);
-                let provider = match ImapProvider::from_account_config(&config.to_string(), &email)
-                {
+                let config = AccountConfig::for_setup(config.to_string(), setup);
+                let provider = match ImapProvider::from_account_config(&config, &email) {
                     Ok(provider) => provider,
                     Err(err) => return Err((candidate, err)),
                 };
@@ -683,9 +930,17 @@ async fn discover_imap(
                     return ImapProbe {
                         found: Some(found),
                         last_error: None,
+                        local_certificate: None,
                     }
                 }
                 Err((candidate, err)) => {
+                    if let Some(certificate) = local_certificate(&err) {
+                        return ImapProbe {
+                            found: None,
+                            last_error: None,
+                            local_certificate: Some(certificate),
+                        };
+                    }
                     last_error = Some(format!("{}:{} — {err}", candidate.host, candidate.port));
                 }
             }
@@ -694,6 +949,7 @@ async fn discover_imap(
     ImapProbe {
         found: None,
         last_error,
+        local_certificate: None,
     }
 }
 
@@ -704,7 +960,8 @@ async fn discover_smtp(
     password: &str,
     email: &str,
     imap: &MailCandidate,
-) -> Option<(MailCandidate, String)> {
+    setup: Option<&str>,
+) -> Result<(MailCandidate, String), Option<CommandError>> {
     let ordered_usernames = unique_strings(
         std::iter::once(preferred_username).chain(usernames.iter().map(String::as_str)),
     );
@@ -717,26 +974,41 @@ async fn discover_smtp(
             let imap = imap.clone();
             attempts.push(async move {
                 let config = account_config(&imap, &candidate, &username, &password, &email);
+                let config = AccountConfig::for_setup(config.to_string(), setup);
                 let provider =
-                    ImapProvider::from_account_config(&config.to_string(), &email).ok()?;
+                    ImapProvider::from_account_config(&config, &email).map_err(|_| None)?;
                 timeout(DISCOVERY_TIMEOUT, provider.test_smtp_connection())
                     .await
-                    .ok()?
-                    .ok()?;
-                Some((candidate, username))
+                    .map_err(|_| None)?
+                    .map_err(|error| local_certificate(&error))?;
+                Ok::<_, Option<CommandError>>((candidate, username))
             });
         }
         while let Some(result) = attempts.next().await {
-            if result.is_some() {
-                return result;
+            match result {
+                Ok(found) => return Ok(found),
+                Err(Some(certificate)) => return Err(Some(certificate)),
+                Err(None) => {}
             }
         }
     }
-    None
+    Err(None)
 }
 
+type FoundSmtp = Option<(MailCandidate, String)>;
+
+fn split_smtp_probe(
+    probe: Result<(MailCandidate, String), Option<CommandError>>,
+) -> (FoundSmtp, Option<String>) {
+    match probe {
+        Ok(found) => (Some(found), None),
+        Err(certificate) => (None, certificate.map(|error| error.encoded())),
+    }
+}
+
+/// `domain` is where services are guessed; `None` asks the current ones only.
 async fn discover_dav(
-    domain: &str,
+    domain: Option<&str>,
     username: &str,
     password: &str,
     current_caldav: Option<&str>,
@@ -750,18 +1022,19 @@ async fn discover_dav(
     )
 }
 
-fn dav_candidates(domain: &str, current: Option<&str>, calendar: bool) -> Vec<String> {
+fn dav_candidates(domain: Option<&str>, current: Option<&str>, calendar: bool) -> Vec<String> {
     let kind = if calendar { "caldav" } else { "carddav" };
+    let guessed: Vec<String> = domain.map_or_else(Vec::new, |domain| {
+        vec![
+            format!("https://{domain}/.well-known/{kind}"),
+            format!("https://{kind}.{domain}"),
+            format!("https://gw{kind}.{domain}"),
+        ]
+    });
     unique_strings(
-        current.into_iter().chain(
-            [
-                format!("https://{domain}/.well-known/{kind}"),
-                format!("https://{kind}.{domain}"),
-                format!("https://gw{kind}.{domain}"),
-            ]
-            .iter()
-            .map(String::as_str),
-        ),
+        current
+            .into_iter()
+            .chain(guessed.iter().map(String::as_str)),
     )
 }
 
@@ -1171,6 +1444,7 @@ fn discovered_pop3_config(
 /// and no capabilities to probe, so a successful login plus STAT is the whole
 /// test.
 async fn discover_pop3_account(
+    probes: &impl Probes,
     input: &DiscoverAccountInput,
     email: &str,
     domain: &str,
@@ -1179,36 +1453,42 @@ async fn discover_pop3_account(
     configured_smtp: &[MailCandidate],
 ) -> CommandResult<AccountDiscoveryDto> {
     let candidates = if let Some(server) = input.pop3.as_ref() {
-        vec![MailCandidate {
+        with_securities(MailCandidate {
             host: server.host.clone(),
             port: server.port,
             security: server.security,
-        }]
+        })
     } else {
         mail_candidates(
             domain,
             configured_pop3,
             "pop",
             POP3_DISCOVERY_PORTS,
-            reverse_hostname(domain).await.as_deref(),
+            probes.reverse_hostname(domain).await.as_deref(),
         )
     };
 
     let mut accepted: Option<(MailCandidate, String)> = None;
     'outer: for candidate in &candidates {
         for username in usernames {
-            let config = serde_json::json!({
-                "pop3": discovered_pop3_config(candidate, username, &input.password),
-            })
-            .to_string();
-            let Ok(provider) =
-                crate::providers::pop3::Pop3Provider::from_account_config(&config, username)
-            else {
-                continue;
-            };
-            if provider.verify_credentials().await.is_ok() {
-                accepted = Some((candidate.clone(), username.clone()));
-                break 'outer;
+            let verified = probes
+                .pop3(
+                    candidate,
+                    username,
+                    &input.password,
+                    input.setup_id.as_deref(),
+                )
+                .await;
+            match verified {
+                Ok(()) => {
+                    accepted = Some((candidate.clone(), username.clone()));
+                    break 'outer;
+                }
+                Err(error) => {
+                    if let Some(certificate) = local_certificate(&error) {
+                        return Err(certificate);
+                    }
+                }
             }
         }
     }
@@ -1216,25 +1496,20 @@ async fn discover_pop3_account(
     let (pop3, username) =
         accepted.ok_or_else(|| CommandError::new("backend.errors.pop3CredentialsRejected"))?;
 
-    // A manually supplied SMTP endpoint is a limit, not a hint. In
-    // particular, do not log in to inferred hosts if that endpoint fails.
-    let smtp_candidates = match input.smtp.as_ref() {
-        Some(server) => vec![MailCandidate {
-            host: server.host.clone(),
-            port: server.port,
-            security: server.security,
-        }],
-        None => smtp_candidates(domain, &pop3.host, configured_smtp),
-    };
-    let smtp = discover_smtp(
-        &smtp_candidates,
-        usernames,
-        &username,
-        &input.password,
-        email,
-        &pop3,
-    )
-    .await;
+    let smtp_candidates =
+        outgoing_candidates(input.smtp.as_ref(), domain, &pop3.host, configured_smtp)?;
+    let smtp = probes
+        .smtp(
+            &smtp_candidates,
+            usernames,
+            &username,
+            &input.password,
+            email,
+            &pop3,
+            input.setup_id.as_deref(),
+        )
+        .await;
+    let (smtp, smtp_certificate) = split_smtp_probe(smtp);
 
     let mut pop3_config = discovered_pop3_config(&pop3, &username, &input.password);
     // Never delete the user's only copy without being asked.
@@ -1293,6 +1568,7 @@ async fn discover_pop3_account(
             },
         ],
         warnings,
+        smtp_certificate,
     })
 }
 
@@ -1374,6 +1650,177 @@ fn provider_for_mx_hosts(hosts: &[String]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Records every server discovery would offer the password to. Servers on
+    /// this machine accept it; nothing else does.
+    #[derive(Default)]
+    struct Watched {
+        offered: Mutex<Vec<String>>,
+    }
+
+    impl Watched {
+        fn note(&self, kind: &str, candidate: &MailCandidate) {
+            self.offered
+                .lock()
+                .unwrap()
+                .push(format!("{kind} {}:{}", candidate.host, candidate.port));
+        }
+
+        fn offered(&self) -> Vec<String> {
+            self.offered.lock().unwrap().clone()
+        }
+    }
+
+    impl Probes for Watched {
+        async fn autoconfig(&self, _: &str, _: &str, _: Wanted) -> Autoconfig {
+            Autoconfig::default()
+        }
+
+        async fn reverse_hostname(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        async fn imap(
+            &self,
+            candidates: &[MailCandidate],
+            usernames: &[String],
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> ImapProbe {
+            let mut found = None;
+            for candidate in candidates {
+                self.note("imap", candidate);
+                if found.is_none() && (is_loopback_host(&candidate.host) || candidates.len() > 1) {
+                    found = Some((candidate.clone(), usernames[0].clone(), 3));
+                }
+            }
+            ImapProbe {
+                found,
+                last_error: None,
+                local_certificate: None,
+            }
+        }
+
+        async fn pop3(
+            &self,
+            candidate: &MailCandidate,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<(), String> {
+            self.note("pop3", candidate);
+            Ok(())
+        }
+
+        async fn smtp(
+            &self,
+            candidates: &[MailCandidate],
+            _: &[String],
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &MailCandidate,
+            _: Option<&str>,
+        ) -> Result<(MailCandidate, String), Option<CommandError>> {
+            for candidate in candidates {
+                self.note("smtp", candidate);
+            }
+            Err(None)
+        }
+
+        async fn dav(
+            &self,
+            domain: &str,
+            _: &str,
+            _: &str,
+        ) -> (Option<(String, usize)>, Option<(String, usize)>) {
+            self.offered.lock().unwrap().push(format!("dav {domain}"));
+            (None, None)
+        }
+    }
+
+    fn input(
+        protocol: &str,
+        incoming_host: &str,
+        smtp: Option<(&str, u16)>,
+    ) -> DiscoverAccountInput {
+        let server = |host: &str, port| ServerOverride {
+            host: host.into(),
+            port,
+            security: Some(MailSecurity::Starttls),
+        };
+        DiscoverAccountInput {
+            email: "me@example.test".into(),
+            password: "bridge-secret".into(),
+            protocol: Some(protocol.into()),
+            username: None,
+            imap: (protocol == "imap").then(|| server(incoming_host, 1143)),
+            pop3: (protocol == "pop3").then(|| server(incoming_host, 1110)),
+            smtp: smtp.map(|(host, port)| server(host, port)),
+            setup_id: None,
+        }
+    }
+
+    fn remote(offered: &[String]) -> Vec<&String> {
+        offered
+            .iter()
+            .filter(|line| !line.contains(" 127.0.0.1:") && !line.contains(" localhost:"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_password_for_a_local_server_is_offered_to_no_guessed_remote_host() {
+        for protocol in ["imap", "pop3"] {
+            let probes = Watched::default();
+            let result = discover_with(&probes, input(protocol, "127.0.0.1", None)).await;
+            let offered = probes.offered();
+            assert!(result.is_ok(), "{protocol}: {result:?}");
+            assert!(
+                offered
+                    .iter()
+                    .any(|line| line.starts_with("smtp 127.0.0.1:")),
+                "{protocol}: {offered:?}"
+            );
+            assert_eq!(remote(&offered), Vec::<&String>::new(), "{protocol}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outgoing_server_the_person_typed_is_the_only_one_tried() {
+        for protocol in ["imap", "pop3"] {
+            let probes = Watched::default();
+            discover_with(
+                &probes,
+                input(protocol, "127.0.0.1", Some(("smtp.chosen.test", 587))),
+            )
+            .await
+            .unwrap();
+            let smtp: Vec<_> = probes
+                .offered()
+                .into_iter()
+                .filter(|line| line.starts_with("smtp "))
+                .collect();
+            assert_eq!(smtp, ["smtp smtp.chosen.test:587"], "{protocol}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remote_server_still_gets_the_names_its_domain_suggests() {
+        let probes = Watched::default();
+        let mut remote_input = input("imap", "ignored", None);
+        remote_input.imap = None;
+        discover_with(&probes, remote_input).await.unwrap();
+        assert!(
+            probes
+                .offered()
+                .iter()
+                .any(|line| line.starts_with("smtp smtp.example.test:")),
+            "{:?}",
+            probes.offered()
+        );
+    }
 
     #[test]
     fn parses_secure_thunderbird_autoconfig() {
@@ -1457,6 +1904,69 @@ mod tests {
         assert!(imap_only.answers(Wanted::Imap) && !imap_only.answers(Wanted::Pop3));
     }
 
+    #[tokio::test]
+    async fn the_local_probe_takes_the_security_that_works() {
+        let securities = securities_to_try("127.0.0.1", 1143, None);
+        let found = first_working_security(securities.clone(), |security| async move {
+            match security {
+                Some(MailSecurity::Starttls) => Ok(3),
+                _ => Err("not TLS".to_string()),
+            }
+        })
+        .await;
+        assert_eq!(found, Ok((Some(MailSecurity::Starttls), 3)));
+
+        // A certificate to confirm ends the probe; the person decides first.
+        let refused = CommandError::new(tls_trust::REJECTION_KEY)
+            .with_param("pinAllowed", true)
+            .encoded();
+        let answer = refused.clone();
+        let blocked = first_working_security(securities, |security| {
+            let answer = answer.clone();
+            async move {
+                match security {
+                    Some(MailSecurity::Starttls) => Err::<(), _>(answer),
+                    _ => std::future::pending().await,
+                }
+            }
+        })
+        .await;
+        assert_eq!(blocked, Err(refused));
+    }
+
+    #[tokio::test]
+    async fn the_local_probe_asks_in_turn_so_a_certificate_to_confirm_cannot_lose_a_race() {
+        let refused = CommandError::new(tls_trust::REJECTION_KEY)
+            .with_param("pinAllowed", true)
+            .encoded();
+        let answer = refused.clone();
+        let outcome =
+            first_working_security(securities_to_try("127.0.0.1", 1143, None), |security| {
+                let answer = answer.clone();
+                async move {
+                    match security {
+                        // The slower first choice has the certificate to confirm.
+                        Some(MailSecurity::Starttls) => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            Err::<(), _>(answer)
+                        }
+                        _ => Ok(()),
+                    }
+                }
+            })
+            .await;
+        assert_eq!(outcome, Err(refused));
+    }
+
+    #[test]
+    fn a_local_mail_server_gets_no_guessed_groupware_hosts() {
+        assert!(dav_candidates(None, None, true).is_empty());
+        assert_eq!(
+            dav_candidates(None, Some("http://localhost:1080/"), true),
+            ["http://localhost:1080/"]
+        );
+        assert!(dav_candidates(Some("example.test"), None, false).len() == 3);
+    }
     #[test]
     fn a_stated_security_reaches_the_account_config_and_an_unstated_one_does_not() {
         let stated = MailCandidate {
@@ -1571,7 +2081,7 @@ mod tests {
 
     #[test]
     fn includes_groupwise_dav_conventions() {
-        let candidates = dav_candidates("example.org", None, true);
+        let candidates = dav_candidates(Some("example.org"), None, true);
         assert!(candidates.contains(&"https://gwcaldav.example.org".to_string()));
         assert!(candidates.contains(&"https://example.org/.well-known/caldav".to_string()));
     }

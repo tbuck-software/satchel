@@ -386,6 +386,7 @@
       "groupwareCalendarSyncFailed": "Kalender für {account} konnten nicht synchronisiert werden.",
       "groupwareContactSyncFailed": "Kontakte für {account} konnten nicht synchronisiert werden.",
       "groupwareCredentialsRejected": "Kein CalDAV- oder CardDAV-Dienst hat die gespeicherten Zugangsdaten akzeptiert.",
+      "groupwareLocalMailServer": "Der Mailserver dieses Kontos läuft auf diesem Computer. Satchel rät deshalb keinen Kalender- oder Kontakte-Server und sendet das Passwort nirgendwo anders hin. Trage die CalDAV- oder CardDAV-Adresse selbst ein.",
       "groupwareSyncFailed": "Groupware für {account} konnte nicht synchronisiert werden.",
       "groupwareTaskSyncFailed": "Aufgaben für {account} konnten nicht synchronisiert werden.",
       "imapConnectionFailed": "Es konnte keine sichere IMAP-Verbindung hergestellt werden. Letzter Versuch: {reason}. Du kannst den Server unter \"Erweitert\" von Hand eintragen.",
@@ -416,7 +417,8 @@
       "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
       "mailMoveInterrupted": "Das Verschieben wurde unterbrochen, bevor es fertig war. Bitte erneut versuchen.",
       "mailMovePending": "Server-Verschiebung ausstehend oder fehlgeschlagen. Bitte den Postausgang prüfen.",
-      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt an einen Server im Netz senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
+      "mailPinsNotLoaded": "Satchel konnte deine gepinnten Zertifikate noch nicht lesen und hat deshalb keine Verbindung zum Server auf diesem Computer aufgebaut. Es versucht es erneut.",
+      "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
       "mailSecurityContradiction": "Die Verbindungseinstellungen dieses Kontos widersprechen sich (Verschlüsselung aus, aber eine Verbindungssicherheit gewählt). Öffne die Verbindungseinstellungen des Kontos und wähle eines von beiden.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
       "messageBodyProviderUnsupported": "Das Nachladen von Nachrichten wird für {provider}-Konten nicht unterstützt.",
@@ -498,7 +500,7 @@
       "pluginsFolderUnavailable": "Der Plugin-Ordner konnte nicht geöffnet werden.",
       "pluginsUnavailable": "Diese Satchel-Version führt keine Plugins aus.",
       "pop3CredentialsRejected": "Keine POP3-Konfiguration hat diese Zugangsdaten akzeptiert. Prüfe den Benutzernamen oder trage den Server von Hand ein.",
-      "pop3PlaintextRejected": "Dieses POP3-Konto steht auf Port 110 ohne Verschlüsselung. Satchel sendet das Passwort nicht im Klartext: stelle das Konto auf Port 995 mit TLS um.",
+      "pop3PlaintextRejected": "Dieses POP3-Konto soll sich ohne Verschlüsselung anmelden. Satchel sendet das Passwort nicht im Klartext: wähle in den Kontoeinstellungen unter Verbindungssicherheit SSL/TLS oder STARTTLS.",
       "queueActionFailed": "Die vorgemerkte Aktion ist fehlgeschlagen: {message}",
       "queueAuthentication": "Der Server akzeptiert deine Anmeldung nicht mehr. Verbinde das Konto in den Einstellungen erneut.",
       "queueFolderChanged": "Der Ordner hat sich geändert oder existiert nicht mehr. Synchronisiere die Ordner und wähle das Ziel erneut.",
@@ -636,7 +638,7 @@
       "threadSmartBucketInvalid": "Der Smart-Inbox-Bucket ist ungültig.",
       "tlsCertificateRejected": "Das Zertifikat von {host} wurde nicht akzeptiert.",
       "tlsExceptionCertificateChanged": "Der Server zeigt inzwischen ein anderes Zertifikat. Sieh dir die Details erneut an, bevor du ihm vertraust.",
-      "tlsExceptionNoRejection": "Satchel hat den Server nicht erreicht, um das Zertifikat erneut zu prüfen. Versuch es gleich noch einmal.",
+      "tlsExceptionNoRejection": "Das Zertifikat, nach dem gefragt wurde, ist nicht mehr aktuell. Satchel verbindet sich erneut; sieh dir das Zertifikat an, das es dann zeigt, bevor du ihm vertraust.",
       "tlsExceptionNotAllowed": "Dieses Zertifikat hat ein Problem über das Ablaufdatum hinaus, deshalb bietet Satchel keine Ausnahme an.",
       "tlsExceptionPersistenceFailed": "Die Zertifikatsausnahme ließ sich nicht speichern.",
       "topicAddedByInvalid": "Die Themenzuordnung ist ungültig.",
@@ -943,6 +945,7 @@
         "nameMismatch": "{account}: Das Zertifikat gehört zu einem anderen Server",
         "notYetValid": "{account}: Das Zertifikat des Mailservers ist noch nicht gültig",
         "other": "{account}: Das Zertifikat des Mailservers wurde abgelehnt",
+        "pinChanged": "{account}: Zertifikat geändert",
         "unknownIssuer": "{account}: Dem Zertifikat des Mailservers wird nicht vertraut"
       }
     },
@@ -975,11 +978,33 @@
       "validUntil": "Gültig bis"
     },
     "exceptionShort": "Ausnahme bis {until}, Zertifikat abgelaufen",
+    "local": {
+      "changedDetail": "{host} zeigt ein anderes Zertifikat als das vertraute. Vergleiche den neuen Fingerabdruck, bevor du ihm vertraust.",
+      "changedTitle": "Das Zertifikat dieses Servers hat sich geändert",
+      "confirmBody": "{account} akzeptiert dann vom Server auf diesem Computer genau dieses Zertifikat (SHA-256 {fingerprint}) und lehnt jedes andere ab, bis du ihm vertraust.",
+      "confirmTitle": "Diesem Zertifikat vertrauen?",
+      "detail": "{host} läuft auf diesem Computer mit eigenem Zertifikat. Vergleiche den Fingerabdruck, dann vertraue ihm.",
+      "pinned": "{account} vertraut dem Zertifikat",
+      "pinnedLabel": "Vertrautes Zertifikat für {host}, Port {port}",
+      "port": "{host}, Port {port}",
+      "remove": "Entfernen",
+      "removeFailed": "Das Zertifikat ließ sich nicht entfernen: {error}",
+      "title": "Das Zertifikat dieses Servers lässt sich nicht prüfen",
+      "trust": "Diesem Zertifikat vertrauen…",
+      "trustFailed": "Das Zertifikat wurde nicht gespeichert: {error}",
+      "trustNow": "Diesem Zertifikat vertrauen"
+    },
+    "outbox": {
+      "changed": "Das Zertifikat des Ausgangsservers {server} hat sich geändert. Die Nachricht wurde nicht gesendet.",
+      "review": "Zertifikat prüfen",
+      "untrusted": "Der Ausgangsserver {server} hat ein Zertifikat gezeigt, dem dieser Rechner nicht vertraut. Die Nachricht wurde nicht gesendet."
+    },
     "short": {
       "expired": "Zertifikat abgelaufen seit {since}",
       "nameMismatch": "Zertifikat für einen anderen Server",
       "notYetValid": "Zertifikat noch nicht gültig",
       "other": "Zertifikat abgelehnt",
+      "pinChanged": "Zertifikat geändert",
       "unknownIssuer": "Zertifikat nicht vertrauenswürdig"
     },
     "sidebar": {
@@ -2493,6 +2518,8 @@
       "customDomain": "Eigene Domain · {domain}",
       "emailLabel": "E-Mail-Adresse",
       "emailPlaceholder": "name{'@'}unternehmen.de",
+      "enterServerManually": "Serverdaten zuerst eingeben",
+      "enterServerManuallyHint": "Es wird nichts an einen Server gesendet, bis du auf Verbindung testen oder Erneut prüfen drückst.",
       "googleDetected": "Google-Anmeldung erkannt",
       "heading": "Konto verbinden",
       "later": "Später",
@@ -2972,6 +2999,7 @@
         "incomingHint": "Wie Satchel sich mit dem Mailserver verbindet.",
         "outgoing": "Sicherheit des Ausgangsservers",
         "outgoingHint": "Wie Satchel sich mit dem SMTP-Server verbindet.",
+        "plaintextRefused": "Ohne Verschlüsselung gespeichert, das lehnt Satchel ab. Wähle SSL/TLS oder STARTTLS, damit sich das Konto verbindet.",
         "saved": "Verbindungssicherheit gespeichert.",
         "starttls": "STARTTLS"
       },

@@ -172,6 +172,13 @@ pub fn run() {
             }
         }));
 
+    // The default menu's Quit calls `terminate:`, which skips `ExitRequested`
+    // and with it the draft flush; ours goes through it.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(utils::mac_app_menu::build)
+        .on_menu_event(utils::mac_app_menu::on_event);
+
     builder
         .setup(|app| {
             let main_config = &app.config().app.windows[0];
@@ -280,7 +287,11 @@ pub fn run() {
             if let Err(error) =
                 tauri::async_runtime::block_on(satchel_core::providers::tls_trust::refresh(&pool))
             {
-                tracing::warn!(error = %error, "certificate exceptions could not be loaded");
+                tracing::warn!(error = %error, "certificate exceptions and pins could not be loaded");
+                let pool = pool.clone();
+                tauri::async_runtime::spawn(async move {
+                    satchel_core::providers::tls_trust::refresh_until_loaded(&pool).await;
+                });
             }
             commands::sources::spawn_rss_worker(pool.clone(), state.events.clone());
 
@@ -950,6 +961,11 @@ pub fn run() {
             commands::tls_exceptions::list_certificate_exceptions,
             commands::tls_exceptions::trust_expired_certificate,
             commands::tls_exceptions::revoke_certificate_exception,
+            commands::tls_exceptions::trust_local_certificate,
+            commands::tls_exceptions::undo_certificate_pin,
+            commands::tls_exceptions::discard_certificate_setup,
+            commands::tls_exceptions::list_certificate_pins,
+            commands::tls_exceptions::remove_certificate_pin,
             commands::smart_folders::list_smart_folders,
             commands::smart_folders::upsert_smart_folder,
             commands::smart_folders::delete_smart_folder,
@@ -1082,21 +1098,60 @@ pub fn run() {
             // Quitting used to end the process outright, so up to ten seconds
             // of typing — the autosave interval — went with it, without a word.
             #[cfg(desktop)]
-            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 if !commands::app_update::exit_is_prepared(app)
-                    && commands::draft_flush::request_exit(app) {
+                    && commands::draft_flush::request_exit(app)
+                {
+                    api.prevent_exit();
+                // Drafts are safe: leave once IDLE has logged out. A restart
+                // cannot be held back.
+                } else if *code != Some(tauri::RESTART_EXIT_CODE)
+                    && log_out_before_exit(app, code.unwrap_or(0))
+                {
                     api.prevent_exit();
                 }
             }
+            // The Dock's Quit and a system logout end here without
+            // `ExitRequested`: signal only, never wait on the event loop.
             if matches!(&event, tauri::RunEvent::Exit) {
-                // Best effort and never waited for: a LOGOUT that does not
-                // finish before the process ends is timed out by the server.
-                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
-                    idle.signal_all();
-                }
                 app.state::<AppState>().delivery_reconciler.shutdown();
+                if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+                    idle.signal_logout();
+                }
             }
         });
+}
+
+/// Starts the bounded IDLE logout of a quit and exits when it is done.
+/// Returns whether the exit has to wait for it.
+#[cfg(desktop)]
+fn log_out_before_exit(app: &tauri::AppHandle, code: i32) -> bool {
+    use sync::idle::{IdleControl, QuitLogout, QUIT_LOGOUT_BUDGET};
+    let Some(idle) = app.try_state::<IdleControl>() else {
+        return false;
+    };
+    match idle.quit_logout() {
+        QuitLogout::Running => true,
+        QuitLogout::Done => false,
+        QuitLogout::Start => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let idle = app.state::<IdleControl>();
+                if !idle.log_out_within(QUIT_LOGOUT_BUDGET).await {
+                    tracing::debug!("quit before every IDLE connection logged out");
+                }
+                idle.quit_logout_finished();
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    // The composers took edits during the wait: look once more.
+                    if !commands::draft_flush::recheck_before_exit(&handle) {
+                        handle.exit(code);
+                    }
+                });
+            });
+            true
+        }
+    }
 }
 
 /// Leave, from whichever thread got there first. A second call after the app is

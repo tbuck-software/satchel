@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, watch, Mutex, Notify};
 
 use crate::events::bus::EventBus;
-use crate::providers::imap::ImapProvider;
+use crate::providers::imap::{IdleGauge, ImapProvider};
 use crate::providers::traits::{IdleEvent, MailProvider};
 use crate::sync::mailbox_sync::{AccountSelection, FolderSelection, MailboxSyncRequest};
 
@@ -105,6 +105,16 @@ type ActiveAccounts = Arc<Mutex<HashMap<String, ActiveAccount>>>;
 /// before the task is aborted.
 const SUPERVISOR_STOP_GRACE: Duration = Duration::from_secs(8);
 
+/// What quitting waits for LOGOUT, across all accounts.
+pub const QUIT_LOGOUT_BUDGET: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitLogout {
+    Start,
+    Running,
+    Done,
+}
+
 /// Ask the supervisor to stop, then abort it if it has not by the deadline.
 async fn stop_account(entry: ActiveAccount) {
     stop_account_within(entry, SUPERVISOR_STOP_GRACE).await;
@@ -172,8 +182,10 @@ pub enum IdleCommand {
 
 #[derive(Clone)]
 pub struct IdleControl {
+    quit: Arc<std::sync::atomic::AtomicU8>,
     sender: mpsc::UnboundedSender<IdleCommand>,
     active: ActiveAccounts,
+    connections: IdleGauge,
 }
 
 impl IdleControl {
@@ -181,18 +193,57 @@ impl IdleControl {
     pub(crate) fn test_channel() -> (Self, mpsc::UnboundedReceiver<IdleCommand>) {
         let (sender, receiver) = mpsc::unbounded_channel();
         let active = Arc::new(Mutex::new(HashMap::new()));
-        (Self { sender, active }, receiver)
+        let connections = IdleGauge::default();
+        (
+            Self {
+                quit: Default::default(),
+                sender,
+                active,
+                connections,
+            },
+            receiver,
+        )
     }
 
-    /// Ask every supervisor to end its IDLE and log out, without waiting.
-    /// LOGOUT is best effort: it happens only if it finishes before the
-    /// process does, and the server times the connection out otherwise.
-    pub fn signal_all(&self) {
-        if let Ok(active) = self.active.try_lock() {
-            for entry in active.values() {
-                let _ = entry.shutdown.send(true);
-            }
+    /// Ask every supervisor to end its IDLE and log out. Never blocks; `false`
+    /// when the account map was busy and nothing could be signalled.
+    pub fn signal_logout(&self) -> bool {
+        let Ok(active) = self.active.try_lock() else {
+            return false;
+        };
+        for entry in active.values() {
+            let _ = entry.shutdown.send(true);
         }
+        true
+    }
+
+    /// [`Self::signal_logout`], then wait at most `budget` for every connection
+    /// to close. `false` leaves the rest to the server's timeout.
+    pub async fn log_out_within(&self, budget: Duration) -> bool {
+        tokio::time::timeout(budget, async {
+            while !(self.signal_logout() && self.connections.is_idle()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// Where quitting stands: the first caller starts the logout, and the
+    /// process stays until [`Self::quit_logout_finished`].
+    pub fn quit_logout(&self) -> QuitLogout {
+        match self
+            .quit
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => QuitLogout::Start,
+            Err(1) => QuitLogout::Running,
+            Err(_) => QuitLogout::Done,
+        }
+    }
+
+    pub fn quit_logout_finished(&self) {
+        self.quit.store(2, Ordering::SeqCst);
     }
 
     pub fn add_account(&self, id: impl Into<String>) {
@@ -211,9 +262,12 @@ pub fn spawn_idle_supervisors(
 ) -> IdleControl {
     let (tx, mut rx) = mpsc::unbounded_channel::<IdleCommand>();
     let active: ActiveAccounts = Arc::new(Mutex::new(HashMap::new()));
+    let connections = IdleGauge::default();
     let control = IdleControl {
         sender: tx.clone(),
         active: active.clone(),
+        connections: connections.clone(),
+        quit: Default::default(),
     };
 
     let pool_root = pool.clone();
@@ -234,6 +288,7 @@ pub fn spawn_idle_supervisors(
                             app_root.clone(),
                             events_root.clone(),
                             account,
+                            connections.clone(),
                         )
                         .await;
                     }
@@ -263,6 +318,7 @@ pub fn spawn_idle_supervisors(
                                 app_root.clone(),
                                 events_root.clone(),
                                 account,
+                                connections.clone(),
                             )
                             .await;
                         }
@@ -319,13 +375,14 @@ async fn spawn_account_task(
     app: AppHandle,
     events: Arc<EventBus>,
     account: AccountRow,
+    connections: IdleGauge,
 ) {
     let id = account.id.clone();
     let id_for_handle = id.clone();
     let map_handle = active.clone();
     let (shutdown, stop) = watch::channel(false);
     let handle = tauri::async_runtime::spawn(async move {
-        supervise_account(pool, app, events, account, stop).await;
+        supervise_account(pool, app, events, account, connections, stop).await;
         // Only remove our own entry: a replacement may already hold the slot.
         let mut map = map_handle.lock().await;
         if map
@@ -351,6 +408,7 @@ async fn supervise_account(
     app: AppHandle,
     events: Arc<EventBus>,
     account: AccountRow,
+    connections: IdleGauge,
     shutdown: watch::Receiver<bool>,
 ) {
     let mut backoff_secs: u64 = 10;
@@ -367,9 +425,16 @@ async fn supervise_account(
                 continue;
             }
         };
-        let result = AssertUnwindSafe(run_account_loop(&pool, &app, &events, &account, &shutdown))
-            .catch_unwind()
-            .await;
+        let result = AssertUnwindSafe(run_account_loop(
+            &pool,
+            &app,
+            &events,
+            &account,
+            &connections,
+            &shutdown,
+        ))
+        .catch_unwind()
+        .await;
         match result {
             Ok(Ok(())) => {
                 if *shutdown.borrow() {
@@ -407,6 +472,7 @@ async fn run_account_loop(
     app: &AppHandle,
     events: &Arc<EventBus>,
     account: &AccountRow,
+    connections: &IdleGauge,
     shutdown: &watch::Receiver<bool>,
 ) -> Result<(), String> {
     let outcome = crate::utils::oauth::refresh_account_config_reporting(
@@ -423,7 +489,8 @@ async fn run_account_loop(
 
     match account.provider.as_str() {
         "imap" => {
-            let provider = ImapProvider::from_account_config(&config, &account.email)?;
+            let mut provider = ImapProvider::from_account_config(&config, &account.email)?;
+            provider.track_idle(connections.clone());
             let signal = Arc::new(SyncSignal::default());
 
             // One consumer per watcher, not one task per event. The account
@@ -889,16 +956,51 @@ mod tests {
         stop_account_within(entry, Duration::from_millis(100)).await;
         assert!(started.elapsed() < Duration::from_secs(2));
     }
-    #[tokio::test]
-    async fn the_exit_signal_reaches_every_supervisor() {
+    #[test]
+    fn a_quit_waits_for_one_logout() {
         let (control, _commands) = IdleControl::test_channel();
-        let mut stops = Vec::new();
-        for id in ["a", "b", "c"] {
-            let (entry, stop) = active(std::future::pending());
-            control.active.lock().await.insert(id.into(), entry);
-            stops.push(stop);
-        }
-        control.signal_all();
-        assert!(stops.iter().all(|stop| *stop.borrow()));
+        assert_eq!(control.quit_logout(), QuitLogout::Start);
+        // A second Quit while the first is logging out must not cut it short.
+        assert_eq!(control.quit_logout(), QuitLogout::Running);
+        control.quit_logout_finished();
+        assert_eq!(control.quit_logout(), QuitLogout::Done);
+    }
+
+    // Single-threaded: a wait that blocked the thread would never finish.
+    #[tokio::test]
+    async fn quitting_signals_every_supervisor_and_waits_for_the_logouts() {
+        let (control, _commands) = IdleControl::test_channel();
+        let logged_out = Arc::new(AtomicBool::new(false));
+        let (shutdown, mut stop) = watch::channel(false);
+        let connection = control.connections.open();
+        let done = logged_out.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            let _ = stop.wait_for(|stop| *stop).await;
+            // DONE and LOGOUT take a round trip each.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            done.store(true, Ordering::SeqCst);
+            drop(connection);
+        });
+        control
+            .active
+            .lock()
+            .await
+            .insert("imap".into(), ActiveAccount { handle, shutdown });
+        // A poller without a connection never delays the quit.
+        let (poller, poller_stop) = active(std::future::pending());
+        control.active.lock().await.insert("gmail".into(), poller);
+
+        assert!(control.log_out_within(Duration::from_secs(5)).await);
+        assert!(logged_out.load(Ordering::SeqCst));
+        assert!(*poller_stop.borrow());
+    }
+
+    #[tokio::test]
+    async fn quitting_gives_up_after_the_budget() {
+        let (control, _commands) = IdleControl::test_channel();
+        let _stuck = control.connections.open();
+        let started = std::time::Instant::now();
+        assert!(!control.log_out_within(Duration::from_millis(100)).await);
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

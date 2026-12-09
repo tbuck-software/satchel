@@ -205,6 +205,7 @@
       "googleCalendarSyncFailed": "Google Calendar for {account} could not be synchronized.",
       "groupwareCalendarSyncFailed": "Calendars for {account} could not be synchronized.",
       "groupwareContactSyncFailed": "Contacts for {account} could not be synchronized.",
+      "groupwareLocalMailServer": "This account's mail server is on this computer, so Satchel does not guess a calendar or contacts server and does not send the password anywhere else. Enter the CalDAV or CardDAV address yourself.",
       "groupwareSyncFailed": "Groupware for {account} could not be synchronized.",
       "groupwareTaskSyncFailed": "Tasks for {account} could not be synchronized.",
       "imapDeleteRefused": "The server refused to finish deleting these messages. Check the folder in webmail before retrying.",
@@ -229,7 +230,8 @@
       "mailMoveFinalizing": "The server move is being finalized. Try again shortly.",
       "mailMoveInterrupted": "The move was interrupted before it finished. Try again.",
       "mailMovePending": "Server move pending or failed. Check the Outbox.",
-      "mailPlaintextRefused": "This account is set to send its password without encryption to a server on the network. Satchel will not do that: change the connection security to SSL/TLS or STARTTLS.",
+      "mailPinsNotLoaded": "Satchel could not read your pinned certificates yet, so it did not connect to the server on this computer. It will try again.",
+      "mailPlaintextRefused": "This account is set to send its password without encryption. Satchel will not do that: change the connection security to SSL/TLS or STARTTLS.",
       "mailSecurityContradiction": "This account's connection settings contradict each other (encryption turned off, yet a connection security chosen). Open the account's connection settings and choose one.",
       "mailUndoUnavailable": "This action can no longer be undone.",
       "messageBodyProviderUnsupported": "Loading message bodies is not supported for {provider} accounts.",
@@ -293,7 +295,7 @@
       "pluginNotRegistered": "The plugin \"{plugin}\" is not registered.",
       "pluginsUnavailable": "This build of Satchel does not run plugins.",
       "pop3CredentialsRejected": "No POP3 configuration accepted these credentials. Check the username or enter the server manually.",
-      "pop3PlaintextRejected": "This POP3 account is set to port 110 without encryption. Satchel will not send the password unencrypted: switch the account to port 995 with TLS.",
+      "pop3PlaintextRejected": "This POP3 account is set to sign in without encryption. Satchel will not send the password unencrypted: choose SSL/TLS or STARTTLS under Connection security in the account settings.",
       "queueActionFailed": "The queued action failed: {message}",
       "queueAuthentication": "The server no longer accepts your sign-in. Reconnect the account in Settings.",
       "queueFolderChanged": "The folder changed or no longer exists. Sync your folders and choose a destination again.",
@@ -366,7 +368,7 @@
       "threadSmartBucketInvalid": "The smart inbox bucket is invalid.",
       "tlsCertificateRejected": "The certificate of {host} was not accepted.",
       "tlsExceptionCertificateChanged": "The server now presents a different certificate. Look at the details again before trusting it.",
-      "tlsExceptionNoRejection": "Satchel could not reach the server to check its certificate again. Try again in a moment.",
+      "tlsExceptionNoRejection": "The certificate you were asked about is no longer current. Satchel connects again; look at the certificate it shows before trusting it.",
       "tlsExceptionNotAllowed": "This certificate has a problem beyond its expiry date, so Satchel offers no exception.",
       "tlsExceptionPersistenceFailed": "The certificate exception could not be saved.",
       "topicAddedByInvalid": "The topic attribution is invalid.",
@@ -451,6 +453,7 @@
         "nameMismatch": "{account}: The certificate belongs to a different server",
         "notYetValid": "{account}: The mail server's certificate is not valid yet",
         "other": "{account}: The mail server's certificate was rejected",
+        "pinChanged": "{account}: Certificate changed",
         "unknownIssuer": "{account}: The mail server's certificate is not trusted"
       }
     },
@@ -464,6 +467,7 @@
       "nameMismatch": "Certificate for another server",
       "notYetValid": "Certificate not valid yet",
       "other": "Certificate rejected",
+      "pinChanged": "Certificate changed",
       "unknownIssuer": "Certificate not trusted"
     },
     "sidebar": {

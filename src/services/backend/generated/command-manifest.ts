@@ -873,6 +873,17 @@ export default {
                 }
             }
         },
+        "discard_certificate_setup": {
+            "kind": "object",
+            "fields": {
+                "setupId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "discard_chat_reply_drafts": {
             "kind": "object",
             "fields": {
@@ -1604,6 +1615,10 @@ export default {
             }
         },
         "list_certificate_exceptions": {
+            "kind": "object",
+            "fields": {}
+        },
+        "list_certificate_pins": {
             "kind": "object",
             "fields": {}
         },
@@ -2390,6 +2405,35 @@ export default {
             "kind": "object",
             "fields": {
                 "draftId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "remove_certificate_pin": {
+            "kind": "object",
+            "fields": {
+                "accountId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "port": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "protocol": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -3555,6 +3599,18 @@ export default {
                 }
             }
         },
+        "trust_local_certificate": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::tls_exceptions::LocalCertificateInput"
+                    }
+                }
+            }
+        },
         "unblock_sender": {
             "kind": "object",
             "fields": {
@@ -3562,6 +3618,18 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "undo_certificate_pin": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::tls_exceptions::LocalCertificateInput"
                     }
                 }
             }
@@ -3936,6 +4004,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -5158,6 +5235,15 @@ export default {
                         }
                     }
                 },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "smtp": {
                     "required": false,
                     "shape": {
@@ -6246,6 +6332,15 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
                 }
             }
         },
@@ -6689,6 +6784,59 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
+        "app::commands::tls_exceptions::LocalCertificateInput": {
+            "kind": "object",
+            "fields": {
+                "account_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "fingerprint": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "host": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "port": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "protocol": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "refusal_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "setup_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
                         "item": {
                             "kind": "value"
                         }
