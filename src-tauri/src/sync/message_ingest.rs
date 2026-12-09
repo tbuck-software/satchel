@@ -1028,6 +1028,7 @@ async fn persist_provider_message(
             "UPDATE messages SET body_text = NULL, body_html = NULL,
                 original_body_html = NULL, original_source = NULL, raw_headers = NULL, raw_size = NULL,
                 draft_attachments_json = NULL,
+                list_headers_seen = NULL, list_unsubscribe = NULL,
                 smime_repair_attempted_at = NULL
             WHERE id = ? AND remote_uidvalidity IS NOT ?",
         )
@@ -1042,8 +1043,8 @@ async fn persist_provider_message(
     // without its parts is missing information, not reporting a message that
     // lost its attachments; the stored parts decide below.
     sqlx::query(
-        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name, list_id, provider_size, from_mailbox_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, original_body_html, original_source, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, remote_draft_id, category, provider_labels, list_unsubscribe, list_unsubscribe_post, auth_spf, auth_dkim, auth_dmarc, smime_encrypted, smime_signed, pgp_signed, trust_metadata, created_at, updated_at, received_at, remote_workflow_marker, chat_version, chat_group_id, chat_group_name, list_id, provider_size, from_mailbox_count, list_headers_seen)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
             folder_id = excluded.folder_id,
             thread_id = excluded.thread_id,
@@ -1073,7 +1074,7 @@ async fn persist_provider_message(
             has_attachments = MAX(messages.has_attachments, excluded.has_attachments),
             category = excluded.category,
             provider_labels = excluded.provider_labels,
-            list_unsubscribe = excluded.list_unsubscribe,
+            list_unsubscribe = COALESCE(excluded.list_unsubscribe, messages.list_unsubscribe),
             list_unsubscribe_post = excluded.list_unsubscribe_post,
             auth_spf = excluded.auth_spf,
             auth_dkim = excluded.auth_dkim,
@@ -1087,7 +1088,9 @@ async fn persist_provider_message(
             chat_group_name = COALESCE(excluded.chat_group_name, messages.chat_group_name),
             list_id = COALESCE(excluded.list_id, messages.list_id),
             provider_size = COALESCE(excluded.provider_size, messages.provider_size),
-            from_mailbox_count = COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count),
+            from_mailbox_count = CASE WHEN excluded.list_headers_seen = 1 THEN excluded.from_mailbox_count
+                ELSE COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count) END,
+            list_headers_seen = COALESCE(excluded.list_headers_seen, messages.list_headers_seen),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,
             draft_attachments_json = CASE
@@ -1169,6 +1172,7 @@ async fn persist_provider_message(
     .bind(message.list_id.as_deref())
     .bind(message.provider_size)
     .bind(message.from_mailbox_count)
+    .bind(message.headers_complete.then_some(1_i64))
     // The guards of the conflict clause; their placeholders come after every
     // one of the inserted values. A provider that does not report markers
     // keeps the stored one.
@@ -1399,7 +1403,7 @@ async fn persist_provider_message(
         .map_err(|error| error.to_string())?;
     }
     if newly_seen && !message_is_draft && !sender_is_account {
-        apply_autocrypt_header(tx, account_id, folder_type, message).await?;
+        apply_autocrypt_header(tx, account_id, folder_type, message.into()).await?;
     }
     // Commit the wake with the mail. The counter lets a concurrent delivery acknowledge
     // exactly the arrivals it covered, even if another one arrives during the HTTP call.
@@ -1434,35 +1438,58 @@ async fn persist_provider_message(
     }))
 }
 
+/// What an Autocrypt update reads off one incoming message.
+pub(crate) struct AutocryptSource<'a> {
+    pub from_address: &'a str,
+    pub auth_dmarc: Option<&'a str>,
+    pub eligible: bool,
+    pub headers: &'a [String],
+    pub date: &'a str,
+    pub received_at: Option<&'a str>,
+}
+
+impl<'a> From<&'a crate::providers::traits::MessageEnvelope> for AutocryptSource<'a> {
+    fn from(message: &'a crate::providers::traits::MessageEnvelope) -> Self {
+        Self {
+            from_address: &message.from_address,
+            auth_dmarc: message.auth_dmarc.as_deref(),
+            eligible: message.autocrypt_eligible,
+            headers: &message.autocrypt_headers,
+            date: &message.date_rfc3339,
+            received_at: message.received_at_rfc3339.as_deref(),
+        }
+    }
+}
+
 /// Whether a message may change a peer's Autocrypt state at all. The spec
 /// ignores `multipart/report`, mail with several `From` addresses and spam
 /// ("Updating Autocrypt Peer State"); Satchel also ignores Trash and mail
 /// whose DMARC check failed, where the `From` is the least trustworthy.
-fn autocrypt_applies(
-    folder_type: &str,
-    message: &crate::providers::traits::MessageEnvelope,
-) -> bool {
+fn autocrypt_applies<'a>(folder_type: &str, message: impl Into<AutocryptSource<'a>>) -> bool {
+    let message = message.into();
     let folder = folder_type.trim().to_ascii_lowercase();
-    message.autocrypt_eligible
+    message.eligible
         && message.from_address.contains('@')
         && !matches!(folder.as_str(), "spam" | "junk" | "trash")
         && !message
             .auth_dmarc
-            .as_deref()
             .is_some_and(|verdict| verdict.trim().eq_ignore_ascii_case("fail"))
 }
 
 /// Autocrypt Level 1 peer state from an incoming message, while the Chats
 /// experiment is on in Labs. Off, Satchel keeps no key it was not given.
-async fn apply_autocrypt_header(
+pub(crate) async fn apply_autocrypt_header(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     account_id: &str,
     folder_type: &str,
-    message: &crate::providers::traits::MessageEnvelope,
+    message: AutocryptSource<'_>,
 ) -> Result<(), String> {
     let enabled = satchel_core::db::labs::is_enabled_in(&mut **tx, satchel_core::db::labs::CHATS)
         .await
         .map_err(|error| error.to_string())?;
+    let from_address = message.from_address;
+    let headers = message.headers;
+    let (date, received_at) = (message.date, message.received_at);
     if !enabled || !autocrypt_applies(folder_type, message) {
         return Ok(());
     }
@@ -1471,7 +1498,7 @@ async fn apply_autocrypt_header(
         "SELECT 1 FROM account_aliases WHERE account_id = ? AND LOWER(TRIM(email)) = LOWER(TRIM(?))",
     )
     .bind(account_id)
-    .bind(&message.from_address)
+    .bind(from_address)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| error.to_string())?;
@@ -1483,18 +1510,13 @@ async fn apply_autocrypt_header(
             .ok()
             .map(|time| time.with_timezone(&chrono::Utc))
     };
-    let received = message
-        .received_at_rfc3339
-        .as_deref()
-        .and_then(parse)
-        .unwrap_or_else(chrono::Utc::now);
-    let effective = satchel_core::autocrypt::effective_date(parse(&message.date_rfc3339), received);
-    let header =
-        satchel_core::autocrypt::select_header(&message.autocrypt_headers, &message.from_address);
+    let received = received_at.and_then(parse).unwrap_or_else(chrono::Utc::now);
+    let effective = satchel_core::autocrypt::effective_date(parse(date), received);
+    let header = satchel_core::autocrypt::select_header(headers, from_address);
     satchel_core::db::autocrypt_peers::apply_incoming(
         tx,
         account_id,
-        &message.from_address,
+        from_address,
         effective,
         header.as_ref(),
     )
@@ -1910,6 +1932,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
@@ -5462,6 +5485,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
@@ -5661,6 +5685,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),
@@ -5764,6 +5789,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),

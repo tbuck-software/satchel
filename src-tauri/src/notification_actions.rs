@@ -19,9 +19,14 @@ use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
 
 use crate::{
+    commands::notification_reply::{
+        acknowledge_headless_reply, announce_reply, deliver_headless_reply, queue_headless_reply,
+        undo_headless_reply, HeadlessOutcome, HeadlessReply, KeyHost, ReplyBinding,
+    },
     commands::threads::{set_threads_read_inner_with_queue_prefix, UpdateThreadsReadInput},
     commands::workflow::{transition_thread_for_notification, TransitionInput},
     sync::{
+        outbox::{execute_send_action_in, SendHost},
         queue::QueuedAction,
         remote_mutations::execute_remote_mutation,
         worker::{drain_actions, DrainOutcome},
@@ -30,6 +35,8 @@ use crate::{
     workflow::states::WorkflowState,
     AppState,
 };
+
+const HEADER_LOOKUPS_PER_RUN: usize = 5;
 
 static ANDROID_CONTEXT: OnceLock<GlobalRef> = OnceLock::new();
 static ANDROID_TLS: OnceLock<Result<(), String>> = OnceLock::new();
@@ -71,6 +78,154 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
         .and_then(|json| env.new_string(json).ok())
         .map(JString::into_raw)
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum ReplyRequest {
+    /// Store the reply and report its undo window.
+    Queue(ReplyFields),
+    /// Send it once the window is over.
+    Deliver(ReplyFields),
+    Undo {
+        reply_id: String,
+    },
+    /// The worker removed its copy of the text.
+    Ack {
+        reply_id: String,
+    },
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyFields {
+    reply_id: String,
+    message_id: String,
+    thread_id: String,
+    account_id: Option<String>,
+    target: Option<String>,
+    #[serde(default)]
+    chat: bool,
+    #[serde(default)]
+    encrypted: bool,
+    text: String,
+    empty_subject: String,
+}
+
+impl From<ReplyFields> for HeadlessReply {
+    fn from(fields: ReplyFields) -> Self {
+        Self {
+            reply_id: fields.reply_id,
+            binding: ReplyBinding {
+                message_id: fields.message_id,
+                thread_id: fields.thread_id,
+                account_id: fields.account_id,
+                target: fields.target,
+                chat: fields.chat,
+                encrypted: fields.encrypted,
+            },
+            text: fields.text,
+            empty_subject: fields.empty_subject,
+        }
+    }
+}
+
+/// Returns JSON with a `status` (`HeadlessOutcome`, `too_late`,
+/// `acknowledged`), or `not_stored` when the text is in neither the Outbox nor
+/// the drafts and the worker must keep it.
+#[allow(non_snake_case)]
+#[no_mangle]
+pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative_deliverNotificationReply(
+    mut env: JNIEnv<'_>,
+    _native: JObject<'_>,
+    context: JObject<'_>,
+    database_path: JString<'_>,
+    request_json: JString<'_>,
+) -> jstring {
+    let result = (|| -> Result<serde_json::Value, String> {
+        initialize_android_process(&mut env, &context)?;
+        let database_path = java_string(&mut env, &database_path)?;
+        let request: ReplyRequest = serde_json::from_str(&java_string(&mut env, &request_json)?)
+            .map_err(|error| error.to_string())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(execute_notification_reply(
+            Path::new(&database_path),
+            request,
+        ))
+    })();
+
+    let json = result
+        .unwrap_or_else(|error| serde_json::json!({ "status": "not_stored", "error": error }))
+        .to_string();
+    env.new_string(json)
+        .ok()
+        .map(JString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+async fn execute_notification_reply(
+    database_path: &Path,
+    request: ReplyRequest,
+) -> Result<serde_json::Value, String> {
+    let profile = database_path
+        .parent()
+        .ok_or_else(|| "Satchel database path has no profile directory".to_string())?;
+    let database = open_background_database(database_path).await?;
+    let pool = database.pool.clone();
+    crate::db::init(&pool)
+        .await
+        .map_err(|error| format!("prepare Satchel database: {error}"))?;
+    let state = AppState::default();
+    let status = |status: &str| Ok(serde_json::json!({ "status": status }));
+    let encode = |outcome: &HeadlessOutcome| {
+        serde_json::to_value(outcome).map_err(|error| error.to_string())
+    };
+    let keys = KeyHost::Headless(profile);
+    let reply: HeadlessReply = match request {
+        ReplyRequest::Undo { reply_id } => {
+            return match undo_headless_reply(&pool, &state.queue, &reply_id).await? {
+                true => status("undone"),
+                false => status("too_late"),
+            };
+        }
+        ReplyRequest::Ack { reply_id } => {
+            acknowledge_headless_reply(&pool, &reply_id).await?;
+            return status("acknowledged");
+        }
+        ReplyRequest::Queue(fields) => {
+            let outcome = queue_headless_reply(&pool, keys, &state.queue, &fields.into()).await?;
+            return encode(&outcome);
+        }
+        ReplyRequest::Deliver(fields) => fields.into(),
+    };
+    let outcome = deliver_headless_reply(&pool, keys, &state.queue, &reply, async |action| {
+        execute_send_action_in(&pool, SendHost::Headless(profile), &state, action)
+            .await
+            .map(|_| ())
+    })
+    .await?;
+    drop(database);
+    // Answering a mail reads it, as on macOS. The reply stands either way.
+    if matches!(
+        outcome,
+        HeadlessOutcome::Sent | HeadlessOutcome::Pending { .. }
+    ) {
+        if let Err(error) = execute_notification_action_inner(
+            database_path,
+            &reply.binding.message_id,
+            "satchel.read",
+            &reply.binding.thread_id,
+        )
+        .await
+        {
+            tracing::warn!(target: "notify", "quick reply: mark read failed: {error}");
+        }
+    }
+    encode(&outcome)
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +270,9 @@ struct BackgroundMailNotification {
     subject: String,
     preview: String,
     sound: bool,
+    /// `BannerReply::as_android`.
+    reply: &'static str,
+    reply_target: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -311,9 +469,21 @@ async fn execute_background_mail_sync_inner(
             .await?;
     // A settings read failure must not hold notification claims until expiry.
     let rows = crate::commands::notifications::pending_headless_mail_notifications(&pool).await?;
-    let notifications = rows
-        .into_iter()
-        .map(|notification| BackgroundMailNotification {
+    let profile = database_path
+        .parent()
+        .ok_or_else(|| "Satchel database path has no profile directory".to_string())?;
+    let mut notifications = Vec::with_capacity(rows.len());
+    // Provider lookups are bounded, so a backlog cannot stall the worker.
+    let mut lookups = HEADER_LOOKUPS_PER_RUN;
+    for notification in rows {
+        let (reply, reply_target) = announce_reply(
+            &pool,
+            KeyHost::Headless(profile),
+            &notification.event_id,
+            &mut lookups,
+        )
+        .await;
+        notifications.push(BackgroundMailNotification {
             event_id: notification.event_id,
             thread_id: Some(notification.thread_id),
             account_id: notification.account_id,
@@ -325,8 +495,10 @@ async fn execute_background_mail_sync_inner(
             subject: notification.subject,
             preview: notification.preview,
             sound: notification.sound,
-        })
-        .collect();
+            reply: reply.as_android(),
+            reply_target,
+        });
+    }
     let (retry, error) = match sync_result {
         Ok(summary) if summary.accounts_failed == 0 => (false, None),
         // Rejected credentials stay in the error, but WorkManager retrying the

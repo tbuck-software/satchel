@@ -244,6 +244,10 @@ pub fn run() {
                 }
             }
             app.manage::<SqlitePool>(pool.clone());
+            // Before the tray and the first banner are drawn.
+            tauri::async_runtime::block_on(commands::ui_strings::restore(&pool));
+            #[cfg(target_os = "macos")]
+            utils::mac_notify::refresh_category();
             // Record which key sealed this database, so a missing keychain entry
             // is never answered with a new key.
             let key_check_pool = pool.clone();
@@ -923,6 +927,7 @@ pub fn run() {
             commands::labs::set_labs_flag,
             commands::chats::get_chat_meta,
             commands::chats::send_chat_message,
+            commands::chats::discard_chat_reply_drafts,
             commands::topics::list_topics,
             commands::topics::upsert_topic,
             commands::topics::delete_topic,
@@ -1008,6 +1013,7 @@ pub fn run() {
             commands::background_sync::open_background_sync_settings,
             commands::message_body::load_message_body,
             commands::notification_navigation::take_pending_notification_thread,
+            commands::notification_navigation::notification_reply_target,
             commands::mobile_notifications::consume_pending_mobile_notification,
             commands::mobile_notifications::dismiss_mobile_notifications,
             commands::mobile_notifications::mobile_notifications_frontend_ready,

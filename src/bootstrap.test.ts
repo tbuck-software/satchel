@@ -11,6 +11,8 @@ import {
   backendDismissMobileNotifications,
   backendListAccounts,
   backendTakePendingNotificationThread,
+  backendConsumePendingMobileNotification,
+  backendNotificationReplyTarget,
   backendListContacts,
   backendImportIcsPath,
   backendTakePendingOpenWith,
@@ -144,6 +146,7 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetNotificationPreferences: resolving({ enabled: false }),
     backendSetBackgroundSync: resolving(undefined),
     backendConsumePendingMobileNotification: resolving({ threadId: null, actionId: null }),
+    backendNotificationReplyTarget: resolving({ thread_id: 't', message_id: null as string | null, action: 'reply' }),
     backendMobileNotificationsFrontendReady: vi.fn(async (id: number | null) => id ?? 1),
     backendMobileNotificationResponseHandled: resolving(undefined),
     backendPendingCrashReports: resolving([]),
@@ -413,6 +416,41 @@ describe('bootstrap entries', () => {
     expect(router.currentRoute.value.query.thread).toBe('chat-1');
     callback({ payload: { thread_id: 'plain-1', message_id: null, action: 'open' } } as never);
     await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('plain-1'));
+    expect(useComposerStore().request).toBeNull();
+    wrapper.unmount();
+  });
+
+  // Android's Reply button (any version) after a cold start.
+  it.each([
+    { chat: true, action: 'chat' as const },
+    { chat: false, action: 'reply' as const },
+  ])('carries an Android Reply through a cold start (chat: $chat)', async ({ chat, action }) => {
+    vi.mocked(backendConsumePendingMobileNotification).mockResolvedValueOnce({
+      threadId: 'cold-chat', actionId: 'satchel.reply', messageId: 'm-1', chat,
+    });
+    vi.mocked(backendNotificationReplyTarget).mockResolvedValueOnce({
+      thread_id: 'cold-chat', message_id: chat ? null : 'm-1', action,
+    });
+    const wrapper = boot(useAppBootstrap);
+    await vi.waitFor(() => expect(backendNotificationReplyTarget).toHaveBeenCalledWith('cold-chat', 'm-1', chat, ''));
+    if (chat) {
+      await vi.waitFor(() => expect(['chats', 'thread']).toContain(router.currentRoute.value.name));
+      await flushPromises();
+      expect(useComposerStore().request).toBeNull();
+    } else {
+      await vi.waitFor(() => expect(useComposerStore().request).toMatchObject({ mode: 'reply', replyToMessageId: 'm-1' }));
+    }
+    wrapper.unmount();
+  });
+
+  it('opens no mail composer while a Reply may be a chat', async () => {
+    vi.mocked(backendConsumePendingMobileNotification).mockResolvedValueOnce({
+      threadId: 'unsure', actionId: 'satchel.reply',
+    });
+    vi.mocked(backendNotificationReplyTarget).mockRejectedValueOnce(new Error('database is locked'));
+    const wrapper = boot(useAppBootstrap);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('unsure'));
+    await flushPromises();
     expect(useComposerStore().request).toBeNull();
     wrapper.unmount();
   });
@@ -1539,15 +1577,13 @@ describe('bootstrap entries', () => {
 
   it('delivers the native UI strings from both entries', async () => {
     const app = boot(useAppBootstrap);
-    await flushPromises();
-    expect(backendSetUiStrings).toHaveBeenCalled();
+    await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     app.unmount();
 
     vi.mocked(backendSetUiStrings).mockClear();
 
     const popout = boot(useComposeWindowBootstrap);
-    await flushPromises();
-    expect(backendSetUiStrings).toHaveBeenCalled();
+    await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     popout.unmount();
   });
 });

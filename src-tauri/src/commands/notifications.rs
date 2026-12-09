@@ -558,6 +558,21 @@ pub async fn show_mail_notification(
     {
         // Handing the mail over can succeed while the mobile OS still shows nothing.
         // The answer says which of the two happened.
+        #[cfg(target_os = "android")]
+        let (reply, reply_target) = {
+            // Android replies are sent without the app's unlocked keys.
+            let profile = crate::utils::profile_dir(app)?;
+            let (reply, target) = crate::commands::notification_reply::announce_reply(
+                pool.inner(),
+                crate::commands::notification_reply::KeyHost::Headless(&profile),
+                event_id,
+                &mut 1,
+            )
+            .await;
+            (reply.as_android(), target)
+        };
+        #[cfg(not(target_os = "android"))]
+        let (reply, reply_target) = ("composer", None::<String>);
         let response = crate::commands::mobile_notifications::show_mobile_mail_notification(
             app,
             event_id,
@@ -568,6 +583,8 @@ pub async fn show_mail_notification(
             &preview,
             thread_id,
             sound,
+            reply,
+            reply_target.as_deref(),
         )
         .await?;
         return Ok(mobile_delivery_outcome(&response));
@@ -585,8 +602,14 @@ pub async fn show_mail_notification(
             use crate::utils::mac_notify::NativeDelivery;
             // Chosen now, from what the message is: text input only where a
             // direct reply is safe (see `notification_reply::banner_reply`).
-            let (reply, reply_target) =
-                crate::commands::notification_reply::banner_reply(pool.inner(), event_id).await;
+            let state = app.state::<crate::AppState>();
+            let (reply, reply_target) = crate::commands::notification_reply::announce_reply(
+                pool.inner(),
+                crate::commands::notification_reply::KeyHost::App(app, state.inner()),
+                event_id,
+                &mut 1,
+            )
+            .await;
             match crate::utils::mac_notify::deliver(
                 event_id,
                 &sender,

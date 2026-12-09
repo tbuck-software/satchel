@@ -10,6 +10,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.activity.enableEdgeToEdge
 import de.tbuck.satchel.background.BackgroundSyncPlugin
+import de.tbuck.satchel.background.NotificationReplyScheduler
 import de.tbuck.satchel.background.SatchelNotifications
 import de.tbuck.satchel.background.PendingNavigation
 import de.tbuck.satchel.share.ShareInbox
@@ -37,6 +38,8 @@ class MainActivity : TauriActivity() {
     // This runs while the Activity is visible (so Android permits the FGS
     // start) and retries whenever the task returns to the foreground.
     BackgroundSyncPlugin.restoreIfEnabled(this)
+    runCatching { NotificationReplyScheduler.resume(this) }
+      .onFailure { Log.w("SatchelNotificationReply", "Unable to resume replies", it) }
   }
 
   override fun onNewIntent(intent: Intent) {

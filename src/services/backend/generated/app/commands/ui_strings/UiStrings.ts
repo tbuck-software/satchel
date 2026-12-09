@@ -34,8 +34,13 @@ export type UiStrings = {
     notification_reply_placeholder: string;
     notification_reply_draft_title: string;
     notification_reply_draft_message: string;
+    notification_reply_chat_draft_message: string;
+    notification_reply_undo: string;
+    notification_reply_undone_message: string;
     notification_reply_outbox_title: string;
     notification_reply_outbox_message: string;
+    notification_reply_unknown_title: string;
+    notification_reply_unknown_message: string;
     notification_summary: string;
     notification_background_sync_channel: string;
     notification_background_sync_description: string;

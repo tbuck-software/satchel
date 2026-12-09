@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import de.tbuck.satchel.MainActivity
 import de.tbuck.satchel.R
@@ -35,6 +36,17 @@ object NativeUiStrings {
   const val NEW_MESSAGE = "notification_new_message"
   const val SYNCING = "notification_syncing"
   const val REPLY = "notification_reply"
+  const val REPLY_PLACEHOLDER = "notification_reply_placeholder"
+  const val REPLY_SUBJECT_FALLBACK = "notification_reply_subject_fallback"
+  const val REPLY_DRAFT_TITLE = "notification_reply_draft_title"
+  const val REPLY_DRAFT_MESSAGE = "notification_reply_draft_message"
+  const val REPLY_CHAT_DRAFT_MESSAGE = "notification_reply_chat_draft_message"
+  const val REPLY_UNDO = "notification_reply_undo"
+  const val REPLY_UNDONE_MESSAGE = "notification_reply_undone_message"
+  const val REPLY_OUTBOX_TITLE = "notification_reply_outbox_title"
+  const val REPLY_OUTBOX_MESSAGE = "notification_reply_outbox_message"
+  const val REPLY_UNKNOWN_TITLE = "notification_reply_unknown_title"
+  const val REPLY_UNKNOWN_MESSAGE = "notification_reply_unknown_message"
   const val SUMMARY = "notification_summary"
   const val BACKGROUND_SYNC_CHANNEL = "notification_background_sync_channel"
   const val BACKGROUND_SYNC_DESCRIPTION = "notification_background_sync_description"
@@ -81,6 +93,18 @@ object SatchelNotifications {
   const val ACTION_ARCHIVE = "satchel.archive"
   const val ACTION_READ = "satchel.read"
   const val ACTION_REPLY = "satchel.reply"
+  const val EXTRA_REPLY_TARGET = "satchel.replyTarget"
+  const val EXTRA_REPLY_CHAT = "satchel.replyChat"
+  const val EXTRA_REPLY_ENCRYPTED = "satchel.replyEncrypted"
+  const val EXTRA_REPLY_ID = "satchel.replyId"
+  const val KEY_REPLY_TEXT = "satchel.replyText"
+  /** `BannerReply` values from `commands/notification_reply.rs`. */
+  const val REPLY_DIRECT = "direct"
+  const val REPLY_CHAT = "chat"
+  const val REPLY_CHAT_ENCRYPTED = "chat_encrypted"
+  const val REPLY_COMPOSER = "composer"
+  const val REPLY_CHAT_COMPOSER = "chat_composer"
+  const val REPLY_NONE = "none"
 
   /**
    * Why a mail was not put on screen. Matches `reason::PERMISSION_DENIED` in
@@ -121,6 +145,8 @@ object SatchelNotifications {
     subject: String,
     preview: String,
     sound: Boolean,
+    reply: String = REPLY_COMPOSER,
+    replyTarget: String? = null,
   ): String? {
     ensureChannel(context)
     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return REASON_PERMISSION_DENIED
@@ -177,13 +203,67 @@ object SatchelNotifications {
       notification
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.ARCHIVE), backgroundActionIntent(context, eventId, threadId, ACTION_ARCHIVE))
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.READ), backgroundActionIntent(context, eventId, threadId, ACTION_READ))
-        .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId))
+      val encrypted = reply == REPLY_CHAT_ENCRYPTED
+      val chat = encrypted || reply == REPLY_CHAT || reply == REPLY_CHAT_COMPOSER
+      val inline = (reply == REPLY_DIRECT || reply == REPLY_CHAT || encrypted) &&
+        NotificationReplyScheduler.supported
+      if (inline && !replyTarget.isNullOrBlank()) {
+        notification.addAction(
+          inlineReplyAction(context, eventId, threadId, safeAccountId, replyTarget, chat, encrypted),
+        )
+      } else if (reply != REPLY_NONE) {
+        notification.addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId, chat))
+      }
     }
     // The message id is the notification tag. Unlike a 32-bit hash, this
     // cannot make two different messages overwrite one another.
     manager.notify(eventId, 0, notification.build())
     updateGroupSummary(context, safeAccountId, safeAccountLabel)
     return null
+  }
+
+  /** The banner once a reply was typed: the text, and no second chance to submit it. */
+  fun showReplying(context: Context, eventId: String, text: String?, undoReplyId: String? = null) {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val posted = manager.activeNotifications
+      .firstOrNull { it.mailEventId() == eventId }?.notification ?: return
+    val kept = Bundle().apply {
+      for (key in listOf(EXTRA_THREAD_ID, EXTRA_ACCOUNT_ID, EXTRA_ACCOUNT_LABEL, EXTRA_SENDER, EXTRA_SUBJECT)) {
+        posted.extras.getString(key)?.let { putString(key, it) }
+      }
+    }
+    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(R.drawable.ic_notification)
+      .setContentTitle(kept.getString(EXTRA_SENDER))
+      .setContentText(kept.getString(EXTRA_SUBJECT))
+      .setSubText(kept.getString(EXTRA_ACCOUNT_LABEL))
+      .setContentIntent(posted.contentIntent)
+      .setAutoCancel(true)
+      .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setCategory(NotificationCompat.CATEGORY_EMAIL)
+      .setGroup(posted.group)
+      .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+      .addExtras(kept)
+    if (text != null) builder.setRemoteInputHistory(arrayOf<CharSequence>(text))
+    if (undoReplyId != null) {
+      val undo = Intent(context, NotificationActionReceiver::class.java).apply {
+        action = NotificationActionReceiver.ACTION_NOTIFICATION_REPLY_UNDO
+        data = notificationUri("undo-reply", eventId)
+        putExtra(EXTRA_REPLY_ID, undoReplyId)
+      }
+      builder.addAction(
+        R.drawable.ic_notification,
+        NativeUiStrings.get(context, NativeUiStrings.REPLY_UNDO),
+        PendingIntent.getBroadcast(
+          context,
+          "$eventId:undo-reply".hashCode() and Int.MAX_VALUE,
+          undo,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ),
+      )
+    }
+    manager.notify(eventId, 0, builder.build())
   }
 
   fun dismissThreads(context: Context, threadIds: Collection<String>) {
@@ -329,13 +409,14 @@ object SatchelNotifications {
     )
   }
 
-  private fun replyActionIntent(context: Context, eventId: String, threadId: String): PendingIntent {
+  private fun replyActionIntent(context: Context, eventId: String, threadId: String, chat: Boolean): PendingIntent {
     val intent = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
       data = notificationUri(ACTION_REPLY, eventId)
       putExtra(EXTRA_EVENT_ID, eventId)
       putExtra(EXTRA_THREAD_ID, threadId)
       putExtra(EXTRA_ACTION_ID, ACTION_REPLY)
+      putExtra(EXTRA_REPLY_CHAT, chat)
     }
     return PendingIntent.getActivity(
       context,
@@ -343,6 +424,52 @@ object SatchelNotifications {
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+  }
+
+  private fun inlineReplyAction(
+    context: Context,
+    eventId: String,
+    threadId: String,
+    accountId: String,
+    replyTarget: String,
+    chat: Boolean,
+    encrypted: Boolean,
+  ): NotificationCompat.Action {
+    val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+      action = NotificationActionReceiver.ACTION_NOTIFICATION_REPLY
+      data = notificationUri("inline-reply", eventId)
+      putExtra(EXTRA_EVENT_ID, eventId)
+      putExtra(EXTRA_THREAD_ID, threadId)
+      putExtra(EXTRA_ACCOUNT_ID, accountId)
+      putExtra(EXTRA_REPLY_TARGET, replyTarget)
+      putExtra(EXTRA_REPLY_CHAT, chat)
+      putExtra(EXTRA_REPLY_ENCRYPTED, encrypted)
+    }
+    // The system writes the typed text into the intent, so it has to be
+    // mutable; it names our own unexported receiver.
+    val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+    val pending = PendingIntent.getBroadcast(
+      context,
+      "$eventId:inline-reply".hashCode() and Int.MAX_VALUE,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+    )
+    return NotificationCompat.Action.Builder(
+      R.drawable.ic_notification,
+      NativeUiStrings.get(context, NativeUiStrings.REPLY),
+      pending,
+    )
+      .addRemoteInput(
+        RemoteInput.Builder(KEY_REPLY_TEXT)
+          .setLabel(NativeUiStrings.get(context, NativeUiStrings.REPLY_PLACEHOLDER))
+          .build(),
+      )
+      .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+      .setAllowGeneratedReplies(false)
+      .setShowsUserInterface(false)
+      // Sending mail from a locked screen asks for the unlock first.
+      .setAuthenticationRequired(true)
+      .build()
   }
 
   private fun notificationUri(operation: String, eventId: String): Uri = Uri.Builder()
@@ -360,6 +487,15 @@ object SatchelNotifications {
  */
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action == ACTION_NOTIFICATION_REPLY) {
+      NotificationReplyIntake.accept(context, intent)
+      return
+    }
+    if (intent.action == ACTION_NOTIFICATION_REPLY_UNDO) {
+      intent.getStringExtra(SatchelNotifications.EXTRA_REPLY_ID)
+        ?.let { NotificationReplyScheduler.undo(context, it) }
+      return
+    }
     if (intent.action != ACTION_NOTIFICATION_ACTION) return
     val actionId = intent.getStringExtra(SatchelNotifications.EXTRA_ACTION_ID)
     if (actionId != SatchelNotifications.ACTION_ARCHIVE && actionId != SatchelNotifications.ACTION_READ) return
@@ -378,16 +514,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
   companion object {
     const val ACTION_NOTIFICATION_ACTION = "de.tbuck.satchel.NOTIFICATION_ACTION"
+    const val ACTION_NOTIFICATION_REPLY = "de.tbuck.satchel.NOTIFICATION_REPLY"
+    const val ACTION_NOTIFICATION_REPLY_UNDO = "de.tbuck.satchel.NOTIFICATION_REPLY_UNDO"
   }
 }
 
 
 object PendingNavigation {
-  data class PendingNotification(val threadId: String?, val actionId: String?)
+  data class PendingNotification(
+    val threadId: String?,
+    val actionId: String?,
+    val messageId: String? = null,
+    val chat: Boolean = false,
+  )
 
   private const val preferencesName = "satchel.notification-navigation"
   private const val threadIdKey = "threadId"
   private const val actionIdKey = "actionId"
+  private const val messageIdKey = "messageId"
+  private const val chatKey = "chat"
   private var inMemory: PendingNotification? = null
 
   @Synchronized
@@ -395,7 +540,9 @@ object PendingNavigation {
     val threadId = intent?.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 512 } ?: return
     val actionId = intent.getStringExtra(SatchelNotifications.EXTRA_ACTION_ID)
       ?.takeIf { it in setOf(SatchelNotifications.ACTION_ARCHIVE, SatchelNotifications.ACTION_READ, SatchelNotifications.ACTION_REPLY) }
-    val pending = PendingNotification(threadId, actionId)
+    val messageId = intent.getStringExtra(SatchelNotifications.EXTRA_EVENT_ID)?.takeIf { it.isNotBlank() && it.length <= 512 }
+    val chat = intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false)
+    val pending = PendingNotification(threadId, actionId, messageId, chat)
     inMemory = pending
     // These are opaque navigation ids, not secrets. Keeping them in
     // their own tiny preference avoids doing Android Keystore I/O on the main
@@ -406,6 +553,8 @@ object PendingNavigation {
         .putString(threadIdKey, threadId)
         .apply {
           if (actionId == null) remove(actionIdKey) else putString(actionIdKey, actionId)
+          if (messageId == null) remove(messageIdKey) else putString(messageIdKey, messageId)
+          putBoolean(chatKey, chat)
         }
         .commit()
     }
@@ -415,6 +564,7 @@ object PendingNavigation {
     intent?.removeExtra(SatchelNotifications.EXTRA_THREAD_ID)
     intent?.removeExtra(SatchelNotifications.EXTRA_ACTION_ID)
     intent?.removeExtra(SatchelNotifications.EXTRA_EVENT_ID)
+    intent?.removeExtra(SatchelNotifications.EXTRA_REPLY_CHAT)
   }
 
   @Synchronized
@@ -423,11 +573,13 @@ object PendingNavigation {
     val persisted = PendingNotification(
       preferences.getString(threadIdKey, null),
       preferences.getString(actionIdKey, null),
+      preferences.getString(messageIdKey, null),
+      preferences.getBoolean(chatKey, false),
     )
     val pending = inMemory ?: persisted
     inMemory = null
     runCatching {
-      preferences.edit().remove(threadIdKey).remove(actionIdKey).commit()
+      preferences.edit().clear().commit()
     }
     return pending
   }

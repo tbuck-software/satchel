@@ -1,6 +1,11 @@
 // Generated from Rust. Run pnpm ipc:generate.
 import type { ChatMemberDto } from "./ChatMemberDto";
+import type { ChatReplyDraftDto } from "./ChatReplyDraftDto";
 export type ChatMetaDto = {
+    /**
+     * Unsent replies for the composer to take up.
+     */
+    reply_drafts: Array<ChatReplyDraftDto>;
     thread_id: string;
     account_id: string;
     own_address: string;

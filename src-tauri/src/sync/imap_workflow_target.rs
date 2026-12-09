@@ -1553,6 +1553,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             spam_hint_headers: None,
+            headers_complete: false,
             satchel_marks: Vec::new(),
             chat: None,
             autocrypt_headers: Vec::new(),

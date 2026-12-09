@@ -39,6 +39,9 @@ struct NativeMailNotification<'a> {
     subject: &'a str,
     preview: &'a str,
     sound: bool,
+    /// Android only (`BannerReply`).
+    reply: &'a str,
+    reply_target: Option<&'a str>,
 }
 
 #[cfg(target_os = "ios")]
@@ -113,6 +116,8 @@ pub async fn show_mobile_mail_notification(
     preview: &str,
     thread_id: &str,
     sound: bool,
+    reply: &str,
+    reply_target: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let input = NativeMailNotification {
         event_id,
@@ -123,6 +128,8 @@ pub async fn show_mobile_mail_notification(
         subject,
         preview,
         sound,
+        reply,
+        reply_target,
     };
     app.state::<NativeMailNotifications<tauri::Wry>>()
         .0
@@ -141,6 +148,10 @@ pub async fn show_mobile_mail_notification(
 pub struct PendingMobileNotification {
     thread_id: Option<String>,
     action_id: Option<String>,
+    /// The announced message, for a Reply.
+    message_id: Option<String>,
+    /// The banner was a chat's.
+    chat: bool,
 }
 
 /// Take the notification tapped while the app was not running, exactly once.
@@ -155,6 +166,9 @@ pub async fn consume_pending_mobile_notification(
         struct PendingNotification {
             thread_id: Option<String>,
             action_id: Option<String>,
+            message_id: Option<String>,
+            #[serde(default)]
+            chat: bool,
         }
         let response: PendingNotification = app
             .state::<NativeMailNotifications<tauri::Wry>>()
@@ -165,6 +179,8 @@ pub async fn consume_pending_mobile_notification(
         return Ok(PendingMobileNotification {
             thread_id: response.thread_id.filter(|value| !value.trim().is_empty()),
             action_id: response.action_id,
+            message_id: response.message_id,
+            chat: response.chat,
         });
     }
     #[cfg(not(target_os = "android"))]
@@ -173,6 +189,8 @@ pub async fn consume_pending_mobile_notification(
         Ok(PendingMobileNotification {
             thread_id: None,
             action_id: None,
+            message_id: None,
+            chat: false,
         })
     }
 }

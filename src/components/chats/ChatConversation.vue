@@ -53,10 +53,7 @@ const composer = ref<InstanceType<typeof ChatComposer> | null>(null);
 const threadId = computed(() => props.thread.id);
 const draft = computed({
   get: () => chatsStore.drafts.get(threadId.value) ?? '',
-  set: (text: string) => {
-    if (text) chatsStore.drafts.set(threadId.value, text);
-    else chatsStore.drafts.delete(threadId.value);
-  },
+  set: (text: string) => chatsStore.setDraft(threadId.value, text),
 });
 const messages = computed(() => messagesStore.getByThread(threadId.value));
 const loading = computed(() => messagesStore.isLoading(threadId.value) && messages.value.length === 0);
@@ -266,6 +263,7 @@ const RETRY_ERRORS = new Set(['backend.errors.pgpSigningKeyUnavailable', 'backen
 async function send(text: string) {
   const id = threadId.value;
   const submittedDraft = draft.value;
+  const submittedReplies = chatsStore.takenIds(id);
   sending.value = true;
   try {
     let choices = await prepareSend();
@@ -282,7 +280,7 @@ async function send(text: string) {
       if (!choices) return;
       result = await chatsStore.send(id, text, choices);
     }
-    if (chatsStore.drafts.get(id) === submittedDraft) chatsStore.drafts.delete(id);
+    chatsStore.settleSent(id, submittedDraft, submittedReplies);
     if (result.status === 'queued' || result.status === 'delivery_unknown') {
       toast.info(t('chats.composer.queued'));
     }

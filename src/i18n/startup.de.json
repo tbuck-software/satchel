@@ -497,9 +497,6 @@
     "you": "Du"
   },
   "compose": {
-    "subject": {
-      "replyFallback": "Antwort"
-    },
     "title": {
       "new": "Neue Nachricht",
       "resend": "Erneut senden"
@@ -666,69 +663,6 @@
       "brand": "Der Name nennt „{brand}“, die Adresse gehört aber zu {domain}. Möglicher Phishing-Versuch.",
       "domain": "Die Absender-Domain ähnelt {brand}, aber {domain} ist keine offizielle Domain. Möglicher Phishing-Versuch.",
       "mechanismJoin": " und "
-    }
-  },
-  "nativeUi": {
-    "composeWindowTitle": "Neue Nachricht — Satchel",
-    "dock": {
-      "calendar": "Kalender öffnen",
-      "closeOtherWindows": "Alle weiteren Fenster schließen",
-      "compose": "Neue E-Mail",
-      "settings": "Einstellungen…",
-      "sync": "E-Mails synchronisieren"
-    },
-    "draftQuit": {
-      "anyway": "Trotzdem beenden",
-      "message": "Änderungen und Anhänge können verloren gehen.",
-      "wait": "Weiter warten"
-    },
-    "notifications": {
-      "actionFailedMessage": "{action} wurde lokal gespeichert. Der Serverabgleich wird weiter versucht.",
-      "actionFailedTitle": "Aktion konnte nicht ausgeführt werden",
-      "actionNotAppliedMessage": "{action} wurde nicht ausgeführt. Bitte Satchel öffnen und erneut versuchen.",
-      "archive": "Erledigt",
-      "backgroundSyncChannel": "Hintergrund-Synchronisierung",
-      "backgroundSyncDescription": "Hält die Verbindung für neue E-Mails offen",
-      "backgroundSyncText": "Neue E-Mails werden im Hintergrund abgerufen",
-      "channelDescription": "Benachrichtigungen über neue E-Mails",
-      "channelName": "Neue E-Mails",
-      "followUpDue": "Nachfassen fällig",
-      "newMessage": "Neue Nachricht",
-      "noSubject": "(ohne Betreff)",
-      "read": "Gelesen",
-      "reply": "Antworten",
-      "replyDraftMessage": "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.",
-      "replyDraftTitle": "Antwort als Entwurf gespeichert",
-      "replyOutboxMessage": "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.",
-      "replyOutboxTitle": "Antwort nicht gesendet",
-      "replyPlaceholder": "Deine Antwort",
-      "replySend": "Senden",
-      "sendFailed": "Mail konnte nicht gesendet werden",
-      "summary": "{count} neue E-Mails",
-      "syncFailed": "Remote-Abgleich fehlgeschlagen",
-      "syncing": "Inhalte werden synchronisiert",
-      "taskDue": "Aufgabe fällig",
-      "trash": "Löschen"
-    },
-    "oauth": {
-      "cancelledMessage": "Die Anmeldung wurde vom Anbieter nicht abgeschlossen.",
-      "cancelledTitle": "OAuth abgebrochen",
-      "closeHint": "Du kannst dieses Fenster jetzt schließen.",
-      "connectedMessage": "{provider} ist jetzt mit Satchel verbunden.",
-      "connectedTitle": "Satchel verbunden",
-      "failedMessage": "Satchel konnte die Anmeldung nicht abschließen. Details findest du in der App.",
-      "failedTitle": "OAuth fehlgeschlagen",
-      "invalidCallback": "Satchel konnte die Rückleitung nicht verarbeiten.",
-      "invalidState": "Satchel hat einen ungültigen Statuswert erhalten.",
-      "invalidTitle": "OAuth-Rückruf ungültig",
-      "missingCode": "Der Anbieter hat keinen Autorisierungscode geliefert.",
-      "providerFallback": "Das Konto"
-    },
-    "tray": {
-      "briefing": "Satchel Briefing",
-      "hide": "Ausblenden",
-      "quit": "Beenden",
-      "show": "Satchel öffnen"
     }
   },
   "nav": {

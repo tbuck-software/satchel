@@ -2215,8 +2215,11 @@ const handlers: Record<string, Handler> = {
       recipients_changed: !sameSet(baseline, recipients),
       first_reply: firstReply,
       encryption_downgrade: chat.encryptedBefore && !chat.encrypted,
+      reply_drafts: [],
     };
   },
+  // The mock has no notifications to reply from, so nothing is ever kept.
+  discard_chat_reply_drafts: () => undefined,
   send_chat_message: (payload) => {
     const scope = input(payload) as { thread_id: string; text: string; allow_unsigned?: boolean;
       expected_recipients: string[]; confirm_recipients?: boolean; allow_plaintext?: boolean };
@@ -3211,7 +3214,12 @@ const handlers: Record<string, Handler> = {
     `generated: ${new Date().toISOString()}`,
   ].join('\n'),
   take_pending_notification_thread: () => null,
-  consume_pending_mobile_notification: () => ({ threadId: null, actionId: null }),
+  consume_pending_mobile_notification: () => ({ threadId: null, actionId: null, messageId: null, chat: false }),
+  notification_reply_target: (payload) => ({
+    thread_id: payload.threadId as string,
+    message_id: (payload.messageId as string | null) ?? null,
+    action: payload.chat ? 'chat' : 'reply',
+  }),
   take_pending_share: () => null,
   ack_pending_share: () => undefined,
   // No native notification gate retains responses here.

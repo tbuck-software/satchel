@@ -6852,6 +6852,7 @@ fn envelope_from_fetch(entry: &SyncFetch, uid: u32, context: &EnvelopeContext) -
         auth_dkim,
         auth_dmarc,
         spam_hint_headers: crate::spam::tokenizer::extract_hint_headers(&header),
+        headers_complete: false,
         satchel_marks,
         chat: crate::chat::parse_chat_headers(&header),
         autocrypt_headers: crate::chat::header_values(&header, "Autocrypt"),
