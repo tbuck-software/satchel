@@ -244,7 +244,12 @@ impl Part {
         }
         let month: u32 = value("BYMONTH")?.parse().ok()?;
         let day = value("BYDAY")?;
-        let (ordinal, weekday) = day.split_at(day.len().checked_sub(2)?);
+        // Two letters of weekday; anything else (non-ASCII included) is no rule.
+        let cut = day
+            .len()
+            .checked_sub(2)
+            .filter(|at| day.is_char_boundary(*at))?;
+        let (ordinal, weekday) = day.split_at(cut);
         let ordinal: i32 = ordinal.parse().ok()?;
         let weekday = DAY_NAMES.iter().position(|name| *name == weekday)?;
         let first = NaiveDate::from_ymd_opt(year, month, 1)?;
@@ -328,25 +333,44 @@ fn defined_offset(parts: &[Part], at: NaiveDateTime) -> Option<i32> {
     }
 }
 
-/// Whether the resource's own definition of `tzid` puts the dates around `at`
-/// where the tz database's `zone` does. A split computes with the latter.
-pub(crate) fn agrees(lines: &[String], tzid: &str, zone: Tz, at: DateTime<Utc>) -> bool {
+/// Days a definition is checked over, at most: a longer window is not verified.
+const MAX_CHECKED_DAYS: i64 = 20_000;
+
+/// Whether the resource's own definition of `tzid` gives every occurrence in
+/// `from`..`to` the offset the tz database's `zone` gives it. A split computes
+/// with the latter. `times` are the wall clock times the series and its
+/// exceptions use; each is tried on each day, so a transition that moves an
+/// occurrence is never stepped over. A definition that cannot be followed, or a
+/// window too long to check, does not agree.
+pub(crate) fn agrees(
+    lines: &[String],
+    tzid: &str,
+    zone: Tz,
+    window: (DateTime<Utc>, DateTime<Utc>),
+    times: &[chrono::NaiveTime],
+) -> bool {
     let Some((generated, parts)) = definition(lines, tzid) else {
         return true;
     };
-    // Two years either side, weekly at midday: every transition shows.
-    generated
-        || (-52..=104).all(|week| {
-            let local = (at + Duration::weeks(week))
-                .date_naive()
-                .and_hms_opt(12, 0, 0)
-                .expect("midday exists");
-            let known = zone
-                .from_local_datetime(&local)
-                .earliest()
-                .map(|there| (local - there.naive_utc()).num_seconds() as i32);
-            known.is_some() && defined_offset(&parts, local) == known
+    if generated {
+        return true;
+    }
+    let first = window.0.with_timezone(&zone).date_naive() - Duration::days(1);
+    let last = window.1.with_timezone(&zone).date_naive() + Duration::days(1);
+    if last.signed_duration_since(first).num_days() > MAX_CHECKED_DAYS {
+        return false;
+    }
+    first.iter_days().take_while(|day| *day <= last).all(|day| {
+        times.iter().all(|time| {
+            let local = day.and_time(*time);
+            // A wall time that does not exist that day has no occurrence.
+            let Some(there) = zone.from_local_datetime(&local).earliest() else {
+                return true;
+            };
+            let known = (local - there.naive_utc()).num_seconds() as i32;
+            defined_offset(&parts, local) == Some(known)
         })
+    })
 }
 
 #[cfg(test)]
@@ -427,5 +451,118 @@ mod tests {
         let dates: Vec<&String> = parts.iter().skip(1).map(|part| &part.3).collect();
         assert!(dates.iter().any(|date| date.starts_with("2026")));
         assert!(dates.iter().any(|date| date.starts_with("2027")));
+    }
+
+    /// Berlin as a client other than Satchel writes it; the hour of the
+    /// change back to winter time is a parameter.
+    fn foreign_berlin(winter_hour: &str) -> Vec<String> {
+        [
+            "BEGIN:VTIMEZONE".to_string(),
+            "TZID:Europe/Berlin".into(),
+            "BEGIN:DAYLIGHT".into(),
+            "DTSTART:19700329T020000".into(),
+            "TZOFFSETFROM:+0100".into(),
+            "TZOFFSETTO:+0200".into(),
+            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU".into(),
+            "END:DAYLIGHT".into(),
+            "BEGIN:STANDARD".into(),
+            format!("DTSTART:19701025T{winter_hour}0000"),
+            "TZOFFSETFROM:+0200".into(),
+            "TZOFFSETTO:+0100".into(),
+            "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU".into(),
+            "END:STANDARD".into(),
+            "END:VTIMEZONE".into(),
+        ]
+        .to_vec()
+    }
+
+    fn window(from: &str, to: &str) -> (DateTime<Utc>, DateTime<Utc>) {
+        let at = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        (at(from), at(to))
+    }
+
+    fn at_time(hour: u32, minute: u32) -> chrono::NaiveTime {
+        chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
+    }
+
+    #[test]
+    fn a_foreign_definition_that_matches_the_database_agrees() {
+        let lines = foreign_berlin("03");
+        let window = window("2026-03-01T00:00:00Z", "2028-03-01T00:00:00Z");
+        let times = [at_time(9, 0), at_time(2, 30), at_time(3, 30)];
+        assert!(agrees(
+            &lines,
+            "Europe/Berlin",
+            chrono_tz::Europe::Berlin,
+            window,
+            &times
+        ));
+    }
+
+    #[test]
+    fn a_definition_is_judged_by_the_times_the_series_uses() {
+        // The change back is a hour early: only a time on that night shows it.
+        let lines = foreign_berlin("02");
+        let window = window("2026-03-01T00:00:00Z", "2028-03-01T00:00:00Z");
+        let berlin = chrono_tz::Europe::Berlin;
+        assert!(agrees(
+            &lines,
+            "Europe/Berlin",
+            berlin,
+            window,
+            &[at_time(9, 0)]
+        ));
+        assert!(!agrees(
+            &lines,
+            "Europe/Berlin",
+            berlin,
+            window,
+            &[at_time(2, 30)]
+        ));
+    }
+
+    #[test]
+    fn a_definition_that_cannot_be_followed_or_checked_does_not_agree() {
+        let window_short = window("2026-03-01T00:00:00Z", "2027-03-01T00:00:00Z");
+        let berlin = chrono_tz::Europe::Berlin;
+        let monthly: Vec<String> = foreign_berlin("03")
+            .into_iter()
+            .map(|line| line.replace("FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "FREQ=MONTHLY"))
+            .collect();
+        assert!(!agrees(
+            &monthly,
+            "Europe/Berlin",
+            berlin,
+            window_short,
+            &[at_time(9, 0)]
+        ));
+        let long = window("1950-01-01T00:00:00Z", "2026-03-01T00:00:00Z");
+        assert!(!agrees(
+            &foreign_berlin("03"),
+            "Europe/Berlin",
+            berlin,
+            long,
+            &[at_time(9, 0)]
+        ));
+    }
+
+    #[test]
+    fn a_malformed_day_rule_is_no_rule_and_no_panic() {
+        let odd: Vec<String> = foreign_berlin("03")
+            .into_iter()
+            .map(|line| line.replace("BYDAY=-1SU", "BYDAY=1ÄÄ"))
+            .collect();
+        let window = window("2026-03-01T00:00:00Z", "2027-03-01T00:00:00Z");
+        assert!(!agrees(
+            &odd,
+            "Europe/Berlin",
+            chrono_tz::Europe::Berlin,
+            window,
+            &[at_time(9, 0)]
+        ));
     }
 }

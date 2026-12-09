@@ -9,9 +9,11 @@ export async function backendTakeCalendarSplitNotices(): Promise<string[]> {
   return backendCommandsAvailable() ? invoke<string[]>('take_calendar_split_notices') : [];
 }
 
-/** Unfinished series changes. */
-export async function backendListCalendarSeriesSplits(): Promise<SeriesSplitStatus[]> {
-  return backendCommandsAvailable() ? invoke<SeriesSplitStatus[]>('list_calendar_series_splits') : [];
+/** Unfinished series changes; dismissed records only on request. */
+export async function backendListCalendarSeriesSplits(includeDismissed = true): Promise<SeriesSplitStatus[]> {
+  return backendCommandsAvailable()
+    ? invoke<SeriesSplitStatus[]>('list_calendar_series_splits', { includeDismissed })
+    : [];
 }
 
 /** Stop retrying and release the series; the journal is kept. */

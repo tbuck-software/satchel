@@ -673,22 +673,27 @@ describe('CalendarView', () => {
       );
     });
 
+    const attention = {
+      id: 'op-1',
+      title: 'Standup',
+      progress: 'attention',
+      original: 'cut_elsewhere',
+      continuation: 'present',
+      original_seen_at: '2026-04-02T10:15:00Z',
+      continuation_seen_at: null,
+      calendar: 'Work',
+      split_at: '2026-03-31T07:00:00Z',
+    };
+
     it('shows both halves of an unconfirmed change and releases the series on request', async () => {
-      const attention = {
-        id: 'op-1',
-        title: 'Standup',
-        progress: 'attention',
-        original: 'cut_elsewhere',
-        continuation: 'present',
-      };
       splitBackend.backendListCalendarSeriesSplits
         .mockResolvedValueOnce([attention])
         .mockResolvedValue([{ ...attention, progress: 'stopped' }]);
       const wrapper = render();
       await flushPromises();
       expect(wrapper.text()).toContain('“Standup” needs your attention');
-      expect(wrapper.text()).toContain('Old series: shortened by another change.');
-      expect(wrapper.text()).toContain('New series: on the server.');
+      expect(wrapper.text()).toMatch(/Old series in “Work”, before .*: shortened by another change\. Last verified /);
+      expect(wrapper.text()).toMatch(/New series in “Work”, from .*: on the server\. Not verified yet\./);
 
       const button = (label: string) => wrapper.findAll('button').find((own) => own.text() === label)!;
       await button('Unlock series').trigger('click');
@@ -701,6 +706,20 @@ describe('CalendarView', () => {
       await flushPromises();
       expect(splitBackend.backendDismissCalendarSeriesSplit).toHaveBeenCalledWith('op-1');
       expect(wrapper.text()).not.toContain('Standup”');
+    });
+
+    it('keeps dismissed changes retrievable behind a toggle', async () => {
+      splitBackend.backendListCalendarSeriesSplits.mockResolvedValue([{ ...attention, progress: 'dismissed' }]);
+      const wrapper = render();
+      await flushPromises();
+      expect(splitBackend.backendListCalendarSeriesSplits).toHaveBeenCalledWith(true);
+      expect(wrapper.text()).not.toContain('Dismissed: the change to “Standup”');
+      const toggle = () => wrapper.findAll('button').find((own) => own.text().includes('dismissed'))!;
+      expect(toggle().text()).toBe('Show dismissed (1)');
+      await toggle().trigger('click');
+      expect(wrapper.text()).toContain('Dismissed: the change to “Standup”');
+      expect(wrapper.text()).toContain('Old series in “Work”');
+      expect(toggle().text()).toBe('Hide dismissed');
     });
   });
 

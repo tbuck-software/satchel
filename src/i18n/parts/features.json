@@ -114,25 +114,32 @@
         "pending": "Still changing “{name}” and the following events",
         "attention": "“{name}” needs your attention",
         "stopped": "Stopped changing “{name}”",
+        "dismissed": "Dismissed: the change to “{name}”",
+        "oldHalf": "Old series in “{calendar}”, before {date}: {state}.",
+        "newHalf": "New series in “{calendar}”, from {date}: {state}.",
+        "noNewHalf": "No new series: this was a deletion.",
+        "verified": "Last verified {time}.",
+        "notVerified": "Not verified yet.",
         "original": {
-          "uncut": "Old series: not shortened.",
-          "changed": "Old series: changed elsewhere.",
-          "cut": "Old series: shortened.",
-          "cutElsewhere": "Old series: shortened by another change.",
-          "gone": "Old series: deleted.",
-          "unknown": "Old series: unknown."
+          "uncut": "not shortened",
+          "changed": "changed elsewhere",
+          "cut": "shortened",
+          "cutElsewhere": "shortened by another change",
+          "gone": "deleted",
+          "unknown": "unknown"
         },
         "continuation": {
-          "present": "New series: on the server.",
-          "changed": "New series: on the server, but not as Satchel wrote it.",
-          "absent": "New series: not on the server.",
-          "unknown": "New series: unknown.",
-          "none": "No new series: this was a deletion."
+          "present": "on the server",
+          "changed": "on the server, but not as Satchel wrote it",
+          "absent": "not on the server",
+          "unknown": "unknown"
         },
         "locked": "The series is locked. Check it before unlocking.",
         "stop": "Stop retrying",
         "unlock": "Unlock series",
-        "dismiss": "Dismiss"
+        "dismiss": "Dismiss",
+        "showDismissed": "Show dismissed ({count})",
+        "hideDismissed": "Hide dismissed"
       },
       "toast": {
         "accepted": "Acceptance sent.",
@@ -778,25 +785,32 @@
         "pending": "„{name}“ und die folgenden Termine werden noch geändert",
         "attention": "„{name}“ braucht deine Aufmerksamkeit",
         "stopped": "Änderung an „{name}“ abgebrochen",
+        "dismissed": "Ausgeblendet: die Änderung an „{name}“",
+        "oldHalf": "Alte Serie in „{calendar}“, vor dem {date}: {state}.",
+        "newHalf": "Neue Serie in „{calendar}“, ab dem {date}: {state}.",
+        "noNewHalf": "Keine neue Serie: es war eine Löschung.",
+        "verified": "Zuletzt geprüft {time}.",
+        "notVerified": "Noch nicht geprüft.",
         "original": {
-          "uncut": "Alte Serie: nicht gekürzt.",
-          "changed": "Alte Serie: anderswo geändert.",
-          "cut": "Alte Serie: gekürzt.",
-          "cutElsewhere": "Alte Serie: durch eine andere Änderung gekürzt.",
-          "gone": "Alte Serie: gelöscht.",
-          "unknown": "Alte Serie: unbekannt."
+          "uncut": "nicht gekürzt",
+          "changed": "anderswo geändert",
+          "cut": "gekürzt",
+          "cutElsewhere": "durch eine andere Änderung gekürzt",
+          "gone": "gelöscht",
+          "unknown": "unbekannt"
         },
         "continuation": {
-          "present": "Neue Serie: auf dem Server.",
-          "changed": "Neue Serie: auf dem Server, aber nicht so, wie Satchel sie geschrieben hat.",
-          "absent": "Neue Serie: nicht auf dem Server.",
-          "unknown": "Neue Serie: unbekannt.",
-          "none": "Keine neue Serie: es war eine Löschung."
+          "present": "auf dem Server",
+          "changed": "auf dem Server, aber nicht so, wie Satchel sie geschrieben hat",
+          "absent": "nicht auf dem Server",
+          "unknown": "unbekannt"
         },
         "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
         "stop": "Nicht weiter versuchen",
         "unlock": "Serie entsperren",
-        "dismiss": "Ausblenden"
+        "dismiss": "Ausblenden",
+        "showDismissed": "Ausgeblendete zeigen ({count})",
+        "hideDismissed": "Ausgeblendete verbergen"
       },
       "toast": {
         "accepted": "Zusage gesendet.",

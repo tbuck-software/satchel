@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useToast } from '@/composables/useToast';
 import { listenToBackend } from '@/services/appEvents';
@@ -20,7 +20,12 @@ export type { SeriesSplitStatus };
 export function useCalendarSplitNotices(onSettled: () => void) {
   const { t } = useI18n();
   const toast = useToast();
-  const splits = ref<SeriesSplitStatus[]>([]);
+  const all = ref<SeriesSplitStatus[]>([]);
+  const showDismissed = ref(false);
+  const splits = computed(() =>
+    all.value.filter((split) => showDismissed.value || split.progress !== 'dismissed'),
+  );
+  const dismissedCount = computed(() => all.value.filter((split) => split.progress === 'dismissed').length);
   let stopListening: (() => void) | null = null;
   let unmounted = false;
 
@@ -28,7 +33,7 @@ export function useCalendarSplitNotices(onSettled: () => void) {
     const names = await backendTakeCalendarSplitNotices().catch(() => []);
     for (const name of names) toast.error(t('calendar.toast.splitReverted', { name }));
     // A failed read keeps what is shown.
-    splits.value = await backendListCalendarSeriesSplits().catch(() => splits.value);
+    all.value = await backendListCalendarSeriesSplits(true).catch(() => all.value);
   }
 
   async function close(command: (id: string) => Promise<void>, id: string) {
@@ -61,6 +66,11 @@ export function useCalendarSplitNotices(onSettled: () => void) {
 
   return {
     splits,
+    dismissedCount,
+    showDismissed,
+    toggleDismissed: () => {
+      showDismissed.value = !showDismissed.value;
+    },
     refresh,
     stop: (id: string) => close(backendStopCalendarSeriesSplit, id),
     dismiss: (id: string) => close(backendDismissCalendarSeriesSplit, id),

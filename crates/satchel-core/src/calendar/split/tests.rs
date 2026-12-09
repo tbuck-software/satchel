@@ -127,6 +127,10 @@ impl Server {
         self.world.lock().unwrap().items.insert(name.into(), item);
     }
 
+    fn remove(&self, name: &str) {
+        self.world.lock().unwrap().items.remove(name);
+    }
+
     fn sent(&self, method: &str, path: &str) -> Vec<Request> {
         self.world
             .lock()
@@ -280,7 +284,7 @@ async fn resume(pool: &SqlitePool) -> usize {
 
 /// Progress and the last seen state of both halves of every unfinished split.
 async fn splits(pool: &SqlitePool) -> Vec<(SeriesSplitProgress, String, String)> {
-    unfinished(pool)
+    unfinished(pool, false)
         .await
         .unwrap()
         .into_iter()
@@ -338,15 +342,20 @@ mod google {
                     return list("items", vec![json!({ "id": format!("{series}_first") })]);
                 }
                 let id = format!("{series}_{}", original[..10].replace('-', ""));
-                let uid = world.items[*series]["iCalUID"].clone();
-                let end = instant(&json!(original)) + Duration::minutes(30);
+                let mut inherited = world.items[*series].clone();
+                let length = instant(&inherited["end"]["dateTime"])
+                    - instant(&inherited["start"]["dateTime"]);
+                let end = instant(&json!(original)) + length;
                 let instance = world.items.entry(id.clone()).or_insert_with(|| {
-                    json!({
-                        "id": id, "etag": "fresh", "recurringEventId": series, "iCalUID": uid,
-                        "originalStartTime": { "dateTime": original },
-                        "start": { "dateTime": original },
-                        "end": { "dateTime": end.to_rfc3339() },
-                    })
+                    // An instance reads as the series, with its own dates.
+                    inherited["id"] = json!(id);
+                    inherited["etag"] = json!("fresh");
+                    inherited["recurringEventId"] = json!(series);
+                    inherited["originalStartTime"] = json!({ "dateTime": original });
+                    inherited["start"] = json!({ "dateTime": original });
+                    inherited["end"] = json!({ "dateTime": end.to_rfc3339() });
+                    inherited.as_object_mut().unwrap().remove("recurrence");
+                    inherited
                 });
                 list("items", vec![instance.clone()])
             }
@@ -363,13 +372,20 @@ mod google {
                 (200, None, "{}".into())
             }
             ("PATCH", [id]) => {
+                let ignores = world.items.contains_key("ignores-summary");
                 let Some(event) = world.items.get_mut(*id) else {
                     return (404, None, String::new());
                 };
+                if !request.headers.contains("if-match: ") {
+                    return (428, None, String::new());
+                }
                 if !request.matches(&event["etag"]) {
                     return (412, None, String::new());
                 }
                 for (key, value) in request.json().as_object().unwrap() {
+                    if key == "summary" && ignores && event["recurringEventId"].is_string() {
+                        continue;
+                    }
                     if key == "extendedProperties" {
                         for (name, own) in value["private"].as_object().unwrap() {
                             event[key]["private"][name] = own.clone();
@@ -385,6 +401,9 @@ mod google {
                 let Some(event) = world.items.get_mut(*id) else {
                     return (404, None, String::new());
                 };
+                if !request.headers.contains("if-match: ") {
+                    return (428, None, String::new());
+                }
                 if !request.matches(&event["etag"]) {
                     return (412, None, String::new());
                 }
@@ -503,9 +522,10 @@ mod google {
             instant(&third["start"]["dateTime"]),
             instant(&json!("2026-04-03T15:00:00+02:00"))
         );
+        // A moved occurrence keeps the new series' name, not the old one.
         assert!(third
             .get("summary")
-            .is_none_or(|summary| summary == "Standup"));
+            .is_none_or(|summary| summary == "Renamed"));
         assert!(gone(&server, "m_02") && gone(&server, "m_03"));
         assert_eq!(server.item("other_02").unwrap()["summary"], "Decoy");
         assert!(journal(&pool).await.is_empty());
@@ -679,7 +699,7 @@ mod google {
         let (server, pool) = setup().await;
         server.fail("PATCH", "/events/m", 500, false);
         assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
-        let id = unfinished(&pool).await.unwrap()[0].id.clone();
+        let id = unfinished(&pool, false).await.unwrap()[0].id.clone();
         stop(&pool, &id).await.unwrap();
         let stopped = SeriesSplitProgress::Stopped;
         assert_eq!(splits(&pool).await, [status(stopped, "unknown", "present")]);
@@ -731,6 +751,148 @@ mod google {
             .iter()
             .all(|sent| sent.headers.contains("if-match:")));
     }
+
+    #[tokio::test]
+    async fn a_resumed_cleanup_needs_the_original_to_be_cut_by_this_operation() {
+        let (server, pool) = setup().await;
+        server.fail("DELETE", "/events/m_02", 412, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        assert_eq!(journal(&pool).await, ["truncated"]);
+        let deletes = server.sent("DELETE", "").len();
+        // Somebody else rewrote the cut: the mark and the version are gone.
+        let mut master = server.item("m").unwrap();
+        master["etag"] = json!("m9");
+        master["recurrence"] = json!(["RRULE:FREQ=DAILY;UNTIL=20260331T065959Z"]);
+        master.as_object_mut().unwrap().remove("extendedProperties");
+        server.put("m", master);
+        assert_eq!(resume(&pool).await, 1);
+        assert_eq!(server.sent("DELETE", "").len(), deletes);
+        assert!(!gone(&server, "m_03"));
+        let attention = SeriesSplitProgress::Attention;
+        assert_eq!(
+            splits(&pool).await,
+            [status(attention, "cut_elsewhere", "present")]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_revert_with_both_halves_gone_needs_attention() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/m", 412, false);
+        server.fail("DELETE", "", 500, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        assert_eq!(journal(&pool).await, ["reverting"]);
+        server.remove("m");
+        server.remove(&created_id(&server));
+        assert_eq!(resume(&pool).await, 1);
+        assert_eq!(journal(&pool).await, ["reverting"]);
+        assert_eq!(splits(&pool).await[0].0, SeriesSplitProgress::Attention);
+        assert!(take_reverted(&pool).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_series_that_was_edited_is_not_adopted() {
+        type Edit = fn(&mut Value, &Server, &str);
+        let edits: [(&str, Edit); 4] = [
+            ("title", |event, _, _| event["summary"] = json!("Edited")),
+            ("guests", |event, _, _| {
+                event["attendees"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "email": "extra@example.com" }));
+            }),
+            ("reminders", |event, _, _| {
+                event["reminders"] = json!({
+                    "useDefault": false,
+                    "overrides": [{ "method": "popup", "minutes": 5 }],
+                });
+            }),
+            ("a stray exception", |_, server, id| {
+                server.put(
+                    &format!("{id}_0405"),
+                    json!({
+                        "id": format!("{id}_0405"), "etag": "s1", "recurringEventId": id,
+                        "iCalUID": format!("{id}@google.com"), "summary": "Stray",
+                        "originalStartTime": time("2026-04-05T09:00:00+02:00"),
+                        "start": time("2026-04-05T09:00:00+02:00"),
+                        "end": time("2026-04-05T09:30:00+02:00"),
+                    }),
+                );
+            }),
+        ];
+        for (name, edit) in edits {
+            let (server, pool) = setup().await;
+            server.fail("POST", "/events", 500, true);
+            assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+            let id = created_id(&server);
+            let mut event = server.item(&id).unwrap();
+            edit(&mut event, &server, &id);
+            server.put(&id, event);
+            assert_eq!(resume(&pool).await, 1, "{name}");
+            assert!(server.sent("PATCH", "/events/m").is_empty(), "{name}");
+            assert!(server.sent("DELETE", "").is_empty(), "{name}");
+            assert_eq!(
+                splits(&pool).await[0].0,
+                SeriesSplitProgress::Attention,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_series_without_a_version_is_not_split() {
+        let (server, pool) = setup().await;
+        let mut master = server.item("m").unwrap();
+        master.as_object_mut().unwrap().remove("etag");
+        server.put("m", master);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(UNSUPPORTED));
+        for method in ["POST", "PATCH", "DELETE"] {
+            assert!(server.sent(method, "").is_empty(), "{method}");
+        }
+        assert!(journal(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_exception_without_a_version_is_not_removed() {
+        let (server, pool) = setup().await;
+        let mut early = server.item("m_02").unwrap();
+        early.as_object_mut().unwrap().remove("etag");
+        server.put("m_02", early);
+        assert!(save(&pool, following("Renamed")).await.is_some());
+        assert!(!gone(&server, "m_02"));
+        assert!(server.sent("DELETE", "/events/m_02").is_empty());
+        assert_eq!(journal(&pool).await, ["truncated"]);
+        assert_eq!(splits(&pool).await[0].0, SeriesSplitProgress::Attention);
+    }
+
+    #[tokio::test]
+    async fn a_carry_the_server_does_not_take_keeps_the_old_exception() {
+        let (server, pool) = setup().await;
+        server.put("ignores-summary", json!({}));
+        assert!(save(&pool, following("Renamed")).await.is_some());
+        assert!(!gone(&server, "m_02"));
+        assert!(server.sent("PATCH", "/events/m").is_empty());
+        assert_eq!(splits(&pool).await[0].0, SeriesSplitProgress::Attention);
+    }
+
+    #[tokio::test]
+    async fn a_split_reports_when_each_half_was_last_verified() {
+        let (server, pool) = setup().await;
+        server.fail("DELETE", "/events/m_02", 412, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+        let split = unfinished(&pool, false).await.unwrap().remove(0);
+        assert!(split.original_seen_at.is_some() && split.continuation_seen_at.is_some());
+        assert!(split
+            .split_at
+            .is_some_and(|at| at.starts_with("2026-03-31")));
+        assert!(!split.calendar.is_empty());
+        stop(&pool, &split.id).await.unwrap();
+        dismiss(&pool, &split.id).await.unwrap();
+        assert!(unfinished(&pool, false).await.unwrap().is_empty());
+        let kept = unfinished(&pool, true).await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].progress, SeriesSplitProgress::Dismissed);
+    }
 }
 
 mod outlook {
@@ -747,6 +909,14 @@ mod outlook {
         }
         if !(selected("exceptionOccurrences") && expand.contains("exceptionOccurrences")) {
             fields.remove("exceptionOccurrences");
+        } else if let Some(Value::Array(exceptions)) = fields.get_mut("exceptionOccurrences") {
+            // An expanded exception carries only the fields that were selected.
+            for exception in exceptions {
+                exception
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|name, _| name == "id" || selected(name));
+            }
         }
         if let Some(Value::Array(properties)) = fields.remove("singleValueExtendedProperties") {
             let wanted: Vec<Value> = properties
@@ -812,6 +982,7 @@ mod outlook {
                 let mut body = request.json();
                 body["id"] = json!("new");
                 body["changeKey"] = json!("n1");
+                body["@odata.etag"] = json!("W/\"n1\"");
                 body["type"] = json!("seriesMaster");
                 body["cancelledOccurrences"] = json!([]);
                 body["exceptionOccurrences"] = json!([]);
@@ -834,10 +1005,21 @@ mod outlook {
             }
             ("PATCH", ["me", "events", id]) => {
                 let resets = world.items.contains_key("resets");
+                let drops = world.items.contains_key("drops-subject");
                 let Some(event) = world.items.get_mut(*id) else {
                     return (404, None, String::new());
                 };
+                if event.get("@odata.etag").is_some() && request.headers.contains("if-match: ") {
+                    let current = event["@odata.etag"].clone();
+                    if !request.matches(&current) {
+                        return (412, None, String::new());
+                    }
+                }
+                let mut reset = false;
                 for (key, value) in request.json().as_object().unwrap() {
+                    if key == "subject" && drops && event["seriesMasterId"] == "master" {
+                        continue;
+                    }
                     if key == "singleValueExtendedProperties" {
                         let mut own = event[key].as_array().cloned().unwrap_or_default();
                         for added in value.as_array().unwrap() {
@@ -850,11 +1032,24 @@ mod outlook {
                         // Exchange may drop a series' exceptions with its range.
                         if key == "recurrence" && resets {
                             event["exceptionOccurrences"] = json!([]);
+                            reset = true;
                         }
                     }
                 }
-                event["changeKey"] = version;
+                event["changeKey"] = version.clone();
+                if event.get("@odata.etag").is_some() {
+                    event["@odata.etag"] = json!(format!("W/\"{}\"", version.as_str().unwrap()));
+                }
                 let event = event.clone();
+                if reset {
+                    // The dates of the series that came back lose their own say.
+                    let subject = event["subject"].clone();
+                    for item in world.items.values_mut() {
+                        if item["seriesMasterId"] == *id {
+                            item["subject"] = subject.clone();
+                        }
+                    }
+                }
                 if let Some(series) = event["seriesMasterId"].as_str() {
                     let now = Some(event.clone());
                     note_exception(world, series, &event["originalStart"], now);
@@ -862,6 +1057,14 @@ mod outlook {
                 (200, None, event.to_string())
             }
             ("DELETE", ["me", "events", id]) => {
+                if let Some(item) = world.items.get(*id) {
+                    if item.get("@odata.etag").is_some()
+                        && request.headers.contains("if-match: ")
+                        && !request.matches(&item["@odata.etag"])
+                    {
+                        return (412, None, String::new());
+                    }
+                }
                 let Some(event) = world.items.remove(*id) else {
                     return (404, None, String::new());
                 };
@@ -916,7 +1119,8 @@ mod outlook {
         server.put(
             "master",
             json!({
-                "id": "master", "changeKey": "m1", "subject": "Standup", "isOrganizer": true,
+                "id": "master", "changeKey": "m1", "@odata.etag": "W/\"m1\"",
+                "subject": "Standup", "isOrganizer": true,
                 "type": "seriesMaster", "isAllDay": false,
                 "start": time("2026-03-27T08:00:00.0000000"),
                 "end": time("2026-03-27T08:30:00.0000000"),
@@ -1150,6 +1354,123 @@ mod outlook {
         assert_cut(&server);
         assert!(server.sent("POST", "/events").is_empty());
     }
+
+    /// An earlier exception that a cut of the range would take with it.
+    fn early_exception(server: &Server) {
+        let early = instance("master_0328", "master", "2026-03-28", "Early");
+        server.put("master_0328", early.clone());
+        let mut master = server.item("master").unwrap();
+        master["exceptionOccurrences"]
+            .as_array_mut()
+            .unwrap()
+            .push(early);
+        server.put("master", master);
+        server.put("resets", json!({}));
+    }
+
+    #[tokio::test]
+    async fn the_exceptions_are_read_with_their_original_start() {
+        let (server, pool) = setup().await;
+        assert_eq!(save(&pool, following("Renamed")).await, None);
+        let reads = server.sent("GET", "/events/master");
+        assert!(reads.iter().any(|read| read
+            .param("$select")
+            .split(',')
+            .any(|f| f == "originalStart")));
+        // A series with a moved occurrence is split like any other.
+        assert_eq!(server.item("new_0403").unwrap()["subject"], "Demo");
+    }
+
+    #[tokio::test]
+    async fn the_cut_names_the_version_it_cuts() {
+        let (server, pool) = setup().await;
+        assert_eq!(save(&pool, following("Renamed")).await, None);
+        let cut = &server.sent("PATCH", "/events/master")[0];
+        assert!(
+            cut.headers.contains("if-match: w/\"m1\""),
+            "{}",
+            cut.headers
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_refused_for_its_version_keeps_both_series() {
+        let (server, pool) = setup().await;
+        server.fail("PATCH", "/events/master", 412, false);
+        assert_eq!(save(&pool, following("Renamed")).await, Some(ATTENTION));
+        assert_eq!(journal(&pool).await, ["created"]);
+        assert!(server.item("new").is_some());
+        assert!(server.sent("DELETE", "/events/new").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_series_without_a_version_is_not_split() {
+        for field in ["@odata.etag", "changeKey"] {
+            let (server, pool) = setup().await;
+            let mut master = server.item("master").unwrap();
+            master.as_object_mut().unwrap().remove(field);
+            server.put("master", master);
+            assert_eq!(save(&pool, following("Renamed")).await, Some(UNSUPPORTED));
+            assert!(server.sent("POST", "").is_empty(), "{field}");
+            assert!(server.sent("PATCH", "").is_empty(), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_earlier_exception_is_restored_and_read_back() {
+        let (server, pool) = setup().await;
+        early_exception(&server);
+        assert_eq!(save(&pool, following("Renamed")).await, None);
+        assert_eq!(server.item("master_0328").unwrap()["subject"], "Early");
+        assert!(journal(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_restore_the_server_does_not_take_keeps_the_journal() {
+        let (server, pool) = setup().await;
+        early_exception(&server);
+        server.put("drops-subject", json!({}));
+        assert_eq!(save(&pool, following("Renamed")).await, Some(ATTENTION));
+        assert_eq!(journal(&pool).await, ["truncated"]);
+        let plan: String = sqlx::query_scalar("SELECT plan_json FROM calendar_series_splits")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(plan.contains("Early"), "the recovery data is kept: {plan}");
+    }
+
+    #[tokio::test]
+    async fn a_new_series_that_was_edited_is_not_adopted() {
+        type Edit = fn(&mut Value);
+        let edits: [(&str, Edit); 3] = [
+            ("title", |event| event["subject"] = json!("Edited")),
+            ("body", |event| {
+                event["body"] = json!({ "contentType": "text", "content": "Agenda" });
+            }),
+            ("guests", |event| {
+                event["attendees"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "emailAddress": { "address": "extra@example.com" } }));
+            }),
+        ];
+        for (name, edit) in edits {
+            let (server, pool) = setup().await;
+            server.fail("POST", "/events", 500, true);
+            assert_eq!(save(&pool, following("Renamed")).await, Some(PENDING));
+            let mut event = server.item("new").unwrap();
+            edit(&mut event);
+            server.put("new", event);
+            assert_eq!(resume(&pool).await, 1, "{name}");
+            assert!(server.sent("PATCH", "/events/master").is_empty(), "{name}");
+            assert!(server.sent("DELETE", "").is_empty(), "{name}");
+            assert_eq!(
+                splits(&pool).await[0].0,
+                SeriesSplitProgress::Attention,
+                "{name}"
+            );
+        }
+    }
 }
 
 mod caldav {
@@ -1161,7 +1482,8 @@ mod caldav {
         let current = world
             .items
             .get(&name)
-            .map(|item| item["etag"].as_str().unwrap().to_string());
+            .map(|item| item["etag"].as_str().unwrap().to_string())
+            .filter(|etag| !etag.is_empty());
         match request.method.as_str() {
             "GET" => match world.items.get(&name) {
                 Some(item) => (200, current, item["ics"].as_str().unwrap().to_string()),
@@ -1475,5 +1797,63 @@ mod caldav {
         .unwrap();
         assert!(text(&server, ORIGINAL).contains("UNTIL=20260331T065959Z"));
         assert!(continuation(&server).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_original_without_a_version_is_judged_by_what_it_still_covers() {
+        // The cut is lost and the server stops naming versions.
+        for (rrule, kept) in [("COUNT=3", false), ("COUNT=10", true)] {
+            let (server, pool) = setup("FREQ=DAILY;COUNT=10", false).await;
+            server.fail("PUT", "series.ics", 500, false);
+            let input = edit("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z", false);
+            assert_eq!(save(&pool, input).await, Some(PENDING));
+            let name = continuation(&server).unwrap();
+            let own = text(&server, ORIGINAL).replace("COUNT=10", rrule);
+            server.put(ORIGINAL, json!({ "etag": "", "ics": own }));
+            assert_eq!(resume(&pool).await, 1, "{rrule}");
+            assert!(server.sent("PUT", "series.ics").len() == 1, "{rrule}");
+            if kept {
+                // The original still covers the tail: the new resource goes.
+                assert!(server.item(&name).is_none());
+                assert!(splits(&pool).await.is_empty());
+            } else {
+                assert!(server.item(&name).is_some(), "{rrule}");
+                assert!(server.sent("DELETE", ".ics").is_empty(), "{rrule}");
+                assert_eq!(splits(&pool).await[0].0, SeriesSplitProgress::Attention);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_resource_that_was_edited_is_not_adopted() {
+        let alarm = "BEGIN:VALARM\r\nTRIGGER:-PT5M\r\nACTION:DISPLAY\r\nEND:VALARM\r\nEND:VEVENT";
+        let edits = [
+            ("title", ("SUMMARY:Standup", "SUMMARY:Edited")),
+            (
+                "guests",
+                (
+                    "END:VEVENT",
+                    "ATTENDEE:mailto:extra@example.com\r\nEND:VEVENT",
+                ),
+            ),
+            ("alarm", ("END:VEVENT", alarm)),
+        ];
+        for (name, (from, to)) in edits {
+            let (server, pool) = setup("FREQ=DAILY;COUNT=10", false).await;
+            server.fail("PUT", ".ics", 500, true);
+            let input = edit("2026-03-31T07:00:00Z", "2026-03-31T07:30:00Z", false);
+            assert_eq!(save(&pool, input).await, Some(PENDING), "{name}");
+            let href = continuation(&server).unwrap();
+            let edited = text(&server, &href).replacen(from, to, 1);
+            server.put(&href, json!({ "etag": "\"f2\"", "ics": edited }));
+            assert_eq!(resume(&pool).await, 1, "{name}");
+            assert!(text(&server, ORIGINAL).contains("COUNT=10"), "{name}");
+            assert!(server.sent("DELETE", ".ics").is_empty(), "{name}");
+            assert_eq!(
+                splits(&pool).await[0].0,
+                SeriesSplitProgress::Attention,
+                "{name}"
+            );
+        }
     }
 }

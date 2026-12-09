@@ -22,14 +22,19 @@ pub struct SeriesSplitRow {
     /// What was last seen of each half on the server.
     pub original_seen: String,
     pub next_seen: String,
+    /// When each was read from the server, `None` while not known.
+    pub original_seen_at: Option<String>,
+    pub next_seen_at: Option<String>,
+    /// The first date of the new series.
+    pub split_at: Option<String>,
     pub plan_json: String,
     pub error_key: Option<String>,
     pub attempts: i64,
 }
 
 const SELECT: &str = "SELECT id, account_id, provider, calendar_ref, series_uid, next_uid,
-    master_ref, next_ref, title, state, halted, original_seen, next_seen, plan_json, error_key,
-    attempts FROM calendar_series_splits";
+    master_ref, next_ref, title, state, halted, original_seen, next_seen, original_seen_at,
+    next_seen_at, split_at, plan_json, error_key, attempts FROM calendar_series_splits";
 /// Rows that still own their series.
 const LOCKING: &str = "state <> 'reverted' AND (halted IS NULL OR halted = 'attention')";
 
@@ -47,8 +52,8 @@ impl<'a> SeriesSplitRepository<'a> {
         sqlx::query(
             "INSERT INTO calendar_series_splits
                 (id, account_id, provider, calendar_ref, series_uid, next_uid, master_ref,
-                 next_ref, title, state, plan_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 next_ref, title, state, split_at, plan_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&row.id)
         .bind(&row.account_id)
@@ -60,6 +65,7 @@ impl<'a> SeriesSplitRepository<'a> {
         .bind(&row.next_ref)
         .bind(&row.title)
         .bind(&row.state)
+        .bind(&row.split_at)
         .bind(&row.plan_json)
         .bind(&now)
         .bind(&now)
@@ -81,14 +87,16 @@ impl<'a> SeriesSplitRepository<'a> {
     pub async fn save(&self, row: &SeriesSplitRow) -> Result<(), CalendarError> {
         sqlx::query(
             "UPDATE calendar_series_splits
-             SET state = ?, halted = ?, original_seen = ?, next_seen = ?, next_ref = ?,
-                 plan_json = ?, error_key = ?, updated_at = ?
+             SET state = ?, halted = ?, original_seen = ?, next_seen = ?, original_seen_at = ?,
+                 next_seen_at = ?, next_ref = ?, plan_json = ?, error_key = ?, updated_at = ?
              WHERE id = ?",
         )
         .bind(&row.state)
         .bind(&row.halted)
         .bind(&row.original_seen)
         .bind(&row.next_seen)
+        .bind(&row.original_seen_at)
+        .bind(&row.next_seen_at)
         .bind(&row.next_ref)
         .bind(&row.plan_json)
         .bind(&row.error_key)
@@ -155,13 +163,33 @@ impl<'a> SeriesSplitRepository<'a> {
         .await?)
     }
 
-    /// Everything the calendar still has to show, oldest first.
-    pub async fn unfinished(&self) -> Result<Vec<SeriesSplitRow>, CalendarError> {
+    /// Everything the calendar still has to show, oldest first; dismissed
+    /// records only on request.
+    pub async fn unfinished(
+        &self,
+        include_dismissed: bool,
+    ) -> Result<Vec<SeriesSplitRow>, CalendarError> {
         Ok(sqlx::query_as::<_, SeriesSplitRow>(&format!(
-            "{SELECT} WHERE state <> 'reverted' AND COALESCE(halted, '') <> 'dismissed'
+            "{SELECT} WHERE state <> 'reverted' AND (? OR COALESCE(halted, '') <> 'dismissed')
              ORDER BY created_at"
         ))
+        .bind(include_dismissed)
         .fetch_all(self.pool)
+        .await?)
+    }
+
+    /// The name the calendar goes by, if it was ever listed.
+    pub async fn calendar_name(
+        &self,
+        row: &SeriesSplitRow,
+    ) -> Result<Option<String>, CalendarError> {
+        Ok(sqlx::query_scalar(
+            "SELECT name FROM calendar_sources WHERE account_id = ? AND source = ? AND remote_id = ?",
+        )
+        .bind(&row.account_id)
+        .bind(&row.provider)
+        .bind(&row.calendar_ref)
+        .fetch_optional(self.pool)
         .await?)
     }
 

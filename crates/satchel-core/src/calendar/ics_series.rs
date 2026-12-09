@@ -792,7 +792,23 @@ pub(super) fn split_at(
     }
     if let Spelling::Zone(zone, tzid) = check.spelling()? {
         let lines: Vec<String> = check.lines.iter().map(|line| unfolded(line)).collect();
-        if !super::vtimezone::agrees(&lines, &tzid, zone, at) {
+        let first = check.first_start().ok_or_else(unsupported)?;
+        // The wall times of the series and of every exception; the window runs
+        // to five years past the split, which is as far as a rule is followed.
+        let mut times: Vec<chrono::NaiveTime> = vec![first.with_timezone(&zone).time()];
+        for span in &check.events {
+            let replaced = span
+                .replaces
+                .as_deref()
+                .and_then(|text| DateTime::parse_from_rfc3339(text).ok());
+            if let Some(replaced) = replaced {
+                times.push(replaced.with_timezone(&zone).time());
+            }
+        }
+        times.sort_unstable();
+        times.dedup();
+        let end = at + Duration::days(365 * 5);
+        if !super::vtimezone::agrees(&lines, &tzid, zone, (first.min(at), end), &times) {
             return Err(unsupported());
         }
     }
@@ -977,7 +993,7 @@ pub(super) fn shape(raw: &str, uid: &str) -> Option<String> {
 /// The dates and texts of every VEVENT, for telling whether a resource still
 /// says what was written; servers reorder and add properties.
 pub(super) fn content(raw: &str, uid: &str) -> Option<Vec<String>> {
-    const SAYS: [&str; 10] = [
+    const SAYS: [&str; 18] = [
         "DTSTART",
         "DTEND",
         "DURATION",
@@ -988,21 +1004,40 @@ pub(super) fn content(raw: &str, uid: &str) -> Option<Vec<String>> {
         "LOCATION",
         "DESCRIPTION",
         "STATUS",
+        "ATTENDEE",
+        "ORGANIZER",
+        "TRANSP",
+        "CLASS",
+        "CATEGORIES",
+        "URL",
+        "PRIORITY",
+        "GEO",
     ];
+    /// What an alarm says; the rest of it is the server's to write.
+    const ALARM_SAYS: [&str; 4] = ["TRIGGER", "ACTION", "REPEAT", "DURATION"];
     let resource = Resource::parse(raw, uid).ok()?;
-    let mut lines: Vec<String> = resource
-        .events
-        .iter()
-        .flat_map(|span| {
-            let of = span.replaces.clone().unwrap_or_default();
-            span.fields
-                .iter()
-                .map(|&index| unfolded(&resource.lines[index]))
-                .filter(|line| SAYS.contains(&property(line).0.as_str()))
-                .map(move |line| format!("{of} {line}"))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    for span in &resource.events {
+        let of = span.replaces.clone().unwrap_or_default();
+        for &index in &span.fields {
+            let line = unfolded(&resource.lines[index]);
+            if SAYS.contains(&property(&line).0.as_str()) {
+                lines.push(format!("{of} {line}"));
+            }
+        }
+        let mut in_alarm = false;
+        for line in &resource.lines[span.begin..=span.end] {
+            let line = unfolded(line);
+            match property(&line) {
+                (name, value) if name == "BEGIN" && value == "VALARM" => in_alarm = true,
+                (name, value) if name == "END" && value == "VALARM" => in_alarm = false,
+                (name, _) if in_alarm && ALARM_SAYS.contains(&name.as_str()) => {
+                    lines.push(format!("{of} ALARM {line}"));
+                }
+                _ => {}
+            }
+        }
+    }
     lines.sort();
     Some(lines)
 }

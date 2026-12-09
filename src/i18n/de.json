@@ -837,26 +837,33 @@
     "split": {
       "attention": "„{name}“ braucht deine Aufmerksamkeit",
       "continuation": {
-        "absent": "Neue Serie: nicht auf dem Server.",
-        "changed": "Neue Serie: auf dem Server, aber nicht so, wie Satchel sie geschrieben hat.",
-        "none": "Keine neue Serie: es war eine Löschung.",
-        "present": "Neue Serie: auf dem Server.",
-        "unknown": "Neue Serie: unbekannt."
+        "absent": "nicht auf dem Server",
+        "changed": "auf dem Server, aber nicht so, wie Satchel sie geschrieben hat",
+        "present": "auf dem Server",
+        "unknown": "unbekannt"
       },
       "dismiss": "Ausblenden",
+      "dismissed": "Ausgeblendet: die Änderung an „{name}“",
+      "hideDismissed": "Ausgeblendete verbergen",
       "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+      "newHalf": "Neue Serie in „{calendar}“, ab dem {date}: {state}.",
+      "noNewHalf": "Keine neue Serie: es war eine Löschung.",
+      "notVerified": "Noch nicht geprüft.",
+      "oldHalf": "Alte Serie in „{calendar}“, vor dem {date}: {state}.",
       "original": {
-        "changed": "Alte Serie: anderswo geändert.",
-        "cut": "Alte Serie: gekürzt.",
-        "cutElsewhere": "Alte Serie: durch eine andere Änderung gekürzt.",
-        "gone": "Alte Serie: gelöscht.",
-        "uncut": "Alte Serie: nicht gekürzt.",
-        "unknown": "Alte Serie: unbekannt."
+        "changed": "anderswo geändert",
+        "cut": "gekürzt",
+        "cutElsewhere": "durch eine andere Änderung gekürzt",
+        "gone": "gelöscht",
+        "uncut": "nicht gekürzt",
+        "unknown": "unbekannt"
       },
       "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+      "showDismissed": "Ausgeblendete zeigen ({count})",
       "stop": "Nicht weiter versuchen",
       "stopped": "Änderung an „{name}“ abgebrochen",
-      "unlock": "Serie entsperren"
+      "unlock": "Serie entsperren",
+      "verified": "Zuletzt geprüft {time}."
     },
     "status": {
       "accepted": "Zugesagt",

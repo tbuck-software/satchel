@@ -837,26 +837,33 @@
     "split": {
       "attention": "“{name}” needs your attention",
       "continuation": {
-        "absent": "New series: not on the server.",
-        "changed": "New series: on the server, but not as Satchel wrote it.",
-        "none": "No new series: this was a deletion.",
-        "present": "New series: on the server.",
-        "unknown": "New series: unknown."
+        "absent": "not on the server",
+        "changed": "on the server, but not as Satchel wrote it",
+        "present": "on the server",
+        "unknown": "unknown"
       },
       "dismiss": "Dismiss",
+      "dismissed": "Dismissed: the change to “{name}”",
+      "hideDismissed": "Hide dismissed",
       "locked": "The series is locked. Check it before unlocking.",
+      "newHalf": "New series in “{calendar}”, from {date}: {state}.",
+      "noNewHalf": "No new series: this was a deletion.",
+      "notVerified": "Not verified yet.",
+      "oldHalf": "Old series in “{calendar}”, before {date}: {state}.",
       "original": {
-        "changed": "Old series: changed elsewhere.",
-        "cut": "Old series: shortened.",
-        "cutElsewhere": "Old series: shortened by another change.",
-        "gone": "Old series: deleted.",
-        "uncut": "Old series: not shortened.",
-        "unknown": "Old series: unknown."
+        "changed": "changed elsewhere",
+        "cut": "shortened",
+        "cutElsewhere": "shortened by another change",
+        "gone": "deleted",
+        "uncut": "not shortened",
+        "unknown": "unknown"
       },
       "pending": "Still changing “{name}” and the following events",
+      "showDismissed": "Show dismissed ({count})",
       "stop": "Stop retrying",
       "stopped": "Stopped changing “{name}”",
-      "unlock": "Unlock series"
+      "unlock": "Unlock series",
+      "verified": "Last verified {time}."
     },
     "status": {
       "accepted": "Accepted",

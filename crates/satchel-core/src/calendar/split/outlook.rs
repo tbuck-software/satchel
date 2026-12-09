@@ -1,6 +1,6 @@
 //! A split on Microsoft Graph. Graph assigns the new series' id, so the series
 //! carries a marker: a retry adopts only an event that proves it is ours.
-use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -22,9 +22,11 @@ const MARKER: &str = "String {8f1e2c7a-5b0d-4a2e-9c3f-1d6a7b4e9f10} Name Satchel
 const CUT_MARKER: &str = "String {8f1e2c7a-5b0d-4a2e-9c3f-1d6a7b4e9f10} Name SatchelSeriesCut";
 /// A series with its exceptions. Graph returns them only when both selected
 /// and expanded.
-const SERIES: &str = "id,changeKey,type,recurrence,start,end,isAllDay,subject,body,location,\
-isReminderOn,reminderMinutesBeforeStart,showAs,sensitivity,categories,importance,attendees,\
-cancelledOccurrences,exceptionOccurrences";
+const SERIES: &str = "id,changeKey,type,recurrence,start,end,originalStart,isAllDay,subject,body,\
+location,isReminderOn,reminderMinutesBeforeStart,showAs,sensitivity,categories,importance,\
+attendees,cancelledOccurrences,exceptionOccurrences";
+/// Days a count may look back before it is not counted at all.
+const MAX_SCAN_DAYS: i64 = 200_000;
 /// What the new series takes over from the old one as it is.
 const COPIED: [&str; 14] = [
     "subject",
@@ -70,6 +72,9 @@ pub(crate) struct Plan {
     pub master_id: String,
     /// The original's `changeKey` when the split was planned.
     pub version: Option<String>,
+    /// Its `@odata.etag` then, the `If-Match` of the cut.
+    #[serde(default)]
+    pub etag: Option<String>,
     /// First date, in the series' zone, that leaves the original.
     pub boundary_day: NaiveDate,
     pub zone: String,
@@ -299,6 +304,9 @@ fn continued_range(
 ) -> Option<Value> {
     let range = &recurrence["range"];
     let start = parse_day(&range["startDate"])?;
+    if boundary_day.signed_duration_since(start).num_days() > MAX_SCAN_DAYS {
+        return None;
+    }
     let mut next = json!({
         "type": range["type"].clone(),
         "startDate": day_text(first),
@@ -562,6 +570,9 @@ pub(crate) async fn plan(
     if ended_before(recurrence, boundary_day) {
         return Err(WriteError::Changed.into());
     }
+    if boundary_day.signed_duration_since(range_start).num_days() > MAX_SCAN_DAYS {
+        return Err(invalid(UNSUPPORTED));
+    }
     let first_date = range_start
         .iter_days()
         .take_while(|day| *day < boundary_day)
@@ -590,6 +601,16 @@ pub(crate) async fn plan(
             ReadError::Remote(error) => PlanError::Remote(error),
             ReadError::Incomplete => invalid(UNSUPPORTED),
         })?;
+    // Every guarded write names a version: without one nothing is cut.
+    let present = |key: &str| {
+        master[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let (version, etag) = present("changeKey")
+        .zip(present("@odata.etag"))
+        .ok_or_else(|| invalid(UNSUPPORTED))?;
     let marker = uuid::Uuid::new_v4().to_string();
     let next = match edit {
         None => None,
@@ -742,7 +763,8 @@ pub(crate) async fn plan(
             .clone()
             .ok_or_else(|| invalid("backend.errors.calendarRemoteUnavailable"))?,
         master_id,
-        version: master["changeKey"].as_str().map(str::to_string),
+        version: Some(version),
+        etag: Some(etag),
         boundary_day,
         zone: zone.name().to_string(),
         all_day: mapped.all_day,
@@ -786,12 +808,95 @@ fn expanded(property: &str) -> String {
     format!("singleValueExtendedProperties($filter=id eq '{property}')")
 }
 
+fn text_of(value: &Value) -> &str {
+    value.as_str().unwrap_or_default().trim()
+}
+
+/// A Graph date-time object as an instant; no zone means UTC.
+fn moment(value: &Value) -> Option<DateTime<Utc>> {
+    let naive =
+        chrono::NaiveDateTime::parse_from_str(value["dateTime"].as_str()?, "%Y-%m-%dT%H:%M:%S%.f")
+            .ok()?;
+    match value["timeZone"]
+        .as_str()
+        .filter(|zone| !matches!(*zone, "UTC" | "Etc/UTC"))
+    {
+        None => Some(naive.and_utc()),
+        Some(zone) => crate::calendar::zones::iana(zone)?
+            .from_local_datetime(&naive)
+            .earliest()
+            .map(|at| at.with_timezone(&Utc)),
+    }
+}
+
+fn addresses(attendees: &Value) -> Vec<String> {
+    let mut found: Vec<String> = attendees
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|guest| {
+            guest["emailAddress"]["address"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether two values of the field `key` say the same; absent is empty.
+fn same_value(key: &str, a: &Value, b: &Value) -> bool {
+    match key {
+        "start" | "end" => moment(a) == moment(b),
+        "body" => text_of(&a["content"]) == text_of(&b["content"]),
+        "location" => text_of(&a["displayName"]) == text_of(&b["displayName"]),
+        "attendees" => addresses(a) == addresses(b),
+        "categories" => {
+            let sorted = |value: &Value| {
+                let mut found: Vec<&str> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                found.sort_unstable();
+                found.into_iter().map(str::to_string).collect::<Vec<_>>()
+            };
+            sorted(a) == sorted(b)
+        }
+        "isReminderOn" | "isAllDay" => a.as_bool().unwrap_or(false) == b.as_bool().unwrap_or(false),
+        "reminderMinutesBeforeStart" => a.as_i64() == b.as_i64(),
+        _ => text_of(a) == text_of(b),
+    }
+}
+
 /// Whether `event` still says what was sent: proof for an unanswered create.
+/// Every field a person can edit is compared, not only the headline.
 fn same_content(event: &Value, body: &Value) -> bool {
+    const SENT: [&str; 4] = [
+        "isReminderOn",
+        "reminderMinutesBeforeStart",
+        "showAs",
+        "sensitivity",
+    ];
     let range = |value: &Value, key: &str| value["recurrence"]["range"][key].clone();
     let pattern = |value: &Value, key: &str| value["recurrence"]["pattern"][key].clone();
-    event["subject"] == body["subject"]
-        && event["isAllDay"] == body["isAllDay"]
+    [
+        "subject",
+        "body",
+        "location",
+        "attendees",
+        "start",
+        "end",
+        "isAllDay",
+    ]
+    .iter()
+    .all(|key| same_value(key, &event[*key], &body[*key]))
+        && ["categories", "importance"]
+            .iter()
+            .chain(SENT.iter())
+            .all(|key| body[*key].is_null() || same_value(key, &event[*key], &body[*key]))
         && ["type", "startDate", "endDate", "numberOfOccurrences"]
             .iter()
             .all(|key| {
@@ -803,6 +908,15 @@ fn same_content(event: &Value, body: &Value) -> bool {
                 body["recurrence"]["pattern"][key].is_null()
                     || pattern(event, key) == pattern(body, key)
             })
+}
+
+/// Whether the recurrence ends the way this operation's cut writes it.
+fn cut_as_planned(recurrence: &Value, plan: &Plan) -> bool {
+    let range = &recurrence["range"];
+    range["type"] == "endDate"
+        && parse_day(&range["endDate"]) == plan.boundary_day.pred_opt()
+        && range["startDate"] == plan.shape["range"]["startDate"]
+        && recurrence["pattern"] == plan.shape["pattern"]
 }
 
 /// The split owning the series `remote_id` belongs to, among `rows`.
@@ -913,21 +1027,27 @@ impl Remote {
             return Ok(Original::Gone);
         };
         if ended_before(&master["recurrence"], self.plan.boundary_day) {
-            return Ok(if marked(&master, &self.plan.marker) {
+            let ours = marked(&master, &self.plan.marker)
+                && cut_as_planned(&master["recurrence"], &self.plan);
+            return Ok(if ours {
                 Original::Cut
             } else {
                 Original::CutElsewhere
             });
         }
-        Ok(
-            if master["changeKey"].as_str() == self.plan.version.as_deref() {
-                Original::Intact
-            } else {
-                Original::Changed {
-                    covers: master["recurrence"] == self.plan.shape,
-                }
-            },
-        )
+        let planned = self
+            .plan
+            .version
+            .as_deref()
+            .filter(|version| !version.is_empty());
+        let current = master["changeKey"].as_str().filter(|key| !key.is_empty());
+        Ok(if planned.is_some() && current == planned {
+            Original::Intact
+        } else {
+            Original::Changed {
+                covers: master["recurrence"] == self.plan.shape,
+            }
+        })
     }
 
     async fn snapshot(&self, id: &str) -> Result<String, Failure> {
@@ -960,10 +1080,7 @@ impl Remote {
             Some(id) => {
                 let known = match &next.owned {
                     Some(owned) => self.snapshot(&id).await? == *owned,
-                    None => self
-                        .find(&id, &[("$select", SERIES)])
-                        .await?
-                        .is_some_and(|event| same_content(&event, &next.body)),
+                    None => self.adoptable(&id, &next).await?,
                 };
                 if !known {
                     return Err(Failure::Unproven("the new series was changed"));
@@ -1000,30 +1117,28 @@ impl Remote {
         carried.and(owned)
     }
 
-    async fn carry_exceptions(&self, id: &str, next: &Next) -> Result<(), Failure> {
-        let zone = self.zone();
-        let all_day = self.plan.all_day;
-        let master = series(&self.events, &self.plan.master_id)
-            .await
-            .map_err(read_failure)?;
+    /// What every date of the original that concerns the new series has to
+    /// become there, named by the new series' dates: cancelled, or changed.
+    fn intended(
+        &self,
+        next: &Next,
+        master: &Value,
+    ) -> (Vec<NaiveDate>, Vec<(NaiveDate, Map<String, Value>)>) {
+        let (zone, all_day) = (self.zone(), self.plan.all_day);
         let from = self.plan.boundary_day;
         let target = |date: NaiveDate| date + Duration::days(next.shift.days());
-        let new_all_day = next.shift.all_day;
-        for date in cancelled_dates(&master)
+        let cancelled = cancelled_dates(master)
             .into_iter()
             .filter(|date| *date >= from)
-        {
-            apply(&self.events, id, target(date), None, new_all_day, zone)
-                .await
-                .map_err(failure)?;
-        }
-        let mut patches: Vec<(NaiveDate, Map<String, Value>)> = exceptions_of(&master)
+            .map(target)
+            .collect();
+        let mut patches: Vec<(NaiveDate, Map<String, Value>)> = exceptions_of(master)
             .filter_map(|exception| {
                 let date = date_of(exception, all_day, zone).filter(|date| *date >= from)?;
                 let skip: &[String] = if date == from { &next.edited } else { &[] };
                 Some((
                     date,
-                    exception_patch(exception, &master, all_day, zone, skip),
+                    exception_patch(exception, master, all_day, zone, skip),
                 ))
             })
             .collect();
@@ -1039,17 +1154,65 @@ impl Remote {
                 }
             }
         }
-        for (date, patch) in patches {
-            apply(
-                &self.events,
-                id,
-                target(date),
-                Some(&patch),
-                new_all_day,
-                zone,
-            )
+        (
+            cancelled,
+            patches
+                .into_iter()
+                .map(|(date, patch)| (target(date), patch))
+                .collect(),
+        )
+    }
+
+    /// Whether a series found under the marker is the one this operation
+    /// sent: every field a person can edit, and every exception it already
+    /// has, must be what the plan would have written.
+    async fn adoptable(&self, id: &str, next: &Next) -> Result<bool, Failure> {
+        let Some(event) = self.find(id, &[("$select", SERIES)]).await? else {
+            return Ok(false);
+        };
+        if !same_content(&event, &next.body) {
+            return Ok(false);
+        }
+        let master = series(&self.events, &self.plan.master_id)
             .await
-            .map_err(failure)?;
+            .map_err(read_failure)?;
+        let mine = series(&self.events, id).await.map_err(read_failure)?;
+        let (cancelled, patches) = self.intended(next, &master);
+        let (zone, all_day) = (self.zone(), next.shift.all_day);
+        if cancelled_dates(&mine)
+            .iter()
+            .any(|date| !cancelled.contains(date))
+        {
+            return Ok(false);
+        }
+        let matching = exceptions_of(&mine).all(|exception| {
+            date_of(exception, all_day, zone)
+                .and_then(|date| patches.iter().find(|(own, _)| *own == date))
+                .is_some_and(|(_, patch)| {
+                    patch
+                        .iter()
+                        .all(|(key, value)| same_value(key, &exception[key.as_str()], value))
+                })
+        });
+        Ok(matching)
+    }
+
+    async fn carry_exceptions(&self, id: &str, next: &Next) -> Result<(), Failure> {
+        let zone = self.zone();
+        let master = series(&self.events, &self.plan.master_id)
+            .await
+            .map_err(read_failure)?;
+        let new_all_day = next.shift.all_day;
+        let (cancelled, patches) = self.intended(next, &master);
+        for date in cancelled {
+            apply(&self.events, id, date, None, new_all_day, zone)
+                .await
+                .map_err(failure)?;
+        }
+        for (date, patch) in patches {
+            apply(&self.events, id, date, Some(&patch), new_all_day, zone)
+                .await
+                .map_err(failure)?;
         }
         Ok(())
     }
@@ -1071,9 +1234,16 @@ impl Remote {
         if self.original().await? != Original::Intact {
             return Err(Failure::Refused(CHANGED));
         }
+        let etag = self
+            .plan
+            .etag
+            .as_deref()
+            .filter(|etag| !etag.is_empty())
+            .ok_or(Failure::Unproven("the server names no version"))?;
         self.events
-            .patch(
+            .patch_matching(
                 &self.plan.master_id,
+                etag,
                 &json!({
                     "recurrence": self.plan.cut,
                     "singleValueExtendedProperties": [
@@ -1082,7 +1252,12 @@ impl Remote {
                 }),
             )
             .await
-            .map_err(failure)
+            .map_err(|error| match error {
+                // Whether Graph enforces If-Match on events is not verified:
+                // a refusal is shown, not read as "somebody else was first".
+                WriteError::Changed => Failure::Unproven("the original changed under the cut"),
+                error => failure(error),
+            })
     }
 
     async fn head_now(&self) -> Result<Changes, Failure> {
@@ -1121,6 +1296,20 @@ impl Remote {
             }
         }
         let after = self.head_now().await?;
+        // Each restored exception is read back and must say what was saved.
+        let said = |date: &NaiveDate, patch: &Map<String, Value>| {
+            after
+                .exceptions
+                .iter()
+                .find(|(own, _)| own == date)
+                .is_some_and(|(_, found)| {
+                    patch.iter().all(|(key, value)| {
+                        found
+                            .get(key)
+                            .is_some_and(|got| same_value(key, got, value))
+                    }) && found.len() == patch.len()
+                })
+        };
         let restored = head
             .cancelled
             .iter()
@@ -1128,7 +1317,7 @@ impl Remote {
             && head
                 .exceptions
                 .iter()
-                .all(|(date, patch)| patch.is_empty() || present(&after, date));
+                .all(|(date, patch)| patch.is_empty() || said(date, patch));
         if !restored {
             return Err(Failure::Unproven("earlier exceptions were not restored"));
         }
@@ -1140,7 +1329,20 @@ impl Remote {
             Continuation::Absent => Ok(()),
             Continuation::Changed => Err(Failure::Unproven("the new series was changed")),
             Continuation::Ours => match self.new_series().await? {
-                Some(id) => self.events.delete(&id).await.map_err(failure),
+                Some(id) => {
+                    let mine = series(&self.events, &id).await.map_err(read_failure)?;
+                    let etag = mine["@odata.etag"]
+                        .as_str()
+                        .filter(|etag| !etag.is_empty())
+                        .ok_or(Failure::Unproven("the server names no version"))?;
+                    match self.events.delete_matching(&id, etag).await {
+                        Ok(()) | Err(WriteError::Gone) => Ok(()),
+                        Err(WriteError::Changed) => Err(Failure::Unproven(
+                            "the new series changed under the removal",
+                        )),
+                        Err(error) => Err(failure(error)),
+                    }
+                }
                 None => Ok(()),
             },
         }
@@ -1150,5 +1352,28 @@ impl Remote {
         if let Err(error) = graph::sync_account(pool, account_id).await {
             tracing::warn!(%error, account_id, "Outlook calendar resync after a split failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_is_not_scanned_past_the_cap() {
+        let recurrence = json!({
+            "pattern": { "type": "daily", "interval": 1 },
+            "range": { "type": "numbered", "startDate": "1400-01-01", "numberOfOccurrences": 900_000 },
+        });
+        let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap();
+        assert!(
+            continued_range(&recurrence, day("2026-01-01"), day("2026-01-01"), "UTC").is_none()
+        );
+        let near = json!({
+            "pattern": { "type": "daily", "interval": 1 },
+            "range": { "type": "numbered", "startDate": "2026-01-01", "numberOfOccurrences": 20 },
+        });
+        let range = continued_range(&near, day("2026-01-11"), day("2026-01-11"), "UTC").unwrap();
+        assert_eq!(range["numberOfOccurrences"], 10);
     }
 }

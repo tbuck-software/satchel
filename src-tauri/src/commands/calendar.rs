@@ -274,8 +274,9 @@ pub async fn take_calendar_split_notices(
 #[tauri::command]
 pub async fn list_calendar_series_splits(
     pool: tauri::State<'_, SqlitePool>,
+    include_dismissed: bool,
 ) -> CommandResult<Vec<satchel_core::calendar::split::SeriesSplitStatus>> {
-    satchel_core::calendar::split::unfinished(pool.inner())
+    satchel_core::calendar::split::unfinished(pool.inner(), include_dismissed)
         .await
         .map_err(Into::into)
 }

@@ -93,6 +93,19 @@ impl SplitPlan {
         }
     }
 
+    /// The first date of the new series, as an instant.
+    fn split_at(&self) -> String {
+        match self {
+            Self::Google(plan) => plan.boundary,
+            Self::Caldav(plan) => plan.boundary,
+            Self::Outlook(plan) => plan
+                .boundary_day
+                .and_hms_opt(0, 0, 0)
+                .map_or_else(Utc::now, |at| at.and_utc()),
+        }
+        .to_rfc3339()
+    }
+
     fn next_ref(&self) -> Option<String> {
         match self {
             Self::Google(plan) => plan.next.as_ref().map(|next| next.id.clone()),
@@ -319,6 +332,7 @@ impl Run<'_> {
     async fn original(&mut self) -> Result<Original, Halt> {
         let original = self.remote.original().await?;
         self.row.original_seen = original.seen().into();
+        self.row.original_seen_at = Some(Utc::now().to_rfc3339());
         Ok(original)
     }
 
@@ -329,7 +343,13 @@ impl Run<'_> {
         }
         let next = self.remote.continuation().await?;
         self.row.next_seen = next.seen().into();
+        self.row.next_seen_at = Some(Utc::now().to_rfc3339());
         Ok(next)
+    }
+
+    fn unknown_next(&mut self) {
+        self.row.next_seen = "unknown".into();
+        self.row.next_seen_at = None;
     }
 
     fn revert(&mut self, key: &str) {
@@ -354,7 +374,7 @@ impl Run<'_> {
             match self.row.state.as_str() {
                 PLANNED => {
                     if self.original().await? == Original::Intact {
-                        self.row.next_seen = "unknown".into();
+                        self.unknown_next();
                         self.store().await?;
                         let created = self.remote.create().await;
                         self.wrote(created, CREATED)?;
@@ -378,9 +398,13 @@ impl Run<'_> {
                     Original::Intact => self.cut().await?,
                 },
                 TRUNCATED => {
-                    // Seen first, so a failing clean-up still says the cut landed.
-                    self.original().await?;
-                    self.remote.finish().await?;
+                    // Nothing is cleaned up unless the original is read as cut by
+                    // this operation, as planned.
+                    match self.original().await? {
+                        Original::Cut => self.remote.finish().await?,
+                        Original::Gone => {}
+                        _ => return Err(Halt::Unproven("the original is not cut as planned")),
+                    }
                     let original = self.original().await?;
                     let next = self.continuation().await?;
                     let ended = matches!(original, Original::Cut | Original::Gone);
@@ -420,6 +444,7 @@ impl Run<'_> {
             return self.wrote(prepared, CREATED);
         }
         self.row.original_seen = "unknown".into();
+        self.row.original_seen_at = None;
         self.store().await?;
         let cut = self.remote.cut().await;
         self.wrote(cut, TRUNCATED)
@@ -440,10 +465,16 @@ impl Run<'_> {
                 Ok(None)
             }
             Original::CutElsewhere if !self.creates => Err(Halt::Unproven("cut by another change")),
-            _ if next == Continuation::Absent => Ok(Some(Settled::Reverted(key))),
+            // Nothing to take back, and the original is there as before.
+            Original::Intact | Original::Changed { .. } if next == Continuation::Absent => {
+                Ok(Some(Settled::Reverted(key)))
+            }
+            _ if next == Continuation::Absent => {
+                Err(Halt::Unproven("neither half is there as it should be"))
+            }
             // Only while the original still covers the tail, and only ours.
             Original::Intact | Original::Changed { covers: true } if next == Continuation::Ours => {
-                self.row.next_seen = "unknown".into();
+                self.unknown_next();
                 self.store().await?;
                 self.remote.discard().await?;
                 if self.continuation().await? != Continuation::Absent {
@@ -542,6 +573,9 @@ pub(super) async fn run(
         halted: None,
         original_seen: "unknown".into(),
         next_seen: if plan.creates() { "absent" } else { "none" }.into(),
+        original_seen_at: None,
+        next_seen_at: None,
+        split_at: Some(plan.split_at()),
         plan_json: serde_json::to_string(&plan).map_err(unreadable)?,
         error_key: None,
         attempts: 0,
@@ -666,6 +700,8 @@ pub enum SeriesSplitProgress {
     Attention,
     /// Given up by the user; the series is free again.
     Stopped,
+    /// Stopped, then hidden; kept for the record.
+    Dismissed,
 }
 
 /// An unfinished split, with what was last seen of each half on the server.
@@ -680,25 +716,51 @@ pub struct SeriesSplitStatus {
     pub original: String,
     /// `present`, `changed`, `absent`, `unknown` or `none` (a deletion).
     pub continuation: String,
+    /// When each half was last read from the server.
+    pub original_seen_at: Option<String>,
+    pub continuation_seen_at: Option<String>,
+    /// The calendar both halves live in.
+    pub calendar: String,
+    /// The first date of the new series.
+    pub split_at: Option<String>,
 }
 
-pub async fn unfinished(pool: &SqlitePool) -> Result<Vec<SeriesSplitStatus>, CalendarError> {
-    Ok(SeriesSplitRepository::new(pool)
-        .unfinished()
-        .await?
-        .into_iter()
-        .map(|row| SeriesSplitStatus {
+pub async fn unfinished(
+    pool: &SqlitePool,
+    include_dismissed: bool,
+) -> Result<Vec<SeriesSplitStatus>, CalendarError> {
+    let repository = SeriesSplitRepository::new(pool);
+    let mut statuses = Vec::new();
+    for row in repository.unfinished(include_dismissed).await? {
+        let calendar = match repository.calendar_name(&row).await? {
+            Some(name) => name,
+            // A CalDAV collection is known by its address only.
+            None => row
+                .calendar_ref
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        };
+        statuses.push(SeriesSplitStatus {
             progress: match row.halted.as_deref() {
                 None => SeriesSplitProgress::Pending,
                 Some(HALT_ATTENTION) => SeriesSplitProgress::Attention,
+                Some("dismissed") => SeriesSplitProgress::Dismissed,
                 Some(_) => SeriesSplitProgress::Stopped,
             },
             id: row.id,
             title: row.title,
             original: row.original_seen,
             continuation: row.next_seen,
-        })
-        .collect())
+            original_seen_at: row.original_seen_at,
+            continuation_seen_at: row.next_seen_at,
+            calendar,
+            split_at: row.split_at,
+        });
+    }
+    Ok(statuses)
 }
 
 /// Stop retrying a split and release its series. Nothing is written remotely.

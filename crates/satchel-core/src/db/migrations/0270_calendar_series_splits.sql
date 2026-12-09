@@ -1,8 +1,8 @@
 -- Journal of "this and following" changes on server calendars (ADR 0028).
 -- A row exists from before the first write until both halves are proven
 -- settled. `halted` stops the automatic retries: 'attention' keeps the series
--- locked, 'stopped' and 'dismissed' (by the user) release it. A 'reverted' row
--- only waits to be reported.
+-- locked, 'stopped' and 'dismissed' (by the user) release it; dismissed rows
+-- stay retrievable. A 'reverted' row only waits to be reported.
 CREATE TABLE calendar_series_splits (
     id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -17,6 +17,11 @@ CREATE TABLE calendar_series_splits (
     halted TEXT,
     original_seen TEXT NOT NULL DEFAULT 'unknown',
     next_seen TEXT NOT NULL DEFAULT 'unknown',
+    -- When each half was last read from the server; NULL while it is not known.
+    original_seen_at TEXT,
+    next_seen_at TEXT,
+    -- The first date of the new series, as an instant.
+    split_at TEXT,
     plan_json TEXT NOT NULL,
     error_key TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,

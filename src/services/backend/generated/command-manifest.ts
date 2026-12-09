@@ -1554,7 +1554,14 @@ export default {
         },
         "list_calendar_series_splits": {
             "kind": "object",
-            "fields": {}
+            "fields": {
+                "includeDismissed": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
         },
         "list_calendar_sources": {
             "kind": "object",

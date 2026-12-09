@@ -281,6 +281,17 @@ pub(crate) fn cut_rule(rule: &str, at: DateTime<Utc>, all_day: bool) -> Option<S
     Some(series::rrule_ended(rule, &until))
 }
 
+/// Whether the rule's UNTIL is exactly what a cut before `at` gives it.
+pub(crate) fn ends_just_before(rule: &str, at: DateTime<Utc>) -> bool {
+    match part(rule, "UNTIL").and_then(parse_until) {
+        Some(Until::Date(date)) => {
+            at.time() == chrono::NaiveTime::MIN && date.succ_opt() == Some(at.date_naive())
+        }
+        Some(Until::Instant(until)) => until + Duration::seconds(1) == at,
+        None => false,
+    }
+}
+
 /// Whether the rule's UNTIL already leaves out the occurrence at `at`.
 pub(crate) fn rule_ends_before(rule: &str, at: DateTime<Utc>) -> bool {
     match part(rule, "UNTIL").and_then(parse_until) {

@@ -159,15 +159,20 @@ impl Remote {
             .and_then(|resource| resource.rrule())
             .is_some_and(|rule| rule_ends_before(&rule, self.plan.boundary));
         Ok(if cut {
-            if ics_series::split_mark(&ics, uid).as_deref() == Some(self.plan.op.as_str()) {
+            let as_planned = ics_series::until_of(&ics, uid).ok() == Some(self.plan.boundary);
+            let ours = ics_series::split_mark(&ics, uid).as_deref() == Some(self.plan.op.as_str());
+            if ours && as_planned {
                 Original::Cut
             } else {
                 Original::CutElsewhere
             }
-        } else if etag.is_none_or(|etag| etag == self.plan.version) {
-            // Without an ETag here, `If-Match` on the cut still guards it.
+        } else if !self.plan.version.is_empty()
+            && etag.as_deref() == Some(self.plan.version.as_str())
+        {
             Original::Intact
         } else {
+            // A different or missing version: only an unchanged start and rule
+            // show that the original still covers the tail.
             Original::Changed {
                 covers: ics_series::shape(&ics, uid) == self.plan.shape,
             }

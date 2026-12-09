@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::SqlitePool;
 
-use super::times::{cut_rule, local_day, rule_ends_before, Moved, Selected, Shift};
+use super::times::{
+    cut_rule, ends_just_before, local_day, rule_ends_before, Moved, Selected, Shift,
+};
 use super::{
     moved_rule, Continuation, Failure, Original, READ_ONLY, RICH_DESCRIPTION, WRITE_FAILED,
 };
@@ -38,6 +40,20 @@ const COPIED: [&str; 16] = [
     "conferenceData",
     "extendedProperties",
     "source",
+];
+/// What an occurrence of the new series is held to: the overridable fields,
+/// guests and times.
+const MANAGED: [&str; 10] = [
+    "summary",
+    "description",
+    "location",
+    "colorId",
+    "transparency",
+    "visibility",
+    "reminders",
+    "attendees",
+    "start",
+    "end",
 ];
 /// What an exception may say for itself.
 const OVERRIDABLE: [&str; 7] = [
@@ -192,6 +208,10 @@ pub(crate) async fn plan(
     if boundary <= master_start {
         return Ok(None);
     }
+    // Every guarded write names a version: without one nothing is cut.
+    let version = versioned(&master)
+        .map(str::to_string)
+        .ok_or_else(|| invalid(UNSUPPORTED))?;
     let lines: Vec<&str> = master["recurrence"]
         .as_array()
         .map(|lines| lines.iter().filter_map(Value::as_str).collect())
@@ -372,7 +392,7 @@ pub(crate) async fn plan(
         master_id,
         uid: event.uid.clone(),
         op: uuid::Uuid::new_v4().to_string(),
-        version: master["etag"].as_str().map(str::to_string),
+        version: Some(version),
         shape: shape(&master),
         copied: BTreeMap::new(),
         boundary,
@@ -417,28 +437,7 @@ fn exception_patch(exception: &Value, master: &Value, skip: &[String]) -> Map<St
             );
         }
     }
-    let guests = |event: &Value| {
-        let mut guests: Vec<(String, String)> = event["attendees"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|guest| {
-                (
-                    guest["email"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase(),
-                    guest["responseStatus"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
-                )
-            })
-            .collect();
-        guests.sort();
-        guests
-    };
-    if guests(exception) != guests(master) {
+    if guests_of(&exception["attendees"]) != guests_of(&master["attendees"]) {
         patch.insert("attendees".into(), exception["attendees"].clone());
     }
     let span = |event: &Value| Some(time(&event["end"])?.0 - time(&event["start"])?.0);
@@ -456,15 +455,148 @@ fn shape(master: &Value) -> Value {
     json!([master["recurrence"], master["start"]])
 }
 
+/// A version a conditional write can name.
+fn versioned(event: &Value) -> Option<&str> {
+    event["etag"].as_str().filter(|etag| !etag.is_empty())
+}
+
+fn guests_of(attendees: &Value) -> Vec<(String, String)> {
+    let mut guests: Vec<(String, String)> = attendees
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|guest| {
+            (
+                guest["email"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase(),
+                guest["responseStatus"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    guests.sort();
+    guests
+}
+
+fn reminders_of(reminders: &Value) -> (bool, Vec<(String, i64)>) {
+    let mut overrides: Vec<(String, i64)> = reminders["overrides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|own| {
+            (
+                own["method"].as_str().unwrap_or_default().to_string(),
+                own["minutes"].as_i64().unwrap_or_default(),
+            )
+        })
+        .collect();
+    overrides.sort();
+    (
+        reminders["useDefault"].as_bool().unwrap_or(false),
+        overrides,
+    )
+}
+
+/// Whether two values of the field `key` say the same; absent is empty.
+fn same_field(key: &str, a: &Value, b: &Value) -> bool {
+    match key {
+        "start" | "end" => time(a) == time(b),
+        "attendees" => guests_of(a) == guests_of(b),
+        "reminders" => reminders_of(a) == reminders_of(b),
+        "recurrence" => a == b,
+        _ => a.as_str().unwrap_or_default().trim() == b.as_str().unwrap_or_default().trim(),
+    }
+}
+
 /// Whether `event` still says what was sent: proof for an unanswered insert.
+/// Every field a person can edit is compared, not only the headline.
 fn same_content(event: &Value, body: &Value) -> bool {
-    let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
-    ["summary", "description", "location"]
-        .iter()
-        .all(|key| text(event, key) == text(body, key))
-        && time(&event["start"]) == time(&body["start"])
-        && time(&event["end"]) == time(&body["end"])
-        && event["recurrence"] == body["recurrence"]
+    const FLAGS: [&str; 7] = [
+        "colorId",
+        "visibility",
+        "transparency",
+        "guestsCanInviteOthers",
+        "guestsCanModify",
+        "guestsCanSeeOtherGuests",
+        "anyoneCanAddSelf",
+    ];
+    [
+        "summary",
+        "description",
+        "location",
+        "attendees",
+        "start",
+        "end",
+        "recurrence",
+    ]
+    .iter()
+    .all(|key| same_field(key, &event[*key], &body[*key]))
+        && FLAGS.iter().all(|key| match body.get(*key) {
+            Some(sent) => event.get(*key) == Some(sent),
+            // Left out: the server's own default is all that may stand there.
+            None => event.get(*key).is_none_or(|own| own == &default_of(key)),
+        })
+        && match body.get("reminders") {
+            Some(sent) => same_field("reminders", &event["reminders"], sent),
+            None => {
+                event["reminders"].is_null()
+                    || same_field(
+                        "reminders",
+                        &event["reminders"],
+                        &json!({ "useDefault": true }),
+                    )
+            }
+        }
+}
+
+/// What Google fills in for a flag nobody set.
+fn default_of(key: &str) -> Value {
+    match key {
+        "visibility" => json!("default"),
+        "transparency" => json!("opaque"),
+        "guestsCanInviteOthers" | "guestsCanSeeOtherGuests" => json!(true),
+        "guestsCanModify" | "anyoneCanAddSelf" => json!(false),
+        _ => Value::Null,
+    }
+}
+
+/// How an occurrence of the new series should read: the patch where it has
+/// one, else what the new series says. `None` for a field it cannot name.
+fn desired(
+    instance: &Value,
+    patch: &Map<String, Value>,
+    master: &Value,
+    zone: chrono_tz::Tz,
+) -> Map<String, Value> {
+    let mut want = Map::new();
+    for key in MANAGED {
+        let value = match patch.get(key) {
+            Some(value) => Some(value.clone()),
+            None => match key {
+                "start" => Some(instance["originalStartTime"].clone()),
+                "end" => time(&instance["originalStartTime"])
+                    .zip(time(&master["start"]).zip(time(&master["end"])))
+                    .map(|((at, all_day), ((from, _), (to, _)))| {
+                        api::time_json(at + (to - from), all_day, zone)
+                    }),
+                key => Some(master.get(key).cloned().unwrap_or(Value::Null)),
+            },
+        };
+        if let Some(value) = value {
+            want.insert(key.into(), value);
+        }
+    }
+    want
+}
+
+/// Whether `instance` says what `want` says in every managed field.
+fn says(instance: &Value, want: &Map<String, Value>) -> bool {
+    want.iter()
+        .all(|(key, value)| same_field(key, &instance[key.as_str()], value))
 }
 
 /// What the new series' occurrence at `at` takes over; `None` cancels it.
@@ -514,6 +646,8 @@ pub(crate) struct Remote {
     pub plan: Plan,
 }
 
+const UNVERSIONED: &str = "the server names no version";
+
 impl Remote {
     pub async fn connect(pool: &SqlitePool, account_id: &str, plan: Plan) -> Result<Self, Failure> {
         let session = Session::connect(pool, account_id).await.map_err(failure)?;
@@ -522,8 +656,13 @@ impl Remote {
 
     /// The event, `None` once it is deleted.
     async fn find(&self, id: &str) -> Result<Option<Value>, Failure> {
+        Ok(self.fetch(id).await?.filter(live))
+    }
+
+    /// The event, cancelled ones included; `None` once it is gone.
+    async fn fetch(&self, id: &str) -> Result<Option<Value>, Failure> {
         match self.session.get(&self.plan.calendar_id, id).await {
-            Ok(event) => Ok(Some(event).filter(live)),
+            Ok(event) => Ok(Some(event)),
             Err(WriteError::Gone) => Ok(None),
             Err(error) => Err(failure(error)),
         }
@@ -535,13 +674,21 @@ impl Remote {
         };
         if rrule(&master).is_some_and(|rule| rule_ends_before(rule, self.plan.boundary)) {
             let marked = master["extendedProperties"]["private"][MARKER].as_str();
-            return Ok(if marked == Some(self.plan.op.as_str()) {
+            let as_planned = rrule(&master)
+                .is_some_and(|rule| ends_just_before(rule, self.plan.boundary))
+                && master["recurrence"] == json!(self.plan.cut);
+            return Ok(if marked == Some(self.plan.op.as_str()) && as_planned {
                 Original::Cut
             } else {
                 Original::CutElsewhere
             });
         }
-        Ok(if master["etag"].as_str() == self.plan.version.as_deref() {
+        let planned = self
+            .plan
+            .version
+            .as_deref()
+            .filter(|version| !version.is_empty());
+        Ok(if planned.is_some() && versioned(&master) == planned {
             Original::Intact
         } else {
             Original::Changed {
@@ -576,11 +723,8 @@ impl Remote {
         let Some(master) = self.find(id).await? else {
             return Ok(None);
         };
-        let uid = master["iCalUID"]
-            .as_str()
-            .map_or_else(|| format!("{id}@google.com"), str::to_string);
         let mut parts: Vec<String> = self
-            .exceptions(&uid, id)
+            .exceptions(&uid_of(&master, id), id)
             .await?
             .iter()
             .map(|event| {
@@ -589,7 +733,7 @@ impl Remote {
             })
             .collect();
         parts.sort();
-        let etag = master["etag"].as_str().map(str::to_string);
+        let etag = versioned(&master).map(str::to_string);
         parts.insert(0, etag.clone().unwrap_or_default());
         Ok(Some((etag, parts.join("\n"))))
     }
@@ -617,6 +761,39 @@ impl Remote {
         Ok(())
     }
 
+    /// Whether a series found under the new id is the one this operation sent:
+    /// every field a person can edit, and every exception it already has, must
+    /// be what the plan would have written.
+    async fn adoptable(&self, event: &Value, next: &Next) -> Result<bool, Failure> {
+        if !same_content(event, &next.body) {
+            return Ok(false);
+        }
+        let master = self.master().await?;
+        let wanted = self.intended(next, &master).await?;
+        for exception in self.exceptions(&uid_of(event, &next.id), &next.id).await? {
+            let Some((at, _)) = time(&exception["originalStartTime"]) else {
+                return Ok(false);
+            };
+            let Some((_, change)) = wanted.iter().find(|(own, _)| same_date(next, *own, at)) else {
+                return Ok(false);
+            };
+            let matches = match change {
+                None => !live(&exception),
+                Some(patch) => {
+                    live(&exception)
+                        && says(
+                            &exception,
+                            &desired(&exception, patch, event, next.shift.zone()),
+                        )
+                }
+            };
+            if !matches {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub async fn create(&mut self) -> Result<(), Failure> {
         let Some(next) = self.plan.next.clone() else {
             return Ok(());
@@ -636,7 +813,7 @@ impl Remote {
                         .snapshot(&next.id)
                         .await?
                         .is_some_and(|(_, state)| state == *owned),
-                    None => same_content(&event, &next.body),
+                    None => self.adoptable(&event, &next).await?,
                 };
                 if !known {
                     return Err(Failure::Unproven("the new series was changed"));
@@ -652,10 +829,11 @@ impl Remote {
                 match self.session.insert(&calendar, &next.body, &query).await {
                     Ok(()) => {}
                     Err(WriteError::Remote(error)) if error.ends_with("status 409") => {
-                        let ours = self
-                            .find(&next.id)
-                            .await?
-                            .is_some_and(|event| same_content(&event, &next.body));
+                        let taken = self.find(&next.id).await?;
+                        let ours = match &taken {
+                            Some(event) => self.adoptable(event, &next).await?,
+                            None => false,
+                        };
                         if !ours {
                             return Err(Failure::Unproven("the new series' id is taken"));
                         }
@@ -689,16 +867,36 @@ impl Remote {
             .ok_or(Failure::Refused(CHANGED))
     }
 
-    /// Delete or patch the new series' counterpart of the date `at`.
+    /// What every date of the original that concerns the new series has to
+    /// become there: left out, or the changes it carries.
+    async fn intended(
+        &self,
+        next: &Next,
+        master: &Value,
+    ) -> Result<Vec<(DateTime<Utc>, Option<Map<String, Value>>)>, Failure> {
+        let boundary = self.plan.boundary;
+        let mut wanted: Vec<(DateTime<Utc>, Option<Map<String, Value>>)> =
+            next.excluded.iter().map(|at| (*at, None)).collect();
+        let tail = self.tail().await?;
+        if next.selected.is_some() && !tail.iter().any(|(at, _)| *at == boundary) {
+            wanted.push((boundary, change_for(boundary, None, master, next, boundary)));
+        }
+        for (at, exception) in tail {
+            wanted.push((at, change_for(at, Some(&exception), master, next, boundary)));
+        }
+        Ok(wanted)
+    }
+
+    /// Bring the new series' counterpart of the date `at` to what `change`
+    /// says, then read it back: `None` cancels it, a patch overrides what it
+    /// names and every other managed field falls back to the series.
     async fn carry(
         &self,
         next: &Next,
+        series: &Value,
         at: DateTime<Utc>,
-        change: Option<Map<String, Value>>,
+        change: Option<&Map<String, Value>>,
     ) -> Result<(), Failure> {
-        if change.as_ref().is_some_and(Map::is_empty) {
-            return Ok(());
-        }
         let zone = next.shift.zone();
         let target = next.shift.apply(at);
         let original = if next.shift.all_day {
@@ -725,37 +923,77 @@ impl Remote {
         let Some(id) = instance["id"].as_str() else {
             return Ok(());
         };
-        let etag = instance["etag"].as_str();
-        match change {
-            None if live(instance) => {
-                self.session
-                    .delete(calendar, id, etag, self.plan.notify)
-                    .await
+        let Some(patch) = change else {
+            if !live(instance) {
+                return Ok(());
             }
-            None => Ok(()),
-            Some(patch) => {
-                self.session
-                    .update(calendar, id, etag, &Value::Object(patch), self.plan.notify)
-                    .await
-            }
+            let etag = versioned(instance).ok_or(Failure::Unproven(UNVERSIONED))?;
+            self.session
+                .delete(calendar, id, Some(etag), self.plan.notify)
+                .await
+                .map_err(occurrence_failure)?;
+            return match self.fetch(id).await? {
+                Some(after) if live(&after) => {
+                    Err(Failure::Unproven("the occurrence is still there"))
+                }
+                _ => Ok(()),
+            };
+        };
+        if !live(instance) {
+            return Err(Failure::Unproven(
+                "the occurrence is cancelled in the new series",
+            ));
         }
-        .map_err(occurrence_failure)
+        let want = desired(instance, patch, series, zone);
+        let differing: Map<String, Value> = want
+            .iter()
+            .filter(|(key, value)| !same_field(key, &instance[key.as_str()], value))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if differing.is_empty() {
+            return Ok(());
+        }
+        let etag = versioned(instance).ok_or(Failure::Unproven(UNVERSIONED))?;
+        self.session
+            .update(
+                calendar,
+                id,
+                Some(etag),
+                &Value::Object(differing),
+                self.plan.notify,
+            )
+            .await
+            .map_err(occurrence_failure)?;
+        match self.find(id).await? {
+            Some(after) if says(&after, &want) => Ok(()),
+            _ => Err(Failure::Unproven(
+                "the occurrence does not say what was written",
+            )),
+        }
+    }
+
+    async fn new_series(&self, next: &Next) -> Result<Value, Failure> {
+        self.find(&next.id)
+            .await?
+            .ok_or(Failure::Unproven("the new series is gone"))
     }
 
     async fn carry_exceptions(&mut self, next: &Next) -> Result<(), Failure> {
         let master = self.master().await?;
+        let series = self.new_series(next).await?;
         let boundary = self.plan.boundary;
         for at in &next.excluded {
-            self.carry(next, *at, None).await?;
+            self.carry(next, &series, *at, None).await?;
         }
         let tail = self.tail().await?;
         if next.selected.is_some() && !tail.iter().any(|(at, _)| *at == boundary) {
             let change = change_for(boundary, None, &master, next, boundary);
-            self.carry(next, boundary, change).await?;
+            self.carry(next, &series, boundary, change.as_ref()).await?;
         }
         for (at, exception) in tail {
             let change = change_for(at, Some(&exception), &master, next, boundary);
-            self.carry(next, at, change).await?;
+            self.carry(next, &series, at, change.as_ref()).await?;
+            // Only what was read back as matching counts as copied.
             let (id, etag) = version_of(&exception);
             self.plan.copied.insert(id, etag);
         }
@@ -780,10 +1018,11 @@ impl Remote {
             return Ok(());
         }
         let master = self.master().await?;
+        let series = self.new_series(&next).await?;
         let mut carried = Ok(());
         for (at, exception) in stale {
             let change = change_for(at, Some(&exception), &master, &next, self.plan.boundary);
-            carried = self.carry(&next, at, change).await;
+            carried = self.carry(&next, &series, at, change.as_ref()).await;
             if carried.is_err() {
                 break;
             }
@@ -795,11 +1034,17 @@ impl Remote {
     }
 
     pub async fn cut(&mut self) -> Result<(), Failure> {
+        let version = self
+            .plan
+            .version
+            .as_deref()
+            .filter(|version| !version.is_empty())
+            .ok_or(Failure::Unproven(UNVERSIONED))?;
         self.session
             .update(
                 &self.plan.calendar_id,
                 &self.plan.master_id,
-                self.plan.version.as_deref(),
+                Some(version),
                 &json!({
                     "recurrence": self.plan.cut,
                     "extendedProperties": { "private": { MARKER: self.plan.op } },
@@ -811,7 +1056,8 @@ impl Remote {
     }
 
     /// Google may keep exceptions past the new end; they go, once the new
-    /// series has their latest version.
+    /// series has their latest version. The caller has read the original as
+    /// cut by this operation.
     pub async fn finish(&mut self) -> Result<(), Failure> {
         let next = self.plan.next.clone();
         for (at, exception) in self.tail().await? {
@@ -822,15 +1068,16 @@ impl Remote {
             if let Some(next) = &next {
                 if self.plan.copied.get(&id) != Some(&etag) {
                     let master = self.master().await?;
+                    let series = self.new_series(next).await?;
                     let change =
                         change_for(at, Some(&exception), &master, next, self.plan.boundary);
-                    self.carry(next, at, change).await?;
+                    self.carry(next, &series, at, change.as_ref()).await?;
                     self.plan.copied.insert(id.clone(), etag.clone());
                 }
             }
-            let version = Some(etag.as_str()).filter(|etag| !etag.is_empty());
+            let version = versioned(&exception).ok_or(Failure::Unproven(UNVERSIONED))?;
             self.session
-                .delete(&self.plan.calendar_id, &id, version, false)
+                .delete(&self.plan.calendar_id, &id, Some(version), false)
                 .await
                 .map_err(occurrence_failure)?;
         }
@@ -850,11 +1097,14 @@ impl Remote {
         if next.owned.as_ref() != Some(&state) {
             return Err(Failure::Unproven("the new series was changed"));
         }
+        let etag = etag
+            .filter(|etag| !etag.is_empty())
+            .ok_or(Failure::Unproven(UNVERSIONED))?;
         self.session
             .delete(
                 &self.plan.calendar_id,
                 &next.id,
-                etag.as_deref(),
+                Some(&etag),
                 self.plan.notify,
             )
             .await
@@ -866,5 +1116,23 @@ impl Remote {
         {
             tracing::warn!(%error, account_id, "Google calendar resync after a split failed");
         }
+    }
+}
+
+/// The iCalUID Google gave the series `id`.
+fn uid_of(series: &Value, id: &str) -> String {
+    series["iCalUID"]
+        .as_str()
+        .map_or_else(|| format!("{id}@google.com"), str::to_string)
+}
+
+/// Whether the instants `a` and `b` stand for the same occurrence date.
+fn same_date(next: &Next, original: DateTime<Utc>, shown: DateTime<Utc>) -> bool {
+    let target = next.shift.apply(original);
+    if next.shift.all_day {
+        let zone = next.shift.zone();
+        local_day(target, true, zone) == local_day(shown, true, zone)
+    } else {
+        target == shown
     }
 }

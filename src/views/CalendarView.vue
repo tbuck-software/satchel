@@ -352,7 +352,7 @@ async function splitStored(err: unknown): Promise<boolean> {
 }
 
 const seriesSplits = useCalendarSplitNotices(() => void invites.load());
-const { splits } = seriesSplits;
+const { splits, dismissedCount, showDismissed } = seriesSplits;
 
 const WRITE_ACCESS_MISSING = 'backend.errors.googleCalendarWriteAccessMissing';
 
@@ -652,7 +652,14 @@ function onKeydown(event: KeyboardEvent) {
       </template>
     </AppBanner>
 
-    <SeriesSplitNotices :splits="splits" @stop="seriesSplits.stop" @dismiss="seriesSplits.dismiss" />
+    <SeriesSplitNotices
+      :splits="splits"
+      :dismissed-count="dismissedCount"
+      :show-dismissed="showDismissed"
+      @stop="seriesSplits.stop"
+      @dismiss="seriesSplits.dismiss"
+      @toggle-dismissed="seriesSplits.toggleDismissed"
+    />
 
     <div v-if="invites.loaded && undatedInvites.length > 0" class="calendar__undated">
       <p>{{ $t('calendar.undated.heading') }}</p>

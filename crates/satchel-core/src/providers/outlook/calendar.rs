@@ -1354,6 +1354,7 @@ async fn accepted(
         200..=299 => Ok(response),
         403 => Err(WriteError::Forbidden),
         404 => Err(WriteError::Gone),
+        412 => Err(WriteError::Changed),
         _ => {
             let body = response.text().await.unwrap_or_default();
             Err(http_failure("outlook", label, status, &body).into())
@@ -1447,9 +1448,23 @@ impl Events {
         url: reqwest::Url,
         body: Option<&Value>,
     ) -> Result<reqwest::Response, WriteError> {
+        self.send_matching(method, url, body, None).await
+    }
+
+    /// `if_match` is the `@odata.etag` the write is conditional on.
+    async fn send_matching(
+        &self,
+        method: reqwest::Method,
+        url: reqwest::Url,
+        body: Option<&Value>,
+        if_match: Option<&str>,
+    ) -> Result<reqwest::Response, WriteError> {
         let response = send_waiting_out_throttling(
             || {
-                let request = self.0.request(method.clone(), url.clone());
+                let mut request = self.0.request(method.clone(), url.clone());
+                if let Some(etag) = if_match {
+                    request = request.header(reqwest::header::IF_MATCH, etag);
+                }
                 match body {
                     Some(body) => request.json(body),
                     None => request,
@@ -1499,6 +1514,27 @@ impl Events {
     pub(crate) async fn patch(&self, id: &str, body: &Value) -> Result<(), WriteError> {
         let url = self.url(&["events", id], &[])?;
         self.send(reqwest::Method::PATCH, url, Some(body))
+            .await
+            .map(|_| ())
+    }
+
+    /// Conditional on the event's `@odata.etag`; `Changed` when it moved on.
+    pub(crate) async fn patch_matching(
+        &self,
+        id: &str,
+        etag: &str,
+        body: &Value,
+    ) -> Result<(), WriteError> {
+        let url = self.url(&["events", id], &[])?;
+        self.send_matching(reqwest::Method::PATCH, url, Some(body), Some(etag))
+            .await
+            .map(|_| ())
+    }
+
+    /// Conditional on the event's `@odata.etag`; an event already gone is `Gone`.
+    pub(crate) async fn delete_matching(&self, id: &str, etag: &str) -> Result<(), WriteError> {
+        let url = self.url(&["events", id], &[])?;
+        self.send_matching(reqwest::Method::DELETE, url, None, Some(etag))
             .await
             .map(|_| ())
     }
